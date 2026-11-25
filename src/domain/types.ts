@@ -1,0 +1,332 @@
+export type WorkItemStatus =
+  | "backlog"
+  | "ready"
+  | "leased"
+  | "in_progress"
+  | "in_review"
+  | "changes_requested"
+  | "awaiting_human_approval"
+  | "blocked"
+  | "done"
+  | "quarantined"
+  | "canceled";
+
+export type WorkItemType = "epic" | "feature" | "bug" | "chore" | "spike";
+
+export type ActorRole =
+  | "human"
+  | "builder_agent"
+  | "reviewer_agent"
+  | "triage_agent"
+  | "system";
+
+export type GateType =
+  | "trust_boundary"
+  | "budget_override"
+  | "production_action"
+  | "pr_merge";
+
+export type GateStatus = "pending" | "approved" | "rejected";
+
+export type ReviewVerdict = "approved" | "changes_requested" | "comment";
+
+export type ReviewSeverity = "info" | "warning" | "error" | "critical";
+
+export interface WorkItemBudget {
+  maxAttempts: number;
+  maxFixRounds: number;
+  maxAgentTurns: number;
+  maxCostUsd: number;
+}
+
+export interface AgentCheckpoint {
+  id: string;
+  workItemId: string;
+  fencingToken: number;
+  actorId: string;
+  summary: string;
+  decisions: string[];
+  filesTouched: string[];
+  gitBranch: string | null;
+  gitHeadSha: string | null;
+  nextStep: string;
+  turnsUsedDelta: number;
+  costUsdDelta: number;
+  artifactR2Key: string | null;
+  createdAt: string;
+}
+
+export interface VerificationPacket {
+  workItemId: string;
+  itemKey: string;
+  actorId: string;
+  fencingToken: number;
+  summary: string;
+  testsRun: Array<{
+    command: string;
+    passed: boolean;
+    outputSummary?: string;
+  }>;
+  filesChanged: string[];
+  diffSummary?: string;
+  artifacts?: Array<{
+    label: string;
+    r2Key: string;
+  }>;
+  createdAt: string;
+}
+
+export interface ReviewFinding {
+  id: string;
+  workItemId: string;
+  actorId: string;
+  verdict: ReviewVerdict;
+  filePath: string | null;
+  lineNumber: number | null;
+  severity: ReviewSeverity;
+  body: string;
+  isResolved: boolean;
+  createdAt: string;
+}
+
+export interface ProjectRecord {
+  id: string;
+  key: string;
+  name: string;
+  description: string;
+  defaultBudget: WorkItemBudget;
+  trustBoundaryGlobs: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectRepositoryRecord {
+  id: string;
+  projectId: string;
+  githubOwner: string;
+  githubRepo: string;
+  defaultBranch: string;
+  installationId: number;
+  autoMergeEnabled: boolean;
+}
+
+export interface WorkItemRecord {
+  id: string;
+  projectId: string;
+  itemKey: string;
+  parentId: string | null;
+  type: WorkItemType;
+  title: string;
+  specMarkdown: string;
+  acceptanceCriteria: string[];
+  status: WorkItemStatus;
+  priority: number;
+  targetRepoId: string | null;
+  labels: string[];
+  budget: WorkItemBudget;
+  attemptsUsed: number;
+  fixRoundsUsed: number;
+  turnsUsed: number;
+  costUsdUsed: number;
+  activeLeaseActorId: string | null;
+  activeFencingToken: number;
+  leaseExpiresAt: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PullRequestLinkRecord {
+  id: string;
+  workItemId: string;
+  repoId: string;
+  prNumber: number;
+  prUrl: string;
+  branchName: string;
+  headSha: string;
+  prState: "open" | "closed" | "merged";
+  ciStatus: "pending" | "success" | "failure";
+  verificationR2Key: string | null;
+  lastSyncedAt: string;
+}
+
+export interface ApprovalGateRecord {
+  id: string;
+  workItemId: string;
+  gateType: GateType;
+  reason: string;
+  requestedBy: string;
+  status: GateStatus;
+  decidedBy: string | null;
+  decisionNote: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+}
+
+export interface ActorRecord {
+  id: string;
+  displayName: string;
+  role: ActorRole;
+  scopes: string[];
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface AuthenticatedActor {
+  id: string;
+  displayName: string;
+  role: ActorRole;
+  scopes: string[];
+  authSource: "bearer" | "cf_access" | "dev_bypass";
+}
+
+export type BoardEvent =
+  | {
+      kind: "work_item_created";
+      projectId: string;
+      workItemId: string;
+      itemKey: string;
+      status: WorkItemStatus;
+      timestamp: string;
+    }
+  | {
+      kind: "work_item_transitioned";
+      projectId: string;
+      workItemId: string;
+      fromStatus: WorkItemStatus;
+      toStatus: WorkItemStatus;
+      reason?: string;
+      timestamp: string;
+    }
+  | {
+      kind: "lease_claimed";
+      projectId: string;
+      workItemId: string;
+      actorId: string;
+      fencingToken: number;
+      expiresAt: string;
+      timestamp: string;
+    }
+  | {
+      kind: "lease_renewed";
+      projectId: string;
+      workItemId: string;
+      actorId: string;
+      fencingToken: number;
+      expiresAt: string;
+      timestamp: string;
+    }
+  | {
+      kind: "lease_expired";
+      projectId: string;
+      workItemId: string;
+      fencingToken: number;
+      toStatus: WorkItemStatus;
+      attemptsUsed: number;
+      timestamp: string;
+    }
+  | {
+      kind: "checkpoint_saved";
+      projectId: string;
+      workItemId: string;
+      checkpointId: string;
+      actorId: string;
+      fencingToken: number;
+      turnsUsed: number;
+      costUsdUsed: number;
+      status: WorkItemStatus;
+      timestamp: string;
+    }
+  | {
+      kind: "review_submitted";
+      projectId: string;
+      workItemId: string;
+      status: WorkItemStatus;
+      gateId?: string;
+      timestamp: string;
+    }
+  | {
+      kind: "review_finding_recorded";
+      projectId: string;
+      workItemId: string;
+      findingId: string;
+      verdict: ReviewVerdict;
+      status: WorkItemStatus;
+      timestamp: string;
+    }
+  | {
+      kind: "approval_requested";
+      projectId: string;
+      workItemId: string;
+      gateId: string;
+      gateType: GateType;
+      timestamp: string;
+    }
+  | {
+      kind: "approval_decided";
+      projectId: string;
+      workItemId: string;
+      gateId: string;
+      decision: "approved" | "rejected";
+      status: WorkItemStatus;
+      timestamp: string;
+    }
+  | {
+      kind: "dependency_updated";
+      projectId: string;
+      blockerId: string;
+      blockedId: string;
+      action: "added" | "removed";
+      timestamp: string;
+    }
+  | {
+      kind: "items_unlocked";
+      projectId: string;
+      triggerWorkItemId: string;
+      unlockedWorkItemIds: string[];
+      timestamp: string;
+    }
+  | {
+      kind: "quarantine_reset";
+      projectId: string;
+      workItemId: string;
+      actorId: string;
+      timestamp: string;
+    };
+
+export type GitHubQueueMessage =
+  | {
+      kind: "pull_request_event";
+      deliveryId: string;
+      installationId: number;
+      owner: string;
+      repo: string;
+      prNumber: number;
+      action: string;
+      merged: boolean;
+      headSha: string;
+      branchName: string;
+      prUrl: string;
+      prState: "open" | "closed" | "merged";
+    }
+  | {
+      kind: "check_run_event";
+      deliveryId: string;
+      installationId: number;
+      owner: string;
+      repo: string;
+      headSha: string;
+      conclusion: string | null;
+      status: string;
+    }
+  | {
+      kind: "issue_comment_event";
+      deliveryId: string;
+      installationId: number;
+      owner: string;
+      repo: string;
+      prNumber: number;
+      authorLogin: string;
+      body: string;
+      createdAt: string;
+    };

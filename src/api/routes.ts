@@ -1,0 +1,546 @@
+import { Hono } from "hono";
+import { ZodError, z } from "zod";
+import { authenticateRequest, requireScope } from "../auth/middleware";
+import {
+  AddDependencyInputSchema,
+  ClaimTaskInputSchema,
+  CreateActorInputSchema,
+  CreateProjectInputSchema,
+  CreateRepoInputSchema,
+  CreateWorkItemInputSchema,
+  DecideApprovalGateInputSchema,
+  DeclareBlockerInputSchema,
+  RecordReviewFindingInputSchema,
+  RenewLeaseInputSchema,
+  RequestHumanApprovalInputSchema,
+  ResetQuarantineInputSchema,
+  SaveCheckpointInputSchema,
+  SubmitForReviewInputSchema,
+  WorkItemStatusSchema,
+  WorkItemTypeSchema,
+} from "../domain/schemas";
+import type { AuthenticatedActor, VerificationPacket } from "../domain/types";
+import { DomainError, parseDomainError } from "../lib/errors";
+import { logError } from "../lib/logger";
+import { handleMcpRequest } from "../mcp/server";
+import { getArtifactObject, putImmutableJsonArtifact } from "../services/artifacts";
+import {
+  addProjectRepository,
+  buildTaskContext,
+  createActor,
+  createProject,
+  getApprovalGateWithProject,
+  getApprovalInbox,
+  getProjectBoard,
+  getProjectById,
+  getProjectDag,
+  getProjectTelemetry,
+  getWorkItemById,
+  listActors,
+  listProjects,
+  listReadyTasks,
+  listWorkItems,
+} from "../services/work-items";
+
+type AppBindings = {
+  Bindings: Env;
+  Variables: {
+    actor: AuthenticatedActor;
+  };
+};
+
+async function parseJsonBody<T>(request: Request, schema: z.ZodType<T>): Promise<T> {
+  let raw: unknown;
+  try {
+    raw = await request.json();
+  } catch {
+    throw new DomainError("BAD_REQUEST", "Request body must be valid JSON");
+  }
+  return schema.parse(raw);
+}
+
+async function parseOptionalJsonBody<T>(
+  request: Request,
+  schema: z.ZodType<T>
+): Promise<T> {
+  const text = await request.text();
+  if (text.trim().length === 0) {
+    return schema.parse({});
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new DomainError("BAD_REQUEST", "Request body must be valid JSON");
+  }
+  return schema.parse(raw);
+}
+
+export function createApp(): Hono<AppBindings> {
+  const app = new Hono<AppBindings>();
+
+  app.onError((error, c) => {
+    const domainError = parseDomainError(error);
+    if (domainError) {
+      return c.json(
+        {
+          error: {
+            code: domainError.code,
+            message: domainError.detailMessage,
+          },
+        },
+        domainError.statusCode
+      );
+    }
+
+    if (error instanceof ZodError) {
+      return c.json(
+        {
+          error: {
+            code: "BAD_REQUEST",
+            message: "Validation failed",
+            issues: error.issues,
+          },
+        },
+        400
+      );
+    }
+
+    logError("api_unhandled_error", {
+      path: c.req.path,
+      method: c.req.method,
+      error,
+    });
+
+    return c.json(
+      {
+        error: {
+          code: "INTERNAL_ERROR",
+          message: "Internal server error",
+        },
+      },
+      500
+    );
+  });
+
+  app.get("/api/v1/health", async (c) => {
+    await c.env.DB.prepare("SELECT 1").first();
+    return c.json({
+      ok: true,
+      service: "agent-pm-control-plane",
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  app.use("/api/v1/*", async (c, next) => {
+    if (c.req.path === "/api/v1/health") {
+      await next();
+      return;
+    }
+    const actor = await authenticateRequest(c.req.raw, c.env);
+    c.set("actor", actor);
+    await next();
+  });
+
+  app.use("/ws/*", async (c, next) => {
+    const actor = await authenticateRequest(c.req.raw, c.env);
+    c.set("actor", actor);
+    await next();
+  });
+
+  app.all("/mcp", async (c) => {
+    const actor = await authenticateRequest(c.req.raw, c.env);
+    return handleMcpRequest(c.req.raw, c.env, actor);
+  });
+
+  app.get("/api/v1/me", (c) => {
+    return c.json({ actor: c.get("actor") });
+  });
+
+  app.get("/api/v1/projects", async (c) => {
+    requireScope(c.get("actor"), "projects:read");
+    const projects = await listProjects(c.env.DB);
+    return c.json({ projects });
+  });
+
+  app.post("/api/v1/projects", async (c) => {
+    requireScope(c.get("actor"), "projects:write");
+    const input = await parseJsonBody(c.req.raw, CreateProjectInputSchema);
+    const project = await createProject(c.env.DB, input);
+    return c.json({ project }, 201);
+  });
+
+  app.post("/api/v1/projects/:projectId/repositories", async (c) => {
+    requireScope(c.get("actor"), "projects:write");
+    const projectId = c.req.param("projectId");
+    const input = await parseJsonBody(c.req.raw, CreateRepoInputSchema);
+    const repository = await addProjectRepository(c.env.DB, projectId, input);
+    return c.json({ repository }, 201);
+  });
+
+  app.get("/api/v1/actors", async (c) => {
+    requireScope(c.get("actor"), "actors:read");
+    const actors = await listActors(c.env.DB);
+    return c.json({ actors });
+  });
+
+  app.post("/api/v1/actors", async (c) => {
+    requireScope(c.get("actor"), "actors:write");
+    const input = await parseJsonBody(c.req.raw, CreateActorInputSchema);
+    const created = await createActor(c.env.DB, input);
+    return c.json(created, 201);
+  });
+
+  app.get("/api/v1/projects/:projectId/work-items", async (c) => {
+    requireScope(c.get("actor"), "tasks:read");
+    const projectId = c.req.param("projectId");
+    const statusParam = c.req.query("status");
+    const typeParam = c.req.query("type");
+    const status = statusParam ? WorkItemStatusSchema.parse(statusParam) : undefined;
+    const type = typeParam ? WorkItemTypeSchema.parse(typeParam) : undefined;
+    const items = await listWorkItems(c.env.DB, projectId, { status, type });
+    return c.json({ items });
+  });
+
+  app.post("/api/v1/projects/:projectId/work-items", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "tasks:create");
+    const projectId = c.req.param("projectId");
+    const project = await getProjectById(c.env.DB, projectId);
+    const input = await parseJsonBody(c.req.raw, CreateWorkItemInputSchema);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(project.id);
+    const workItem = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      parentId: input.parentId ?? null,
+      type: input.type,
+      title: input.title,
+      specMarkdown: input.specMarkdown,
+      acceptanceCriteria: input.acceptanceCriteria ?? [],
+      status: input.status,
+      priority: input.priority,
+      targetRepoId: input.targetRepoId ?? null,
+      labels: input.labels,
+      budget: {
+        ...project.defaultBudget,
+        ...input.budget,
+      },
+      trustBoundaryGlobs: project.trustBoundaryGlobs,
+      blockerIds: input.blockerIds,
+      createdBy: actor.id,
+    });
+    return c.json({ workItem }, 201);
+  });
+
+  app.get("/api/v1/projects/:projectId/ready-tasks", async (c) => {
+    requireScope(c.get("actor"), "tasks:read");
+    const projectId = c.req.param("projectId");
+    const limitParam = c.req.query("limit");
+    const typeParam = c.req.query("type");
+    const label = c.req.query("label");
+    const limit = limitParam ? z.coerce.number().int().min(1).max(100).parse(limitParam) : undefined;
+    const type = typeParam ? WorkItemTypeSchema.parse(typeParam) : undefined;
+    const items = await listReadyTasks(c.env.DB, { projectId, limit, type, label });
+    return c.json({ items });
+  });
+
+  app.get("/api/v1/projects/:projectId/board", async (c) => {
+    requireScope(c.get("actor"), "tasks:read");
+    const board = await getProjectBoard(c.env.DB, c.req.param("projectId"));
+    return c.json(board);
+  });
+
+  app.get("/api/v1/projects/:projectId/dag", async (c) => {
+    requireScope(c.get("actor"), "tasks:read");
+    const dag = await getProjectDag(c.env.DB, c.req.param("projectId"));
+    return c.json(dag);
+  });
+
+  app.get("/api/v1/projects/:projectId/inbox", async (c) => {
+    requireScope(c.get("actor"), "tasks:read");
+    const inbox = await getApprovalInbox(c.env.DB, c.req.param("projectId"));
+    return c.json(inbox);
+  });
+
+  app.get("/api/v1/projects/:projectId/telemetry", async (c) => {
+    requireScope(c.get("actor"), "tasks:read");
+    const telemetry = await getProjectTelemetry(c.env.DB, c.req.param("projectId"));
+    return c.json(telemetry);
+  });
+
+  app.get("/api/v1/work-items/:id/context", async (c) => {
+    requireScope(c.get("actor"), "tasks:read");
+    const context = await buildTaskContext(c.env.DB, c.req.param("id"));
+    return c.json(context);
+  });
+
+  app.post("/api/v1/work-items/:id/dependencies", async (c) => {
+    requireScope(c.get("actor"), "tasks:write");
+    const workItemId = c.req.param("id");
+    const input = await parseJsonBody(c.req.raw, AddDependencyInputSchema);
+    const workItem = await getWorkItemById(c.env.DB, workItemId);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+    const result = await stub.addDependency(input.blockerId, workItemId);
+    return c.json(result, result.added ? 201 : 200);
+  });
+
+  app.delete("/api/v1/work-items/:id/dependencies/:blockerId", async (c) => {
+    requireScope(c.get("actor"), "tasks:write");
+    const workItemId = c.req.param("id");
+    const blockerId = c.req.param("blockerId");
+    const workItem = await getWorkItemById(c.env.DB, workItemId);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+    const result = await stub.removeDependency(blockerId, workItemId);
+    return c.json(result);
+  });
+
+  app.post("/api/v1/work-items/:id/claim", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "tasks:claim");
+    const workItemId = c.req.param("id");
+    const input = await parseOptionalJsonBody(c.req.raw, ClaimTaskInputSchema);
+    const workItem = await getWorkItemById(c.env.DB, workItemId);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+    const lease = await stub.claimTask({
+      workItemId,
+      actorId: actor.id,
+      ttlSeconds: input.ttlSeconds,
+    });
+    return c.json(lease);
+  });
+
+  app.post("/api/v1/work-items/:id/renew", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "tasks:claim");
+    const workItemId = c.req.param("id");
+    const input = await parseJsonBody(c.req.raw, RenewLeaseInputSchema);
+    const workItem = await getWorkItemById(c.env.DB, workItemId);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+    const renewed = await stub.renewLease({
+      workItemId,
+      actorId: actor.id,
+      fencingToken: input.fencingToken,
+      ttlSeconds: input.ttlSeconds,
+    });
+    return c.json(renewed);
+  });
+
+  app.post("/api/v1/work-items/:id/checkpoint", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "tasks:write");
+    const workItemId = c.req.param("id");
+    const input = await parseJsonBody(c.req.raw, SaveCheckpointInputSchema);
+    const workItem = await getWorkItemById(c.env.DB, workItemId);
+
+    let artifactR2Key: string | null = null;
+    if (input.artifactPayload) {
+      const stored = await putImmutableJsonArtifact(
+        c.env.ARTIFACTS_BUCKET,
+        workItemId,
+        "checkpoint",
+        input.artifactPayload
+      );
+      artifactR2Key = stored.key;
+    }
+
+    const stub = c.env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+    const result = await stub.saveCheckpoint({
+      workItemId,
+      actorId: actor.id,
+      fencingToken: input.fencingToken,
+      summary: input.summary,
+      decisions: input.decisions,
+      filesTouched: input.filesTouched,
+      gitBranch: input.gitBranch,
+      gitHeadSha: input.gitHeadSha,
+      nextStep: input.nextStep,
+      turnsUsedDelta: input.turnsUsedDelta,
+      costUsdDelta: input.costUsdDelta,
+      artifactR2Key,
+    });
+    return c.json(result);
+  });
+
+  app.post("/api/v1/work-items/:id/submit-review", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "tasks:write");
+    const workItemId = c.req.param("id");
+    const input = await parseJsonBody(c.req.raw, SubmitForReviewInputSchema);
+    const workItem = await getWorkItemById(c.env.DB, workItemId);
+
+    let verificationR2Key: string | null = null;
+    const combinedFiles = new Set<string>(input.filesChanged ?? []);
+
+    if (input.verificationPacket) {
+      for (const file of input.verificationPacket.filesChanged) {
+        combinedFiles.add(file);
+      }
+      const packet: VerificationPacket = {
+        workItemId: workItem.id,
+        itemKey: workItem.itemKey,
+        actorId: actor.id,
+        fencingToken: input.fencingToken,
+        summary: input.verificationPacket.summary,
+        testsRun: input.verificationPacket.testsRun,
+        filesChanged: input.verificationPacket.filesChanged,
+        diffSummary: input.verificationPacket.diffSummary,
+        artifacts: input.verificationPacket.artifacts,
+        createdAt: new Date().toISOString(),
+      };
+      const stored = await putImmutableJsonArtifact(
+        c.env.ARTIFACTS_BUCKET,
+        workItem.id,
+        "verification",
+        packet
+      );
+      verificationR2Key = stored.key;
+    }
+
+    const stub = c.env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+    const result = await stub.submitForReview({
+      workItemId,
+      actorId: actor.id,
+      fencingToken: input.fencingToken,
+      summary: input.summary,
+      filesChanged: [...combinedFiles],
+      verificationR2Key,
+      pullRequest: input.pullRequest,
+    });
+    return c.json({
+      ...result,
+      verificationR2Key,
+    });
+  });
+
+  app.post("/api/v1/work-items/:id/review-findings", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "reviews:write");
+    const workItemId = c.req.param("id");
+    const input = await parseJsonBody(c.req.raw, RecordReviewFindingInputSchema);
+    const workItem = await getWorkItemById(c.env.DB, workItemId);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+    const result = await stub.recordReviewFinding({
+      workItemId,
+      actorId: actor.id,
+      actorRole: actor.role,
+      verdict: input.verdict,
+      filePath: input.filePath,
+      lineNumber: input.lineNumber,
+      severity: input.severity,
+      body: input.body,
+    });
+    return c.json(result, 201);
+  });
+
+  app.post("/api/v1/work-items/:id/request-approval", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "approvals:request");
+    const workItemId = c.req.param("id");
+    const input = await parseJsonBody(c.req.raw, RequestHumanApprovalInputSchema);
+    const workItem = await getWorkItemById(c.env.DB, workItemId);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+    const result = await stub.requestHumanApproval({
+      workItemId,
+      actorId: actor.id,
+      fencingToken: input.fencingToken,
+      gateType: input.gateType,
+      reason: input.reason,
+    });
+    return c.json(result, 201);
+  });
+
+  app.post("/api/v1/work-items/:id/block", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "tasks:write");
+    const workItemId = c.req.param("id");
+    const input = await parseJsonBody(c.req.raw, DeclareBlockerInputSchema);
+    const workItem = await getWorkItemById(c.env.DB, workItemId);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+    const result = await stub.declareBlocker({
+      workItemId,
+      actorId: actor.id,
+      fencingToken: input.fencingToken,
+      reason: input.reason,
+    });
+    return c.json(result);
+  });
+
+  app.post("/api/v1/work-items/:id/reset-quarantine", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "approvals:decide");
+    const workItemId = c.req.param("id");
+    const input = await parseOptionalJsonBody(c.req.raw, ResetQuarantineInputSchema);
+    const workItem = await getWorkItemById(c.env.DB, workItemId);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+    const result = await stub.resetQuarantine({
+      workItemId,
+      actorId: actor.id,
+      actorRole: actor.role,
+      budgetOverride: input.budgetOverride,
+    });
+    return c.json(result);
+  });
+
+  app.post("/api/v1/approval-gates/:gateId/decide", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "approvals:decide");
+    const gateId = c.req.param("gateId");
+    const input = await parseJsonBody(c.req.raw, DecideApprovalGateInputSchema);
+    const { projectId } = await getApprovalGateWithProject(c.env.DB, gateId);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(projectId);
+    const result = await stub.decideApprovalGate({
+      gateId,
+      actorId: actor.id,
+      actorRole: actor.role,
+      decision: input.decision,
+      decisionNote: input.decisionNote,
+    });
+    return c.json(result);
+  });
+
+  app.get("/api/v1/artifacts/*", async (c) => {
+    requireScope(c.get("actor"), "artifacts:read");
+    const rawKey = c.req.path.replace(/^\/api\/v1\/artifacts\//, "");
+    const object = await getArtifactObject(c.env.ARTIFACTS_BUCKET, rawKey);
+    if (!object) {
+      throw new DomainError("NOT_FOUND", `Artifact '${rawKey}' not found`);
+    }
+    const headers = new Headers();
+    object.writeHttpMetadata(headers);
+    if (!headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json; charset=utf-8");
+    }
+    headers.set("ETag", object.httpEtag);
+    headers.set("Cache-Control", "public, max-age=31536000, immutable");
+    return new Response(object.body, {
+      status: 200,
+      headers,
+    });
+  });
+
+  app.get("/ws/projects/:projectId", async (c) => {
+    requireScope(c.get("actor"), "tasks:read");
+    const projectId = c.req.param("projectId");
+    await getProjectById(c.env.DB, projectId);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(projectId);
+    return stub.fetch(c.req.raw);
+  });
+
+  app.all("/api/*", (c) => {
+    return c.json(
+      {
+        error: {
+          code: "NOT_FOUND",
+          message: "API route not found",
+        },
+      },
+      404
+    );
+  });
+
+  app.all("*", (c) => {
+    return c.env.ASSETS.fetch(c.req.raw);
+  });
+
+  return app;
+}
