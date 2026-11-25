@@ -20,6 +20,7 @@ import {
   WorkItemTypeSchema,
 } from "../domain/schemas";
 import type { AuthenticatedActor, VerificationPacket } from "../domain/types";
+import { handleGitHubWebhook } from "../github/webhook";
 import { DomainError, parseDomainError } from "../lib/errors";
 import { logError } from "../lib/logger";
 import { handleMcpRequest } from "../mcp/server";
@@ -151,6 +152,22 @@ export function createApp(): Hono<AppBindings> {
   app.all("/mcp", async (c) => {
     const actor = await authenticateRequest(c.req.raw, c.env);
     return handleMcpRequest(c.req.raw, c.env, actor);
+  });
+
+  app.post("/webhooks/github", (c) => {
+    return handleGitHubWebhook(c.req.raw, c.env);
+  });
+
+  app.all("/webhooks/*", (c) => {
+    return c.json(
+      {
+        error: {
+          code: "NOT_FOUND",
+          message: "Webhook route not found",
+        },
+      },
+      404
+    );
   });
 
   app.get("/api/v1/me", (c) => {

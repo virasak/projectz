@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { WorkItemBudget } from "./types";
+import type { GitHubQueueMessage, WorkItemBudget } from "./types";
 
 export const DEFAULT_WORK_ITEM_BUDGET: WorkItemBudget = {
   maxAttempts: 3,
@@ -496,3 +496,86 @@ export const ActorRowSchema = z.object({
   is_active: z.number(),
   created_at: z.string(),
 });
+
+export const PullRequestQueueMessageSchema = z.object({
+  kind: z.literal("pull_request_event"),
+  deliveryId: z.string().min(1),
+  installationId: z.number().int().nonnegative(),
+  owner: z.string().min(1),
+  repo: z.string().min(1),
+  prNumber: z.number().int().positive(),
+  action: z.string().min(1),
+  merged: z.boolean(),
+  mergedAt: z.string().nullable().optional(),
+  headSha: z.string().min(1),
+  branchName: z.string().min(1),
+  prUrl: z.string().min(1),
+  prState: z.enum(["open", "closed", "merged"]),
+  prBody: z.string().nullable().optional(),
+});
+
+export const CheckRunQueueMessageSchema = z.object({
+  kind: z.literal("check_run_event"),
+  deliveryId: z.string().min(1),
+  installationId: z.number().int().nonnegative(),
+  owner: z.string().min(1),
+  repo: z.string().min(1),
+  action: z.string().min(1).optional(),
+  headSha: z.string().min(1),
+  conclusion: z.string().nullable(),
+  status: z.string().min(1),
+  prNumbers: z.array(z.number().int().positive()).optional(),
+  checkName: z.string().optional(),
+  detailsUrl: z.string().nullable().optional(),
+});
+
+export const CheckSuiteQueueMessageSchema = z.object({
+  kind: z.literal("check_suite_event"),
+  deliveryId: z.string().min(1),
+  installationId: z.number().int().nonnegative(),
+  owner: z.string().min(1),
+  repo: z.string().min(1),
+  action: z.string().min(1).optional(),
+  headSha: z.string().min(1),
+  conclusion: z.string().nullable(),
+  status: z.string().min(1),
+  prNumbers: z.array(z.number().int().positive()).optional(),
+  appName: z.string().nullable().optional(),
+});
+
+export const PullRequestReviewQueueMessageSchema = z.object({
+  kind: z.literal("pull_request_review_event"),
+  deliveryId: z.string().min(1),
+  installationId: z.number().int().nonnegative(),
+  owner: z.string().min(1),
+  repo: z.string().min(1),
+  prNumber: z.number().int().positive(),
+  action: z.string().min(1),
+  reviewState: z.string().min(1),
+  authorLogin: z.string().min(1),
+  body: z.string(),
+  submittedAt: z.string().min(1),
+});
+
+export const IssueCommentQueueMessageSchema = z.object({
+  kind: z.literal("issue_comment_event"),
+  deliveryId: z.string().min(1),
+  installationId: z.number().int().nonnegative(),
+  owner: z.string().min(1),
+  repo: z.string().min(1),
+  prNumber: z.number().int().positive(),
+  authorLogin: z.string().min(1),
+  body: z.string(),
+  createdAt: z.string().min(1),
+});
+
+export const GitHubQueueMessageSchema: z.ZodType<GitHubQueueMessage> = z.discriminatedUnion(
+  "kind",
+  [
+    PullRequestQueueMessageSchema,
+    CheckRunQueueMessageSchema,
+    CheckSuiteQueueMessageSchema,
+    PullRequestReviewQueueMessageSchema,
+    IssueCommentQueueMessageSchema,
+  ]
+);

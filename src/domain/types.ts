@@ -304,10 +304,12 @@ export type GitHubQueueMessage =
       prNumber: number;
       action: string;
       merged: boolean;
+      mergedAt?: string | null;
       headSha: string;
       branchName: string;
       prUrl: string;
       prState: "open" | "closed" | "merged";
+      prBody?: string | null;
     }
   | {
       kind: "check_run_event";
@@ -315,9 +317,39 @@ export type GitHubQueueMessage =
       installationId: number;
       owner: string;
       repo: string;
+      action?: string;
       headSha: string;
       conclusion: string | null;
       status: string;
+      prNumbers?: number[];
+      checkName?: string;
+      detailsUrl?: string | null;
+    }
+  | {
+      kind: "check_suite_event";
+      deliveryId: string;
+      installationId: number;
+      owner: string;
+      repo: string;
+      action?: string;
+      headSha: string;
+      conclusion: string | null;
+      status: string;
+      prNumbers?: number[];
+      appName?: string | null;
+    }
+  | {
+      kind: "pull_request_review_event";
+      deliveryId: string;
+      installationId: number;
+      owner: string;
+      repo: string;
+      prNumber: number;
+      action: string;
+      reviewState: string;
+      authorLogin: string;
+      body: string;
+      submittedAt: string;
     }
   | {
       kind: "issue_comment_event";
