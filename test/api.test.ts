@@ -496,5 +496,233 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
       ctx
     );
     expect(expiredRes.status).toBe(401);
+
+    const prodConfigRes = await app.fetch(
+      new Request("https://example.com/api/v1/config"),
+      testEnv,
+      ctx
+    );
+    expect(prodConfigRes.status).toBe(200);
+    expect(await prodConfigRes.json()).toEqual({ devMode: false });
+
+    const prodSeedUnauthRes = await app.fetch(
+      new Request("https://example.com/api/v1/dev/seed", { method: "POST" }),
+      testEnv,
+      ctx
+    );
+    expect(prodSeedUnauthRes.status).toBe(404);
+    expect(await prodSeedUnauthRes.json()).toEqual({
+      error: { code: "NOT_FOUND", message: "Not found" },
+    });
+
+    const prodSeedAuthRes = await app.fetch(
+      new Request("https://example.com/api/v1/dev/seed", {
+        method: "POST",
+        headers: { "Cf-Access-Jwt-Assertion": jwt },
+      }),
+      testEnv,
+      ctx
+    );
+    expect(prodSeedAuthRes.status).toBe(404);
+  });
+
+  it("seeds demo project idempotently when DEV_BYPASS_AUTH is true and returns rich detail", async () => {
+    const configRes = await SELF.fetch("https://example.com/api/v1/config");
+    expect(configRes.status).toBe(200);
+    expect(await configRes.json()).toEqual({ devMode: true });
+
+    const meRes = await SELF.fetch("https://example.com/api/v1/me");
+    expect(meRes.status).toBe(200);
+    const meBody = await parseJsonResponse(
+      meRes,
+      z.object({
+        devBypassAuth: z.boolean(),
+        actor: z.object({ id: z.string() }),
+      })
+    );
+    expect(meBody.devBypassAuth).toBe(true);
+
+    const seedRes1 = await SELF.fetch("https://example.com/api/v1/dev/seed", {
+      method: "POST",
+    });
+    expect(seedRes1.status).toBe(200);
+    const seed1 = await parseJsonResponse(
+      seedRes1,
+      z.object({
+        ok: z.literal(true),
+        seeded: z.boolean(),
+        projectId: z.string(),
+      })
+    );
+    expect(seed1.seeded).toBe(true);
+
+    const seedRes2 = await SELF.fetch("https://example.com/api/v1/dev/seed", {
+      method: "POST",
+    });
+    expect(seedRes2.status).toBe(200);
+    const seed2 = await parseJsonResponse(
+      seedRes2,
+      z.object({
+        ok: z.literal(true),
+        seeded: z.boolean(),
+        projectId: z.string(),
+      })
+    );
+    expect(seed2.seeded).toBe(false);
+    expect(seed2.projectId).toBe(seed1.projectId);
+
+    const [reposRes, boardRes, dagRes, inboxRes, telemetryRes] = await Promise.all([
+      SELF.fetch(`https://example.com/api/v1/projects/${seed1.projectId}/repositories`),
+      SELF.fetch(`https://example.com/api/v1/projects/${seed1.projectId}/board`),
+      SELF.fetch(`https://example.com/api/v1/projects/${seed1.projectId}/dag`),
+      SELF.fetch(`https://example.com/api/v1/projects/${seed1.projectId}/inbox`),
+      SELF.fetch(`https://example.com/api/v1/projects/${seed1.projectId}/telemetry`),
+    ]);
+    expect(reposRes.status).toBe(200);
+    const reposBody = await parseJsonResponse(
+      reposRes,
+      z.object({
+        repositories: z.array(
+          z.object({
+            githubOwner: z.string(),
+            githubRepo: z.string(),
+            installationId: z.number(),
+            autoMergeEnabled: z.boolean(),
+          })
+        ),
+      })
+    );
+    expect(reposBody.repositories).toHaveLength(1);
+    expect(reposBody.repositories[0]?.githubOwner).toBe("acme");
+    expect(reposBody.repositories[0]?.githubRepo).toBe("agent-pm");
+    expect(reposBody.repositories[0]?.installationId).toBe(42001);
+
+    const boardBody = await parseJsonResponse(
+      boardRes,
+      z.object({
+        items: z.array(
+          z.object({
+            id: z.string(),
+            itemKey: z.string(),
+            status: z.string(),
+            activeLeaseActorId: z.string().nullable(),
+          })
+        ),
+      })
+    );
+    expect(boardBody.items).toHaveLength(8);
+    const byKey = new Map(boardBody.items.map((item) => [item.itemKey, item]));
+    expect(byKey.get("CORE-1")?.status).toBe("done");
+    expect(byKey.get("CORE-2")?.status).toBe("awaiting_human_approval");
+    expect(byKey.get("CORE-3")?.status).toBe("in_review");
+    expect(byKey.get("CORE-4")?.status).toBe("in_progress");
+    expect(byKey.get("CORE-4")?.activeLeaseActorId).toBe("builder-alpha");
+    expect(byKey.get("CORE-5")?.status).toBe("leased");
+    expect(byKey.get("CORE-5")?.activeLeaseActorId).toBe("builder-beta");
+    expect(byKey.get("CORE-6")?.status).toBe("blocked");
+    expect(byKey.get("CORE-7")?.status).toBe("blocked");
+    expect(byKey.get("CORE-8")?.status).toBe("quarantined");
+
+    const core2 = byKey.get("CORE-2");
+    const core8 = byKey.get("CORE-8");
+    expect(core2).toBeDefined();
+    expect(core8).toBeDefined();
+    if (!core2 || !core8) {
+      throw new Error("Expected CORE-2 and CORE-8");
+    }
+
+    const core2DetailRes = await SELF.fetch(`https://example.com/api/v1/work-items/${core2.id}`);
+    expect(core2DetailRes.status).toBe(200);
+    const core2Detail = await parseJsonResponse(
+      core2DetailRes,
+      z.object({
+        pullRequests: z.array(
+          z.object({
+            prNumber: z.number(),
+            verificationR2Key: z.string().nullable(),
+          })
+        ),
+        reviewFindings: z.array(
+          z.object({
+            filePath: z.string().nullable(),
+            lineNumber: z.number().nullable(),
+          })
+        ),
+        approvalGates: z.array(
+          z.object({
+            gateType: z.string(),
+            status: z.string(),
+          })
+        ),
+      })
+    );
+    expect(core2Detail.pullRequests[0]?.prNumber).toBe(101);
+    const packetKey = core2Detail.pullRequests[0]?.verificationR2Key;
+    expect(packetKey).toBeTruthy();
+    if (packetKey) {
+      const packetRes = await SELF.fetch(
+        `https://example.com/api/v1/artifacts/${encodeURIComponent(packetKey)}`
+      );
+      expect(packetRes.status).toBe(200);
+    }
+    expect(core2Detail.reviewFindings[0]?.filePath).toBe("src/auth/jwt.ts");
+    expect(core2Detail.reviewFindings[0]?.lineNumber).toBe(48);
+    expect(core2Detail.approvalGates[0]?.gateType).toBe("trust_boundary");
+    expect(core2Detail.approvalGates[0]?.status).toBe("pending");
+
+    const core8DetailRes = await SELF.fetch(`https://example.com/api/v1/work-items/${core8.id}`);
+    expect(core8DetailRes.status).toBe(200);
+    const core8Detail = await parseJsonResponse(
+      core8DetailRes,
+      z.object({
+        checkpoints: z.array(
+          z.object({
+            turnsUsedDelta: z.number(),
+            costUsdDelta: z.number(),
+          })
+        ),
+      })
+    );
+    expect(core8Detail.checkpoints).toHaveLength(2);
+
+    const dagBody = await parseJsonResponse(
+      dagRes,
+      z.object({
+        edges: z.array(z.object({ blockerId: z.string(), blockedId: z.string() })),
+      })
+    );
+    expect(dagBody.edges).toHaveLength(5);
+
+    const inboxBody = await parseJsonResponse(
+      inboxRes,
+      z.object({
+        pendingGates: z.array(z.object({ itemKey: z.string() })),
+        quarantinedItems: z.array(z.object({ itemKey: z.string() })),
+      })
+    );
+    expect(inboxBody.pendingGates.map((g) => g.itemKey)).toEqual(["CORE-2"]);
+    expect(inboxBody.quarantinedItems.map((i) => i.itemKey)).toEqual(["CORE-8"]);
+
+    const telemetryBody = await parseJsonResponse(
+      telemetryRes,
+      z.object({
+        actorRoleBreakdown: z.array(z.object({ role: z.string(), actorCount: z.number() })),
+        items: z.array(z.object({ id: z.string() })),
+      })
+    );
+    expect(telemetryBody.actorRoleBreakdown).toHaveLength(4);
+    expect(telemetryBody.items).toHaveLength(8);
+
+    const resetRes = await SELF.fetch(
+      `https://example.com/api/v1/work-items/${core8.id}/reset-quarantine`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          budgetOverride: { maxAgentTurns: 60, maxCostUsd: 5.0 },
+        }),
+      }
+    );
+    expect(resetRes.status).toBe(200);
   });
 });

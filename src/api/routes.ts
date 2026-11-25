@@ -25,6 +25,7 @@ import { DomainError, parseDomainError } from "../lib/errors";
 import { logError } from "../lib/logger";
 import { handleMcpRequest } from "../mcp/server";
 import { getArtifactObject } from "../services/artifacts";
+import { seedDemoData } from "../services/dev-seed";
 import {
   addProjectRepository,
   buildTaskContext,
@@ -37,7 +38,9 @@ import {
   getProjectDag,
   getProjectTelemetry,
   getWorkItemById,
+  getWorkItemDetail,
   listActors,
+  listProjectRepositories,
   listProjects,
   listReadyTasks,
   listWorkItems,
@@ -133,10 +136,27 @@ export function createApp(): Hono<AppBindings> {
     });
   });
 
+  app.get("/api/v1/config", (c) => {
+    return c.json({
+      devMode: c.env.DEV_BYPASS_AUTH === "true",
+    });
+  });
+
   app.use("/api/v1/*", async (c, next) => {
-    if (c.req.path === "/api/v1/health") {
+    if (c.req.path === "/api/v1/health" || c.req.path === "/api/v1/config") {
       await next();
       return;
+    }
+    if (c.req.path.startsWith("/api/v1/dev/") && c.env.DEV_BYPASS_AUTH !== "true") {
+      return c.json(
+        {
+          error: {
+            code: "NOT_FOUND",
+            message: "Not found",
+          },
+        },
+        404
+      );
     }
     const actor = await authenticateRequest(c.req.raw, c.env);
     c.set("actor", actor);
@@ -171,7 +191,27 @@ export function createApp(): Hono<AppBindings> {
   });
 
   app.get("/api/v1/me", (c) => {
-    return c.json({ actor: c.get("actor") });
+    return c.json({
+      actor: c.get("actor"),
+      devBypassAuth: c.env.DEV_BYPASS_AUTH === "true",
+    });
+  });
+
+  app.post("/api/v1/dev/seed", async (c) => {
+    if (c.env.DEV_BYPASS_AUTH !== "true") {
+      return c.json(
+        {
+          error: {
+            code: "NOT_FOUND",
+            message: "Not found",
+          },
+        },
+        404
+      );
+    }
+    requireScope(c.get("actor"), "projects:write");
+    const result = await seedDemoData(c.env);
+    return c.json(result);
   });
 
   app.get("/api/v1/projects", async (c) => {
@@ -185,6 +225,15 @@ export function createApp(): Hono<AppBindings> {
     const input = await parseJsonBody(c.req.raw, CreateProjectInputSchema);
     const project = await createProject(c.env.DB, input);
     return c.json({ project }, 201);
+  });
+
+  app.get("/api/v1/projects/:projectId/repositories", async (c) => {
+    requireScope(c.get("actor"), "projects:read");
+    const repositories = await listProjectRepositories(
+      c.env.DB,
+      c.req.param("projectId")
+    );
+    return c.json({ repositories });
   });
 
   app.post("/api/v1/projects/:projectId/repositories", async (c) => {
@@ -283,6 +332,16 @@ export function createApp(): Hono<AppBindings> {
     requireScope(c.get("actor"), "tasks:read");
     const telemetry = await getProjectTelemetry(c.env.DB, c.req.param("projectId"));
     return c.json(telemetry);
+  });
+
+  app.get("/api/v1/work-items/:id", async (c) => {
+    requireScope(c.get("actor"), "tasks:read");
+    const detail = await getWorkItemDetail(
+      c.env.DB,
+      c.req.param("id"),
+      c.env.ARTIFACTS_BUCKET
+    );
+    return c.json(detail);
   });
 
   app.get("/api/v1/work-items/:id/context", async (c) => {
