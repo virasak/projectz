@@ -20,6 +20,7 @@ import type {
   ReviewFinding,
   ReviewSeverity,
   ReviewVerdict,
+  VerificationPacket,
   WorkItemBudget,
   WorkItemRecord,
   WorkItemStatus,
@@ -28,6 +29,10 @@ import type {
 import { generateUlid } from "../domain/ulid";
 import { DomainError } from "../lib/errors";
 import { dispatchOptionalWebhook } from "../services/alerts";
+import {
+  putImmutableJsonArtifact,
+  putImmutableJsonStringArtifact,
+} from "../services/artifacts";
 
 const DoWorkItemRowSchema = z.object({
   work_item_id: z.string(),
@@ -63,6 +68,18 @@ const CounterRowSchema = z.object({
 
 const MinExpiryRowSchema = z.object({
   next_expiry: z.number().nullable(),
+});
+
+const BlockedIdRowSchema = z.object({
+  blocked_id: z.string(),
+});
+
+const ProjectGlobsRowSchema = z.object({
+  trust_boundary_globs_json: z.string(),
+});
+
+const CountRowSchema = z.object({
+  cnt: z.number(),
 });
 
 const GateLookupSchema = z.object({
@@ -131,7 +148,13 @@ export interface SaveCheckpointInput {
   turnsUsedDelta?: number;
   costUsdDelta?: number;
   artifactR2Key?: string | null;
+  artifactPayloadJson?: string;
 }
+
+export type VerificationPacketInput = Omit<
+  VerificationPacket,
+  "workItemId" | "itemKey" | "actorId" | "fencingToken" | "createdAt"
+>;
 
 export interface SubmitForReviewInput {
   workItemId: string;
@@ -140,6 +163,7 @@ export interface SubmitForReviewInput {
   summary: string;
   filesChanged?: string[];
   verificationR2Key?: string | null;
+  verificationPacket?: VerificationPacketInput;
   pullRequest?: {
     repoId: string;
     prNumber: number;
@@ -234,7 +258,15 @@ function parseGlobs(globsJson: string): string[] {
   return StringArraySchema.parse(JSON.parse(globsJson));
 }
 
+function roundMicroUsd(value: number): number {
+  return Math.round(value * 1_000_000) / 1_000_000;
+}
+
 export class ProjectCoordinatorDO extends DurableObject<Env> {
+  private d1Queue: Promise<void> = Promise.resolve();
+  private alarmQueue: Promise<void> = Promise.resolve();
+  private gateDecisionQueue: Promise<void> = Promise.resolve();
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
@@ -315,18 +347,94 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     return `${projectKey.toUpperCase()}-${next}`;
   }
 
-  private async rescheduleAlarm(): Promise<void> {
-    const row = this.ctx.storage.sql
-      .exec(
-        "SELECT MIN(lease_expires_at) AS next_expiry FROM work_item_state WHERE lease_expires_at IS NOT NULL"
-      )
-      .one();
-    const parsed = MinExpiryRowSchema.parse(row);
-    if (parsed.next_expiry !== null) {
-      await this.ctx.storage.setAlarm(parsed.next_expiry);
-    } else {
-      await this.ctx.storage.deleteAlarm();
+  private enqueueD1Sync<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.d1Queue.then(fn, fn);
+    this.d1Queue = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  private enqueueGateDecision<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.gateDecisionQueue.then(fn, fn);
+    this.gateDecisionQueue = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  private assertActiveLeaseSync(
+    row: DoWorkItemRow,
+    actorId: string,
+    fencingToken: number | undefined,
+    nowMs: number
+  ): void {
+    if (
+      fencingToken === undefined ||
+      row.active_fencing_token !== fencingToken ||
+      row.lease_expires_at === null ||
+      row.lease_expires_at <= nowMs
+    ) {
+      throw new DomainError("STALE_FENCING_TOKEN", "Stale or expired fencing token");
     }
+    if (row.active_lease_actor_id !== actorId) {
+      throw new DomainError("FORBIDDEN", "Lease is held by a different actor");
+    }
+  }
+
+  private assertCheckpointOrSubmitReadySync(
+    row: DoWorkItemRow,
+    actorId: string,
+    fencingToken: number,
+    nowMs: number,
+    actionLabel: string
+  ): void {
+    if (row.status !== "leased" && row.status !== "in_progress") {
+      throw new DomainError(
+        "INVALID_TRANSITION",
+        `Cannot ${actionLabel} when work item is '${row.status}'`
+      );
+    }
+    this.assertActiveLeaseSync(row, actorId, fencingToken, nowMs);
+  }
+
+  private supersedePendingGatesStatement(
+    workItemId: string,
+    actorId: string,
+    reason: string,
+    decidedAt: string
+  ): D1PreparedStatement {
+    return this.env.DB.prepare(
+      `UPDATE approval_gates
+       SET status = 'rejected',
+           decided_by = ?,
+           decision_note = ?,
+           decided_at = ?
+       WHERE work_item_id = ? AND status = 'pending'`
+    ).bind(actorId, reason, decidedAt, workItemId);
+  }
+
+  private rescheduleAlarm(): Promise<void> {
+    const run = this.alarmQueue.then(async () => {
+      const row = this.ctx.storage.sql
+        .exec(
+          "SELECT MIN(lease_expires_at) AS next_expiry FROM work_item_state WHERE lease_expires_at IS NOT NULL AND status IN ('leased', 'in_progress')"
+        )
+        .one();
+      const parsed = MinExpiryRowSchema.parse(row);
+      if (parsed.next_expiry !== null) {
+        await this.ctx.storage.setAlarm(parsed.next_expiry);
+      } else {
+        await this.ctx.storage.deleteAlarm();
+      }
+    });
+    this.alarmQueue = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
   }
 
   private broadcast(event: BoardEvent): void {
@@ -341,17 +449,19 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
   }
 
   private scheduleAlertWebhook(payload: Record<string, unknown>): void {
-    if (!this.env.ALERT_WEBHOOK_URL) {
+    const url = this.env.ALERT_WEBHOOK_URL?.trim();
+    if (!url) {
       return;
     }
-    this.ctx.waitUntil(dispatchOptionalWebhook(this.env.ALERT_WEBHOOK_URL, payload));
+    this.ctx.waitUntil(dispatchOptionalWebhook(url, payload));
   }
 
   private scheduleReadyWebhook(payload: Record<string, unknown>): void {
-    if (!this.env.READY_TASK_WEBHOOK_URL) {
+    const url = this.env.READY_TASK_WEBHOOK_URL?.trim();
+    if (!url) {
       return;
     }
-    this.ctx.waitUntil(dispatchOptionalWebhook(this.env.READY_TASK_WEBHOOK_URL, payload));
+    this.ctx.waitUntil(dispatchOptionalWebhook(url, payload));
   }
 
   private async resolveActorRole(
@@ -512,7 +622,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       );
     }
 
-    await this.env.DB.batch(statements);
+    await this.enqueueD1Sync(() => this.env.DB.batch(statements));
 
     this.broadcast({
       kind: "work_item_created",
@@ -635,7 +745,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         ).bind(txResult.blockedStatus, nowIso, blockedId)
       );
     }
-    await this.env.DB.batch(statements);
+    await this.enqueueD1Sync(() => this.env.DB.batch(statements));
 
     this.broadcast({
       kind: "dependency_updated",
@@ -747,7 +857,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         ).bind(txResult.status, nowIso, blockedId)
       );
     }
-    await this.env.DB.batch(statements);
+    await this.enqueueD1Sync(() => this.env.DB.batch(statements));
 
     this.broadcast({
       kind: "dependency_updated",
@@ -790,19 +900,27 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
     const txResult = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
-
-      if (
+      const isActiveLease =
         row.active_lease_actor_id !== null &&
         row.lease_expires_at !== null &&
-        row.lease_expires_at > nowMs
-      ) {
+        row.lease_expires_at > nowMs;
+
+      if (isActiveLease) {
         throw new DomainError(
           "CONFLICT",
           `Work item '${input.workItemId}' already has an active lease`
         );
       }
 
-      if (row.status !== "ready" && row.status !== "changes_requested") {
+      const isExpiredActiveStatus =
+        (row.status === "leased" || row.status === "in_progress") &&
+        (row.lease_expires_at === null || row.lease_expires_at <= nowMs);
+
+      if (
+        row.status !== "ready" &&
+        row.status !== "changes_requested" &&
+        !isExpiredActiveStatus
+      ) {
         throw new DomainError(
           "CONFLICT",
           `Work item '${input.workItemId}' is in status '${row.status}' and cannot be claimed`
@@ -827,7 +945,31 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       }
 
       const budget = parseBudget(row.budget_json);
-      if (row.attempts_used >= budget.maxAttempts) {
+      const nextAttempts = isExpiredActiveStatus ? row.attempts_used + 1 : row.attempts_used;
+
+      if (nextAttempts >= budget.maxAttempts) {
+        if (isExpiredActiveStatus) {
+          this.ctx.storage.sql.exec(
+            `UPDATE work_item_state
+             SET status = 'quarantined',
+                 attempts_used = ?,
+                 active_lease_actor_id = NULL,
+                 lease_expires_at = NULL,
+                 updated_at = ?
+             WHERE work_item_id = ?`,
+            nextAttempts,
+            nowIso,
+            input.workItemId
+          );
+          return {
+            outcome: "quarantined" as const,
+            projectId: row.project_id,
+            itemKey: row.item_key,
+            expiredFencingToken: row.active_fencing_token,
+            nextAttempts,
+            maxAttempts: budget.maxAttempts,
+          };
+        }
         throw new DomainError(
           "BUDGET_EXCEEDED",
           `Work item '${input.workItemId}' reached max attempts (${budget.maxAttempts})`
@@ -838,11 +980,13 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       this.ctx.storage.sql.exec(
         `UPDATE work_item_state
          SET status = 'leased',
+             attempts_used = ?,
              active_lease_actor_id = ?,
              active_fencing_token = ?,
              lease_expires_at = ?,
              updated_at = ?
          WHERE work_item_id = ?`,
+        nextAttempts,
         input.actorId,
         fencingToken,
         expiresMs,
@@ -854,25 +998,89 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       const recommendedBranch = `${branchPrefix}/${row.item_key.toLowerCase()}`;
 
       return {
+        outcome: "claimed" as const,
+        expiredInline: isExpiredActiveStatus,
+        expiredFencingToken: row.active_fencing_token,
+        nextAttempts,
         projectId: row.project_id,
         fencingToken,
         recommendedBranch,
       };
     });
 
-    await this.env.DB.prepare(
-      `UPDATE work_items
-       SET status = 'leased',
-           active_lease_actor_id = ?,
-           active_fencing_token = ?,
-           lease_expires_at = ?,
-           updated_at = ?
-       WHERE id = ?`
-    )
-      .bind(input.actorId, txResult.fencingToken, expiresIso, nowIso, input.workItemId)
-      .run();
+    if (txResult.outcome === "quarantined") {
+      await this.enqueueD1Sync(() =>
+        this.env.DB.prepare(
+          `UPDATE work_items
+           SET status = 'quarantined',
+               attempts_used = ?,
+               active_lease_actor_id = NULL,
+               lease_expires_at = NULL,
+               updated_at = ?
+           WHERE id = ?`
+        )
+          .bind(txResult.nextAttempts, nowIso, input.workItemId)
+          .run()
+      );
+      await this.rescheduleAlarm();
+      this.broadcast({
+        kind: "lease_expired",
+        projectId: txResult.projectId,
+        workItemId: input.workItemId,
+        fencingToken: txResult.expiredFencingToken,
+        toStatus: "quarantined",
+        attemptsUsed: txResult.nextAttempts,
+        timestamp: nowIso,
+      });
+      this.scheduleAlertWebhook({
+        event: "work_item_quarantined",
+        projectId: txResult.projectId,
+        workItemId: input.workItemId,
+        itemKey: txResult.itemKey,
+        reason: `Lease expired and attempts_used (${txResult.nextAttempts}) reached max_attempts`,
+        timestamp: nowIso,
+      });
+      throw new DomainError(
+        "BUDGET_EXCEEDED",
+        `Work item '${input.workItemId}' reached max attempts (${txResult.maxAttempts})`
+      );
+    }
+
+    await this.enqueueD1Sync(() =>
+      this.env.DB.prepare(
+        `UPDATE work_items
+         SET status = 'leased',
+             attempts_used = ?,
+             active_lease_actor_id = ?,
+             active_fencing_token = ?,
+             lease_expires_at = ?,
+             updated_at = ?
+         WHERE id = ?`
+      )
+        .bind(
+          txResult.nextAttempts,
+          input.actorId,
+          txResult.fencingToken,
+          expiresIso,
+          nowIso,
+          input.workItemId
+        )
+        .run()
+    );
 
     await this.rescheduleAlarm();
+
+    if (txResult.expiredInline) {
+      this.broadcast({
+        kind: "lease_expired",
+        projectId: txResult.projectId,
+        workItemId: input.workItemId,
+        fencingToken: txResult.expiredFencingToken,
+        toStatus: "ready",
+        attemptsUsed: txResult.nextAttempts,
+        timestamp: nowIso,
+      });
+    }
 
     this.broadcast({
       kind: "lease_claimed",
@@ -909,15 +1117,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           `Work item '${input.workItemId}' has no renewable active lease in status '${row.status}'`
         );
       }
-      if (
-        row.active_fencing_token !== input.fencingToken ||
-        (row.lease_expires_at !== null && row.lease_expires_at <= nowMs)
-      ) {
-        throw new DomainError("STALE_FENCING_TOKEN", "Stale or expired fencing token");
-      }
-      if (row.active_lease_actor_id !== input.actorId) {
-        throw new DomainError("FORBIDDEN", "Lease is held by a different actor");
-      }
+      this.assertActiveLeaseSync(row, input.actorId, input.fencingToken, nowMs);
 
       this.ctx.storage.sql.exec(
         "UPDATE work_item_state SET lease_expires_at = ?, updated_at = ? WHERE work_item_id = ?",
@@ -928,11 +1128,13 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       return row.project_id;
     });
 
-    await this.env.DB.prepare(
-      "UPDATE work_items SET lease_expires_at = ?, updated_at = ? WHERE id = ?"
-    )
-      .bind(expiresIso, nowIso, input.workItemId)
-      .run();
+    await this.enqueueD1Sync(() =>
+      this.env.DB.prepare(
+        "UPDATE work_items SET lease_expires_at = ?, updated_at = ? WHERE id = ?"
+      )
+        .bind(expiresIso, nowIso, input.workItemId)
+        .run()
+    );
 
     await this.rescheduleAlarm();
 
@@ -957,35 +1159,53 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     status: WorkItemStatus;
     budgetExceeded: boolean;
   }> {
-    const nowMs = Date.now();
-    const nowIso = new Date(nowMs).toISOString();
-    const checkpointId = generateUlid(nowMs);
     const decisions = input.decisions ?? [];
     const filesTouched = input.filesTouched ?? [];
     const turnsUsedDelta = input.turnsUsedDelta ?? 0;
     const costUsdDelta = input.costUsdDelta ?? 0;
+    if (!Number.isInteger(turnsUsedDelta) || turnsUsedDelta < 0) {
+      throw new DomainError("BAD_REQUEST", "turnsUsedDelta must be a non-negative integer");
+    }
+    if (!Number.isFinite(costUsdDelta) || costUsdDelta < 0) {
+      throw new DomainError("BAD_REQUEST", "costUsdDelta must be a non-negative finite number");
+    }
+
+    let artifactR2Key = input.artifactR2Key ?? null;
+    if (!artifactR2Key && input.artifactPayloadJson !== undefined) {
+      const preRow = this.getWorkItemRowSync(input.workItemId);
+      this.assertCheckpointOrSubmitReadySync(
+        preRow,
+        input.actorId,
+        input.fencingToken,
+        Date.now(),
+        "save checkpoint"
+      );
+      const stored = await putImmutableJsonStringArtifact(
+        this.env.ARTIFACTS_BUCKET,
+        input.workItemId,
+        "checkpoint",
+        input.artifactPayloadJson
+      );
+      artifactR2Key = stored.key;
+    }
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const checkpointId = generateUlid(nowMs);
 
     const txResult = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
-      if (row.status !== "leased" && row.status !== "in_progress") {
-        throw new DomainError(
-          "INVALID_TRANSITION",
-          `Cannot save checkpoint when work item is '${row.status}'`
-        );
-      }
-      if (
-        row.active_fencing_token !== input.fencingToken ||
-        (row.lease_expires_at !== null && row.lease_expires_at <= nowMs)
-      ) {
-        throw new DomainError("STALE_FENCING_TOKEN", "Stale or expired fencing token");
-      }
-      if (row.active_lease_actor_id !== input.actorId) {
-        throw new DomainError("FORBIDDEN", "Lease is held by a different actor");
-      }
+      this.assertCheckpointOrSubmitReadySync(
+        row,
+        input.actorId,
+        input.fencingToken,
+        nowMs,
+        "save checkpoint"
+      );
 
       const budget = parseBudget(row.budget_json);
       const nextTurnsUsed = row.turns_used + turnsUsedDelta;
-      const nextCostUsdUsed = row.cost_usd_used + costUsdDelta;
+      const nextCostUsdUsed = roundMicroUsd(row.cost_usd_used + costUsdDelta);
       const budgetCheck = checkBudgetBreach(
         {
           attemptsUsed: row.attempts_used,
@@ -1034,48 +1254,50 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       };
     });
 
-    await this.env.DB.batch([
-      this.env.DB.prepare(
-        `INSERT INTO agent_checkpoints (
-          id, work_item_id, fencing_token, actor_id, summary, decisions_json,
-          files_touched_json, git_branch, git_head_sha, next_step,
-          turns_used_delta, cost_usd_delta, artifact_r2_key, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).bind(
-        checkpointId,
-        input.workItemId,
-        input.fencingToken,
-        input.actorId,
-        input.summary,
-        JSON.stringify(decisions),
-        JSON.stringify(filesTouched),
-        input.gitBranch ?? null,
-        input.gitHeadSha ?? null,
-        input.nextStep,
-        turnsUsedDelta,
-        costUsdDelta,
-        input.artifactR2Key ?? null,
-        nowIso
-      ),
-      this.env.DB.prepare(
-        `UPDATE work_items
-         SET status = ?,
-             turns_used = ?,
-             cost_usd_used = ?,
-             active_lease_actor_id = CASE WHEN ? = 'quarantined' THEN NULL ELSE active_lease_actor_id END,
-             lease_expires_at = CASE WHEN ? = 'quarantined' THEN NULL ELSE lease_expires_at END,
-             updated_at = ?
-         WHERE id = ?`
-      ).bind(
-        txResult.nextStatus,
-        txResult.nextTurnsUsed,
-        txResult.nextCostUsdUsed,
-        txResult.nextStatus,
-        txResult.nextStatus,
-        nowIso,
-        input.workItemId
-      ),
-    ]);
+    await this.enqueueD1Sync(() =>
+      this.env.DB.batch([
+        this.env.DB.prepare(
+          `INSERT INTO agent_checkpoints (
+            id, work_item_id, fencing_token, actor_id, summary, decisions_json,
+            files_touched_json, git_branch, git_head_sha, next_step,
+            turns_used_delta, cost_usd_delta, artifact_r2_key, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(
+          checkpointId,
+          input.workItemId,
+          input.fencingToken,
+          input.actorId,
+          input.summary,
+          JSON.stringify(decisions),
+          JSON.stringify(filesTouched),
+          input.gitBranch ?? null,
+          input.gitHeadSha ?? null,
+          input.nextStep,
+          turnsUsedDelta,
+          costUsdDelta,
+          artifactR2Key,
+          nowIso
+        ),
+        this.env.DB.prepare(
+          `UPDATE work_items
+           SET status = ?,
+               turns_used = ?,
+               cost_usd_used = ?,
+               active_lease_actor_id = CASE WHEN ? = 'quarantined' THEN NULL ELSE active_lease_actor_id END,
+               lease_expires_at = CASE WHEN ? = 'quarantined' THEN NULL ELSE lease_expires_at END,
+               updated_at = ?
+           WHERE id = ?`
+        ).bind(
+          txResult.nextStatus,
+          txResult.nextTurnsUsed,
+          txResult.nextCostUsdUsed,
+          txResult.nextStatus,
+          txResult.nextStatus,
+          nowIso,
+          input.workItemId
+        ),
+      ])
+    );
 
     if (txResult.budgetExceeded) {
       await this.rescheduleAlarm();
@@ -1125,7 +1347,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         nextStep: input.nextStep,
         turnsUsedDelta,
         costUsdDelta,
-        artifactR2Key: input.artifactR2Key ?? null,
+        artifactR2Key,
         createdAt: nowIso,
       },
       status: txResult.nextStatus,
@@ -1137,47 +1359,71 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     status: WorkItemStatus;
     approvalGateId: string | null;
     matchedTrustBoundaryFiles: string[];
+    verificationR2Key: string | null;
   }> {
+    const preRow = this.getWorkItemRowSync(input.workItemId);
+    this.assertCheckpointOrSubmitReadySync(
+      preRow,
+      input.actorId,
+      input.fencingToken,
+      Date.now(),
+      "submit review"
+    );
+
+    const combinedFiles = Array.from(
+      new Set([
+        ...(input.filesChanged ?? []),
+        ...(input.verificationPacket?.filesChanged ?? []),
+      ])
+    );
+
+    const projRow = await this.env.DB.prepare(
+      "SELECT trust_boundary_globs_json FROM projects WHERE id = ? LIMIT 1"
+    )
+      .bind(preRow.project_id)
+      .first();
+    const d1Globs = projRow
+      ? parseGlobs(ProjectGlobsRowSchema.parse(projRow).trust_boundary_globs_json)
+      : null;
+
+    let verificationR2Key = input.verificationR2Key ?? null;
+    if (!verificationR2Key && input.verificationPacket) {
+      const packet: VerificationPacket = {
+        workItemId: preRow.work_item_id,
+        itemKey: preRow.item_key,
+        actorId: input.actorId,
+        fencingToken: input.fencingToken,
+        summary: input.verificationPacket.summary,
+        testsRun: input.verificationPacket.testsRun,
+        filesChanged: combinedFiles,
+        diffSummary: input.verificationPacket.diffSummary,
+        artifacts: input.verificationPacket.artifacts,
+        createdAt: new Date().toISOString(),
+      };
+      const stored = await putImmutableJsonArtifact(
+        this.env.ARTIFACTS_BUCKET,
+        preRow.work_item_id,
+        "verification",
+        packet
+      );
+      verificationR2Key = stored.key;
+    }
+
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
-    const filesChanged = input.filesChanged ?? [];
-
-    const snapshotPre = this.ctx.storage.sql
-      .exec("SELECT project_id FROM work_item_state WHERE work_item_id = ? LIMIT 1", input.workItemId)
-      .toArray();
-    let d1Globs: string[] | null = null;
-    const preRow = snapshotPre[0];
-    if (preRow && typeof preRow === "object" && "project_id" in preRow && typeof preRow.project_id === "string") {
-      const proj = await this.env.DB.prepare(
-        "SELECT trust_boundary_globs_json FROM projects WHERE id = ? LIMIT 1"
-      )
-        .bind(preRow.project_id)
-        .first();
-      if (proj && typeof proj === "object" && "trust_boundary_globs_json" in proj && typeof proj.trust_boundary_globs_json === "string") {
-        d1Globs = parseGlobs(proj.trust_boundary_globs_json);
-      }
-    }
 
     const txResult = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
-      if (row.status !== "leased" && row.status !== "in_progress") {
-        throw new DomainError(
-          "INVALID_TRANSITION",
-          `Cannot submit review when work item is '${row.status}'`
-        );
-      }
-      if (
-        row.active_fencing_token !== input.fencingToken ||
-        (row.lease_expires_at !== null && row.lease_expires_at <= nowMs)
-      ) {
-        throw new DomainError("STALE_FENCING_TOKEN", "Stale or expired fencing token");
-      }
-      if (row.active_lease_actor_id !== input.actorId) {
-        throw new DomainError("FORBIDDEN", "Lease is held by a different actor");
-      }
+      this.assertCheckpointOrSubmitReadySync(
+        row,
+        input.actorId,
+        input.fencingToken,
+        nowMs,
+        "submit review"
+      );
 
       const globs = d1Globs ?? parseGlobs(row.trust_boundary_globs_json);
-      const matchedFiles = getTrustBoundaryMatches(filesChanged, globs);
+      const matchedFiles = getTrustBoundaryMatches(combinedFiles, globs);
       const nextStatus: WorkItemStatus =
         matchedFiles.length > 0 ? "awaiting_human_approval" : "in_review";
 
@@ -1241,7 +1487,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           input.pullRequest.branchName,
           input.pullRequest.headSha,
           input.pullRequest.ciStatus ?? "pending",
-          input.verificationR2Key ?? null,
+          verificationR2Key,
           nowIso
         )
       );
@@ -1264,7 +1510,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       );
     }
 
-    await this.env.DB.batch(statements);
+    await this.enqueueD1Sync(() => this.env.DB.batch(statements));
     await this.rescheduleAlarm();
 
     this.broadcast({
@@ -1284,6 +1530,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         itemKey: txResult.itemKey,
         gateId,
         matchedFiles: txResult.matchedFiles,
+        verificationR2Key,
         timestamp: nowIso,
       });
     }
@@ -1292,6 +1539,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       status: txResult.nextStatus,
       approvalGateId: gateId,
       matchedTrustBoundaryFiles: txResult.matchedFiles,
+      verificationR2Key,
     };
   }
 
@@ -1310,8 +1558,8 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
       if (
         effectiveRole !== "human" &&
-        row.last_builder_actor_id !== null &&
-        row.last_builder_actor_id === input.actorId
+        (row.last_builder_actor_id === input.actorId ||
+          row.active_lease_actor_id === input.actorId)
       ) {
         throw new DomainError(
           "ACTOR_SEPARATION_VIOLATION",
@@ -1358,12 +1606,13 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       return {
         projectId: row.project_id,
         itemKey: row.item_key,
+        fromStatus: row.status,
         nextStatus,
         nextFixRounds,
       };
     });
 
-    await this.env.DB.batch([
+    const statements: D1PreparedStatement[] = [
       this.env.DB.prepare(
         `INSERT INTO review_findings (
           id, work_item_id, actor_id, verdict, file_path, line_number,
@@ -1387,7 +1636,23 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
              updated_at = ?
          WHERE id = ?`
       ).bind(txResult.nextStatus, txResult.nextFixRounds, nowIso, input.workItemId),
-    ]);
+    ];
+
+    if (
+      txResult.fromStatus === "awaiting_human_approval" &&
+      (txResult.nextStatus === "changes_requested" || txResult.nextStatus === "quarantined")
+    ) {
+      statements.push(
+        this.supersedePendingGatesStatement(
+          input.workItemId,
+          input.actorId,
+          `Superseded by review verdict '${txResult.nextStatus}'`,
+          nowIso
+        )
+      );
+    }
+
+    await this.enqueueD1Sync(() => this.env.DB.batch(statements));
 
     this.broadcast({
       kind: "review_finding_recorded",
@@ -1450,16 +1715,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       }
 
       if (row.status === "leased" || row.status === "in_progress") {
-        if (
-          input.fencingToken === undefined ||
-          row.active_fencing_token !== input.fencingToken ||
-          (row.lease_expires_at !== null && row.lease_expires_at <= nowMs)
-        ) {
-          throw new DomainError("STALE_FENCING_TOKEN", "Stale or expired fencing token");
-        }
-        if (row.active_lease_actor_id !== input.actorId) {
-          throw new DomainError("FORBIDDEN", "Lease is held by a different actor");
-        }
+        this.assertActiveLeaseSync(row, input.actorId, input.fencingToken, nowMs);
       }
 
       this.ctx.storage.sql.exec(
@@ -1479,29 +1735,31 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       };
     });
 
-    await this.env.DB.batch([
-      this.env.DB.prepare(
-        `INSERT INTO approval_gates (
-          id, work_item_id, gate_type, reason, requested_by, status,
-          decided_by, decision_note, created_at, decided_at
-        ) VALUES (?, ?, ?, ?, ?, 'pending', NULL, NULL, ?, NULL)`
-      ).bind(
-        gateId,
-        input.workItemId,
-        input.gateType,
-        input.reason,
-        input.actorId,
-        nowIso
-      ),
-      this.env.DB.prepare(
-        `UPDATE work_items
-         SET status = 'awaiting_human_approval',
-             active_lease_actor_id = NULL,
-             lease_expires_at = NULL,
-             updated_at = ?
-         WHERE id = ?`
-      ).bind(nowIso, input.workItemId),
-    ]);
+    await this.enqueueD1Sync(() =>
+      this.env.DB.batch([
+        this.env.DB.prepare(
+          `INSERT INTO approval_gates (
+            id, work_item_id, gate_type, reason, requested_by, status,
+            decided_by, decision_note, created_at, decided_at
+          ) VALUES (?, ?, ?, ?, ?, 'pending', NULL, NULL, ?, NULL)`
+        ).bind(
+          gateId,
+          input.workItemId,
+          input.gateType,
+          input.reason,
+          input.actorId,
+          nowIso
+        ),
+        this.env.DB.prepare(
+          `UPDATE work_items
+           SET status = 'awaiting_human_approval',
+               active_lease_actor_id = NULL,
+               lease_expires_at = NULL,
+               updated_at = ?
+           WHERE id = ?`
+        ).bind(nowIso, input.workItemId),
+      ])
+    );
 
     await this.rescheduleAlarm();
 
@@ -1551,111 +1809,116 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       throw new DomainError("FORBIDDEN", "Only human actors can decide approval gates");
     }
 
-    const rawGate = await this.env.DB.prepare(
-      "SELECT * FROM approval_gates WHERE id = ? LIMIT 1"
-    )
-      .bind(input.gateId)
-      .first();
-
-    if (!rawGate) {
-      throw new DomainError("NOT_FOUND", `Approval gate '${input.gateId}' not found`);
-    }
-
-    const gateRow = GateLookupSchema.parse(rawGate);
-    if (gateRow.status !== "pending") {
-      throw new DomainError(
-        "CONFLICT",
-        `Approval gate '${input.gateId}' is already '${gateRow.status}'`
-      );
-    }
-
-    const nowIso = new Date().toISOString();
-    const updateRes = await this.env.DB.prepare(
-      `UPDATE approval_gates
-       SET status = ?, decided_by = ?, decision_note = ?, decided_at = ?
-       WHERE id = ? AND status = 'pending'`
-    )
-      .bind(
-        input.decision,
-        input.actorId,
-        input.decisionNote ?? null,
-        nowIso,
-        input.gateId
+    return this.enqueueGateDecision(async () => {
+      const rawGate = await this.env.DB.prepare(
+        "SELECT * FROM approval_gates WHERE id = ? LIMIT 1"
       )
-      .run();
+        .bind(input.gateId)
+        .first();
 
-    if ((updateRes.meta.changes ?? 0) !== 1) {
-      throw new DomainError("CONFLICT", "Approval gate was decided concurrently");
-    }
-
-    const pendingRow = await this.env.DB.prepare(
-      "SELECT COUNT(*) AS cnt FROM approval_gates WHERE work_item_id = ? AND status = 'pending'"
-    )
-      .bind(gateRow.work_item_id)
-      .first();
-    const pendingCount =
-      pendingRow && typeof pendingRow === "object" && "cnt" in pendingRow && typeof pendingRow.cnt === "number"
-        ? pendingRow.cnt
-        : 0;
-
-    const txResult = this.ctx.storage.transactionSync(() => {
-      const row = this.getWorkItemRowSync(gateRow.work_item_id);
-      let nextStatus = row.status;
-
-      if (input.decision === "rejected") {
-        if (row.status === "awaiting_human_approval") {
-          nextStatus = "changes_requested";
-        }
-      } else if (pendingCount === 0 && row.status === "awaiting_human_approval") {
-        nextStatus = "in_review";
+      if (!rawGate) {
+        throw new DomainError("NOT_FOUND", `Approval gate '${input.gateId}' not found`);
       }
 
-      if (nextStatus !== row.status) {
-        this.ctx.storage.sql.exec(
-          "UPDATE work_item_state SET status = ?, updated_at = ? WHERE work_item_id = ?",
-          nextStatus,
-          nowIso,
-          gateRow.work_item_id
+      const gateRow = GateLookupSchema.parse(rawGate);
+      if (gateRow.status !== "pending") {
+        throw new DomainError(
+          "CONFLICT",
+          `Approval gate '${input.gateId}' is already '${gateRow.status}'`
         );
       }
 
+      const nowIso = new Date().toISOString();
+      const updateRes = await this.env.DB.prepare(
+        `UPDATE approval_gates
+         SET status = ?, decided_by = ?, decision_note = ?, decided_at = ?
+         WHERE id = ? AND status = 'pending'`
+      )
+        .bind(
+          input.decision,
+          input.actorId,
+          input.decisionNote ?? null,
+          nowIso,
+          input.gateId
+        )
+        .run();
+
+      if ((updateRes.meta.changes ?? 0) !== 1) {
+        throw new DomainError("CONFLICT", "Approval gate was decided concurrently");
+      }
+
+      const pendingRow = await this.env.DB.prepare(
+        "SELECT COUNT(*) AS cnt FROM approval_gates WHERE work_item_id = ? AND status = 'pending'"
+      )
+        .bind(gateRow.work_item_id)
+        .first();
+      const pendingCount = pendingRow ? CountRowSchema.parse(pendingRow).cnt : 0;
+
+      const txResult = this.ctx.storage.transactionSync(() => {
+        const row = this.getWorkItemRowSync(gateRow.work_item_id);
+        let nextStatus = row.status;
+
+        if (input.decision === "rejected") {
+          if (row.status === "awaiting_human_approval") {
+            nextStatus = "changes_requested";
+          }
+        } else if (pendingCount === 0 && row.status === "awaiting_human_approval") {
+          nextStatus = "in_review";
+        }
+
+        const changed = nextStatus !== row.status;
+        if (changed) {
+          this.ctx.storage.sql.exec(
+            "UPDATE work_item_state SET status = ?, updated_at = ? WHERE work_item_id = ?",
+            nextStatus,
+            nowIso,
+            gateRow.work_item_id
+          );
+        }
+
+        return {
+          projectId: row.project_id,
+          nextStatus,
+          changed,
+        };
+      });
+
+      if (txResult.changed) {
+        await this.enqueueD1Sync(() =>
+          this.env.DB.prepare(
+            "UPDATE work_items SET status = ?, updated_at = ? WHERE id = ?"
+          )
+            .bind(txResult.nextStatus, nowIso, gateRow.work_item_id)
+            .run()
+        );
+      }
+
+      this.broadcast({
+        kind: "approval_decided",
+        projectId: txResult.projectId,
+        workItemId: gateRow.work_item_id,
+        gateId: input.gateId,
+        decision: input.decision,
+        status: txResult.nextStatus,
+        timestamp: nowIso,
+      });
+
       return {
-        projectId: row.project_id,
-        nextStatus,
+        gate: {
+          id: gateRow.id,
+          workItemId: gateRow.work_item_id,
+          gateType: gateRow.gate_type,
+          reason: gateRow.reason,
+          requestedBy: gateRow.requested_by,
+          status: input.decision,
+          decidedBy: input.actorId,
+          decisionNote: input.decisionNote ?? null,
+          createdAt: gateRow.created_at,
+          decidedAt: nowIso,
+        },
+        status: txResult.nextStatus,
       };
     });
-
-    await this.env.DB.prepare(
-      "UPDATE work_items SET status = ?, updated_at = ? WHERE id = ?"
-    )
-      .bind(txResult.nextStatus, nowIso, gateRow.work_item_id)
-      .run();
-
-    this.broadcast({
-      kind: "approval_decided",
-      projectId: txResult.projectId,
-      workItemId: gateRow.work_item_id,
-      gateId: input.gateId,
-      decision: input.decision,
-      status: txResult.nextStatus,
-      timestamp: nowIso,
-    });
-
-    return {
-      gate: {
-        id: gateRow.id,
-        workItemId: gateRow.work_item_id,
-        gateType: gateRow.gate_type,
-        reason: gateRow.reason,
-        requestedBy: gateRow.requested_by,
-        status: input.decision,
-        decidedBy: input.actorId,
-        decisionNote: input.decisionNote ?? null,
-        createdAt: gateRow.created_at,
-        decidedAt: nowIso,
-      },
-      status: txResult.nextStatus,
-    };
   }
 
   async declareBlocker(input: DeclareBlockerInput): Promise<{ status: WorkItemStatus }> {
@@ -1670,15 +1933,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           `Cannot declare blocker when work item is '${row.status}'`
         );
       }
-      if (
-        row.active_fencing_token !== input.fencingToken ||
-        (row.lease_expires_at !== null && row.lease_expires_at <= nowMs)
-      ) {
-        throw new DomainError("STALE_FENCING_TOKEN", "Stale or expired fencing token");
-      }
-      if (row.active_lease_actor_id !== input.actorId) {
-        throw new DomainError("FORBIDDEN", "Lease is held by a different actor");
-      }
+      this.assertActiveLeaseSync(row, input.actorId, input.fencingToken, nowMs);
 
       this.ctx.storage.sql.exec(
         `UPDATE work_item_state
@@ -1697,16 +1952,18 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       };
     });
 
-    await this.env.DB.prepare(
-      `UPDATE work_items
-       SET status = 'blocked',
-           active_lease_actor_id = NULL,
-           lease_expires_at = NULL,
-           updated_at = ?
-       WHERE id = ?`
-    )
-      .bind(nowIso, input.workItemId)
-      .run();
+    await this.enqueueD1Sync(() =>
+      this.env.DB.prepare(
+        `UPDATE work_items
+         SET status = 'blocked',
+             active_lease_actor_id = NULL,
+             lease_expires_at = NULL,
+             updated_at = ?
+         WHERE id = ?`
+      )
+        .bind(nowIso, input.workItemId)
+        .run()
+    );
 
     await this.rescheduleAlarm();
 
@@ -1830,29 +2087,37 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       };
     });
 
-    await this.env.DB.prepare(
-      `UPDATE work_items
-       SET status = 'ready',
-           budget_json = ?,
-           attempts_used = ?,
-           fix_rounds_used = ?,
-           turns_used = ?,
-           cost_usd_used = ?,
-           active_lease_actor_id = NULL,
-           lease_expires_at = NULL,
-           updated_at = ?
-       WHERE id = ?`
-    )
-      .bind(
-        JSON.stringify(txResult.nextBudget),
-        txResult.nextAttempts,
-        txResult.nextFixRounds,
-        txResult.nextTurns,
-        txResult.nextCost,
-        nowIso,
-        input.workItemId
-      )
-      .run();
+    await this.enqueueD1Sync(() =>
+      this.env.DB.batch([
+        this.env.DB.prepare(
+          `UPDATE work_items
+           SET status = 'ready',
+               budget_json = ?,
+               attempts_used = ?,
+               fix_rounds_used = ?,
+               turns_used = ?,
+               cost_usd_used = ?,
+               active_lease_actor_id = NULL,
+               lease_expires_at = NULL,
+               updated_at = ?
+           WHERE id = ?`
+        ).bind(
+          JSON.stringify(txResult.nextBudget),
+          txResult.nextAttempts,
+          txResult.nextFixRounds,
+          txResult.nextTurns,
+          txResult.nextCost,
+          nowIso,
+          input.workItemId
+        ),
+        this.supersedePendingGatesStatement(
+          input.workItemId,
+          input.actorId,
+          "Superseded by quarantine reset",
+          nowIso
+        ),
+      ])
+    );
 
     this.broadcast({
       kind: "quarantine_reset",
@@ -1901,10 +2166,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
       const unlockedWorkItemIds: string[] = [];
       for (const rawDep of dependentRows) {
-        if (!rawDep || typeof rawDep !== "object" || !("blocked_id" in rawDep) || typeof rawDep.blocked_id !== "string") {
-          continue;
-        }
-        const candidateId = rawDep.blocked_id;
+        const { blocked_id: candidateId } = BlockedIdRowSchema.parse(rawDep);
         const candidate = this.getWorkItemRowSync(candidateId);
         if (candidate.status !== "blocked") {
           continue;
@@ -1963,7 +2225,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       );
     }
 
-    await this.env.DB.batch(statements);
+    await this.enqueueD1Sync(() => this.env.DB.batch(statements));
     await this.rescheduleAlarm();
 
     if (txResult.fromStatus !== "done") {
@@ -2049,18 +2311,35 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       };
     });
 
-    await this.env.DB.prepare(
-      `UPDATE work_items
-       SET status = ?,
-           fix_rounds_used = ?,
-           active_lease_actor_id = NULL,
-           lease_expires_at = NULL,
-           updated_at = ?
-       WHERE id = ?`
-    )
-      .bind(txResult.targetStatus, txResult.nextFixRounds, nowIso, input.workItemId)
-      .run();
+    const statements: D1PreparedStatement[] = [
+      this.env.DB.prepare(
+        `UPDATE work_items
+         SET status = ?,
+             fix_rounds_used = ?,
+             active_lease_actor_id = NULL,
+             lease_expires_at = NULL,
+             updated_at = ?
+         WHERE id = ?`
+      ).bind(txResult.targetStatus, txResult.nextFixRounds, nowIso, input.workItemId),
+    ];
 
+    if (
+      txResult.fromStatus === "awaiting_human_approval" &&
+      (txResult.targetStatus === "changes_requested" ||
+        txResult.targetStatus === "quarantined" ||
+        txResult.targetStatus === "ready")
+    ) {
+      statements.push(
+        this.supersedePendingGatesStatement(
+          input.workItemId,
+          "system",
+          `Superseded by webhook transition to '${txResult.targetStatus}'`,
+          nowIso
+        )
+      );
+    }
+
+    await this.enqueueD1Sync(() => this.env.DB.batch(statements));
     await this.rescheduleAlarm();
 
     if (txResult.fromStatus !== txResult.targetStatus) {
@@ -2073,6 +2352,25 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         reason: input.reason,
         timestamp: nowIso,
       });
+
+      if (txResult.targetStatus === "ready") {
+        this.scheduleReadyWebhook({
+          event: "work_item_ready",
+          projectId: txResult.projectId,
+          workItemId: input.workItemId,
+          itemKey: txResult.itemKey,
+          timestamp: nowIso,
+        });
+      } else if (txResult.targetStatus === "awaiting_human_approval") {
+        this.scheduleAlertWebhook({
+          event: "awaiting_human_approval",
+          projectId: txResult.projectId,
+          workItemId: input.workItemId,
+          itemKey: txResult.itemKey,
+          reason: input.reason,
+          timestamp: nowIso,
+        });
+      }
     }
 
     if (txResult.targetStatus === "quarantined") {
@@ -2124,7 +2422,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     const expiredUpdates = this.ctx.storage.transactionSync(() => {
       const rows = this.ctx.storage.sql
         .exec(
-          "SELECT * FROM work_item_state WHERE lease_expires_at IS NOT NULL AND lease_expires_at <= ?",
+          "SELECT * FROM work_item_state WHERE lease_expires_at IS NOT NULL AND lease_expires_at <= ? AND status IN ('leased', 'in_progress')",
           nowMs
         )
         .toArray();
@@ -2184,7 +2482,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
            WHERE id = ?`
         ).bind(item.nextStatus, item.nextAttempts, nowIso, item.workItemId)
       );
-      await this.env.DB.batch(statements);
+      await this.enqueueD1Sync(() => this.env.DB.batch(statements));
 
       for (const item of expiredUpdates) {
         this.broadcast({

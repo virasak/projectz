@@ -8,18 +8,24 @@ function sanitizePrefix(prefix: string): string {
   return cleaned || "artifact";
 }
 
-/** Stores an immutable JSON artifact in R2 under `artifacts/<workItemId>/<prefix>-<ulid>.json`. */
-export async function putImmutableJsonArtifact(
+function assertValidWorkItemSegment(workItemId: string): void {
+  if (!workItemId || workItemId.includes("/") || workItemId.includes("\\") || workItemId.includes("..")) {
+    throw new DomainError("BAD_REQUEST", "Invalid work item ID for artifact storage");
+  }
+}
+
+/** Stores a pre-serialized immutable JSON string artifact in R2 under `artifacts/<workItemId>/<prefix>-<ulid>.json`. */
+export async function putImmutableJsonStringArtifact(
   bucket: R2Bucket,
   workItemId: string,
   prefix: string,
-  payload: unknown
+  jsonBody: string
 ): Promise<{ key: string; bytes: number }> {
+  assertValidWorkItemSegment(workItemId);
   const safePrefix = sanitizePrefix(prefix);
   const key = `artifacts/${workItemId}/${safePrefix}-${generateUlid()}.json`;
-  const body = JSON.stringify(payload);
-  const bytes = TEXT_ENCODER.encode(body).byteLength;
-  await bucket.put(key, body, {
+  const bytes = TEXT_ENCODER.encode(jsonBody).byteLength;
+  await bucket.put(key, jsonBody, {
     httpMetadata: {
       contentType: "application/json; charset=utf-8",
     },
@@ -27,15 +33,43 @@ export async function putImmutableJsonArtifact(
   return { key, bytes };
 }
 
+/** Stores an immutable JSON artifact in R2 under `artifacts/<workItemId>/<prefix>-<ulid>.json`. */
+export async function putImmutableJsonArtifact(
+  bucket: R2Bucket,
+  workItemId: string,
+  prefix: string,
+  payload: unknown
+): Promise<{ key: string; bytes: number }> {
+  return putImmutableJsonStringArtifact(bucket, workItemId, prefix, JSON.stringify(payload));
+}
+
 /** Fetches an immutable artifact object from R2 after validating the key path. */
 export async function getArtifactObject(
   bucket: R2Bucket,
   rawKey: string
 ): Promise<R2ObjectBody | null> {
-  const decoded = decodeURIComponent(rawKey).replace(/^\/+/, "");
-  if (decoded.includes("..")) {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawKey).replace(/^\/+/, "");
+  } catch {
+    throw new DomainError("BAD_REQUEST", "Invalid artifact key encoding");
+  }
+
+  if (
+    decoded.length === 0 ||
+    decoded === "artifacts" ||
+    decoded === "artifacts/" ||
+    decoded.includes("..") ||
+    decoded.includes("\\") ||
+    decoded.includes("\0")
+  ) {
     throw new DomainError("BAD_REQUEST", "Invalid artifact key");
   }
+
   const key = decoded.startsWith("artifacts/") ? decoded : `artifacts/${decoded}`;
+  if (key.length <= "artifacts/".length) {
+    throw new DomainError("BAD_REQUEST", "Invalid artifact key");
+  }
+
   return bucket.get(key);
 }

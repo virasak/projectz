@@ -21,10 +21,9 @@ import {
   McpSubmitForReviewOutputSchema,
   McpTaskContextOutputSchema,
 } from "../domain/schemas";
-import type { AuthenticatedActor, VerificationPacket } from "../domain/types";
+import type { AuthenticatedActor } from "../domain/types";
 import { DomainError, parseDomainError } from "../lib/errors";
 import { logError } from "../lib/logger";
-import { putImmutableJsonArtifact } from "../services/artifacts";
 import {
   buildTaskContext,
   getProjectById,
@@ -139,7 +138,9 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
       outputSchema: McpTaskContextOutputSchema,
     },
     (args) =>
-      executeMcpTool(actor, "tasks:read", () => buildTaskContext(env.DB, args.workItemId))
+      executeMcpTool(actor, "tasks:read", () =>
+        buildTaskContext(env.DB, args.workItemId, env.ARTIFACTS_BUCKET)
+      )
   );
 
   server.registerTool(
@@ -192,16 +193,6 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
     (args) =>
       executeMcpTool(actor, "tasks:write", async () => {
         const workItem = await getWorkItemById(env.DB, args.workItemId);
-        let artifactR2Key: string | null = null;
-        if (args.artifactPayload) {
-          const stored = await putImmutableJsonArtifact(
-            env.ARTIFACTS_BUCKET,
-            args.workItemId,
-            "checkpoint",
-            args.artifactPayload
-          );
-          artifactR2Key = stored.key;
-        }
         const stub = env.PROJECT_COORDINATOR.getByName(workItem.projectId);
         const result = await stub.saveCheckpoint({
           workItemId: args.workItemId,
@@ -215,7 +206,9 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
           nextStep: args.nextStep,
           turnsUsedDelta: args.turnsUsedDelta,
           costUsdDelta: args.costUsdDelta,
-          artifactR2Key,
+          artifactPayloadJson: args.artifactPayload
+            ? JSON.stringify(args.artifactPayload)
+            : undefined,
         });
         return {
           checkpointId: result.checkpoint.id,
@@ -237,51 +230,16 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
     (args) =>
       executeMcpTool(actor, "tasks:write", async () => {
         const workItem = await getWorkItemById(env.DB, args.workItemId);
-        let verificationR2Key: string | null = null;
-        const combinedFiles = new Set<string>(args.filesChanged ?? []);
-
-        if (args.verificationPacket) {
-          for (const file of args.verificationPacket.filesChanged) {
-            combinedFiles.add(file);
-          }
-          const packet: VerificationPacket = {
-            workItemId: workItem.id,
-            itemKey: workItem.itemKey,
-            actorId: actor.id,
-            fencingToken: args.fencingToken,
-            summary: args.verificationPacket.summary,
-            testsRun: args.verificationPacket.testsRun,
-            filesChanged: args.verificationPacket.filesChanged,
-            diffSummary: args.verificationPacket.diffSummary,
-            artifacts: args.verificationPacket.artifacts,
-            createdAt: new Date().toISOString(),
-          };
-          const stored = await putImmutableJsonArtifact(
-            env.ARTIFACTS_BUCKET,
-            workItem.id,
-            "verification",
-            packet
-          );
-          verificationR2Key = stored.key;
-        }
-
         const stub = env.PROJECT_COORDINATOR.getByName(workItem.projectId);
-        const result = await stub.submitForReview({
+        return stub.submitForReview({
           workItemId: args.workItemId,
           actorId: actor.id,
           fencingToken: args.fencingToken,
           summary: args.summary,
-          filesChanged: [...combinedFiles],
-          verificationR2Key,
+          filesChanged: args.filesChanged,
+          verificationPacket: args.verificationPacket,
           pullRequest: args.pullRequest,
         });
-
-        return {
-          status: result.status,
-          approvalGateId: result.approvalGateId,
-          matchedTrustBoundaryFiles: result.matchedTrustBoundaryFiles,
-          verificationR2Key,
-        };
       })
   );
 

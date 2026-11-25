@@ -19,12 +19,12 @@ import {
   WorkItemStatusSchema,
   WorkItemTypeSchema,
 } from "../domain/schemas";
-import type { AuthenticatedActor, VerificationPacket } from "../domain/types";
+import type { AuthenticatedActor } from "../domain/types";
 import { handleGitHubWebhook } from "../github/webhook";
 import { DomainError, parseDomainError } from "../lib/errors";
 import { logError } from "../lib/logger";
 import { handleMcpRequest } from "../mcp/server";
-import { getArtifactObject, putImmutableJsonArtifact } from "../services/artifacts";
+import { getArtifactObject } from "../services/artifacts";
 import {
   addProjectRepository,
   buildTaskContext,
@@ -287,7 +287,11 @@ export function createApp(): Hono<AppBindings> {
 
   app.get("/api/v1/work-items/:id/context", async (c) => {
     requireScope(c.get("actor"), "tasks:read");
-    const context = await buildTaskContext(c.env.DB, c.req.param("id"));
+    const context = await buildTaskContext(
+      c.env.DB,
+      c.req.param("id"),
+      c.env.ARTIFACTS_BUCKET
+    );
     return c.json(context);
   });
 
@@ -349,17 +353,6 @@ export function createApp(): Hono<AppBindings> {
     const input = await parseJsonBody(c.req.raw, SaveCheckpointInputSchema);
     const workItem = await getWorkItemById(c.env.DB, workItemId);
 
-    let artifactR2Key: string | null = null;
-    if (input.artifactPayload) {
-      const stored = await putImmutableJsonArtifact(
-        c.env.ARTIFACTS_BUCKET,
-        workItemId,
-        "checkpoint",
-        input.artifactPayload
-      );
-      artifactR2Key = stored.key;
-    }
-
     const stub = c.env.PROJECT_COORDINATOR.getByName(workItem.projectId);
     const result = await stub.saveCheckpoint({
       workItemId,
@@ -373,7 +366,9 @@ export function createApp(): Hono<AppBindings> {
       nextStep: input.nextStep,
       turnsUsedDelta: input.turnsUsedDelta,
       costUsdDelta: input.costUsdDelta,
-      artifactR2Key,
+      artifactPayloadJson: input.artifactPayload
+        ? JSON.stringify(input.artifactPayload)
+        : undefined,
     });
     return c.json(result);
   });
@@ -385,48 +380,17 @@ export function createApp(): Hono<AppBindings> {
     const input = await parseJsonBody(c.req.raw, SubmitForReviewInputSchema);
     const workItem = await getWorkItemById(c.env.DB, workItemId);
 
-    let verificationR2Key: string | null = null;
-    const combinedFiles = new Set<string>(input.filesChanged ?? []);
-
-    if (input.verificationPacket) {
-      for (const file of input.verificationPacket.filesChanged) {
-        combinedFiles.add(file);
-      }
-      const packet: VerificationPacket = {
-        workItemId: workItem.id,
-        itemKey: workItem.itemKey,
-        actorId: actor.id,
-        fencingToken: input.fencingToken,
-        summary: input.verificationPacket.summary,
-        testsRun: input.verificationPacket.testsRun,
-        filesChanged: input.verificationPacket.filesChanged,
-        diffSummary: input.verificationPacket.diffSummary,
-        artifacts: input.verificationPacket.artifacts,
-        createdAt: new Date().toISOString(),
-      };
-      const stored = await putImmutableJsonArtifact(
-        c.env.ARTIFACTS_BUCKET,
-        workItem.id,
-        "verification",
-        packet
-      );
-      verificationR2Key = stored.key;
-    }
-
     const stub = c.env.PROJECT_COORDINATOR.getByName(workItem.projectId);
     const result = await stub.submitForReview({
       workItemId,
       actorId: actor.id,
       fencingToken: input.fencingToken,
       summary: input.summary,
-      filesChanged: [...combinedFiles],
-      verificationR2Key,
+      filesChanged: input.filesChanged,
+      verificationPacket: input.verificationPacket,
       pullRequest: input.pullRequest,
     });
-    return c.json({
-      ...result,
-      verificationR2Key,
-    });
+    return c.json(result);
   });
 
   app.post("/api/v1/work-items/:id/review-findings", async (c) => {
@@ -528,7 +492,8 @@ export function createApp(): Hono<AppBindings> {
       headers.set("Content-Type", "application/json; charset=utf-8");
     }
     headers.set("ETag", object.httpEtag);
-    headers.set("Cache-Control", "public, max-age=31536000, immutable");
+    headers.set("Content-Length", String(object.size));
+    headers.set("Cache-Control", "private, max-age=31536000, immutable");
     return new Response(object.body, {
       status: 200,
       headers,

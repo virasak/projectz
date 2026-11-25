@@ -65,9 +65,11 @@ export function getTrustBoundaryMatches(
   }
   const compiled = globs.map((glob) => globToRegExp(glob));
   const matched: string[] = [];
+  const seen = new Set<string>();
   for (const file of files) {
     const normalizedPath = normalizeGlobInput(file);
-    if (compiled.some((re) => re.test(normalizedPath))) {
+    if (!seen.has(normalizedPath) && compiled.some((re) => re.test(normalizedPath))) {
+      seen.add(normalizedPath);
       matched.push(normalizedPath);
     }
   }

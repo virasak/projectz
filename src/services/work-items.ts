@@ -562,17 +562,19 @@ function toArtifactUri(r2Key: string): { r2Key: string; uri: string } {
 
 export async function buildTaskContext(
   db: D1Database,
-  workItemId: string
+  workItemId: string,
+  artifactsBucket?: R2Bucket
 ): Promise<TaskContext> {
   const item = await getWorkItemById(db, workItemId);
 
-  const [checkpointsRes, blockersRes, blockedRes, prsRes, findingsRes] = await Promise.all([
-    db
-      .prepare(
-        "SELECT * FROM agent_checkpoints WHERE work_item_id = ? ORDER BY created_at DESC LIMIT 3"
-      )
-      .bind(workItemId)
-      .all(),
+  const [checkpointsRes, blockersRes, blockedRes, prsRes, findingsRes, verificationListing] =
+    await Promise.all([
+      db
+        .prepare(
+          "SELECT * FROM agent_checkpoints WHERE work_item_id = ? ORDER BY created_at DESC, id DESC LIMIT 3"
+        )
+        .bind(workItemId)
+        .all(),
     db
       .prepare(
         `SELECT w.id, w.item_key, w.title, w.status
@@ -605,6 +607,12 @@ export async function buildTaskContext(
       )
       .bind(workItemId)
       .all(),
+    artifactsBucket
+      ? artifactsBucket.list({
+          prefix: `artifacts/${workItemId}/verification-`,
+          limit: 5,
+        })
+      : Promise.resolve(null),
   ]);
 
   const recentCheckpoints = checkpointsRes.results.map((raw) => {
@@ -689,6 +697,14 @@ export async function buildTaskContext(
     if (pr.verificationR2Key && !seenArtifacts.has(pr.verificationR2Key)) {
       seenArtifacts.add(pr.verificationR2Key);
       artifactUris.push(toArtifactUri(pr.verificationR2Key));
+    }
+  }
+  if (verificationListing) {
+    for (const obj of verificationListing.objects) {
+      if (!seenArtifacts.has(obj.key)) {
+        seenArtifacts.add(obj.key);
+        artifactUris.push(toArtifactUri(obj.key));
+      }
     }
   }
 
@@ -1000,7 +1016,7 @@ export async function getProjectTelemetry(
       attemptsUsed,
       fixRoundsUsed,
       turnsUsed,
-      costUsdUsed,
+      costUsdUsed: Math.round(costUsdUsed * 1_000_000) / 1_000_000,
     },
   };
 }
