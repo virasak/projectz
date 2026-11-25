@@ -38,16 +38,33 @@ jobs:
     if: github.event_name == 'pull_request' && github.event.action != 'closed' && (github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
+      - name: Check Cloudflare credentials
+        id: cf_auth
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -n "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "### ⚠️ Cloudflare Preview Deployment Skipped" >> "$GITHUB_STEP_SUMMARY"
+            echo "Set the \`CLOUDFLARE_API_TOKEN\` (and \`CLOUDFLARE_ACCOUNT_ID\`) repository secret to enable live Cloudflare Workers preview deployments." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/checkout@v7
+        if: steps.cf_auth.outputs.configured == 'true'
       - name: Setup Node.js
+        if: steps.cf_auth.outputs.configured == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: "24"
           cache: "npm"
-      - run: npm ci
-      - run: npm run build:web
+      - if: steps.cf_auth.outputs.configured == 'true'
+        run: npm ci
+      - if: steps.cf_auth.outputs.configured == 'true'
+        run: npm run build:web
       - name: Deploy Worker Preview
         id: preview
+        if: steps.cf_auth.outputs.configured == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -76,7 +93,7 @@ jobs:
             }
           ' "$output"
       - name: Add Preview to Summary
-        if: steps.preview.outputs.preview_url != ''
+        if: steps.cf_auth.outputs.configured == 'true' && steps.preview.outputs.preview_url != ''
         run: |
           echo "### 🚀 Preview Deployment Published" >> $GITHUB_STEP_SUMMARY
           echo "- **Temporary Domain:** [${{ steps.preview.outputs.preview_url }}](${{ steps.preview.outputs.preview_url }})" >> $GITHUB_STEP_SUMMARY
@@ -84,7 +101,7 @@ jobs:
             echo "- **Unique Deployment URL:** [${{ steps.preview.outputs.deployment_url }}](${{ steps.preview.outputs.deployment_url }})" >> $GITHUB_STEP_SUMMARY
           fi
       - name: Comment Preview URL on PR
-        if: steps.preview.outputs.preview_url != ''
+        if: steps.cf_auth.outputs.configured == 'true' && steps.preview.outputs.preview_url != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -103,14 +120,30 @@ jobs:
     if: github.event_name == 'pull_request' && github.event.action == 'closed' && (github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
+      - name: Check Cloudflare credentials
+        id: cf_auth
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -n "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "### ⚠️ Cloudflare Preview Cleanup Skipped" >> "$GITHUB_STEP_SUMMARY"
+            echo "Set the \`CLOUDFLARE_API_TOKEN\` repository secret to enable preview cleanup." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/checkout@v7
+        if: steps.cf_auth.outputs.configured == 'true'
       - name: Setup Node.js
+        if: steps.cf_auth.outputs.configured == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: "24"
           cache: "npm"
-      - run: npm ci
+      - if: steps.cf_auth.outputs.configured == 'true'
+        run: npm ci
       - name: Delete Preview Deployment
+        if: steps.cf_auth.outputs.configured == 'true'
         continue-on-error: true
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -118,6 +151,7 @@ jobs:
         run: |
           npx wrangler preview delete --name "pr-${{ github.event.pull_request.number }}" --skip-confirmation
       - name: Update PR Comment
+        if: steps.cf_auth.outputs.configured == 'true'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -130,20 +164,38 @@ jobs:
     if: (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
+      - name: Check Cloudflare credentials
+        id: cf_auth
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -n "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "### ⚠️ Cloudflare Production Deployment Skipped" >> "$GITHUB_STEP_SUMMARY"
+            echo "Set the \`CLOUDFLARE_API_TOKEN\` (and \`CLOUDFLARE_ACCOUNT_ID\`) repository secret to enable automatic Cloudflare Workers deployments." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/checkout@v7
+        if: steps.cf_auth.outputs.configured == 'true'
       - name: Setup Node.js
+        if: steps.cf_auth.outputs.configured == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: "24"
           cache: "npm"
-      - run: npm ci
-      - run: npm run build:web
+      - if: steps.cf_auth.outputs.configured == 'true'
+        run: npm ci
+      - if: steps.cf_auth.outputs.configured == 'true'
+        run: npm run build:web
       - name: Deploy to Cloudflare
+        if: steps.cf_auth.outputs.configured == 'true'
         uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - name: Production Deployment Summary
+        if: steps.cf_auth.outputs.configured == 'true'
         run: |
           echo "### 🚀 Production Deployment Live" >> $GITHUB_STEP_SUMMARY
           echo "- **Worker:** agent-pm-control-plane" >> $GITHUB_STEP_SUMMARY
