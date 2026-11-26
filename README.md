@@ -138,6 +138,7 @@ The workflow in `.github/workflows/ci.yml` runs `npm run build:web`, `npm run ty
 
 ## Documentation
 
+- [Getting started](docs/getting-started.md) step-by-step setup for local development, Remote MCP agent onboarding, and Cloudflare deployment.
 - [Glossary of terms](docs/glossary.md) for human operators and coding agents (states, fencing tokens, DAG rules, scopes, and error codes).
 - [Interactive slide deck](docs/slides/index.html) walking through architecture, MCP tools, and every Web UI view.
 
@@ -157,8 +158,9 @@ The workflow in `.github/workflows/ci.yml` runs `npm run build:web`, `npm run ty
 .
 ├── .github/workflows/ci.yml
 ├── docs/
-│   ├── glossary.md     Term definitions for users and coding agents
-│   └── slides/         Offline 12-slide feature and UI walkthrough deck
+│   ├── getting-started.md  Local setup, MCP onboarding, and deployment guide
+│   ├── glossary.md         Term definitions for users and coding agents
+│   └── slides/             Offline 12-slide feature and UI walkthrough deck
 ├── migrations/0001_initial.sql
 ├── src/
 │   ├── api/            Hono REST router and artifact streaming

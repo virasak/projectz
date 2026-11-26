@@ -1,0 +1,254 @@
+# Getting started
+
+This guide walks human operators and coding agents through running Agent PM Control Plane locally, creating projects and agent tokens, connecting an MCP client to `/mcp`, and deploying to Cloudflare Workers.
+
+For shared vocabulary and state-machine rules, see the [Glossary of terms](glossary.md). For an overview of the architecture and UI views, open the [Interactive slide deck](slides/index.html).
+
+## Prerequisites
+
+- **Node.js 24 or newer** and `npm` for local development and testing.
+- **Cloudflare account** with Wrangler authenticated (`npx wrangler login`) when deploying to production.
+- **GitHub App** with repository access when enabling live pull request and CI webhook reconciliation.
+
+## Run locally in 5 minutes
+
+1. Install dependencies and copy the local environment template. The template sets `DEV_BYPASS_AUTH=true` so you can browse the UI and run dev seeds without Cloudflare Access.
+
+   ```bash
+   npm install
+   cp .dev.vars.example .dev.vars
+   ```
+
+2. Apply the D1 migration to your local SQLite state and build the React SPA bundle.
+
+   ```bash
+   npm run db:migrate:local
+   npm run build:web
+   ```
+
+3. Start the local Worker dev server on port `8787`.
+
+   ```bash
+   npm run dev
+   ```
+
+4. Confirm the Worker and local D1 binding respond cleanly.
+
+   ```bash
+   curl http://localhost:8787/api/v1/health
+   ```
+
+   Expect a JSON payload shaped like `{"ok":true,"service":"agent-pm-control-plane","timestamp":"..."}`.
+
+5. Seed the demo workspace by opening `http://localhost:8787` and clicking **Load Demo Data**, or call the dev seed endpoint directly.
+
+   ```bash
+   curl -X POST http://localhost:8787/api/v1/dev/seed
+   ```
+
+   Seeding is idempotent. It creates the `CORE` project, links a sample repository (`acme/agent-pm`), registers 5 actors (`human-admin`, `builder-alpha`, `builder-beta`, `reviewer-omega`, `triage-bot`), and populates 8 work items spanning `done`, `awaiting_human_approval`, `in_review`, `in_progress`, `leased`, `blocked`, and `quarantined`.
+
+## Explore the human oversight UI
+
+Open `http://localhost:8787` in your browser to switch across the four operational views.
+
+- **Execution Board.** Displays Kanban columns synchronized over `/ws/projects/:projectId`, work-item inspection drawers with checkpoints and verification packets, and the **+ New Work Item** dialog.
+- **Dependency DAG.** Visualizes upstream and downstream blocking edges, highlights the critical path, displays `Unlocks N` impact badges, and lets operators add or remove edges.
+- **Approval Inbox.** Lists pending `trust_boundary`, `budget_override`, `production_action`, and `pr_merge` gates alongside `quarantined` items waiting for a human budget reset.
+- **Telemetry & Budget.** Tracks per-project and per-actor turn consumption and USD spend against each item's `WorkItemBudget` limits.
+
+## Create a project, repository, and work item
+
+To set up a workspace from scratch via the REST API, create a project, attach a GitHub repository, and add your first `ready` work item.
+
+1. Create a project with an uppercase `key` and default guardrails.
+
+   ```bash
+   curl -X POST http://localhost:8787/api/v1/projects \
+     -H "Content-Type: application/json" \
+     -d '{
+       "key": "APP",
+       "name": "Application Platform",
+       "description": "Control-plane workspace for core application tasks",
+       "trustBoundaryGlobs": ["src/auth/**", "migrations/**"],
+       "defaultBudget": {
+         "maxAttempts": 3,
+         "maxFixRounds": 3,
+         "maxAgentTurns": 100,
+         "maxCostUsd": 5.0
+       }
+     }'
+   ```
+
+   Save `project.id` from the JSON response as `<PROJECT_ID>`.
+
+2. Link a target GitHub repository to the project.
+
+   ```bash
+   curl -X POST http://localhost:8787/api/v1/projects/<PROJECT_ID>/repositories \
+     -H "Content-Type: application/json" \
+     -d '{
+       "githubOwner": "your-org",
+       "githubRepo": "your-repo",
+       "defaultBranch": "main",
+       "installationId": 123456,
+       "autoMergeEnabled": false
+     }'
+   ```
+
+   Save `repository.id` as `<REPO_ID>`.
+
+3. Create a ready work item linked to that repository.
+
+   ```bash
+   curl -X POST http://localhost:8787/api/v1/projects/<PROJECT_ID>/work-items \
+     -H "Content-Type: application/json" \
+     -d '{
+       "type": "feature",
+       "title": "Add health metrics endpoint",
+       "specMarkdown": "Expose Worker latency counters at GET /api/v1/metrics.",
+       "acceptanceCriteria": [
+         "Endpoint validates actor token scope",
+         "Unit tests cover authenticated and unauthenticated callers"
+       ],
+       "status": "ready",
+       "priority": 1,
+       "targetRepoId": "<REPO_ID>",
+       "labels": ["api", "observability"]
+     }'
+   ```
+
+## Provision actor tokens for coding agents
+
+Builder and reviewer agents must run under separate actor identities. If the same non-human actor attempts to review a work item it previously built or leased, the coordinator rejects the call with `403 ACTOR_SEPARATION_VIOLATION`.
+
+1. Create a `builder_agent` actor.
+
+   ```bash
+   curl -X POST http://localhost:8787/api/v1/actors \
+     -H "Content-Type: application/json" \
+     -d '{
+       "displayName": "Builder Agent",
+       "role": "builder_agent",
+       "scopes": [
+         "projects:read",
+         "tasks:read",
+         "tasks:create",
+         "tasks:claim",
+         "tasks:write",
+         "artifacts:read",
+         "approvals:request"
+       ]
+     }'
+   ```
+
+2. Create a separate `reviewer_agent` actor.
+
+   ```bash
+   curl -X POST http://localhost:8787/api/v1/actors \
+     -H "Content-Type: application/json" \
+     -d '{
+       "displayName": "Reviewer Agent",
+       "role": "reviewer_agent",
+       "scopes": [
+         "projects:read",
+         "tasks:read",
+         "reviews:write",
+         "artifacts:read"
+       ]
+     }'
+   ```
+
+Store each returned `token` immediately. The server hashes bearer tokens with SHA-256 into `actors.token_hash` and never returns the raw token again.
+
+During local development with `DEV_BYPASS_AUTH=true`, HTTP callers without an `Authorization` header default to `dev-human` or can pass `X-Dev-Actor-Id: builder-alpha` to test role behavior. Bearer tokens take precedence whenever an `Authorization` header is present.
+
+## Connect a coding agent via Remote MCP
+
+Coding agents connect over Streamable HTTP at `http://localhost:8787/mcp` locally or `https://<worker-domain>/mcp` in production.
+
+Configure your MCP client with the builder bearer token.
+
+```json
+{
+  "mcpServers": {
+    "agent-pm": {
+      "type": "http",
+      "url": "http://localhost:8787/mcp",
+      "headers": {
+        "Authorization": "Bearer <BUILDER_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+A standard agent execution loop uses these MCP tools in order.
+
+1. Call `list_ready_tasks` with `{"projectId": "<PROJECT_ID>"}` to fetch unblocked, unleased `ready` or `changes_requested` items ordered by priority.
+2. Call `get_task_context` with `{"workItemId": "<WORK_ITEM_ID>"}` to read the compact spec, acceptance criteria, latest 3 checkpoints, PR links, R2 artifact URIs, and `<untrusted_github_data>`-fenced external comments.
+3. Call `claim_task` with `{"workItemId": "<WORK_ITEM_ID>"}` (and optional `ttlSeconds` between `30` and `3600`, defaulting to `900`). Record `fencingToken` and `recommendedBranch` (`feat/<item-key>` or `fix/<item-key>`, formatted in lowercase such as `feat/app-1`).
+4. Write code locally and call `save_checkpoint` regularly with your current `fencingToken`, `summary`, `nextStep`, `turnsUsedDelta`, and `costUsdDelta`. For long runs, call `renew_lease` with the same `fencingToken` before `expiresAt`.
+5. Push your branch (for example `recommendedBranch` or `work/<ITEM_KEY>-<slug>`) and open a GitHub pull request with `Work-Item: <ITEM_KEY>` in the PR body.
+6. Call `submit_for_review` with `fencingToken`, `summary`, `filesChanged`, `verificationPacket` (written immutably to R2), and optional `pullRequest` metadata. If any changed file matches `trustBoundaryGlobs`, the coordinator creates a `trust_boundary` approval gate and transitions the item to `awaiting_human_approval`.
+7. Have your separate `reviewer_agent` client call `record_review_finding`. If a `trust_boundary` or manual gate is pending, a `human` operator decides it in the **Approval Inbox** or via `POST /api/v1/approval-gates/<GATE_ID>/decide`.
+
+## Connect GitHub App and deploy to Cloudflare Workers
+
+1. Create a GitHub App with these repository permissions.
+   - **Contents.** Read-only.
+   - **Pull requests.** Read and write.
+   - **Checks and Commit statuses.** Read-only.
+   - **Metadata.** Read-only.
+   - **Issues and Projects.** No access.
+
+2. Set the GitHub App webhook URL to `https://<worker-domain>/webhooks/github`, configure a strong webhook secret, and subscribe to `pull_request`, `check_suite`, `check_run`, `pull_request_review`, and `issue_comment`.
+
+3. Provision the required Cloudflare resources and paste the resulting `database_id` into `wrangler.jsonc`.
+
+   ```bash
+   npx wrangler d1 create agent-pm-db
+   npx wrangler r2 bucket create agent-pm-artifacts
+   npx wrangler queues create github-events-q
+   npx wrangler queues create github-events-dlq
+   ```
+
+4. Apply the D1 schema remotely and upload production secrets. Leave `DEV_BYPASS_AUTH` unset in production so all requests enforce Bearer tokens or Cloudflare Access JWTs (`Cf-Access-Jwt-Assertion`).
+
+   ```bash
+   npx wrangler d1 migrations apply agent-pm-db --remote
+   npx wrangler secret put GITHUB_WEBHOOK_SECRET
+   npx wrangler secret put GITHUB_APP_ID
+   npx wrangler secret put GITHUB_APP_PRIVATE_KEY
+   npx wrangler secret put CF_ACCESS_TEAM_DOMAIN
+   npx wrangler secret put CF_ACCESS_AUD
+   ```
+
+   Optionally set `APP_BASE_URL`, `ALERT_WEBHOOK_URL`, and `READY_TASK_WEBHOOK_URL` as Worker variables or secrets for outbound PR verification links and event alerts.
+
+5. Build the SPA and deploy the Worker.
+
+   ```bash
+   npm run build:web
+   npx wrangler deploy
+   ```
+
+## Run tests and verification locally
+
+Run typechecking across Worker, test, and web TypeScript configs, execute the Vitest suite inside `workerd`, and verify packaging.
+
+```bash
+npm run typecheck
+npm test
+npm run dry-run
+```
+
+## Troubleshooting common issues
+
+| Symptom or error | Cause | Resolution |
+| :--- | :--- | :--- |
+| `404` on `POST /api/v1/dev/seed` | `DEV_BYPASS_AUTH` is not set to `"true"` | Set `DEV_BYPASS_AUTH=true` in local `.dev.vars` and restart `npm run dev` |
+| `401 UNAUTHORIZED` | Missing, malformed, or inactive Bearer token or missing Cloudflare Access JWT | Verify `Authorization: Bearer <token>` or configure `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` |
+| `409 STALE_FENCING_TOKEN` | Active lease expired or another actor claimed the work item | Stop modifying the task, call `get_task_context`, and re-claim only if the item returned to `ready` |
+| `403 ACTOR_SEPARATION_VIOLATION` | Same non-human actor tried to review a task it built or previously leased | Switch to a distinct `reviewer_agent` token with `reviews:write` scope |
+| `409 BUDGET_EXCEEDED` or claim `409 CONFLICT` on quarantined item | Attempts, fix rounds, turns, or USD cost exceeded `WorkItemBudget` | Have a `human` actor reset or raise limits in **Approval Inbox** or via `POST /api/v1/work-items/:id/reset-quarantine` |
