@@ -20,6 +20,15 @@ import {
   type ProjectTelemetry,
 } from "./api";
 import { NewWorkItemDialog } from "./components/NewWorkItemDialog";
+import { Button } from "./components/ui/Button";
+import { Label } from "./components/ui/Field";
+import {
+  SegmentedControl,
+  type SegmentedOption,
+} from "./components/ui/SegmentedControl";
+import { Select } from "./components/ui/Select";
+import { Tabs, TabsNavList, TabsPanel, type TabNavItem } from "./components/ui/Tabs";
+import { ToastRegion, toast } from "./components/ui/Toast";
 import { WorkItemDialog } from "./components/WorkItemDialog";
 import { BoardView } from "./views/BoardView";
 import { DagView } from "./views/DagView";
@@ -76,8 +85,15 @@ const TAB_TITLES: Record<ActiveTab, string> = {
   telemetry: "Telemetry",
 };
 
+const THEME_OPTIONS: readonly SegmentedOption<ThemePreference>[] = [
+  { value: "system", label: "System" },
+  { value: "light", label: "Light" },
+  { value: "dark", label: "Dark" },
+];
+
 export function App() {
   const projectSelectId = useId();
+  const projectLabelId = useId();
   const [devMode, setDevMode] = useState(false);
   const [actor, setActor] = useState<AuthenticatedActor | null>(null);
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
@@ -143,10 +159,13 @@ export function App() {
       setTelemetry(telemetryRes);
       setRefreshNonce((prev) => prev + 1);
     } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : "Failed to load project workspace";
       setBanner({
         tone: "error",
-        text: err instanceof Error ? err.message : "Failed to load project workspace",
+        text: message,
       });
+      toast.error("Workspace load failed", { description: message });
     } finally {
       setProjectLoading(false);
     }
@@ -161,10 +180,13 @@ export function App() {
       fetchMe().catch(() => null),
       fetchProjects().catch((err: unknown) => {
         if (!cancelled) {
+          const message =
+            err instanceof Error ? err.message : "Failed to load projects";
           setBanner({
             tone: "error",
-            text: err instanceof Error ? err.message : "Failed to load projects",
+            text: message,
           });
+          toast.error("Failed to load projects", { description: message });
         }
         const emptyProjects: ProjectRecord[] = [];
         return emptyProjects;
@@ -242,17 +264,24 @@ export function App() {
       setProjects(updatedProjects);
       setSelectedProjectId(seedRes.projectId);
       await loadProjectData(seedRes.projectId);
+      const message = seedRes.seeded
+        ? "Seeded CORE demo project with 8 DAG work items, approval gate, R2 packet, and quarantined incident."
+        : "CORE demo project already exists — loaded existing project.";
       setBanner({
         tone: "success",
-        text: seedRes.seeded
-          ? "Seeded CORE demo project with 8 DAG work items, approval gate, R2 packet, and quarantined incident."
-          : "CORE demo project already exists — loaded existing project.",
+        text: message,
+      });
+      toast.success(seedRes.seeded ? "Demo data loaded" : "Demo project ready", {
+        description: message,
       });
     } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : "Failed to seed demo data";
       setBanner({
         tone: "error",
-        text: err instanceof Error ? err.message : "Failed to seed demo data",
+        text: message,
       });
+      toast.error("Failed to load demo data", { description: message });
     } finally {
       setSeeding(false);
     }
@@ -260,6 +289,7 @@ export function App() {
 
   const handleMutationSuccess = async (message: string) => {
     setBanner({ tone: "success", text: message });
+    toast.success("Action completed", { description: message });
     if (selectedProjectId) {
       await loadProjectData(selectedProjectId);
     }
@@ -269,8 +299,32 @@ export function App() {
     ? inbox.pendingGates.length + inbox.quarantinedItems.length
     : 0;
 
+  const projectOptions = projects.map((project) => ({
+    value: project.id,
+    label: `${project.key} — ${project.name}`,
+  }));
+
+  const navTabs: readonly TabNavItem<ActiveTab>[] = [
+    { value: "board", label: "Board" },
+    { value: "dag", label: "Dependency DAG" },
+    {
+      value: "inbox",
+      label: "Approval Inbox",
+      badgeCount: pendingInboxCount,
+    },
+    { value: "telemetry", label: "Telemetry" },
+  ];
+
+  const renderLoadingPanel = (tab: ActiveTab) =>
+    projectLoading ? (
+      <section>
+        <h1>{TAB_TITLES[tab]}</h1>
+        <p>Loading project telemetry and work items…</p>
+      </section>
+    ) : null;
+
   return (
-    <div className="app-shell">
+    <Tabs value={activeTab} onValueChange={setActiveTab} className="app-shell">
       <a href="#main-content" className="skip-link visually-hidden">
         Skip to main content
       </a>
@@ -285,32 +339,32 @@ export function App() {
 
             {projects.length > 0 ? (
               <div className="field-inline">
-                <label htmlFor={projectSelectId}>Project</label>
-                <select
+                <Label id={projectLabelId} htmlFor={projectSelectId}>
+                  Project
+                </Label>
+                <Select
                   id={projectSelectId}
-                  value={selectedProjectId ?? ""}
-                  onChange={(e) => setSelectedProjectId(e.target.value || null)}
-                >
-                  {projects.map((project) => (
-                    <option key={project.id} value={project.id}>
-                      {project.key} — {project.name}
-                    </option>
-                  ))}
-                </select>
+                  ariaLabelledBy={projectLabelId}
+                  value={selectedProjectId}
+                  onValueChange={(next) => setSelectedProjectId(next || null)}
+                  options={projectOptions}
+                  placeholder="Select project…"
+                  className="project-select"
+                />
               </div>
             ) : null}
           </div>
 
           <div className="header-controls">
             {devMode ? (
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
+              <Button
+                variant="primary"
+                size="sm"
                 disabled={seeding}
                 onClick={handleSeedDemoData}
               >
                 {seeding ? "Loading Demo…" : "Load Demo Data"}
-              </button>
+              </Button>
             ) : null}
 
             <span className="ws-badge" data-state={socketStatus}>
@@ -330,67 +384,22 @@ export function App() {
               </span>
             ) : null}
 
-            <div className="theme-toggle" role="group" aria-label="Color theme">
-              {(["system", "light", "dark"] as const).map((option) => (
-                <button
-                  key={option}
-                  type="button"
-                  aria-pressed={theme === option}
-                  onClick={() => setTheme(option)}
-                >
-                  {option === "system" ? "System" : option === "light" ? "Light" : "Dark"}
-                </button>
-              ))}
-            </div>
+            <SegmentedControl
+              ariaLabel="Color theme"
+              value={theme}
+              onValueChange={setTheme}
+              options={THEME_OPTIONS}
+              className="theme-toggle"
+            />
           </div>
         </div>
 
         <nav aria-label="Primary" className="primary-nav">
-          <ul>
-            <li>
-              <button
-                type="button"
-                className="nav-tab"
-                aria-current={activeTab === "board" ? "page" : undefined}
-                onClick={() => setActiveTab("board")}
-              >
-                Board
-              </button>
-            </li>
-            <li>
-              <button
-                type="button"
-                className="nav-tab"
-                aria-current={activeTab === "dag" ? "page" : undefined}
-                onClick={() => setActiveTab("dag")}
-              >
-                Dependency DAG
-              </button>
-            </li>
-            <li>
-              <button
-                type="button"
-                className="nav-tab"
-                aria-current={activeTab === "inbox" ? "page" : undefined}
-                onClick={() => setActiveTab("inbox")}
-              >
-                <span>Approval Inbox</span>
-                {pendingInboxCount > 0 ? (
-                  <span className="nav-count-badge">{pendingInboxCount}</span>
-                ) : null}
-              </button>
-            </li>
-            <li>
-              <button
-                type="button"
-                className="nav-tab"
-                aria-current={activeTab === "telemetry" ? "page" : undefined}
-                onClick={() => setActiveTab("telemetry")}
-              >
-                Telemetry
-              </button>
-            </li>
-          </ul>
+          <TabsNavList
+            ariaLabel="Control plane sections"
+            items={navTabs}
+            className="primary-nav-list"
+          />
         </nav>
       </header>
 
@@ -403,13 +412,9 @@ export function App() {
             aria-live={banner.tone === "error" ? "assertive" : "polite"}
           >
             <span>{banner.text}</span>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => setBanner(null)}
-            >
+            <Button size="sm" onClick={() => setBanner(null)}>
               Dismiss
-            </button>
+            </Button>
           </div>
         ) : null}
 
@@ -429,56 +434,68 @@ export function App() {
                 : "Create a project via the REST API or MCP server to start coordinating agent execution."}
             </p>
             {devMode ? (
-              <button
-                type="button"
-                className="btn btn-primary"
+              <Button
+                variant="primary"
                 disabled={seeding}
                 onClick={handleSeedDemoData}
               >
                 {seeding ? "Loading Demo Data…" : "Load Demo Data"}
-              </button>
+              </Button>
             ) : null}
           </section>
         ) : null}
 
-        {!bootLoading && selectedProjectId && projectLoading && !board ? (
-          <section>
-            <h1>{TAB_TITLES[activeTab]}</h1>
-            <p>Loading project telemetry and work items…</p>
-          </section>
-        ) : null}
+        {!bootLoading && selectedProjectId ? (
+          <>
+            <TabsPanel value="board" className="tabs-panel">
+              {board ? (
+                <BoardView
+                  board={board}
+                  onSelectWorkItem={(id) => setSelectedWorkItemId(id)}
+                  onOpenNewItem={() => setNewItemDialogOpen(true)}
+                />
+              ) : (
+                renderLoadingPanel("board")
+              )}
+            </TabsPanel>
 
-        {!bootLoading && selectedProjectId && activeTab === "board" && board ? (
-          <BoardView
-            board={board}
-            onSelectWorkItem={(id) => setSelectedWorkItemId(id)}
-            onOpenNewItem={() => setNewItemDialogOpen(true)}
-          />
-        ) : null}
+            <TabsPanel value="dag" className="tabs-panel">
+              {dag ? (
+                <DagView
+                  dag={dag}
+                  onSelectWorkItem={(id) => setSelectedWorkItemId(id)}
+                  onMutated={handleMutationSuccess}
+                />
+              ) : (
+                renderLoadingPanel("dag")
+              )}
+            </TabsPanel>
 
-        {!bootLoading && selectedProjectId && activeTab === "dag" && dag ? (
-          <DagView
-            dag={dag}
-            onSelectWorkItem={(id) => setSelectedWorkItemId(id)}
-            onMutated={handleMutationSuccess}
-          />
-        ) : null}
+            <TabsPanel value="inbox" className="tabs-panel">
+              {inbox ? (
+                <InboxView
+                  inbox={inbox}
+                  refreshNonce={refreshNonce}
+                  onSelectWorkItem={(id) => setSelectedWorkItemId(id)}
+                  onMutated={handleMutationSuccess}
+                />
+              ) : (
+                renderLoadingPanel("inbox")
+              )}
+            </TabsPanel>
 
-        {!bootLoading && selectedProjectId && activeTab === "inbox" && inbox ? (
-          <InboxView
-            inbox={inbox}
-            refreshNonce={refreshNonce}
-            onSelectWorkItem={(id) => setSelectedWorkItemId(id)}
-            onMutated={handleMutationSuccess}
-          />
-        ) : null}
-
-        {!bootLoading && selectedProjectId && activeTab === "telemetry" && telemetry ? (
-          <TelemetryView
-            telemetry={telemetry}
-            fallbackItems={board?.items ?? []}
-            onSelectWorkItem={(id) => setSelectedWorkItemId(id)}
-          />
+            <TabsPanel value="telemetry" className="tabs-panel">
+              {telemetry ? (
+                <TelemetryView
+                  telemetry={telemetry}
+                  fallbackItems={board?.items ?? []}
+                  onSelectWorkItem={(id) => setSelectedWorkItemId(id)}
+                />
+              ) : (
+                renderLoadingPanel("telemetry")
+              )}
+            </TabsPanel>
+          </>
         ) : null}
       </main>
 
@@ -502,6 +519,8 @@ export function App() {
           }}
         />
       ) : null}
-    </div>
+
+      <ToastRegion />
+    </Tabs>
   );
 }

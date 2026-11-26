@@ -10,6 +10,9 @@ import {
   type WorkItemDetail,
 } from "../api";
 import { BudgetMeter, PriorityBadge, StatusBadge } from "../components/StatusBadge";
+import { Button } from "../components/ui/Button";
+import { Field, FieldLabel, TextInput } from "../components/ui/Field";
+import { toast } from "../components/ui/Toast";
 
 interface InboxViewProps {
   inbox: ProjectInbox;
@@ -136,7 +139,10 @@ export function InboxView({
           : `Requested changes for ${itemKey}`
       );
     } catch (err: unknown) {
-      setActionError(err instanceof Error ? err.message : "Failed to decide gate");
+      const message =
+        err instanceof Error ? err.message : "Failed to decide gate";
+      setActionError(message);
+      toast.error("Gate decision failed", { description: message });
     } finally {
       setBusyId(null);
     }
@@ -168,7 +174,10 @@ export function InboxView({
       await resetQuarantine(workItemId, budgetOverride);
       await onMutated(`Reset quarantine budget and requeued ${itemKey}`);
     } catch (err: unknown) {
-      setActionError(err instanceof Error ? err.message : "Failed to reset quarantine");
+      const message =
+        err instanceof Error ? err.message : "Failed to reset quarantine";
+      setActionError(message);
+      toast.error("Failed to reset quarantine", { description: message });
     } finally {
       setBusyId(null);
     }
@@ -221,7 +230,6 @@ export function InboxView({
           const uniqueFiles = Array.from(new Set(filesChanged));
           const boundaryMatches = getTrustBoundaryMatches(uniqueFiles, globs);
           const primaryPr = detail?.pullRequests[0] ?? null;
-          const noteInputId = `gate-note-${gate.id}`;
           const criteriaCaptionId = `criteria-caption-${gate.id}`;
           const commandsCaptionId = `commands-caption-${gate.id}`;
 
@@ -261,13 +269,12 @@ export function InboxView({
                   </div>
                   <h2 id={`gate-title-${gate.id}`}>{gate.workItemTitle}</h2>
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-sm"
+                <Button
+                  size="sm"
                   onClick={() => onSelectWorkItem(gate.workItemId)}
                 >
                   Inspect Full Context
-                </button>
+                </Button>
               </div>
 
               <div>
@@ -290,14 +297,18 @@ export function InboxView({
 
               {primaryPr ? (
                 <div className="inbox-meta">
-                  <a
-                    href={primaryPr.prUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn btn-sm"
+                  <Button
+                    size="sm"
+                    render={
+                      <a
+                        href={primaryPr.prUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      />
+                    }
                   >
                     Open PR #{primaryPr.prNumber} Diff
-                  </a>
+                  </Button>
                   <span className="pill pill-neutral mono">{primaryPr.branchName}</span>
                   <span className="pill pill-neutral mono">
                     {primaryPr.headSha.slice(0, 8)}
@@ -456,37 +467,34 @@ export function InboxView({
               ) : null}
 
               <div className="inbox-actions">
-                <div className="field-stack" style={{ flex: "1 1 260px" }}>
-                  <label htmlFor={noteInputId}>Decision Note</label>
-                  <input
-                    id={noteInputId}
+                <Field className="field-stack" style={{ flex: "1 1 260px" }}>
+                  <FieldLabel>Decision Note</FieldLabel>
+                  <TextInput
                     type="text"
                     value={notesByGateId[gate.id] ?? ""}
-                    onChange={(e) =>
+                    onValueChange={(next) =>
                       setNotesByGateId((prev) => ({
                         ...prev,
-                        [gate.id]: e.target.value,
+                        [gate.id]: next,
                       }))
                     }
                     placeholder="Optional approval or change-request rationale"
                   />
-                </div>
-                <button
-                  type="button"
-                  className="btn btn-approve"
+                </Field>
+                <Button
+                  variant="approve"
                   disabled={busyId === gate.id}
                   onClick={() => handleGateDecision(gate.id, gate.itemKey, "approved")}
                 >
                   Approve Gate
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-danger"
+                </Button>
+                <Button
+                  variant="danger"
                   disabled={busyId === gate.id}
                   onClick={() => handleGateDecision(gate.id, gate.itemKey, "rejected")}
                 >
                   Request Changes
-                </button>
+                </Button>
               </div>
             </article>
           );
@@ -494,8 +502,6 @@ export function InboxView({
 
         {inbox.quarantinedItems.map((item) => {
           const detail = detailsById[item.id];
-          const turnsOverrideId = `quarantine-turns-${item.id}`;
-          const costOverrideId = `quarantine-cost-${item.id}`;
           const defaultTurns = String(
             Math.max(item.budget.maxAgentTurns * 2, item.turnsUsed + 40)
           );
@@ -525,13 +531,12 @@ export function InboxView({
                   </div>
                   <h2 id={`quarantine-title-${item.id}`}>{item.title}</h2>
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-sm"
+                <Button
+                  size="sm"
                   onClick={() => onSelectWorkItem(item.id)}
                 >
                   Inspect Full Context
-                </button>
+                </Button>
               </div>
 
               <div className="form-grid">
@@ -585,52 +590,49 @@ export function InboxView({
               ) : null}
 
               <div className="inbox-actions">
-                <div className="field-stack">
-                  <label htmlFor={turnsOverrideId}>New Max Agent Turns</label>
-                  <input
-                    id={turnsOverrideId}
+                <Field className="field-stack">
+                  <FieldLabel>New Max Agent Turns</FieldLabel>
+                  <TextInput
                     type="number"
                     min={1}
                     max={10000}
                     value={override.turns}
-                    onChange={(e) =>
+                    onValueChange={(next) =>
                       setOverridesByItemId((prev) => ({
                         ...prev,
                         [item.id]: {
-                          turns: e.target.value,
+                          turns: next,
                           cost: override.cost,
                         },
                       }))
                     }
                   />
-                </div>
-                <div className="field-stack">
-                  <label htmlFor={costOverrideId}>New Max Cost USD</label>
-                  <input
-                    id={costOverrideId}
+                </Field>
+                <Field className="field-stack">
+                  <FieldLabel>New Max Cost USD</FieldLabel>
+                  <TextInput
                     type="number"
                     min={0.1}
                     step={0.5}
                     value={override.cost}
-                    onChange={(e) =>
+                    onValueChange={(next) =>
                       setOverridesByItemId((prev) => ({
                         ...prev,
                         [item.id]: {
                           turns: override.turns,
-                          cost: e.target.value,
+                          cost: next,
                         },
                       }))
                     }
                   />
-                </div>
-                <button
-                  type="button"
-                  className="btn btn-primary"
+                </Field>
+                <Button
+                  variant="primary"
                   disabled={busyId === item.id}
                   onClick={() => handleResetQuarantine(item.id, item.itemKey)}
                 >
                   Reset Quarantine Budget
-                </button>
+                </Button>
               </div>
             </article>
           );

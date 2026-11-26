@@ -14,6 +14,8 @@
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.4.0",
+    "@ui-sdk/core": "^0.1.0-beta.17",
+    "@ui-sdk/react": "^0.1.0-beta.17",
     "agents": "^0.34.0",
     "hono": "^4.13.22",
     "react": "^19.0.0",

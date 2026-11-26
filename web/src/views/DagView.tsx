@@ -7,6 +7,10 @@ import {
   type WorkItemStatus,
 } from "../api";
 import { formatStatusLabel, StatusBadge } from "../components/StatusBadge";
+import { Button } from "../components/ui/Button";
+import { Field, FieldLabel } from "../components/ui/Field";
+import { Select } from "../components/ui/Select";
+import { toast } from "../components/ui/Toast";
 
 interface DagViewProps {
   dag: ProjectDag;
@@ -101,8 +105,6 @@ function truncateText(text: string, maxLen: number): string {
 }
 
 export function DagView({ dag, onSelectWorkItem, onMutated }: DagViewProps) {
-  const blockerSelectId = useId();
-  const blockedSelectId = useId();
   const tableCaptionId = useId();
 
   const [blockerId, setBlockerId] = useState("");
@@ -206,6 +208,15 @@ export function DagView({ dag, onSelectWorkItem, onMutated }: DagViewProps) {
     [dag.nodes, dag.metrics.layers]
   );
 
+  const nodeOptions = useMemo(
+    () =>
+      sortedNodes.map((node) => ({
+        value: node.id,
+        label: `${node.itemKey} — ${truncateText(node.title, 40)}`,
+      })),
+    [sortedNodes]
+  );
+
   const handleNodeKeyDown = (event: KeyboardEvent<SVGGElement>, nodeId: string) => {
     if (event.key === "Enter") {
       event.preventDefault();
@@ -225,7 +236,9 @@ export function DagView({ dag, onSelectWorkItem, onMutated }: DagViewProps) {
   const handleAddEdge = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!blockerId || !blockedId) {
-      setError("Select both a blocker item and a blocked item.");
+      const message = "Select both a blocker item and a blocked item.";
+      setError(message);
+      toast.error("Cannot add dependency", { description: message });
       return;
     }
     setBusy(true);
@@ -238,7 +251,10 @@ export function DagView({ dag, onSelectWorkItem, onMutated }: DagViewProps) {
       setBlockedId("");
       await onMutated(`Added dependency ${blockerKey} -> ${blockedKey}`);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to add dependency");
+      const message =
+        err instanceof Error ? err.message : "Failed to add dependency";
+      setError(message);
+      toast.error("Failed to add dependency", { description: message });
     } finally {
       setBusy(false);
     }
@@ -253,7 +269,10 @@ export function DagView({ dag, onSelectWorkItem, onMutated }: DagViewProps) {
       const blockedKey = nodeById.get(targetBlockedId)?.itemKey ?? targetBlockedId;
       await onMutated(`Removed dependency ${blockerKey} -> ${blockedKey}`);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to remove dependency");
+      const message =
+        err instanceof Error ? err.message : "Failed to remove dependency";
+      setError(message);
+      toast.error("Failed to remove dependency", { description: message });
     } finally {
       setBusy(false);
     }
@@ -441,39 +460,27 @@ export function DagView({ dag, onSelectWorkItem, onMutated }: DagViewProps) {
           </div>
         ) : null}
         <form className="dag-edge-controls" onSubmit={handleAddEdge}>
-          <div className="field-stack">
-            <label htmlFor={blockerSelectId}>Blocker (must finish first)</label>
-            <select
-              id={blockerSelectId}
-              value={blockerId}
-              onChange={(e) => setBlockerId(e.target.value)}
-            >
-              <option value="">Select blocker…</option>
-              {sortedNodes.map((node) => (
-                <option key={node.id} value={node.id}>
-                  {node.itemKey} — {truncateText(node.title, 40)}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="field-stack">
-            <label htmlFor={blockedSelectId}>Blocked Item</label>
-            <select
-              id={blockedSelectId}
-              value={blockedId}
-              onChange={(e) => setBlockedId(e.target.value)}
-            >
-              <option value="">Select blocked item…</option>
-              {sortedNodes.map((node) => (
-                <option key={node.id} value={node.id}>
-                  {node.itemKey} — {truncateText(node.title, 40)}
-                </option>
-              ))}
-            </select>
-          </div>
-          <button type="submit" className="btn btn-primary" disabled={busy}>
+          <Field className="field-stack">
+            <FieldLabel>Blocker (must finish first)</FieldLabel>
+            <Select
+              value={blockerId || null}
+              onValueChange={setBlockerId}
+              options={nodeOptions}
+              placeholder="Select blocker…"
+            />
+          </Field>
+          <Field className="field-stack">
+            <FieldLabel>Blocked Item</FieldLabel>
+            <Select
+              value={blockedId || null}
+              onValueChange={setBlockedId}
+              options={nodeOptions}
+              placeholder="Select blocked item…"
+            />
+          </Field>
+          <Button type="submit" variant="primary" disabled={busy}>
             Add Dependency
-          </button>
+          </Button>
         </form>
       </div>
 
@@ -530,15 +537,14 @@ export function DagView({ dag, onSelectWorkItem, onMutated }: DagViewProps) {
                             <span className="pill pill-neutral mono">
                               {blocker.itemKey}
                             </span>
-                            <button
-                              type="button"
-                              className="btn btn-sm"
+                            <Button
+                              size="sm"
                               disabled={busy}
                               aria-label={`Remove blocker ${blocker.itemKey} from ${node.itemKey}`}
                               onClick={() => handleRemoveEdge(node.id, blocker.id)}
                             >
                               Remove
-                            </button>
+                            </Button>
                           </li>
                         ))}
                       </ul>

@@ -1,11 +1,24 @@
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import {
   createWorkItem,
   type ProjectRepositoryRecord,
   type WorkItemRecord,
   type WorkItemType,
 } from "../api";
-import { useDialogModal } from "./StatusBadge";
+import { Button } from "./ui/Button";
+import { Dialog, DialogClose } from "./ui/Dialog";
+import {
+  CheckboxRow,
+  Field,
+  FieldError,
+  FieldLabel,
+  FieldLegend,
+  FieldSet,
+  TextArea,
+  TextInput,
+} from "./ui/Field";
+import { Select, type SelectOption } from "./ui/Select";
+import { toast } from "./ui/Toast";
 
 interface NewWorkItemDialogProps {
   open: boolean;
@@ -16,6 +29,39 @@ interface NewWorkItemDialogProps {
   onCreated: (item: WorkItemRecord) => Promise<void> | void;
 }
 
+const NONE_REPO_VALUE = "__none__";
+
+const WORK_ITEM_TYPE_OPTIONS: readonly SelectOption[] = [
+  { value: "feature", label: "Feature" },
+  { value: "bug", label: "Bug" },
+  { value: "chore", label: "Chore" },
+  { value: "spike", label: "Spike" },
+  { value: "epic", label: "Epic" },
+];
+
+const PRIORITY_OPTIONS: readonly SelectOption[] = [
+  { value: "0", label: "P0 — Critical" },
+  { value: "1", label: "P1 — High" },
+  { value: "2", label: "P2 — Normal" },
+  { value: "3", label: "P3 — Low" },
+  { value: "4", label: "P4 — Backlog" },
+];
+
+const INITIAL_STATUS_OPTIONS: readonly SelectOption[] = [
+  { value: "ready", label: "Ready" },
+  { value: "backlog", label: "Backlog" },
+];
+
+function isWorkItemType(value: string): value is WorkItemType {
+  return (
+    value === "feature" ||
+    value === "bug" ||
+    value === "chore" ||
+    value === "spike" ||
+    value === "epic"
+  );
+}
+
 export function NewWorkItemDialog({
   open,
   projectId,
@@ -24,20 +70,7 @@ export function NewWorkItemDialog({
   onClose,
   onCreated,
 }: NewWorkItemDialogProps) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const titleHeadingId = useId();
-  const titleInputId = useId();
-  const titleErrorId = useId();
-  const typeSelectId = useId();
-  const prioritySelectId = useId();
-  const statusSelectId = useId();
-  const repoSelectId = useId();
-  const labelsInputId = useId();
-  const specInputId = useId();
-  const specErrorId = useId();
-  const criteriaInputId = useId();
-  const turnsInputId = useId();
-  const costInputId = useId();
+  const formId = useId();
 
   const [title, setTitle] = useState("");
   const [type, setType] = useState<WorkItemType>("feature");
@@ -54,8 +87,6 @@ export function NewWorkItemDialog({
   const [specTouched, setSpecTouched] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-
-  useDialogModal(dialogRef, open, onClose);
 
   const titleInvalid = titleTouched && title.trim().length === 0;
   const specInvalid = specTouched && specMarkdown.trim().length === 0;
@@ -89,7 +120,9 @@ export function NewWorkItemDialog({
     setSpecTouched(true);
 
     if (title.trim().length === 0 || specMarkdown.trim().length === 0) {
-      setSubmitError("Title and specification markdown are required.");
+      const msg = "Title and specification markdown are required.";
+      setSubmitError(msg);
+      toast.error("Missing required fields", { description: msg });
       return;
     }
 
@@ -132,236 +165,186 @@ export function NewWorkItemDialog({
       await onCreated(created);
       onClose();
     } catch (err: unknown) {
-      setSubmitError(err instanceof Error ? err.message : "Failed to create work item");
+      const msg = err instanceof Error ? err.message : "Failed to create work item";
+      setSubmitError(msg);
+      toast.error("Create work item failed", { description: msg });
     } finally {
       setSubmitting(false);
     }
   };
 
+  const repoOptions: SelectOption[] = [
+    { value: NONE_REPO_VALUE, label: "None" },
+    ...repositories.map((repo) => ({
+      value: repo.id,
+      label: `${repo.githubOwner}/${repo.githubRepo}`,
+    })),
+  ];
+
   return (
-    <dialog
-      ref={dialogRef}
-      className="control-dialog"
-      aria-labelledby={titleHeadingId}
-    >
-      <div className="dialog-header">
-        <h1 id={titleHeadingId}>Create Work Item</h1>
-        <form method="dialog">
-          <button type="submit" className="btn btn-sm">
-            Close
-          </button>
-        </form>
-      </div>
-
-      <form onSubmit={handleSubmit} noValidate>
-        <div className="dialog-body">
-          {submitError ? (
-            <div className="status-banner" data-tone="error" role="alert">
-              <span>{submitError}</span>
-            </div>
-          ) : null}
-
-          <div className="field-stack">
-            <label htmlFor={titleInputId}>
-              Title <span aria-hidden="true">*</span>
-            </label>
-            <input
-              id={titleInputId}
-              name="title"
-              type="text"
-              required
-              autoFocus
-              value={title}
-              aria-invalid={titleInvalid ? "true" : undefined}
-              aria-describedby={titleInvalid ? titleErrorId : undefined}
-              onBlur={() => setTitleTouched(true)}
-              onChange={(e) => setTitle(e.target.value)}
-            />
-            {titleInvalid ? (
-              <span id={titleErrorId} className="field-error">
-                Enter a concise title for the work item.
-              </span>
-            ) : null}
-          </div>
-
-          <div className="form-grid">
-            <div className="field-stack">
-              <label htmlFor={typeSelectId}>Type</label>
-              <select
-                id={typeSelectId}
-                name="type"
-                value={type}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  if (
-                    val === "epic" ||
-                    val === "feature" ||
-                    val === "bug" ||
-                    val === "chore" ||
-                    val === "spike"
-                  ) {
-                    setType(val);
-                  }
-                }}
-              >
-                <option value="feature">Feature</option>
-                <option value="bug">Bug</option>
-                <option value="chore">Chore</option>
-                <option value="spike">Spike</option>
-                <option value="epic">Epic</option>
-              </select>
-            </div>
-
-            <div className="field-stack">
-              <label htmlFor={prioritySelectId}>Priority</label>
-              <select
-                id={prioritySelectId}
-                name="priority"
-                value={String(priority)}
-                onChange={(e) => setPriority(Number.parseInt(e.target.value, 10))}
-              >
-                <option value="0">P0 — Critical</option>
-                <option value="1">P1 — High</option>
-                <option value="2">P2 — Normal</option>
-                <option value="3">P3 — Low</option>
-                <option value="4">P4 — Backlog</option>
-              </select>
-            </div>
-
-            <div className="field-stack">
-              <label htmlFor={statusSelectId}>Initial Status</label>
-              <select
-                id={statusSelectId}
-                name="status"
-                value={status}
-                onChange={(e) => setStatus(e.target.value === "backlog" ? "backlog" : "ready")}
-              >
-                <option value="ready">Ready</option>
-                <option value="backlog">Backlog</option>
-              </select>
-            </div>
-
-            <div className="field-stack">
-              <label htmlFor={repoSelectId}>Target Repository</label>
-              <select
-                id={repoSelectId}
-                name="targetRepoId"
-                value={targetRepoId}
-                onChange={(e) => setTargetRepoId(e.target.value)}
-              >
-                <option value="">None</option>
-                {repositories.map((repo) => (
-                  <option key={repo.id} value={repo.id}>
-                    {repo.githubOwner}/{repo.githubRepo}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="field-stack">
-            <label htmlFor={specInputId}>
-              Specification Markdown <span aria-hidden="true">*</span>
-            </label>
-            <textarea
-              id={specInputId}
-              name="specMarkdown"
-              required
-              value={specMarkdown}
-              aria-invalid={specInvalid ? "true" : undefined}
-              aria-describedby={specInvalid ? specErrorId : undefined}
-              onBlur={() => setSpecTouched(true)}
-              onChange={(e) => setSpecMarkdown(e.target.value)}
-            />
-            {specInvalid ? (
-              <span id={specErrorId} className="field-error">
-                Provide specification instructions for the executing agent.
-              </span>
-            ) : null}
-          </div>
-
-          <div className="field-stack">
-            <label htmlFor={criteriaInputId}>Acceptance Criteria (one per line)</label>
-            <textarea
-              id={criteriaInputId}
-              name="acceptanceCriteria"
-              value={criteriaText}
-              onChange={(e) => setCriteriaText(e.target.value)}
-            />
-          </div>
-
-          <div className="form-grid">
-            <div className="field-stack">
-              <label htmlFor={labelsInputId}>Labels (comma-separated)</label>
-              <input
-                id={labelsInputId}
-                name="labels"
-                type="text"
-                value={labelsText}
-                onChange={(e) => setLabelsText(e.target.value)}
-                placeholder="auth, api"
-              />
-            </div>
-            <div className="field-stack">
-              <label htmlFor={turnsInputId}>Max Agent Turns (optional)</label>
-              <input
-                id={turnsInputId}
-                name="maxAgentTurns"
-                type="number"
-                min={1}
-                max={10000}
-                value={maxTurns}
-                onChange={(e) => setMaxTurns(e.target.value)}
-              />
-            </div>
-            <div className="field-stack">
-              <label htmlFor={costInputId}>Max Cost USD (optional)</label>
-              <input
-                id={costInputId}
-                name="maxCostUsd"
-                type="number"
-                min={0.1}
-                step={0.5}
-                value={maxCost}
-                onChange={(e) => setMaxCost(e.target.value)}
-              />
-            </div>
-          </div>
-
-          {existingItems.length > 0 ? (
-            <fieldset className="field-stack">
-              <legend>Blocked By (optional)</legend>
-              <div className="checkbox-grid">
-                {existingItems.map((item) => {
-                  const checkboxId = `blocker-${item.id}`;
-                  return (
-                    <div key={item.id} className="checkbox-row">
-                      <input
-                        id={checkboxId}
-                        type="checkbox"
-                        checked={selectedBlockers.includes(item.id)}
-                        onChange={() => toggleBlocker(item.id)}
-                      />
-                      <label htmlFor={checkboxId}>
-                        <span className="mono">{item.itemKey}</span> {item.title}
-                      </label>
-                    </div>
-                  );
-                })}
-              </div>
-            </fieldset>
-          ) : null}
-        </div>
-
-        <div className="dialog-footer">
-          <button type="button" className="btn" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="btn btn-primary" disabled={submitting}>
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) {
+          onClose();
+        }
+      }}
+      title="Create Work Item"
+      footer={
+        <>
+          <DialogClose>Cancel</DialogClose>
+          <Button type="submit" form={formId} variant="primary" disabled={submitting}>
             {submitting ? "Creating…" : "Create Work Item"}
-          </button>
+          </Button>
+        </>
+      }
+    >
+      <form id={formId} className="dialog-form" onSubmit={handleSubmit} noValidate>
+        {submitError ? (
+          <div className="status-banner" data-tone="error" role="alert">
+            <span>{submitError}</span>
+          </div>
+        ) : null}
+
+        <Field name="title" invalid={titleInvalid ? true : undefined}>
+          <FieldLabel>
+            Title <span aria-hidden="true">*</span>
+          </FieldLabel>
+          <TextInput
+            type="text"
+            required
+            data-autofocus=""
+            value={title}
+            onBlur={() => setTitleTouched(true)}
+            onValueChange={setTitle}
+          />
+          {titleInvalid ? (
+            <FieldError match>Enter a concise title for the work item.</FieldError>
+          ) : null}
+        </Field>
+
+        <div className="form-grid">
+          <Field name="type">
+            <FieldLabel>Type</FieldLabel>
+            <Select
+              name="type"
+              value={type}
+              onValueChange={(val) => {
+                if (isWorkItemType(val)) {
+                  setType(val);
+                }
+              }}
+              options={WORK_ITEM_TYPE_OPTIONS}
+            />
+          </Field>
+
+          <Field name="priority">
+            <FieldLabel>Priority</FieldLabel>
+            <Select
+              name="priority"
+              value={String(priority)}
+              onValueChange={(val) => {
+                const parsed = Number.parseInt(val, 10);
+                if (Number.isInteger(parsed)) {
+                  setPriority(parsed);
+                }
+              }}
+              options={PRIORITY_OPTIONS}
+            />
+          </Field>
+
+          <Field name="status">
+            <FieldLabel>Initial Status</FieldLabel>
+            <Select
+              name="status"
+              value={status}
+              onValueChange={(val) => setStatus(val === "backlog" ? "backlog" : "ready")}
+              options={INITIAL_STATUS_OPTIONS}
+            />
+          </Field>
+
+          <Field name="targetRepoId">
+            <FieldLabel>Target Repository</FieldLabel>
+            <Select
+              name="targetRepoId"
+              value={targetRepoId || NONE_REPO_VALUE}
+              onValueChange={(val) => setTargetRepoId(val === NONE_REPO_VALUE ? "" : val)}
+              options={repoOptions}
+            />
+          </Field>
         </div>
+
+        <Field name="specMarkdown" invalid={specInvalid ? true : undefined}>
+          <FieldLabel>
+            Specification Markdown <span aria-hidden="true">*</span>
+          </FieldLabel>
+          <TextArea
+            required
+            value={specMarkdown}
+            onBlur={() => setSpecTouched(true)}
+            onValueChange={setSpecMarkdown}
+          />
+          {specInvalid ? (
+            <FieldError match>
+              Provide specification instructions for the executing agent.
+            </FieldError>
+          ) : null}
+        </Field>
+
+        <Field name="acceptanceCriteria">
+          <FieldLabel>Acceptance Criteria (one per line)</FieldLabel>
+          <TextArea value={criteriaText} onValueChange={setCriteriaText} />
+        </Field>
+
+        <div className="form-grid">
+          <Field name="labels">
+            <FieldLabel>Labels (comma-separated)</FieldLabel>
+            <TextInput
+              type="text"
+              value={labelsText}
+              onValueChange={setLabelsText}
+              placeholder="auth, api"
+            />
+          </Field>
+          <Field name="maxAgentTurns">
+            <FieldLabel>Max Agent Turns (optional)</FieldLabel>
+            <TextInput
+              type="number"
+              min={1}
+              max={10000}
+              value={maxTurns}
+              onValueChange={setMaxTurns}
+            />
+          </Field>
+          <Field name="maxCostUsd">
+            <FieldLabel>Max Cost USD (optional)</FieldLabel>
+            <TextInput
+              type="number"
+              min={0.1}
+              step={0.5}
+              value={maxCost}
+              onValueChange={setMaxCost}
+            />
+          </Field>
+        </div>
+
+        {existingItems.length > 0 ? (
+          <FieldSet>
+            <FieldLegend>Blocked By (optional)</FieldLegend>
+            <div className="checkbox-grid">
+              {existingItems.map((item) => (
+                <CheckboxRow
+                  key={item.id}
+                  checked={selectedBlockers.includes(item.id)}
+                  onCheckedChange={() => toggleBlocker(item.id)}
+                >
+                  <span className="mono">{item.itemKey}</span> {item.title}
+                </CheckboxRow>
+              ))}
+            </div>
+          </FieldSet>
+        ) : null}
       </form>
-    </dialog>
+    </Dialog>
   );
 }
