@@ -9,7 +9,6 @@ interface AppOptionalEnv {
   DEV_BYPASS_AUTH?: string;
   ALERT_WEBHOOK_URL?: string;
   READY_TASK_WEBHOOK_URL?: string;
-  APP_BASE_URL?: string;
   TEST_MIGRATIONS?: Array<{ name: string; queries: string[] }>;
 }
 
