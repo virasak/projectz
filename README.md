@@ -136,6 +136,11 @@ Non-secret configuration lives in `wrangler.jsonc`. Sensitive values belong in `
 
 The workflow in `.github/workflows/ci.yml` runs `npm run build:web`, `npm run typecheck`, `npm test`, and `npx wrangler deploy --dry-run` on every push to `main` and every pull request. Pull request previews (`preview` and `cleanup-preview`) and production deploys (`deploy`) activate automatically once `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are set in GitHub repository secrets.
 
+## Documentation
+
+- [Glossary of terms](docs/glossary.md) for human operators and coding agents (states, fencing tokens, DAG rules, scopes, and error codes).
+- [Interactive slide deck](docs/slides/index.html) walking through architecture, MCP tools, and every Web UI view.
+
 ## Scripts and repository layout
 
 | Script | Command |
@@ -151,6 +156,9 @@ The workflow in `.github/workflows/ci.yml` runs `npm run build:web`, `npm run ty
 ```text
 .
 ├── .github/workflows/ci.yml
+├── docs/
+│   ├── glossary.md     Term definitions for users and coding agents
+│   └── slides/         Offline 12-slide feature and UI walkthrough deck
 ├── migrations/0001_initial.sql
 ├── src/
 │   ├── api/            Hono REST router and artifact streaming
