@@ -250,6 +250,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 ## Documentation
 
 - [Getting started](docs/getting-started.md) step-by-step setup for local development, Remote MCP agent onboarding, and Cloudflare deployment.
+- [Onboarding a project](docs/onboarding-project.md) runbook for registering a GitHub repository, provisioning agent tokens, and verifying Remote MCP on a live deployment.
 - [Glossary of terms](docs/glossary.md) for human operators and coding agents (states, fencing tokens, DAG rules, scopes, and error codes).
 - [Interactive slide deck](docs/slides/index.html) walking through architecture, MCP tools, and every Web UI view.
 
@@ -269,9 +270,10 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 .
 ├── .github/workflows/ci.yml
 ├── docs/
-│   ├── getting-started.md  Local setup, MCP onboarding, and deployment guide
-│   ├── glossary.md         Term definitions for users and coding agents
-│   └── slides/             Offline 12-slide feature and UI walkthrough deck
+│   ├── getting-started.md     Local setup, MCP onboarding, and deployment guide
+│   ├── glossary.md            Term definitions for users and coding agents
+│   ├── onboarding-project.md  Runbook for onboarding repositories onto a live deployment
+│   └── slides/                Offline 12-slide feature and UI walkthrough deck
 ├── migrations/0001_initial.sql
 ├── src/
 │   ├── api/            Hono REST router and artifact streaming

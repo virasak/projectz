@@ -1,0 +1,300 @@
+# Onboarding a project
+
+This runbook shows how to register any GitHub repository on a live Agent PM Control Plane deployment (for example `https://projectz.virasak.com`), provision isolated actor tokens for coding and review agents, seed initial work items through `ProjectCoordinatorDO`, and verify both REST API and Remote MCP (`/mcp`) access.
+
+For initial local setup and production deployment, see [Getting started](getting-started.md). For shared terminology and error recovery rules, see [Glossary of terms](glossary.md).
+
+## Prerequisites
+
+- **Deployed Worker origin** (`PM_BASE_URL`) returning HTTP `200` on `GET ${PM_BASE_URL}/api/v1/health`.
+- **CLI tools** `curl`, `jq`, and `node` installed locally.
+- **Authenticated `wrangler` CLI** only when bootstrapping the first `human` admin actor on a brand-new production database or updating `installation_id` later.
+
+Set your target deployment URL and repository slug in your current shell before starting.
+
+```bash
+export PM_BASE_URL="https://projectz.virasak.com"
+export PROJECT_SLUG="my-app"
+```
+
+Confirm the deployment is reachable and running in production auth mode (`devMode` should be `false`).
+
+```bash
+curl -fsS "${PM_BASE_URL}/api/v1/health"
+curl -fsS "${PM_BASE_URL}/api/v1/config"
+```
+
+## Step 1. Bootstrap the first human admin actor (fresh instance only)
+
+A newly deployed production Worker leaves `DEV_BYPASS_AUTH` unset and starts with an empty `actors` table. If you already have an admin Bearer token (`PM_ADMIN_TOKEN`), export it and skip directly to Step 2.
+
+```bash
+export PM_ADMIN_TOKEN="<ADMIN_TOKEN>"
+```
+
+Otherwise, generate an `apm_` Bearer token locally, insert only its lowercase hex SHA-256 digest (`token_hash`) into remote D1 `agent-pm-db`, save the plaintext token outside any git repository with `0600` permissions, and verify it against `GET /api/v1/me`.
+
+```bash
+mkdir -p ~/.config/projectz && chmod 700 ~/.config/projectz
+
+PM_ADMIN_TOKEN=$(node -e 'process.stdout.write("apm_" + require("crypto").randomBytes(32).toString("base64url"))')
+ADMIN_HASH=$(node -e 'process.stdout.write(require("crypto").createHash("sha256").update(process.argv[1], "utf8").digest("hex"))' "${PM_ADMIN_TOKEN}")
+NOW_ISO=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+cat <<EOF > ~/.config/projectz/admin-token.json
+{
+  "baseUrl": "${PM_BASE_URL}",
+  "actorId": "human-admin",
+  "role": "human",
+  "token": "${PM_ADMIN_TOKEN}"
+}
+EOF
+chmod 600 ~/.config/projectz/admin-token.json
+
+CI=true npx wrangler d1 execute agent-pm-db --remote \
+  --command "INSERT INTO actors (id, display_name, role, token_hash, scopes_json, is_active, created_at) VALUES ('human-admin', 'Admin Operator', 'human', '${ADMIN_HASH}', '[\"*\"]', 1, '${NOW_ISO}');"
+
+curl -fsS -H "Authorization: Bearer ${PM_ADMIN_TOKEN}" "${PM_BASE_URL}/api/v1/me" | jq .
+```
+
+## Step 2. Create the project
+
+Choose a short uppercase `key` matching `^[A-Z][A-Z0-9_]*$` (`2` to `16` characters, such as `PAYMENTS` or `WEBAPP`), define `trustBoundaryGlobs` for sensitive files that must trigger a `trust_boundary` approval gate before review passes, and set default execution budgets.
+
+```bash
+PROJECT_JSON=$(curl -fsS -X POST "${PM_BASE_URL}/api/v1/projects" \
+  -H "Authorization: Bearer ${PM_ADMIN_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "key": "MYAPP",
+    "name": "My App",
+    "description": "Control-plane workspace for org/my-app.",
+    "trustBoundaryGlobs": [
+      "src/auth/**",
+      "migrations/**",
+      "wrangler.jsonc",
+      ".github/workflows/**"
+    ],
+    "defaultBudget": {
+      "maxAttempts": 3,
+      "maxFixRounds": 3,
+      "maxAgentTurns": 100,
+      "maxCostUsd": 5.0
+    }
+  }')
+
+echo "$PROJECT_JSON" | jq .
+export PROJECT_ID=$(echo "$PROJECT_JSON" | jq -er '.project.id')
+```
+
+## Step 3. Link the GitHub repository
+
+Register the target GitHub repository under `PROJECT_ID`. If the GitHub App is not installed on that repository yet, pass `0` as a placeholder `installationId` and leave `autoMergeEnabled` set to `false` until webhook reconciliation and branch protection checks are active.
+
+```bash
+REPO_JSON=$(curl -fsS -X POST "${PM_BASE_URL}/api/v1/projects/${PROJECT_ID}/repositories" \
+  -H "Authorization: Bearer ${PM_ADMIN_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "githubOwner": "your-org",
+    "githubRepo": "my-app",
+    "defaultBranch": "main",
+    "installationId": 0,
+    "autoMergeEnabled": false
+  }')
+
+echo "$REPO_JSON" | jq .
+export REPO_ID=$(echo "$REPO_JSON" | jq -er '.repository.id')
+```
+
+After installing the GitHub App on the repository, update `installation_id` with its live numeric GitHub installation ID.
+
+```bash
+CI=true npx wrangler d1 execute agent-pm-db --remote \
+  --command "UPDATE project_repositories SET installation_id = <GITHUB_INSTALLATION_ID> WHERE id = '${REPO_ID}';"
+```
+
+## Step 4. Provision scoped agent actors
+
+Actor separation requires distinct actor IDs for implementation and review. Any non-human actor that attempts `record_review_finding` on a work item it previously built or leased fails with `403 ACTOR_SEPARATION_VIOLATION`.
+
+Provision `builder_agent`, `reviewer_agent`, and `triage_agent` identities and save their one-time plaintext tokens into `~/.config/projectz/${PROJECT_SLUG}-tokens.json` with `0600` permissions (never inside a git repository).
+
+```bash
+BUILDER_RES=$(curl -fsS -X POST "${PM_BASE_URL}/api/v1/actors" \
+  -H "Authorization: Bearer ${PM_ADMIN_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d "{
+    \"id\": \"${PROJECT_SLUG}-builder\",
+    \"displayName\": \"${PROJECT_SLUG} Builder Agent\",
+    \"role\": \"builder_agent\",
+    \"scopes\": [
+      \"projects:read\",
+      \"tasks:read\",
+      \"tasks:create\",
+      \"tasks:claim\",
+      \"tasks:write\",
+      \"artifacts:read\",
+      \"approvals:request\"
+    ]
+  }")
+
+REVIEWER_RES=$(curl -fsS -X POST "${PM_BASE_URL}/api/v1/actors" \
+  -H "Authorization: Bearer ${PM_ADMIN_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d "{
+    \"id\": \"${PROJECT_SLUG}-reviewer\",
+    \"displayName\": \"${PROJECT_SLUG} Reviewer Agent\",
+    \"role\": \"reviewer_agent\",
+    \"scopes\": [
+      \"projects:read\",
+      \"tasks:read\",
+      \"reviews:write\",
+      \"artifacts:read\"
+    ]
+  }")
+
+TRIAGE_RES=$(curl -fsS -X POST "${PM_BASE_URL}/api/v1/actors" \
+  -H "Authorization: Bearer ${PM_ADMIN_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d "{
+    \"id\": \"${PROJECT_SLUG}-triage\",
+    \"displayName\": \"${PROJECT_SLUG} Triage Agent\",
+    \"role\": \"triage_agent\",
+    \"scopes\": [
+      \"projects:read\",
+      \"tasks:read\",
+      \"tasks:create\",
+      \"tasks:write\",
+      \"artifacts:read\"
+    ]
+  }")
+
+mkdir -p ~/.config/projectz && chmod 700 ~/.config/projectz
+jq -n \
+  --arg baseUrl "$PM_BASE_URL" \
+  --arg projectId "$PROJECT_ID" \
+  --arg repoId "$REPO_ID" \
+  --argjson builder "$BUILDER_RES" \
+  --argjson reviewer "$REVIEWER_RES" \
+  --argjson triage "$TRIAGE_RES" \
+  '{
+    baseUrl: $baseUrl,
+    mcpEndpoint: ($baseUrl + "/mcp"),
+    projectId: $projectId,
+    repoId: $repoId,
+    actors: {
+      ($builder.actor.id): { role: $builder.actor.role, scopes: $builder.actor.scopes, token: $builder.token },
+      ($reviewer.actor.id): { role: $reviewer.actor.role, scopes: $reviewer.actor.scopes, token: $reviewer.token },
+      ($triage.actor.id): { role: $triage.actor.role, scopes: $triage.actor.scopes, token: $triage.token }
+    }
+  }' > ~/.config/projectz/${PROJECT_SLUG}-tokens.json
+chmod 600 ~/.config/projectz/${PROJECT_SLUG}-tokens.json
+
+export BUILDER_TOKEN=$(jq -er ".actors[\"${PROJECT_SLUG}-builder\"].token" ~/.config/projectz/${PROJECT_SLUG}-tokens.json)
+```
+
+## Step 5. Seed initial work items via the REST API
+
+Always create work items through `POST /api/v1/projects/${PROJECT_ID}/work-items` rather than raw D1 `INSERT` statements. The endpoint routes through `ProjectCoordinatorDO`, which allocates sequential `<KEY>-<N>` item keys, detects DAG cycles, and sets initial `ready` or `blocked` status automatically.
+
+1. Create an unblocked `ready` task.
+
+   ```bash
+   TASK1_JSON=$(curl -fsS -X POST "${PM_BASE_URL}/api/v1/projects/${PROJECT_ID}/work-items" \
+     -H "Authorization: Bearer ${PM_ADMIN_TOKEN}" \
+     -H "Content-Type: application/json" \
+     -d "{
+       \"type\": \"chore\",
+       \"priority\": 1,
+       \"status\": \"ready\",
+       \"targetRepoId\": \"${REPO_ID}\",
+       \"labels\": [\"setup\", \"ci\"],
+       \"title\": \"Add PR template referencing Work-Item key\",
+       \"specMarkdown\": \"Add a pull request template prompting contributors and agents to include Work-Item: <KEY>-<N>.\",
+       \"acceptanceCriteria\": [
+         \"Pull request template exists in default branch\",
+         \"Includes Work-Item key instruction\"
+       ]
+     }")
+
+   export TASK1_ID=$(echo "$TASK1_JSON" | jq -er '.workItem.id')
+   ```
+
+2. Create a downstream task blocked by the first one using `blockerIds`. Because it has an unfinished blocker, `ProjectCoordinatorDO` places it in `blocked` until `TASK1_ID` merges on GitHub and reaches `done`.
+
+   ```bash
+   curl -fsS -X POST "${PM_BASE_URL}/api/v1/projects/${PROJECT_ID}/work-items" \
+     -H "Authorization: Bearer ${PM_ADMIN_TOKEN}" \
+     -H "Content-Type: application/json" \
+     -d "{
+       \"type\": \"feature\",
+       \"priority\": 2,
+       \"status\": \"ready\",
+       \"blockerIds\": [\"${TASK1_ID}\"],
+       \"targetRepoId\": \"${REPO_ID}\",
+       \"labels\": [\"e2e\"],
+       \"title\": \"Run end-to-end MCP build and PR verification\",
+       \"specMarkdown\": \"Claim this task over /mcp once unlocked, open a PR with Work-Item trailer, and verify webhook reconciliation.\",
+       \"acceptanceCriteria\": [
+         \"Builder claims task via Remote MCP\",
+         \"Merged PR marks item done cleanly\"
+       ]
+     }" | jq '{id: .workItem.id, itemKey: .workItem.itemKey, status: .workItem.status}'
+   ```
+
+## Step 6. Connect coding agents over Remote MCP
+
+Point your coding agent's MCP client at `${PM_BASE_URL}/mcp` with the builder Bearer token stored in `~/.config/projectz/${PROJECT_SLUG}-tokens.json`.
+
+```json
+{
+  "mcpServers": {
+    "projectz": {
+      "type": "http",
+      "url": "https://projectz.virasak.com/mcp",
+      "headers": {
+        "Authorization": "Bearer <BUILDER_TOKEN>"
+      }
+    }
+  }
+}
+```
+
+When opening pull requests against the onboarded GitHub repository, agents should use the `recommendedBranch` returned by `claim_task` (`feat/<item-key>` or `fix/<item-key>`, or a branch matching `work/<ITEM_KEY>-*`) and include `Work-Item: <ITEM_KEY>` in the PR body so webhook events reconcile back to the work item.
+
+## Step 7. Verify board, DAG, and live Remote MCP
+
+Confirm the REST board columns, DAG edges, and Remote MCP `list_ready_tasks` tool return matching state (with blocked items excluded from the ready queue).
+
+```bash
+curl -fsS -H "Authorization: Bearer ${PM_ADMIN_TOKEN}" \
+  "${PM_BASE_URL}/api/v1/projects/${PROJECT_ID}/board" \
+  | jq '.columns | with_entries(.value |= length)'
+
+curl -fsS -H "Authorization: Bearer ${PM_ADMIN_TOKEN}" \
+  "${PM_BASE_URL}/api/v1/projects/${PROJECT_ID}/dag" \
+  | jq '{nodeCount: (.nodes | length), edgeCount: (.edges | length), edges: .edges}'
+
+curl -fsS -X POST "${PM_BASE_URL}/mcp" \
+  -H "Authorization: Bearer ${BUILDER_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"onboard-verify","version":"0.1.0"}}}' \
+  > /dev/null
+
+curl -fsS -X POST "${PM_BASE_URL}/mcp" \
+  -H "Authorization: Bearer ${BUILDER_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "MCP-Protocol-Version: 2025-03-26" \
+  -d "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"list_ready_tasks\",\"arguments\":{\"projectId\":\"${PROJECT_ID}\"}}}" \
+  | sed -n 's/^data: //p' \
+  | jq '.result.structuredContent.items | map({id, itemKey, status, priority})'
+```
+
+## Step 8. Post-onboarding checklist
+
+- **Human Web UI access.** Configure Cloudflare Access for the Worker hostname and upload `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` via `wrangler secret put` so engineers sign in to the board without Bearer tokens.
+- **GitHub App & webhooks.** Install a least-privilege GitHub App on the onboarded repository (`Contents` read, `Pull requests` read/write, `Checks` and `Commit statuses` read, `Metadata` read, zero access to GitHub Issues/Projects), subscribe `/webhooks/github` to `pull_request`, `check_suite`, `check_run`, `pull_request_review`, and `issue_comment`, upload `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, and `GITHUB_WEBHOOK_SECRET`, and replace placeholder `installationId: 0` in D1.
+- **Safe auto-merge.** Enable `autoMergeEnabled` on the repository only after verifying GitHub branch protection rules and pending `approval_gates` behavior in a test PR.
