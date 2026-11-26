@@ -1,0 +1,100 @@
+# Glossary of terms
+
+Shared vocabulary for human operators and autonomous coding agents using Agent PM Control Plane.
+
+Each entry states what the term means in the system and, where relevant, the exact rule a human or coding agent must follow.
+
+## Core planning terms
+
+- **Project (`projects`).** Top-level logical workspace identified by a ULID (`id`) and a short uppercase `key` such as `CORE`. A single project can link multiple GitHub repositories via `project_repositories`.
+- **Work item (`work_items`).** The unit of tracked work replacing a GitHub Issue or Project item. Every work item belongs to one project and carries a specification (`specMarkdown`), `acceptanceCriteria`, status, priority, optional dependency edges, and a budget.
+- **Item key (`itemKey`).** Monotonic human-readable identifier formatted as `<PROJECT_KEY>-<N>`, such as `CORE-1` or `CORE-142`. Coding agents should include `Work-Item: <ITEM_KEY>` in PR descriptions or use a `work/<ITEM_KEY>-*` branch name so GitHub webhooks link PRs automatically.
+- **Work item type (`WorkItemType`).** One of `epic`, `feature`, `bug`, `chore`, or `spike`. Only `epic` decomposition via `create_subtask` creates child items linked through `parentId`.
+- **Priority (`priority`).** Integer from `0` to `4` where `0` is `P0` Critical, `1` is `P1` High, `2` is `P2` Normal (default), `3` is `P3` Low, and `4` is `P4` Backlog. Lower numbers sort first in `list_ready_tasks`.
+- **Ready queue (`list_ready_tasks`).** Query returning unblocked, unleased work items in `ready` or `changes_requested` status sorted by `priority ASC, created_at ASC`. Coding agents pull work from this queue instead of polling GitHub.
+
+## Work item lifecycle states (`WorkItemStatus`)
+
+Transitions are enforced deterministically inside `ProjectCoordinatorDO`.
+
+| Status | Meaning for humans | Rule for coding agents |
+| :--- | :--- | :--- |
+| `backlog` | Planned item not yet scheduled for pickup | Do not claim until moved to `ready` |
+| `blocked` | Waiting on at least one unfinished dependency or external blocker | Do not claim; wait for upstream items to reach `done` |
+| `ready` | All blockers are `done` and the item is eligible for work | Claim atomically via `claim_task` |
+| `leased` | Atomically assigned to one actor with an active TTL and fencing token | Renew lease or call `save_checkpoint` to enter `in_progress` |
+| `in_progress` | Active work is underway with at least one checkpoint saved | Save checkpoints with `nextStep` and submit via `submit_for_review` |
+| `in_review` | Submitted with verification evidence and awaiting reviewer or CI | Reviewers call `record_review_finding`; builders wait |
+| `changes_requested` | Reviewer, CI check, or rejected approval gate requested fixes | Eligible for re-claim via `claim_task`; increments `fixRoundsUsed` |
+| `awaiting_human_approval` | Paused for human decision on a trust boundary or manual gate | Release or wait; only `human` actors can approve or reject |
+| `done` | Linked PR merged on GitHub; downstream DAG items unlocked | Terminal state; never re-claim |
+| `quarantined` | Halted after breaching attempts, fix rounds, turns, or USD caps | Unclaimable by agents until a human calls `reset-quarantine` |
+| `canceled` | Permanently withdrawn from execution | Terminal state; never claim |
+
+## Concurrency, leasing, and durability
+
+- **`ProjectCoordinatorDO`.** SQLite-backed Cloudflare Durable Object instantiated once per `projectId`. It is the single-writer authority for claims, fencing tokens, dependency cycle checks, alarm expiry, and WebSocket broadcasts, and it serializes mirror writes to D1.
+- **Atomic lease.** Exclusive time-bounded claim granted by `claim_task`. Defaults to `900` seconds (15 minutes) and clamps requested `ttlSeconds` between `30` and `3600` seconds. Only one actor can hold an unexpired lease on a work item at a time.
+- **Lease renewal (`renew_lease`).** Extends an active lease TTL up to `3600` seconds using the holder's current `fencingToken`. Long-running agents should renew before expiry to avoid losing ownership.
+- **Fencing token (`activeFencingToken`).** Monotonically increasing integer incremented on every `claim_task`. Every `renew_lease`, `save_checkpoint`, `submit_for_review`, `request_human_approval`, and `declare_blocker` call must pass the matching token, or the coordinator rejects the write with `409 STALE_FENCING_TOKEN`.
+- **Structured checkpoint (`agent_checkpoints`).** Durable handoff snapshot storing `summary`, `decisions`, `filesTouched`, `gitBranch`, `gitHeadSha`, `nextStep`, `turnsUsedDelta`, and `costUsdDelta`. Replaces ad-hoc `MEMORY.md` files and flat comment threads so a new agent can resume after a crash or lease expiry.
+- **DO alarm expiry recovery.** Background Durable Object `alarm()` scheduled for the earliest active `leaseExpiresAt`. When a lease expires, the coordinator increments `attemptsUsed` and moves the item back to `ready` while keeping all checkpoints, or moves it to `quarantined` if `attemptsUsed >= maxAttempts`.
+
+## Dependency graph (DAG)
+
+- **Blocking edge (`work_item_dependencies`).** Directed edge from `blockerId` to `blockedId`. The `blockedId` item cannot enter `ready` until `blockerId` reaches `done`.
+- **Cycle detection.** Server-side DFS reachability check executed inside `ProjectCoordinatorDO` before adding any edge. Self-links and cycles fail with `409 CYCLE_DETECTED`.
+- **Critical path.** Longest chain of unresolved or structural dependency edges computed by `computeDagMetrics` and highlighted in the Dependency DAG view.
+- **Unlock impact.** Count of downstream work items reachable from a node in the DAG, shown as `Unlocks N` badges to help operators prioritize high-leverage blockers.
+- **Post-merge unlocking (`markMergedAndUnlock`).** Automatic transition triggered when a linked GitHub PR merges. Marks the item `done` and promotes any `blocked` child whose remaining blockers are all `done` into `ready`.
+
+## Guardrails, verification, and human-in-the-loop (HITL)
+
+- **Work item budget (`WorkItemBudget`).** Four hard limits per item defaulting to `maxAttempts: 3`, `maxFixRounds: 3`, `maxAgentTurns: 100`, and `maxCostUsd: 5.0`.
+- **Quarantine (`quarantined`).** Automatic safety lock triggered when `attemptsUsed >= maxAttempts`, `fixRoundsUsed >= maxFixRounds`, `turnsUsed > maxAgentTurns`, or `costUsdUsed > maxCostUsd`. Agents receive `409 CONFLICT` if they try to claim a quarantined item.
+- **Quarantine budget reset (`reset-quarantine`).** Human-only recovery action (`role === "human"`) that clears or raises budget caps and returns a quarantined item to `ready`.
+- **Trust-boundary globs (`trustBoundaryGlobs`).** Per-project glob patterns such as `src/auth/**` or `migrations/**`. When `submit_for_review` sees touched files matching any glob, it creates a mandatory `trust_boundary` approval gate and routes the item to `awaiting_human_approval`.
+- **Verification packet (`VerificationPacket`).** Structured JSON evidence uploaded immutably to R2 under `artifacts/<workItemId>/verification-<ulid>.json`. Captures `summary`, `testsRun` commands and pass/fail status, `filesChanged`, `diffSummary`, and R2 artifact keys.
+- **Approval gate (`approval_gates`).** Explicit human checkpoint typed as `trust_boundary`, `budget_override`, `production_action`, or `pr_merge`. Pending gates block safe auto-merge until a human records `approved` or `rejected` in the Approval Inbox or via API.
+- **Review finding (`review_findings`).** Structured code-review note carrying `verdict` (`approved`, `changes_requested`, `comment`), `severity` (`info`, `warning`, `error`, `critical`), optional `filePath`, `lineNumber` (`path:line`), and `body`.
+- **Actor separation.** Security invariant preventing a non-human actor from reviewing a work item it built (`actorId === lastBuilderActorId` or `activeLeaseActorId`), enforced with `403 ACTOR_SEPARATION_VIOLATION`.
+- **Untrusted data fencing (`fenceUntrustedGitHubText`).** Escapes closing markers and wraps externally sourced GitHub PR comments and review text in `<untrusted_github_data>` delimiters inside `get_task_context` to reduce prompt injection risk.
+
+## Actors, roles, authentication, and scopes
+
+- **Actor (`actors`).** Authenticated principal in the control plane with a unique `id`, `displayName`, `role`, SHA-256 `token_hash` (for Bearer tokens), `scopes`, and `isActive` flag.
+
+| Role (`ActorRole`) | Intended principal | Typical permissions |
+| :--- | :--- | :--- |
+| `human` | Engineer or operator using the Web UI or CLI | Full read/write plus gate approvals and quarantine resets |
+| `builder_agent` | Coding agent claiming and implementing tasks | `tasks:read`, `tasks:claim`, `tasks:write`, `approvals:request` |
+| `reviewer_agent` | Independent review agent inspecting PRs | `tasks:read`, `reviews:write` |
+| `triage_agent` | Planning or decomposition agent splitting epics | `tasks:read`, `tasks:create` |
+| `system` | Internal automation (`github-webhook`, workflows) | Webhook reconciliation and internal transitions |
+
+- **Authentication sources (`authSource`).** Requests resolve through `bearer` (`Authorization: Bearer <token>` hashed with SHA-256 and checked via `timingSafeEqualHex`), `cf_access` (`Cf-Access-Jwt-Assertion` verified against Cloudflare Access JWKS), or `dev_bypass` (active only when `DEV_BYPASS_AUTH=true`).
+- **Token scopes.** Fine-grained capabilities checked on REST and MCP endpoints: `tasks:read`, `tasks:claim`, `tasks:write`, `tasks:create`, `reviews:write`, `approvals:request`, and `*`.
+
+## GitHub and MCP protocol terms
+
+- **Remote MCP server (`/mcp`).** Stateless Streamable HTTP Model Context Protocol handler built with `createMcpHandler` exposing 9 tools (`list_ready_tasks`, `get_task_context`, `claim_task`, `renew_lease`, `save_checkpoint`, `submit_for_review`, `record_review_finding`, `request_human_approval`, `create_subtask`).
+- **Context packing (`get_task_context`).** Builds a compact agent context bundle capped at `10,000` characters (~`2,500` tokens) containing spec, acceptance criteria, latest 3 checkpoints, dependency summaries, PR status, unresolved findings, and R2 URIs.
+- **Pull request link (`pull_request_links`).** Bridges a work item to a GitHub PR by `(repoId, prNumber)` alongside `branchName`, `headSha`, `prState`, `ciStatus`, and `verificationR2Key`.
+- **Webhook delivery deduplication (`github_webhook_deliveries`).** Records each `X-GitHub-Delivery` UUID using `INSERT OR IGNORE` after raw-body `X-Hub-Signature-256` verification so duplicate webhook deliveries return `200` without spawning duplicate workflows.
+- **`PrReconciliationWorkflow`.** Durable Cloudflare Workflow consumed from `GITHUB_EVENTS_QUEUE` that reconciles `pull_request`, `check_suite`, `check_run`, `pull_request_review`, and `issue_comment` events.
+- **Safe auto-merge.** Optional per-repository setting (`autoMergeEnabled`) that calls GitHub GraphQL `enablePullRequestAutoMerge` only when `ciStatus === "success"`, the item is `in_review`, and zero `approval_gates` remain `pending`. Never bypasses GitHub branch protection.
+
+## Domain error codes and agent recovery
+
+| Error code (`DomainErrorCode`) | HTTP status | Meaning | Recommended agent action |
+| :--- | :--- | :--- | :--- |
+| `BAD_REQUEST` | `400` | Input payload failed Zod schema or key validation | Fix arguments against tool schema and retry |
+| `UNAUTHORIZED` | `401` | Missing, expired, or invalid Bearer or Access credential | Abort run and alert operator to refresh token |
+| `FORBIDDEN` | `403` | Actor lacks the required scope or attempted a human-only action | Stop calling that tool; switch to an authorized role |
+| `ACTOR_SEPARATION_VIOLATION` | `403` | Non-human actor tried to review a task it built | Hand off review to a separate `reviewer_agent` token |
+| `NOT_FOUND` | `404` | Referenced project, work item, gate, or R2 object does not exist | Re-query `list_ready_tasks` to refresh IDs |
+| `CONFLICT` | `409` | Task already leased, quarantined, or not in a claimable state | Pick a different item from `list_ready_tasks` |
+| `STALE_FENCING_TOKEN` | `409` | Supplied `fencingToken` no longer matches active lease | Stop writing immediately; lease moved to another owner |
+| `CYCLE_DETECTED` | `409` | Proposed dependency edge is a self-loop or introduces a cycle | Remove the cyclic `blockedBy` edge before creating subtasks |
+| `BUDGET_EXCEEDED` | `409` | Operation breached configured attempt, turn, fix-round, or USD limits | Stop and escalate to human triage (`quarantined`) |
+| `INVALID_TRANSITION` | `409` | Requested state change is disallowed by the state machine | Fetch `get_task_context` and align with current `status` |
