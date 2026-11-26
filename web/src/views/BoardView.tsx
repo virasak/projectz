@@ -6,6 +6,8 @@ import {
   PriorityBadge,
   StatusBadge,
 } from "../components/StatusBadge";
+import { Button } from "../components/ui/Button";
+import { Label, TextInput } from "../components/ui/Field";
 
 interface BoardViewProps {
   board: ProjectBoard;
@@ -121,21 +123,21 @@ export function BoardView({
             {board.project.key} · {board.project.name} ({board.items.length} work items)
           </p>
         </div>
-        <button type="button" className="btn btn-primary" onClick={onOpenNewItem}>
+        <Button variant="primary" onClick={onOpenNewItem}>
           New Work Item
-        </button>
+        </Button>
       </div>
 
       <div className="board-toolbar">
         <search>
-          <label htmlFor={searchInputId} className="visually-hidden">
+          <Label htmlFor={searchInputId} className="visually-hidden">
             Filter work items
-          </label>
-          <input
+          </Label>
+          <TextInput
             id={searchInputId}
             type="search"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onValueChange={setQuery}
             placeholder="Filter by key, title, agent, or label…"
             autoCorrect="off"
             autoCapitalize="none"

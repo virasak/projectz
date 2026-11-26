@@ -1,5 +1,5 @@
-import { useEffect, type RefObject } from "react";
 import type { WorkItemStatus } from "../api";
+import { Meter, type MeterLevel } from "./ui/Meter";
 
 const STATUS_LABELS: Record<WorkItemStatus, string> = {
   backlog: "Backlog",
@@ -89,102 +89,21 @@ export function BudgetMeter({
   max: number;
   formatValue: (value: number) => string;
 }) {
-  const ratio = max > 0 ? used / max : 0;
-  const pct = Math.min(100, Math.max(0, Math.round(ratio * 100)));
-  const level = ratio > 1 ? "over" : ratio >= 0.8 ? "warn" : "ok";
+  const safeMax = max > 0 ? max : 1;
+  const ratio = max > 0 ? used / max : used > 0 ? 1.1 : 0;
+  const level: MeterLevel = ratio > 1 ? "over" : ratio >= 0.8 ? "warn" : "ok";
 
   return (
-    <div className="meter-row">
-      <div className="meter-label">
-        <span>{label}</span>
-        <span className="mono">
-          {formatValue(used)} / {formatValue(max)}
-        </span>
-      </div>
-      <div
-        className="meter-track"
-        role="progressbar"
-        aria-label={label}
-        aria-valuemin={0}
-        aria-valuemax={max}
-        aria-valuenow={Math.min(used, max)}
-      >
-        <div
-          className="meter-fill"
-          data-level={level}
-          style={{ width: `${pct}%` }}
-        />
-      </div>
-    </div>
-  );
-}
-
-export function useDialogModal(
-  dialogRef: RefObject<HTMLDialogElement | null>,
-  isOpen: boolean,
-  onClose: () => void
-): void {
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) {
-      return;
-    }
-
-    dialog.setAttribute("closedby", "any");
-
-    const handleClose = () => {
-      dialog.returnValue = "";
-      onClose();
-    };
-
-    dialog.addEventListener("close", handleClose);
-
-    let cleanupPointerFallback: (() => void) | undefined;
-    if (!("closedBy" in HTMLDialogElement.prototype)) {
-      let pressedOutside = false;
-      const isOutside = (event: PointerEvent): boolean => {
-        const rect = dialog.getBoundingClientRect();
-        return (
-          event.clientX < rect.left ||
-          event.clientX > rect.right ||
-          event.clientY < rect.top ||
-          event.clientY > rect.bottom
-        );
-      };
-      const onPointerDown = (event: PointerEvent) => {
-        pressedOutside = isOutside(event);
-      };
-      const onPointerUp = (event: PointerEvent) => {
-        if (pressedOutside && isOutside(event)) {
-          dialog.close();
-        }
-        pressedOutside = false;
-      };
-      dialog.addEventListener("pointerdown", onPointerDown);
-      dialog.addEventListener("pointerup", onPointerUp);
-      cleanupPointerFallback = () => {
-        dialog.removeEventListener("pointerdown", onPointerDown);
-        dialog.removeEventListener("pointerup", onPointerUp);
-      };
-    }
-
-    return () => {
-      dialog.removeEventListener("close", handleClose);
-      if (cleanupPointerFallback) {
-        cleanupPointerFallback();
+    <Meter
+      label={label}
+      value={used}
+      min={0}
+      max={safeMax}
+      displayValue={`${formatValue(used)} / ${formatValue(max)}`}
+      level={level}
+      getValueLabel={(_val, details) =>
+        `${formatValue(used)} of ${formatValue(max)} (${details.formatted})`
       }
-    };
-  }, [dialogRef, onClose]);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) {
-      return;
-    }
-    if (isOpen && !dialog.open) {
-      dialog.showModal();
-    } else if (!isOpen && dialog.open) {
-      dialog.close();
-    }
-  }, [dialogRef, isOpen]);
+    />
+  );
 }
