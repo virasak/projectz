@@ -134,7 +134,118 @@ Non-secret configuration lives in `wrangler.jsonc`. Sensitive values belong in `
    npx wrangler deploy
    ```
 
-The workflow in `.github/workflows/ci.yml` runs `npm run build:web`, `npm run typecheck`, `npm test`, and `npx wrangler deploy --dry-run` on every push to `main` and every pull request. Pull request previews (`preview` and `cleanup-preview`) and production deploys (`deploy`) activate automatically once `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are set in GitHub repository secrets.
+The workflow in `.github/workflows/ci.yml` runs `npm run build:web`, `npm run typecheck`, `npm test`, and `npx wrangler deploy --dry-run` on every push to `main` and every pull request. Pull request previews (`preview` and `cleanup-preview`) and production deploys (`deploy` to `projectz.virasak.com`) activate automatically once `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are set in GitHub repository secrets.
+
+### Configuring GitHub Actions secrets via CLI
+
+Wrangler's OAuth login token does not include `api_tokens:write`, so creating a scoped token from the terminal requires a bootstrap token with **API Tokens (Edit)** or storing a dashboard-created token directly with `gh`.
+
+#### Option A. Create the scoped token via Cloudflare API and upload to GitHub
+
+1. Set your target account, zone, repository, and bootstrap token in your current shell.
+
+   ```bash
+   export CF_ACCOUNT_ID="19c82e6b19d3d0f0922854af683b4a36"
+   export CF_ZONE_DOMAIN="virasak.com"
+   export GH_REPO="virasak/projectz"
+   read -s -p "Cloudflare bootstrap API token: " CF_BOOTSTRAP_TOKEN && echo
+   ```
+
+2. Resolve the Cloudflare zone ID and permission group IDs for Workers, D1, R2, Queues, and Zone Routes.
+
+   ```bash
+   CF_ZONE_ID=$(curl -fsS \
+     -H "Authorization: Bearer ${CF_BOOTSTRAP_TOKEN}" \
+     "https://api.cloudflare.com/client/v4/zones?name=${CF_ZONE_DOMAIN}" \
+     | jq -r '.result[0].id')
+
+   PERMS_JSON=$(curl -fsS \
+     -H "Authorization: Bearer ${CF_BOOTSTRAP_TOKEN}" \
+     "https://api.cloudflare.com/client/v4/user/tokens/permission_groups")
+
+   perm_id() {
+     echo "$PERMS_JSON" | jq -r --arg name "$1" '.result[] | select(.name == $name) | .id' | head -n 1
+   }
+
+   P_ACCOUNT_READ=$(perm_id "Account Settings Read")
+   P_WORKERS_SCRIPTS=$(perm_id "Workers Scripts Write")
+   P_D1=$(perm_id "D1 Write")
+   P_R2=$(perm_id "Workers R2 Storage Write")
+   P_QUEUES=$(perm_id "Queues Write")
+   P_ZONE_READ=$(perm_id "Zone Read")
+   P_WORKERS_ROUTES=$(perm_id "Workers Routes Write")
+
+   printf "Zone=%s\nAccountRead=%s\nWorkersScripts=%s\nD1=%s\nR2=%s\nQueues=%s\nZoneRead=%s\nWorkersRoutes=%s\n" \
+     "$CF_ZONE_ID" "$P_ACCOUNT_READ" "$P_WORKERS_SCRIPTS" "$P_D1" "$P_R2" "$P_QUEUES" "$P_ZONE_READ" "$P_WORKERS_ROUTES"
+   ```
+
+3. Mint the scoped CI token and pipe it straight into `gh secret set` without printing it to stdout.
+
+   ```bash
+   PAYLOAD=$(jq -n \
+     --arg acct "com.cloudflare.api.account.${CF_ACCOUNT_ID}" \
+     --arg zone "com.cloudflare.api.account.zone.${CF_ZONE_ID}" \
+     --arg p_acct "$P_ACCOUNT_READ" \
+     --arg p_scripts "$P_WORKERS_SCRIPTS" \
+     --arg p_d1 "$P_D1" \
+     --arg p_r2 "$P_R2" \
+     --arg p_queues "$P_QUEUES" \
+     --arg p_zone "$P_ZONE_READ" \
+     --arg p_routes "$P_WORKERS_ROUTES" \
+     '{
+       name: "projectz-github-actions-ci",
+       policies: [
+         {
+           effect: "allow",
+           resources: { ($acct): "*" },
+           permission_groups: [
+             { id: $p_acct },
+             { id: $p_scripts },
+             { id: $p_d1 },
+             { id: $p_r2 },
+             { id: $p_queues }
+           ]
+         },
+         {
+           effect: "allow",
+           resources: { ($zone): "*" },
+           permission_groups: [
+             { id: $p_zone },
+             { id: $p_routes }
+           ]
+         }
+       ]
+     }')
+
+   gh secret set CLOUDFLARE_ACCOUNT_ID --repo "${GH_REPO}" --body "${CF_ACCOUNT_ID}"
+
+   curl -fsS -X POST "https://api.cloudflare.com/client/v4/user/tokens" \
+     -H "Authorization: Bearer ${CF_BOOTSTRAP_TOKEN}" \
+     -H "Content-Type: application/json" \
+     --data "$PAYLOAD" \
+     | jq -er '.result.value' \
+     | gh secret set CLOUDFLARE_API_TOKEN --repo "${GH_REPO}"
+
+   unset CF_BOOTSTRAP_TOKEN
+   ```
+
+#### Option B. Store a dashboard-created token via `gh`
+
+If you create the token in the Cloudflare dashboard starting from **Edit Cloudflare Workers** (scoped to the `virasak.com` zone plus account permissions for **D1 (Edit)**, **Workers R2 Storage (Edit)**, and **Queues (Edit)**), upload both secrets via `gh`.
+
+```bash
+gh secret set CLOUDFLARE_ACCOUNT_ID --repo virasak/projectz --body "19c82e6b19d3d0f0922854af683b4a36"
+gh secret set CLOUDFLARE_API_TOKEN --repo virasak/projectz
+```
+
+#### Verify secrets and trigger a live CI deploy
+
+```bash
+gh secret list --repo virasak/projectz
+gh workflow run ci.yml --repo virasak/projectz --ref main
+gh run watch --repo virasak/projectz
+curl -fsS https://projectz.virasak.com/api/v1/health
+```
 
 ## Documentation
 
