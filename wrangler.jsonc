@@ -19,7 +19,7 @@
     {
       "binding": "DB",
       "database_name": "agent-pm-db",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "c94aa889-7d59-4894-9fc0-15555a29bb37",
       "migrations_dir": "migrations"
     }
   ],
@@ -62,5 +62,55 @@
       "binding": "PR_WORKFLOW",
       "class_name": "PrReconciliationWorkflow"
     }
-  ]
+  ],
+  "routes": [
+    {
+      "pattern": "projectz.virasak.com",
+      "custom_domain": true
+    }
+  ],
+  "vars": {
+    "APP_BASE_URL": "https://projectz.virasak.com"
+  },
+  "workers_dev": true,
+  "preview_urls": true,
+  "previews": {
+    "d1_databases": [
+      {
+        "binding": "DB",
+        "database_name": "agent-pm-db",
+        "database_id": "c94aa889-7d59-4894-9fc0-15555a29bb37",
+        "migrations_dir": "migrations"
+      }
+    ],
+    "durable_objects": {
+      "bindings": [
+        {
+          "name": "PROJECT_COORDINATOR",
+          "class_name": "ProjectCoordinatorDO"
+        }
+      ]
+    },
+    "r2_buckets": [
+      {
+        "binding": "ARTIFACTS_BUCKET",
+        "bucket_name": "agent-pm-artifacts"
+      }
+    ],
+    "queues": {
+      "producers": [
+        { "binding": "GITHUB_EVENTS_QUEUE", "queue": "github-events-q" }
+      ]
+    },
+    "workflows": [
+      {
+        "name": "pr-reconciliation-workflow",
+        "binding": "PR_WORKFLOW",
+        "class_name": "PrReconciliationWorkflow"
+      }
+    ],
+    "vars": {
+      "APP_BASE_URL": "https://projectz.virasak.com"
+    }
+  }
 }
