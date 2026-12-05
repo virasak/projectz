@@ -1,24 +1,5 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
-import {
-  fetchConfig,
-  fetchMe,
-  fetchProjectBoard,
-  fetchProjectDag,
-  fetchProjectInbox,
-  fetchProjectRepositories,
-  fetchProjects,
-  fetchProjectTelemetry,
-  triggerDevSeed,
-  useProjectSocket,
-  type AuthenticatedActor,
-  type BoardEvent,
-  type ProjectBoard,
-  type ProjectDag,
-  type ProjectInbox,
-  type ProjectRecord,
-  type ProjectRepositoryRecord,
-  type ProjectTelemetry,
-} from "./api";
+import { useActorRef, useSelector } from "@xstate/react";
+import { useEffect, useId, useState } from "react";
 import { NewWorkItemDialog } from "./components/NewWorkItemDialog";
 import { Button } from "./components/ui/Button";
 import { Label } from "./components/ui/Field";
@@ -30,12 +11,16 @@ import { Select } from "./components/ui/Select";
 import { Tabs, TabsNavList, TabsPanel, type TabNavItem } from "./components/ui/Tabs";
 import { ToastRegion, toast } from "./components/ui/Toast";
 import { WorkItemDialog } from "./components/WorkItemDialog";
+import {
+  getSocketDisplayStatus,
+  workspaceMachine,
+  type ActiveTab,
+} from "./machines/workspaceMachine";
 import { BoardView } from "./views/BoardView";
 import { DagView } from "./views/DagView";
 import { InboxView } from "./views/InboxView";
 import { TelemetryView } from "./views/TelemetryView";
 
-type ActiveTab = "board" | "dag" | "inbox" | "telemetry";
 type ThemePreference = "system" | "light" | "dark";
 
 const THEME_STORAGE_KEY = "agent-pm-theme";
@@ -94,30 +79,42 @@ const THEME_OPTIONS: readonly SegmentedOption<ThemePreference>[] = [
 export function App() {
   const projectSelectId = useId();
   const projectLabelId = useId();
-  const [devMode, setDevMode] = useState(false);
-  const [actor, setActor] = useState<AuthenticatedActor | null>(null);
-  const [projects, setProjects] = useState<ProjectRecord[]>([]);
-  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<ActiveTab>("board");
   const [theme, setTheme] = useState<ThemePreference>(() => readStoredTheme());
 
-  const [repositories, setRepositories] = useState<ProjectRepositoryRecord[]>([]);
-  const [board, setBoard] = useState<ProjectBoard | null>(null);
-  const [dag, setDag] = useState<ProjectDag | null>(null);
-  const [inbox, setInbox] = useState<ProjectInbox | null>(null);
-  const [telemetry, setTelemetry] = useState<ProjectTelemetry | null>(null);
+  const actorRef = useActorRef(workspaceMachine);
 
-  const [bootLoading, setBootLoading] = useState(true);
-  const [projectLoading, setProjectLoading] = useState(false);
-  const [seeding, setSeeding] = useState(false);
-  const [banner, setBanner] = useState<{ tone: "info" | "success" | "error"; text: string } | null>(
-    null
+  const devMode = useSelector(actorRef, (s) => s.context.devMode);
+  const actor = useSelector(actorRef, (s) => s.context.actor);
+  const projects = useSelector(actorRef, (s) => s.context.projects);
+  const selectedProjectId = useSelector(actorRef, (s) => s.context.selectedProjectId);
+  const activeTab = useSelector(actorRef, (s) => s.context.activeTab);
+  const repositories = useSelector(actorRef, (s) => s.context.repositories);
+  const board = useSelector(actorRef, (s) => s.context.board);
+  const dag = useSelector(actorRef, (s) => s.context.dag);
+  const inbox = useSelector(actorRef, (s) => s.context.inbox);
+  const telemetry = useSelector(actorRef, (s) => s.context.telemetry);
+  const selectedWorkItemId = useSelector(actorRef, (s) => s.context.selectedWorkItemId);
+  const newItemDialogOpen = useSelector(actorRef, (s) => s.context.newItemDialogOpen);
+  const banner = useSelector(actorRef, (s) => s.context.banner);
+  const refreshNonce = useSelector(actorRef, (s) => s.context.refreshNonce);
+
+  const bootLoading = useSelector(actorRef, (s) => s.matches({ workspace: "booting" }));
+  const projectLoading = useSelector(actorRef, (s) =>
+    s.matches({ workspace: { ready: "loadingProject" } })
   );
+  const seeding = useSelector(actorRef, (s) => s.matches({ workspace: { ready: "seeding" } }));
+  const socketStatus = useSelector(actorRef, getSocketDisplayStatus);
 
-  const [selectedWorkItemId, setSelectedWorkItemId] = useState<string | null>(null);
-  const [newItemDialogOpen, setNewItemDialogOpen] = useState(false);
-  const [refreshNonce, setRefreshNonce] = useState(0);
-  const wsRefreshTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    const subscription = actorRef.on("NOTIFY", (event) => {
+      if (event.tone === "success") {
+        toast.success(event.title, { description: event.description });
+      } else {
+        toast.error(event.title, { description: event.description });
+      }
+    });
+    return () => subscription.unsubscribe();
+  }, [actorRef]);
 
   useEffect(() => {
     applyThemePreference(theme);
@@ -142,157 +139,8 @@ export function App() {
     document.title = `${TAB_TITLES[activeTab]} | Agent PM Control Plane`;
   }, [activeTab]);
 
-  const loadProjectData = useCallback(async (projectId: string) => {
-    setProjectLoading(true);
-    try {
-      const [reposRes, boardRes, dagRes, inboxRes, telemetryRes] = await Promise.all([
-        fetchProjectRepositories(projectId),
-        fetchProjectBoard(projectId),
-        fetchProjectDag(projectId),
-        fetchProjectInbox(projectId),
-        fetchProjectTelemetry(projectId),
-      ]);
-      setRepositories(reposRes);
-      setBoard(boardRes);
-      setDag(dagRes);
-      setInbox(inboxRes);
-      setTelemetry(telemetryRes);
-      setRefreshNonce((prev) => prev + 1);
-    } catch (err: unknown) {
-      const message =
-        err instanceof Error ? err.message : "Failed to load project workspace";
-      setBanner({
-        tone: "error",
-        text: message,
-      });
-      toast.error("Workspace load failed", { description: message });
-    } finally {
-      setProjectLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    setBootLoading(true);
-
-    Promise.all([
-      fetchConfig().catch(() => ({ devMode: false })),
-      fetchMe().catch(() => null),
-      fetchProjects().catch((err: unknown) => {
-        if (!cancelled) {
-          const message =
-            err instanceof Error ? err.message : "Failed to load projects";
-          setBanner({
-            tone: "error",
-            text: message,
-          });
-          toast.error("Failed to load projects", { description: message });
-        }
-        const emptyProjects: ProjectRecord[] = [];
-        return emptyProjects;
-      }),
-    ])
-      .then(([cfg, meRes, projectList]) => {
-        if (cancelled) {
-          return;
-        }
-        setDevMode(cfg.devMode || Boolean(meRes?.devBypassAuth));
-        if (meRes) {
-          setActor(meRes.actor);
-        }
-        setProjects(projectList);
-        const firstProject = projectList[0];
-        if (firstProject) {
-          setSelectedProjectId(firstProject.id);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setBootLoading(false);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!selectedProjectId) {
-      setBoard(null);
-      setDag(null);
-      setInbox(null);
-      setTelemetry(null);
-      setRepositories([]);
-      return;
-    }
-    void loadProjectData(selectedProjectId);
-  }, [selectedProjectId, loadProjectData]);
-
-  const handleSocketEvent = useCallback(
-    (_event: BoardEvent) => {
-      if (!selectedProjectId) {
-        return;
-      }
-      if (wsRefreshTimerRef.current !== null) {
-        window.clearTimeout(wsRefreshTimerRef.current);
-      }
-      wsRefreshTimerRef.current = window.setTimeout(() => {
-        wsRefreshTimerRef.current = null;
-        void loadProjectData(selectedProjectId);
-      }, 150);
-    },
-    [selectedProjectId, loadProjectData]
-  );
-
-  useEffect(() => {
-    return () => {
-      if (wsRefreshTimerRef.current !== null) {
-        window.clearTimeout(wsRefreshTimerRef.current);
-      }
-    };
-  }, []);
-
-  const socketStatus = useProjectSocket(selectedProjectId, handleSocketEvent);
-
-  const handleSeedDemoData = async () => {
-    setSeeding(true);
-    setBanner(null);
-    try {
-      const seedRes = await triggerDevSeed();
-      const updatedProjects = await fetchProjects();
-      setProjects(updatedProjects);
-      setSelectedProjectId(seedRes.projectId);
-      await loadProjectData(seedRes.projectId);
-      const message = seedRes.seeded
-        ? "Seeded CORE demo project with 8 DAG work items, approval gate, R2 packet, and quarantined incident."
-        : "CORE demo project already exists — loaded existing project.";
-      setBanner({
-        tone: "success",
-        text: message,
-      });
-      toast.success(seedRes.seeded ? "Demo data loaded" : "Demo project ready", {
-        description: message,
-      });
-    } catch (err: unknown) {
-      const message =
-        err instanceof Error ? err.message : "Failed to seed demo data";
-      setBanner({
-        tone: "error",
-        text: message,
-      });
-      toast.error("Failed to load demo data", { description: message });
-    } finally {
-      setSeeding(false);
-    }
-  };
-
-  const handleMutationSuccess = async (message: string) => {
-    setBanner({ tone: "success", text: message });
-    toast.success("Action completed", { description: message });
-    if (selectedProjectId) {
-      await loadProjectData(selectedProjectId);
-    }
+  const handleMutationSuccess = (message: string) => {
+    actorRef.send({ type: "MUTATION_SUCCESS", message });
   };
 
   const pendingInboxCount = inbox
@@ -324,7 +172,11 @@ export function App() {
     ) : null;
 
   return (
-    <Tabs value={activeTab} onValueChange={setActiveTab} className="app-shell">
+    <Tabs
+      value={activeTab}
+      onValueChange={(tab) => actorRef.send({ type: "SET_TAB", tab })}
+      className="app-shell"
+    >
       <a href="#main-content" className="skip-link visually-hidden">
         Skip to main content
       </a>
@@ -346,7 +198,9 @@ export function App() {
                   id={projectSelectId}
                   ariaLabelledBy={projectLabelId}
                   value={selectedProjectId}
-                  onValueChange={(next) => setSelectedProjectId(next || null)}
+                  onValueChange={(next) =>
+                    actorRef.send({ type: "SELECT_PROJECT", projectId: next || null })
+                  }
                   options={projectOptions}
                   placeholder="Select project…"
                   className="project-select"
@@ -361,7 +215,7 @@ export function App() {
                 variant="primary"
                 size="sm"
                 disabled={seeding}
-                onClick={handleSeedDemoData}
+                onClick={() => actorRef.send({ type: "SEED_DEMO" })}
               >
                 {seeding ? "Loading Demo…" : "Load Demo Data"}
               </Button>
@@ -412,7 +266,7 @@ export function App() {
             aria-live={banner.tone === "error" ? "assertive" : "polite"}
           >
             <span>{banner.text}</span>
-            <Button size="sm" onClick={() => setBanner(null)}>
+            <Button size="sm" onClick={() => actorRef.send({ type: "DISMISS_BANNER" })}>
               Dismiss
             </Button>
           </div>
@@ -430,14 +284,14 @@ export function App() {
             <h1>No Projects Found</h1>
             <p>
               {devMode
-                ? "Load the seeded CORE demo project to explore the multi-layer DAG, trust-boundary approval gate, R2 verification packet, and quarantined runaway task."
+                ? "Load the seeded CORE demo project to explore the multi-layer DAG, trust-boundary approval gate, R2 verification packet, and quarantined incident."
                 : "Create a project via the REST API or MCP server to start coordinating agent execution."}
             </p>
             {devMode ? (
               <Button
                 variant="primary"
                 disabled={seeding}
-                onClick={handleSeedDemoData}
+                onClick={() => actorRef.send({ type: "SEED_DEMO" })}
               >
                 {seeding ? "Loading Demo Data…" : "Load Demo Data"}
               </Button>
@@ -451,8 +305,10 @@ export function App() {
               {board ? (
                 <BoardView
                   board={board}
-                  onSelectWorkItem={(id) => setSelectedWorkItemId(id)}
-                  onOpenNewItem={() => setNewItemDialogOpen(true)}
+                  onSelectWorkItem={(id) => actorRef.send({ type: "OPEN_WORK_ITEM", workItemId: id })}
+                  onOpenNewItem={() =>
+                    actorRef.send({ type: "SET_NEW_ITEM_DIALOG", open: true })
+                  }
                 />
               ) : (
                 renderLoadingPanel("board")
@@ -463,7 +319,7 @@ export function App() {
               {dag ? (
                 <DagView
                   dag={dag}
-                  onSelectWorkItem={(id) => setSelectedWorkItemId(id)}
+                  onSelectWorkItem={(id) => actorRef.send({ type: "OPEN_WORK_ITEM", workItemId: id })}
                   onMutated={handleMutationSuccess}
                 />
               ) : (
@@ -476,7 +332,7 @@ export function App() {
                 <InboxView
                   inbox={inbox}
                   refreshNonce={refreshNonce}
-                  onSelectWorkItem={(id) => setSelectedWorkItemId(id)}
+                  onSelectWorkItem={(id) => actorRef.send({ type: "OPEN_WORK_ITEM", workItemId: id })}
                   onMutated={handleMutationSuccess}
                 />
               ) : (
@@ -489,7 +345,7 @@ export function App() {
                 <TelemetryView
                   telemetry={telemetry}
                   fallbackItems={board?.items ?? []}
-                  onSelectWorkItem={(id) => setSelectedWorkItemId(id)}
+                  onSelectWorkItem={(id) => actorRef.send({ type: "OPEN_WORK_ITEM", workItemId: id })}
                 />
               ) : (
                 renderLoadingPanel("telemetry")
@@ -502,8 +358,8 @@ export function App() {
       <WorkItemDialog
         workItemId={selectedWorkItemId}
         refreshNonce={refreshNonce}
-        onClose={() => setSelectedWorkItemId(null)}
-        onSelectWorkItem={(id) => setSelectedWorkItemId(id)}
+        onClose={() => actorRef.send({ type: "CLOSE_WORK_ITEM" })}
+        onSelectWorkItem={(id) => actorRef.send({ type: "OPEN_WORK_ITEM", workItemId: id })}
         onMutated={handleMutationSuccess}
       />
 
@@ -513,10 +369,10 @@ export function App() {
           projectId={selectedProjectId}
           repositories={repositories}
           existingItems={board?.items ?? []}
-          onClose={() => setNewItemDialogOpen(false)}
-          onCreated={async (created) => {
-            await handleMutationSuccess(`Created ${created.itemKey}: ${created.title}`);
-          }}
+          onClose={() => actorRef.send({ type: "SET_NEW_ITEM_DIALOG", open: false })}
+          onCreated={(created) =>
+            handleMutationSuccess(`Created ${created.itemKey}: ${created.title}`)
+          }
         />
       ) : null}
 

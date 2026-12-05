@@ -1,13 +1,8 @@
-import { useEffect, useState } from "react";
-import {
-  decideApprovalGate,
-  fetchWorkItemDetail,
-  getTrustBoundaryMatches,
-  resetQuarantine,
-  resumeFromExternal,
-  type ReviewFinding,
-  type WorkItemDetail,
-} from "../api";
+import { useActorRef, useSelector } from "@xstate/react";
+import { useEffect, useRef, useState } from "react";
+import { getTrustBoundaryMatches, type ReviewFinding } from "../api";
+import { workItemDialogMachine } from "../machines/workItemDialogMachine";
+import { StatechartInspector } from "./StatechartInspector";
 import {
   BudgetMeter,
   LeaseCountdown,
@@ -34,146 +29,64 @@ export function WorkItemDialog({
   onSelectWorkItem,
   onMutated,
 }: WorkItemDialogProps) {
-  const [detail, setDetail] = useState<WorkItemDetail | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [actionBusy, setActionBusy] = useState(false);
-  const [decisionNote, setDecisionNote] = useState("");
-  const [maxTurnsInput, setMaxTurnsInput] = useState("");
-  const [maxCostInput, setMaxCostInput] = useState("");
+  const actorRef = useActorRef(workItemDialogMachine);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const onMutatedRef = useRef(onMutated);
+  onMutatedRef.current = onMutated;
+
+  const detail = useSelector(actorRef, (s) => s.context.detail);
+  const error = useSelector(actorRef, (s) => s.context.error);
+  const decisionNote = useSelector(actorRef, (s) => s.context.decisionNote);
+  const maxTurnsInput = useSelector(actorRef, (s) => s.context.maxTurnsInput);
+  const maxCostInput = useSelector(actorRef, (s) => s.context.maxCostInput);
+  const loading = useSelector(actorRef, (s) => s.matches("loading"));
+  const actionBusy = useSelector(
+    actorRef,
+    (s) =>
+      s.matches("submittingGateDecision") ||
+      s.matches("resettingQuarantine") ||
+      s.matches("resumingExternal")
+  );
 
   useEffect(() => {
-    if (!workItemId) {
-      setDetail(null);
-      setError(null);
-      return;
-    }
-
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    setDecisionNote("");
-
-    fetchWorkItemDetail(workItemId)
-      .then((loaded) => {
-        if (!cancelled) {
-          setDetail(loaded);
-          setMaxTurnsInput(
-            String(
-              Math.max(loaded.workItem.budget.maxAgentTurns * 2, loaded.workItem.turnsUsed + 40)
-            )
-          );
-          setMaxCostInput(
-            Math.max(loaded.workItem.budget.maxCostUsd * 2, loaded.workItem.costUsdUsed + 3).toFixed(2)
-          );
-        }
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
-          const message = err instanceof Error ? err.message : "Failed to load work item details";
-          setError(message);
-          toast.error("Failed to load work item", { description: message });
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      });
-
+    const subMutated = actorRef.on("MUTATED", (event) => {
+      void onMutatedRef.current(event.message);
+    });
+    const subError = actorRef.on("NOTIFY_ERROR", (event) => {
+      toast.error(event.title, { description: event.description });
+    });
     return () => {
-      cancelled = true;
+      subMutated.unsubscribe();
+      subError.unsubscribe();
     };
-  }, [workItemId, refreshNonce]);
+  }, [actorRef]);
 
   useEffect(() => {
-    if (!workItemId || !detail?.workItem.leaseExpiresAt) {
+    actorRef.send({ type: "OPEN", workItemId });
+  }, [actorRef, workItemId]);
+
+  const prevRefreshNonceRef = useRef(refreshNonce);
+  useEffect(() => {
+    if (refreshNonce === prevRefreshNonceRef.current) {
       return;
     }
+    prevRefreshNonceRef.current = refreshNonce;
+    if (workItemId !== null) {
+      actorRef.send({ type: "REFRESH", workItemId });
+    }
+  }, [actorRef, workItemId, refreshNonce]);
+
+  const leaseExpiresAt = detail?.workItem.leaseExpiresAt ?? null;
+  useEffect(() => {
+    if (!workItemId || !leaseExpiresAt) {
+      return;
+    }
+    setNowMs(Date.now());
     const timer = window.setInterval(() => {
       setNowMs(Date.now());
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [workItemId, detail?.workItem.leaseExpiresAt]);
-
-  const handleGateDecision = async (gateId: string, decision: "approved" | "rejected") => {
-    setActionBusy(true);
-    setError(null);
-    try {
-      await decideApprovalGate(gateId, decision, decisionNote);
-      setDecisionNote("");
-      await onMutated(
-        decision === "approved"
-          ? `Approved gate on ${detail?.workItem.itemKey ?? "work item"}`
-          : `Requested changes on ${detail?.workItem.itemKey ?? "work item"}`
-      );
-      if (workItemId) {
-        const refreshed = await fetchWorkItemDetail(workItemId);
-        setDetail(refreshed);
-      }
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : "Failed to decide approval gate";
-      setError(message);
-      toast.error("Gate decision failed", { description: message });
-    } finally {
-      setActionBusy(false);
-    }
-  };
-
-  const handleResetQuarantine = async () => {
-    if (!detail) {
-      return;
-    }
-    const parsedTurns = Number.parseInt(maxTurnsInput.trim(), 10);
-    const parsedCost = Number.parseFloat(maxCostInput.trim());
-    const budgetOverride: {
-      maxAgentTurns?: number;
-      maxCostUsd?: number;
-    } = {};
-    if (Number.isInteger(parsedTurns) && parsedTurns > 0) {
-      budgetOverride.maxAgentTurns = parsedTurns;
-    }
-    if (Number.isFinite(parsedCost) && parsedCost > 0) {
-      budgetOverride.maxCostUsd = parsedCost;
-    }
-
-    setActionBusy(true);
-    setError(null);
-    try {
-      await resetQuarantine(detail.workItem.id, budgetOverride);
-      await onMutated(`Reset quarantine budget for ${detail.workItem.itemKey}`);
-      const refreshed = await fetchWorkItemDetail(detail.workItem.id);
-      setDetail(refreshed);
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : "Failed to reset quarantine";
-      setError(message);
-      toast.error("Reset quarantine failed", { description: message });
-    } finally {
-      setActionBusy(false);
-    }
-  };
-
-  const handleResumeExternal = async () => {
-    if (!detail) {
-      return;
-    }
-    setActionBusy(true);
-    setError(null);
-    try {
-      await resumeFromExternal(detail.workItem.id);
-      await onMutated(`Resumed ${detail.workItem.itemKey} to ready`);
-      const refreshed = await fetchWorkItemDetail(detail.workItem.id);
-      setDetail(refreshed);
-    } catch (err: unknown) {
-      const message =
-        err instanceof Error ? err.message : "Failed to resume work item from external wait";
-      setError(message);
-      toast.error("Resume failed", { description: message });
-    } finally {
-      setActionBusy(false);
-    }
-  };
+  }, [workItemId, leaseExpiresAt]);
 
   const item = detail?.workItem ?? null;
   const pendingGates = detail?.approvalGates.filter((g) => g.status === "pending") ?? [];
@@ -269,7 +182,7 @@ export function WorkItemDialog({
                   <Button
                     variant="primary"
                     disabled={actionBusy}
-                    onClick={handleResumeExternal}
+                    onClick={() => actorRef.send({ type: "RESUME_EXTERNAL" })}
                   >
                     Resume to Ready
                   </Button>
@@ -323,6 +236,8 @@ export function WorkItemDialog({
               />
             </div>
           </section>
+
+          <StatechartInspector detail={detail} />
 
           {detail.blockers.length > 0 || detail.blockedItems.length > 0 ? (
             <section className="dialog-section">
@@ -616,7 +531,9 @@ export function WorkItemDialog({
                     <TextInput
                       type="text"
                       value={decisionNote}
-                      onValueChange={setDecisionNote}
+                      onValueChange={(value) =>
+                        actorRef.send({ type: "SET_DECISION_NOTE", value })
+                      }
                       placeholder="Rationale for approval or requested changes"
                     />
                   </Field>
@@ -624,14 +541,26 @@ export function WorkItemDialog({
                     <Button
                       variant="approve"
                       disabled={actionBusy}
-                      onClick={() => handleGateDecision(gate.id, "approved")}
+                      onClick={() =>
+                        actorRef.send({
+                          type: "DECIDE_GATE",
+                          gateId: gate.id,
+                          decision: "approved",
+                        })
+                      }
                     >
                       Approve Gate
                     </Button>
                     <Button
                       variant="danger"
                       disabled={actionBusy}
-                      onClick={() => handleGateDecision(gate.id, "rejected")}
+                      onClick={() =>
+                        actorRef.send({
+                          type: "DECIDE_GATE",
+                          gateId: gate.id,
+                          decision: "rejected",
+                        })
+                      }
                     >
                       Request Changes
                     </Button>
@@ -652,7 +581,7 @@ export function WorkItemDialog({
                     min={1}
                     max={10000}
                     value={maxTurnsInput}
-                    onValueChange={setMaxTurnsInput}
+                    onValueChange={(value) => actorRef.send({ type: "SET_MAX_TURNS", value })}
                   />
                 </Field>
                 <Field>
@@ -662,7 +591,7 @@ export function WorkItemDialog({
                     min={0.1}
                     step={0.5}
                     value={maxCostInput}
-                    onValueChange={setMaxCostInput}
+                    onValueChange={(value) => actorRef.send({ type: "SET_MAX_COST", value })}
                   />
                 </Field>
               </div>
@@ -670,7 +599,7 @@ export function WorkItemDialog({
                 <Button
                   variant="primary"
                   disabled={actionBusy}
-                  onClick={handleResetQuarantine}
+                  onClick={() => actorRef.send({ type: "RESET_QUARANTINE" })}
                 >
                   Reset Quarantine Budget
                 </Button>

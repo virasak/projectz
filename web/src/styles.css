@@ -1768,6 +1768,119 @@ select:user-invalid,
   font-weight: 700;
 }
 
+.statechart-inspector {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.statechart-inspector h2 {
+  margin: 0;
+}
+
+.statechart-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.75rem;
+}
+
+.statechart-card {
+  background: var(--bg-surface-muted);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 0.65rem 0.8rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.statechart-description {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+}
+
+.statechart-health[data-health="within_budget"] {
+  background: var(--status-done-bg);
+  color: var(--status-done-fg);
+}
+
+.statechart-health[data-health="warning"] {
+  background: var(--status-approval-bg);
+  color: var(--status-approval-fg);
+}
+
+.statechart-health[data-health="breached"] {
+  background: var(--status-quarantine-bg);
+  color: var(--status-quarantine-fg);
+}
+
+.statechart-health[data-health="final"] {
+  background: var(--status-muted-bg);
+  color: var(--status-muted-fg);
+}
+
+.statechart-transitions-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.statechart-transitions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.statechart-transition-item {
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 0.55rem 0.75rem;
+  background: var(--bg-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.statechart-transition-item[data-enabled="false"] {
+  opacity: 0.82;
+  background: var(--bg-surface-muted);
+}
+
+.statechart-transition-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+  font-size: 0.85rem;
+}
+
+.statechart-gate[data-enabled="true"] {
+  background: var(--status-done-bg);
+  color: var(--status-done-fg);
+}
+
+.statechart-gate[data-enabled="false"] {
+  background: var(--status-muted-bg);
+  color: var(--status-muted-fg);
+}
+
+.statechart-targets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.statechart-reason {
+  font-size: 0.78rem;
+  color: var(--status-approval-fg);
+}
+
 .spec-block {
   background: var(--bg-canvas);
   border: 1px solid var(--border-subtle);

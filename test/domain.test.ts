@@ -1,9 +1,60 @@
+import { getShortestPaths } from "@xstate/graph";
 import { describe, expect, it } from "vitest";
+import { createActor, getNextTransitions } from "xstate";
 import { computeDagMetrics, wouldCreateCycle } from "../src/domain/dag";
 import { fenceUntrustedGitHubText, truncateToTokenBudget } from "../src/domain/fencing";
 import { matchGlob, matchesTrustBoundary } from "../src/domain/glob";
-import { canTransition, checkBudgetBreach } from "../src/domain/state-machine";
+import {
+  WORK_ITEM_STATUS_META,
+  checkBudgetBreach,
+  checkBudgetWarning,
+  createSnapshotFromWorkItem,
+  explainTransitionRejection,
+  getAvailableEventSummaries,
+  getBudgetHealth,
+  getStatePath,
+  getWorkItemStateMeta,
+  getWorkItemStatus,
+  reconcilePersistedSnapshot,
+  workItemMachine,
+  type WorkItemEmittedEvent,
+  type WorkItemMachineEvent,
+  type WorkItemMachineInput,
+  type WorkItemSnapshot,
+} from "../src/domain/state-machine";
+import type { WorkItemBudget, WorkItemStatus } from "../src/domain/types";
 import { generateUlid } from "../src/domain/ulid";
+
+const DEFAULT_BUDGET: WorkItemBudget = {
+  maxAttempts: 3,
+  maxFixRounds: 2,
+  maxAgentTurns: 10,
+  maxCostUsd: 1.5,
+};
+
+function makeInput(overrides?: Partial<WorkItemMachineInput>): WorkItemMachineInput {
+  return {
+    workItemId: "wi-1",
+    projectId: "proj-1",
+    itemKey: "CORE-1",
+    type: "feature",
+    budget: { ...DEFAULT_BUDGET },
+    trustBoundaryGlobs: [],
+    initialStatus: "ready",
+    ...overrides,
+  };
+}
+
+function makeExternalWait(actorId: string) {
+  return {
+    externalRef: "ci-run-42",
+    checkCommand: "gh run view 42 --json conclusion",
+    remainingWork: "Verify CI green and submit for review",
+    gitHeadSha: "abc1234",
+    pausedAt: "2026-01-01T00:00:00.000Z",
+    actorId,
+  };
+}
 
 describe("domain utilities", () => {
   it("generates monotonic 26-char Crockford ULIDs", () => {
@@ -14,17 +65,6 @@ describe("domain utilities", () => {
     expect(later).toMatch(crocks);
     expect(earlier < later).toBe(true);
     expect(generateUlid()).not.toBe(generateUlid());
-  });
-
-  it("enforces state machine allowed transitions", () => {
-    expect(canTransition("ready", "leased")).toBe(true);
-    expect(canTransition("leased", "in_progress")).toBe(true);
-    expect(canTransition("in_progress", "in_review")).toBe(true);
-    expect(canTransition("awaiting_human_approval", "in_review")).toBe(true);
-    expect(canTransition("quarantined", "ready")).toBe(true);
-    expect(canTransition("done", "ready")).toBe(false);
-    expect(canTransition("canceled", "ready")).toBe(false);
-    expect(canTransition("ready", "done")).toBe(false);
   });
 
   it("checks budget breaches with exact boundary inequalities", () => {
@@ -69,6 +109,57 @@ describe("domain utilities", () => {
         budget
       ).breached
     ).toBe(true);
+  });
+
+  it("checks budget warnings at 79% vs 80% boundaries and handles zero caps safely", () => {
+    const budget: WorkItemBudget = {
+      maxAttempts: 100,
+      maxFixRounds: 100,
+      maxAgentTurns: 100,
+      maxCostUsd: 10,
+    };
+
+    expect(
+      checkBudgetWarning(
+        { attemptsUsed: 79, fixRoundsUsed: 79, turnsUsed: 79, costUsdUsed: 7.9 },
+        budget
+      )
+    ).toBe(false);
+
+    expect(
+      checkBudgetWarning(
+        { attemptsUsed: 80, fixRoundsUsed: 0, turnsUsed: 0, costUsdUsed: 0 },
+        budget
+      )
+    ).toBe(true);
+
+    expect(
+      checkBudgetWarning(
+        { attemptsUsed: 0, fixRoundsUsed: 80, turnsUsed: 0, costUsdUsed: 0 },
+        budget
+      )
+    ).toBe(true);
+
+    expect(
+      checkBudgetWarning(
+        { attemptsUsed: 0, fixRoundsUsed: 0, turnsUsed: 80, costUsdUsed: 0 },
+        budget
+      )
+    ).toBe(true);
+
+    expect(
+      checkBudgetWarning(
+        { attemptsUsed: 0, fixRoundsUsed: 0, turnsUsed: 0, costUsdUsed: 8.0 },
+        budget
+      )
+    ).toBe(true);
+
+    expect(
+      checkBudgetWarning(
+        { attemptsUsed: 5, fixRoundsUsed: 5, turnsUsed: 50, costUsdUsed: 25 },
+        { maxAttempts: 0, maxFixRounds: 0, maxAgentTurns: 0, maxCostUsd: 0 }
+      )
+    ).toBe(false);
   });
 
   it("detects DAG cycles and computes layers, critical path, and unlock impact", () => {
@@ -127,5 +218,1093 @@ describe("domain utilities", () => {
     const truncated = truncateToTokenBudget("x".repeat(200), 50);
     expect(truncated.length).toBeLessThanOrEqual(50);
     expect(truncated).toContain("[truncated]");
+  });
+});
+
+describe("workItemMachine", () => {
+  it("completes the happy path ready -> active.leased -> active.in_progress -> review.in_review -> done", () => {
+    const now = 10_000;
+    const actor = createActor(workItemMachine, { input: makeInput() }).start();
+
+    let snap = actor.getSnapshot();
+    expect(getWorkItemStatus(snap)).toBe("ready");
+    expect(getStatePath(snap)).toEqual({
+      lifecyclePath: "running.lifecycle.ready",
+      budgetHealth: "within_budget",
+    });
+    expect(snap.tags.has("claimable")).toBe(true);
+    expect(Object.values(snap.getMeta())).toContainEqual(WORK_ITEM_STATUS_META.ready);
+    expect(getWorkItemStateMeta(snap)).toEqual(WORK_ITEM_STATUS_META.ready);
+
+    actor.send({
+      type: "CLAIM_TASK",
+      actorId: "builder-1",
+      expiresMs: now + 60_000,
+      nowMs: now,
+      unfinishedBlockersCount: 0,
+    });
+    snap = actor.getSnapshot();
+    expect(getWorkItemStatus(snap)).toBe("leased");
+    expect(getStatePath(snap)).toEqual({
+      lifecyclePath: "running.lifecycle.active.leased",
+      budgetHealth: "within_budget",
+    });
+    expect(snap.tags.has("hasActiveLease")).toBe(true);
+    expect(Object.values(snap.getMeta())).toContainEqual(WORK_ITEM_STATUS_META.leased);
+
+    actor.send({
+      type: "SAVE_CHECKPOINT",
+      actorId: "builder-1",
+      fencingToken: 1,
+      turnsUsedDelta: 2,
+      costUsdDelta: 0.25,
+      nowMs: now + 1000,
+    });
+    snap = actor.getSnapshot();
+    expect(getWorkItemStatus(snap)).toBe("in_progress");
+    expect(getStatePath(snap)).toEqual({
+      lifecyclePath: "running.lifecycle.active.in_progress",
+      budgetHealth: "within_budget",
+    });
+    expect(snap.tags.has("hasActiveLease")).toBe(true);
+    expect(Object.values(snap.getMeta())).toContainEqual(WORK_ITEM_STATUS_META.in_progress);
+
+    actor.send({
+      type: "SUBMIT_FOR_REVIEW",
+      actorId: "builder-1",
+      fencingToken: 1,
+      filesChanged: ["src/index.ts"],
+      nowMs: now + 2000,
+    });
+    snap = actor.getSnapshot();
+    expect(getWorkItemStatus(snap)).toBe("in_review");
+    expect(getStatePath(snap)).toEqual({
+      lifecyclePath: "running.lifecycle.review.in_review",
+      budgetHealth: "within_budget",
+    });
+    expect(snap.tags.has("inReview")).toBe(true);
+    expect(Object.values(snap.getMeta())).toContainEqual(WORK_ITEM_STATUS_META.in_review);
+
+    actor.send({ type: "MARK_MERGED" });
+    snap = actor.getSnapshot();
+    expect(getWorkItemStatus(snap)).toBe("done");
+    expect(getStatePath(snap)).toEqual({
+      lifecyclePath: "done",
+      budgetHealth: "final",
+    });
+    expect(snap.status).toBe("done");
+    expect(snap.tags.has("terminal")).toBe(true);
+    expect(Object.values(snap.getMeta())).toContainEqual(WORK_ITEM_STATUS_META.done);
+    expect(snap.output).toEqual({
+      workItemId: "wi-1",
+      itemKey: "CORE-1",
+      finalStatus: "done",
+      attemptsUsed: 0,
+      fixRoundsUsed: 0,
+      turnsUsed: 2,
+      costUsdUsed: 0.25,
+    });
+  });
+
+  it("routes trust boundary matches to awaiting_human_approval and handles approval and rejection", () => {
+    const now = 10_000;
+    const actor = createActor(workItemMachine, {
+      input: makeInput({ trustBoundaryGlobs: ["src/auth/**"] }),
+    }).start();
+
+    actor.send({
+      type: "CLAIM_TASK",
+      actorId: "builder-1",
+      expiresMs: now + 60_000,
+      nowMs: now,
+      unfinishedBlockersCount: 0,
+    });
+    actor.send({
+      type: "SAVE_CHECKPOINT",
+      actorId: "builder-1",
+      fencingToken: 1,
+      turnsUsedDelta: 1,
+      costUsdDelta: 0.1,
+      nowMs: now + 500,
+    });
+    actor.send({
+      type: "SUBMIT_FOR_REVIEW",
+      actorId: "builder-1",
+      fencingToken: 1,
+      filesChanged: ["./src/auth/middleware.ts"],
+      nowMs: now + 1000,
+    });
+
+    expect(getWorkItemStatus(actor.getSnapshot())).toBe("awaiting_human_approval");
+    expect(actor.getSnapshot().tags.has("needsHumanAttention")).toBe(true);
+    expect(actor.getSnapshot().tags.has("inReview")).toBe(true);
+
+    actor.send({
+      type: "DECIDE_APPROVAL_GATE",
+      actorRole: "human",
+      decision: "approved",
+      remainingPendingGates: 1,
+    });
+    expect(getWorkItemStatus(actor.getSnapshot())).toBe("awaiting_human_approval");
+
+    actor.send({
+      type: "DECIDE_APPROVAL_GATE",
+      actorRole: "human",
+      decision: "approved",
+      remainingPendingGates: 0,
+    });
+    expect(getWorkItemStatus(actor.getSnapshot())).toBe("in_review");
+
+    actor.send({
+      type: "REQUEST_HUMAN_APPROVAL",
+      actorId: "reviewer-1",
+      nowMs: now + 2000,
+    });
+    expect(getWorkItemStatus(actor.getSnapshot())).toBe("awaiting_human_approval");
+
+    actor.send({
+      type: "DECIDE_APPROVAL_GATE",
+      actorRole: "human",
+      decision: "rejected",
+      remainingPendingGates: 0,
+    });
+    expect(getWorkItemStatus(actor.getSnapshot())).toBe("changes_requested");
+  });
+
+  it("pauses for external wait and resumes without incrementing attempts, clearing externalWait on exit", () => {
+    const now = 10_000;
+    const emitted: WorkItemEmittedEvent[] = [];
+    const actor = createActor(workItemMachine, { input: makeInput() });
+    actor.on("READY_NOTIFICATION", (event) => emitted.push(event));
+    actor.start();
+
+    actor.send({
+      type: "CLAIM_TASK",
+      actorId: "builder-1",
+      expiresMs: now + 60_000,
+      nowMs: now,
+      unfinishedBlockersCount: 0,
+    });
+
+    const waitInfo = makeExternalWait("builder-1");
+    actor.send({
+      type: "PAUSE_FOR_EXTERNAL",
+      actorId: "builder-1",
+      fencingToken: 1,
+      externalWait: waitInfo,
+      nowMs: now + 100,
+    });
+
+    let snap = actor.getSnapshot();
+    expect(getWorkItemStatus(snap)).toBe("awaiting_external");
+    expect(snap.context.externalWait).toEqual(waitInfo);
+    expect(snap.context.attemptsUsed).toBe(0);
+    expect(snap.context.activeLeaseActorId).toBeNull();
+    expect(snap.context.leaseExpiresAt).toBeNull();
+
+    actor.send({ type: "RESUME_FROM_EXTERNAL", reason: "CI workflow finished" });
+    snap = actor.getSnapshot();
+    expect(getWorkItemStatus(snap)).toBe("ready");
+    expect(snap.context.attemptsUsed).toBe(0);
+    expect(snap.context.externalWait).toBeNull();
+    expect(snap.context.lastTransitionReason).toBe("CI workflow finished");
+    expect(emitted).toContainEqual({
+      type: "READY_NOTIFICATION",
+      reason: "CI workflow finished",
+    });
+  });
+
+  it("deduplicates SUBMIT_REVIEW_VERDICT block on same SHA and excludes advisory/error verdicts from fixRoundsUsed", () => {
+    const now = 10_000;
+    const actor = createActor(workItemMachine, {
+      input: makeInput({
+        budget: { maxAttempts: 4, maxFixRounds: 3, maxAgentTurns: 20, maxCostUsd: 5 },
+      }),
+    }).start();
+
+    actor.send({
+      type: "CLAIM_TASK",
+      actorId: "builder-1",
+      expiresMs: now + 60_000,
+      nowMs: now,
+      unfinishedBlockersCount: 0,
+    });
+    actor.send({
+      type: "SUBMIT_FOR_REVIEW",
+      actorId: "builder-1",
+      fencingToken: 1,
+      filesChanged: ["src/a.ts"],
+      nowMs: now + 100,
+    });
+    expect(getWorkItemStatus(actor.getSnapshot())).toBe("in_review");
+
+    actor.send({
+      type: "SUBMIT_REVIEW_VERDICT",
+      actorId: "reviewer-advisory",
+      actorRole: "reviewer_agent",
+      verdict: "block",
+      isAdvisory: true,
+      reviewedSha: "sha0",
+    });
+    expect(getWorkItemStatus(actor.getSnapshot())).toBe("in_review");
+    expect(actor.getSnapshot().context.fixRoundsUsed).toBe(0);
+
+    actor.send({
+      type: "SUBMIT_REVIEW_VERDICT",
+      actorId: "reviewer-error",
+      actorRole: "reviewer_agent",
+      verdict: "error",
+      isAdvisory: false,
+      reviewedSha: "sha0",
+    });
+    expect(getWorkItemStatus(actor.getSnapshot())).toBe("in_review");
+    expect(actor.getSnapshot().context.fixRoundsUsed).toBe(0);
+
+    actor.send({
+      type: "SUBMIT_REVIEW_VERDICT",
+      actorId: "reviewer-1",
+      actorRole: "reviewer_agent",
+      verdict: "block",
+      isAdvisory: false,
+      reviewedSha: "sha1",
+    });
+    expect(getWorkItemStatus(actor.getSnapshot())).toBe("changes_requested");
+    expect(actor.getSnapshot().context.fixRoundsUsed).toBe(1);
+    expect(actor.getSnapshot().context.lastBlockedReviewSha).toBe("sha1");
+
+    const sameShaEvent: WorkItemMachineEvent = {
+      type: "SUBMIT_REVIEW_VERDICT",
+      actorId: "reviewer-2",
+      actorRole: "reviewer_agent",
+      verdict: "block",
+      isAdvisory: false,
+      reviewedSha: "sha1",
+    };
+    expect(actor.getSnapshot().can(sameShaEvent)).toBe(true);
+    actor.send(sameShaEvent);
+    expect(getWorkItemStatus(actor.getSnapshot())).toBe("changes_requested");
+    expect(actor.getSnapshot().context.fixRoundsUsed).toBe(1);
+
+    actor.send({
+      type: "CLAIM_TASK",
+      actorId: "builder-1",
+      expiresMs: now + 120_000,
+      nowMs: now + 1000,
+      unfinishedBlockersCount: 0,
+    });
+    actor.send({
+      type: "SUBMIT_FOR_REVIEW",
+      actorId: "builder-1",
+      fencingToken: 2,
+      filesChanged: ["src/a.ts"],
+      nowMs: now + 2000,
+    });
+    actor.send(sameShaEvent);
+    expect(getWorkItemStatus(actor.getSnapshot())).toBe("changes_requested");
+    expect(actor.getSnapshot().context.fixRoundsUsed).toBe(1);
+  });
+
+  it("rejects UPDATE_STATUS with CONFLICT while lease is active and allows it once expired", () => {
+    const now = 10_000;
+    const actor = createActor(workItemMachine, { input: makeInput() }).start();
+    actor.send({
+      type: "CLAIM_TASK",
+      actorId: "builder-1",
+      expiresMs: 20_000,
+      nowMs: now,
+      unfinishedBlockersCount: 0,
+    });
+
+    const activeUpdateEvent: WorkItemMachineEvent = {
+      type: "UPDATE_STATUS",
+      toStatus: "ready",
+      nowMs: 15_000,
+      reason: "manual reset",
+    };
+    expect(actor.getSnapshot().can(activeUpdateEvent)).toBe(false);
+    expect(explainTransitionRejection(actor.getSnapshot(), activeUpdateEvent).code).toBe("CONFLICT");
+
+    const expiredUpdateEvent: WorkItemMachineEvent = {
+      type: "UPDATE_STATUS",
+      toStatus: "ready",
+      nowMs: 20_000,
+      reason: "lease expired override",
+    };
+    expect(actor.getSnapshot().can(expiredUpdateEvent)).toBe(true);
+    actor.send(expiredUpdateEvent);
+
+    const snap = actor.getSnapshot();
+    expect(getWorkItemStatus(snap)).toBe("ready");
+    expect(snap.context.activeLeaseActorId).toBeNull();
+    expect(snap.context.leaseExpiresAt).toBeNull();
+    expect(snap.context.lastTransitionReason).toBe("lease expired override");
+  });
+
+  it("clears activeLeaseActorId and leaseExpiresAt on all active state exits", () => {
+    const now = 10_000;
+    const cases: Array<{
+      name: string;
+      event: WorkItemMachineEvent;
+      expectedStatus: WorkItemStatus;
+    }> = [
+      {
+        name: "SUBMIT_FOR_REVIEW",
+        event: {
+          type: "SUBMIT_FOR_REVIEW",
+          actorId: "builder-1",
+          fencingToken: 1,
+          filesChanged: ["src/a.ts"],
+          nowMs: now + 100,
+        },
+        expectedStatus: "in_review",
+      },
+      {
+        name: "DECLARE_BLOCKER",
+        event: {
+          type: "DECLARE_BLOCKER",
+          actorId: "builder-1",
+          fencingToken: 1,
+          nowMs: now + 100,
+          reason: "missing API key",
+        },
+        expectedStatus: "blocked",
+      },
+      {
+        name: "PAUSE_FOR_EXTERNAL",
+        event: {
+          type: "PAUSE_FOR_EXTERNAL",
+          actorId: "builder-1",
+          fencingToken: 1,
+          externalWait: makeExternalWait("builder-1"),
+          nowMs: now + 100,
+        },
+        expectedStatus: "awaiting_external",
+      },
+      {
+        name: "LEASE_EXPIRED",
+        event: {
+          type: "LEASE_EXPIRED",
+          nowMs: now + 60_000,
+        },
+        expectedStatus: "ready",
+      },
+      {
+        name: "CANCEL",
+        event: {
+          type: "CANCEL",
+          reason: "duplicate task",
+        },
+        expectedStatus: "canceled",
+      },
+    ];
+
+    for (const testCase of cases) {
+      const actor = createActor(workItemMachine, { input: makeInput() }).start();
+      actor.send({
+        type: "CLAIM_TASK",
+        actorId: "builder-1",
+        expiresMs: now + 60_000,
+        nowMs: now,
+        unfinishedBlockersCount: 0,
+      });
+      expect(actor.getSnapshot().context.activeLeaseActorId).toBe("builder-1");
+      expect(actor.getSnapshot().context.leaseExpiresAt).toBe(now + 60_000);
+
+      actor.send(testCase.event);
+      const snap = actor.getSnapshot();
+      expect(getWorkItemStatus(snap), testCase.name).toBe(testCase.expectedStatus);
+      expect(snap.context.activeLeaseActorId, testCase.name).toBeNull();
+      expect(snap.context.leaseExpiresAt, testCase.name).toBeNull();
+    }
+  });
+
+  it("quarantines via active.always on turn or cost breach, not on attemptsUsed/fixRoundsUsed alone", () => {
+    const now = 10_000;
+    const turnEmitted: WorkItemEmittedEvent[] = [];
+    const turnActor = createActor(workItemMachine, {
+      input: makeInput({
+        budget: { maxAttempts: 3, maxFixRounds: 2, maxAgentTurns: 5, maxCostUsd: 10 },
+      }),
+    });
+    turnActor.on("QUARANTINED", (e) => turnEmitted.push(e));
+    turnActor.start();
+    turnActor.send({
+      type: "CLAIM_TASK",
+      actorId: "builder-1",
+      expiresMs: now + 60_000,
+      nowMs: now,
+      unfinishedBlockersCount: 0,
+    });
+    turnActor.send({
+      type: "SAVE_CHECKPOINT",
+      actorId: "builder-1",
+      fencingToken: 1,
+      turnsUsedDelta: 6,
+      costUsdDelta: 0.5,
+      nowMs: now + 100,
+    });
+    expect(getWorkItemStatus(turnActor.getSnapshot())).toBe("quarantined");
+    expect(turnActor.getSnapshot().context.activeLeaseActorId).toBeNull();
+    expect(turnEmitted.some((e) => e.type === "QUARANTINED")).toBe(true);
+
+    const costActor = createActor(workItemMachine, {
+      input: makeInput({
+        budget: { maxAttempts: 3, maxFixRounds: 2, maxAgentTurns: 10, maxCostUsd: 1.0 },
+      }),
+    }).start();
+    costActor.send({
+      type: "CLAIM_TASK",
+      actorId: "builder-1",
+      expiresMs: now + 60_000,
+      nowMs: now,
+      unfinishedBlockersCount: 0,
+    });
+    costActor.send({
+      type: "SAVE_CHECKPOINT",
+      actorId: "builder-1",
+      fencingToken: 1,
+      turnsUsedDelta: 1,
+      costUsdDelta: 1.01,
+      nowMs: now + 100,
+    });
+    expect(getWorkItemStatus(costActor.getSnapshot())).toBe("quarantined");
+
+    const attemptFixExhaustedSnap = createSnapshotFromWorkItem({
+      workItemId: "wi-exhausted",
+      projectId: "proj-1",
+      itemKey: "CORE-2",
+      type: "feature",
+      status: "leased",
+      budget: { maxAttempts: 2, maxFixRounds: 2, maxAgentTurns: 10, maxCostUsd: 10 },
+      attemptsUsed: 2,
+      fixRoundsUsed: 2,
+      turnsUsed: 1,
+      costUsdUsed: 0.1,
+      activeLeaseActorId: "builder-1",
+      activeFencingToken: 1,
+      leaseExpiresAt: now + 60_000,
+    });
+    const nonTurnBreachActor = createActor(workItemMachine, {
+      snapshot: attemptFixExhaustedSnap,
+      input: makeInput({
+        workItemId: "wi-exhausted",
+        itemKey: "CORE-2",
+        budget: attemptFixExhaustedSnap.context.budget,
+      }),
+    }).start();
+    nonTurnBreachActor.send({
+      type: "SAVE_CHECKPOINT",
+      actorId: "builder-1",
+      fencingToken: 1,
+      turnsUsedDelta: 1,
+      costUsdDelta: 0.1,
+      nowMs: now + 100,
+    });
+    expect(getWorkItemStatus(nonTurnBreachActor.getSnapshot())).toBe("in_progress");
+    expect(getBudgetHealth(nonTurnBreachActor.getSnapshot())).toBe("breached");
+  });
+
+  it("transitions budgetHealth region within_budget -> warning -> breached -> within_budget on RESET_QUARANTINE", () => {
+    const now = 10_000;
+    const actor = createActor(workItemMachine, {
+      input: makeInput({
+        budget: { maxAttempts: 3, maxFixRounds: 2, maxAgentTurns: 10, maxCostUsd: 10 },
+      }),
+    }).start();
+
+    expect(getBudgetHealth(actor.getSnapshot())).toBe("within_budget");
+
+    actor.send({
+      type: "CLAIM_TASK",
+      actorId: "builder-1",
+      expiresMs: now + 60_000,
+      nowMs: now,
+      unfinishedBlockersCount: 0,
+    });
+    actor.send({
+      type: "SAVE_CHECKPOINT",
+      actorId: "builder-1",
+      fencingToken: 1,
+      turnsUsedDelta: 8,
+      costUsdDelta: 0,
+      nowMs: now + 100,
+    });
+    let snap = actor.getSnapshot();
+    expect(getWorkItemStatus(snap)).toBe("in_progress");
+    expect(getBudgetHealth(snap)).toBe("warning");
+    expect(snap.tags.has("budgetWarning")).toBe(true);
+
+    actor.send({
+      type: "SAVE_CHECKPOINT",
+      actorId: "builder-1",
+      fencingToken: 1,
+      turnsUsedDelta: 3,
+      costUsdDelta: 0,
+      nowMs: now + 200,
+    });
+    snap = actor.getSnapshot();
+    expect(getWorkItemStatus(snap)).toBe("quarantined");
+    expect(getBudgetHealth(snap)).toBe("breached");
+    expect(snap.tags.has("budgetBreached")).toBe(true);
+
+    actor.send({ type: "RESET_QUARANTINE", actorRole: "human" });
+    snap = actor.getSnapshot();
+    expect(getWorkItemStatus(snap)).toBe("ready");
+    expect(getBudgetHealth(snap)).toBe("within_budget");
+    expect(snap.tags.has("budgetWarning")).toBe(false);
+    expect(snap.tags.has("budgetBreached")).toBe(false);
+  });
+
+  it("round-trips persisted snapshots through JSON and reconciles SQLite leaseExpiresAt overrides", () => {
+    const now = 10_000;
+    const actor = createActor(workItemMachine, { input: makeInput() }).start();
+    actor.send({
+      type: "CLAIM_TASK",
+      actorId: "builder-1",
+      expiresMs: 50_000,
+      nowMs: now,
+      unfinishedBlockersCount: 0,
+    });
+    actor.send({
+      type: "SAVE_CHECKPOINT",
+      actorId: "builder-1",
+      fencingToken: 1,
+      turnsUsedDelta: 2,
+      costUsdDelta: 0.3,
+      nowMs: now + 500,
+    });
+
+    const serialized = JSON.stringify(actor.getPersistedSnapshot());
+    const parsed: ReturnType<typeof actor.getPersistedSnapshot> = JSON.parse(serialized);
+    const restored = createActor(workItemMachine, {
+      snapshot: parsed,
+      input: makeInput(),
+    }).start();
+
+    expect(getWorkItemStatus(restored.getSnapshot())).toBe("in_progress");
+    expect(restored.getSnapshot().context.turnsUsed).toBe(2);
+    expect(restored.getSnapshot().context.costUsdUsed).toBe(0.3);
+    expect(restored.getSnapshot().context.leaseExpiresAt).toBe(50_000);
+
+    const reconciled = reconcilePersistedSnapshot(serialized, {
+      leaseExpiresAt: 250_000,
+      lastBlockedReviewSha: "sha-override",
+    });
+    expect(getWorkItemStatus(reconciled)).toBe("in_progress");
+    expect(reconciled.context.leaseExpiresAt).toBe(250_000);
+    expect(reconciled.context.lastBlockedReviewSha).toBe("sha-override");
+
+    const submitAt120k: WorkItemMachineEvent = {
+      type: "SUBMIT_FOR_REVIEW",
+      actorId: "builder-1",
+      fencingToken: 1,
+      filesChanged: ["src/ok.ts"],
+      nowMs: 120_000,
+    };
+    expect(restored.getSnapshot().can(submitAt120k)).toBe(false);
+
+    const resumed = createActor(workItemMachine, {
+      snapshot: reconciled,
+      input: makeInput(),
+    }).start();
+    expect(resumed.getSnapshot().can(submitAt120k)).toBe(true);
+    resumed.send(submitAt120k);
+    expect(getWorkItemStatus(resumed.getSnapshot())).toBe("in_review");
+  });
+
+  it("returns exact DomainErrorCodes from explainTransitionRejection and matches snapshot.can() in getAvailableEventSummaries", () => {
+    const now = 10_000;
+    const actor = createActor(workItemMachine, { input: makeInput() }).start();
+
+    // READY state summaries
+    const readySnap = actor.getSnapshot();
+    const readySummaries = getAvailableEventSummaries(readySnap, {
+      unfinishedBlockersCount: 0,
+      nowMs: now,
+    });
+    expect(readySummaries.find((s) => s.eventType === "CLAIM_TASK")?.enabled).toBe(true);
+    expect(readySummaries.find((s) => s.eventType === "CANCEL")?.enabled).toBe(true);
+
+    const blockedClaimSummaries = getAvailableEventSummaries(readySnap, {
+      unfinishedBlockersCount: 1,
+      nowMs: now,
+    });
+    const blockedClaim = blockedClaimSummaries.find((s) => s.eventType === "CLAIM_TASK");
+    expect(blockedClaim?.enabled).toBe(false);
+    expect(blockedClaim?.reason).toContain("unresolved blocker");
+
+    expect(
+      explainTransitionRejection(readySnap, {
+        type: "SAVE_CHECKPOINT",
+        actorId: "builder-1",
+        fencingToken: 1,
+        turnsUsedDelta: 1,
+        costUsdDelta: 0,
+        nowMs: now,
+      }).code
+    ).toBe("INVALID_TRANSITION");
+
+    // CLAIMED state errors + summaries
+    actor.send({
+      type: "CLAIM_TASK",
+      actorId: "builder-1",
+      expiresMs: now + 60_000,
+      nowMs: now,
+      unfinishedBlockersCount: 0,
+    });
+    const leasedSnap = actor.getSnapshot();
+
+    expect(
+      explainTransitionRejection(leasedSnap, {
+        type: "CLAIM_TASK",
+        actorId: "builder-2",
+        expiresMs: now + 60_000,
+        nowMs: now + 100,
+        unfinishedBlockersCount: 0,
+      }).code
+    ).toBe("CONFLICT");
+
+    expect(
+      explainTransitionRejection(leasedSnap, {
+        type: "SAVE_CHECKPOINT",
+        actorId: "builder-1",
+        fencingToken: 999,
+        turnsUsedDelta: 1,
+        costUsdDelta: 0,
+        nowMs: now + 100,
+      }).code
+    ).toBe("STALE_FENCING_TOKEN");
+
+    expect(
+      explainTransitionRejection(leasedSnap, {
+        type: "SAVE_CHECKPOINT",
+        actorId: "builder-2",
+        fencingToken: 1,
+        turnsUsedDelta: 1,
+        costUsdDelta: 0,
+        nowMs: now + 100,
+      }).code
+    ).toBe("FORBIDDEN");
+
+    const leasedSummariesBeforeExpiry = getAvailableEventSummaries(leasedSnap, { nowMs: now + 100 });
+    expect(
+      leasedSummariesBeforeExpiry.find((s) => s.eventType === "SAVE_CHECKPOINT")?.enabled
+    ).toBe(
+      leasedSnap.can({
+        type: "SAVE_CHECKPOINT",
+        actorId: "builder-1",
+        fencingToken: 1,
+        turnsUsedDelta: 0,
+        costUsdDelta: 0,
+        nowMs: now + 100,
+      })
+    );
+    expect(
+      leasedSummariesBeforeExpiry.find((s) => s.eventType === "LEASE_EXPIRED")?.enabled
+    ).toBe(leasedSnap.can({ type: "LEASE_EXPIRED", nowMs: now + 100 }));
+
+    const leasedSummariesAfterExpiry = getAvailableEventSummaries(leasedSnap, {
+      nowMs: now + 70_000,
+    });
+    expect(
+      leasedSummariesAfterExpiry.find((s) => s.eventType === "LEASE_EXPIRED")?.enabled
+    ).toBe(leasedSnap.can({ type: "LEASE_EXPIRED", nowMs: now + 70_000 }));
+
+    // BUDGET_EXCEEDED on exhausted attempts claim
+    const exhaustedReadySnap = createSnapshotFromWorkItem({
+      workItemId: "wi-budget",
+      projectId: "proj-1",
+      itemKey: "CORE-9",
+      type: "bug",
+      status: "ready",
+      budget: DEFAULT_BUDGET,
+      attemptsUsed: DEFAULT_BUDGET.maxAttempts,
+      fixRoundsUsed: 0,
+      turnsUsed: 0,
+      costUsdUsed: 0,
+      activeLeaseActorId: null,
+      activeFencingToken: 1,
+      leaseExpiresAt: null,
+    });
+    expect(
+      explainTransitionRejection(exhaustedReadySnap, {
+        type: "CLAIM_TASK",
+        actorId: "builder-1",
+        expiresMs: now + 60_000,
+        nowMs: now,
+        unfinishedBlockersCount: 0,
+      }).code
+    ).toBe("BUDGET_EXCEEDED");
+
+    // ACTOR_SEPARATION_VIOLATION in review
+    actor.send({
+      type: "SUBMIT_FOR_REVIEW",
+      actorId: "builder-1",
+      fencingToken: 1,
+      filesChanged: ["src/auth/x.ts"],
+      trustBoundaryGlobs: ["src/auth/**"],
+      nowMs: now + 200,
+    });
+    const approvalSnap = actor.getSnapshot();
+    expect(
+      explainTransitionRejection(approvalSnap, {
+        type: "SUBMIT_REVIEW_VERDICT",
+        actorId: "builder-1",
+        actorRole: "reviewer_agent",
+        verdict: "pass",
+        isAdvisory: false,
+        reviewedSha: "sha1",
+      }).code
+    ).toBe("ACTOR_SEPARATION_VIOLATION");
+
+    expect(
+      explainTransitionRejection(approvalSnap, {
+        type: "DECIDE_APPROVAL_GATE",
+        actorRole: "builder_agent",
+        decision: "approved",
+        remainingPendingGates: 0,
+      }).code
+    ).toBe("FORBIDDEN");
+
+    const approvalWithPending = getAvailableEventSummaries(approvalSnap, {
+      pendingGatesCount: 1,
+      nowMs: now + 200,
+    });
+    expect(approvalWithPending.find((s) => s.eventType === "DECIDE_APPROVAL_GATE")?.enabled).toBe(
+      approvalSnap.can({
+        type: "DECIDE_APPROVAL_GATE",
+        actorRole: "human",
+        decision: "approved",
+        remainingPendingGates: 0,
+      })
+    );
+
+    const approvalWithZeroPending = getAvailableEventSummaries(approvalSnap, {
+      pendingGatesCount: 0,
+      nowMs: now + 200,
+    });
+    const zeroPendingGateSummary = approvalWithZeroPending.find(
+      (s) => s.eventType === "DECIDE_APPROVAL_GATE"
+    );
+    expect(zeroPendingGateSummary?.enabled).toBe(false);
+    expect(zeroPendingGateSummary?.reason).toBe("No pending approval gates");
+
+    // QUARANTINED state summaries + BUDGET_EXCEEDED override check
+    const quarantinedSnap = createSnapshotFromWorkItem({
+      workItemId: "wi-quarantined",
+      projectId: "proj-1",
+      itemKey: "CORE-10",
+      type: "bug",
+      status: "quarantined",
+      budget: DEFAULT_BUDGET,
+      attemptsUsed: 0,
+      fixRoundsUsed: 0,
+      turnsUsed: 12,
+      costUsdUsed: 0.5,
+      activeLeaseActorId: null,
+      activeFencingToken: 1,
+      leaseExpiresAt: null,
+    });
+    expect(
+      explainTransitionRejection(quarantinedSnap, {
+        type: "RESET_QUARANTINE",
+        actorRole: "human",
+        budgetOverride: { maxAgentTurns: 5 },
+      }).code
+    ).toBe("BUDGET_EXCEEDED");
+    const quarantinedSummaries = getAvailableEventSummaries(quarantinedSnap, { nowMs: now + 300 });
+    expect(quarantinedSummaries.find((s) => s.eventType === "RESET_QUARANTINE")?.enabled).toBe(
+      quarantinedSnap.can({ type: "RESET_QUARANTINE", actorRole: "human" })
+    );
+
+    // DONE state has empty summaries
+    actor.send({ type: "MARK_MERGED" });
+    expect(getAvailableEventSummaries(actor.getSnapshot())).toEqual([]);
+  });
+});
+
+describe("workItemMachine @xstate/graph model-based properties", () => {
+  const modelBudget: WorkItemBudget = {
+    maxAttempts: 2,
+    maxFixRounds: 2,
+    maxAgentTurns: 2,
+    maxCostUsd: 2,
+  };
+
+  function boundedModelEvents(snapshot: WorkItemSnapshot): WorkItemMachineEvent[] {
+    const status = getWorkItemStatus(snapshot);
+    const ctx = snapshot.context;
+    const events: WorkItemMachineEvent[] = [];
+    const nowMs = 10_000;
+    const expiredMs = 20_000;
+    const actorId = "builder-1";
+    const reviewerId = "reviewer-1";
+    const token = ctx.activeFencingToken;
+
+    if ((status === "ready" || status === "backlog") && token === 0 && ctx.attemptsUsed === 0) {
+      events.push({ type: "DEPENDENCY_ADDED", blockerStatus: "ready", blockerId: "dep-1" });
+    } else {
+      events.push({ type: "DEPENDENCY_ADDED", blockerStatus: "done", blockerId: "dep-1" });
+    }
+
+    if (status === "blocked") {
+      events.push({ type: "DEPENDENCY_REMOVED", unfinishedBlockersCount: 0 });
+    }
+
+    if ((status === "ready" || status === "changes_requested") && token < 2) {
+      events.push({
+        type: "CLAIM_TASK",
+        actorId,
+        expiresMs: 15_000,
+        nowMs,
+        unfinishedBlockersCount: 0,
+      });
+    }
+
+    if (status === "leased" || status === "in_progress") {
+      if (
+        token === 1 &&
+        ctx.attemptsUsed === 0 &&
+        ctx.fixRoundsUsed === 0 &&
+        ctx.turnsUsed <= ctx.budget.maxAgentTurns &&
+        ctx.costUsdUsed <= ctx.budget.maxCostUsd
+      ) {
+        events.push({
+          type: "SAVE_CHECKPOINT",
+          actorId,
+          fencingToken: token,
+          turnsUsedDelta: 1,
+          costUsdDelta: 0,
+          nowMs,
+        });
+        if (ctx.turnsUsed === 0 && ctx.costUsdUsed === 0) {
+          events.push({
+            type: "SAVE_CHECKPOINT",
+            actorId,
+            fencingToken: token,
+            turnsUsedDelta: 0,
+            costUsdDelta: ctx.budget.maxCostUsd + 1,
+            nowMs,
+          });
+        }
+      }
+
+      if (
+        token === 1 &&
+        ctx.turnsUsed === 0 &&
+        ctx.costUsdUsed === 0 &&
+        ctx.attemptsUsed === 0 &&
+        ctx.fixRoundsUsed === 0
+      ) {
+        events.push({
+          type: "PAUSE_FOR_EXTERNAL",
+          actorId,
+          fencingToken: token,
+          externalWait: makeExternalWait(actorId),
+          nowMs,
+        });
+        events.push({
+          type: "DECLARE_BLOCKER",
+          actorId,
+          fencingToken: token,
+          nowMs,
+        });
+      }
+
+      if (ctx.turnsUsed === 0 && ctx.costUsdUsed === 0 && ctx.fixRoundsUsed === 0) {
+        events.push({ type: "LEASE_EXPIRED", nowMs: expiredMs });
+      }
+
+      if (ctx.turnsUsed === 0 && ctx.costUsdUsed === 0 && ctx.attemptsUsed === 0) {
+        events.push({
+          type: "SUBMIT_FOR_REVIEW",
+          actorId,
+          fencingToken: token,
+          filesChanged: ["src/app.ts"],
+          nowMs,
+        });
+        if (token === 1 && ctx.fixRoundsUsed === 0) {
+          events.push({
+            type: "SUBMIT_FOR_REVIEW",
+            actorId,
+            fencingToken: token,
+            filesChanged: ["src/auth/gate.ts"],
+            trustBoundaryGlobs: ["src/auth/**"],
+            nowMs,
+          });
+        }
+      }
+    }
+
+    if (status === "awaiting_external") {
+      events.push({ type: "RESUME_FROM_EXTERNAL" });
+    }
+
+    if (status === "in_review") {
+      events.push({
+        type: "REQUEST_HUMAN_APPROVAL",
+        actorId: "human-1",
+        fencingToken: token,
+        nowMs,
+      });
+      if (ctx.turnsUsed === 0 && ctx.costUsdUsed === 0 && ctx.attemptsUsed === 0) {
+        events.push(
+          {
+            type: "RECORD_REVIEW_FINDING",
+            actorId: reviewerId,
+            actorRole: "reviewer_agent",
+            verdict: "changes_requested",
+          },
+          {
+            type: "SUBMIT_REVIEW_VERDICT",
+            actorId: reviewerId,
+            actorRole: "reviewer_agent",
+            verdict: "block",
+            isAdvisory: false,
+            reviewedSha: `sha-${ctx.fixRoundsUsed + 1}`,
+          }
+        );
+      }
+    }
+
+    if (status === "awaiting_human_approval") {
+      events.push(
+        {
+          type: "DECIDE_APPROVAL_GATE",
+          actorRole: "human",
+          decision: "approved",
+          remainingPendingGates: 0,
+        },
+        {
+          type: "DECIDE_APPROVAL_GATE",
+          actorRole: "human",
+          decision: "rejected",
+          remainingPendingGates: 0,
+        }
+      );
+    }
+
+    if (status === "quarantined") {
+      events.push({ type: "RESET_QUARANTINE", actorRole: "human" });
+    }
+
+    if (status === "backlog") {
+      events.push({ type: "UPDATE_STATUS", toStatus: "ready", nowMs });
+    }
+
+    events.push({ type: "MARK_MERGED" }, { type: "CANCEL" });
+    return events;
+  }
+
+  it("reaches all 12 WorkItemStatus values, verifies terminal states, quarantine causes, recovery, and budgetHealth states", () => {
+    const readyPaths = getShortestPaths(workItemMachine, {
+      input: makeInput({ budget: modelBudget, initialStatus: "ready" }),
+      events: boundedModelEvents,
+      limit: 5000,
+    });
+    const backlogPaths = getShortestPaths(workItemMachine, {
+      input: makeInput({ budget: modelBudget, initialStatus: "backlog" }),
+      events: (snap): WorkItemMachineEvent[] =>
+        getWorkItemStatus(snap) === "backlog"
+          ? [
+              { type: "DEPENDENCY_ADDED", blockerStatus: "ready", blockerId: "dep-1" },
+              { type: "UPDATE_STATUS", toStatus: "ready", nowMs: 10_000 },
+              { type: "CANCEL" },
+            ]
+          : [],
+      limit: 500,
+    });
+    const blockedPaths = getShortestPaths(workItemMachine, {
+      input: makeInput({ budget: modelBudget, initialStatus: "blocked" }),
+      events: (snap): WorkItemMachineEvent[] =>
+        getWorkItemStatus(snap) === "blocked"
+          ? [
+              { type: "DEPENDENCY_ADDED", blockerStatus: "done", blockerId: "dep-1" },
+              { type: "DEPENDENCY_REMOVED", unfinishedBlockersCount: 0 },
+              { type: "CANCEL" },
+            ]
+          : [],
+      limit: 500,
+    });
+
+    const allPaths = [...readyPaths, ...backlogPaths, ...blockedPaths];
+    const reachedStatuses = new Set(allPaths.map((p) => getWorkItemStatus(p.state)));
+
+    const expectedStatuses: WorkItemStatus[] = [
+      "backlog",
+      "ready",
+      "leased",
+      "in_progress",
+      "awaiting_external",
+      "in_review",
+      "changes_requested",
+      "awaiting_human_approval",
+      "blocked",
+      "done",
+      "quarantined",
+      "canceled",
+    ];
+    for (const status of expectedStatuses) {
+      expect(reachedStatuses.has(status), `expected status '${status}' to be reachable`).toBe(
+        true
+      );
+    }
+
+    const donePaths = allPaths.filter((p) => getWorkItemStatus(p.state) === "done");
+    const canceledPaths = allPaths.filter((p) => getWorkItemStatus(p.state) === "canceled");
+    expect(donePaths.length).toBeGreaterThan(0);
+    expect(canceledPaths.length).toBeGreaterThan(0);
+    for (const path of [...donePaths, ...canceledPaths]) {
+      expect(path.state.status).toBe("done");
+      expect(getNextTransitions(path.state)).toHaveLength(0);
+      expect(getAvailableEventSummaries(path.state)).toHaveLength(0);
+    }
+
+    // (a) attempts exhaustion via LEASE_EXPIRED
+    expect(
+      readyPaths.some(
+        (p) =>
+          getWorkItemStatus(p.state) === "quarantined" &&
+          p.steps.at(-1)?.event.type === "LEASE_EXPIRED"
+      )
+    ).toBe(true);
+
+    // (b) turn/cost breach via SAVE_CHECKPOINT
+    expect(
+      readyPaths.some(
+        (p) =>
+          getWorkItemStatus(p.state) === "quarantined" &&
+          p.steps.at(-1)?.event.type === "SAVE_CHECKPOINT"
+      )
+    ).toBe(true);
+
+    // (c) fix-round exhaustion via RECORD_REVIEW_FINDING or SUBMIT_REVIEW_VERDICT
+    expect(
+      readyPaths.some(
+        (p) =>
+          getWorkItemStatus(p.state) === "quarantined" &&
+          p.steps.at(-1)?.event.type === "RECORD_REVIEW_FINDING"
+      )
+    ).toBe(true);
+    expect(
+      readyPaths.some(
+        (p) =>
+          getWorkItemStatus(p.state) === "quarantined" &&
+          p.steps.at(-1)?.event.type === "SUBMIT_REVIEW_VERDICT"
+      )
+    ).toBe(true);
+
+    // Recovery from quarantined to ready via RESET_QUARANTINE
+    expect(
+      readyPaths.some(
+        (p) =>
+          getWorkItemStatus(p.state) === "ready" &&
+          p.steps.at(-1)?.event.type === "RESET_QUARANTINE"
+      )
+    ).toBe(true);
+
+    // Orthogonal budgetHealth warning and breached states reachable
+    expect(readyPaths.some((p) => getBudgetHealth(p.state) === "warning")).toBe(true);
+    expect(readyPaths.some((p) => getBudgetHealth(p.state) === "breached")).toBe(true);
   });
 });
