@@ -1,0 +1,466 @@
+import { z } from "zod";
+import { formatBoardEventLine } from "../domain/event-lines";
+import {
+  ApprovalGateRowSchema,
+  ProjectEventRowSchema,
+  RoleCursorRowSchema,
+  RoleMessageRowSchema,
+} from "../domain/schemas";
+import type {
+  BootReport,
+  ProjectEventRecord,
+  RoleMessageRecord,
+  RoleMessageStatus,
+  WorkItemRecord,
+} from "../domain/types";
+import { generateUlid } from "../domain/ulid";
+import { DomainError } from "../lib/errors";
+import {
+  createEmptyStatusCounts,
+  getApprovalInbox,
+  getProjectById,
+  getWorkItemById,
+  listWorkItems,
+  mapPullRequestRow,
+} from "./work-items";
+
+const MaxSeqRowSchema = z.object({
+  max_seq: z.number(),
+});
+
+const MessageStatusRowSchema = z.object({
+  id: z.string(),
+  status: RoleMessageRowSchema.shape.status,
+});
+
+function mapRoleMessageRow(rawRow: unknown): RoleMessageRecord {
+  const row = RoleMessageRowSchema.parse(rawRow);
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    fromRole: row.from_role,
+    toRole: row.to_role,
+    lane: row.lane,
+    workItemId: row.work_item_id,
+    subject: row.subject,
+    body: row.body,
+    status: row.status,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapProjectEventRow(rawRow: unknown): ProjectEventRecord {
+  const row = ProjectEventRowSchema.parse(rawRow);
+  let payload: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(row.payload_json);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      payload = parsed as Record<string, unknown>;
+    }
+  } catch {
+    payload = {};
+  }
+  return {
+    projectId: row.project_id,
+    seq: row.seq,
+    lane: row.lane,
+    source: row.source,
+    workItemId: row.work_item_id,
+    eventType: row.event_type,
+    eventLine: row.event_line,
+    payload,
+    createdAt: row.created_at,
+  };
+}
+
+function prioritizeByLane(items: WorkItemRecord[], lane?: string | null): WorkItemRecord[] {
+  if (!lane) {
+    return items;
+  }
+  const matched: WorkItemRecord[] = [];
+  const rest: WorkItemRecord[] = [];
+  for (const item of items) {
+    if (item.lane === lane) {
+      matched.push(item);
+    } else {
+      rest.push(item);
+    }
+  }
+  return [...matched, ...rest];
+}
+
+export async function buildBootReport(
+  db: D1Database,
+  options: {
+    projectId: string;
+    roleId: string;
+    lane?: string | null;
+  }
+): Promise<BootReport> {
+  await getProjectById(db, options.projectId);
+  const lane = options.lane ?? null;
+
+  const [items, inbox, openPrsRes, unreadRes, maxSeqRaw] = await Promise.all([
+    listWorkItems(db, options.projectId),
+    getApprovalInbox(db, options.projectId),
+    db
+      .prepare(
+        `SELECT p.*
+         FROM pull_request_links p
+         JOIN work_items w ON w.id = p.work_item_id
+         WHERE w.project_id = ? AND p.pr_state = 'open'
+         ORDER BY p.last_synced_at DESC`
+      )
+      .bind(options.projectId)
+      .all(),
+    db
+      .prepare(
+        `SELECT * FROM role_messages
+         WHERE project_id = ? AND to_role = ? AND status = 'unread'
+         ORDER BY created_at ASC`
+      )
+      .bind(options.projectId, options.roleId)
+      .all(),
+    db
+      .prepare("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM project_events WHERE project_id = ?")
+      .bind(options.projectId)
+      .first(),
+  ]);
+
+  const countsByStatus = createEmptyStatusCounts();
+  const readyRaw: WorkItemRecord[] = [];
+  const activeRaw: WorkItemRecord[] = [];
+  const awaitingExternalRaw: WorkItemRecord[] = [];
+
+  for (const item of items) {
+    countsByStatus[item.status] += 1;
+    if (item.status === "ready" || item.status === "changes_requested") {
+      readyRaw.push(item);
+    } else if (
+      item.status === "leased" ||
+      item.status === "in_progress" ||
+      item.status === "in_review" ||
+      item.status === "awaiting_human_approval"
+    ) {
+      activeRaw.push(item);
+    } else if (item.status === "awaiting_external") {
+      awaitingExternalRaw.push(item);
+    }
+  }
+
+  const unreadMessages = unreadRes.results.map((r) => mapRoleMessageRow(r));
+  if (unreadMessages.length > 0) {
+    const seenAt = new Date().toISOString();
+    const statements = unreadMessages.map((msg) =>
+      db
+        .prepare("UPDATE role_messages SET status = 'seen', updated_at = ? WHERE id = ?")
+        .bind(seenAt, msg.id)
+    );
+    await db.batch(statements);
+  }
+
+  const latestEventSeq = maxSeqRaw ? MaxSeqRowSchema.parse(maxSeqRaw).max_seq : 0;
+
+  return {
+    projectId: options.projectId,
+    roleId: options.roleId,
+    lane,
+    latestEventSeq,
+    countsByStatus,
+    readyItems: prioritizeByLane(readyRaw, lane).slice(0, 50),
+    activeItems: prioritizeByLane(activeRaw, lane).slice(0, 50),
+    awaitingExternalItems: prioritizeByLane(awaitingExternalRaw, lane).slice(0, 50),
+    openPullRequests: openPrsRes.results.map((r) => mapPullRequestRow(r)),
+    pendingGates: inbox.pendingGates,
+    quarantinedItems: prioritizeByLane(inbox.quarantinedItems, lane),
+    unreadMessages,
+  };
+}
+
+export async function pollLaneEvents(
+  db: D1Database,
+  options: {
+    projectId: string;
+    roleId: string;
+    lane?: string | null;
+    afterSeq?: number;
+    limit?: number;
+    advanceCursor?: boolean;
+  }
+): Promise<{
+  cursor: number;
+  events: ProjectEventRecord[];
+  eventLines: string[];
+}> {
+  await getProjectById(db, options.projectId);
+  const limit = Math.min(500, Math.max(1, options.limit ?? 100));
+  const shouldAdvance = options.advanceCursor !== false;
+
+  const cursorRowRaw = await db
+    .prepare("SELECT * FROM role_cursors WHERE project_id = ? AND role_id = ? LIMIT 1")
+    .bind(options.projectId, options.roleId)
+    .first();
+  const currentCursor = cursorRowRaw ? RoleCursorRowSchema.parse(cursorRowRaw).last_seq : 0;
+  const effectiveAfterSeq = options.afterSeq ?? currentCursor;
+
+  const [eventsRes, maxSeqRaw] = await Promise.all([
+    options.lane
+      ? db
+          .prepare(
+            `SELECT * FROM project_events
+             WHERE project_id = ? AND seq > ? AND (lane IS NULL OR lane = ?)
+             ORDER BY seq ASC LIMIT ?`
+          )
+          .bind(options.projectId, effectiveAfterSeq, options.lane, limit)
+          .all()
+      : db
+          .prepare(
+            `SELECT * FROM project_events
+             WHERE project_id = ? AND seq > ?
+             ORDER BY seq ASC LIMIT ?`
+          )
+          .bind(options.projectId, effectiveAfterSeq, limit)
+          .all(),
+    db
+      .prepare("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM project_events WHERE project_id = ?")
+      .bind(options.projectId)
+      .first(),
+  ]);
+
+  const rawEvents = eventsRes.results.map((r) => mapProjectEventRow(r));
+  const latestSeq = maxSeqRaw ? MaxSeqRowSchema.parse(maxSeqRaw).max_seq : 0;
+
+  const busMessageIds = new Set<string>();
+  for (const ev of rawEvents) {
+    if (ev.source === "bus" && typeof ev.payload.messageId === "string") {
+      busMessageIds.add(ev.payload.messageId);
+    }
+  }
+
+  const messageStatusById = new Map<string, RoleMessageStatus>();
+  if (busMessageIds.size > 0) {
+    const ids = [...busMessageIds];
+    const placeholders = ids.map(() => "?").join(", ");
+    const msgRes = await db
+      .prepare(`SELECT id, status FROM role_messages WHERE id IN (${placeholders})`)
+      .bind(...ids)
+      .all();
+    for (const rawMsg of msgRes.results) {
+      const parsed = MessageStatusRowSchema.parse(rawMsg);
+      messageStatusById.set(parsed.id, parsed.status);
+    }
+  }
+
+  const events = rawEvents.filter((ev) => {
+    if (ev.source !== "bus" || typeof ev.payload.messageId !== "string") {
+      return true;
+    }
+    const status = messageStatusById.get(ev.payload.messageId);
+    return status !== "seen" && status !== "archived";
+  });
+
+  const maxFetchedSeq =
+    rawEvents.length > 0 ? rawEvents[rawEvents.length - 1]!.seq : effectiveAfterSeq;
+
+  let nextCursor = currentCursor;
+  if (shouldAdvance) {
+    const targetSeq =
+      rawEvents.length >= limit
+        ? maxFetchedSeq
+        : Math.max(maxFetchedSeq, latestSeq);
+    if (targetSeq > currentCursor) {
+      nextCursor = targetSeq;
+      const nowIso = new Date().toISOString();
+      await db
+        .prepare(
+          `INSERT INTO role_cursors (project_id, role_id, last_seq, updated_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(project_id, role_id) DO UPDATE SET
+             last_seq = excluded.last_seq,
+             updated_at = excluded.updated_at`
+        )
+        .bind(options.projectId, options.roleId, nextCursor, nowIso)
+        .run();
+    }
+  } else {
+    nextCursor = rawEvents.length > 0 ? maxFetchedSeq : effectiveAfterSeq;
+  }
+
+  return {
+    cursor: nextCursor,
+    events,
+    eventLines: events.map((ev) => ev.eventLine),
+  };
+}
+
+export async function sendRoleMessage(
+  db: D1Database,
+  env: Env,
+  input: {
+    projectId: string;
+    fromRole: string;
+    toRole: string;
+    lane?: string | null;
+    workItemId?: string | null;
+    subject: string;
+    body: string;
+  }
+): Promise<RoleMessageRecord> {
+  await getProjectById(db, input.projectId);
+  if (input.workItemId) {
+    const item = await getWorkItemById(db, input.workItemId);
+    if (item.projectId !== input.projectId) {
+      throw new DomainError(
+        "BAD_REQUEST",
+        "Work item belongs to a different project"
+      );
+    }
+  }
+
+  const id = generateUlid();
+  const nowIso = new Date().toISOString();
+  const lane = input.lane ?? null;
+  const workItemId = input.workItemId ?? null;
+
+  await db
+    .prepare(
+      `INSERT INTO role_messages (
+        id, project_id, from_role, to_role, lane, work_item_id,
+        subject, body, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unread', ?, ?)`
+    )
+    .bind(
+      id,
+      input.projectId,
+      input.fromRole,
+      input.toRole,
+      lane,
+      workItemId,
+      input.subject,
+      input.body,
+      nowIso,
+      nowIso
+    )
+    .run();
+
+  const stub = env.PROJECT_COORDINATOR.getByName(input.projectId);
+  const formatted = formatBoardEventLine(
+    {
+      kind: "role_message_created",
+      projectId: input.projectId,
+      messageId: id,
+      fromRole: input.fromRole,
+      toRole: input.toRole,
+      subject: input.subject,
+      lane,
+      workItemId,
+      timestamp: nowIso,
+    },
+    { lane, source: "bus" }
+  );
+
+  await stub.recordProjectEvent({
+    projectId: input.projectId,
+    lane: formatted.lane,
+    source: formatted.source,
+    workItemId: formatted.workItemId,
+    eventType: formatted.eventType,
+    eventLine: formatted.eventLine,
+    payload: {
+      messageId: id,
+      fromRole: input.fromRole,
+      toRole: input.toRole,
+      subject: input.subject,
+    },
+    timestamp: nowIso,
+  });
+
+  return {
+    id,
+    projectId: input.projectId,
+    fromRole: input.fromRole,
+    toRole: input.toRole,
+    lane,
+    workItemId,
+    subject: input.subject,
+    body: input.body,
+    status: "unread",
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+export async function listRoleMessages(
+  db: D1Database,
+  options: {
+    projectId: string;
+    toRole?: string;
+    status?: RoleMessageStatus;
+    lane?: string;
+    limit?: number;
+  }
+): Promise<RoleMessageRecord[]> {
+  await getProjectById(db, options.projectId);
+  const limit = Math.min(200, Math.max(1, options.limit ?? 50));
+
+  const clauses = ["project_id = ?"];
+  const params: Array<string | number> = [options.projectId];
+
+  if (options.toRole) {
+    clauses.push("to_role = ?");
+    params.push(options.toRole);
+  }
+  if (options.status) {
+    clauses.push("status = ?");
+    params.push(options.status);
+  }
+  if (options.lane) {
+    clauses.push("lane = ?");
+    params.push(options.lane);
+  }
+  params.push(limit);
+
+  const res = await db
+    .prepare(
+      `SELECT * FROM role_messages WHERE ${clauses.join(" AND ")} ORDER BY created_at DESC LIMIT ?`
+    )
+    .bind(...params)
+    .all();
+
+  return res.results.map((r) => mapRoleMessageRow(r));
+}
+
+export async function ackRoleMessage(
+  db: D1Database,
+  options: {
+    messageId: string;
+    status?: "seen" | "archived";
+  }
+): Promise<RoleMessageRecord> {
+  const existing = await db
+    .prepare("SELECT * FROM role_messages WHERE id = ? LIMIT 1")
+    .bind(options.messageId)
+    .first();
+  if (!existing) {
+    throw new DomainError("NOT_FOUND", `Role message '${options.messageId}' not found`);
+  }
+
+  const nextStatus = options.status ?? "seen";
+  const nowIso = new Date().toISOString();
+
+  await db
+    .prepare("UPDATE role_messages SET status = ?, updated_at = ? WHERE id = ?")
+    .bind(nextStatus, nowIso, options.messageId)
+    .run();
+
+  const updated = await db
+    .prepare("SELECT * FROM role_messages WHERE id = ? LIMIT 1")
+    .bind(options.messageId)
+    .first();
+  if (!updated) {
+    throw new DomainError("NOT_FOUND", `Role message '${options.messageId}' not found`);
+  }
+
+  return mapRoleMessageRow(updated);
+}

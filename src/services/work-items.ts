@@ -1,18 +1,22 @@
 import { z } from "zod";
 import { sha256Hex, generateApiToken } from "../auth/crypto";
 import { computeDagMetrics, type DagEdge, type DagMetrics } from "../domain/dag";
+import { formatBoardEventLine } from "../domain/event-lines";
 import { fenceUntrustedGitHubText, truncateToTokenBudget } from "../domain/fencing";
 import {
   ActorRowSchema,
   ApprovalGateRowSchema,
   CheckpointRowSchema,
   DEFAULT_WORK_ITEM_BUDGET,
+  ExternalWaitInfoSchema,
   ProjectRepositoryRowSchema,
   ProjectRowSchema,
   PullRequestLinkRowSchema,
   ReviewFindingRowSchema,
+  ReviewVerdictRowSchema,
   StringArraySchema,
   WorkItemBudgetSchema,
+  WorkItemMediaRowSchema,
   WorkItemRowSchema,
 } from "../domain/schemas";
 import type {
@@ -24,21 +28,25 @@ import type {
   ProjectRepositoryRecord,
   PullRequestLinkRecord,
   ReviewFinding,
+  ReviewVerdictRecord,
   WorkItemBudget,
+  WorkItemMediaRecord,
   WorkItemRecord,
   WorkItemStatus,
   WorkItemType,
 } from "../domain/types";
 import { generateUlid } from "../domain/ulid";
 import { DomainError } from "../lib/errors";
+import { buildPublicMediaUrl, putPublicMediaArtifact } from "./artifacts";
 
 const MAX_CONTEXT_CHARS = 10_000;
 
-const ALL_STATUSES: readonly WorkItemStatus[] = [
+export const ALL_STATUSES: readonly WorkItemStatus[] = [
   "backlog",
   "ready",
   "leased",
   "in_progress",
+  "awaiting_external",
   "in_review",
   "changes_requested",
   "awaiting_human_approval",
@@ -47,6 +55,23 @@ const ALL_STATUSES: readonly WorkItemStatus[] = [
   "quarantined",
   "canceled",
 ];
+
+export function createEmptyStatusCounts(): Record<WorkItemStatus, number> {
+  return {
+    backlog: 0,
+    ready: 0,
+    leased: 0,
+    in_progress: 0,
+    awaiting_external: 0,
+    in_review: 0,
+    changes_requested: 0,
+    awaiting_human_approval: 0,
+    blocked: 0,
+    done: 0,
+    quarantined: 0,
+    canceled: 0,
+  };
+}
 
 function parseJsonWithSchema<T>(raw: string, schema: z.ZodType<T>, label: string): T {
   let decoded: unknown;
@@ -116,6 +141,15 @@ export function mapWorkItemRow(rawRow: unknown): WorkItemRecord {
     priority: row.priority,
     targetRepoId: row.target_repo_id,
     labels: parseJsonWithSchema(row.labels_json, StringArraySchema, "work_items.labels_json"),
+    lane: row.lane ?? null,
+    isBrief: (row.is_brief ?? 0) === 1,
+    externalWait: row.external_wait_json
+      ? parseJsonWithSchema(
+          row.external_wait_json,
+          ExternalWaitInfoSchema,
+          "work_items.external_wait_json"
+        )
+      : null,
     budget: parseJsonWithSchema(
       row.budget_json,
       WorkItemBudgetSchema,
@@ -146,7 +180,7 @@ export function mapActorRow(rawRow: unknown): ActorRecord {
   };
 }
 
-function mapPullRequestRow(rawRow: unknown): PullRequestLinkRecord {
+export function mapPullRequestRow(rawRow: unknown): PullRequestLinkRecord {
   const row = PullRequestLinkRowSchema.parse(rawRow);
   return {
     id: row.id,
@@ -163,7 +197,7 @@ function mapPullRequestRow(rawRow: unknown): PullRequestLinkRecord {
   };
 }
 
-function mapApprovalGateRow(rawRow: unknown): ApprovalGateRecord {
+export function mapApprovalGateRow(rawRow: unknown): ApprovalGateRecord {
   const row = ApprovalGateRowSchema.parse(rawRow);
   return {
     id: row.id,
@@ -214,11 +248,54 @@ function mapReviewFindingRow(rawRow: unknown): ReviewFinding {
     workItemId: row.work_item_id,
     actorId: row.actor_id,
     verdict: row.verdict,
+    verdictId: row.verdict_id ?? null,
+    ruleName: row.rule_name ?? null,
     filePath: row.file_path,
     lineNumber: row.line_number,
     severity: row.severity,
     body: row.body,
     isResolved: row.is_resolved === 1,
+    createdAt: row.created_at,
+  };
+}
+
+function mapReviewVerdictRow(rawRow: unknown): ReviewVerdictRecord {
+  const row = ReviewVerdictRowSchema.parse(rawRow);
+  return {
+    id: row.id,
+    workItemId: row.work_item_id,
+    actorId: row.actor_id,
+    focus: row.focus,
+    isAdvisory: row.is_advisory === 1,
+    verdict: row.verdict,
+    reviewedSha: row.reviewed_sha,
+    baseSha: row.base_sha,
+    frozenDefaultSha: row.frozen_default_sha,
+    provider: row.provider,
+    model: row.model,
+    summary: row.summary,
+    errorMessage: row.error_message,
+    createdAt: row.created_at,
+  };
+}
+
+function mapWorkItemMediaRow(
+  rawRow: unknown,
+  mediaUrlEnv?: { R2_PUBLIC_HOST?: string; APP_BASE_URL?: string }
+): WorkItemMediaRecord {
+  const row = WorkItemMediaRowSchema.parse(rawRow);
+  return {
+    id: row.id,
+    workItemId: row.work_item_id,
+    actorId: row.actor_id,
+    label: row.label,
+    pairGroup: row.pair_group,
+    pairRole: row.pair_role,
+    r2Key: row.r2_key,
+    url: buildPublicMediaUrl(mediaUrlEnv ?? {}, row.r2_key),
+    contentType: row.content_type,
+    byteSize: row.byte_size,
+    sha256: row.sha256,
     createdAt: row.created_at,
   };
 }
@@ -499,6 +576,7 @@ export async function listReadyTasks(
     limit?: number;
     type?: WorkItemType;
     label?: string;
+    lane?: string;
   }
 ): Promise<WorkItemRecord[]> {
   await getProjectById(db, options.projectId);
@@ -521,6 +599,10 @@ export async function listReadyTasks(
     clauses.push("w.type = ?");
     params.push(options.type);
   }
+  if (options.lane) {
+    clauses.push("w.lane = ?");
+    params.push(options.lane);
+  }
 
   const sql = `SELECT w.* FROM work_items w WHERE ${clauses.join(" AND ")} ORDER BY w.priority ASC, w.created_at ASC`;
   const result = await db.prepare(sql).bind(...params).all();
@@ -533,12 +615,219 @@ export async function listReadyTasks(
   return filtered.slice(0, effectiveLimit);
 }
 
+export interface SearchWorkItemResult extends WorkItemRecord {
+  pullRequests?: PullRequestLinkRecord[];
+}
+
+export async function searchWorkItems(
+  db: D1Database,
+  options: {
+    projectId: string;
+    query?: string;
+    lane?: string;
+    status?: WorkItemStatus;
+    type?: WorkItemType;
+    includePrs?: boolean;
+    limit?: number;
+  }
+): Promise<SearchWorkItemResult[]> {
+  await getProjectById(db, options.projectId);
+  const effectiveLimit = Math.min(100, Math.max(1, options.limit ?? 50));
+
+  const clauses = ["project_id = ?"];
+  const params: Array<string | number> = [options.projectId];
+
+  if (options.lane) {
+    clauses.push("lane = ?");
+    params.push(options.lane);
+  }
+  if (options.status) {
+    clauses.push("status = ?");
+    params.push(options.status);
+  }
+  if (options.type) {
+    clauses.push("type = ?");
+    params.push(options.type);
+  }
+  if (options.query && options.query.trim().length > 0) {
+    const pattern = `%${options.query.trim().toLowerCase()}%`;
+    clauses.push(
+      "(LOWER(item_key) LIKE ? OR LOWER(title) LIKE ? OR LOWER(spec_markdown) LIKE ? OR LOWER(labels_json) LIKE ?)"
+    );
+    params.push(pattern, pattern, pattern, pattern);
+  }
+
+  params.push(effectiveLimit);
+  const sql = `SELECT * FROM work_items WHERE ${clauses.join(" AND ")} ORDER BY priority ASC, updated_at DESC LIMIT ?`;
+  const result = await db.prepare(sql).bind(...params).all();
+  const items = result.results.map((row) => mapWorkItemRow(row));
+
+  if (!options.includePrs || items.length === 0) {
+    return items;
+  }
+
+  const prsByItemId = new Map<string, PullRequestLinkRecord[]>();
+  const prsRes = await db
+    .prepare(
+      `SELECT p.*
+       FROM pull_request_links p
+       JOIN work_items w ON w.id = p.work_item_id
+       WHERE w.project_id = ?
+       ORDER BY p.last_synced_at DESC`
+    )
+    .bind(options.projectId)
+    .all();
+
+  for (const raw of prsRes.results) {
+    const pr = mapPullRequestRow(raw);
+    const list = prsByItemId.get(pr.workItemId) ?? [];
+    list.push(pr);
+    prsByItemId.set(pr.workItemId, list);
+  }
+
+  return items.map((item) => ({
+    ...item,
+    pullRequests: prsByItemId.get(item.id) ?? [],
+  }));
+}
+
+export async function recordWorkItemMedia(
+  db: D1Database,
+  env: Env,
+  input: {
+    workItemId: string;
+    actorId: string;
+    label: string;
+    pairGroup?: string | null;
+    pairRole?: "before" | "after" | null;
+    contentType: string;
+    bytes: ArrayBuffer;
+  }
+): Promise<WorkItemMediaRecord> {
+  const workItem = await getWorkItemById(db, input.workItemId);
+  if (input.pairRole && !input.pairGroup) {
+    throw new DomainError("BAD_REQUEST", "pairGroup is required when pairRole is provided");
+  }
+
+  const digestBuffer = await crypto.subtle.digest("SHA-256", input.bytes);
+  const preSha256 = Array.from(new Uint8Array(digestBuffer), (b) =>
+    b.toString(16).padStart(2, "0")
+  ).join("");
+
+  if (input.pairGroup) {
+    const dupRow = await db
+      .prepare(
+        "SELECT id FROM work_item_media WHERE work_item_id = ? AND pair_group = ? AND sha256 = ? LIMIT 1"
+      )
+      .bind(input.workItemId, input.pairGroup, preSha256)
+      .first();
+    if (dupRow) {
+      throw new DomainError(
+        "CONFLICT",
+        `Byte-identical media already exists for pairGroup '${input.pairGroup}'`
+      );
+    }
+  }
+
+  const stored = await putPublicMediaArtifact(
+    env.ARTIFACTS_BUCKET,
+    input.workItemId,
+    input.contentType,
+    input.bytes
+  );
+
+  const id = generateUlid();
+  const createdAt = new Date().toISOString();
+
+  await db
+    .prepare(
+      `INSERT INTO work_item_media (
+        id, work_item_id, actor_id, label, pair_group, pair_role,
+        r2_key, content_type, byte_size, sha256, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .bind(
+      id,
+      input.workItemId,
+      input.actorId,
+      input.label,
+      input.pairGroup ?? null,
+      input.pairRole ?? null,
+      stored.key,
+      stored.contentType,
+      stored.byteSize,
+      stored.sha256,
+      createdAt
+    )
+    .run();
+
+  const stub = env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+  const formatted = formatBoardEventLine(
+    {
+      kind: "media_uploaded",
+      projectId: workItem.projectId,
+      workItemId: workItem.id,
+      itemKey: workItem.itemKey,
+      mediaId: id,
+      label: input.label,
+      r2Key: stored.key,
+      lane: workItem.lane,
+      timestamp: createdAt,
+    },
+    { lane: workItem.lane, itemKey: workItem.itemKey }
+  );
+  await stub.recordProjectEvent({
+    projectId: workItem.projectId,
+    lane: formatted.lane,
+    source: formatted.source,
+    workItemId: workItem.id,
+    eventType: formatted.eventType,
+    eventLine: formatted.eventLine,
+    payload: {
+      mediaId: id,
+      label: input.label,
+      r2Key: stored.key,
+      pairGroup: input.pairGroup ?? null,
+      pairRole: input.pairRole ?? null,
+    },
+    timestamp: createdAt,
+  });
+
+  return {
+    id,
+    workItemId: input.workItemId,
+    actorId: input.actorId,
+    label: input.label,
+    pairGroup: input.pairGroup ?? null,
+    pairRole: input.pairRole ?? null,
+    r2Key: stored.key,
+    url: buildPublicMediaUrl(env, stored.key),
+    contentType: stored.contentType,
+    byteSize: stored.byteSize,
+    sha256: stored.sha256,
+    createdAt,
+  };
+}
+
 const DepSummaryRowSchema = z.object({
   id: z.string(),
   item_key: z.string(),
   title: z.string(),
   status: WorkItemRowSchema.shape.status,
 });
+
+export interface TaskContextFinding {
+  id: string;
+  actorId: string;
+  verdict: ReviewFinding["verdict"];
+  verdictId: string | null;
+  ruleName: string | null;
+  filePath: string | null;
+  lineNumber: number | null;
+  severity: ReviewFinding["severity"];
+  body: string;
+  createdAt: string;
+}
 
 export interface TaskContext {
   workItem: {
@@ -551,6 +840,9 @@ export interface TaskContext {
     status: WorkItemStatus;
     priority: number;
     labels: string[];
+    lane: string | null;
+    isBrief: boolean;
+    externalWait: WorkItemRecord["externalWait"];
     budget: WorkItemBudget;
     attemptsUsed: number;
     fixRoundsUsed: number;
@@ -563,6 +855,9 @@ export interface TaskContext {
     createdAt: string;
     updatedAt: string;
   };
+  lane: string | null;
+  isBrief: boolean;
+  externalWait: WorkItemRecord["externalWait"];
   specMarkdown: string;
   acceptanceCriteria: string[];
   recentCheckpoints: Array<{
@@ -591,16 +886,11 @@ export interface TaskContext {
     status: WorkItemStatus;
   }>;
   pullRequests: PullRequestLinkRecord[];
-  unresolvedFindings: Array<{
-    id: string;
-    actorId: string;
-    verdict: ReviewFinding["verdict"];
-    filePath: string | null;
-    lineNumber: number | null;
-    severity: ReviewFinding["severity"];
-    body: string;
-    createdAt: string;
-  }>;
+  unresolvedFindings: TaskContextFinding[];
+  reviewVerdicts: ReviewVerdictRecord[];
+  lastReviewedSha: string | null;
+  openBlockers: TaskContextFinding[];
+  media: WorkItemMediaRecord[];
   fencedComments: string[];
   artifactUris: Array<{
     r2Key: string;
@@ -620,18 +910,27 @@ function toArtifactUri(r2Key: string): { r2Key: string; uri: string } {
 export async function buildTaskContext(
   db: D1Database,
   workItemId: string,
-  artifactsBucket?: R2Bucket
+  artifactsBucket?: R2Bucket,
+  mediaUrlEnv?: { R2_PUBLIC_HOST?: string; APP_BASE_URL?: string }
 ): Promise<TaskContext> {
   const item = await getWorkItemById(db, workItemId);
 
-  const [checkpointsRes, blockersRes, blockedRes, prsRes, findingsRes, verificationListing] =
-    await Promise.all([
-      db
-        .prepare(
-          "SELECT * FROM agent_checkpoints WHERE work_item_id = ? ORDER BY created_at DESC, id DESC LIMIT 3"
-        )
-        .bind(workItemId)
-        .all(),
+  const [
+    checkpointsRes,
+    blockersRes,
+    blockedRes,
+    prsRes,
+    findingsRes,
+    verdictsRes,
+    mediaRes,
+    verificationListing,
+  ] = await Promise.all([
+    db
+      .prepare(
+        "SELECT * FROM agent_checkpoints WHERE work_item_id = ? ORDER BY created_at DESC, id DESC LIMIT 3"
+      )
+      .bind(workItemId)
+      .all(),
     db
       .prepare(
         `SELECT w.id, w.item_key, w.title, w.status
@@ -660,7 +959,19 @@ export async function buildTaskContext(
       .all(),
     db
       .prepare(
-        "SELECT * FROM review_findings WHERE work_item_id = ? AND is_resolved = 0 ORDER BY created_at DESC LIMIT 15"
+        "SELECT * FROM review_findings WHERE work_item_id = ? AND is_resolved = 0 ORDER BY created_at DESC, id DESC LIMIT 15"
+      )
+      .bind(workItemId)
+      .all(),
+    db
+      .prepare(
+        "SELECT * FROM review_verdicts WHERE work_item_id = ? ORDER BY created_at DESC, id DESC LIMIT 20"
+      )
+      .bind(workItemId)
+      .all(),
+    db
+      .prepare(
+        "SELECT * FROM work_item_media WHERE work_item_id = ? ORDER BY created_at DESC, id DESC LIMIT 20"
       )
       .bind(workItemId)
       .all(),
@@ -718,8 +1029,20 @@ export async function buildTaskContext(
   });
 
   const pullRequests = prsRes.results.map((raw) => mapPullRequestRow(raw));
+  const reviewVerdicts = verdictsRes.results.map((raw) => {
+    const mapped = mapReviewVerdictRow(raw);
+    return {
+      ...mapped,
+      summary: truncateToTokenBudget(mapped.summary, 400),
+    };
+  });
+  const media = mediaRes.results.map((raw) => mapWorkItemMediaRow(raw, mediaUrlEnv));
 
-  const unresolvedFindings: TaskContext["unresolvedFindings"] = [];
+  const lastReviewedSha =
+    reviewVerdicts.find((v) => v.verdict === "pass" || v.verdict === "block")?.reviewedSha ?? null;
+  const latestBlockVerdict = reviewVerdicts.find((v) => v.verdict === "block") ?? null;
+
+  const unresolvedFindings: TaskContextFinding[] = [];
   const fencedComments: string[] = [];
 
   for (const raw of findingsRes.results) {
@@ -734,6 +1057,8 @@ export async function buildTaskContext(
       id: row.id,
       actorId: row.actor_id,
       verdict: row.verdict,
+      verdictId: row.verdict_id ?? null,
+      ruleName: row.rule_name ?? null,
       filePath: row.file_path,
       lineNumber: row.line_number,
       severity: row.severity,
@@ -741,6 +1066,12 @@ export async function buildTaskContext(
       createdAt: row.created_at,
     });
   }
+
+  const openBlockers = unresolvedFindings.filter(
+    (f) =>
+      f.verdict === "changes_requested" ||
+      (latestBlockVerdict !== null && f.verdictId === latestBlockVerdict.id)
+  );
 
   const seenArtifacts = new Set<string>();
   const artifactUris: Array<{ r2Key: string; uri: string }> = [];
@@ -777,6 +1108,9 @@ export async function buildTaskContext(
       status: item.status,
       priority: item.priority,
       labels: item.labels,
+      lane: item.lane,
+      isBrief: item.isBrief,
+      externalWait: item.externalWait,
       budget: item.budget,
       attemptsUsed: item.attemptsUsed,
       fixRoundsUsed: item.fixRoundsUsed,
@@ -789,6 +1123,9 @@ export async function buildTaskContext(
       createdAt: item.createdAt,
       updatedAt: item.updatedAt,
     },
+    lane: item.lane,
+    isBrief: item.isBrief,
+    externalWait: item.externalWait,
     specMarkdown,
     acceptanceCriteria: item.acceptanceCriteria,
     recentCheckpoints,
@@ -796,6 +1133,10 @@ export async function buildTaskContext(
     blockedItems,
     pullRequests,
     unresolvedFindings,
+    reviewVerdicts,
+    lastReviewedSha,
+    openBlockers,
+    media,
     fencedComments,
     artifactUris,
     approxTokenCount: 0,
@@ -831,6 +1172,7 @@ export async function getProjectBoard(
     ready: [],
     leased: [],
     in_progress: [],
+    awaiting_external: [],
     in_review: [],
     changes_requested: [],
     awaiting_human_approval: [],
@@ -840,19 +1182,7 @@ export async function getProjectBoard(
     canceled: [],
   };
 
-  const countsByStatus: Record<WorkItemStatus, number> = {
-    backlog: 0,
-    ready: 0,
-    leased: 0,
-    in_progress: 0,
-    in_review: 0,
-    changes_requested: 0,
-    awaiting_human_approval: 0,
-    blocked: 0,
-    done: 0,
-    quarantined: 0,
-    canceled: 0,
-  };
+  const countsByStatus = createEmptyStatusCounts();
 
   for (const item of items) {
     columns[item.status].push(item);
@@ -945,6 +1275,8 @@ export interface WorkItemDetail {
   }>;
   pullRequests: PullRequestLinkRecord[];
   reviewFindings: ReviewFinding[];
+  reviewVerdicts: ReviewVerdictRecord[];
+  media: WorkItemMediaRecord[];
   approvalGates: ApprovalGateRecord[];
   artifactUris: Array<{
     r2Key: string;
@@ -955,7 +1287,8 @@ export interface WorkItemDetail {
 export async function getWorkItemDetail(
   db: D1Database,
   workItemId: string,
-  artifactsBucket?: R2Bucket
+  artifactsBucket?: R2Bucket,
+  mediaUrlEnv?: { R2_PUBLIC_HOST?: string; APP_BASE_URL?: string }
 ): Promise<WorkItemDetail> {
   const workItem = await getWorkItemById(db, workItemId);
   const [
@@ -965,6 +1298,8 @@ export async function getWorkItemDetail(
     blockedRes,
     prsRes,
     findingsRes,
+    verdictsRes,
+    mediaRes,
     gatesRes,
     verificationListing,
   ] = await Promise.all([
@@ -1009,6 +1344,18 @@ export async function getWorkItemDetail(
       .all(),
     db
       .prepare(
+        "SELECT * FROM review_verdicts WHERE work_item_id = ? ORDER BY created_at DESC, id DESC LIMIT 30"
+      )
+      .bind(workItemId)
+      .all(),
+    db
+      .prepare(
+        "SELECT * FROM work_item_media WHERE work_item_id = ? ORDER BY created_at DESC, id DESC LIMIT 50"
+      )
+      .bind(workItemId)
+      .all(),
+    db
+      .prepare(
         "SELECT * FROM approval_gates WHERE work_item_id = ? ORDER BY created_at DESC, id DESC LIMIT 20"
       )
       .bind(workItemId)
@@ -1042,6 +1389,8 @@ export async function getWorkItemDetail(
   });
   const pullRequests = prsRes.results.map((raw) => mapPullRequestRow(raw));
   const reviewFindings = findingsRes.results.map((raw) => mapReviewFindingRow(raw));
+  const reviewVerdicts = verdictsRes.results.map((raw) => mapReviewVerdictRow(raw));
+  const media = mediaRes.results.map((raw) => mapWorkItemMediaRow(raw, mediaUrlEnv));
   const approvalGates = gatesRes.results.map((raw) => mapApprovalGateRow(raw));
 
   const seenArtifacts = new Set<string>();
@@ -1075,6 +1424,8 @@ export async function getWorkItemDetail(
     blockedItems,
     pullRequests,
     reviewFindings,
+    reviewVerdicts,
+    media,
     approvalGates,
     artifactUris,
   };
@@ -1190,19 +1541,7 @@ export async function getProjectTelemetry(
   const items = await listWorkItems(db, projectId);
   const nowIso = new Date().toISOString();
 
-  const countsByStatus: Record<WorkItemStatus, number> = {
-    backlog: 0,
-    ready: 0,
-    leased: 0,
-    in_progress: 0,
-    in_review: 0,
-    changes_requested: 0,
-    awaiting_human_approval: 0,
-    blocked: 0,
-    done: 0,
-    quarantined: 0,
-    canceled: 0,
-  };
+  const countsByStatus = createEmptyStatusCounts();
 
   let activeLeases = 0;
   let attemptsUsed = 0;

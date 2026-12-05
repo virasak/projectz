@@ -4,6 +4,8 @@ import {
   fetchWorkItemDetail,
   getTrustBoundaryMatches,
   resetQuarantine,
+  resumeFromExternal,
+  type ReviewFinding,
   type WorkItemDetail,
 } from "../api";
 import {
@@ -152,8 +154,44 @@ export function WorkItemDialog({
     }
   };
 
+  const handleResumeExternal = async () => {
+    if (!detail) {
+      return;
+    }
+    setActionBusy(true);
+    setError(null);
+    try {
+      await resumeFromExternal(detail.workItem.id);
+      await onMutated(`Resumed ${detail.workItem.itemKey} to ready`);
+      const refreshed = await fetchWorkItemDetail(detail.workItem.id);
+      setDetail(refreshed);
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : "Failed to resume work item from external wait";
+      setError(message);
+      toast.error("Resume failed", { description: message });
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
   const item = detail?.workItem ?? null;
   const pendingGates = detail?.approvalGates.filter((g) => g.status === "pending") ?? [];
+  const verdictIds = new Set(detail?.reviewVerdicts.map((v) => v.id) ?? []);
+  const findingsByVerdictId = new Map<string, ReviewFinding[]>();
+  const ungroupedFindings: ReviewFinding[] = [];
+  for (const finding of detail?.reviewFindings ?? []) {
+    if (finding.verdictId && verdictIds.has(finding.verdictId)) {
+      const bucket = findingsByVerdictId.get(finding.verdictId);
+      if (bucket) {
+        bucket.push(finding);
+      } else {
+        findingsByVerdictId.set(finding.verdictId, [finding]);
+      }
+    } else {
+      ungroupedFindings.push(finding);
+    }
+  }
 
   return (
     <Dialog
@@ -171,6 +209,8 @@ export function WorkItemDialog({
             <PriorityBadge priority={item.priority} />
             <StatusBadge status={item.status} />
             <span className="pill pill-neutral">{item.type}</span>
+            {item.lane ? <span className="pill pill-lane">{item.lane}</span> : null}
+            {item.isBrief ? <span className="pill pill-brief">Brief</span> : null}
           </div>
         ) : undefined
       }
@@ -197,6 +237,43 @@ export function WorkItemDialog({
                 <span className="pill pill-neutral mono">
                   Fencing token #{item.activeFencingToken}
                 </span>
+              </div>
+            </section>
+          ) : null}
+
+          {item.status === "awaiting_external" && item.externalWait ? (
+            <section className="dialog-section">
+              <h2>External Wait</h2>
+              <div className="finding-item">
+                <div className="inbox-meta">
+                  <span className="pill pill-neutral mono">
+                    Ref: {item.externalWait.externalRef}
+                  </span>
+                  {item.externalWait.gitHeadSha ? (
+                    <span className="pill pill-neutral mono">
+                      SHA: {item.externalWait.gitHeadSha.slice(0, 9)}
+                    </span>
+                  ) : null}
+                  <span className="pill pill-neutral mono">
+                    Paused by {item.externalWait.actorId}
+                  </span>
+                </div>
+                <div className="field-hint">
+                  Check command:{" "}
+                  <code className="mono">{item.externalWait.checkCommand}</code>
+                </div>
+                <div>
+                  <strong>Remaining work:</strong> {item.externalWait.remainingWork}
+                </div>
+                <div className="inbox-actions">
+                  <Button
+                    variant="primary"
+                    disabled={actionBusy}
+                    onClick={handleResumeExternal}
+                  >
+                    Resume to Ready
+                  </Button>
+                </div>
               </div>
             </section>
           ) : null}
@@ -326,16 +403,82 @@ export function WorkItemDialog({
             </section>
           ) : null}
 
-          {detail.reviewFindings.length > 0 ? (
+          {detail.reviewVerdicts.length > 0 ? (
+            <section className="dialog-section">
+              <h2>Review Verdicts ({detail.reviewVerdicts.length})</h2>
+              <ul className="findings-list">
+                {detail.reviewVerdicts.map((v) => {
+                  const groupedFindings = findingsByVerdictId.get(v.id) ?? [];
+                  const providerModel = [v.provider, v.model].filter(Boolean).join(" / ");
+                  return (
+                    <li key={v.id} className="finding-item">
+                      <div className="inbox-meta">
+                        <span className="pill pill-verdict" data-verdict={v.verdict}>
+                          {v.verdict.toUpperCase()}
+                        </span>
+                        <span className="pill pill-neutral">{v.focus}</span>
+                        {v.isAdvisory ? (
+                          <span className="pill pill-neutral">Advisory</span>
+                        ) : null}
+                        <span className="pill pill-neutral mono">
+                          {v.reviewedSha.slice(0, 9)}
+                        </span>
+                        {providerModel ? (
+                          <span className="pill pill-neutral mono">{providerModel}</span>
+                        ) : null}
+                      </div>
+                      {v.summary ? <div>{v.summary}</div> : null}
+                      {v.errorMessage ? (
+                        <div className="field-error">{v.errorMessage}</div>
+                      ) : null}
+                      {groupedFindings.length > 0 ? (
+                        <ul className="findings-list">
+                          {groupedFindings.map((finding) => (
+                            <li key={finding.id} className="finding-item">
+                              <div className="inbox-meta">
+                                <span className="pill pill-neutral">{finding.severity}</span>
+                                {finding.ruleName ? (
+                                  <span className="pill pill-neutral mono">
+                                    {finding.ruleName}
+                                  </span>
+                                ) : null}
+                                {finding.filePath ? (
+                                  <span className="pill pill-boundary mono">
+                                    {finding.filePath}
+                                    {finding.lineNumber !== null
+                                      ? `:${finding.lineNumber}`
+                                      : ""}
+                                  </span>
+                                ) : null}
+                                {finding.isResolved ? (
+                                  <span className="pill pill-neutral">Resolved</span>
+                                ) : null}
+                              </div>
+                              <div>{finding.body}</div>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          ) : null}
+
+          {ungroupedFindings.length > 0 ? (
             <section className="dialog-section">
               <h2>Review Findings</h2>
               <ul className="findings-list">
-                {detail.reviewFindings.map((finding) => (
+                {ungroupedFindings.map((finding) => (
                   <li key={finding.id} className="finding-item">
                     <div className="inbox-meta">
                       <span className="pill pill-neutral mono">{finding.actorId}</span>
                       <span className="pill pill-neutral">{finding.verdict}</span>
                       <span className="pill pill-neutral">{finding.severity}</span>
+                      {finding.ruleName ? (
+                        <span className="pill pill-neutral mono">{finding.ruleName}</span>
+                      ) : null}
                       {finding.filePath ? (
                         <span className="pill pill-boundary mono">
                           {finding.filePath}
@@ -347,6 +490,50 @@ export function WorkItemDialog({
                   </li>
                 ))}
               </ul>
+            </section>
+          ) : null}
+
+          {detail.media.length > 0 ? (
+            <section className="dialog-section">
+              <h2>Screenshots &amp; Media ({detail.media.length})</h2>
+              <div className="media-grid">
+                {detail.media.map((m) => {
+                  const pairBadge = [m.pairGroup, m.pairRole].filter(Boolean).join(" · ");
+                  return (
+                    <figure key={m.id} className="media-card">
+                      <a
+                        href={m.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="media-thumb-link"
+                      >
+                        <img
+                          src={m.url}
+                          alt={m.label}
+                          loading="lazy"
+                          className="media-thumb"
+                        />
+                      </a>
+                      <figcaption className="media-caption">
+                        <div className="media-label">{m.label}</div>
+                        <div className="inbox-meta">
+                          {pairBadge ? (
+                            <span className="pill pill-neutral mono">{pairBadge}</span>
+                          ) : null}
+                          <a
+                            href={m.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="media-open-link"
+                          >
+                            Open in new tab
+                          </a>
+                        </div>
+                      </figcaption>
+                    </figure>
+                  );
+                })}
+              </div>
             </section>
           ) : null}
 

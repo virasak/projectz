@@ -13,6 +13,7 @@ export const WorkItemStatusSchema = z.enum([
   "ready",
   "leased",
   "in_progress",
+  "awaiting_external",
   "in_review",
   "changes_requested",
   "awaiting_human_approval",
@@ -43,7 +44,20 @@ export const GateStatusSchema = z.enum(["pending", "approved", "rejected"]);
 
 export const ReviewVerdictSchema = z.enum(["approved", "changes_requested", "comment"]);
 
+export const ReviewGateVerdictSchema = z.enum(["pass", "block", "error"]);
+
+export const RoleMessageStatusSchema = z.enum(["unread", "seen", "archived"]);
+
 export const ReviewSeveritySchema = z.enum(["info", "warning", "error", "critical"]);
+
+export const ExternalWaitInfoSchema = z.object({
+  externalRef: z.string(),
+  checkCommand: z.string(),
+  remainingWork: z.string(),
+  gitHeadSha: z.string().nullable(),
+  pausedAt: z.string(),
+  actorId: z.string(),
+});
 
 export const WorkItemBudgetSchema = z.object({
   maxAttempts: z.number().int().min(1).max(100),
@@ -92,8 +106,72 @@ export const CreateWorkItemInputSchema = z.object({
   priority: z.number().int().min(0).max(4).optional(),
   targetRepoId: z.string().min(1).nullable().optional(),
   labels: z.array(z.string().trim().min(1)).optional(),
+  lane: z.string().trim().min(1).max(100).nullable().optional(),
+  isBrief: z.boolean().optional(),
   budget: WorkItemBudgetPartialSchema.optional(),
   blockerIds: z.array(z.string().min(1)).optional(),
+});
+
+export const CreateWorkItemMcpInputSchema = CreateWorkItemInputSchema.extend({
+  projectId: z.string().min(1),
+});
+
+export const UpdateWorkItemInputSchema = z.object({
+  title: z.string().trim().min(1).max(240).optional(),
+  specMarkdown: z.string().min(1).optional(),
+  acceptanceCriteria: z.array(z.string().trim().min(1)).optional(),
+  priority: z.number().int().min(0).max(4).optional(),
+  lane: z.string().trim().min(1).max(100).nullable().optional(),
+  labels: z.array(z.string().trim().min(1)).optional(),
+  isBrief: z.boolean().optional(),
+  status: WorkItemStatusSchema.optional(),
+});
+
+export const McpUpdateWorkItemInputSchema = UpdateWorkItemInputSchema.extend({
+  workItemId: z.string().min(1),
+});
+
+export const PauseForExternalInputSchema = z.object({
+  fencingToken: z.number().int().positive(),
+  externalRef: z.string().trim().min(1).max(500),
+  checkCommand: z.string().trim().min(1).max(1000),
+  remainingWork: z.string().trim().min(1).max(4000),
+  gitHeadSha: z.string().trim().min(1).max(120).nullable().optional(),
+});
+
+export const McpPauseForExternalInputSchema = PauseForExternalInputSchema.extend({
+  workItemId: z.string().min(1),
+});
+
+export const ResumeFromExternalInputSchema = z.object({
+  outcome: z.string().trim().min(1).max(200).optional(),
+  reason: z.string().trim().min(1).max(1000).optional(),
+});
+
+export const SubmitReviewVerdictFindingInputSchema = z.object({
+  filePath: z.string().min(1).nullable().optional(),
+  lineNumber: z.number().int().positive().nullable().optional(),
+  severity: ReviewSeveritySchema.optional(),
+  ruleName: z.string().trim().min(1).max(200).nullable().optional(),
+  body: z.string().trim().min(1),
+});
+
+export const SubmitReviewVerdictInputSchema = z.object({
+  focus: z.string().trim().min(1).max(100).optional(),
+  isAdvisory: z.boolean().optional(),
+  verdict: ReviewGateVerdictSchema,
+  reviewedSha: z.string().trim().min(1).max(120),
+  baseSha: z.string().trim().min(1).max(120).nullable().optional(),
+  frozenDefaultSha: z.string().trim().min(1).max(120).nullable().optional(),
+  provider: z.string().trim().min(1).max(100).nullable().optional(),
+  model: z.string().trim().min(1).max(120).nullable().optional(),
+  summary: z.string().max(4000).optional(),
+  errorMessage: z.string().max(2000).nullable().optional(),
+  findings: z.array(SubmitReviewVerdictFindingInputSchema).optional(),
+});
+
+export const McpSubmitReviewVerdictInputSchema = SubmitReviewVerdictInputSchema.extend({
+  workItemId: z.string().min(1),
 });
 
 export const AddDependencyInputSchema = z.object({
@@ -198,6 +276,8 @@ export const CreateSubtaskMcpInputSchema = z.object({
   priority: z.number().int().min(0).max(4).optional(),
   targetRepoId: z.string().min(1).optional(),
   labels: z.array(z.string().trim().min(1)).optional(),
+  lane: z.string().trim().min(1).max(100).nullable().optional(),
+  isBrief: z.boolean().optional(),
   blockerIds: z.array(z.string().min(1)).optional(),
 });
 
@@ -206,6 +286,7 @@ export const McpListReadyTasksInputSchema = z.object({
   limit: z.number().int().min(1).max(100).optional(),
   type: WorkItemTypeSchema.optional(),
   label: z.string().min(1).optional(),
+  lane: z.string().trim().min(1).max(100).optional(),
 });
 
 export const WorkItemSummaryOutputSchema = z.object({
@@ -218,6 +299,9 @@ export const WorkItemSummaryOutputSchema = z.object({
   status: WorkItemStatusSchema,
   priority: z.number().int(),
   labels: z.array(z.string()),
+  lane: z.string().nullable(),
+  isBrief: z.boolean(),
+  externalWait: ExternalWaitInfoSchema.nullable(),
   budget: WorkItemBudgetSchema,
   attemptsUsed: z.number().int(),
   fixRoundsUsed: z.number().int(),
@@ -225,6 +309,51 @@ export const WorkItemSummaryOutputSchema = z.object({
   costUsdUsed: z.number(),
   createdAt: z.string(),
   updatedAt: z.string(),
+});
+
+export const ReviewVerdictOutputSchema = z.object({
+  id: z.string(),
+  workItemId: z.string(),
+  actorId: z.string(),
+  focus: z.string(),
+  isAdvisory: z.boolean(),
+  verdict: ReviewGateVerdictSchema,
+  reviewedSha: z.string(),
+  baseSha: z.string().nullable(),
+  frozenDefaultSha: z.string().nullable(),
+  provider: z.string().nullable(),
+  model: z.string().nullable(),
+  summary: z.string(),
+  errorMessage: z.string().nullable(),
+  createdAt: z.string(),
+});
+
+export const WorkItemMediaOutputSchema = z.object({
+  id: z.string(),
+  workItemId: z.string(),
+  actorId: z.string(),
+  label: z.string(),
+  pairGroup: z.string().nullable(),
+  pairRole: z.enum(["before", "after"]).nullable(),
+  r2Key: z.string(),
+  url: z.string(),
+  contentType: z.string(),
+  byteSize: z.number().int(),
+  sha256: z.string(),
+  createdAt: z.string(),
+});
+
+export const TaskContextFindingOutputSchema = z.object({
+  id: z.string(),
+  actorId: z.string(),
+  verdict: ReviewVerdictSchema,
+  verdictId: z.string().nullable(),
+  ruleName: z.string().nullable(),
+  filePath: z.string().nullable(),
+  lineNumber: z.number().int().nullable(),
+  severity: ReviewSeveritySchema,
+  body: z.string(),
+  createdAt: z.string(),
 });
 
 export const McpListReadyTasksOutputSchema = z.object({
@@ -242,6 +371,9 @@ export const McpTaskContextOutputSchema = z.object({
     activeFencingToken: z.number().int(),
     leaseExpiresAt: z.string().nullable(),
   }),
+  lane: z.string().nullable(),
+  isBrief: z.boolean(),
+  externalWait: ExternalWaitInfoSchema.nullable(),
   specMarkdown: z.string(),
   acceptanceCriteria: z.array(z.string()),
   recentCheckpoints: z.array(
@@ -289,18 +421,11 @@ export const McpTaskContextOutputSchema = z.object({
       lastSyncedAt: z.string(),
     })
   ),
-  unresolvedFindings: z.array(
-    z.object({
-      id: z.string(),
-      actorId: z.string(),
-      verdict: ReviewVerdictSchema,
-      filePath: z.string().nullable(),
-      lineNumber: z.number().int().nullable(),
-      severity: ReviewSeveritySchema,
-      body: z.string(),
-      createdAt: z.string(),
-    })
-  ),
+  unresolvedFindings: z.array(TaskContextFindingOutputSchema),
+  reviewVerdicts: z.array(ReviewVerdictOutputSchema),
+  lastReviewedSha: z.string().nullable(),
+  openBlockers: z.array(TaskContextFindingOutputSchema),
+  media: z.array(WorkItemMediaOutputSchema),
   fencedComments: z.array(z.string()),
   artifactUris: z.array(
     z.object({
@@ -381,6 +506,177 @@ export const McpCreateSubtaskOutputSchema = z.object({
   status: WorkItemStatusSchema,
 });
 
+export const McpCreateWorkItemOutputSchema = z.object({
+  id: z.string(),
+  itemKey: z.string(),
+  status: WorkItemStatusSchema,
+  lane: z.string().nullable(),
+  isBrief: z.boolean(),
+});
+
+export const McpUpdateWorkItemOutputSchema = z.object({
+  workItem: WorkItemSummaryOutputSchema,
+});
+
+export const McpSearchWorkItemsInputSchema = z.object({
+  projectId: z.string().min(1),
+  query: z.string().optional(),
+  lane: z.string().trim().min(1).max(100).optional(),
+  status: WorkItemStatusSchema.optional(),
+  type: WorkItemTypeSchema.optional(),
+  includePrs: z.boolean().optional(),
+  limit: z.number().int().min(1).max(100).optional(),
+});
+
+export const McpSearchWorkItemsOutputSchema = z.object({
+  items: z.array(
+    WorkItemSummaryOutputSchema.extend({
+      pullRequests: z
+        .array(
+          z.object({
+            id: z.string(),
+            prNumber: z.number().int(),
+            prUrl: z.string(),
+            branchName: z.string(),
+            headSha: z.string(),
+            prState: z.enum(["open", "closed", "merged"]),
+            ciStatus: z.enum(["pending", "success", "failure"]),
+          })
+        )
+        .optional(),
+    })
+  ),
+});
+
+export const McpPauseForExternalOutputSchema = z.object({
+  status: WorkItemStatusSchema,
+  externalWait: ExternalWaitInfoSchema,
+});
+
+export const McpSubmitReviewVerdictOutputSchema = z.object({
+  verdict: ReviewVerdictOutputSchema,
+  status: WorkItemStatusSchema,
+  fixRoundsUsed: z.number().int(),
+  findingIds: z.array(z.string()),
+});
+
+export const RoleMessageOutputSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  fromRole: z.string(),
+  toRole: z.string(),
+  lane: z.string().nullable(),
+  workItemId: z.string().nullable(),
+  subject: z.string(),
+  body: z.string(),
+  status: RoleMessageStatusSchema,
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
+export const ProjectEventOutputSchema = z.object({
+  projectId: z.string(),
+  seq: z.number().int(),
+  lane: z.string().nullable(),
+  source: z.string(),
+  workItemId: z.string().nullable(),
+  eventType: z.string(),
+  eventLine: z.string(),
+  payload: z.record(z.string(), z.unknown()),
+  createdAt: z.string(),
+});
+
+export const McpGetBootReportInputSchema = z.object({
+  projectId: z.string().min(1),
+  roleId: z.string().trim().min(1).max(100),
+  lane: z.string().trim().min(1).max(100).optional(),
+});
+
+export const McpGetBootReportOutputSchema = z.object({
+  projectId: z.string(),
+  roleId: z.string(),
+  lane: z.string().nullable(),
+  latestEventSeq: z.number().int(),
+  countsByStatus: z.record(WorkItemStatusSchema, z.number().int()),
+  readyItems: z.array(WorkItemSummaryOutputSchema),
+  activeItems: z.array(WorkItemSummaryOutputSchema),
+  awaitingExternalItems: z.array(WorkItemSummaryOutputSchema),
+  openPullRequests: z.array(
+    z.object({
+      id: z.string(),
+      workItemId: z.string(),
+      repoId: z.string(),
+      prNumber: z.number().int(),
+      prUrl: z.string(),
+      branchName: z.string(),
+      headSha: z.string(),
+      prState: z.enum(["open", "closed", "merged"]),
+      ciStatus: z.enum(["pending", "success", "failure"]),
+      verificationR2Key: z.string().nullable(),
+      lastSyncedAt: z.string(),
+    })
+  ),
+  pendingGates: z.array(
+    z.object({
+      id: z.string(),
+      workItemId: z.string(),
+      itemKey: z.string(),
+      workItemTitle: z.string(),
+      gateType: GateTypeSchema,
+      reason: z.string(),
+      requestedBy: z.string(),
+      status: GateStatusSchema,
+      createdAt: z.string(),
+    })
+  ),
+  quarantinedItems: z.array(WorkItemSummaryOutputSchema),
+  unreadMessages: z.array(RoleMessageOutputSchema),
+});
+
+export const McpPollLaneEventsInputSchema = z.object({
+  projectId: z.string().min(1),
+  roleId: z.string().trim().min(1).max(100),
+  lane: z.string().trim().min(1).max(100).optional(),
+  afterSeq: z.number().int().min(0).optional(),
+  limit: z.number().int().min(1).max(500).optional(),
+  advanceCursor: z.boolean().optional(),
+});
+
+export const McpPollLaneEventsOutputSchema = z.object({
+  cursor: z.number().int(),
+  events: z.array(ProjectEventOutputSchema),
+  eventLines: z.array(z.string()),
+});
+
+export const SendRoleMessageInputSchema = z.object({
+  fromRole: z.string().trim().min(1).max(100).optional(),
+  toRole: z.string().trim().min(1).max(100),
+  lane: z.string().trim().min(1).max(100).nullable().optional(),
+  workItemId: z.string().min(1).nullable().optional(),
+  subject: z.string().trim().min(1).max(240),
+  body: z.string().trim().min(1).max(8000),
+});
+
+export const McpSendRoleMessageInputSchema = SendRoleMessageInputSchema.extend({
+  projectId: z.string().min(1),
+});
+
+export const McpSendRoleMessageOutputSchema = z.object({
+  message: RoleMessageOutputSchema,
+});
+
+export const AckRoleMessageInputSchema = z.object({
+  status: z.enum(["seen", "archived"]).optional(),
+});
+
+export const McpAckRoleMessageInputSchema = AckRoleMessageInputSchema.extend({
+  messageId: z.string().min(1),
+});
+
+export const McpAckRoleMessageOutputSchema = z.object({
+  message: RoleMessageOutputSchema,
+});
+
 export const StringArraySchema = z.array(z.string());
 
 export const ProjectRowSchema = z.object({
@@ -417,6 +713,9 @@ export const WorkItemRowSchema = z.object({
   priority: z.number(),
   target_repo_id: z.string().nullable(),
   labels_json: z.string(),
+  lane: z.string().nullable().optional(),
+  is_brief: z.number().optional(),
+  external_wait_json: z.string().nullable().optional(),
   budget_json: z.string(),
   attempts_used: z.number(),
   fix_rounds_used: z.number(),
@@ -466,12 +765,78 @@ export const ReviewFindingRowSchema = z.object({
   work_item_id: z.string(),
   actor_id: z.string(),
   verdict: ReviewVerdictSchema,
+  verdict_id: z.string().nullable().optional(),
+  rule_name: z.string().nullable().optional(),
   file_path: z.string().nullable(),
   line_number: z.number().nullable(),
   severity: ReviewSeveritySchema,
   body: z.string(),
   is_resolved: z.number(),
   created_at: z.string(),
+});
+
+export const ReviewVerdictRowSchema = z.object({
+  id: z.string(),
+  work_item_id: z.string(),
+  actor_id: z.string(),
+  focus: z.string(),
+  is_advisory: z.number(),
+  verdict: ReviewGateVerdictSchema,
+  reviewed_sha: z.string(),
+  base_sha: z.string().nullable(),
+  frozen_default_sha: z.string().nullable(),
+  provider: z.string().nullable(),
+  model: z.string().nullable(),
+  summary: z.string(),
+  error_message: z.string().nullable(),
+  created_at: z.string(),
+});
+
+export const WorkItemMediaRowSchema = z.object({
+  id: z.string(),
+  work_item_id: z.string(),
+  actor_id: z.string(),
+  label: z.string(),
+  pair_group: z.string().nullable(),
+  pair_role: z.enum(["before", "after"]).nullable(),
+  r2_key: z.string(),
+  content_type: z.string(),
+  byte_size: z.number(),
+  sha256: z.string(),
+  created_at: z.string(),
+});
+
+export const ProjectEventRowSchema = z.object({
+  project_id: z.string(),
+  seq: z.number(),
+  lane: z.string().nullable(),
+  source: z.string(),
+  work_item_id: z.string().nullable(),
+  event_type: z.string(),
+  event_line: z.string(),
+  payload_json: z.string(),
+  created_at: z.string(),
+});
+
+export const RoleCursorRowSchema = z.object({
+  project_id: z.string(),
+  role_id: z.string(),
+  last_seq: z.number(),
+  updated_at: z.string(),
+});
+
+export const RoleMessageRowSchema = z.object({
+  id: z.string(),
+  project_id: z.string(),
+  from_role: z.string(),
+  to_role: z.string(),
+  lane: z.string().nullable(),
+  work_item_id: z.string().nullable(),
+  subject: z.string(),
+  body: z.string(),
+  status: RoleMessageStatusSchema,
+  created_at: z.string(),
+  updated_at: z.string(),
 });
 
 export const ApprovalGateRowSchema = z.object({

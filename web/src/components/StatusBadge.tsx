@@ -6,6 +6,7 @@ const STATUS_LABELS: Record<WorkItemStatus, string> = {
   ready: "Ready",
   leased: "Leased",
   in_progress: "In Progress",
+  awaiting_external: "Awaiting External",
   in_review: "In Review",
   changes_requested: "Changes Requested",
   awaiting_human_approval: "Awaiting Approval",
