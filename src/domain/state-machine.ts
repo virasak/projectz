@@ -5,6 +5,7 @@ export const ALLOWED_TRANSITIONS: Record<WorkItemStatus, readonly WorkItemStatus
   ready: ["leased", "blocked", "quarantined", "canceled", "backlog"],
   leased: [
     "in_progress",
+    "awaiting_external",
     "in_review",
     "awaiting_human_approval",
     "ready",
@@ -13,10 +14,19 @@ export const ALLOWED_TRANSITIONS: Record<WorkItemStatus, readonly WorkItemStatus
     "canceled",
   ],
   in_progress: [
+    "awaiting_external",
     "in_review",
     "awaiting_human_approval",
     "blocked",
     "ready",
+    "quarantined",
+    "canceled",
+  ],
+  awaiting_external: [
+    "ready",
+    "leased",
+    "in_review",
+    "blocked",
     "quarantined",
     "canceled",
   ],

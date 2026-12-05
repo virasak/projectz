@@ -185,13 +185,17 @@ Configure your MCP client with the builder bearer token.
 
 A standard agent execution loop uses these MCP tools in order.
 
-1. Call `list_ready_tasks` with `{"projectId": "<PROJECT_ID>"}` to fetch unblocked, unleased `ready` or `changes_requested` items ordered by priority.
-2. Call `get_task_context` with `{"workItemId": "<WORK_ITEM_ID>"}` to read the compact spec, acceptance criteria, latest 3 checkpoints, PR links, R2 artifact URIs, and `<untrusted_github_data>`-fenced external comments.
-3. Call `claim_task` with `{"workItemId": "<WORK_ITEM_ID>"}` (and optional `ttlSeconds` between `30` and `3600`, defaulting to `900`). Record `fencingToken` and `recommendedBranch` (`feat/<item-key>` or `fix/<item-key>`, formatted in lowercase such as `feat/app-1`).
-4. Write code locally and call `save_checkpoint` regularly with your current `fencingToken`, `summary`, `nextStep`, `turnsUsedDelta`, and `costUsdDelta`. For long runs, call `renew_lease` with the same `fencingToken` before `expiresAt`.
-5. Push your branch (for example `recommendedBranch` or `work/<ITEM_KEY>-<slug>`) and open a GitHub pull request with `Work-Item: <ITEM_KEY>` in the PR body.
-6. Call `submit_for_review` with `fencingToken`, `summary`, `filesChanged`, `verificationPacket` (written immutably to R2), and optional `pullRequest` metadata. If any changed file matches `trustBoundaryGlobs`, the coordinator creates a `trust_boundary` approval gate and transitions the item to `awaiting_human_approval`.
-7. Have your separate `reviewer_agent` client call `record_review_finding`. If a `trust_boundary` or manual gate is pending, a `human` operator decides it in the **Approval Inbox** or via `POST /api/v1/approval-gates/<GATE_ID>/decide`.
+1. For PM sessions, call `get_boot_report` with `projectId`, `roleId`, and optional `lane` to inspect board state, open PRs, pending gates, and unread role messages, then call `search_work_items`, `create_work_item`, or `update_work_item` as choices settle.
+2. For worker sessions, call `list_ready_tasks` with `{"projectId": "<PROJECT_ID>"}` (and optional `lane`) to fetch unblocked, unleased `ready` or `changes_requested` items ordered by priority.
+3. Call `get_task_context` with `{"workItemId": "<WORK_ITEM_ID>"}` to read the compact spec, acceptance criteria, latest 3 checkpoints, PR links, `lastReviewedSha`, `openBlockers`, `media`, R2 artifact URIs, and `<untrusted_github_data>`-fenced external comments.
+4. Call `claim_task` with `{"workItemId": "<WORK_ITEM_ID>"}` (and optional `ttlSeconds` between `30` and `3600`, defaulting to `900`). Record `fencingToken` and `recommendedBranch`.
+5. Write code locally and call `save_checkpoint` regularly with your current `fencingToken`, `summary`, `nextStep`, `turnsUsedDelta`, and `costUsdDelta`. For long runs, call `renew_lease` with the same `fencingToken` before `expiresAt`. If you must wait on an external CI run or deploy, commit, push, and call `pause_for_external`.
+6. Push your branch (`feat/<slug>`, `fix/<slug>`, `chore/<slug>`, or `work/<ITEM_KEY>-<slug>`) and open a GitHub pull request with `Work-Item: <ITEM_KEY>` in the PR body. For UI changes, upload synthetic screenshots via `POST /api/v1/work-items/<WORK_ITEM_ID>/media` (or `skills/projectz-upload-screenshot/upload-screenshot.sh`) and paste the returned `/media/*` Markdown links into the PR body.
+7. Have your separate `reviewer_agent` client run `submit_review_verdict` (`pass`, `block`, or `error`, with `reviewedSha`, `focus`, and batch findings) or `record_review_finding`, then call `submit_for_review` with `fencingToken`, `summary`, `filesChanged`, `verificationPacket`, and `pullRequest` metadata. If any changed file matches `trustBoundaryGlobs`, the coordinator creates a `trust_boundary` approval gate and transitions the item to `awaiting_human_approval`.
+
+## Install portable skills
+
+To run the four `projectz` workflow skills in Antigravity, Claude Code, Codex, or Pi, symlink `skills/projectz-pm`, `skills/projectz-worker`, `skills/projectz-review-gate`, and `skills/projectz-upload-screenshot` into your harness skills directory and copy [templates/orchestrate.md](../templates/orchestrate.md) to `.agent/orchestrate.md` in your target repository.
 
 ## Connect GitHub App and deploy to Cloudflare Workers
 

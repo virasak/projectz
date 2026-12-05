@@ -3,12 +3,22 @@ import { createMcpHandler } from "agents/mcp/server";
 import { requireScope } from "../auth/middleware";
 import {
   CreateSubtaskMcpInputSchema,
+  CreateWorkItemMcpInputSchema,
+  McpAckRoleMessageInputSchema,
+  McpAckRoleMessageOutputSchema,
   McpClaimTaskInputSchema,
   McpClaimTaskOutputSchema,
   McpCreateSubtaskOutputSchema,
+  McpCreateWorkItemOutputSchema,
+  McpGetBootReportInputSchema,
+  McpGetBootReportOutputSchema,
   McpGetTaskContextInputSchema,
   McpListReadyTasksInputSchema,
   McpListReadyTasksOutputSchema,
+  McpPauseForExternalInputSchema,
+  McpPauseForExternalOutputSchema,
+  McpPollLaneEventsInputSchema,
+  McpPollLaneEventsOutputSchema,
   McpRecordReviewFindingInputSchema,
   McpRecordReviewFindingOutputSchema,
   McpRenewLeaseInputSchema,
@@ -17,19 +27,58 @@ import {
   McpRequestHumanApprovalOutputSchema,
   McpSaveCheckpointInputSchema,
   McpSaveCheckpointOutputSchema,
+  McpSearchWorkItemsInputSchema,
+  McpSearchWorkItemsOutputSchema,
+  McpSendRoleMessageInputSchema,
+  McpSendRoleMessageOutputSchema,
   McpSubmitForReviewInputSchema,
   McpSubmitForReviewOutputSchema,
+  McpSubmitReviewVerdictInputSchema,
+  McpSubmitReviewVerdictOutputSchema,
   McpTaskContextOutputSchema,
+  McpUpdateWorkItemInputSchema,
+  McpUpdateWorkItemOutputSchema,
 } from "../domain/schemas";
-import type { AuthenticatedActor } from "../domain/types";
+import type { AuthenticatedActor, WorkItemRecord } from "../domain/types";
 import { DomainError, parseDomainError } from "../lib/errors";
 import { logError } from "../lib/logger";
+import {
+  ackRoleMessage,
+  buildBootReport,
+  pollLaneEvents,
+  sendRoleMessage,
+} from "../services/coordination";
 import {
   buildTaskContext,
   getProjectById,
   getWorkItemById,
   listReadyTasks,
+  searchWorkItems,
 } from "../services/work-items";
+
+function toWorkItemSummary(item: WorkItemRecord) {
+  return {
+    id: item.id,
+    projectId: item.projectId,
+    itemKey: item.itemKey,
+    parentId: item.parentId,
+    type: item.type,
+    title: item.title,
+    status: item.status,
+    priority: item.priority,
+    labels: item.labels,
+    lane: item.lane,
+    isBrief: item.isBrief,
+    externalWait: item.externalWait,
+    budget: item.budget,
+    attemptsUsed: item.attemptsUsed,
+    fixRoundsUsed: item.fixRoundsUsed,
+    turnsUsed: item.turnsUsed,
+    costUsdUsed: item.costUsdUsed,
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+  };
+}
 
 async function executeMcpTool<TOutput extends object>(
   actor: AuthenticatedActor,
@@ -105,26 +154,10 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
           limit: args.limit,
           type: args.type,
           label: args.label,
+          lane: args.lane,
         });
         return {
-          items: items.map((item) => ({
-            id: item.id,
-            projectId: item.projectId,
-            itemKey: item.itemKey,
-            parentId: item.parentId,
-            type: item.type,
-            title: item.title,
-            status: item.status,
-            priority: item.priority,
-            labels: item.labels,
-            budget: item.budget,
-            attemptsUsed: item.attemptsUsed,
-            fixRoundsUsed: item.fixRoundsUsed,
-            turnsUsed: item.turnsUsed,
-            costUsdUsed: item.costUsdUsed,
-            createdAt: item.createdAt,
-            updatedAt: item.updatedAt,
-          })),
+          items: items.map(toWorkItemSummary),
         };
       })
   );
@@ -133,13 +166,13 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
     "get_task_context",
     {
       description:
-        "Retrieve a token-budgeted context bundle for a work item including checkpoints, DAG neighbors, PRs, findings, and artifact URIs",
+        "Retrieve a token-budgeted context bundle for a work item including checkpoints, DAG neighbors, PRs, findings, review verdicts, media, and artifact URIs",
       inputSchema: McpGetTaskContextInputSchema,
       outputSchema: McpTaskContextOutputSchema,
     },
     (args) =>
       executeMcpTool(actor, "tasks:read", () =>
-        buildTaskContext(env.DB, args.workItemId, env.ARTIFACTS_BUCKET)
+        buildTaskContext(env.DB, args.workItemId, env.ARTIFACTS_BUCKET, env)
       )
   );
 
@@ -330,6 +363,8 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
           priority: args.priority,
           targetRepoId: args.targetRepoId ?? null,
           labels: args.labels,
+          lane: args.lane ?? parent.lane ?? null,
+          isBrief: args.isBrief ?? false,
           budget: project.defaultBudget,
           trustBoundaryGlobs: project.trustBoundaryGlobs,
           blockerIds: args.blockerIds,
@@ -340,6 +375,273 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
           itemKey: created.itemKey,
           status: created.status,
         };
+      })
+  );
+
+  server.registerTool(
+    "create_work_item",
+    {
+      description: "Create a new top-level or child work item in a project",
+      inputSchema: CreateWorkItemMcpInputSchema,
+      outputSchema: McpCreateWorkItemOutputSchema,
+    },
+    (args) =>
+      executeMcpTool(actor, "tasks:create", async () => {
+        const project = await getProjectById(env.DB, args.projectId);
+        const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+        const created = await stub.registerWorkItem({
+          projectId: project.id,
+          projectKey: project.key,
+          parentId: args.parentId ?? null,
+          type: args.type,
+          title: args.title,
+          specMarkdown: args.specMarkdown,
+          acceptanceCriteria: args.acceptanceCriteria ?? [],
+          status: args.status,
+          priority: args.priority,
+          targetRepoId: args.targetRepoId ?? null,
+          labels: args.labels,
+          lane: args.lane ?? null,
+          isBrief: args.isBrief ?? false,
+          budget: {
+            ...project.defaultBudget,
+            ...args.budget,
+          },
+          trustBoundaryGlobs: project.trustBoundaryGlobs,
+          blockerIds: args.blockerIds,
+          createdBy: actor.id,
+        });
+        return {
+          id: created.id,
+          itemKey: created.itemKey,
+          status: created.status,
+          lane: created.lane,
+          isBrief: created.isBrief,
+        };
+      })
+  );
+
+  server.registerTool(
+    "update_work_item",
+    {
+      description: "Update metadata, lane, brief flag, or status of an existing work item",
+      inputSchema: McpUpdateWorkItemInputSchema,
+      outputSchema: McpUpdateWorkItemOutputSchema,
+    },
+    (args) =>
+      executeMcpTool(actor, "tasks:write", async () => {
+        const existing = await getWorkItemById(env.DB, args.workItemId);
+        const stub = env.PROJECT_COORDINATOR.getByName(existing.projectId);
+        const updated = await stub.updateWorkItem({
+          workItemId: args.workItemId,
+          title: args.title,
+          specMarkdown: args.specMarkdown,
+          acceptanceCriteria: args.acceptanceCriteria,
+          priority: args.priority,
+          lane: args.lane,
+          labels: args.labels,
+          isBrief: args.isBrief,
+          status: args.status,
+        });
+        return {
+          workItem: toWorkItemSummary(updated),
+        };
+      })
+  );
+
+  server.registerTool(
+    "search_work_items",
+    {
+      description: "Search work items in a project by query text, lane, status, or type",
+      inputSchema: McpSearchWorkItemsInputSchema,
+      outputSchema: McpSearchWorkItemsOutputSchema,
+    },
+    (args) =>
+      executeMcpTool(actor, "tasks:read", async () => {
+        const items = await searchWorkItems(env.DB, {
+          projectId: args.projectId,
+          query: args.query,
+          lane: args.lane,
+          status: args.status,
+          type: args.type,
+          includePrs: args.includePrs,
+          limit: args.limit,
+        });
+        return {
+          items: items.map((item) => ({
+            ...toWorkItemSummary(item),
+            ...(item.pullRequests
+              ? {
+                  pullRequests: item.pullRequests.map((pr) => ({
+                    id: pr.id,
+                    prNumber: pr.prNumber,
+                    prUrl: pr.prUrl,
+                    branchName: pr.branchName,
+                    headSha: pr.headSha,
+                    prState: pr.prState,
+                    ciStatus: pr.ciStatus,
+                  })),
+                }
+              : {}),
+          })),
+        };
+      })
+  );
+
+  server.registerTool(
+    "pause_for_external",
+    {
+      description:
+        "Pause a leased or in_progress work item while waiting on an external signal (e.g. CI) without consuming attempts",
+      inputSchema: McpPauseForExternalInputSchema,
+      outputSchema: McpPauseForExternalOutputSchema,
+    },
+    (args) =>
+      executeMcpTool(actor, "tasks:write", async () => {
+        const workItem = await getWorkItemById(env.DB, args.workItemId);
+        const stub = env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+        return stub.pauseForExternal({
+          workItemId: args.workItemId,
+          actorId: actor.id,
+          fencingToken: args.fencingToken,
+          externalRef: args.externalRef,
+          checkCommand: args.checkCommand,
+          remainingWork: args.remainingWork,
+          gitHeadSha: args.gitHeadSha,
+        });
+      })
+  );
+
+  server.registerTool(
+    "submit_review_verdict",
+    {
+      description:
+        "Record a structured review gate verdict (pass, block, error) with optional findings and SHA-deduped fix rounds",
+      inputSchema: McpSubmitReviewVerdictInputSchema,
+      outputSchema: McpSubmitReviewVerdictOutputSchema,
+    },
+    (args) =>
+      executeMcpTool(actor, "reviews:write", async () => {
+        const workItem = await getWorkItemById(env.DB, args.workItemId);
+        const stub = env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+        return stub.submitReviewVerdict({
+          workItemId: args.workItemId,
+          actorId: actor.id,
+          actorRole: actor.role,
+          focus: args.focus,
+          isAdvisory: args.isAdvisory,
+          verdict: args.verdict,
+          reviewedSha: args.reviewedSha,
+          baseSha: args.baseSha,
+          frozenDefaultSha: args.frozenDefaultSha,
+          provider: args.provider,
+          model: args.model,
+          summary: args.summary,
+          errorMessage: args.errorMessage,
+          findings: args.findings,
+        });
+      })
+  );
+
+  server.registerTool(
+    "get_boot_report",
+    {
+      description:
+        "Get a Layer 2 boot report prioritizing the role's lane and marking unread role messages as seen",
+      inputSchema: McpGetBootReportInputSchema,
+      outputSchema: McpGetBootReportOutputSchema,
+    },
+    (args) =>
+      executeMcpTool(actor, "tasks:read", async () => {
+        const report = await buildBootReport(env.DB, {
+          projectId: args.projectId,
+          roleId: args.roleId,
+          lane: args.lane,
+        });
+        return {
+          projectId: report.projectId,
+          roleId: report.roleId,
+          lane: report.lane,
+          latestEventSeq: report.latestEventSeq,
+          countsByStatus: report.countsByStatus,
+          readyItems: report.readyItems.map(toWorkItemSummary),
+          activeItems: report.activeItems.map(toWorkItemSummary),
+          awaitingExternalItems: report.awaitingExternalItems.map(toWorkItemSummary),
+          openPullRequests: report.openPullRequests,
+          pendingGates: report.pendingGates.map((g) => ({
+            id: g.id,
+            workItemId: g.workItemId,
+            itemKey: g.itemKey,
+            workItemTitle: g.workItemTitle,
+            gateType: g.gateType,
+            reason: g.reason,
+            requestedBy: g.requestedBy,
+            status: g.status,
+            createdAt: g.createdAt,
+          })),
+          quarantinedItems: report.quarantinedItems.map(toWorkItemSummary),
+          unreadMessages: report.unreadMessages,
+        };
+      })
+  );
+
+  server.registerTool(
+    "poll_lane_events",
+    {
+      description:
+        "Poll compact project/lane event lines since the role's cursor, skipping seen/archived bus messages",
+      inputSchema: McpPollLaneEventsInputSchema,
+      outputSchema: McpPollLaneEventsOutputSchema,
+    },
+    (args) =>
+      executeMcpTool(actor, "tasks:read", () =>
+        pollLaneEvents(env.DB, {
+          projectId: args.projectId,
+          roleId: args.roleId,
+          lane: args.lane,
+          afterSeq: args.afterSeq,
+          limit: args.limit,
+          advanceCursor: args.advanceCursor,
+        })
+      )
+  );
+
+  server.registerTool(
+    "send_role_message",
+    {
+      description: "Send a coordination message to another role on the Layer 2 role bus",
+      inputSchema: McpSendRoleMessageInputSchema,
+      outputSchema: McpSendRoleMessageOutputSchema,
+    },
+    (args) =>
+      executeMcpTool(actor, "tasks:write", async () => {
+        const message = await sendRoleMessage(env.DB, env, {
+          projectId: args.projectId,
+          fromRole: args.fromRole ?? actor.role,
+          toRole: args.toRole,
+          lane: args.lane ?? null,
+          workItemId: args.workItemId ?? null,
+          subject: args.subject,
+          body: args.body,
+        });
+        return { message };
+      })
+  );
+
+  server.registerTool(
+    "ack_role_message",
+    {
+      description: "Acknowledge a Layer 2 role message as seen or archived",
+      inputSchema: McpAckRoleMessageInputSchema,
+      outputSchema: McpAckRoleMessageOutputSchema,
+    },
+    (args) =>
+      executeMcpTool(actor, "tasks:write", async () => {
+        const message = await ackRoleMessage(env.DB, {
+          messageId: args.messageId,
+          status: args.status,
+        });
+        return { message };
       })
   );
 

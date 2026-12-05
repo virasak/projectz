@@ -59,23 +59,43 @@ Coding agents connect over Streamable HTTP at `/mcp` with an `Authorization: Bea
 
 | Tool | Required scope | Purpose |
 | :--- | :--- | :--- |
-| `list_ready_tasks` | `tasks:read` | Returns unblocked, unleased `ready` or `changes_requested` tasks ordered by priority |
-| `get_task_context` | `tasks:read` | Returns a compact context bundle with spec, criteria, latest 3 checkpoints, PR state, R2 artifact URIs, and `<untrusted_github_data>`-fenced external comments |
+| `list_ready_tasks` | `tasks:read` | Returns unblocked, unleased `ready` or `changes_requested` tasks ordered by priority, optionally filtered by `lane` |
+| `search_work_items` | `tasks:read` | Searches work items by query text, `lane`, `status`, or `type`, with optional linked PRs |
+| `get_task_context` | `tasks:read` | Returns a compact context bundle with spec, criteria, latest 3 checkpoints, PR state, `lastReviewedSha`, `openBlockers`, `media`, R2 artifact URIs, and `<untrusted_github_data>`-fenced comments |
+| `create_work_item` | `tasks:create` | Creates a top-level or child work item with optional `lane` and `isBrief` flag |
+| `update_work_item` | `tasks:write` | Updates work item title, spec, criteria, priority, `lane`, `labels`, `isBrief`, or non-leased status |
 | `claim_task` | `tasks:claim` | Atomically leases a task inside `ProjectCoordinatorDO` and returns `leaseId`, `fencingToken`, `expiresAt`, and `recommendedBranch` |
 | `renew_lease` | `tasks:claim` | Extends an active lease (capped at 3600 seconds) after checking the fencing token |
 | `save_checkpoint` | `tasks:write` | Persists decisions, touched files, Git branch/SHA, and `nextStep`; quarantines the task if turn or USD budgets are breached |
+| `pause_for_external` | `tasks:write` | Pauses a leased item into `awaiting_external` (releasing the lease without consuming `attempts_used`) until CI or a manager resumes it |
 | `submit_for_review` | `tasks:write` | Writes a `VerificationPacket` to R2, links PR metadata, checks `trust_boundary_globs_json`, and routes to `awaiting_human_approval` or `in_review` |
 | `record_review_finding` | `reviews:write` | Records `path:line` review findings and rejects non-human actors reviewing a task they built (`403 ACTOR_SEPARATION_VIOLATION`) |
+| `submit_review_verdict` | `reviews:write` | Records a SHA-bound review gate verdict (`pass`, `block`, `error`) with focus, optional provider/model, batch findings, and SHA-deduped fix rounds |
 | `request_human_approval` | `approvals:request` | Pauses execution, creates a pending approval gate, and releases the lease without counting against `attempts_used` |
 | `create_subtask` | `tasks:create` | Decomposes an epic into child tasks with `blockedBy` edges after running server-side DFS cycle detection |
+| `get_boot_report` | `tasks:read` | Returns a compact lane-prioritized boot snapshot, open PRs, pending gates, and unread role messages (marking them `seen`) |
+| `poll_lane_events` | `tasks:read` | Polls compact `EVENTS.md`-style event lines and structured events since the role's persisted cursor |
+| `send_role_message` | `tasks:write` | Sends a handoff message to another role on the project role bus |
+| `ack_role_message` | `tasks:write` | Marks a role message as `seen` or `archived` |
+
+## Portable skills
+
+This repository ships four portable skills under `skills/` plus a target repository rules template at [templates/orchestrate.md](templates/orchestrate.md).
+
+- `skills/projectz-pm` (`get_boot_report`, `search_work_items`, `create_work_item`, `update_work_item`, `poll_lane_events`, `send_role_message`)
+- `skills/projectz-worker` (`claim_task`, `get_task_context`, `save_checkpoint`, `pause_for_external`, `submit_for_review`)
+- `skills/projectz-review-gate` (`get_task_context`, SHA-bound delta review, `submit_review_verdict`)
+- `skills/projectz-upload-screenshot` (uploads synthetic single or before/after UI images to `POST /api/v1/work-items/:id/media`, served publicly under `/media/*` with permanent retention)
+
+Link the `skills/projectz-*` folders into your agent harness skill directory (for example `~/.claude/skills/`, `~/.codex/skills/`, or `~/.gemini/config/skills/`).
 
 ## REST API and WebSockets
 
 - **Health and auth.** `GET /api/v1/health`, `GET /api/v1/config`, `GET /api/v1/me`, `GET/POST /api/v1/actors`, and dev-only `POST /api/v1/dev/seed` (returns `404` unless `DEV_BYPASS_AUTH=true`).
 - **Projects and repositories.** `GET/POST /api/v1/projects`, `GET/POST /api/v1/projects/:projectId/repositories`.
 - **Boards, DAG, inbox, and telemetry.** `GET /api/v1/projects/:projectId/board`, `ready-tasks`, `dag`, `inbox`, `telemetry`, and `GET/POST /api/v1/projects/:projectId/work-items`.
-- **Work item lifecycle.** `GET /api/v1/work-items/:id`, `GET /api/v1/work-items/:id/context`, `POST/DELETE /api/v1/work-items/:id/dependencies`, and `POST` actions for `claim`, `renew`, `checkpoint`, `submit-review`, `review-findings`, `request-approval`, `block`, and `reset-quarantine`.
-- **Approvals, artifacts, and live updates.** `POST /api/v1/approval-gates/:gateId/decide`, `GET /api/v1/artifacts/*`, and WebSocket upgrades on `GET /ws/projects/:projectId`.
+- **Work item lifecycle.** `GET /api/v1/work-items/:id`, `PATCH /api/v1/work-items/:id`, `GET /api/v1/work-items/:id/context`, `POST/DELETE /api/v1/work-items/:id/dependencies`, and `POST` actions for `claim`, `renew`, `checkpoint`, `pause-external`, `resume-external`, `submit-review`, `review-findings`, `review-verdicts`, `media`, `request-approval`, `block`, and `reset-quarantine`.
+- **Search, coordination, artifacts, and live updates.** `GET /api/v1/projects/:projectId/search`, `boot-report`, `events`, `GET/POST /api/v1/projects/:projectId/role-messages`, `POST /api/v1/role-messages/:id/ack`, `POST /api/v1/approval-gates/:gateId/decide`, authenticated `GET /api/v1/artifacts/*`, public screenshot serving on `GET /media/*`, and WebSocket upgrades on `GET /ws/projects/:projectId?afterSeq=<n>&lane=<lane>`.
 
 ## GitHub App integration
 
@@ -103,7 +123,8 @@ Non-secret configuration lives in `wrangler.jsonc`. Sensitive values belong in `
 | `CF_ACCESS_AUD` | For human UI auth | Cloudflare Access application audience tag |
 | `ALERT_WEBHOOK_URL` | No | Optional webhook notified when a work item enters `awaiting_human_approval` or `quarantined` |
 | `READY_TASK_WEBHOOK_URL` | No | Optional webhook notified when a work item becomes `ready` |
-| `APP_BASE_URL` | Recommended | Public Worker origin used in outbound PR verification links |
+| `R2_PUBLIC_HOST` | No | Optional custom public R2 hostname for `/media/*` screenshot URLs (falls back to `APP_BASE_URL/media/...`) |
+| `APP_BASE_URL` | Recommended | Public Worker origin used in outbound PR verification links and default `/media/*` URLs |
 
 ## Production deployment and CI/CD
 
@@ -274,16 +295,25 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── glossary.md            Term definitions for users and coding agents
 │   ├── onboarding-project.md  Runbook for onboarding repositories onto a live deployment
 │   └── slides/                Offline 12-slide feature and UI walkthrough deck
-├── migrations/0001_initial.sql
+├── migrations/
+│   ├── 0001_initial.sql
+│   └── 0002_agent_skills_workflow.sql
+├── skills/
+│   ├── projectz-pm/
+│   ├── projectz-review-gate/
+│   ├── projectz-upload-screenshot/
+│   └── projectz-worker/
+├── templates/
+│   └── orchestrate.md
 ├── src/
-│   ├── api/            Hono REST router and artifact streaming
+│   ├── api/            Hono REST router, public /media/* serving, and artifact streaming
 │   ├── auth/           Bearer token, Cloudflare Access JWT, and scope guards
 │   ├── do/             ProjectCoordinatorDO (leases, fencing, DAG, alarms, WS)
-│   ├── domain/         Types, Zod schemas, state machine, DAG, glob, fencing, ULID
+│   ├── domain/         Types, Zod schemas, state machine, event lines, DAG, glob, fencing, ULID
 │   ├── github/         App JWT auth, webhook HMAC verification, ETag client
 │   ├── lib/            Structured JSON logger and DomainError helpers
-│   ├── mcp/            Remote Streamable HTTP MCP server (9 tools)
-│   ├── services/       D1 queries, R2 artifacts, webhooks, dev seed
+│   ├── mcp/            Remote Streamable HTTP MCP server (18 tools)
+│   ├── services/       D1 queries, coordination/boot/events, R2 artifacts & media, webhooks, dev seed
 │   └── workflows/      PrReconciliationWorkflow and event reconciliation
 ├── test/               Vitest + workerd unit, integration, and concurrent soak suites
 ├── web/                React 19 + Vite human oversight SPA

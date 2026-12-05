@@ -64,6 +64,7 @@ function getSvgStatusPalette(status: WorkItemStatus): {
         badgeText: "var(--accent-contrast)",
       };
     case "in_review":
+    case "awaiting_external":
       return {
         fill: "var(--status-review-bg)",
         stroke: "var(--status-review-fg)",

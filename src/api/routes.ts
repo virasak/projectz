@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { ZodError, z } from "zod";
 import { authenticateRequest, requireScope } from "../auth/middleware";
 import {
+  AckRoleMessageInputSchema,
   AddDependencyInputSchema,
   ClaimTaskInputSchema,
   CreateActorInputSchema,
@@ -10,12 +11,18 @@ import {
   CreateWorkItemInputSchema,
   DecideApprovalGateInputSchema,
   DeclareBlockerInputSchema,
+  PauseForExternalInputSchema,
   RecordReviewFindingInputSchema,
   RenewLeaseInputSchema,
   RequestHumanApprovalInputSchema,
   ResetQuarantineInputSchema,
+  ResumeFromExternalInputSchema,
+  RoleMessageStatusSchema,
   SaveCheckpointInputSchema,
+  SendRoleMessageInputSchema,
   SubmitForReviewInputSchema,
+  SubmitReviewVerdictInputSchema,
+  UpdateWorkItemInputSchema,
   WorkItemStatusSchema,
   WorkItemTypeSchema,
 } from "../domain/schemas";
@@ -24,7 +31,14 @@ import { handleGitHubWebhook } from "../github/webhook";
 import { DomainError, parseDomainError } from "../lib/errors";
 import { logError } from "../lib/logger";
 import { handleMcpRequest } from "../mcp/server";
-import { getArtifactObject } from "../services/artifacts";
+import { getArtifactObject, getPublicMediaObject } from "../services/artifacts";
+import {
+  ackRoleMessage,
+  buildBootReport,
+  listRoleMessages,
+  pollLaneEvents,
+  sendRoleMessage,
+} from "../services/coordination";
 import { seedDemoData } from "../services/dev-seed";
 import {
   addProjectRepository,
@@ -44,6 +58,8 @@ import {
   listProjects,
   listReadyTasks,
   listWorkItems,
+  recordWorkItemMedia,
+  searchWorkItems,
 } from "../services/work-items";
 
 type AppBindings = {
@@ -139,6 +155,27 @@ export function createApp(): Hono<AppBindings> {
   app.get("/api/v1/config", (c) => {
     return c.json({
       devMode: c.env.DEV_BYPASS_AUTH === "true",
+    });
+  });
+
+  app.get("/media/*", async (c) => {
+    const rawKey = c.req.path.replace(/^\/+/, "");
+    const object = await getPublicMediaObject(c.env.ARTIFACTS_BUCKET, rawKey);
+    if (!object) {
+      throw new DomainError("NOT_FOUND", `Media '${rawKey}' not found`);
+    }
+    const headers = new Headers();
+    object.writeHttpMetadata(headers);
+    if (!headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/octet-stream");
+    }
+    headers.set("ETag", object.httpEtag);
+    headers.set("Content-Length", String(object.size));
+    headers.set("Cache-Control", "public, max-age=31536000, immutable");
+    headers.set("X-Content-Type-Options", "nosniff");
+    return new Response(object.body, {
+      status: 200,
+      headers,
     });
   });
 
@@ -287,6 +324,8 @@ export function createApp(): Hono<AppBindings> {
       priority: input.priority,
       targetRepoId: input.targetRepoId ?? null,
       labels: input.labels,
+      lane: input.lane ?? null,
+      isBrief: input.isBrief ?? false,
       budget: {
         ...project.defaultBudget,
         ...input.budget,
@@ -304,10 +343,118 @@ export function createApp(): Hono<AppBindings> {
     const limitParam = c.req.query("limit");
     const typeParam = c.req.query("type");
     const label = c.req.query("label");
+    const lane = c.req.query("lane");
     const limit = limitParam ? z.coerce.number().int().min(1).max(100).parse(limitParam) : undefined;
     const type = typeParam ? WorkItemTypeSchema.parse(typeParam) : undefined;
-    const items = await listReadyTasks(c.env.DB, { projectId, limit, type, label });
+    const items = await listReadyTasks(c.env.DB, { projectId, limit, type, label, lane });
     return c.json({ items });
+  });
+
+  app.get("/api/v1/projects/:projectId/search", async (c) => {
+    requireScope(c.get("actor"), "tasks:read");
+    const projectId = c.req.param("projectId");
+    const query = c.req.query("query");
+    const lane = c.req.query("lane");
+    const statusParam = c.req.query("status");
+    const typeParam = c.req.query("type");
+    const includePrsParam = c.req.query("includePrs");
+    const limitParam = c.req.query("limit");
+    const status = statusParam ? WorkItemStatusSchema.parse(statusParam) : undefined;
+    const type = typeParam ? WorkItemTypeSchema.parse(typeParam) : undefined;
+    const limit = limitParam ? z.coerce.number().int().min(1).max(100).parse(limitParam) : undefined;
+    const items = await searchWorkItems(c.env.DB, {
+      projectId,
+      query,
+      lane,
+      status,
+      type,
+      includePrs: includePrsParam === "true",
+      limit,
+    });
+    return c.json({ items });
+  });
+
+  app.get("/api/v1/projects/:projectId/boot-report", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "tasks:read");
+    const projectId = c.req.param("projectId");
+    const roleId = c.req.query("roleId") ?? actor.role;
+    const lane = c.req.query("lane");
+    const report = await buildBootReport(c.env.DB, {
+      projectId,
+      roleId,
+      lane,
+    });
+    return c.json(report);
+  });
+
+  app.get("/api/v1/projects/:projectId/events", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "tasks:read");
+    const projectId = c.req.param("projectId");
+    const roleId = c.req.query("roleId") ?? actor.role;
+    const lane = c.req.query("lane");
+    const afterSeqParam = c.req.query("afterSeq");
+    const limitParam = c.req.query("limit");
+    const advanceCursorParam = c.req.query("advanceCursor");
+    const afterSeq = afterSeqParam !== undefined ? z.coerce.number().int().min(0).parse(afterSeqParam) : undefined;
+    const limit = limitParam !== undefined ? z.coerce.number().int().min(1).max(500).parse(limitParam) : undefined;
+    const result = await pollLaneEvents(c.env.DB, {
+      projectId,
+      roleId,
+      lane,
+      afterSeq,
+      limit,
+      advanceCursor: advanceCursorParam === "false" ? false : true,
+    });
+    return c.json(result);
+  });
+
+  app.get("/api/v1/projects/:projectId/role-messages", async (c) => {
+    requireScope(c.get("actor"), "tasks:read");
+    const projectId = c.req.param("projectId");
+    const toRole = c.req.query("toRole");
+    const statusParam = c.req.query("status");
+    const lane = c.req.query("lane");
+    const limitParam = c.req.query("limit");
+    const status = statusParam ? RoleMessageStatusSchema.parse(statusParam) : undefined;
+    const limit = limitParam ? z.coerce.number().int().min(1).max(200).parse(limitParam) : undefined;
+    const messages = await listRoleMessages(c.env.DB, {
+      projectId,
+      toRole,
+      status,
+      lane,
+      limit,
+    });
+    return c.json({ messages });
+  });
+
+  app.post("/api/v1/projects/:projectId/role-messages", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "tasks:write");
+    const projectId = c.req.param("projectId");
+    const input = await parseJsonBody(c.req.raw, SendRoleMessageInputSchema);
+    const message = await sendRoleMessage(c.env.DB, c.env, {
+      projectId,
+      fromRole: input.fromRole ?? actor.role,
+      toRole: input.toRole,
+      lane: input.lane ?? null,
+      workItemId: input.workItemId ?? null,
+      subject: input.subject,
+      body: input.body,
+    });
+    return c.json({ message }, 201);
+  });
+
+  app.post("/api/v1/role-messages/:id/ack", async (c) => {
+    requireScope(c.get("actor"), "tasks:write");
+    const messageId = c.req.param("id");
+    const input = await parseOptionalJsonBody(c.req.raw, AckRoleMessageInputSchema);
+    const message = await ackRoleMessage(c.env.DB, {
+      messageId,
+      status: input.status,
+    });
+    return c.json({ message });
   });
 
   app.get("/api/v1/projects/:projectId/board", async (c) => {
@@ -339,9 +486,30 @@ export function createApp(): Hono<AppBindings> {
     const detail = await getWorkItemDetail(
       c.env.DB,
       c.req.param("id"),
-      c.env.ARTIFACTS_BUCKET
+      c.env.ARTIFACTS_BUCKET,
+      c.env
     );
     return c.json(detail);
+  });
+
+  app.patch("/api/v1/work-items/:id", async (c) => {
+    requireScope(c.get("actor"), "tasks:write");
+    const workItemId = c.req.param("id");
+    const input = await parseJsonBody(c.req.raw, UpdateWorkItemInputSchema);
+    const existing = await getWorkItemById(c.env.DB, workItemId);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(existing.projectId);
+    const workItem = await stub.updateWorkItem({
+      workItemId,
+      title: input.title,
+      specMarkdown: input.specMarkdown,
+      acceptanceCriteria: input.acceptanceCriteria,
+      priority: input.priority,
+      lane: input.lane,
+      labels: input.labels,
+      isBrief: input.isBrief,
+      status: input.status,
+    });
+    return c.json({ workItem });
   });
 
   app.get("/api/v1/work-items/:id/context", async (c) => {
@@ -349,7 +517,8 @@ export function createApp(): Hono<AppBindings> {
     const context = await buildTaskContext(
       c.env.DB,
       c.req.param("id"),
-      c.env.ARTIFACTS_BUCKET
+      c.env.ARTIFACTS_BUCKET,
+      c.env
     );
     return c.json(context);
   });
@@ -470,6 +639,132 @@ export function createApp(): Hono<AppBindings> {
       body: input.body,
     });
     return c.json(result, 201);
+  });
+
+  app.post("/api/v1/work-items/:id/review-verdicts", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "reviews:write");
+    const workItemId = c.req.param("id");
+    const input = await parseJsonBody(c.req.raw, SubmitReviewVerdictInputSchema);
+    const workItem = await getWorkItemById(c.env.DB, workItemId);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+    const result = await stub.submitReviewVerdict({
+      workItemId,
+      actorId: actor.id,
+      actorRole: actor.role,
+      focus: input.focus,
+      isAdvisory: input.isAdvisory,
+      verdict: input.verdict,
+      reviewedSha: input.reviewedSha,
+      baseSha: input.baseSha,
+      frozenDefaultSha: input.frozenDefaultSha,
+      provider: input.provider,
+      model: input.model,
+      summary: input.summary,
+      errorMessage: input.errorMessage,
+      findings: input.findings,
+    });
+    return c.json(result, 201);
+  });
+
+  app.post("/api/v1/work-items/:id/pause-external", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "tasks:write");
+    const workItemId = c.req.param("id");
+    const input = await parseJsonBody(c.req.raw, PauseForExternalInputSchema);
+    const workItem = await getWorkItemById(c.env.DB, workItemId);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+    const result = await stub.pauseForExternal({
+      workItemId,
+      actorId: actor.id,
+      fencingToken: input.fencingToken,
+      externalRef: input.externalRef,
+      checkCommand: input.checkCommand,
+      remainingWork: input.remainingWork,
+      gitHeadSha: input.gitHeadSha,
+    });
+    return c.json(result);
+  });
+
+  app.post("/api/v1/work-items/:id/resume-external", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "tasks:write");
+    const workItemId = c.req.param("id");
+    const input = await parseOptionalJsonBody(c.req.raw, ResumeFromExternalInputSchema);
+    const workItem = await getWorkItemById(c.env.DB, workItemId);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+    const result = await stub.resumeFromExternal({
+      workItemId,
+      actorId: actor.id,
+      outcome: input.outcome,
+      reason: input.reason,
+    });
+    return c.json(result);
+  });
+
+  app.post("/api/v1/work-items/:id/media", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "tasks:write");
+    const workItemId = c.req.param("id");
+    const contentType = c.req.header("Content-Type") ?? "";
+
+    let label: string;
+    let pairGroup: string | null = null;
+    let pairRole: "before" | "after" | null = null;
+    let bytes: ArrayBuffer;
+    let mediaMimeType: string;
+
+    if (contentType.toLowerCase().includes("multipart/form-data")) {
+      const form = await c.req.raw.formData();
+      const fileEntry = form.get("file");
+      if (!fileEntry || typeof fileEntry === "string") {
+        throw new DomainError("BAD_REQUEST", "Multipart field 'file' is required");
+      }
+      const file = fileEntry as File;
+      const labelEntry = form.get("label");
+      const pairGroupEntry = form.get("pairGroup");
+      const pairRoleEntry = form.get("pairRole");
+      label =
+        typeof labelEntry === "string" && labelEntry.trim().length > 0
+          ? labelEntry.trim()
+          : file.name || "screenshot";
+      pairGroup =
+        typeof pairGroupEntry === "string" && pairGroupEntry.trim().length > 0
+          ? pairGroupEntry.trim()
+          : null;
+      pairRole =
+        typeof pairRoleEntry === "string" && pairRoleEntry.trim().length > 0
+          ? z.enum(["before", "after"]).parse(pairRoleEntry.trim())
+          : null;
+      bytes = await file.arrayBuffer();
+      mediaMimeType = file.type || "application/octet-stream";
+    } else {
+      const labelQuery = c.req.query("label")?.trim();
+      if (!labelQuery) {
+        throw new DomainError("BAD_REQUEST", "Query parameter 'label' is required");
+      }
+      const pairGroupQuery = c.req.query("pairGroup")?.trim();
+      const pairRoleQuery = c.req.query("pairRole")?.trim();
+      label = labelQuery;
+      pairGroup = pairGroupQuery && pairGroupQuery.length > 0 ? pairGroupQuery : null;
+      pairRole =
+        pairRoleQuery && pairRoleQuery.length > 0
+          ? z.enum(["before", "after"]).parse(pairRoleQuery)
+          : null;
+      bytes = await c.req.raw.arrayBuffer();
+      mediaMimeType = contentType || "application/octet-stream";
+    }
+
+    const media = await recordWorkItemMedia(c.env.DB, c.env, {
+      workItemId,
+      actorId: actor.id,
+      label,
+      pairGroup,
+      pairRole,
+      contentType: mediaMimeType,
+      bytes,
+    });
+    return c.json({ media }, 201);
   });
 
   app.post("/api/v1/work-items/:id/request-approval", async (c) => {

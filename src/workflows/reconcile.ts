@@ -1,4 +1,12 @@
 import { z } from "zod";
+import {
+  formatGitHubChecksLine,
+  formatGitHubIssueCommentLine,
+  formatGitHubPrClosedLine,
+  formatGitHubPrMergedLine,
+  formatGitHubPrReviewLine,
+  formatGitHubPrSyncedLine,
+} from "../domain/event-lines";
 import { fenceUntrustedGitHubText } from "../domain/fencing";
 import {
   ApprovalGateRowSchema,
@@ -308,12 +316,27 @@ async function reconcilePullRequestEvent(
     )
     .run();
 
+  const stub = env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+
   if (message.action === "closed" && message.merged) {
-    const stub = env.PROJECT_COORDINATOR.getByName(workItem.projectId);
     const mergedResult = await stub.markMergedAndUnlock({
       workItemId: workItem.id,
       prNumber: message.prNumber,
       mergedAt: message.mergedAt ?? nowIso,
+    });
+    await stub.recordProjectEvent({
+      projectId: workItem.projectId,
+      lane: workItem.lane,
+      source: "pr",
+      workItemId: workItem.id,
+      eventType: "pr_event",
+      eventLine: formatGitHubPrMergedLine(message.prNumber, message.headSha),
+      payload: {
+        prNumber: message.prNumber,
+        action: "merged",
+        headSha: message.headSha,
+      },
+      timestamp: message.mergedAt ?? nowIso,
     });
     return {
       handled: true,
@@ -323,27 +346,58 @@ async function reconcilePullRequestEvent(
     };
   }
 
-  if (
-    client &&
-    (message.action === "opened" ||
-      message.action === "reopened" ||
-      message.action === "synchronize")
+  if (message.action === "closed") {
+    await stub.recordProjectEvent({
+      projectId: workItem.projectId,
+      lane: workItem.lane,
+      source: "pr",
+      workItemId: workItem.id,
+      eventType: "pr_event",
+      eventLine: formatGitHubPrClosedLine(message.prNumber),
+      payload: {
+        prNumber: message.prNumber,
+        action: "closed",
+        headSha: message.headSha,
+      },
+      timestamp: nowIso,
+    });
+  } else if (
+    message.action === "opened" ||
+    message.action === "reopened" ||
+    message.action === "synchronize"
   ) {
-    const syncedLink = await findPrLinkByNumber(env.DB, repo.id, message.prNumber);
-    const body = buildTrackingCommentBody({
-      env,
-      workItem,
-      headSha: message.headSha,
-      ciStatus: syncedLink?.ci_status ?? "pending",
-      verificationR2Key: syncedLink?.verification_r2_key ?? null,
+    await stub.recordProjectEvent({
+      projectId: workItem.projectId,
+      lane: workItem.lane,
+      source: "pr",
+      workItemId: workItem.id,
+      eventType: "pr_event",
+      eventLine: formatGitHubPrSyncedLine(message.prNumber, message.action, message.headSha),
+      payload: {
+        prNumber: message.prNumber,
+        action: message.action,
+        headSha: message.headSha,
+      },
+      timestamp: nowIso,
     });
-    await client.upsertPrComment({
-      owner: message.owner,
-      repo: message.repo,
-      prNumber: message.prNumber,
-      body,
-      installationId,
-    });
+
+    if (client) {
+      const syncedLink = await findPrLinkByNumber(env.DB, repo.id, message.prNumber);
+      const body = buildTrackingCommentBody({
+        env,
+        workItem,
+        headSha: message.headSha,
+        ciStatus: syncedLink?.ci_status ?? "pending",
+        verificationR2Key: syncedLink?.verification_r2_key ?? null,
+      });
+      await client.upsertPrComment({
+        owner: message.owner,
+        repo: message.repo,
+        prNumber: message.prNumber,
+        body,
+        installationId,
+      });
+    }
   }
 
   return {
@@ -395,6 +449,41 @@ async function reconcileCheckEvent(
       last_synced_at: nowIso,
     };
     const workItem = await getWorkItemById(env.DB, link.work_item_id);
+    const stub = env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+
+    if (ciStatus === "success" || ciStatus === "failure") {
+      await stub.recordProjectEvent({
+        projectId: workItem.projectId,
+        lane: workItem.lane,
+        source: "pr",
+        workItemId: workItem.id,
+        eventType: "pr_event",
+        eventLine: formatGitHubChecksLine(link.pr_number, ciStatus, message.headSha),
+        payload: {
+          prNumber: link.pr_number,
+          action: ciStatus === "success" ? "checks_success" : "checks_failed",
+          headSha: message.headSha,
+        },
+        timestamp: nowIso,
+      });
+
+      if (workItem.status === "awaiting_external") {
+        const resumed = await stub.resumeFromExternal({
+          workItemId: workItem.id,
+          actorId: "github-webhook",
+          outcome: ciStatus,
+          reason: `GitHub check concluded with '${ciStatus}' at ${message.headSha}`,
+        });
+        lastResult = {
+          handled: true,
+          workItemId: workItem.id,
+          prNumber: link.pr_number,
+          status: resumed.status,
+          autoMergeEnabled: false,
+        };
+        continue;
+      }
+    }
 
     if (ciStatus === "failure" && workItem.status === "in_review") {
       const checkLabel =
@@ -417,7 +506,6 @@ async function reconcileCheckEvent(
         .bind(generateUlid(), workItem.id, fencedBody, nowIso)
         .run();
 
-      const stub = env.PROJECT_COORDINATOR.getByName(workItem.projectId);
       const transitioned = await stub.transitionFromWebhook({
         workItemId: workItem.id,
         toStatus: "changes_requested",
@@ -527,6 +615,26 @@ async function reconcilePullRequestReviewEvent(
 
   const stub = env.PROJECT_COORDINATOR.getByName(workItem.projectId);
 
+  await stub.recordProjectEvent({
+    projectId: workItem.projectId,
+    lane: workItem.lane,
+    source: "pr",
+    workItemId: workItem.id,
+    eventType: "pr_event",
+    eventLine: formatGitHubPrReviewLine(
+      message.prNumber,
+      message.authorLogin,
+      message.reviewState,
+      rawBody
+    ),
+    payload: {
+      prNumber: message.prNumber,
+      authorLogin: message.authorLogin,
+      reviewState: message.reviewState,
+    },
+    timestamp: nowIso,
+  });
+
   if (
     reviewState === "changes_requested" &&
     (workItem.status === "in_review" || workItem.status === "awaiting_human_approval")
@@ -613,6 +721,7 @@ async function reconcileIssueCommentEvent(
   }
 
   const matchedActor = await resolveMatchedActor(env.DB, message.authorLogin);
+  const workItem = await getWorkItemById(env.DB, link.work_item_id);
   const fencedBody = fenceUntrustedGitHubText(message.body);
   const nowIso = new Date().toISOString();
 
@@ -629,6 +738,25 @@ async function reconcileIssueCommentEvent(
       nowIso
     )
     .run();
+
+  const stub = env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+  await stub.recordProjectEvent({
+    projectId: workItem.projectId,
+    lane: workItem.lane,
+    source: "pr",
+    workItemId: workItem.id,
+    eventType: "pr_event",
+    eventLine: formatGitHubIssueCommentLine(
+      message.prNumber,
+      message.authorLogin,
+      message.body
+    ),
+    payload: {
+      prNumber: message.prNumber,
+      authorLogin: message.authorLogin,
+    },
+    timestamp: nowIso,
+  });
 
   return {
     handled: true,

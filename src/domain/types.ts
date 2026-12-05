@@ -3,6 +3,7 @@ export type WorkItemStatus =
   | "ready"
   | "leased"
   | "in_progress"
+  | "awaiting_external"
   | "in_review"
   | "changes_requested"
   | "awaiting_human_approval"
@@ -76,11 +77,84 @@ export interface VerificationPacket {
   createdAt: string;
 }
 
+export type ReviewGateVerdict = "pass" | "block" | "error";
+
+export type RoleMessageStatus = "unread" | "seen" | "archived";
+
+export interface ExternalWaitInfo {
+  externalRef: string;
+  checkCommand: string;
+  remainingWork: string;
+  gitHeadSha: string | null;
+  pausedAt: string;
+  actorId: string;
+}
+
+export interface ReviewVerdictRecord {
+  id: string;
+  workItemId: string;
+  actorId: string;
+  focus: string;
+  isAdvisory: boolean;
+  verdict: ReviewGateVerdict;
+  reviewedSha: string;
+  baseSha: string | null;
+  frozenDefaultSha: string | null;
+  provider: string | null;
+  model: string | null;
+  summary: string;
+  errorMessage: string | null;
+  createdAt: string;
+}
+
+export interface WorkItemMediaRecord {
+  id: string;
+  workItemId: string;
+  actorId: string;
+  label: string;
+  pairGroup: string | null;
+  pairRole: "before" | "after" | null;
+  r2Key: string;
+  url: string;
+  contentType: string;
+  byteSize: number;
+  sha256: string;
+  createdAt: string;
+}
+
+export interface ProjectEventRecord {
+  projectId: string;
+  seq: number;
+  lane: string | null;
+  source: string;
+  workItemId: string | null;
+  eventType: string;
+  eventLine: string;
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface RoleMessageRecord {
+  id: string;
+  projectId: string;
+  fromRole: string;
+  toRole: string;
+  lane: string | null;
+  workItemId: string | null;
+  subject: string;
+  body: string;
+  status: RoleMessageStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ReviewFinding {
   id: string;
   workItemId: string;
   actorId: string;
   verdict: ReviewVerdict;
+  verdictId?: string | null;
+  ruleName?: string | null;
   filePath: string | null;
   lineNumber: number | null;
   severity: ReviewSeverity;
@@ -123,6 +197,9 @@ export interface WorkItemRecord {
   priority: number;
   targetRepoId: string | null;
   labels: string[];
+  lane: string | null;
+  isBrief: boolean;
+  externalWait: ExternalWaitInfo | null;
   budget: WorkItemBudget;
   attemptsUsed: number;
   fixRoundsUsed: number;
@@ -134,6 +211,21 @@ export interface WorkItemRecord {
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface BootReport {
+  projectId: string;
+  roleId: string;
+  lane: string | null;
+  latestEventSeq: number;
+  countsByStatus: Record<WorkItemStatus, number>;
+  readyItems: WorkItemRecord[];
+  activeItems: WorkItemRecord[];
+  awaitingExternalItems: WorkItemRecord[];
+  openPullRequests: PullRequestLinkRecord[];
+  pendingGates: Array<ApprovalGateRecord & { itemKey: string; workItemTitle: string }>;
+  quarantinedItems: WorkItemRecord[];
+  unreadMessages: RoleMessageRecord[];
 }
 
 export interface PullRequestLinkRecord {
@@ -291,6 +383,87 @@ export type BoardEvent =
       projectId: string;
       workItemId: string;
       actorId: string;
+      timestamp: string;
+    }
+  | {
+      kind: "work_item_updated";
+      projectId: string;
+      workItemId: string;
+      itemKey: string;
+      status: WorkItemStatus;
+      lane?: string | null;
+      timestamp: string;
+    }
+  | {
+      kind: "external_wait_paused";
+      projectId: string;
+      workItemId: string;
+      itemKey: string;
+      actorId: string;
+      externalRef: string;
+      checkCommand: string;
+      lane?: string | null;
+      timestamp: string;
+    }
+  | {
+      kind: "external_wait_resumed";
+      projectId: string;
+      workItemId: string;
+      itemKey: string;
+      actorId: string;
+      externalRef: string;
+      outcome: string;
+      lane?: string | null;
+      timestamp: string;
+    }
+  | {
+      kind: "review_verdict_recorded";
+      projectId: string;
+      workItemId: string;
+      itemKey: string;
+      verdictId: string;
+      actorId: string;
+      focus: string;
+      isAdvisory: boolean;
+      verdict: ReviewGateVerdict;
+      reviewedSha: string;
+      status: WorkItemStatus;
+      lane?: string | null;
+      timestamp: string;
+    }
+  | {
+      kind: "media_uploaded";
+      projectId: string;
+      workItemId: string;
+      itemKey: string;
+      mediaId: string;
+      label: string;
+      r2Key: string;
+      lane?: string | null;
+      timestamp: string;
+    }
+  | {
+      kind: "role_message_created";
+      projectId: string;
+      messageId: string;
+      fromRole: string;
+      toRole: string;
+      subject: string;
+      lane?: string | null;
+      workItemId?: string | null;
+      timestamp: string;
+    }
+  | {
+      kind: "pr_event";
+      projectId: string;
+      workItemId?: string | null;
+      itemKey?: string | null;
+      prNumber: number;
+      action: string;
+      headSha?: string | null;
+      authorLogin?: string | null;
+      detail?: string | null;
+      lane?: string | null;
       timestamp: string;
     };
 

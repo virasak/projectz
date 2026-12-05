@@ -28,7 +28,7 @@ describe("Remote MCP server (/mcp)", () => {
     await applyTestMigrations();
   });
 
-  it("initializes, lists all 9 tools, enforces Bearer auth scopes, and executes all 9 tools", async () => {
+  it("initializes, lists all 18 tools, enforces Bearer auth scopes, and executes core tools", async () => {
     const project = await seedProject({
       key: "MCP",
       trustBoundaryGlobs: ["src/auth/**"],
@@ -105,15 +105,24 @@ describe("Remote MCP server (/mcp)", () => {
     const toolsParsed = ToolsListResultSchema.parse(listToolsRes.body.result);
     const toolNames = toolsParsed.tools.map((t) => t.name).sort();
     expect(toolNames).toEqual([
+      "ack_role_message",
       "claim_task",
       "create_subtask",
+      "create_work_item",
+      "get_boot_report",
       "get_task_context",
       "list_ready_tasks",
+      "pause_for_external",
+      "poll_lane_events",
       "record_review_finding",
       "renew_lease",
       "request_human_approval",
       "save_checkpoint",
+      "search_work_items",
+      "send_role_message",
       "submit_for_review",
+      "submit_review_verdict",
+      "update_work_item",
     ]);
 
     const readyRes = await callMcp(

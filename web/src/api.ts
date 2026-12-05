@@ -6,6 +6,7 @@ export const WorkItemStatusSchema = z.enum([
   "ready",
   "leased",
   "in_progress",
+  "awaiting_external",
   "in_review",
   "changes_requested",
   "awaiting_human_approval",
@@ -44,6 +45,19 @@ export type ReviewVerdict = z.infer<typeof ReviewVerdictSchema>;
 
 export const ReviewSeveritySchema = z.enum(["info", "warning", "error", "critical"]);
 export type ReviewSeverity = z.infer<typeof ReviewSeveritySchema>;
+
+export const ReviewGateVerdictSchema = z.enum(["pass", "block", "error"]);
+export type ReviewGateVerdict = z.infer<typeof ReviewGateVerdictSchema>;
+
+export const ExternalWaitInfoSchema = z.object({
+  externalRef: z.string(),
+  checkCommand: z.string(),
+  remainingWork: z.string(),
+  gitHeadSha: z.string().nullable(),
+  pausedAt: z.string(),
+  actorId: z.string(),
+});
+export type ExternalWaitInfo = z.infer<typeof ExternalWaitInfoSchema>;
 
 export const WorkItemBudgetSchema = z.object({
   maxAttempts: z.number(),
@@ -89,6 +103,9 @@ export const WorkItemRecordSchema = z.object({
   priority: z.number(),
   targetRepoId: z.string().nullable(),
   labels: z.array(z.string()),
+  lane: z.string().nullable().optional().default(null),
+  isBrief: z.boolean().optional().default(false),
+  externalWait: ExternalWaitInfoSchema.nullable().optional().default(null),
   budget: WorkItemBudgetSchema,
   attemptsUsed: z.number(),
   fixRoundsUsed: z.number(),
@@ -141,6 +158,8 @@ export const ReviewFindingSchema = z.object({
   workItemId: z.string(),
   actorId: z.string(),
   verdict: ReviewVerdictSchema,
+  verdictId: z.string().nullable().optional(),
+  ruleName: z.string().nullable().optional(),
   filePath: z.string().nullable(),
   lineNumber: z.number().nullable(),
   severity: ReviewSeveritySchema,
@@ -149,6 +168,40 @@ export const ReviewFindingSchema = z.object({
   createdAt: z.string(),
 });
 export type ReviewFinding = z.infer<typeof ReviewFindingSchema>;
+
+export const ReviewVerdictRecordSchema = z.object({
+  id: z.string(),
+  workItemId: z.string(),
+  actorId: z.string(),
+  focus: z.string(),
+  isAdvisory: z.boolean(),
+  verdict: ReviewGateVerdictSchema,
+  reviewedSha: z.string(),
+  baseSha: z.string().nullable(),
+  frozenDefaultSha: z.string().nullable(),
+  provider: z.string().nullable(),
+  model: z.string().nullable(),
+  summary: z.string(),
+  errorMessage: z.string().nullable(),
+  createdAt: z.string(),
+});
+export type ReviewVerdictRecord = z.infer<typeof ReviewVerdictRecordSchema>;
+
+export const WorkItemMediaRecordSchema = z.object({
+  id: z.string(),
+  workItemId: z.string(),
+  actorId: z.string(),
+  label: z.string(),
+  pairGroup: z.string().nullable(),
+  pairRole: z.enum(["before", "after"]).nullable(),
+  r2Key: z.string(),
+  url: z.string(),
+  contentType: z.string(),
+  byteSize: z.number(),
+  sha256: z.string(),
+  createdAt: z.string(),
+});
+export type WorkItemMediaRecord = z.infer<typeof WorkItemMediaRecordSchema>;
 
 export const ApprovalGateRecordSchema = z.object({
   id: z.string(),
@@ -318,6 +371,18 @@ export const WorkItemDetailSchema = z.object({
   blockedItems: z.array(DepSummarySchema),
   pullRequests: z.array(PullRequestLinkRecordSchema),
   reviewFindings: z.array(ReviewFindingSchema),
+  reviewVerdicts: z.array(ReviewVerdictRecordSchema).optional().default([]),
+  lastReviewedSha: z.string().nullable().optional().default(null),
+  openBlockers: z
+    .array(
+      ReviewFindingSchema.extend({
+        workItemId: z.string().optional(),
+        isResolved: z.boolean().optional(),
+      })
+    )
+    .optional()
+    .default([]),
+  media: z.array(WorkItemMediaRecordSchema).optional().default([]),
   approvalGates: z.array(ApprovalGateRecordSchema),
   artifactUris: z.array(
     z.object({
@@ -479,6 +544,8 @@ export interface CreateWorkItemPayload {
   priority: number;
   targetRepoId: string | null;
   labels: string[];
+  lane?: string | null;
+  isBrief?: boolean;
   blockerIds: string[];
   budget?: Partial<WorkItemBudget>;
 }
@@ -572,6 +639,25 @@ export async function resetQuarantine(
       body: JSON.stringify({
         budgetOverride,
       }),
+    }
+  );
+}
+
+const ResumeFromExternalResponseSchema = z.object({
+  status: WorkItemStatusSchema,
+});
+
+export async function resumeFromExternal(
+  workItemId: string,
+  input?: { outcome?: string; reason?: string }
+): Promise<{ status: WorkItemStatus }> {
+  return requestJson(
+    `/api/v1/work-items/${encodeURIComponent(workItemId)}/resume-external`,
+    ResumeFromExternalResponseSchema,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input ?? {}),
     }
   );
 }

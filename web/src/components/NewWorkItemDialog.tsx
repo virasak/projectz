@@ -77,6 +77,8 @@ export function NewWorkItemDialog({
   const [priority, setPriority] = useState(1);
   const [status, setStatus] = useState<"ready" | "backlog">("ready");
   const [targetRepoId, setTargetRepoId] = useState<string>("");
+  const [lane, setLane] = useState("");
+  const [isBrief, setIsBrief] = useState(false);
   const [labelsText, setLabelsText] = useState("");
   const [specMarkdown, setSpecMarkdown] = useState("");
   const [criteriaText, setCriteriaText] = useState("");
@@ -97,6 +99,8 @@ export function NewWorkItemDialog({
     setPriority(1);
     setStatus("ready");
     setTargetRepoId("");
+    setLane("");
+    setIsBrief(false);
     setLabelsText("");
     setSpecMarkdown("");
     setCriteriaText("");
@@ -158,6 +162,8 @@ export function NewWorkItemDialog({
         priority,
         targetRepoId: targetRepoId || null,
         labels,
+        lane: lane.trim() || null,
+        isBrief,
         blockerIds: selectedBlockers,
         budget: Object.keys(budget).length > 0 ? budget : undefined,
       });
@@ -297,6 +303,15 @@ export function NewWorkItemDialog({
         </Field>
 
         <div className="form-grid">
+          <Field name="lane">
+            <FieldLabel>Lane (optional)</FieldLabel>
+            <TextInput
+              type="text"
+              value={lane}
+              onValueChange={setLane}
+              placeholder="product, platform, backend"
+            />
+          </Field>
           <Field name="labels">
             <FieldLabel>Labels (comma-separated)</FieldLabel>
             <TextInput
@@ -327,6 +342,14 @@ export function NewWorkItemDialog({
             />
           </Field>
         </div>
+
+        <CheckboxRow
+          name="isBrief"
+          checked={isBrief}
+          onCheckedChange={setIsBrief}
+        >
+          Lightweight brief
+        </CheckboxRow>
 
         {existingItems.length > 0 ? (
           <FieldSet>
