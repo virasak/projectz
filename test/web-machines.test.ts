@@ -1,18 +1,32 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createActor, fromCallback, fromPromise, waitFor } from "xstate";
-import type {
-  AuthenticatedActor,
-  ProjectBoard,
-  ProjectDag,
-  ProjectInbox,
-  ProjectRecord,
-  ProjectRepositoryRecord,
-  ProjectTelemetry,
-  WorkItemBudget,
-  WorkItemDetail,
-  WorkItemRecord,
+import {
+  ApiError,
+  updateWorkItem,
+  WorkItemDetailSchema,
+  type AuthenticatedActor,
+  type ProjectBoard,
+  type ProjectDag,
+  type ProjectInbox,
+  type ProjectRecord,
+  type ProjectRepositoryRecord,
+  type ProjectTelemetry,
+  type UpdateWorkItemPayload,
+  type VerificationPacket,
+  type WorkItemBudget,
+  type WorkItemDetail,
+  type WorkItemRecord,
 } from "../web/src/api";
 import type { WorkItemStatus } from "../src/domain/types";
+import { MarkdownView } from "../web/src/components/MarkdownView";
+import { copyTextToClipboard } from "../web/src/lib/clipboard";
+import {
+  ticketPageMachine,
+  type TicketBundleOutput,
+  type TicketPageEmittedEvent,
+} from "../web/src/machines/ticketPageMachine";
 import {
   workItemDialogMachine,
   type WorkItemDialogEmittedEvent,
@@ -25,6 +39,13 @@ import {
   type SeedDemoOutput,
   type WorkspaceMachineEmittedEvent,
 } from "../web/src/machines/workspaceMachine";
+import {
+  buildTicketPath,
+  buildTicketPermalink,
+  buildWorkspaceUrl,
+  isPlainLeftClick,
+  parseLocation,
+} from "../web/src/router";
 
 function emptyStatusCounts(
   overrides?: Partial<Record<WorkItemStatus, number>>
@@ -168,6 +189,9 @@ function makeWorkItemDetail(overrides?: Partial<WorkItemDetail>): WorkItemDetail
   return {
     workItem,
     project,
+    parent: null,
+    children: [],
+    targetRepo: null,
     checkpoints: [],
     blockers: [],
     blockedItems: [],
@@ -178,6 +202,8 @@ function makeWorkItemDetail(overrides?: Partial<WorkItemDetail>): WorkItemDetail
     openBlockers: [],
     media: [],
     approvalGates: [],
+    events: [],
+    roleMessages: [],
     artifactUris: [],
     ...overrides,
   };
@@ -412,6 +438,58 @@ describe("workspaceMachine", () => {
         "Seeded CORE demo project with 8 DAG work items, approval gate, R2 verification packet, and quarantined incident.",
     });
   });
+
+  it("applies initialTab and initialProjectKey by key, id, or fallback on boot", async () => {
+    const proj1 = makeProject({ id: "proj-1", key: "CORE" });
+    const proj2 = makeProject({ id: "proj-2", key: "INFRA" });
+
+    const makeTestMachine = () =>
+      workspaceMachine.provide({
+        actors: {
+          bootWorkspace: fromPromise(async (): Promise<BootWorkspaceOutput> => ({
+            devMode: false,
+            actor: makeActorUser(),
+            projects: [proj1, proj2],
+          })),
+          loadProjectData: fromPromise(
+            async ({ input }: { input: { projectId: string } }): Promise<ProjectDataOutput> =>
+              makeProjectData(input.projectId === proj2.id ? proj2 : proj1)
+          ),
+          seedDemoProject: fromPromise(async (): Promise<SeedDemoOutput> => ({
+            seedRes: { ok: true, seeded: false, projectId: proj1.id },
+            projects: [proj1, proj2],
+          })),
+          projectSocket: fromCallback(() => () => {}),
+        },
+      });
+
+    const byKeyActor = createActor(makeTestMachine(), {
+      input: { initialTab: "inbox", initialProjectKey: "infra" },
+    }).start();
+    const byKeySnap = await waitFor(byKeyActor, (s) =>
+      s.matches({ workspace: { ready: "idle" } })
+    );
+    expect(byKeySnap.context.activeTab).toBe("inbox");
+    expect(byKeySnap.context.selectedProjectId).toBe(proj2.id);
+
+    const byIdActor = createActor(makeTestMachine(), {
+      input: { initialTab: "dag", initialProjectKey: "proj-2" },
+    }).start();
+    const byIdSnap = await waitFor(byIdActor, (s) =>
+      s.matches({ workspace: { ready: "idle" } })
+    );
+    expect(byIdSnap.context.activeTab).toBe("dag");
+    expect(byIdSnap.context.selectedProjectId).toBe(proj2.id);
+
+    const fallbackActor = createActor(makeTestMachine(), {
+      input: { initialProjectKey: "MISSING" },
+    }).start();
+    const fallbackSnap = await waitFor(fallbackActor, (s) =>
+      s.matches({ workspace: { ready: "idle" } })
+    );
+    expect(fallbackSnap.context.activeTab).toBe("board");
+    expect(fallbackSnap.context.selectedProjectId).toBe(proj1.id);
+  });
 });
 
 describe("workItemDialogMachine", () => {
@@ -593,5 +671,511 @@ describe("workItemDialogMachine", () => {
     expect(snap.context.detail).toBeNull();
     expect(snap.context.error).toBeNull();
     expect(snap.context.decisionNote).toBe("");
+  });
+});
+
+describe("router", () => {
+  it("parses ticket and workspace routes and builds canonical URLs", () => {
+    expect(parseLocation("/tickets/CORE-42", "")).toEqual({
+      kind: "ticket",
+      idOrKey: "CORE-42",
+    });
+    expect(parseLocation("/tickets/CORE%2042/", "?tab=inbox")).toEqual({
+      kind: "ticket",
+      idOrKey: "CORE 42",
+    });
+    expect(parseLocation("/tickets/%E0%A4%A", "")).toEqual({
+      kind: "ticket",
+      idOrKey: "%E0%A4%A",
+    });
+    expect(parseLocation("/", "?project=%20CORE%20&tab=dag")).toEqual({
+      kind: "workspace",
+      projectKey: "CORE",
+      tab: "dag",
+    });
+    expect(parseLocation("/", "?project=&tab=invalid")).toEqual({
+      kind: "workspace",
+      projectKey: null,
+      tab: null,
+    });
+
+    expect(buildTicketPath("CORE 1")).toBe("/tickets/CORE%201");
+    expect(buildTicketPermalink("CORE-1", "https://pm.example.com///")).toBe(
+      "https://pm.example.com/tickets/CORE-1"
+    );
+    expect(buildTicketPermalink("CORE-1", "")).toBe("/tickets/CORE-1");
+    expect(buildWorkspaceUrl({ projectKey: "CORE", tab: "inbox" })).toBe(
+      "/?project=CORE&tab=inbox"
+    );
+    expect(buildWorkspaceUrl({ projectKey: "  ", tab: null })).toBe("/");
+
+    expect(
+      isPlainLeftClick({
+        button: 0,
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+      })
+    ).toBe(true);
+    expect(
+      isPlainLeftClick({
+        button: 0,
+        metaKey: true,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+      })
+    ).toBe(false);
+    expect(
+      isPlainLeftClick({
+        button: 1,
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+      })
+    ).toBe(false);
+  });
+});
+
+describe("clipboard", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("uses navigator.clipboard.writeText when available", async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+
+    await expect(copyTextToClipboard("https://pm.example.com/tickets/CORE-1")).resolves.toBe(true);
+    expect(writeText).toHaveBeenCalledWith("https://pm.example.com/tickets/CORE-1");
+  });
+
+  it("falls back to temporary off-screen textarea and execCommand when clipboard API fails", async () => {
+    vi.stubGlobal("navigator", {
+      clipboard: {
+        writeText: vi.fn(async () => {
+          throw new Error("denied");
+        }),
+      },
+    });
+
+    const appendChild = vi.fn();
+    const remove = vi.fn();
+    const select = vi.fn();
+    const fakeTextarea = {
+      value: "",
+      style: {} as Record<string, string>,
+      setAttribute: vi.fn(),
+      select,
+      remove,
+    };
+    const execCommand = vi.fn(() => true);
+
+    vi.stubGlobal("document", {
+      activeElement: null,
+      body: { appendChild },
+      createElement: vi.fn(() => fakeTextarea),
+      execCommand,
+    });
+
+    await expect(copyTextToClipboard("CORE-1")).resolves.toBe(true);
+    expect(fakeTextarea.value).toBe("CORE-1");
+    expect(fakeTextarea.style.position).toBe("fixed");
+    expect(fakeTextarea.style.opacity).toBe("0");
+    expect(fakeTextarea.style.pointerEvents).toBe("none");
+    expect(appendChild).toHaveBeenCalledWith(fakeTextarea);
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(execCommand).toHaveBeenCalledWith("copy");
+    expect(remove).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("api extensions", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("keeps legacy WorkItemDetail fixtures valid and parses updateWorkItem responses", async () => {
+    const project = makeProject();
+    const workItem = makeWorkItem();
+    const parsedLegacy = WorkItemDetailSchema.parse({
+      workItem,
+      project,
+      checkpoints: [],
+      blockers: [],
+      blockedItems: [],
+      pullRequests: [],
+      reviewFindings: [],
+      approvalGates: [],
+      artifactUris: [],
+    });
+
+    expect(parsedLegacy.parent).toBeNull();
+    expect(parsedLegacy.children).toEqual([]);
+    expect(parsedLegacy.targetRepo).toBeNull();
+    expect(parsedLegacy.events).toEqual([]);
+    expect(parsedLegacy.roleMessages).toEqual([]);
+
+    const updatedItem = makeWorkItem({ title: "Updated title", priority: 0 });
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ workItem: updatedItem, permalink: "/tickets/CORE-1" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+
+    const res = await updateWorkItem("CORE-1", { title: "Updated title", priority: 0 });
+    expect(res).toEqual(updatedItem);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/work-items/CORE-1",
+      expect.objectContaining({
+        method: "PATCH",
+      })
+    );
+  });
+});
+
+describe("MarkdownView", () => {
+  it("renders headings, lists, task items, tables, code blocks, and safe links without HTML injection", () => {
+    const md = [
+      "# Top Heading",
+      "",
+      "Paragraph with **bold**, *italic*, `work_item_id`, and [internal](/tickets/CORE-1) plus [external](https://example.com) and [mail](mailto:ops@example.com).",
+      "",
+      "Unsafe [xss](javascript:alert(1)) and [img](data:text/html,hi) and [proto](//evil.com).",
+      "",
+      "> Quoted **text**",
+      "",
+      "---",
+      "",
+      "- [x] Done task",
+      "- [ ] Open task",
+      "",
+      "1. First step",
+      "2. Second step",
+      "",
+      "| Name | Status |",
+      "| --- | ---: |",
+      "| CORE-1 | Ready |",
+      "",
+      "```ts",
+      "const x = '<script>alert(1)</script>';",
+      "```",
+    ].join("\n");
+
+    const html = renderToStaticMarkup(createElement(MarkdownView, { markdown: md }));
+
+    expect(html).not.toContain("<h1");
+    expect(html).toContain("<h2>Top Heading</h2>");
+    expect(html).toContain("<strong>bold</strong>");
+    expect(html).toContain("<em>italic</em>");
+    expect(html).toContain("<code>work_item_id</code>");
+    expect(html).toContain('<a href="/tickets/CORE-1">internal</a>');
+    expect(html).toContain(
+      '<a href="https://example.com" target="_blank" rel="noopener noreferrer">external</a>'
+    );
+    expect(html).toContain('<a href="mailto:ops@example.com">mail</a>');
+    expect(html).not.toContain("javascript:");
+    expect(html).not.toContain("data:text/html");
+    expect(html).not.toContain("//evil.com");
+    expect(html).toContain("<blockquote><p>Quoted <strong>text</strong></p></blockquote>");
+    expect(html).toContain("<hr/>");
+    expect(html).toContain('type="checkbox"');
+    expect(html).toContain("checked");
+    expect(html).toContain("<ol>");
+    expect(html).toContain("<table");
+    expect(html).toContain("text-align:right");
+    expect(html).toContain('<code class="language-ts">const x = &#x27;&lt;script&gt;');
+  });
+});
+
+describe("ticketPageMachine", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function makePacket(): VerificationPacket {
+    return {
+      workItemId: "wi-1",
+      itemKey: "CORE-1",
+      actorId: "builder-1",
+      fencingToken: 1,
+      summary: "All tests pass",
+      testsRun: [{ command: "npm test", passed: true }],
+      filesChanged: ["web/src/router.ts"],
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+  }
+
+  it("loads ticket bundle, handles packet failure gracefully, and transitions on 404 or error", async () => {
+    const detail = makeWorkItemDetail({
+      pullRequests: [
+        {
+          id: "pr-1",
+          workItemId: "wi-1",
+          repoId: "repo-1",
+          prNumber: 7,
+          prUrl: "https://github.com/acme/projectz/pull/7",
+          branchName: "feat/core-1",
+          headSha: "abc123",
+          prState: "open",
+          ciStatus: "success",
+          verificationR2Key: "artifacts/wi-1/verification-1.json",
+          lastSyncedAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+    });
+
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(detail), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { code: "NOT_FOUND", message: "Missing packet" } }), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+
+    const emitted: TicketPageEmittedEvent[] = [];
+    const actor = createActor(ticketPageMachine);
+    actor.on("LOADED", (e) => emitted.push(e));
+    actor.on("NOTIFY_ERROR", (e) => emitted.push(e));
+    actor.start();
+
+    actor.send({ type: "LOAD", idOrKey: "CORE-1" });
+    const readySnap = await waitFor(actor, (s) => s.matches("ready"));
+
+    expect(readySnap.context.detail).toEqual(detail);
+    expect(readySnap.context.packetEntry).toEqual({
+      key: "artifacts/wi-1/verification-1.json",
+      packet: null,
+      error: "Missing packet",
+    });
+    expect(readySnap.context.maxTurnsInput).toBe("45");
+    expect(readySnap.context.maxCostInput).toBe("5.00");
+    expect(emitted).toContainEqual({ type: "LOADED", detail });
+
+    const missingMachine = ticketPageMachine.provide({
+      actors: {
+        fetchTicketBundle: fromPromise(async (): Promise<TicketBundleOutput> => {
+          throw new ApiError(404, "NOT_FOUND", "Ticket not found");
+        }),
+      },
+    });
+    const missingActor = createActor(missingMachine).start();
+    missingActor.send({ type: "LOAD", idOrKey: "CORE-404" });
+    const notFoundSnap = await waitFor(missingActor, (s) => s.matches("notFound"));
+    expect(notFoundSnap.context.detail).toBeNull();
+    expect(notFoundSnap.context.packetEntry).toBeNull();
+    expect(notFoundSnap.context.error).toBe("Ticket not found");
+
+    const errorEmitted: TicketPageEmittedEvent[] = [];
+    const errorMachine = ticketPageMachine.provide({
+      actors: {
+        fetchTicketBundle: fromPromise(async (): Promise<TicketBundleOutput> => {
+          throw new ApiError(500, "SERVER_ERROR", "Database down");
+        }),
+      },
+    });
+    const errorActor = createActor(errorMachine);
+    errorActor.on("NOTIFY_ERROR", (e) => errorEmitted.push(e));
+    errorActor.start();
+    errorActor.send({ type: "LOAD", idOrKey: "CORE-1" });
+    const errorSnap = await waitFor(errorActor, (s) => s.matches("error"));
+    expect(errorSnap.context.error).toBe("Database down");
+    expect(errorEmitted).toContainEqual({
+      type: "NOTIFY_ERROR",
+      title: "Failed to load work item",
+      description: "Database down",
+    });
+  });
+
+  it("handles SAVE_CONTENT, SAVE_METADATA, DECIDE_GATE, RESET_QUARANTINE, RESUME_EXTERNAL, LOAD switch, and REFRESH", async () => {
+    const packet = makePacket();
+    let fetchCount = 0;
+    const detail1 = makeWorkItemDetail();
+    const detail2 = makeWorkItemDetail({
+      workItem: makeWorkItem({ id: "wi-2", itemKey: "CORE-2", title: "Second ticket" }),
+    });
+
+    const fetchTicketBundle = vi.fn(
+      async ({ input }: { input: { idOrKey: string } }): Promise<TicketBundleOutput> => {
+        fetchCount += 1;
+        return {
+          detail: input.idOrKey === "CORE-2" ? detail2 : detail1,
+          packetEntry: { key: "artifacts/wi-1/verification-1.json", packet, error: null },
+        };
+      }
+    );
+    const updateWorkItemMock = vi.fn(
+      async ({
+        input,
+      }: {
+        input: { workItemId: string; patch: UpdateWorkItemPayload };
+      }): Promise<WorkItemRecord> =>
+        makeWorkItem({
+          id: input.workItemId,
+          itemKey: "CORE-1",
+          title: input.patch.title ?? "Implement statechart verification",
+        })
+    );
+    const decideGateMock = vi.fn(
+      async ({
+        input,
+      }: {
+        input: { gateId: string; decision: "approved" | "rejected"; decisionNote: string };
+      }) => ({ decision: input.decision })
+    );
+    const resetQuarantineMock = vi.fn(
+      async (_arg: {
+        input: { workItemId: string; budgetOverride?: Partial<WorkItemBudget> };
+      }): Promise<unknown> => ({ ok: true })
+    );
+    const resumeExternalMock = vi.fn(
+      async (_arg: { input: { workItemId: string } }): Promise<unknown> => ({ ok: true })
+    );
+
+    const machine = ticketPageMachine.provide({
+      actors: {
+        fetchTicketBundle: fromPromise(fetchTicketBundle),
+        updateWorkItem: fromPromise(updateWorkItemMock),
+        decideGate: fromPromise(decideGateMock),
+        resetQuarantine: fromPromise(resetQuarantineMock),
+        resumeExternal: fromPromise(resumeExternalMock),
+      },
+    });
+
+    const emitted: TicketPageEmittedEvent[] = [];
+    const actor = createActor(machine);
+    actor.on("MUTATED", (e) => emitted.push(e));
+    actor.on("NOTIFY_ERROR", (e) => emitted.push(e));
+    actor.start();
+
+    actor.send({ type: "LOAD", idOrKey: "CORE-1" });
+    await waitFor(actor, (s) => s.matches("ready") && fetchCount === 1);
+
+    actor.send({
+      type: "SAVE_CONTENT",
+      title: "New Title",
+      specMarkdown: "Updated spec",
+      acceptanceCriteria: ["Criterion 1"],
+    });
+    await waitFor(actor, (s) => s.matches("ready") && fetchCount === 2);
+    expect(updateWorkItemMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: {
+          workItemId: "wi-1",
+          patch: {
+            title: "New Title",
+            specMarkdown: "Updated spec",
+            acceptanceCriteria: ["Criterion 1"],
+          },
+        },
+      })
+    );
+
+    actor.send({ type: "SAVE_METADATA", patch: { priority: 0, lane: "frontend" } });
+    await waitFor(actor, (s) => s.matches("ready") && fetchCount === 3);
+    expect(updateWorkItemMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: {
+          workItemId: "wi-1",
+          patch: { priority: 0, lane: "frontend" },
+        },
+      })
+    );
+
+    actor.send({ type: "SET_DECISION_NOTE", value: "LGTM" });
+    actor.send({ type: "DECIDE_GATE", gateId: "gate-1", decision: "approved" });
+    await waitFor(actor, (s) => s.matches("ready") && fetchCount === 4);
+    expect(decideGateMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: { gateId: "gate-1", decision: "approved", decisionNote: "LGTM" },
+      })
+    );
+    expect(actor.getSnapshot().context.decisionNote).toBe("");
+
+    actor.send({ type: "SET_MAX_TURNS", value: "60" });
+    actor.send({ type: "SET_MAX_COST", value: "10.00" });
+    actor.send({ type: "RESET_QUARANTINE" });
+    await waitFor(actor, (s) => s.matches("ready") && fetchCount === 5);
+    expect(resetQuarantineMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: {
+          workItemId: "wi-1",
+          budgetOverride: { maxAgentTurns: 60, maxCostUsd: 10 },
+        },
+      })
+    );
+
+    actor.send({ type: "RESUME_EXTERNAL" });
+    await waitFor(actor, (s) => s.matches("ready") && fetchCount === 6);
+    expect(resumeExternalMock).toHaveBeenCalledWith(
+      expect.objectContaining({ input: { workItemId: "wi-1" } })
+    );
+
+    expect(emitted.filter((e) => e.type === "MUTATED")).toHaveLength(5);
+
+    actor.send({ type: "REFRESH", idOrKey: "CORE-1" });
+    expect(actor.getSnapshot().matches("loading")).toBe(true);
+    expect(actor.getSnapshot().context.detail).toEqual(detail1);
+    await waitFor(actor, (s) => s.matches("ready") && fetchCount === 7);
+
+    actor.send({ type: "LOAD", idOrKey: "CORE-2" });
+    expect(actor.getSnapshot().matches("loading")).toBe(true);
+    expect(actor.getSnapshot().context.detail).toBeNull();
+    expect(actor.getSnapshot().context.packetEntry).toBeNull();
+    const secondSnap = await waitFor(actor, (s) => s.matches("ready") && fetchCount === 8);
+    expect(secondSnap.context.detail).toEqual(detail2);
+  });
+
+  it("returns to ready with error and NOTIFY_ERROR when a mutation fails, and allows LOAD retry from notFound", async () => {
+    const detail = makeWorkItemDetail();
+    let should404 = true;
+
+    const machine = ticketPageMachine.provide({
+      actors: {
+        fetchTicketBundle: fromPromise(async (): Promise<TicketBundleOutput> => {
+          if (should404) {
+            throw new ApiError(404, "NOT_FOUND", "Missing ticket");
+          }
+          return { detail, packetEntry: null };
+        }),
+        updateWorkItem: fromPromise(async (): Promise<WorkItemRecord> => {
+          throw new ApiError(409, "CONFLICT", "Invalid transition");
+        }),
+      },
+    });
+
+    const emitted: TicketPageEmittedEvent[] = [];
+    const actor = createActor(machine);
+    actor.on("NOTIFY_ERROR", (e) => emitted.push(e));
+    actor.start();
+
+    actor.send({ type: "LOAD", idOrKey: "CORE-1" });
+    await waitFor(actor, (s) => s.matches("notFound"));
+
+    should404 = false;
+    actor.send({ type: "LOAD", idOrKey: "CORE-1" });
+    await waitFor(actor, (s) => s.matches("ready"));
+
+    actor.send({ type: "SAVE_METADATA", patch: { status: "done" } });
+    const readyAfterErr = await waitFor(
+      actor,
+      (s) => s.matches("ready") && s.context.error === "Invalid transition"
+    );
+    expect(readyAfterErr.context.detail).toEqual(detail);
+    expect(emitted).toContainEqual({
+      type: "NOTIFY_ERROR",
+      title: "Update failed",
+      description: "Invalid transition",
+    });
   });
 });

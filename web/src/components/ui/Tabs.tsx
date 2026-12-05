@@ -15,7 +15,7 @@ export interface TabNavItem<T extends string> {
 }
 
 export interface TabsProps<T extends string> {
-  value: T;
+  value: T | null;
   onValueChange: (value: T) => void;
   className?: string;
   children: ReactNode;

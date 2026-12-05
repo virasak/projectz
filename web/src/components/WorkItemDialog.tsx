@@ -1,7 +1,9 @@
 import { useActorRef, useSelector } from "@xstate/react";
 import { useEffect, useRef, useState } from "react";
 import { getTrustBoundaryMatches, type ReviewFinding } from "../api";
+import { copyTextToClipboard } from "../lib/clipboard";
 import { workItemDialogMachine } from "../machines/workItemDialogMachine";
+import { buildTicketPath, buildTicketPermalink, isPlainLeftClick } from "../router";
 import { StatechartInspector } from "./StatechartInspector";
 import {
   BudgetMeter,
@@ -19,6 +21,7 @@ interface WorkItemDialogProps {
   refreshNonce: number;
   onClose: () => void;
   onSelectWorkItem: (id: string) => void;
+  onOpenFullPage?: (itemKey: string) => void;
   onMutated: (message: string) => Promise<void> | void;
 }
 
@@ -27,6 +30,7 @@ export function WorkItemDialog({
   refreshNonce,
   onClose,
   onSelectWorkItem,
+  onOpenFullPage,
   onMutated,
 }: WorkItemDialogProps) {
   const actorRef = useActorRef(workItemDialogMachine);
@@ -89,6 +93,21 @@ export function WorkItemDialog({
   }, [workItemId, leaseExpiresAt]);
 
   const item = detail?.workItem ?? null;
+
+  const handleCopyLink = async () => {
+    if (!item) {
+      return;
+    }
+    const url = detail?.permalink || buildTicketPermalink(item.itemKey);
+    const copied = await copyTextToClipboard(url);
+    if (copied) {
+      toast.success("Permanent link copied", { description: url });
+    } else {
+      toast.error("Failed to copy link", {
+        description: "Clipboard access was denied.",
+      });
+    }
+  };
   const pendingGates = detail?.approvalGates.filter((g) => g.status === "pending") ?? [];
   const verdictIds = new Set(detail?.reviewVerdicts.map((v) => v.id) ?? []);
   const findingsByVerdictId = new Map<string, ReviewFinding[]>();
@@ -127,7 +146,34 @@ export function WorkItemDialog({
           </div>
         ) : undefined
       }
-      footer={<DialogClose>Close</DialogClose>}
+      footer={
+        <>
+          {item ? (
+            <>
+              <Button type="button" onClick={() => void handleCopyLink()}>
+                Copy link
+              </Button>
+              <Button
+                render={
+                  <a
+                    href={buildTicketPath(item.itemKey)}
+                    onClick={(e) => {
+                      if (isPlainLeftClick(e) && onOpenFullPage) {
+                        e.preventDefault();
+                        onClose();
+                        onOpenFullPage(item.itemKey);
+                      }
+                    }}
+                  />
+                }
+              >
+                Open full page
+              </Button>
+            </>
+          ) : null}
+          <DialogClose>Close</DialogClose>
+        </>
+      }
     >
       {loading && !detail ? <p>Loading work item context…</p> : null}
       {error ? (

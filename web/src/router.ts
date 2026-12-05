@@ -1,0 +1,85 @@
+import type { ActiveTab } from "./machines/workspaceMachine";
+
+export type AppRoute =
+  | { kind: "workspace"; projectKey: string | null; tab: ActiveTab | null }
+  | { kind: "ticket"; idOrKey: string };
+
+const TICKET_PATH_RE = /^\/tickets\/([^/]+)\/?$/;
+
+function parseTab(value: string | null): ActiveTab | null {
+  switch (value) {
+    case "board":
+    case "dag":
+    case "inbox":
+    case "telemetry":
+      return value;
+    default:
+      return null;
+  }
+}
+
+export function parseLocation(pathname: string, search: string): AppRoute {
+  const match = TICKET_PATH_RE.exec(pathname);
+  const rawSegment = match?.[1];
+  if (rawSegment !== undefined) {
+    let idOrKey = rawSegment;
+    try {
+      idOrKey = decodeURIComponent(rawSegment);
+    } catch {
+      idOrKey = rawSegment;
+    }
+    return { kind: "ticket", idOrKey };
+  }
+
+  const params = new URLSearchParams(search);
+  const rawProject = params.get("project")?.trim() ?? "";
+  const projectKey = rawProject.length > 0 ? rawProject : null;
+  const tab = parseTab(params.get("tab"));
+  return { kind: "workspace", projectKey, tab };
+}
+
+export function buildTicketPath(itemKey: string): string {
+  return `/tickets/${encodeURIComponent(itemKey)}`;
+}
+
+export function buildTicketPermalink(itemKey: string, origin?: string): string {
+  const base =
+    origin !== undefined
+      ? origin.replace(/\/+$/, "")
+      : typeof window !== "undefined"
+        ? window.location.origin
+        : "";
+  return `${base}${buildTicketPath(itemKey)}`;
+}
+
+export function buildWorkspaceUrl(options: {
+  projectKey?: string | null;
+  tab?: ActiveTab | null;
+}): string {
+  const params = new URLSearchParams();
+  const projectKey = options.projectKey?.trim();
+  if (projectKey) {
+    params.set("project", projectKey);
+  }
+  if (options.tab) {
+    params.set("tab", options.tab);
+  }
+  const query = params.toString();
+  return query.length > 0 ? `/?${query}` : "/";
+}
+
+export function isPlainLeftClick(event: {
+  button: number;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+}): boolean {
+  return (
+    event.button === 0 &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.shiftKey &&
+    !event.altKey
+  );
+}
