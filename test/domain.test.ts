@@ -10,6 +10,7 @@ import {
   checkBudgetWarning,
   createSnapshotFromWorkItem,
   explainTransitionRejection,
+  getAllowedUpdateStatuses,
   getAvailableEventSummaries,
   getBudgetHealth,
   getStatePath,
@@ -24,6 +25,7 @@ import {
 } from "../src/domain/state-machine";
 import type { WorkItemBudget, WorkItemStatus } from "../src/domain/types";
 import { generateUlid } from "../src/domain/ulid";
+import { buildWorkItemPermalink } from "../src/lib/urls";
 
 const DEFAULT_BUDGET: WorkItemBudget = {
   maxAttempts: 3,
@@ -218,6 +220,24 @@ describe("domain utilities", () => {
     const truncated = truncateToTokenBudget("x".repeat(200), 50);
     expect(truncated.length).toBeLessThanOrEqual(50);
     expect(truncated).toContain("[truncated]");
+  });
+
+  it("builds work item permalinks with and without APP_BASE_URL", () => {
+    expect(buildWorkItemPermalink({ APP_BASE_URL: "https://pm.example.com" }, "CORE-2")).toBe(
+      "https://pm.example.com/tickets/CORE-2"
+    );
+    expect(buildWorkItemPermalink({ APP_BASE_URL: "https://pm.example.com/" }, "CORE-2")).toBe(
+      "https://pm.example.com/tickets/CORE-2"
+    );
+    expect(buildWorkItemPermalink({ APP_BASE_URL: "  https://pm.example.com///  " }, "CORE-2")).toBe(
+      "https://pm.example.com/tickets/CORE-2"
+    );
+    expect(buildWorkItemPermalink({ APP_BASE_URL: "" }, "CORE-2")).toBe("/tickets/CORE-2");
+    expect(buildWorkItemPermalink({ APP_BASE_URL: "   " }, "CORE-2")).toBe("/tickets/CORE-2");
+    expect(buildWorkItemPermalink({}, "CORE-2")).toBe("/tickets/CORE-2");
+    expect(buildWorkItemPermalink({ APP_BASE_URL: undefined }, "CORE/2")).toBe(
+      "/tickets/CORE%2F2"
+    );
   });
 });
 
@@ -1020,6 +1040,81 @@ describe("workItemMachine", () => {
     // DONE state has empty summaries
     actor.send({ type: "MARK_MERGED" });
     expect(getAvailableEventSummaries(actor.getSnapshot())).toEqual([]);
+  });
+
+  it("computes allowed UPDATE_STATUS targets across lifecycle statuses and lease expiry", () => {
+    const hydrateStatus = (
+      status: WorkItemStatus,
+      lease?: {
+        activeLeaseActorId: string | null;
+        activeFencingToken: number;
+        leaseExpiresAt: number | null;
+      }
+    ) =>
+      createSnapshotFromWorkItem({
+        workItemId: `wi-${status}`,
+        projectId: "proj-1",
+        itemKey: "CORE-1",
+        type: "feature",
+        status,
+        budget: DEFAULT_BUDGET,
+        attemptsUsed: 0,
+        fixRoundsUsed: 0,
+        turnsUsed: 0,
+        costUsdUsed: 0,
+        activeLeaseActorId: lease?.activeLeaseActorId ?? null,
+        activeFencingToken: lease?.activeFencingToken ?? 0,
+        leaseExpiresAt: lease?.leaseExpiresAt ?? null,
+      });
+
+    expect(getAllowedUpdateStatuses(hydrateStatus("backlog"), 10_000)).toEqual([
+      "backlog",
+      "ready",
+      "blocked",
+      "canceled",
+    ]);
+    expect(getAllowedUpdateStatuses(hydrateStatus("ready"), 10_000)).toEqual([
+      "backlog",
+      "ready",
+      "leased",
+      "blocked",
+      "quarantined",
+      "canceled",
+    ]);
+    expect(getAllowedUpdateStatuses(hydrateStatus("blocked"), 10_000)).toEqual([
+      "backlog",
+      "ready",
+      "blocked",
+      "canceled",
+    ]);
+
+    const inProgressSnap = hydrateStatus("in_progress", {
+      activeLeaseActorId: "builder-1",
+      activeFencingToken: 1,
+      leaseExpiresAt: 50_000,
+    });
+    expect(getAllowedUpdateStatuses(inProgressSnap, 49_999)).toEqual([]);
+    expect(getAllowedUpdateStatuses(inProgressSnap, 50_000)).toEqual([
+      "ready",
+      "in_progress",
+      "awaiting_external",
+      "in_review",
+      "awaiting_human_approval",
+      "blocked",
+      "quarantined",
+      "canceled",
+    ]);
+
+    expect(getAllowedUpdateStatuses(hydrateStatus("awaiting_human_approval"), 10_000)).toEqual([
+      "ready",
+      "in_review",
+      "changes_requested",
+      "awaiting_human_approval",
+      "done",
+      "quarantined",
+      "canceled",
+    ]);
+    expect(getAllowedUpdateStatuses(hydrateStatus("done"), 10_000)).toEqual([]);
   });
 });
 

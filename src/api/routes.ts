@@ -30,6 +30,7 @@ import type { AuthenticatedActor } from "../domain/types";
 import { handleGitHubWebhook } from "../github/webhook";
 import { DomainError, parseDomainError } from "../lib/errors";
 import { logError } from "../lib/logger";
+import { buildWorkItemPermalink } from "../lib/urls";
 import { handleMcpRequest } from "../mcp/server";
 import { getArtifactObject, getPublicMediaObject } from "../services/artifacts";
 import {
@@ -52,6 +53,7 @@ import {
   getProjectDag,
   getProjectTelemetry,
   getWorkItemById,
+  getWorkItemByIdOrKey,
   getWorkItemDetail,
   listActors,
   listProjectRepositories,
@@ -334,7 +336,10 @@ export function createApp(): Hono<AppBindings> {
       blockerIds: input.blockerIds,
       createdBy: actor.id,
     });
-    return c.json({ workItem }, 201);
+    return c.json(
+      { workItem, permalink: buildWorkItemPermalink(c.env, workItem.itemKey) },
+      201
+    );
   });
 
   app.get("/api/v1/projects/:projectId/ready-tasks", async (c) => {
@@ -496,10 +501,10 @@ export function createApp(): Hono<AppBindings> {
     requireScope(c.get("actor"), "tasks:write");
     const workItemId = c.req.param("id");
     const input = await parseJsonBody(c.req.raw, UpdateWorkItemInputSchema);
-    const existing = await getWorkItemById(c.env.DB, workItemId);
+    const existing = await getWorkItemByIdOrKey(c.env.DB, workItemId);
     const stub = c.env.PROJECT_COORDINATOR.getByName(existing.projectId);
     const workItem = await stub.updateWorkItem({
-      workItemId,
+      workItemId: existing.id,
       title: input.title,
       specMarkdown: input.specMarkdown,
       acceptanceCriteria: input.acceptanceCriteria,
@@ -509,7 +514,10 @@ export function createApp(): Hono<AppBindings> {
       isBrief: input.isBrief,
       status: input.status,
     });
-    return c.json({ workItem });
+    return c.json({
+      workItem,
+      permalink: buildWorkItemPermalink(c.env, workItem.itemKey),
+    });
   });
 
   app.get("/api/v1/work-items/:id/context", async (c) => {

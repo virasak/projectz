@@ -293,6 +293,7 @@ export const WorkItemSummaryOutputSchema = z.object({
   id: z.string(),
   projectId: z.string(),
   itemKey: z.string(),
+  permalink: z.string(),
   parentId: z.string().nullable(),
   type: WorkItemTypeSchema,
   title: z.string(),
@@ -503,12 +504,14 @@ export const McpRequestHumanApprovalOutputSchema = z.object({
 export const McpCreateSubtaskOutputSchema = z.object({
   id: z.string(),
   itemKey: z.string(),
+  permalink: z.string(),
   status: WorkItemStatusSchema,
 });
 
 export const McpCreateWorkItemOutputSchema = z.object({
   id: z.string(),
   itemKey: z.string(),
+  permalink: z.string(),
   status: WorkItemStatusSchema,
   lane: z.string().nullable(),
   isBrief: z.boolean(),
@@ -621,6 +624,7 @@ export const McpGetBootReportOutputSchema = z.object({
       id: z.string(),
       workItemId: z.string(),
       itemKey: z.string(),
+      permalink: z.string(),
       workItemTitle: z.string(),
       gateType: GateTypeSchema,
       reason: z.string(),
