@@ -1,0 +1,96 @@
+---
+name: verify-projectz
+description: Launch, drive, and capture proof for Agent PM Control Plane (projectz) across its React SPA, REST API, and Streamable HTTP MCP server using isolated local Wrangler state. Use when proving UI flows, API/DO transitions, or MCP tool behavior against a live Worker instance.
+---
+
+# Verify projectz
+
+Agent PM Control Plane serves a React 19 SPA from `web/dist`, a Hono REST API under `/api/v1/*`, a Streamable HTTP MCP endpoint at `/mcp`, hibernatable WebSockets at `/ws/projects/:projectId`, and GitHub webhooks at `/webhooks/github`. The primary user surface is the Web UI backed by Cloudflare D1, SQLite Durable Objects (`ProjectCoordinatorDO`), R2 (`ARTIFACTS_BUCKET`), Queues, and Workflows.
+
+Each verification run uses its own ephemeral TCP port, inspector port, and `--persist-to` directory under `/tmp/projectz-verify-run/<run-id>/`, with `DEV_BYPASS_AUTH=true` injected via `--var`. Never drive port `8787` or `.wrangler/state` from a developer session.
+
+## Launch
+
+Ensure dependencies are installed (`npm ci` if `node_modules/` is missing). If `web/dist/index.html` is absent or `web/src/` changed since the last build, `verify-env.sh start` builds `web/dist` automatically (`npm run build:web`), applies D1 migrations locally to the isolated state directory, and starts `wrangler dev` in its own POSIX session.
+
+```bash
+.agents/skills/verify-projectz/scripts/verify-env.sh start
+```
+
+Pass `--run-id <id>` or `--port <port>` if you want a deterministic run identifier or port. The command prints `RUN_ID`, `BASE_URL`, `PORT`, `INSPECTOR_PORT`, `PID`, `PGID`, `STATE_DIR`, `EVIDENCE_DIR`, and `BUILD_REV`. Startup is ready only after `GET $BASE_URL/api/v1/health` returns `{"ok":true,...}` and `GET $BASE_URL/` returns HTTP `200` containing `Agent PM Control Plane`.
+
+To load the baseline `CORE` demo project (1 repository, 5 actors, 8 work items across `done`, `awaiting_human_approval`, `in_review`, `in_progress`, `leased`, `blocked`, and `quarantined`), run the seed helper or click `Load Demo Data` in the UI.
+
+```bash
+.agents/skills/verify-projectz/scripts/verify-env.sh seed "$RUN_ID"
+```
+
+Always tear down started instances with `verify-env.sh stop "$RUN_ID"`, even after failed runs.
+
+## Doctor
+
+Run the read-only health check before driving any feature and whenever behavior looks unexpected.
+
+```bash
+.agents/skills/verify-projectz/scripts/verify-env.sh doctor "$RUN_ID"
+```
+
+`doctor` verifies seven facts and exits non-zero if any fails.
+
+1. The recorded `PID` is alive.
+2. `lsof` shows `PORT` listening under the run's `PGID` or `PID`.
+3. `GET $BASE_URL/api/v1/health` returns `ok: true` and `service: "agent-pm-control-plane"`.
+4. `GET $BASE_URL/api/v1/config` returns `devMode: true`.
+5. `GET $BASE_URL/api/v1/me` returns `devBypassAuth: true` with `actor.role == "human"`.
+6. `GET $BASE_URL/` returns HTTP `200` with `Agent PM Control Plane` in the HTML body.
+7. `BUILD_REV` matches `git rev-parse --short HEAD` in the repo.
+
+## Drive
+
+Drive the Web UI with `browser_subagent` using ARIA roles and accessible names from the components in `web/src/`.
+
+- **Empty state and seed.** Click button `Load Demo Data`. Wait for `CORE — Agent PM Core` in the `Project` combobox, `Live WS` in the header, and the six Kanban columns on `Execution Board`.
+- **Navigation tabs.** Inside `tablist` `Control plane sections`, switch between tabs `Board`, `Dependency DAG`, `Approval Inbox`, and `Telemetry`.
+- **Board filtering and creation.** Fill the `searchbox` (placeholder `Filter by key, title, agent, or label…`) to filter cards. Click button `New Work Item` to open dialog `Create Work Item`, fill required fields `Title *` and `Specification Markdown *` (plus optional `Acceptance Criteria (one per line)`, `Labels (comma-separated)`, `Type`, `Priority`, `Initial Status`, `Target Repository`), and click `Create Work Item`.
+- **Work item inspection.** Click any card button or table row button to open `WorkItemDialog` showing `Specification`, `Acceptance Criteria`, `Budget Utilization`, `Dependencies`, `Pull Requests`, `Review Findings`, and `Checkpoint Timeline`. Close with button `Close`.
+- **Dependency DAG.** On `Dependency DAG`, pick options in `Blocker (must finish first)` and `Blocked Item`, click `Add Dependency`, and verify the edge appears in `Topological dependency table`. Remove an edge with button `Remove blocker <BLOCKER_KEY> from <BLOCKED_KEY>`.
+- **Approval Inbox.** On `Approval Inbox`, inspect R2 `Verification Packet Summary` and `Commands Executed` tables, fill `Decision Note`, and click `Approve Gate` or `Request Changes`. On quarantined items, edit `New Max Agent Turns` and `New Max Cost USD` and click `Reset Quarantine Budget`.
+- **REST API and MCP.** Drive `/api/v1/*` and `/mcp` with `curl`. Always pass `Accept: application/json, text/event-stream` and `Content-Type: application/json` to `/mcp`, plus `Authorization: Bearer <token>` for scoped actors created via `POST /api/v1/actors`.
+
+## Evidence
+
+Store all proof artifacts under `/tmp/projectz-verify-evidence/<run-id>/` (printed as `EVIDENCE_DIR` by `start`).
+
+- Exercise the real user path (UI dialog, tab action, REST endpoint, or `/mcp` JSON-RPC call), not test-only setters or direct SQLite writes.
+- Capture both the action and the resulting persisted state, including a page reload or a read-only second view (`GET /api/v1/projects/:projectId/board`, `dag`, `inbox`, `telemetry`, or `GET /api/v1/work-items/:id`).
+- Save UI screenshots (`*.png`) alongside JSON/stdout captures (`doctor.txt`, `board-after.json`, `mcp-transcript.txt`).
+- When verifying packaging with `npm run dry-run`, observe that `web/dist` builds and `wrangler deploy --dry-run` succeeds without network publish side effects.
+
+## Cleanup
+
+Tear down the isolated Worker and scratch state directory with `stop`.
+
+```bash
+.agents/skills/verify-projectz/scripts/verify-env.sh stop "$RUN_ID"
+```
+
+`stop` kills only the started process group (`-$PGID`) and `$PID` via `SIGTERM` then `SIGKILL` after 5 seconds. It never kills processes by name (`pkill` or `killall`). It confirms `$PORT` is free, deletes `/tmp/projectz-verify-run/<run-id>`, and preserves `/tmp/projectz-verify-evidence/<run-id>/` untouched.
+
+## Helpers
+
+The executable helper lives at [verify-env.sh](./scripts/verify-env.sh).
+
+- Start an isolated instance. `.agents/skills/verify-projectz/scripts/verify-env.sh start [--run-id <id>] [--port <port>]`
+- Check liveness, port ownership, auth mode, HTML root, and commit match. `.agents/skills/verify-projectz/scripts/verify-env.sh doctor <run-id>`
+- Seed the `CORE` demo dataset. `.agents/skills/verify-projectz/scripts/verify-env.sh seed <run-id>`
+- Stop the started process group and clean scratch state while preserving evidence. `.agents/skills/verify-projectz/scripts/verify-env.sh stop <run-id>`
+
+## Feature map
+
+Read the index first, then follow the matching feature recipe in [features/README.md](./features/README.md).
+
+- [Execution board](./features/execution-board.md) covers demo seeding, live search filtering, work-item creation, dialog inspection, and reload persistence.
+- [Dependency DAG](./features/dependency-dag.md) covers graph rendering, adding blocking edges, cycle rejection alerts, and edge removal.
+- [Approval inbox](./features/approval-inbox.md) covers trust-boundary gate review, R2 verification packet inspection, gate decisions, and quarantine budget resets.
+- [Telemetry dashboard](./features/telemetry-dashboard.md) covers KPI cards, actor role breakdowns, per-item budget tables, and cross-checking REST totals.
+- [MCP agent lifecycle](./features/mcp-agent-lifecycle.md) covers Bearer-token actor creation, `/mcp` Streamable HTTP handshake, task claim, checkpoints, review submission, and actor separation enforcement.

@@ -1,0 +1,35 @@
+# Telemetry dashboard
+
+The Telemetry dashboard aggregates pass rate, fix-round averages, quarantine rate, total spend and turns, per-role actor metrics, and per-item budget utilization.
+
+## Sub-features
+
+- `telemetry-kpis` renders the four top KPI cards (`Pass Rate`, `Avg Fix Rounds`, `Quarantine Rate`, `Total Spend & Turns`).
+- `telemetry-roles` renders the `Actor Role Breakdown` table across human, builder, reviewer, triage, and system roles.
+- `telemetry-items` renders `Per-Item Budget Utilization` meters and links each row to `WorkItemDialog`.
+- `telemetry-api-parity` verifies UI figures match `GET /api/v1/projects/:projectId/telemetry`.
+
+## How to get to it (user POV)
+
+- Click the `Telemetry` tab in `Control plane sections`.
+- Click any work-item button in `Per-Item Budget Utilization` (for example `CORE-8 — Investigate flaky webhook signature retry loop`) to open `WorkItemDialog`.
+
+## Driving it with browser_subagent and curl
+
+Preconditions:
+
+- Isolated instance is running, `doctor` passed, and `CORE` demo data is seeded (`verify-env.sh seed "$RUN_ID"`).
+
+- **Open Telemetry tab.** Click tab `Telemetry`. Confirm heading `Agent Telemetry & Budget Dashboard` and subtitle showing `8 total work items · 2 active lease(s) · 1 pending gate(s) · 2 open PR(s)` (or updated counts if prior mutations ran).
+- **Verify KPI cards.** Read `Pass Rate` (`50.0%` with `1 done · 1 quarantined` on fresh `CORE` seed), `Avg Fix Rounds`, `Quarantine Rate` (`12.5%` with `1 of 8 work item(s)`), and `Total Spend & Turns`.
+- **Verify tables and drill into an item.** Confirm `Actor Role Breakdown` shows rows for `Builder Agent`, `Reviewer Agent`, `Triage Agent`, and `Human`. In `Per-Item Budget Utilization`, click `CORE-8 — Investigate flaky webhook signature retry loop` to open `WorkItemDialog`, confirm `33 / 30` turns and `$2.30 / $2.00` spend match the row, then click `Close`.
+- **Cross-check REST telemetry and capture proof.** Save the verified screenshot to `$EVIDENCE_DIR/telemetry.png` and compare UI numbers against the API payload.
+  ```bash
+  PROJECT_ID=$(curl -fsS "$BASE_URL/api/v1/projects" | jq -r '.projects[0].id')
+  curl -fsS "$BASE_URL/api/v1/projects/$PROJECT_ID/telemetry" | tee "$EVIDENCE_DIR/telemetry-after.json"
+  ```
+
+## Gotchas
+
+- `Pass Rate` uses `done / (done + quarantined + canceled)`, so `CORE` baseline (`1` done, `1` quarantined, `0` canceled) displays `50.0%`, while `Quarantine Rate` divides by `totalWorkItems` (`1 / 8 = 12.5%`).
+- `telemetry-after.json` sums accepted checkpoints and active work-item rows; if you approve gates or reset quarantine beforehand, re-read the baseline counts from `telemetry-after.json` rather than assuming fresh-seed numbers.
