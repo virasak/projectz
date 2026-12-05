@@ -1,4 +1,13 @@
-import { assign, emit, fromCallback, fromPromise, not, setup, type SnapshotFrom } from "xstate";
+import {
+  assign,
+  emit,
+  fromCallback,
+  fromPromise,
+  not,
+  setup,
+  type SnapshotFrom,
+  type StateMachine,
+} from "xstate";
 import {
   BoardEventSchema,
   fetchConfig,
@@ -30,11 +39,17 @@ export interface WorkspaceBanner {
   text: string;
 }
 
+export interface WorkspaceMachineInput {
+  initialTab?: ActiveTab;
+  initialProjectKey?: string | null;
+}
+
 export interface WorkspaceMachineContext {
   devMode: boolean;
   actor: AuthenticatedActor | null;
   projects: ProjectRecord[];
   selectedProjectId: string | null;
+  initialProjectKey?: string | null;
   activeTab: ActiveTab;
   repositories: ProjectRepositoryRecord[];
   board: ProjectBoard | null;
@@ -95,6 +110,77 @@ export interface SeedDemoOutput {
 function getErrorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
+
+function resolveInitialProjectId(
+  projects: readonly ProjectRecord[],
+  initialProjectKey: string | null | undefined
+): string | null {
+  const trimmed = initialProjectKey?.trim();
+  if (trimmed) {
+    const lower = trimmed.toLowerCase();
+    const matched = projects.find((p) => p.key.toLowerCase() === lower || p.id === trimmed);
+    if (matched) {
+      return matched.id;
+    }
+  }
+  return projects[0]?.id ?? null;
+}
+
+function readWorkspaceInput(input: unknown): WorkspaceMachineInput {
+  if (typeof input !== "object" || input === null) {
+    return {};
+  }
+  const initialTab =
+    "initialTab" in input &&
+    (input.initialTab === "board" ||
+      input.initialTab === "dag" ||
+      input.initialTab === "inbox" ||
+      input.initialTab === "telemetry")
+      ? input.initialTab
+      : undefined;
+  const initialProjectKey =
+    "initialProjectKey" in input &&
+    (typeof input.initialProjectKey === "string" || input.initialProjectKey === null)
+      ? input.initialProjectKey
+      : undefined;
+  return { initialTab, initialProjectKey };
+}
+
+type WithInput<TMachine, TInput> = TMachine extends StateMachine<
+  infer TContext,
+  infer TEvent,
+  infer TChildren,
+  infer TActor,
+  infer TAction,
+  infer TGuard,
+  infer TDelay,
+  infer TStateValue,
+  infer TTag,
+  any,
+  infer TOutput,
+  infer TEmitted,
+  infer TStateMeta,
+  infer TStateSchema,
+  infer TTransitionMeta
+>
+  ? StateMachine<
+      TContext,
+      TEvent,
+      TChildren,
+      TActor,
+      TAction,
+      TGuard,
+      TDelay,
+      TStateValue,
+      TTag,
+      TInput,
+      TOutput,
+      TEmitted,
+      TStateMeta,
+      TStateSchema,
+      TTransitionMeta
+    >
+  : never;
 
 const workspaceSetup = setup({
   types: {
@@ -216,26 +302,30 @@ const workspaceSetup = setup({
   },
 });
 
-export const workspaceMachine = workspaceSetup.createMachine({
+const rawWorkspaceMachine = workspaceSetup.createMachine({
   id: "workspace",
   type: "parallel",
-  context: {
-    devMode: false,
-    actor: null,
-    projects: [],
-    selectedProjectId: null,
-    activeTab: "board",
-    repositories: [],
-    board: null,
-    dag: null,
-    inbox: null,
-    telemetry: null,
-    selectedWorkItemId: null,
-    newItemDialogOpen: false,
-    banner: null,
-    refreshNonce: 0,
-    reconnectAttempt: 0,
-    socketConnected: false,
+  context: ({ input }) => {
+    const parsedInput = readWorkspaceInput(input);
+    return {
+      devMode: false,
+      actor: null,
+      projects: [],
+      selectedProjectId: null,
+      initialProjectKey: parsedInput.initialProjectKey ?? null,
+      activeTab: parsedInput.initialTab ?? "board",
+      repositories: [],
+      board: null,
+      dag: null,
+      inbox: null,
+      telemetry: null,
+      selectedWorkItemId: null,
+      newItemDialogOpen: false,
+      banner: null,
+      refreshNonce: 0,
+      reconnectAttempt: 0,
+      socketConnected: false,
+    };
   },
   states: {
     workspace: {
@@ -246,13 +336,18 @@ export const workspaceMachine = workspaceSetup.createMachine({
             src: "bootWorkspace",
             onDone: [
               {
-                guard: ({ event }) => (event.output.projects[0]?.id ?? null) !== null,
+                guard: ({ context, event }) =>
+                  resolveInitialProjectId(event.output.projects, context.initialProjectKey) !==
+                  null,
                 target: "ready.loadingProject",
-                actions: assign(({ event }) => ({
+                actions: assign(({ context, event }) => ({
                   devMode: event.output.devMode,
                   actor: event.output.actor,
                   projects: event.output.projects,
-                  selectedProjectId: event.output.projects[0]?.id ?? null,
+                  selectedProjectId: resolveInitialProjectId(
+                    event.output.projects,
+                    context.initialProjectKey
+                  ),
                 })),
               },
               {
@@ -639,6 +734,11 @@ export const workspaceMachine = workspaceSetup.createMachine({
     },
   },
 });
+
+export const workspaceMachine: WithInput<
+  typeof rawWorkspaceMachine,
+  WorkspaceMachineInput | undefined
+> = rawWorkspaceMachine;
 
 export type WorkspaceSnapshot = SnapshotFrom<typeof workspaceMachine>;
 

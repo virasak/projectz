@@ -50,6 +50,21 @@ export type WorkItemStateMeta = {
   tone: WorkItemStateTone;
 };
 
+export const ALL_WORK_ITEM_STATUSES: readonly WorkItemStatus[] = [
+  "backlog",
+  "ready",
+  "leased",
+  "in_progress",
+  "awaiting_external",
+  "in_review",
+  "changes_requested",
+  "awaiting_human_approval",
+  "blocked",
+  "done",
+  "quarantined",
+  "canceled",
+];
+
 export const WORK_ITEM_STATUS_META: Record<WorkItemStatus, WorkItemStateMeta> = {
   backlog: {
     label: "Backlog",
@@ -2296,4 +2311,13 @@ export function getAvailableEventSummaries(
   }
 
   return summaries;
+}
+
+export function getAllowedUpdateStatuses(
+  snapshot: WorkItemSnapshot,
+  nowMs: number = Date.now()
+): WorkItemStatus[] {
+  return ALL_WORK_ITEM_STATUSES.filter((status) =>
+    snapshot.can({ type: "UPDATE_STATUS", toStatus: status, nowMs })
+  );
 }

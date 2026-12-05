@@ -1,6 +1,19 @@
-import { env, SELF } from "cloudflare:test";
+import { createExecutionContext, env, SELF, waitOnExecutionContext } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { createApp } from "../src/api/routes";
+import {
+  McpClaimTaskOutputSchema,
+  McpCreateSubtaskOutputSchema,
+  McpCreateWorkItemOutputSchema,
+  McpGetBootReportOutputSchema,
+  McpListReadyTasksOutputSchema,
+  McpRequestHumanApprovalOutputSchema,
+  McpSearchWorkItemsOutputSchema,
+  McpTaskContextOutputSchema,
+  McpUpdateWorkItemOutputSchema,
+} from "../src/domain/schemas";
+import { buildWorkItemPermalink } from "../src/lib/urls";
 import { addProjectRepository } from "../src/services/work-items";
 import { applyTestMigrations, callMcp, seedActor, seedProject } from "./helpers";
 
@@ -22,6 +35,21 @@ const ToolCallResultSchema = z.object({
   ),
   structuredContent: z.record(z.string(), z.unknown()).optional(),
 });
+
+async function callMcpTool<T>(
+  name: string,
+  args: Record<string, unknown>,
+  outputSchema: z.ZodType<T>,
+  token: string,
+  id?: number
+): Promise<T> {
+  const res = await callMcp("tools/call", { name, arguments: args }, { token, id });
+  expect(res.status).toBe(200);
+  expect(res.body.error).toBeUndefined();
+  const parsed = ToolCallResultSchema.parse(res.body.result);
+  expect(parsed.isError).not.toBe(true);
+  return outputSchema.parse(parsed.structuredContent);
+}
 
 describe("Remote MCP server (/mcp)", () => {
   beforeEach(async () => {
@@ -329,5 +357,242 @@ describe("Remote MCP server (/mcp)", () => {
       .object({ gateId: z.string(), status: z.string() })
       .parse(ToolCallResultSchema.parse(approvalRes.body.result).structuredContent);
     expect(approvalData.status).toBe("awaiting_human_approval");
+  });
+
+  it("exposes permalinks across MCP tools and resolves update_work_item and get_task_context by itemKey and ULID", async () => {
+    const project = await seedProject({ key: "CORE" });
+    const actor = await seedActor({
+      id: "mcp-core-pm",
+      displayName: "MCP Core PM",
+      role: "triage_agent",
+      scopes: [
+        "tasks:read",
+        "tasks:create",
+        "tasks:write",
+        "tasks:claim",
+        "approvals:request",
+      ],
+    });
+
+    const created = await callMcpTool(
+      "create_work_item",
+      {
+        projectId: project.id,
+        type: "feature",
+        title: "Build ticket detail page",
+        specMarkdown: "Add permalink and itemKey lookup support",
+        acceptanceCriteria: ["Permalink returned"],
+        lane: "frontend",
+      },
+      McpCreateWorkItemOutputSchema,
+      actor.token,
+      101
+    );
+    expect(created.itemKey).toBe("CORE-1");
+    expect(created.permalink).toBe(buildWorkItemPermalink(env, "CORE-1"));
+    expect(created.permalink.endsWith("/tickets/CORE-1")).toBe(true);
+
+    const subtask = await callMcpTool(
+      "create_subtask",
+      {
+        projectId: project.id,
+        parentId: created.id,
+        type: "chore",
+        title: "Add unit tests for permalinks",
+        specMarkdown: "Verify MCP tool outputs include permalink",
+        acceptanceCriteria: ["Tests pass"],
+      },
+      McpCreateSubtaskOutputSchema,
+      actor.token,
+      102
+    );
+    expect(subtask.itemKey).toBe("CORE-2");
+    expect(subtask.permalink).toBe(buildWorkItemPermalink(env, "CORE-2"));
+    expect(subtask.permalink.endsWith("/tickets/CORE-2")).toBe(true);
+
+    const ready = await callMcpTool(
+      "list_ready_tasks",
+      { projectId: project.id },
+      McpListReadyTasksOutputSchema,
+      actor.token,
+      103
+    );
+    expect(ready.items.map((item) => [item.itemKey, item.permalink])).toEqual([
+      ["CORE-1", buildWorkItemPermalink(env, "CORE-1")],
+      ["CORE-2", buildWorkItemPermalink(env, "CORE-2")],
+    ]);
+
+    const searched = await callMcpTool(
+      "search_work_items",
+      { projectId: project.id, query: "permalink" },
+      McpSearchWorkItemsOutputSchema,
+      actor.token,
+      104
+    );
+    expect(searched.items).toHaveLength(2);
+    for (const item of searched.items) {
+      expect(item.permalink).toBe(buildWorkItemPermalink(env, item.itemKey));
+    }
+
+    const updatedByUlid = await callMcpTool(
+      "update_work_item",
+      {
+        workItemId: created.id,
+        title: "Build ticket detail page (ULID update)",
+        priority: 1,
+      },
+      McpUpdateWorkItemOutputSchema,
+      actor.token,
+      105
+    );
+    expect(updatedByUlid.workItem.id).toBe(created.id);
+    expect(updatedByUlid.workItem.itemKey).toBe("CORE-1");
+    expect(updatedByUlid.workItem.title).toBe("Build ticket detail page (ULID update)");
+    expect(updatedByUlid.workItem.priority).toBe(1);
+    expect(updatedByUlid.workItem.permalink).toBe(buildWorkItemPermalink(env, "CORE-1"));
+
+    const updatedByKey = await callMcpTool(
+      "update_work_item",
+      {
+        workItemId: "CORE-1",
+        title: "Build ticket detail page (key update)",
+        priority: 0,
+      },
+      McpUpdateWorkItemOutputSchema,
+      actor.token,
+      106
+    );
+    expect(updatedByKey.workItem.id).toBe(created.id);
+    expect(updatedByKey.workItem.itemKey).toBe("CORE-1");
+    expect(updatedByKey.workItem.title).toBe("Build ticket detail page (key update)");
+    expect(updatedByKey.workItem.priority).toBe(0);
+    expect(updatedByKey.workItem.permalink).toBe(buildWorkItemPermalink(env, "CORE-1"));
+
+    const updatedByLowerKey = await callMcpTool(
+      "update_work_item",
+      {
+        workItemId: "core-1",
+        isBrief: false,
+      },
+      McpUpdateWorkItemOutputSchema,
+      actor.token,
+      107
+    );
+    expect(updatedByLowerKey.workItem.id).toBe(created.id);
+    expect(updatedByLowerKey.workItem.permalink).toBe(buildWorkItemPermalink(env, "CORE-1"));
+
+    const [ctxByUlid, ctxByUpperKey, ctxByLowerKey] = await Promise.all([
+      callMcpTool(
+        "get_task_context",
+        { workItemId: created.id },
+        McpTaskContextOutputSchema,
+        actor.token,
+        108
+      ),
+      callMcpTool(
+        "get_task_context",
+        { workItemId: "CORE-1" },
+        McpTaskContextOutputSchema,
+        actor.token,
+        109
+      ),
+      callMcpTool(
+        "get_task_context",
+        { workItemId: "core-1" },
+        McpTaskContextOutputSchema,
+        actor.token,
+        110
+      ),
+    ]);
+    expect(ctxByUpperKey.workItem).toEqual(ctxByUlid.workItem);
+    expect(ctxByLowerKey.workItem).toEqual(ctxByUlid.workItem);
+    expect(ctxByUlid.workItem.id).toBe(created.id);
+    expect(ctxByUlid.workItem.itemKey).toBe("CORE-1");
+    expect(ctxByUlid.workItem.title).toBe("Build ticket detail page (key update)");
+    expect(ctxByUlid.workItem.permalink).toBe(buildWorkItemPermalink(env, "CORE-1"));
+
+    const claim = await callMcpTool(
+      "claim_task",
+      { workItemId: created.id, ttlSeconds: 300 },
+      McpClaimTaskOutputSchema,
+      actor.token,
+      111
+    );
+    const gate = await callMcpTool(
+      "request_human_approval",
+      {
+        workItemId: created.id,
+        fencingToken: claim.fencingToken,
+        gateType: "production_action",
+        reason: "Confirm deployment readiness",
+      },
+      McpRequestHumanApprovalOutputSchema,
+      actor.token,
+      112
+    );
+    expect(gate.status).toBe("awaiting_human_approval");
+
+    const boot = await callMcpTool(
+      "get_boot_report",
+      { projectId: project.id, roleId: "human-reviewer", lane: "frontend" },
+      McpGetBootReportOutputSchema,
+      actor.token,
+      113
+    );
+    expect(boot.readyItems.map((item) => [item.itemKey, item.permalink])).toEqual([
+      ["CORE-2", buildWorkItemPermalink(env, "CORE-2")],
+    ]);
+    expect(boot.activeItems.map((item) => [item.itemKey, item.permalink])).toEqual([
+      ["CORE-1", buildWorkItemPermalink(env, "CORE-1")],
+    ]);
+    expect(boot.pendingGates).toHaveLength(1);
+    expect(boot.pendingGates[0]?.itemKey).toBe("CORE-1");
+    expect(boot.pendingGates[0]?.permalink).toBe(buildWorkItemPermalink(env, "CORE-1"));
+
+    const app = createApp();
+    const execCtx = createExecutionContext();
+    const relRes = await app.fetch(
+      new Request("https://example.com/mcp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          Authorization: `Bearer ${actor.token}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 114,
+          method: "tools/call",
+          params: { name: "get_task_context", arguments: { workItemId: "CORE-1" } },
+        }),
+      }),
+      { ...env, APP_BASE_URL: "" },
+      execCtx
+    );
+    expect(relRes.status).toBe(200);
+    const relContentType = relRes.headers.get("Content-Type") ?? "";
+    const relRawText = await relRes.text();
+    let relJsonPayload: unknown;
+    if (relContentType.includes("text/event-stream")) {
+      const dataLines: string[] = [];
+      for (const line of relRawText.split(/\r?\n/)) {
+        if (line.startsWith("data:")) {
+          dataLines.push(line.slice(5).trimStart());
+        } else if (line.trim() === "" && dataLines.length > 0) {
+          break;
+        }
+      }
+      relJsonPayload = JSON.parse(dataLines.join("\n"));
+    } else {
+      relJsonPayload = JSON.parse(relRawText);
+    }
+    const relParsed = z
+      .object({
+        result: ToolCallResultSchema,
+      })
+      .parse(relJsonPayload);
+    const relTaskCtx = McpTaskContextOutputSchema.parse(relParsed.result.structuredContent);
+    expect(relTaskCtx.workItem.permalink).toBe("/tickets/CORE-1");
+    await waitOnExecutionContext(execCtx);
   });
 });

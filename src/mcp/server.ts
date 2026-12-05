@@ -42,6 +42,7 @@ import {
 import type { AuthenticatedActor, WorkItemRecord } from "../domain/types";
 import { DomainError, parseDomainError } from "../lib/errors";
 import { logError } from "../lib/logger";
+import { buildWorkItemPermalink } from "../lib/urls";
 import {
   ackRoleMessage,
   buildBootReport,
@@ -52,15 +53,17 @@ import {
   buildTaskContext,
   getProjectById,
   getWorkItemById,
+  getWorkItemByIdOrKey,
   listReadyTasks,
   searchWorkItems,
 } from "../services/work-items";
 
-function toWorkItemSummary(item: WorkItemRecord) {
+function toWorkItemSummary(item: WorkItemRecord, env: { APP_BASE_URL?: string }) {
   return {
     id: item.id,
     projectId: item.projectId,
     itemKey: item.itemKey,
+    permalink: buildWorkItemPermalink(env, item.itemKey),
     parentId: item.parentId,
     type: item.type,
     title: item.title,
@@ -157,7 +160,7 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
           lane: args.lane,
         });
         return {
-          items: items.map(toWorkItemSummary),
+          items: items.map((item) => toWorkItemSummary(item, env)),
         };
       })
   );
@@ -373,6 +376,7 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
         return {
           id: created.id,
           itemKey: created.itemKey,
+          permalink: buildWorkItemPermalink(env, created.itemKey),
           status: created.status,
         };
       })
@@ -414,6 +418,7 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
         return {
           id: created.id,
           itemKey: created.itemKey,
+          permalink: buildWorkItemPermalink(env, created.itemKey),
           status: created.status,
           lane: created.lane,
           isBrief: created.isBrief,
@@ -430,10 +435,10 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
     },
     (args) =>
       executeMcpTool(actor, "tasks:write", async () => {
-        const existing = await getWorkItemById(env.DB, args.workItemId);
+        const existing = await getWorkItemByIdOrKey(env.DB, args.workItemId);
         const stub = env.PROJECT_COORDINATOR.getByName(existing.projectId);
         const updated = await stub.updateWorkItem({
-          workItemId: args.workItemId,
+          workItemId: existing.id,
           title: args.title,
           specMarkdown: args.specMarkdown,
           acceptanceCriteria: args.acceptanceCriteria,
@@ -444,7 +449,7 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
           status: args.status,
         });
         return {
-          workItem: toWorkItemSummary(updated),
+          workItem: toWorkItemSummary(updated, env),
         };
       })
   );
@@ -469,7 +474,7 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
         });
         return {
           items: items.map((item) => ({
-            ...toWorkItemSummary(item),
+            ...toWorkItemSummary(item, env),
             ...(item.pullRequests
               ? {
                   pullRequests: item.pullRequests.map((pr) => ({
@@ -564,14 +569,17 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
           lane: report.lane,
           latestEventSeq: report.latestEventSeq,
           countsByStatus: report.countsByStatus,
-          readyItems: report.readyItems.map(toWorkItemSummary),
-          activeItems: report.activeItems.map(toWorkItemSummary),
-          awaitingExternalItems: report.awaitingExternalItems.map(toWorkItemSummary),
+          readyItems: report.readyItems.map((item) => toWorkItemSummary(item, env)),
+          activeItems: report.activeItems.map((item) => toWorkItemSummary(item, env)),
+          awaitingExternalItems: report.awaitingExternalItems.map((item) =>
+            toWorkItemSummary(item, env)
+          ),
           openPullRequests: report.openPullRequests,
           pendingGates: report.pendingGates.map((g) => ({
             id: g.id,
             workItemId: g.workItemId,
             itemKey: g.itemKey,
+            permalink: buildWorkItemPermalink(env, g.itemKey),
             workItemTitle: g.workItemTitle,
             gateType: g.gateType,
             reason: g.reason,
@@ -579,7 +587,7 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
             status: g.status,
             createdAt: g.createdAt,
           })),
-          quarantinedItems: report.quarantinedItems.map(toWorkItemSummary),
+          quarantinedItems: report.quarantinedItems.map((item) => toWorkItemSummary(item, env)),
           unreadMessages: report.unreadMessages,
         };
       })

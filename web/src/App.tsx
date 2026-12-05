@@ -1,5 +1,6 @@
 import { useActorRef, useSelector } from "@xstate/react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import type { WorkItemDetail } from "./api";
 import { NewWorkItemDialog } from "./components/NewWorkItemDialog";
 import { Button } from "./components/ui/Button";
 import { Label } from "./components/ui/Field";
@@ -16,12 +17,27 @@ import {
   workspaceMachine,
   type ActiveTab,
 } from "./machines/workspaceMachine";
+import {
+  buildTicketPath,
+  buildWorkspaceUrl,
+  parseLocation,
+  type AppRoute,
+} from "./router";
 import { BoardView } from "./views/BoardView";
 import { DagView } from "./views/DagView";
 import { InboxView } from "./views/InboxView";
 import { TelemetryView } from "./views/TelemetryView";
+import { TicketDetailView } from "./views/TicketDetailView";
 
 type ThemePreference = "system" | "light" | "dark";
+
+interface LoadedTicketMeta {
+  id: string;
+  itemKey: string;
+  title: string;
+  projectId: string;
+  projectKey: string;
+}
 
 const THEME_STORAGE_KEY = "agent-pm-theme";
 
@@ -80,8 +96,22 @@ export function App() {
   const projectSelectId = useId();
   const projectLabelId = useId();
   const [theme, setTheme] = useState<ThemePreference>(() => readStoredTheme());
+  const [route, setRoute] = useState<AppRoute>(() =>
+    parseLocation(window.location.pathname, window.location.search)
+  );
+  const [initialRoute] = useState<AppRoute>(() => route);
+  const [loadedTicket, setLoadedTicket] = useState<LoadedTicketMeta | null>(null);
 
-  const actorRef = useActorRef(workspaceMachine);
+  const actorRef = useActorRef(workspaceMachine, {
+    input: {
+      initialTab:
+        initialRoute.kind === "workspace" && initialRoute.tab
+          ? initialRoute.tab
+          : undefined,
+      initialProjectKey:
+        initialRoute.kind === "workspace" ? initialRoute.projectKey : null,
+    },
+  });
 
   const devMode = useSelector(actorRef, (s) => s.context.devMode);
   const actor = useSelector(actorRef, (s) => s.context.actor);
@@ -104,6 +134,13 @@ export function App() {
   );
   const seeding = useSelector(actorRef, (s) => s.matches({ workspace: { ready: "seeding" } }));
   const socketStatus = useSelector(actorRef, getSocketDisplayStatus);
+
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
+  const selectedProjectIdRef = useRef(selectedProjectId);
+  selectedProjectIdRef.current = selectedProjectId;
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
 
   useEffect(() => {
     const subscription = actorRef.on("NOTIFY", (event) => {
@@ -136,8 +173,141 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    document.title = `${TAB_TITLES[activeTab]} | Agent PM Control Plane`;
-  }, [activeTab]);
+    const handlePopState = () => {
+      const nextRoute = parseLocation(window.location.pathname, window.location.search);
+      setRoute(nextRoute);
+      if (nextRoute.kind === "ticket") {
+        actorRef.send({ type: "CLOSE_WORK_ITEM" });
+        return;
+      }
+      const nextTab = nextRoute.tab ?? "board";
+      if (nextTab !== activeTabRef.current) {
+        actorRef.send({ type: "SET_TAB", tab: nextTab });
+      }
+      if (nextRoute.projectKey) {
+        const lower = nextRoute.projectKey.toLowerCase();
+        const matched = projectsRef.current.find(
+          (p) => p.key.toLowerCase() === lower || p.id === nextRoute.projectKey
+        );
+        if (matched && matched.id !== selectedProjectIdRef.current) {
+          actorRef.send({ type: "SELECT_PROJECT", projectId: matched.id });
+        }
+      }
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, [actorRef]);
+
+  useEffect(() => {
+    if (route.kind !== "workspace" || projects.length === 0) {
+      return;
+    }
+    const selectedProject = projects.find((p) => p.id === selectedProjectId);
+    if (!selectedProject) {
+      return;
+    }
+    const targetUrl = buildWorkspaceUrl({
+      projectKey: selectedProject.key,
+      tab: activeTab,
+    });
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (targetUrl !== currentUrl) {
+      window.history.replaceState(null, "", targetUrl);
+    }
+  }, [route.kind, projects, selectedProjectId, activeTab]);
+
+  useEffect(() => {
+    if (
+      route.kind !== "ticket" ||
+      bootLoading ||
+      !loadedTicket ||
+      loadedTicket.projectId === selectedProjectId
+    ) {
+      return;
+    }
+    if (projects.some((p) => p.id === loadedTicket.projectId)) {
+      actorRef.send({ type: "SELECT_PROJECT", projectId: loadedTicket.projectId });
+    }
+  }, [actorRef, route.kind, bootLoading, loadedTicket, selectedProjectId, projects]);
+
+  useEffect(() => {
+    if (route.kind === "workspace") {
+      document.title = `${TAB_TITLES[activeTab]} | Agent PM Control Plane`;
+      return;
+    }
+    if (
+      loadedTicket &&
+      (loadedTicket.itemKey.toLowerCase() === route.idOrKey.toLowerCase() ||
+        loadedTicket.id === route.idOrKey)
+    ) {
+      document.title = `${loadedTicket.itemKey}: ${loadedTicket.title} | Agent PM Control Plane`;
+      return;
+    }
+    document.title = `${route.idOrKey} | Agent PM Control Plane`;
+  }, [route, activeTab, loadedTicket]);
+
+  const navigateToTicket = (idOrKey: string, options?: { replace?: boolean }) => {
+    const targetUrl = buildTicketPath(idOrKey);
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (targetUrl !== currentUrl) {
+      if (options?.replace) {
+        window.history.replaceState(null, "", targetUrl);
+      } else {
+        window.history.pushState(null, "", targetUrl);
+      }
+    }
+    setRoute({ kind: "ticket", idOrKey });
+    if (!options?.replace) {
+      window.scrollTo(0, 0);
+    }
+  };
+
+  const navigateToWorkspace = (options?: {
+    tab?: ActiveTab;
+    projectKey?: string | null;
+    replace?: boolean;
+  }) => {
+    const selectedProject = projects.find((p) => p.id === selectedProjectId) ?? null;
+    const nextTab = options?.tab ?? activeTab;
+    const nextProjectKey =
+      options?.projectKey !== undefined
+        ? options.projectKey
+        : (selectedProject?.key ?? loadedTicket?.projectKey ?? null);
+    const targetUrl = buildWorkspaceUrl({
+      projectKey: nextProjectKey,
+      tab: nextTab,
+    });
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (targetUrl !== currentUrl) {
+      if (options?.replace) {
+        window.history.replaceState(null, "", targetUrl);
+      } else {
+        window.history.pushState(null, "", targetUrl);
+      }
+    }
+    setRoute({
+      kind: "workspace",
+      projectKey: nextProjectKey,
+      tab: nextTab,
+    });
+    if (!options?.replace) {
+      window.scrollTo(0, 0);
+    }
+  };
+
+  const handleTicketLoaded = (detail: WorkItemDetail) => {
+    document.title = `${detail.workItem.itemKey}: ${detail.workItem.title} | Agent PM Control Plane`;
+    setLoadedTicket({
+      id: detail.workItem.id,
+      itemKey: detail.workItem.itemKey,
+      title: detail.workItem.title,
+      projectId: detail.project.id,
+      projectKey: detail.project.key,
+    });
+    if (!bootLoading && detail.project.id !== selectedProjectId) {
+      actorRef.send({ type: "SELECT_PROJECT", projectId: detail.project.id });
+    }
+  };
 
   const handleMutationSuccess = (message: string) => {
     actorRef.send({ type: "MUTATION_SUCCESS", message });
@@ -171,10 +341,22 @@ export function App() {
       </section>
     ) : null;
 
+  const selectedProject = projects.find((p) => p.id === selectedProjectId) ?? null;
+  const backLabel = `Back to ${TAB_TITLES[activeTab]}`;
+  const backHref = buildWorkspaceUrl({
+    projectKey: selectedProject?.key ?? loadedTicket?.projectKey ?? null,
+    tab: activeTab,
+  });
+
   return (
     <Tabs
-      value={activeTab}
-      onValueChange={(tab) => actorRef.send({ type: "SET_TAB", tab })}
+      value={route.kind === "ticket" ? null : activeTab}
+      onValueChange={(tab) => {
+        actorRef.send({ type: "SET_TAB", tab });
+        if (route.kind === "ticket") {
+          navigateToWorkspace({ tab });
+        }
+      }}
       className="app-shell"
     >
       <a href="#main-content" className="skip-link visually-hidden">
@@ -198,9 +380,17 @@ export function App() {
                   id={projectSelectId}
                   ariaLabelledBy={projectLabelId}
                   value={selectedProjectId}
-                  onValueChange={(next) =>
-                    actorRef.send({ type: "SELECT_PROJECT", projectId: next || null })
-                  }
+                  onValueChange={(next) => {
+                    const nextId = next || null;
+                    actorRef.send({ type: "SELECT_PROJECT", projectId: nextId });
+                    if (route.kind === "ticket") {
+                      const nextProj = projects.find((p) => p.id === nextId);
+                      navigateToWorkspace({
+                        projectKey: nextProj?.key ?? nextId,
+                        tab: activeTab,
+                      });
+                    }
+                  }}
                   options={projectOptions}
                   placeholder="Select project…"
                   className="project-select"
@@ -272,87 +462,110 @@ export function App() {
           </div>
         ) : null}
 
-        {bootLoading ? (
-          <section>
-            <h1>Control Plane Workspace</h1>
-            <p>Connecting to control plane…</p>
-          </section>
-        ) : null}
-
-        {!bootLoading && projects.length === 0 ? (
-          <section className="empty-state">
-            <h1>No Projects Found</h1>
-            <p>
-              {devMode
-                ? "Load the seeded CORE demo project to explore the multi-layer DAG, trust-boundary approval gate, R2 verification packet, and quarantined incident."
-                : "Create a project via the REST API or MCP server to start coordinating agent execution."}
-            </p>
-            {devMode ? (
-              <Button
-                variant="primary"
-                disabled={seeding}
-                onClick={() => actorRef.send({ type: "SEED_DEMO" })}
-              >
-                {seeding ? "Loading Demo Data…" : "Load Demo Data"}
-              </Button>
-            ) : null}
-          </section>
-        ) : null}
-
-        {!bootLoading && selectedProjectId ? (
+        {route.kind === "ticket" ? (
+          <TicketDetailView
+            idOrKey={route.idOrKey}
+            refreshNonce={refreshNonce}
+            backLabel={backLabel}
+            backHref={backHref}
+            onNavigateWorkspace={() => navigateToWorkspace()}
+            onNavigateTicket={navigateToTicket}
+            onTicketLoaded={handleTicketLoaded}
+            onMutated={handleMutationSuccess}
+          />
+        ) : (
           <>
-            <TabsPanel value="board" className="tabs-panel">
-              {board ? (
-                <BoardView
-                  board={board}
-                  onSelectWorkItem={(id) => actorRef.send({ type: "OPEN_WORK_ITEM", workItemId: id })}
-                  onOpenNewItem={() =>
-                    actorRef.send({ type: "SET_NEW_ITEM_DIALOG", open: true })
-                  }
-                />
-              ) : (
-                renderLoadingPanel("board")
-              )}
-            </TabsPanel>
+            {bootLoading ? (
+              <section>
+                <h1>Control Plane Workspace</h1>
+                <p>Connecting to control plane…</p>
+              </section>
+            ) : null}
 
-            <TabsPanel value="dag" className="tabs-panel">
-              {dag ? (
-                <DagView
-                  dag={dag}
-                  onSelectWorkItem={(id) => actorRef.send({ type: "OPEN_WORK_ITEM", workItemId: id })}
-                  onMutated={handleMutationSuccess}
-                />
-              ) : (
-                renderLoadingPanel("dag")
-              )}
-            </TabsPanel>
+            {!bootLoading && projects.length === 0 ? (
+              <section className="empty-state">
+                <h1>No Projects Found</h1>
+                <p>
+                  {devMode
+                    ? "Load the seeded CORE demo project to explore the multi-layer DAG, trust-boundary approval gate, R2 verification packet, and quarantined incident."
+                    : "Create a project via the REST API or MCP server to start coordinating agent execution."}
+                </p>
+                {devMode ? (
+                  <Button
+                    variant="primary"
+                    disabled={seeding}
+                    onClick={() => actorRef.send({ type: "SEED_DEMO" })}
+                  >
+                    {seeding ? "Loading Demo Data…" : "Load Demo Data"}
+                  </Button>
+                ) : null}
+              </section>
+            ) : null}
 
-            <TabsPanel value="inbox" className="tabs-panel">
-              {inbox ? (
-                <InboxView
-                  inbox={inbox}
-                  refreshNonce={refreshNonce}
-                  onSelectWorkItem={(id) => actorRef.send({ type: "OPEN_WORK_ITEM", workItemId: id })}
-                  onMutated={handleMutationSuccess}
-                />
-              ) : (
-                renderLoadingPanel("inbox")
-              )}
-            </TabsPanel>
+            {!bootLoading && selectedProjectId ? (
+              <>
+                <TabsPanel value="board" className="tabs-panel">
+                  {board ? (
+                    <BoardView
+                      board={board}
+                      onSelectWorkItem={(id) =>
+                        actorRef.send({ type: "OPEN_WORK_ITEM", workItemId: id })
+                      }
+                      onOpenNewItem={() =>
+                        actorRef.send({ type: "SET_NEW_ITEM_DIALOG", open: true })
+                      }
+                    />
+                  ) : (
+                    renderLoadingPanel("board")
+                  )}
+                </TabsPanel>
 
-            <TabsPanel value="telemetry" className="tabs-panel">
-              {telemetry ? (
-                <TelemetryView
-                  telemetry={telemetry}
-                  fallbackItems={board?.items ?? []}
-                  onSelectWorkItem={(id) => actorRef.send({ type: "OPEN_WORK_ITEM", workItemId: id })}
-                />
-              ) : (
-                renderLoadingPanel("telemetry")
-              )}
-            </TabsPanel>
+                <TabsPanel value="dag" className="tabs-panel">
+                  {dag ? (
+                    <DagView
+                      dag={dag}
+                      onSelectWorkItem={(id) =>
+                        actorRef.send({ type: "OPEN_WORK_ITEM", workItemId: id })
+                      }
+                      onMutated={handleMutationSuccess}
+                    />
+                  ) : (
+                    renderLoadingPanel("dag")
+                  )}
+                </TabsPanel>
+
+                <TabsPanel value="inbox" className="tabs-panel">
+                  {inbox ? (
+                    <InboxView
+                      inbox={inbox}
+                      refreshNonce={refreshNonce}
+                      onSelectWorkItem={(id) =>
+                        actorRef.send({ type: "OPEN_WORK_ITEM", workItemId: id })
+                      }
+                      onMutated={handleMutationSuccess}
+                    />
+                  ) : (
+                    renderLoadingPanel("inbox")
+                  )}
+                </TabsPanel>
+
+                <TabsPanel value="telemetry" className="tabs-panel">
+                  {telemetry ? (
+                    <TelemetryView
+                      telemetry={telemetry}
+                      fallbackItems={board?.items ?? []}
+                      onSelectWorkItem={(id) =>
+                        actorRef.send({ type: "OPEN_WORK_ITEM", workItemId: id })
+                      }
+                    />
+                  ) : (
+                    renderLoadingPanel("telemetry")
+                  )}
+                </TabsPanel>
+              </>
+            ) : null}
           </>
-        ) : null}
+        )}
       </main>
 
       <WorkItemDialog
@@ -360,6 +573,7 @@ export function App() {
         refreshNonce={refreshNonce}
         onClose={() => actorRef.send({ type: "CLOSE_WORK_ITEM" })}
         onSelectWorkItem={(id) => actorRef.send({ type: "OPEN_WORK_ITEM", workItemId: id })}
+        onOpenFullPage={(itemKey) => navigateToTicket(itemKey)}
         onMutated={handleMutationSuccess}
       />
 

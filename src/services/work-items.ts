@@ -24,11 +24,13 @@ import type {
   ActorRole,
   AgentCheckpoint,
   ApprovalGateRecord,
+  ProjectEventRecord,
   ProjectRecord,
   ProjectRepositoryRecord,
   PullRequestLinkRecord,
   ReviewFinding,
   ReviewVerdictRecord,
+  RoleMessageRecord,
   WorkItemBudget,
   WorkItemMediaRecord,
   WorkItemRecord,
@@ -37,7 +39,9 @@ import type {
 } from "../domain/types";
 import { generateUlid } from "../domain/ulid";
 import { DomainError } from "../lib/errors";
+import { buildWorkItemPermalink } from "../lib/urls";
 import { buildPublicMediaUrl, putPublicMediaArtifact } from "./artifacts";
+import { mapProjectEventRow, mapRoleMessageRow } from "./event-mappers";
 
 const MAX_CONTEXT_CHARS = 10_000;
 
@@ -520,6 +524,21 @@ export async function getWorkItemById(
   return mapWorkItemRow(row);
 }
 
+export async function getWorkItemByIdOrKey(
+  db: D1Database,
+  idOrKey: string
+): Promise<WorkItemRecord> {
+  const trimmed = idOrKey.trim();
+  const row = await db
+    .prepare("SELECT * FROM work_items WHERE id = ? OR UPPER(item_key) = UPPER(?) LIMIT 1")
+    .bind(trimmed, trimmed)
+    .first();
+  if (!row) {
+    throw new DomainError("NOT_FOUND", `Work item '${idOrKey}' not found`);
+  }
+  return mapWorkItemRow(row);
+}
+
 export async function getApprovalGateWithProject(
   db: D1Database,
   gateId: string
@@ -816,6 +835,21 @@ const DepSummaryRowSchema = z.object({
   status: WorkItemRowSchema.shape.status,
 });
 
+function mapWorkItemSummaryRef(raw: unknown): {
+  id: string;
+  itemKey: string;
+  title: string;
+  status: WorkItemStatus;
+} {
+  const row = DepSummaryRowSchema.parse(raw);
+  return {
+    id: row.id,
+    itemKey: row.item_key,
+    title: row.title,
+    status: row.status,
+  };
+}
+
 export interface TaskContextFinding {
   id: string;
   actorId: string;
@@ -834,6 +868,7 @@ export interface TaskContext {
     id: string;
     projectId: string;
     itemKey: string;
+    permalink: string;
     parentId: string | null;
     type: WorkItemType;
     title: string;
@@ -909,11 +944,11 @@ function toArtifactUri(r2Key: string): { r2Key: string; uri: string } {
 
 export async function buildTaskContext(
   db: D1Database,
-  workItemId: string,
+  idOrKey: string,
   artifactsBucket?: R2Bucket,
   mediaUrlEnv?: { R2_PUBLIC_HOST?: string; APP_BASE_URL?: string }
 ): Promise<TaskContext> {
-  const item = await getWorkItemById(db, workItemId);
+  const item = await getWorkItemByIdOrKey(db, idOrKey);
 
   const [
     checkpointsRes,
@@ -929,7 +964,7 @@ export async function buildTaskContext(
       .prepare(
         "SELECT * FROM agent_checkpoints WHERE work_item_id = ? ORDER BY created_at DESC, id DESC LIMIT 3"
       )
-      .bind(workItemId)
+      .bind(item.id)
       .all(),
     db
       .prepare(
@@ -939,7 +974,7 @@ export async function buildTaskContext(
          WHERE d.blocked_id = ?
          ORDER BY w.priority ASC, w.created_at ASC`
       )
-      .bind(workItemId)
+      .bind(item.id)
       .all(),
     db
       .prepare(
@@ -949,35 +984,35 @@ export async function buildTaskContext(
          WHERE d.blocker_id = ?
          ORDER BY w.priority ASC, w.created_at ASC`
       )
-      .bind(workItemId)
+      .bind(item.id)
       .all(),
     db
       .prepare(
         "SELECT * FROM pull_request_links WHERE work_item_id = ? ORDER BY last_synced_at DESC"
       )
-      .bind(workItemId)
+      .bind(item.id)
       .all(),
     db
       .prepare(
         "SELECT * FROM review_findings WHERE work_item_id = ? AND is_resolved = 0 ORDER BY created_at DESC, id DESC LIMIT 15"
       )
-      .bind(workItemId)
+      .bind(item.id)
       .all(),
     db
       .prepare(
         "SELECT * FROM review_verdicts WHERE work_item_id = ? ORDER BY created_at DESC, id DESC LIMIT 20"
       )
-      .bind(workItemId)
+      .bind(item.id)
       .all(),
     db
       .prepare(
         "SELECT * FROM work_item_media WHERE work_item_id = ? ORDER BY created_at DESC, id DESC LIMIT 20"
       )
-      .bind(workItemId)
+      .bind(item.id)
       .all(),
     artifactsBucket
       ? artifactsBucket.list({
-          prefix: `artifacts/${workItemId}/verification-`,
+          prefix: `artifacts/${item.id}/verification-`,
           limit: 5,
         })
       : Promise.resolve(null),
@@ -1008,25 +1043,9 @@ export async function buildTaskContext(
     };
   });
 
-  const blockers = blockersRes.results.map((raw) => {
-    const row = DepSummaryRowSchema.parse(raw);
-    return {
-      id: row.id,
-      itemKey: row.item_key,
-      title: row.title,
-      status: row.status,
-    };
-  });
+  const blockers = blockersRes.results.map((raw) => mapWorkItemSummaryRef(raw));
 
-  const blockedItems = blockedRes.results.map((raw) => {
-    const row = DepSummaryRowSchema.parse(raw);
-    return {
-      id: row.id,
-      itemKey: row.item_key,
-      title: row.title,
-      status: row.status,
-    };
-  });
+  const blockedItems = blockedRes.results.map((raw) => mapWorkItemSummaryRef(raw));
 
   const pullRequests = prsRes.results.map((raw) => mapPullRequestRow(raw));
   const reviewVerdicts = verdictsRes.results.map((raw) => {
@@ -1102,6 +1121,7 @@ export async function buildTaskContext(
       id: item.id,
       projectId: item.projectId,
       itemKey: item.itemKey,
+      permalink: buildWorkItemPermalink(mediaUrlEnv ?? {}, item.itemKey),
       parentId: item.parentId,
       type: item.type,
       title: item.title,
@@ -1259,7 +1279,11 @@ export async function getProjectDag(
 
 export interface WorkItemDetail {
   workItem: WorkItemRecord;
+  permalink: string;
   project: ProjectRecord;
+  parent: { id: string; itemKey: string; title: string; status: WorkItemStatus } | null;
+  children: Array<{ id: string; itemKey: string; title: string; status: WorkItemStatus }>;
+  targetRepo: ProjectRepositoryRecord | null;
   checkpoints: AgentCheckpoint[];
   blockers: Array<{
     id: string;
@@ -1278,6 +1302,8 @@ export interface WorkItemDetail {
   reviewVerdicts: ReviewVerdictRecord[];
   media: WorkItemMediaRecord[];
   approvalGates: ApprovalGateRecord[];
+  events: ProjectEventRecord[];
+  roleMessages: RoleMessageRecord[];
   artifactUris: Array<{
     r2Key: string;
     uri: string;
@@ -1286,13 +1312,16 @@ export interface WorkItemDetail {
 
 export async function getWorkItemDetail(
   db: D1Database,
-  workItemId: string,
+  idOrKey: string,
   artifactsBucket?: R2Bucket,
   mediaUrlEnv?: { R2_PUBLIC_HOST?: string; APP_BASE_URL?: string }
 ): Promise<WorkItemDetail> {
-  const workItem = await getWorkItemById(db, workItemId);
+  const workItem = await getWorkItemByIdOrKey(db, idOrKey);
   const [
     project,
+    parentRow,
+    childrenRes,
+    targetRepoRow,
     checkpointsRes,
     blockersRes,
     blockedRes,
@@ -1301,14 +1330,34 @@ export async function getWorkItemDetail(
     verdictsRes,
     mediaRes,
     gatesRes,
+    eventsRes,
+    roleMessagesRes,
     verificationListing,
   ] = await Promise.all([
     getProjectById(db, workItem.projectId),
+    workItem.parentId
+      ? db
+          .prepare("SELECT id, item_key, title, status FROM work_items WHERE id = ? LIMIT 1")
+          .bind(workItem.parentId)
+          .first()
+      : Promise.resolve(null),
+    db
+      .prepare(
+        "SELECT id, item_key, title, status FROM work_items WHERE parent_id = ? ORDER BY priority ASC, created_at ASC LIMIT 100"
+      )
+      .bind(workItem.id)
+      .all(),
+    workItem.targetRepoId
+      ? db
+          .prepare("SELECT * FROM project_repositories WHERE id = ? LIMIT 1")
+          .bind(workItem.targetRepoId)
+          .first()
+      : Promise.resolve(null),
     db
       .prepare(
         "SELECT * FROM agent_checkpoints WHERE work_item_id = ? ORDER BY created_at DESC, id DESC LIMIT 50"
       )
-      .bind(workItemId)
+      .bind(workItem.id)
       .all(),
     db
       .prepare(
@@ -1318,7 +1367,7 @@ export async function getWorkItemDetail(
          WHERE d.blocked_id = ?
          ORDER BY w.priority ASC, w.created_at ASC`
       )
-      .bind(workItemId)
+      .bind(workItem.id)
       .all(),
     db
       .prepare(
@@ -1328,70 +1377,71 @@ export async function getWorkItemDetail(
          WHERE d.blocker_id = ?
          ORDER BY w.priority ASC, w.created_at ASC`
       )
-      .bind(workItemId)
+      .bind(workItem.id)
       .all(),
     db
       .prepare(
         "SELECT * FROM pull_request_links WHERE work_item_id = ? ORDER BY last_synced_at DESC"
       )
-      .bind(workItemId)
+      .bind(workItem.id)
       .all(),
     db
       .prepare(
         "SELECT * FROM review_findings WHERE work_item_id = ? ORDER BY created_at DESC, id DESC LIMIT 50"
       )
-      .bind(workItemId)
+      .bind(workItem.id)
       .all(),
     db
       .prepare(
         "SELECT * FROM review_verdicts WHERE work_item_id = ? ORDER BY created_at DESC, id DESC LIMIT 30"
       )
-      .bind(workItemId)
+      .bind(workItem.id)
       .all(),
     db
       .prepare(
         "SELECT * FROM work_item_media WHERE work_item_id = ? ORDER BY created_at DESC, id DESC LIMIT 50"
       )
-      .bind(workItemId)
+      .bind(workItem.id)
       .all(),
     db
       .prepare(
         "SELECT * FROM approval_gates WHERE work_item_id = ? ORDER BY created_at DESC, id DESC LIMIT 20"
       )
-      .bind(workItemId)
+      .bind(workItem.id)
+      .all(),
+    db
+      .prepare(
+        "SELECT * FROM project_events WHERE project_id = ? AND work_item_id = ? ORDER BY seq DESC LIMIT 100"
+      )
+      .bind(workItem.projectId, workItem.id)
+      .all(),
+    db
+      .prepare(
+        "SELECT * FROM role_messages WHERE project_id = ? AND work_item_id = ? ORDER BY created_at DESC LIMIT 50"
+      )
+      .bind(workItem.projectId, workItem.id)
       .all(),
     artifactsBucket
       ? artifactsBucket.list({
-          prefix: `artifacts/${workItemId}/verification-`,
+          prefix: `artifacts/${workItem.id}/verification-`,
           limit: 5,
         })
       : Promise.resolve(null),
   ]);
 
+  const parent = parentRow ? mapWorkItemSummaryRef(parentRow) : null;
+  const children = childrenRes.results.map((raw) => mapWorkItemSummaryRef(raw));
+  const targetRepo = targetRepoRow ? mapRepositoryRow(targetRepoRow) : null;
   const checkpoints = checkpointsRes.results.map((raw) => mapCheckpointRow(raw));
-  const blockers = blockersRes.results.map((raw) => {
-    const row = DepSummaryRowSchema.parse(raw);
-    return {
-      id: row.id,
-      itemKey: row.item_key,
-      title: row.title,
-      status: row.status,
-    };
-  });
-  const blockedItems = blockedRes.results.map((raw) => {
-    const row = DepSummaryRowSchema.parse(raw);
-    return {
-      id: row.id,
-      itemKey: row.item_key,
-      title: row.title,
-      status: row.status,
-    };
-  });
+  const blockers = blockersRes.results.map((raw) => mapWorkItemSummaryRef(raw));
+  const blockedItems = blockedRes.results.map((raw) => mapWorkItemSummaryRef(raw));
   const pullRequests = prsRes.results.map((raw) => mapPullRequestRow(raw));
   const reviewFindings = findingsRes.results.map((raw) => mapReviewFindingRow(raw));
   const reviewVerdicts = verdictsRes.results.map((raw) => mapReviewVerdictRow(raw));
   const media = mediaRes.results.map((raw) => mapWorkItemMediaRow(raw, mediaUrlEnv));
   const approvalGates = gatesRes.results.map((raw) => mapApprovalGateRow(raw));
+  const events = eventsRes.results.map((raw) => mapProjectEventRow(raw));
+  const roleMessages = roleMessagesRes.results.map((raw) => mapRoleMessageRow(raw));
 
   const seenArtifacts = new Set<string>();
   const artifactUris: Array<{ r2Key: string; uri: string }> = [];
@@ -1418,7 +1468,11 @@ export async function getWorkItemDetail(
 
   return {
     workItem,
+    permalink: buildWorkItemPermalink(mediaUrlEnv ?? {}, workItem.itemKey),
     project,
+    parent,
+    children,
+    targetRepo,
     checkpoints,
     blockers,
     blockedItems,
@@ -1427,6 +1481,8 @@ export async function getWorkItemDetail(
     reviewVerdicts,
     media,
     approvalGates,
+    events,
+    roleMessages,
     artifactUris,
   };
 }

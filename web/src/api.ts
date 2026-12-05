@@ -216,6 +216,37 @@ export const ApprovalGateRecordSchema = z.object({
 });
 export type ApprovalGateRecord = z.infer<typeof ApprovalGateRecordSchema>;
 
+export const RoleMessageStatusSchema = z.enum(["unread", "seen", "archived"]);
+export type RoleMessageStatus = z.infer<typeof RoleMessageStatusSchema>;
+
+export const ProjectEventRecordSchema = z.object({
+  projectId: z.string(),
+  seq: z.number(),
+  lane: z.string().nullable(),
+  source: z.string(),
+  workItemId: z.string().nullable(),
+  eventType: z.string(),
+  eventLine: z.string(),
+  payload: z.record(z.string(), z.unknown()),
+  createdAt: z.string(),
+});
+export type ProjectEventRecord = z.infer<typeof ProjectEventRecordSchema>;
+
+export const RoleMessageRecordSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  fromRole: z.string(),
+  toRole: z.string(),
+  lane: z.string().nullable(),
+  workItemId: z.string().nullable(),
+  subject: z.string(),
+  body: z.string(),
+  status: RoleMessageStatusSchema,
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type RoleMessageRecord = z.infer<typeof RoleMessageRecordSchema>;
+
 export const VerificationPacketSchema = z.object({
   workItemId: z.string(),
   itemKey: z.string(),
@@ -355,16 +386,21 @@ export const ProjectTelemetrySchema = z.object({
 });
 export type ProjectTelemetry = z.infer<typeof ProjectTelemetrySchema>;
 
-const DepSummarySchema = z.object({
+export const DepSummarySchema = z.object({
   id: z.string(),
   itemKey: z.string(),
   title: z.string(),
   status: WorkItemStatusSchema,
 });
+export type DepSummary = z.infer<typeof DepSummarySchema>;
 
 export const WorkItemDetailSchema = z.object({
   workItem: WorkItemRecordSchema,
+  permalink: z.string().optional(),
   project: ProjectRecordSchema,
+  parent: DepSummarySchema.nullable().optional().default(null),
+  children: z.array(DepSummarySchema).optional().default([]),
+  targetRepo: ProjectRepositoryRecordSchema.nullable().optional().default(null),
   checkpoints: z.array(AgentCheckpointSchema),
   blockers: z.array(DepSummarySchema),
   blockedItems: z.array(DepSummarySchema),
@@ -383,6 +419,8 @@ export const WorkItemDetailSchema = z.object({
     .default([]),
   media: z.array(WorkItemMediaRecordSchema).optional().default([]),
   approvalGates: z.array(ApprovalGateRecordSchema),
+  events: z.array(ProjectEventRecordSchema).optional().default([]),
+  roleMessages: z.array(RoleMessageRecordSchema).optional().default([]),
   artifactUris: z.array(
     z.object({
       r2Key: z.string(),
@@ -562,6 +600,38 @@ export async function createWorkItem(
     CreateWorkItemResponseSchema,
     {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return res.workItem;
+}
+
+export interface UpdateWorkItemPayload {
+  title?: string;
+  specMarkdown?: string;
+  acceptanceCriteria?: string[];
+  priority?: number;
+  lane?: string | null;
+  labels?: string[];
+  isBrief?: boolean;
+  status?: WorkItemStatus;
+}
+
+export const UpdateWorkItemResponseSchema = z.object({
+  workItem: WorkItemRecordSchema,
+  permalink: z.string().optional(),
+});
+
+export async function updateWorkItem(
+  workItemId: string,
+  payload: UpdateWorkItemPayload
+): Promise<WorkItemRecord> {
+  const res = await requestJson(
+    `/api/v1/work-items/${encodeURIComponent(workItemId)}`,
+    UpdateWorkItemResponseSchema,
+    {
+      method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     }

@@ -1,9 +1,10 @@
-import { createExecutionContext, env, SELF } from "cloudflare:test";
+import { createExecutionContext, env, SELF, waitOnExecutionContext } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createApp } from "../src/api/routes";
 import { clearCfAccessJwksCache } from "../src/auth/cf-access";
 import { generateUlid } from "../src/domain/ulid";
+import { buildWorkItemPermalink } from "../src/lib/urls";
 import { applyTestMigrations, parseJsonResponse } from "./helpers";
 
 function base64UrlEncode(data: Uint8Array): string {
@@ -724,5 +725,276 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
       }
     );
     expect(resetRes.status).toBe(200);
+  });
+
+  it("returns permalinks, resolves GET/PATCH by ULID or case-insensitive itemKey with parent/child/events/roleMessages, and returns 404 for unknown keys", async () => {
+    const seedRes = await SELF.fetch("https://example.com/api/v1/dev/seed", {
+      method: "POST",
+    });
+    expect(seedRes.status).toBe(200);
+    const seed = await parseJsonResponse(
+      seedRes,
+      z.object({ projectId: z.string() })
+    );
+
+    const CreatedWorkItemResponseSchema = z.object({
+      workItem: z.object({
+        id: z.string(),
+        itemKey: z.string(),
+        parentId: z.string().nullable(),
+        title: z.string(),
+        status: z.string(),
+        priority: z.number(),
+        lane: z.string().nullable(),
+        labels: z.array(z.string()),
+        isBrief: z.boolean(),
+      }),
+      permalink: z.string(),
+    });
+
+    const seedCore2Res = await SELF.fetch("https://example.com/api/v1/work-items/CORE-2");
+    expect(seedCore2Res.status).toBe(200);
+    const seedCore2 = await parseJsonResponse(
+      seedCore2Res,
+      z.object({
+        workItem: z.object({ id: z.string(), itemKey: z.string(), title: z.string(), status: z.string() }),
+      })
+    );
+    const core2Id = seedCore2.workItem.id;
+
+    const childRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${seed.projectId}/work-items`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          parentId: core2Id,
+          type: "chore",
+          title: "Child verification task",
+          specMarkdown: "Verify child relationship on CORE-2",
+          acceptanceCriteria: ["Child linked to CORE-2"],
+          lane: "backend",
+        }),
+      }
+    );
+    expect(childRes.status).toBe(201);
+    const createdChild = await parseJsonResponse(childRes, CreatedWorkItemResponseSchema);
+    expect(createdChild.workItem.itemKey).toBe("CORE-9");
+    expect(createdChild.workItem.parentId).toBe(core2Id);
+    expect(createdChild.permalink).toBe(buildWorkItemPermalink(env, "CORE-9"));
+    expect(createdChild.permalink.endsWith("/tickets/CORE-9")).toBe(true);
+
+    const app = createApp();
+    const ctx = createExecutionContext();
+    const relativeRes = await app.fetch(
+      new Request(`https://example.com/api/v1/projects/${seed.projectId}/work-items`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "bug",
+          title: "Relative permalink check",
+          specMarkdown: "Check permalink without APP_BASE_URL",
+        }),
+      }),
+      { ...env, APP_BASE_URL: "" },
+      ctx
+    );
+    expect(relativeRes.status).toBe(201);
+    const relativeCreated = await parseJsonResponse(relativeRes, CreatedWorkItemResponseSchema);
+    expect(relativeCreated.workItem.itemKey).toBe("CORE-10");
+    expect(relativeCreated.permalink).toBe("/tickets/CORE-10");
+    await waitOnExecutionContext(ctx);
+
+    const [parentMsgRes, childMsgRes] = await Promise.all([
+      SELF.fetch(`https://example.com/api/v1/projects/${seed.projectId}/role-messages`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          toRole: "reviewer_agent",
+          workItemId: core2Id,
+          subject: "Review CORE-2",
+          body: "Please verify JWT gate",
+        }),
+      }),
+      SELF.fetch(`https://example.com/api/v1/projects/${seed.projectId}/role-messages`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          toRole: "builder_agent",
+          workItemId: createdChild.workItem.id,
+          subject: "Child context",
+          body: "Pick up child task",
+        }),
+      }),
+    ]);
+    expect(parentMsgRes.status).toBe(201);
+    expect(childMsgRes.status).toBe(201);
+    const parentMsg = await parseJsonResponse(
+      parentMsgRes,
+      z.object({ message: z.object({ id: z.string(), workItemId: z.string().nullable() }) })
+    );
+    const childMsg = await parseJsonResponse(
+      childMsgRes,
+      z.object({ message: z.object({ id: z.string(), workItemId: z.string().nullable() }) })
+    );
+
+    const DetailSchema = z.object({
+      workItem: z.object({
+        id: z.string(),
+        itemKey: z.string(),
+        parentId: z.string().nullable(),
+        title: z.string(),
+        status: z.string(),
+        priority: z.number(),
+        lane: z.string().nullable(),
+        labels: z.array(z.string()),
+        isBrief: z.boolean(),
+      }),
+      permalink: z.string(),
+      parent: z
+        .object({
+          id: z.string(),
+          itemKey: z.string(),
+          title: z.string(),
+          status: z.string(),
+        })
+        .nullable(),
+      children: z.array(
+        z.object({
+          id: z.string(),
+          itemKey: z.string(),
+          title: z.string(),
+          status: z.string(),
+        })
+      ),
+      targetRepo: z
+        .object({
+          id: z.string(),
+          githubOwner: z.string(),
+          githubRepo: z.string(),
+        })
+        .nullable(),
+      events: z.array(
+        z.object({
+          seq: z.number(),
+          workItemId: z.string().nullable(),
+          eventType: z.string(),
+          eventLine: z.string(),
+        })
+      ),
+      roleMessages: z.array(
+        z.object({
+          id: z.string(),
+          workItemId: z.string().nullable(),
+          subject: z.string(),
+          body: z.string(),
+        })
+      ),
+    });
+
+    const [byUlidRes, byUpperRes, byLowerRes] = await Promise.all([
+      SELF.fetch(`https://example.com/api/v1/work-items/${core2Id}`),
+      SELF.fetch("https://example.com/api/v1/work-items/CORE-2"),
+      SELF.fetch("https://example.com/api/v1/work-items/core-2"),
+    ]);
+    expect(byUlidRes.status).toBe(200);
+    expect(byUpperRes.status).toBe(200);
+    expect(byLowerRes.status).toBe(200);
+
+    const [rawByUlid, rawByUpper, rawByLower] = await Promise.all([
+      byUlidRes.json(),
+      byUpperRes.json(),
+      byLowerRes.json(),
+    ]);
+    expect(rawByUpper).toEqual(rawByUlid);
+    expect(rawByLower).toEqual(rawByUlid);
+
+    const detail = DetailSchema.parse(rawByUpper);
+    expect(detail.workItem.id).toBe(core2Id);
+    expect(detail.workItem.itemKey).toBe("CORE-2");
+    expect(detail.permalink).toBe(buildWorkItemPermalink(env, "CORE-2"));
+    expect(detail.parent).toBeNull();
+    expect(detail.children).toEqual([
+      {
+        id: createdChild.workItem.id,
+        itemKey: "CORE-9",
+        title: "Child verification task",
+        status: "ready",
+      },
+    ]);
+    expect(detail.targetRepo?.githubOwner).toBe("acme");
+    expect(detail.targetRepo?.githubRepo).toBe("agent-pm");
+    expect(detail.events.length).toBeGreaterThan(0);
+    expect(detail.events.every((event) => event.workItemId === core2Id)).toBe(true);
+    expect(detail.roleMessages.map((msg) => msg.id)).toEqual([parentMsg.message.id]);
+    expect(detail.roleMessages[0]?.workItemId).toBe(core2Id);
+
+    const childDetailRes = await SELF.fetch("https://example.com/api/v1/work-items/core-9");
+    expect(childDetailRes.status).toBe(200);
+    const childDetail = await parseJsonResponse(childDetailRes, DetailSchema);
+    expect(childDetail.permalink).toBe(buildWorkItemPermalink(env, "CORE-9"));
+    expect(childDetail.parent).toEqual({
+      id: core2Id,
+      itemKey: "CORE-2",
+      title: seedCore2.workItem.title,
+      status: seedCore2.workItem.status,
+    });
+    expect(childDetail.children).toEqual([]);
+    expect(childDetail.events.length).toBeGreaterThanOrEqual(2);
+    expect(childDetail.events.every((event) => event.workItemId === createdChild.workItem.id)).toBe(
+      true
+    );
+    expect(childDetail.events.some((event) => event.eventType === "work_item_created")).toBe(true);
+    expect(childDetail.roleMessages.map((msg) => msg.id)).toEqual([childMsg.message.id]);
+    expect(childDetail.roleMessages[0]?.workItemId).toBe(createdChild.workItem.id);
+
+    const patchRes = await SELF.fetch("https://example.com/api/v1/work-items/CORE-2", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: "Enforce RS256 Cloudflare Access JWT verification (updated)",
+        priority: 1,
+        lane: "security",
+        labels: ["security", "auth", "reviewed"],
+        isBrief: true,
+      }),
+    });
+    expect(patchRes.status).toBe(200);
+    const patched = await parseJsonResponse(patchRes, CreatedWorkItemResponseSchema);
+    expect(patched.workItem.id).toBe(core2Id);
+    expect(patched.workItem.itemKey).toBe("CORE-2");
+    expect(patched.workItem.title).toBe(
+      "Enforce RS256 Cloudflare Access JWT verification (updated)"
+    );
+    expect(patched.workItem.priority).toBe(1);
+    expect(patched.workItem.lane).toBe("security");
+    expect(patched.workItem.labels).toEqual(["security", "auth", "reviewed"]);
+    expect(patched.workItem.isBrief).toBe(true);
+    expect(patched.permalink).toBe(buildWorkItemPermalink(env, "CORE-2"));
+
+    const patchedChildRes = await SELF.fetch("https://example.com/api/v1/work-items/core-9", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        status: "backlog",
+      }),
+    });
+    expect(patchedChildRes.status).toBe(200);
+    const patchedChild = await parseJsonResponse(patchedChildRes, CreatedWorkItemResponseSchema);
+    expect(patchedChild.workItem.status).toBe("backlog");
+    expect(patchedChild.permalink).toBe(buildWorkItemPermalink(env, "CORE-9"));
+
+    const missingRes = await SELF.fetch("https://example.com/api/v1/work-items/NOPE-999");
+    expect(missingRes.status).toBe(404);
+    const missingBody = await parseJsonResponse(
+      missingRes,
+      z.object({
+        error: z.object({
+          code: z.literal("NOT_FOUND"),
+          message: z.string(),
+        }),
+      })
+    );
+    expect(missingBody.error.code).toBe("NOT_FOUND");
   });
 });
