@@ -2,7 +2,7 @@
 
 This runbook shows how to register any GitHub repository on a live Agent PM Control Plane deployment (for example `https://projectz.virasak.com`), provision isolated actor tokens for coding and review agents, seed initial work items through `ProjectCoordinatorDO`, and verify both REST API and Remote MCP (`/mcp`) access.
 
-For initial local setup and production deployment, see [Getting started](getting-started.md). For shared terminology and error recovery rules, see [Glossary of terms](glossary.md).
+For initial local setup and production deployment, see [Getting started](getting-started.md). For annotated Web UI walkthroughs and error recovery tables, open the [Visual user manual](manual/index.html). For shared terminology and error recovery rules, see [Glossary of terms](glossary.md).
 
 ## Prerequisites
 

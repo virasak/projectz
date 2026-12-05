@@ -2,7 +2,7 @@
 
 This guide walks human operators and coding agents through running Agent PM Control Plane locally, creating projects and agent tokens, connecting an MCP client to `/mcp`, and deploying to Cloudflare Workers.
 
-For shared vocabulary and state-machine rules, see the [Glossary of terms](glossary.md). To onboard another repository onto a live deployment, see [Onboarding a project](onboarding-project.md). For an overview of the architecture and UI views, open the [Interactive slide deck](slides/index.html).
+For shared vocabulary and state-machine rules, see the [Glossary of terms](glossary.md). To onboard another repository onto a live deployment, see [Onboarding a project](onboarding-project.md). For annotated Light/Dark UI walkthroughs, an interactive lifecycle statechart, and troubleshooting tables, open the [Visual user manual](manual/index.html). For a compact overview deck, open the [Interactive slide deck](slides/index.html).
 
 ## Prerequisites
 
