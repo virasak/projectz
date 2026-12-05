@@ -1,23 +1,9 @@
+import { WORK_ITEM_STATUS_META } from "../../../src/domain/state-machine";
 import type { WorkItemStatus } from "../api";
 import { Meter, type MeterLevel } from "./ui/Meter";
 
-const STATUS_LABELS: Record<WorkItemStatus, string> = {
-  backlog: "Backlog",
-  ready: "Ready",
-  leased: "Leased",
-  in_progress: "In Progress",
-  awaiting_external: "Awaiting External",
-  in_review: "In Review",
-  changes_requested: "Changes Requested",
-  awaiting_human_approval: "Awaiting Approval",
-  blocked: "Blocked",
-  done: "Done",
-  quarantined: "Quarantined",
-  canceled: "Canceled",
-};
-
 export function formatStatusLabel(status: WorkItemStatus): string {
-  return STATUS_LABELS[status];
+  return WORK_ITEM_STATUS_META[status].label;
 }
 
 export function StatusBadge({ status }: { status: WorkItemStatus }) {

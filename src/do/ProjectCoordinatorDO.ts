@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { createActor, type Actor } from "xstate";
 import { z } from "zod";
 import { wouldCreateCycle, type DagEdge } from "../domain/dag";
 import { formatBoardEventLine } from "../domain/event-lines";
@@ -13,7 +14,16 @@ import {
   WorkItemStatusSchema,
   WorkItemTypeSchema,
 } from "../domain/schemas";
-import { canTransition, checkBudgetBreach } from "../domain/state-machine";
+import {
+  createSnapshotFromWorkItem,
+  explainTransitionRejection,
+  getWorkItemStatus,
+  reconcilePersistedSnapshot,
+  workItemMachine,
+  type WorkItemEmittedEvent,
+  type WorkItemMachineEvent,
+  type WorkItemSnapshot,
+} from "../domain/state-machine";
 import type {
   ActorRole,
   AgentCheckpoint,
@@ -63,11 +73,13 @@ const DoWorkItemRowSchema = z.object({
   is_brief: z.number().optional(),
   external_wait_json: z.string().nullable().optional(),
   last_blocked_review_sha: z.string().nullable().optional(),
+  snapshot_json: z.string().nullable().optional(),
   created_at: z.string(),
   updated_at: z.string(),
 });
 
 type DoWorkItemRow = z.infer<typeof DoWorkItemRowSchema>;
+type WorkItemActor = Actor<typeof workItemMachine>;
 
 const DoDagEdgeRowSchema = z.object({
   blocker_id: z.string(),
@@ -337,8 +349,16 @@ function parseGlobs(globsJson: string): string[] {
   return StringArraySchema.parse(JSON.parse(globsJson));
 }
 
-function roundMicroUsd(value: number): number {
-  return Math.round(value * 1_000_000) / 1_000_000;
+function parseExternalWait(rawJson: string | null | undefined): ExternalWaitInfo | null {
+  if (!rawJson) {
+    return null;
+  }
+  try {
+    const parsed = ExternalWaitInfoSchema.safeParse(JSON.parse(rawJson));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
 }
 
 export class ProjectCoordinatorDO extends DurableObject<Env> {
@@ -367,6 +387,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           lease_expires_at INTEGER,
           last_builder_actor_id TEXT,
           trust_boundary_globs_json TEXT NOT NULL DEFAULT '[]',
+          snapshot_json TEXT,
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL
         );
@@ -398,6 +419,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         ["is_brief", "ALTER TABLE work_item_state ADD COLUMN is_brief INTEGER NOT NULL DEFAULT 0"],
         ["external_wait_json", "ALTER TABLE work_item_state ADD COLUMN external_wait_json TEXT"],
         ["last_blocked_review_sha", "ALTER TABLE work_item_state ADD COLUMN last_blocked_review_sha TEXT"],
+        ["snapshot_json", "ALTER TABLE work_item_state ADD COLUMN snapshot_json TEXT"],
       ];
       for (const [colName, ddl] of migrations) {
         if (!tableCols.has(colName)) {
@@ -497,39 +519,134 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     return run;
   }
 
-  private assertActiveLeaseSync(
-    row: DoWorkItemRow,
-    actorId: string,
-    fencingToken: number | undefined,
-    nowMs: number
-  ): void {
-    if (
-      fencingToken === undefined ||
-      row.active_fencing_token !== fencingToken ||
-      row.lease_expires_at === null ||
-      row.lease_expires_at <= nowMs
-    ) {
-      throw new DomainError("STALE_FENCING_TOKEN", "Stale or expired fencing token");
-    }
-    if (row.active_lease_actor_id !== actorId) {
-      throw new DomainError("FORBIDDEN", "Lease is held by a different actor");
-    }
+  private hydrateActorFromRow(row: DoWorkItemRow): {
+    actor: WorkItemActor;
+    emitted: WorkItemEmittedEvent[];
+  } {
+    const externalWait = parseExternalWait(row.external_wait_json);
+    const snapshot =
+      row.snapshot_json && row.snapshot_json.length > 0
+        ? reconcilePersistedSnapshot(row.snapshot_json, {
+            leaseExpiresAt: row.lease_expires_at,
+            externalWait,
+            lastBlockedReviewSha: row.last_blocked_review_sha ?? null,
+          })
+        : createSnapshotFromWorkItem({
+            workItemId: row.work_item_id,
+            projectId: row.project_id,
+            itemKey: row.item_key,
+            type: row.type,
+            status: row.status,
+            budget: parseBudget(row.budget_json),
+            attemptsUsed: row.attempts_used,
+            fixRoundsUsed: row.fix_rounds_used,
+            turnsUsed: row.turns_used,
+            costUsdUsed: row.cost_usd_used,
+            activeLeaseActorId: row.active_lease_actor_id,
+            activeFencingToken: row.active_fencing_token,
+            leaseExpiresAt: row.lease_expires_at,
+            lastBuilderActorId: row.last_builder_actor_id,
+            lastBlockedReviewSha: row.last_blocked_review_sha ?? null,
+            externalWait,
+            trustBoundaryGlobs: parseGlobs(row.trust_boundary_globs_json),
+          });
+
+    const actor = createActor(workItemMachine, {
+      snapshot,
+      input: {
+        workItemId: snapshot.context.workItemId,
+        projectId: snapshot.context.projectId,
+        itemKey: snapshot.context.itemKey,
+        type: snapshot.context.type,
+        budget: snapshot.context.budget,
+        trustBoundaryGlobs: snapshot.context.trustBoundaryGlobs,
+        initialStatus: snapshot.context.initialStatus,
+      },
+    });
+    const emitted: WorkItemEmittedEvent[] = [];
+    actor.on("*", (ev) => {
+      emitted.push(ev);
+    });
+    actor.start();
+    return { actor, emitted };
   }
 
-  private assertCheckpointOrSubmitReadySync(
-    row: DoWorkItemRow,
-    actorId: string,
-    fencingToken: number,
-    nowMs: number,
-    actionLabel: string
-  ): void {
-    if (row.status !== "leased" && row.status !== "in_progress") {
-      throw new DomainError(
-        "INVALID_TRANSITION",
-        `Cannot ${actionLabel} when work item is '${row.status}'`
-      );
+  private sendEventOrThrow(
+    actor: WorkItemActor,
+    event: WorkItemMachineEvent
+  ): WorkItemSnapshot {
+    const current = actor.getSnapshot();
+    if (!current.can(event)) {
+      const rejection = explainTransitionRejection(current, event);
+      throw new DomainError(rejection.code, rejection.message);
     }
-    this.assertActiveLeaseSync(row, actorId, fencingToken, nowMs);
+    actor.send(event);
+    return actor.getSnapshot();
+  }
+
+  private persistActorRowSync(
+    workItemId: string,
+    actor: WorkItemActor,
+    nowIso: string,
+    extra?: { priority?: number; lane?: string | null; isBrief?: number }
+  ): WorkItemSnapshot {
+    const snap = actor.getSnapshot();
+    const status = getWorkItemStatus(snap);
+    const ctx = snap.context;
+    const snapshotJson = JSON.stringify(actor.getPersistedSnapshot());
+
+    const sets = [
+      "status = ?",
+      "budget_json = ?",
+      "attempts_used = ?",
+      "fix_rounds_used = ?",
+      "turns_used = ?",
+      "cost_usd_used = ?",
+      "active_lease_actor_id = ?",
+      "active_fencing_token = ?",
+      "lease_expires_at = ?",
+      "last_builder_actor_id = ?",
+      "external_wait_json = ?",
+      "last_blocked_review_sha = ?",
+      "snapshot_json = ?",
+      "updated_at = ?",
+    ];
+    const params: Array<string | number | null> = [
+      status,
+      JSON.stringify(ctx.budget),
+      ctx.attemptsUsed,
+      ctx.fixRoundsUsed,
+      ctx.turnsUsed,
+      ctx.costUsdUsed,
+      ctx.activeLeaseActorId,
+      ctx.activeFencingToken,
+      ctx.leaseExpiresAt,
+      ctx.lastBuilderActorId,
+      ctx.externalWait ? JSON.stringify(ctx.externalWait) : null,
+      ctx.lastBlockedReviewSha,
+      snapshotJson,
+      nowIso,
+    ];
+
+    if (extra?.priority !== undefined) {
+      sets.push("priority = ?");
+      params.push(extra.priority);
+    }
+    if (extra?.lane !== undefined) {
+      sets.push("lane = ?");
+      params.push(extra.lane);
+    }
+    if (extra?.isBrief !== undefined) {
+      sets.push("is_brief = ?");
+      params.push(extra.isBrief);
+    }
+
+    params.push(workItemId);
+    this.ctx.storage.sql.exec(
+      `UPDATE work_item_state SET ${sets.join(", ")} WHERE work_item_id = ?`,
+      ...params
+    );
+    return snap;
   }
 
   private supersedePendingGatesStatement(
@@ -869,9 +986,25 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
       const itemKey =
         input.itemKey ?? this.allocateItemKeySync(input.projectKey ?? "TASK");
-      const status: WorkItemStatus = hasUnfinishedBlocker
+      const initialStatus: "backlog" | "ready" | "blocked" = hasUnfinishedBlocker
         ? "blocked"
         : (input.status ?? "ready");
+
+      const actor = createActor(workItemMachine, {
+        input: {
+          workItemId: id,
+          projectId: input.projectId,
+          itemKey,
+          type: input.type,
+          budget,
+          trustBoundaryGlobs,
+          initialStatus,
+        },
+      });
+      actor.start();
+
+      const status = getWorkItemStatus(actor.getSnapshot());
+      const snapshotJson = JSON.stringify(actor.getPersistedSnapshot());
 
       this.ctx.storage.sql.exec(
         `INSERT INTO work_item_state (
@@ -880,8 +1013,8 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           active_lease_actor_id, active_fencing_token, lease_expires_at,
           last_builder_actor_id, trust_boundary_globs_json,
           lane, is_brief, external_wait_json, last_blocked_review_sha,
-          created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0.0, NULL, 0, NULL, NULL, ?, ?, ?, NULL, NULL, ?, ?)`,
+          snapshot_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0.0, NULL, 0, NULL, NULL, ?, ?, ?, NULL, NULL, ?, ?, ?)`,
         id,
         input.projectId,
         itemKey,
@@ -892,6 +1025,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         JSON.stringify(trustBoundaryGlobs),
         lane,
         isBrief ? 1 : 0,
+        snapshotJson,
         nowIso,
         nowIso
       );
@@ -1012,43 +1146,37 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       const nextIsBrief =
         input.isBrief !== undefined ? (input.isBrief ? 1 : 0) : (row.is_brief ?? 0);
       let nextStatus = row.status;
+      let shouldRescheduleAlarm = false;
 
       if (input.status !== undefined && input.status !== row.status) {
-        const hasActiveLease =
-          (row.status === "leased" || row.status === "in_progress") &&
-          row.active_lease_actor_id !== null &&
-          row.lease_expires_at !== null &&
-          row.lease_expires_at > nowMs;
-        if (hasActiveLease) {
-          throw new DomainError(
-            "CONFLICT",
-            `Cannot change status of '${input.workItemId}' while a lease is active`
-          );
-        }
-        if (!canTransition(row.status, input.status)) {
-          throw new DomainError(
-            "INVALID_TRANSITION",
-            `Transition from '${row.status}' to '${input.status}' is not allowed`
-          );
-        }
-        nextStatus = input.status;
+        const { actor, emitted } = this.hydrateActorFromRow(row);
+        const nextSnap = this.sendEventOrThrow(actor, {
+          type: "UPDATE_STATUS",
+          toStatus: input.status,
+          nowMs,
+        });
+        this.persistActorRowSync(input.workItemId, actor, nowIso, {
+          priority: nextPriority,
+          lane: nextLane,
+          isBrief: nextIsBrief,
+        });
+        nextStatus = getWorkItemStatus(nextSnap);
+        shouldRescheduleAlarm = emitted.some((e) => e.type === "RESCHEDULE_ALARM");
+      } else {
+        this.ctx.storage.sql.exec(
+          `UPDATE work_item_state
+           SET priority = ?,
+               lane = ?,
+               is_brief = ?,
+               updated_at = ?
+           WHERE work_item_id = ?`,
+          nextPriority,
+          nextLane,
+          nextIsBrief,
+          nowIso,
+          input.workItemId
+        );
       }
-
-      this.ctx.storage.sql.exec(
-        `UPDATE work_item_state
-         SET status = ?,
-             priority = ?,
-             lane = ?,
-             is_brief = ?,
-             updated_at = ?
-         WHERE work_item_id = ?`,
-        nextStatus,
-        nextPriority,
-        nextLane,
-        nextIsBrief,
-        nowIso,
-        input.workItemId
-      );
 
       return {
         projectId: row.project_id,
@@ -1058,6 +1186,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         nextPriority,
         nextLane,
         nextIsBrief,
+        shouldRescheduleAlarm,
       };
     });
 
@@ -1109,6 +1238,10 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       throw new DomainError("NOT_FOUND", `Work item '${input.workItemId}' not found`);
     }
 
+    if (txResult.shouldRescheduleAlarm) {
+      await this.rescheduleAlarm();
+    }
+
     await this.emitProjectEvent(
       {
         kind: "work_item_updated",
@@ -1153,33 +1286,21 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
     const txResult = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
-      if (row.status !== "leased" && row.status !== "in_progress") {
-        throw new DomainError(
-          "INVALID_TRANSITION",
-          `Cannot pause for external wait when work item is '${row.status}'`
-        );
-      }
-      this.assertActiveLeaseSync(row, input.actorId, input.fencingToken, nowMs);
-
-      this.ctx.storage.sql.exec(
-        `UPDATE work_item_state
-         SET status = 'awaiting_external',
-             active_lease_actor_id = NULL,
-             lease_expires_at = NULL,
-             last_builder_actor_id = ?,
-             external_wait_json = ?,
-             updated_at = ?
-         WHERE work_item_id = ?`,
-        input.actorId,
-        externalWaitJson,
-        nowIso,
-        input.workItemId
-      );
+      const { actor } = this.hydrateActorFromRow(row);
+      const nextSnap = this.sendEventOrThrow(actor, {
+        type: "PAUSE_FOR_EXTERNAL",
+        actorId: input.actorId,
+        fencingToken: input.fencingToken,
+        externalWait,
+        nowMs,
+      });
+      this.persistActorRowSync(input.workItemId, actor, nowIso);
 
       return {
         projectId: row.project_id,
         itemKey: row.item_key,
         lane: row.lane ?? null,
+        status: getWorkItemStatus(nextSnap),
       };
     });
 
@@ -1215,7 +1336,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     );
 
     return {
-      status: "awaiting_external",
+      status: txResult.status,
       externalWait,
     };
   }
@@ -1228,40 +1349,20 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
     const txResult = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
-      if (row.status !== "awaiting_external") {
-        throw new DomainError(
-          "INVALID_TRANSITION",
-          `Cannot resume from external wait when work item is '${row.status}'`
-        );
-      }
-
-      let externalRef = "external";
-      if (row.external_wait_json) {
-        try {
-          const parsed = ExternalWaitInfoSchema.safeParse(JSON.parse(row.external_wait_json));
-          if (parsed.success) {
-            externalRef = parsed.data.externalRef;
-          }
-        } catch {
-          // Ignore malformed wait metadata and fall back to generic ref.
-        }
-      }
-
-      this.ctx.storage.sql.exec(
-        `UPDATE work_item_state
-         SET status = 'ready',
-             external_wait_json = NULL,
-             updated_at = ?
-         WHERE work_item_id = ?`,
-        nowIso,
-        input.workItemId
-      );
+      const { actor } = this.hydrateActorFromRow(row);
+      const externalRef = actor.getSnapshot().context.externalWait?.externalRef ?? "external";
+      const nextSnap = this.sendEventOrThrow(actor, {
+        type: "RESUME_FROM_EXTERNAL",
+        reason: input.reason,
+      });
+      this.persistActorRowSync(input.workItemId, actor, nowIso);
 
       return {
         projectId: row.project_id,
         itemKey: row.item_key,
         lane: row.lane ?? null,
         externalRef,
+        status: getWorkItemStatus(nextSnap),
       };
     });
 
@@ -1301,7 +1402,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       timestamp: nowIso,
     });
 
-    return { status: "ready" };
+    return { status: txResult.status };
   }
 
   async submitReviewVerdict(input: SubmitReviewVerdictInput): Promise<{
@@ -1321,68 +1422,25 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
     const txResult = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
+      const { actor, emitted } = this.hydrateActorFromRow(row);
+      const nextSnap = this.sendEventOrThrow(actor, {
+        type: "SUBMIT_REVIEW_VERDICT",
+        actorId: input.actorId,
+        actorRole: effectiveRole,
+        verdict: input.verdict,
+        isAdvisory,
+        reviewedSha: input.reviewedSha,
+      });
+      this.persistActorRowSync(input.workItemId, actor, nowIso);
 
-      if (
-        effectiveRole !== "human" &&
-        (row.last_builder_actor_id === input.actorId ||
-          row.active_lease_actor_id === input.actorId)
-      ) {
-        throw new DomainError(
-          "ACTOR_SEPARATION_VIOLATION",
-          "Non-human actor cannot review a work item it built"
-        );
-      }
-
-      if (input.verdict === "error" || isAdvisory) {
-        if (row.status === "done" || row.status === "canceled") {
-          throw new DomainError(
-            "INVALID_TRANSITION",
-            `Cannot record advisory/error review verdict when work item is '${row.status}'`
-          );
-        }
-      } else {
-        const isSameBlockedSha =
-          row.status === "changes_requested" &&
-          row.last_blocked_review_sha !== null &&
-          row.last_blocked_review_sha === input.reviewedSha;
-        if (
-          row.status !== "in_review" &&
-          row.status !== "awaiting_human_approval" &&
-          !isSameBlockedSha
-        ) {
-          throw new DomainError(
-            "INVALID_TRANSITION",
-            `Cannot record review verdict '${input.verdict}' when work item is '${row.status}'`
-          );
-        }
-      }
-
-      const budget = parseBudget(row.budget_json);
-      let nextFixRounds = row.fix_rounds_used;
-      let nextStatus = row.status;
-      let nextBlockedSha = row.last_blocked_review_sha ?? null;
-
-      if (!isAdvisory && input.verdict === "block") {
-        if (nextBlockedSha !== input.reviewedSha) {
-          nextFixRounds += 1;
-          nextBlockedSha = input.reviewedSha;
-        }
-        nextStatus =
-          nextFixRounds >= budget.maxFixRounds ? "quarantined" : "changes_requested";
-      }
-
-      this.ctx.storage.sql.exec(
-        `UPDATE work_item_state
-         SET status = ?,
-             fix_rounds_used = ?,
-             last_blocked_review_sha = ?,
-             updated_at = ?
-         WHERE work_item_id = ?`,
-        nextStatus,
-        nextFixRounds,
-        nextBlockedSha,
-        nowIso,
-        input.workItemId
+      const nextStatus = getWorkItemStatus(nextSnap);
+      const supersedeEvent = emitted.find(
+        (e): e is Extract<WorkItemEmittedEvent, { type: "SUPERSEDE_PENDING_GATES" }> =>
+          e.type === "SUPERSEDE_PENDING_GATES"
+      );
+      const quarantinedEvent = emitted.find(
+        (e): e is Extract<WorkItemEmittedEvent, { type: "QUARANTINED" }> =>
+          e.type === "QUARANTINED"
       );
 
       return {
@@ -1391,7 +1449,9 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         lane: row.lane ?? null,
         fromStatus: row.status,
         nextStatus,
-        nextFixRounds,
+        nextFixRounds: nextSnap.context.fixRoundsUsed,
+        supersedeReason: supersedeEvent?.reason ?? null,
+        quarantineReason: quarantinedEvent?.reason ?? null,
       };
     });
 
@@ -1461,15 +1521,12 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       );
     }
 
-    if (
-      txResult.fromStatus === "awaiting_human_approval" &&
-      (txResult.nextStatus === "changes_requested" || txResult.nextStatus === "quarantined")
-    ) {
+    if (txResult.supersedeReason) {
       statements.push(
         this.supersedePendingGatesStatement(
           input.workItemId,
           input.actorId,
-          `Superseded by review verdict '${txResult.nextStatus}'`,
+          txResult.supersedeReason,
           nowIso
         )
       );
@@ -1502,7 +1559,9 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         projectId: txResult.projectId,
         workItemId: input.workItemId,
         itemKey: txResult.itemKey,
-        reason: `fix_rounds_used (${txResult.nextFixRounds}) reached max_fix_rounds`,
+        reason:
+          txResult.quarantineReason ??
+          `fix_rounds_used (${txResult.nextFixRounds}) reached max_fix_rounds`,
         timestamp: nowIso,
       });
     }
@@ -1568,17 +1627,16 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       );
 
       let nextStatus = blockedRow.status;
-      if (
-        blockerRow.status !== "done" &&
-        (blockedRow.status === "ready" || blockedRow.status === "backlog")
-      ) {
-        nextStatus = "blocked";
-        this.ctx.storage.sql.exec(
-          "UPDATE work_item_state SET status = ?, updated_at = ? WHERE work_item_id = ?",
-          nextStatus,
-          nowIso,
-          blockedId
-        );
+      const { actor } = this.hydrateActorFromRow(blockedRow);
+      const depEvent: WorkItemMachineEvent = {
+        type: "DEPENDENCY_ADDED",
+        blockerStatus: blockerRow.status,
+        blockerId,
+      };
+      if (actor.getSnapshot().can(depEvent)) {
+        const nextSnap = this.sendEventOrThrow(actor, depEvent);
+        this.persistActorRowSync(blockedId, actor, nowIso);
+        nextStatus = getWorkItemStatus(nextSnap);
       }
 
       return {
@@ -1666,29 +1724,29 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         blockedId
       );
 
+      const unfinishedRow = this.ctx.storage.sql
+        .exec(
+          `SELECT COUNT(*) AS cnt
+           FROM dag_edges d
+           JOIN work_item_state w ON w.work_item_id = d.blocker_id
+           WHERE d.blocked_id = ? AND w.status != 'done'`,
+          blockedId
+        )
+        .one();
+      const unfinishedCount = CountRowSchema.parse(unfinishedRow).cnt;
+
       let nextStatus = blockedRow.status;
       let unlocked = false;
-      if (blockedRow.status === "blocked") {
-        const unfinished = this.ctx.storage.sql
-          .exec(
-            `SELECT w.work_item_id
-             FROM dag_edges d
-             JOIN work_item_state w ON w.work_item_id = d.blocker_id
-             WHERE d.blocked_id = ? AND w.status != 'done'
-             LIMIT 1`,
-            blockedId
-          )
-          .toArray();
-        if (unfinished.length === 0) {
-          nextStatus = "ready";
-          unlocked = true;
-          this.ctx.storage.sql.exec(
-            "UPDATE work_item_state SET status = ?, updated_at = ? WHERE work_item_id = ?",
-            nextStatus,
-            nowIso,
-            blockedId
-          );
-        }
+      const { actor } = this.hydrateActorFromRow(blockedRow);
+      const depRemovedEvent: WorkItemMachineEvent = {
+        type: "DEPENDENCY_REMOVED",
+        unfinishedBlockersCount: unfinishedCount,
+      };
+      if (actor.getSnapshot().can(depRemovedEvent)) {
+        const nextSnap = this.sendEventOrThrow(actor, depRemovedEvent);
+        this.persistActorRowSync(blockedId, actor, nowIso);
+        nextStatus = getWorkItemStatus(nextSnap);
+        unlocked = nextStatus !== blockedRow.status;
       }
 
       return {
@@ -1763,110 +1821,54 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
     const txResult = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
-      const isActiveLease =
-        row.active_lease_actor_id !== null &&
-        row.lease_expires_at !== null &&
-        row.lease_expires_at > nowMs;
-
-      if (isActiveLease) {
-        throw new DomainError(
-          "CONFLICT",
-          `Work item '${input.workItemId}' already has an active lease`
-        );
-      }
-
-      const isExpiredActiveStatus =
-        (row.status === "leased" || row.status === "in_progress") &&
-        (row.lease_expires_at === null || row.lease_expires_at <= nowMs);
-
-      if (
-        row.status !== "ready" &&
-        row.status !== "changes_requested" &&
-        !isExpiredActiveStatus
-      ) {
-        throw new DomainError(
-          "CONFLICT",
-          `Work item '${input.workItemId}' is in status '${row.status}' and cannot be claimed`
-        );
-      }
-
-      const unfinishedBlockers = this.ctx.storage.sql
+      const unfinishedRow = this.ctx.storage.sql
         .exec(
-          `SELECT w.work_item_id
+          `SELECT COUNT(*) AS cnt
            FROM dag_edges d
            JOIN work_item_state w ON w.work_item_id = d.blocker_id
-           WHERE d.blocked_id = ? AND w.status != 'done'
-           LIMIT 1`,
+           WHERE d.blocked_id = ? AND w.status != 'done'`,
           input.workItemId
         )
-        .toArray();
-      if (unfinishedBlockers.length > 0) {
-        throw new DomainError(
-          "CONFLICT",
-          `Work item '${input.workItemId}' has unresolved blockers`
-        );
-      }
+        .one();
+      const unfinishedBlockersCount = CountRowSchema.parse(unfinishedRow).cnt;
 
-      const budget = parseBudget(row.budget_json);
-      const nextAttempts = isExpiredActiveStatus ? row.attempts_used + 1 : row.attempts_used;
-
-      if (nextAttempts >= budget.maxAttempts) {
-        if (isExpiredActiveStatus) {
-          this.ctx.storage.sql.exec(
-            `UPDATE work_item_state
-             SET status = 'quarantined',
-                 attempts_used = ?,
-                 active_lease_actor_id = NULL,
-                 lease_expires_at = NULL,
-                 updated_at = ?
-             WHERE work_item_id = ?`,
-            nextAttempts,
-            nowIso,
-            input.workItemId
-          );
-          return {
-            outcome: "quarantined" as const,
-            projectId: row.project_id,
-            itemKey: row.item_key,
-            expiredFencingToken: row.active_fencing_token,
-            nextAttempts,
-            maxAttempts: budget.maxAttempts,
-          };
-        }
-        throw new DomainError(
-          "BUDGET_EXCEEDED",
-          `Work item '${input.workItemId}' reached max attempts (${budget.maxAttempts})`
-        );
-      }
-
-      const fencingToken = row.active_fencing_token + 1;
-      this.ctx.storage.sql.exec(
-        `UPDATE work_item_state
-         SET status = 'leased',
-             attempts_used = ?,
-             active_lease_actor_id = ?,
-             active_fencing_token = ?,
-             lease_expires_at = ?,
-             updated_at = ?
-         WHERE work_item_id = ?`,
-        nextAttempts,
-        input.actorId,
-        fencingToken,
+      const { actor, emitted } = this.hydrateActorFromRow(row);
+      const nextSnap = this.sendEventOrThrow(actor, {
+        type: "CLAIM_TASK",
+        actorId: input.actorId,
         expiresMs,
-        nowIso,
-        input.workItemId
+        nowMs,
+        unfinishedBlockersCount,
+      });
+      this.persistActorRowSync(input.workItemId, actor, nowIso);
+
+      const nextStatus = getWorkItemStatus(nextSnap);
+      const expiredEffect = emitted.find(
+        (e): e is Extract<WorkItemEmittedEvent, { type: "LEASE_EXPIRED_EFFECT" }> =>
+          e.type === "LEASE_EXPIRED_EFFECT"
       );
+
+      if (nextStatus === "quarantined") {
+        return {
+          outcome: "quarantined" as const,
+          projectId: row.project_id,
+          itemKey: row.item_key,
+          expiredFencingToken: expiredEffect?.fencingToken ?? row.active_fencing_token,
+          nextAttempts: nextSnap.context.attemptsUsed,
+          maxAttempts: nextSnap.context.budget.maxAttempts,
+        };
+      }
 
       const branchPrefix = row.type === "bug" ? "fix" : "feat";
       const recommendedBranch = `${branchPrefix}/${row.item_key.toLowerCase()}`;
 
       return {
         outcome: "claimed" as const,
-        expiredInline: isExpiredActiveStatus,
-        expiredFencingToken: row.active_fencing_token,
-        nextAttempts,
+        expiredInline: Boolean(expiredEffect),
+        expiredFencingToken: expiredEffect?.fencingToken ?? row.active_fencing_token,
+        nextAttempts: nextSnap.context.attemptsUsed,
         projectId: row.project_id,
-        fencingToken,
+        fencingToken: nextSnap.context.activeFencingToken,
         recommendedBranch,
       };
     });
@@ -1977,20 +1979,15 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
     const projectId = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
-      if (row.status !== "leased" && row.status !== "in_progress") {
-        throw new DomainError(
-          "CONFLICT",
-          `Work item '${input.workItemId}' has no renewable active lease in status '${row.status}'`
-        );
-      }
-      this.assertActiveLeaseSync(row, input.actorId, input.fencingToken, nowMs);
-
-      this.ctx.storage.sql.exec(
-        "UPDATE work_item_state SET lease_expires_at = ?, updated_at = ? WHERE work_item_id = ?",
+      const { actor } = this.hydrateActorFromRow(row);
+      this.sendEventOrThrow(actor, {
+        type: "RENEW_LEASE",
+        actorId: input.actorId,
+        fencingToken: input.fencingToken,
         expiresMs,
-        nowIso,
-        input.workItemId
-      );
+        nowMs,
+      });
+      this.persistActorRowSync(input.workItemId, actor, nowIso);
       return row.project_id;
     });
 
@@ -2039,13 +2036,20 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     let artifactR2Key = input.artifactR2Key ?? null;
     if (!artifactR2Key && input.artifactPayloadJson !== undefined) {
       const preRow = this.getWorkItemRowSync(input.workItemId);
-      this.assertCheckpointOrSubmitReadySync(
-        preRow,
-        input.actorId,
-        input.fencingToken,
-        Date.now(),
-        "save checkpoint"
-      );
+      const { actor: preActor } = this.hydrateActorFromRow(preRow);
+      const preSnap = preActor.getSnapshot();
+      const checkpointPreEvent: WorkItemMachineEvent = {
+        type: "SAVE_CHECKPOINT",
+        actorId: input.actorId,
+        fencingToken: input.fencingToken,
+        turnsUsedDelta,
+        costUsdDelta,
+        nowMs: Date.now(),
+      };
+      if (!preSnap.can(checkpointPreEvent)) {
+        const rejection = explainTransitionRejection(preSnap, checkpointPreEvent);
+        throw new DomainError(rejection.code, rejection.message);
+      }
       const stored = await putImmutableJsonStringArtifact(
         this.env.ARTIFACTS_BUCKET,
         input.workItemId,
@@ -2061,62 +2065,36 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
     const txResult = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
-      this.assertCheckpointOrSubmitReadySync(
-        row,
-        input.actorId,
-        input.fencingToken,
+      const { actor, emitted } = this.hydrateActorFromRow(row);
+      const nextSnap = this.sendEventOrThrow(actor, {
+        type: "SAVE_CHECKPOINT",
+        actorId: input.actorId,
+        fencingToken: input.fencingToken,
+        turnsUsedDelta,
+        costUsdDelta,
         nowMs,
-        "save checkpoint"
-      );
+      });
+      this.persistActorRowSync(input.workItemId, actor, nowIso);
 
-      const budget = parseBudget(row.budget_json);
-      const nextTurnsUsed = row.turns_used + turnsUsedDelta;
-      const nextCostUsdUsed = roundMicroUsd(row.cost_usd_used + costUsdDelta);
-      const budgetCheck = checkBudgetBreach(
-        {
-          attemptsUsed: row.attempts_used,
-          fixRoundsUsed: row.fix_rounds_used,
-          turnsUsed: nextTurnsUsed,
-          costUsdUsed: nextCostUsdUsed,
-        },
-        budget
+      const nextStatus = getWorkItemStatus(nextSnap);
+      const budgetExceeded = nextStatus === "quarantined";
+      const quarantinedEvent = emitted.find(
+        (e): e is Extract<WorkItemEmittedEvent, { type: "QUARANTINED" }> =>
+          e.type === "QUARANTINED"
       );
-
-      const budgetExceeded =
-        nextTurnsUsed > budget.maxAgentTurns || nextCostUsdUsed > budget.maxCostUsd;
-      const nextStatus: WorkItemStatus = budgetExceeded ? "quarantined" : "in_progress";
-      const nextLeaseActor = budgetExceeded ? null : row.active_lease_actor_id;
-      const nextLeaseExpiresAt = budgetExceeded ? null : row.lease_expires_at;
-
-      this.ctx.storage.sql.exec(
-        `UPDATE work_item_state
-         SET status = ?,
-             turns_used = ?,
-             cost_usd_used = ?,
-             last_builder_actor_id = ?,
-             active_lease_actor_id = ?,
-             lease_expires_at = ?,
-             updated_at = ?
-         WHERE work_item_id = ?`,
-        nextStatus,
-        nextTurnsUsed,
-        nextCostUsdUsed,
-        input.actorId,
-        nextLeaseActor,
-        nextLeaseExpiresAt,
-        nowIso,
-        input.workItemId
-      );
+      const breachReasons =
+        quarantinedEvent?.reasons ?? (quarantinedEvent ? [quarantinedEvent.reason] : []);
 
       return {
         projectId: row.project_id,
         itemKey: row.item_key,
         fromStatus: row.status,
         nextStatus,
-        nextTurnsUsed,
-        nextCostUsdUsed,
+        nextTurnsUsed: nextSnap.context.turnsUsed,
+        nextCostUsdUsed: nextSnap.context.costUsdUsed,
         budgetExceeded,
-        breachReasons: budgetCheck.reasons,
+        breachReasons,
+        shouldRescheduleAlarm: emitted.some((e) => e.type === "RESCHEDULE_ALARM"),
       };
     });
 
@@ -2165,8 +2143,11 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       ])
     );
 
-    if (txResult.budgetExceeded) {
+    if (txResult.shouldRescheduleAlarm || txResult.budgetExceeded) {
       await this.rescheduleAlarm();
+    }
+
+    if (txResult.budgetExceeded) {
       await this.emitProjectEvent(
         {
           kind: "work_item_transitioned",
@@ -2234,13 +2215,19 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     verificationR2Key: string | null;
   }> {
     const preRow = this.getWorkItemRowSync(input.workItemId);
-    this.assertCheckpointOrSubmitReadySync(
-      preRow,
-      input.actorId,
-      input.fencingToken,
-      Date.now(),
-      "submit review"
-    );
+    const { actor: preActor } = this.hydrateActorFromRow(preRow);
+    const preSnap = preActor.getSnapshot();
+    const submitPreEvent: WorkItemMachineEvent = {
+      type: "SUBMIT_FOR_REVIEW",
+      actorId: input.actorId,
+      fencingToken: input.fencingToken,
+      filesChanged: [],
+      nowMs: Date.now(),
+    };
+    if (!preSnap.can(submitPreEvent)) {
+      const rejection = explainTransitionRejection(preSnap, submitPreEvent);
+      throw new DomainError(rejection.code, rejection.message);
+    }
 
     const combinedFiles = Array.from(
       new Set([
@@ -2286,32 +2273,20 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
     const txResult = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
-      this.assertCheckpointOrSubmitReadySync(
-        row,
-        input.actorId,
-        input.fencingToken,
-        nowMs,
-        "submit review"
-      );
-
       const globs = d1Globs ?? parseGlobs(row.trust_boundary_globs_json);
-      const matchedFiles = getTrustBoundaryMatches(combinedFiles, globs);
-      const nextStatus: WorkItemStatus =
-        matchedFiles.length > 0 ? "awaiting_human_approval" : "in_review";
+      const { actor } = this.hydrateActorFromRow(row);
+      const nextSnap = this.sendEventOrThrow(actor, {
+        type: "SUBMIT_FOR_REVIEW",
+        actorId: input.actorId,
+        fencingToken: input.fencingToken,
+        filesChanged: combinedFiles,
+        trustBoundaryGlobs: globs,
+        nowMs,
+      });
+      this.persistActorRowSync(input.workItemId, actor, nowIso);
 
-      this.ctx.storage.sql.exec(
-        `UPDATE work_item_state
-         SET status = ?,
-             active_lease_actor_id = NULL,
-             lease_expires_at = NULL,
-             last_builder_actor_id = ?,
-             updated_at = ?
-         WHERE work_item_id = ?`,
-        nextStatus,
-        input.actorId,
-        nowIso,
-        input.workItemId
-      );
+      const nextStatus = getWorkItemStatus(nextSnap);
+      const matchedFiles = getTrustBoundaryMatches(combinedFiles, globs);
 
       return {
         projectId: row.project_id,
@@ -2430,52 +2405,23 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
     const txResult = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
+      const { actor, emitted } = this.hydrateActorFromRow(row);
+      const nextSnap = this.sendEventOrThrow(actor, {
+        type: "RECORD_REVIEW_FINDING",
+        actorId: input.actorId,
+        actorRole: effectiveRole,
+        verdict: input.verdict,
+      });
+      this.persistActorRowSync(input.workItemId, actor, nowIso);
 
-      if (
-        effectiveRole !== "human" &&
-        (row.last_builder_actor_id === input.actorId ||
-          row.active_lease_actor_id === input.actorId)
-      ) {
-        throw new DomainError(
-          "ACTOR_SEPARATION_VIOLATION",
-          "Non-human actor cannot review a work item it built"
-        );
-      }
-
-      if (input.verdict === "comment") {
-        if (row.status === "done" || row.status === "canceled") {
-          throw new DomainError(
-            "INVALID_TRANSITION",
-            `Cannot record review comment when work item is '${row.status}'`
-          );
-        }
-      } else if (row.status !== "in_review" && row.status !== "awaiting_human_approval") {
-        throw new DomainError(
-          "INVALID_TRANSITION",
-          `Cannot record review verdict '${input.verdict}' when work item is '${row.status}'`
-        );
-      }
-
-      const budget = parseBudget(row.budget_json);
-      let nextFixRounds = row.fix_rounds_used;
-      let nextStatus = row.status;
-
-      if (input.verdict === "changes_requested") {
-        nextFixRounds += 1;
-        nextStatus =
-          nextFixRounds >= budget.maxFixRounds ? "quarantined" : "changes_requested";
-      }
-
-      this.ctx.storage.sql.exec(
-        `UPDATE work_item_state
-         SET status = ?,
-             fix_rounds_used = ?,
-             updated_at = ?
-         WHERE work_item_id = ?`,
-        nextStatus,
-        nextFixRounds,
-        nowIso,
-        input.workItemId
+      const nextStatus = getWorkItemStatus(nextSnap);
+      const supersedeEvent = emitted.find(
+        (e): e is Extract<WorkItemEmittedEvent, { type: "SUPERSEDE_PENDING_GATES" }> =>
+          e.type === "SUPERSEDE_PENDING_GATES"
+      );
+      const quarantinedEvent = emitted.find(
+        (e): e is Extract<WorkItemEmittedEvent, { type: "QUARANTINED" }> =>
+          e.type === "QUARANTINED"
       );
 
       return {
@@ -2483,7 +2429,9 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         itemKey: row.item_key,
         fromStatus: row.status,
         nextStatus,
-        nextFixRounds,
+        nextFixRounds: nextSnap.context.fixRoundsUsed,
+        supersedeReason: supersedeEvent?.reason ?? null,
+        quarantineReason: quarantinedEvent?.reason ?? null,
       };
     });
 
@@ -2513,15 +2461,12 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       ).bind(txResult.nextStatus, txResult.nextFixRounds, nowIso, input.workItemId),
     ];
 
-    if (
-      txResult.fromStatus === "awaiting_human_approval" &&
-      (txResult.nextStatus === "changes_requested" || txResult.nextStatus === "quarantined")
-    ) {
+    if (txResult.supersedeReason) {
       statements.push(
         this.supersedePendingGatesStatement(
           input.workItemId,
           input.actorId,
-          `Superseded by review verdict '${txResult.nextStatus}'`,
+          txResult.supersedeReason,
           nowIso
         )
       );
@@ -2542,13 +2487,15 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       { itemKey: txResult.itemKey }
     );
 
-    if (txResult.nextStatus === "quarantined") {
+    if (txResult.nextStatus === "quarantined" && txResult.fromStatus !== "quarantined") {
       this.scheduleAlertWebhook({
         event: "work_item_quarantined",
         projectId: txResult.projectId,
         workItemId: input.workItemId,
         itemKey: txResult.itemKey,
-        reason: `fix_rounds_used (${txResult.nextFixRounds}) reached max_fix_rounds`,
+        reason:
+          txResult.quarantineReason ??
+          `fix_rounds_used (${txResult.nextFixRounds}) reached max_fix_rounds`,
         timestamp: nowIso,
       });
     }
@@ -2583,35 +2530,19 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
     const txResult = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
-      if (
-        row.status !== "leased" &&
-        row.status !== "in_progress" &&
-        row.status !== "in_review"
-      ) {
-        throw new DomainError(
-          "INVALID_TRANSITION",
-          `Cannot request approval when work item is '${row.status}'`
-        );
-      }
-
-      if (row.status === "leased" || row.status === "in_progress") {
-        this.assertActiveLeaseSync(row, input.actorId, input.fencingToken, nowMs);
-      }
-
-      this.ctx.storage.sql.exec(
-        `UPDATE work_item_state
-         SET status = 'awaiting_human_approval',
-             active_lease_actor_id = NULL,
-             lease_expires_at = NULL,
-             updated_at = ?
-         WHERE work_item_id = ?`,
-        nowIso,
-        input.workItemId
-      );
+      const { actor } = this.hydrateActorFromRow(row);
+      const nextSnap = this.sendEventOrThrow(actor, {
+        type: "REQUEST_HUMAN_APPROVAL",
+        actorId: input.actorId,
+        fencingToken: input.fencingToken,
+        nowMs,
+      });
+      this.persistActorRowSync(input.workItemId, actor, nowIso);
 
       return {
         projectId: row.project_id,
         itemKey: row.item_key,
+        status: getWorkItemStatus(nextSnap),
       };
     });
 
@@ -2739,25 +2670,22 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
       const txResult = this.ctx.storage.transactionSync(() => {
         const row = this.getWorkItemRowSync(gateRow.work_item_id);
-        let nextStatus = row.status;
+        const { actor } = this.hydrateActorFromRow(row);
+        const currentStatus = getWorkItemStatus(actor.getSnapshot());
+        let nextStatus = currentStatus;
 
-        if (input.decision === "rejected") {
-          if (row.status === "awaiting_human_approval") {
-            nextStatus = "changes_requested";
-          }
-        } else if (pendingCount === 0 && row.status === "awaiting_human_approval") {
-          nextStatus = "in_review";
+        if (currentStatus === "awaiting_human_approval") {
+          const nextSnap = this.sendEventOrThrow(actor, {
+            type: "DECIDE_APPROVAL_GATE",
+            actorRole: effectiveRole,
+            decision: input.decision,
+            remainingPendingGates: pendingCount,
+          });
+          this.persistActorRowSync(gateRow.work_item_id, actor, nowIso);
+          nextStatus = getWorkItemStatus(nextSnap);
         }
 
         const changed = nextStatus !== row.status;
-        if (changed) {
-          this.ctx.storage.sql.exec(
-            "UPDATE work_item_state SET status = ?, updated_at = ? WHERE work_item_id = ?",
-            nextStatus,
-            nowIso,
-            gateRow.work_item_id
-          );
-        }
 
         return {
           projectId: row.project_id,
@@ -2810,28 +2738,20 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
     const txResult = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
-      if (row.status !== "leased" && row.status !== "in_progress") {
-        throw new DomainError(
-          "INVALID_TRANSITION",
-          `Cannot declare blocker when work item is '${row.status}'`
-        );
-      }
-      this.assertActiveLeaseSync(row, input.actorId, input.fencingToken, nowMs);
-
-      this.ctx.storage.sql.exec(
-        `UPDATE work_item_state
-         SET status = 'blocked',
-             active_lease_actor_id = NULL,
-             lease_expires_at = NULL,
-             updated_at = ?
-         WHERE work_item_id = ?`,
-        nowIso,
-        input.workItemId
-      );
+      const { actor } = this.hydrateActorFromRow(row);
+      const nextSnap = this.sendEventOrThrow(actor, {
+        type: "DECLARE_BLOCKER",
+        actorId: input.actorId,
+        fencingToken: input.fencingToken,
+        nowMs,
+        reason: input.reason,
+      });
+      this.persistActorRowSync(input.workItemId, actor, nowIso);
 
       return {
         projectId: row.project_id,
         fromStatus: row.status,
+        status: getWorkItemStatus(nextSnap),
       };
     });
 
@@ -2873,101 +2793,33 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     }
 
     const nowIso = new Date().toISOString();
-    const overrideEntries = input.budgetOverride
-      ? Object.entries(input.budgetOverride).filter(([, value]) => value !== undefined)
-      : [];
-    const hasBudgetOverride = overrideEntries.length > 0;
 
     const txResult = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
-      if (row.status !== "quarantined") {
-        throw new DomainError(
-          "INVALID_TRANSITION",
-          `Work item '${input.workItemId}' is in status '${row.status}', not 'quarantined'`
-        );
-      }
+      const { actor, emitted } = this.hydrateActorFromRow(row);
+      const nextSnap = this.sendEventOrThrow(actor, {
+        type: "RESET_QUARANTINE",
+        actorRole: effectiveRole,
+        budgetOverride: input.budgetOverride,
+      });
+      this.persistActorRowSync(input.workItemId, actor, nowIso);
 
-      const currentBudget = parseBudget(row.budget_json);
-      const nextBudget: WorkItemBudget = hasBudgetOverride
-        ? {
-            ...currentBudget,
-            ...input.budgetOverride,
-          }
-        : currentBudget;
-
-      let nextAttempts = hasBudgetOverride ? row.attempts_used : 0;
-      let nextFixRounds = hasBudgetOverride ? row.fix_rounds_used : 0;
-      let nextTurns = hasBudgetOverride ? row.turns_used : 0;
-      let nextCost = hasBudgetOverride ? row.cost_usd_used : 0;
-
-      if (hasBudgetOverride) {
-        const breach = checkBudgetBreach(
-          {
-            attemptsUsed: nextAttempts,
-            fixRoundsUsed: nextFixRounds,
-            turnsUsed: nextTurns,
-            costUsdUsed: nextCost,
-          },
-          nextBudget
-        );
-        if (breach.breached) {
-          if (nextAttempts >= nextBudget.maxAttempts && input.budgetOverride?.maxAttempts === undefined) {
-            nextAttempts = 0;
-          }
-          if (nextFixRounds >= nextBudget.maxFixRounds && input.budgetOverride?.maxFixRounds === undefined) {
-            nextFixRounds = 0;
-          }
-          if (nextTurns > nextBudget.maxAgentTurns && input.budgetOverride?.maxAgentTurns === undefined) {
-            nextTurns = 0;
-          }
-          if (nextCost > nextBudget.maxCostUsd && input.budgetOverride?.maxCostUsd === undefined) {
-            nextCost = 0;
-          }
-          const recheck = checkBudgetBreach(
-            {
-              attemptsUsed: nextAttempts,
-              fixRoundsUsed: nextFixRounds,
-              turnsUsed: nextTurns,
-              costUsdUsed: nextCost,
-            },
-            nextBudget
-          );
-          if (recheck.breached) {
-            throw new DomainError("BUDGET_EXCEEDED", recheck.reasons.join("; "));
-          }
-        }
-      }
-
-      this.ctx.storage.sql.exec(
-        `UPDATE work_item_state
-         SET status = 'ready',
-             budget_json = ?,
-             attempts_used = ?,
-             fix_rounds_used = ?,
-             turns_used = ?,
-             cost_usd_used = ?,
-             active_lease_actor_id = NULL,
-             lease_expires_at = NULL,
-             last_blocked_review_sha = NULL,
-             updated_at = ?
-         WHERE work_item_id = ?`,
-        JSON.stringify(nextBudget),
-        nextAttempts,
-        nextFixRounds,
-        nextTurns,
-        nextCost,
-        nowIso,
-        input.workItemId
+      const supersedeEvent = emitted.find(
+        (e): e is Extract<WorkItemEmittedEvent, { type: "SUPERSEDE_PENDING_GATES" }> =>
+          e.type === "SUPERSEDE_PENDING_GATES"
       );
+      const ctx = nextSnap.context;
 
       return {
         projectId: row.project_id,
         itemKey: row.item_key,
-        nextBudget,
-        nextAttempts,
-        nextFixRounds,
-        nextTurns,
-        nextCost,
+        status: getWorkItemStatus(nextSnap),
+        nextBudget: ctx.budget,
+        nextAttempts: ctx.attemptsUsed,
+        nextFixRounds: ctx.fixRoundsUsed,
+        nextTurns: ctx.turnsUsed,
+        nextCost: ctx.costUsdUsed,
+        supersedeReason: supersedeEvent?.reason ?? "Superseded by quarantine reset",
       };
     });
 
@@ -2997,7 +2849,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         this.supersedePendingGatesStatement(
           input.workItemId,
           input.actorId,
-          "Superseded by quarantine reset",
+          txResult.supersedeReason,
           nowIso
         ),
       ])
@@ -3023,7 +2875,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     });
 
     return {
-      status: "ready",
+      status: txResult.status,
       budget: txResult.nextBudget,
     };
   }
@@ -3034,18 +2886,49 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
   }> {
     const txResult = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
-      const fromStatus = row.status;
+      const { actor } = this.hydrateActorFromRow(row);
+      const fromStatus = getWorkItemStatus(actor.getSnapshot());
 
-      this.ctx.storage.sql.exec(
-        `UPDATE work_item_state
-         SET status = 'done',
-             active_lease_actor_id = NULL,
-             lease_expires_at = NULL,
-             updated_at = ?
-         WHERE work_item_id = ?`,
-        input.mergedAt,
-        input.workItemId
-      );
+      if (fromStatus !== "done") {
+        if (actor.getSnapshot().can({ type: "MARK_MERGED" })) {
+          this.sendEventOrThrow(actor, { type: "MARK_MERGED" });
+          this.persistActorRowSync(input.workItemId, actor, input.mergedAt);
+        } else {
+          const doneSnapshot = createSnapshotFromWorkItem({
+            workItemId: row.work_item_id,
+            projectId: row.project_id,
+            itemKey: row.item_key,
+            type: row.type,
+            status: "done",
+            budget: parseBudget(row.budget_json),
+            attemptsUsed: row.attempts_used,
+            fixRoundsUsed: row.fix_rounds_used,
+            turnsUsed: row.turns_used,
+            costUsdUsed: row.cost_usd_used,
+            activeLeaseActorId: null,
+            activeFencingToken: row.active_fencing_token,
+            leaseExpiresAt: null,
+            lastBuilderActorId: row.last_builder_actor_id,
+            lastBlockedReviewSha: row.last_blocked_review_sha ?? null,
+            externalWait: null,
+            trustBoundaryGlobs: parseGlobs(row.trust_boundary_globs_json),
+          });
+          const fallbackActor = createActor(workItemMachine, {
+            snapshot: doneSnapshot,
+            input: {
+              workItemId: doneSnapshot.context.workItemId,
+              projectId: doneSnapshot.context.projectId,
+              itemKey: doneSnapshot.context.itemKey,
+              type: doneSnapshot.context.type,
+              budget: doneSnapshot.context.budget,
+              trustBoundaryGlobs: doneSnapshot.context.trustBoundaryGlobs,
+              initialStatus: doneSnapshot.context.initialStatus,
+            },
+          });
+          fallbackActor.start();
+          this.persistActorRowSync(input.workItemId, fallbackActor, input.mergedAt);
+        }
+      }
 
       const dependentRows = this.ctx.storage.sql
         .exec("SELECT blocked_id FROM dag_edges WHERE blocker_id = ?", input.workItemId)
@@ -3059,24 +2942,28 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           continue;
         }
 
-        const unfinished = this.ctx.storage.sql
+        const unfinishedRow = this.ctx.storage.sql
           .exec(
-            `SELECT w.work_item_id
+            `SELECT COUNT(*) AS cnt
              FROM dag_edges d
              JOIN work_item_state w ON w.work_item_id = d.blocker_id
-             WHERE d.blocked_id = ? AND w.status != 'done'
-             LIMIT 1`,
+             WHERE d.blocked_id = ? AND w.status != 'done'`,
             candidateId
           )
-          .toArray();
+          .one();
+        const unfinishedCount = CountRowSchema.parse(unfinishedRow).cnt;
 
-        if (unfinished.length === 0) {
-          this.ctx.storage.sql.exec(
-            "UPDATE work_item_state SET status = 'ready', updated_at = ? WHERE work_item_id = ?",
-            input.mergedAt,
-            candidateId
-          );
-          unlockedWorkItemIds.push(candidateId);
+        if (unfinishedCount === 0) {
+          const { actor: depActor } = this.hydrateActorFromRow(candidate);
+          const depEvent: WorkItemMachineEvent = {
+            type: "DEPENDENCY_REMOVED",
+            unfinishedBlockersCount: 0,
+          };
+          if (depActor.getSnapshot().can(depEvent)) {
+            this.sendEventOrThrow(depActor, depEvent);
+            this.persistActorRowSync(candidateId, depActor, input.mergedAt);
+            unlockedWorkItemIds.push(candidateId);
+          }
         }
       }
 
@@ -3156,37 +3043,23 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
     const txResult = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
-      const budget = parseBudget(row.budget_json);
-      let nextFixRounds = row.fix_rounds_used;
+      const { actor, emitted } = this.hydrateActorFromRow(row);
+      const nextSnap = this.sendEventOrThrow(actor, {
+        type: "WEBHOOK_TRANSITION",
+        toStatus: input.toStatus,
+        incrementFixRound: input.incrementFixRound,
+        reason: input.reason,
+      });
+      this.persistActorRowSync(input.workItemId, actor, nowIso);
 
-      if (input.incrementFixRound) {
-        nextFixRounds += 1;
-      }
-
-      let targetStatus = input.toStatus;
-      if (input.incrementFixRound && nextFixRounds >= budget.maxFixRounds) {
-        targetStatus = "quarantined";
-      }
-
-      if (row.status !== targetStatus && !canTransition(row.status, targetStatus)) {
-        throw new DomainError(
-          "INVALID_TRANSITION",
-          `Transition from '${row.status}' to '${targetStatus}' is not allowed`
-        );
-      }
-
-      this.ctx.storage.sql.exec(
-        `UPDATE work_item_state
-         SET status = ?,
-             fix_rounds_used = ?,
-             active_lease_actor_id = NULL,
-             lease_expires_at = NULL,
-             updated_at = ?
-         WHERE work_item_id = ?`,
-        targetStatus,
-        nextFixRounds,
-        nowIso,
-        input.workItemId
+      const targetStatus = getWorkItemStatus(nextSnap);
+      const supersedeEvent = emitted.find(
+        (e): e is Extract<WorkItemEmittedEvent, { type: "SUPERSEDE_PENDING_GATES" }> =>
+          e.type === "SUPERSEDE_PENDING_GATES"
+      );
+      const quarantinedEvent = emitted.find(
+        (e): e is Extract<WorkItemEmittedEvent, { type: "QUARANTINED" }> =>
+          e.type === "QUARANTINED"
       );
 
       return {
@@ -3194,7 +3067,9 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         itemKey: row.item_key,
         fromStatus: row.status,
         targetStatus,
-        nextFixRounds,
+        nextFixRounds: nextSnap.context.fixRoundsUsed,
+        supersedeReason: supersedeEvent?.reason ?? null,
+        quarantineReason: quarantinedEvent?.reason ?? null,
       };
     });
 
@@ -3210,17 +3085,12 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       ).bind(txResult.targetStatus, txResult.nextFixRounds, nowIso, input.workItemId),
     ];
 
-    if (
-      txResult.fromStatus === "awaiting_human_approval" &&
-      (txResult.targetStatus === "changes_requested" ||
-        txResult.targetStatus === "quarantined" ||
-        txResult.targetStatus === "ready")
-    ) {
+    if (txResult.supersedeReason) {
       statements.push(
         this.supersedePendingGatesStatement(
           input.workItemId,
           "system",
-          `Superseded by webhook transition to '${txResult.targetStatus}'`,
+          txResult.supersedeReason,
           nowIso
         )
       );
@@ -3263,13 +3133,13 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       }
     }
 
-    if (txResult.targetStatus === "quarantined") {
+    if (txResult.quarantineReason) {
       this.scheduleAlertWebhook({
         event: "work_item_quarantined",
         projectId: txResult.projectId,
         workItemId: input.workItemId,
         itemKey: txResult.itemKey,
-        reason: input.reason,
+        reason: txResult.quarantineReason,
         timestamp: nowIso,
       });
     }
@@ -3328,32 +3198,22 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
       for (const raw of rows) {
         const row = DoWorkItemRowSchema.parse(raw);
-        const budget = parseBudget(row.budget_json);
-        const nextAttempts = row.attempts_used + 1;
-        const nextStatus: WorkItemStatus =
-          nextAttempts >= budget.maxAttempts ? "quarantined" : "ready";
-
-        this.ctx.storage.sql.exec(
-          `UPDATE work_item_state
-           SET status = ?,
-               attempts_used = ?,
-               active_lease_actor_id = NULL,
-               lease_expires_at = NULL,
-               updated_at = ?
-           WHERE work_item_id = ?`,
-          nextStatus,
-          nextAttempts,
-          nowIso,
-          row.work_item_id
-        );
+        const { actor } = this.hydrateActorFromRow(row);
+        const expireEvent: WorkItemMachineEvent = { type: "LEASE_EXPIRED", nowMs };
+        if (!actor.getSnapshot().can(expireEvent)) {
+          continue;
+        }
+        const priorFencingToken = row.active_fencing_token;
+        const nextSnap = this.sendEventOrThrow(actor, expireEvent);
+        this.persistActorRowSync(row.work_item_id, actor, nowIso);
 
         updates.push({
           workItemId: row.work_item_id,
           projectId: row.project_id,
           itemKey: row.item_key,
-          fencingToken: row.active_fencing_token,
-          nextAttempts,
-          nextStatus,
+          fencingToken: priorFencingToken,
+          nextAttempts: nextSnap.context.attemptsUsed,
+          nextStatus: getWorkItemStatus(nextSnap),
         });
       }
 
