@@ -1,0 +1,1386 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Agent PM Control Plane — Visual User Manual</title>
+  <script>
+    (function () {
+      try {
+        var theme = window.localStorage.getItem("agent-pm-manual-theme");
+        if (theme === "light" || theme === "dark") {
+          document.documentElement.dataset.theme = theme;
+          var meta = document.querySelector('meta[name="color-scheme"]');
+          if (meta) {
+            meta.setAttribute("content", theme);
+          }
+        }
+      } catch (e) {
+        // Ignore storage read blocks in restricted contexts
+      }
+    })();
+  </script>
+  <link rel="stylesheet" href="manual.css" />
+  <script defer src="manual.js"></script>
+</head>
+<body>
+  <a href="#main-content" class="skip-link visually-hidden">Skip to main content</a>
+
+  <header class="manual-header">
+    <div class="manual-header-inner">
+      <div class="header-left">
+        <button
+          type="button"
+          id="drawer-toggle-btn"
+          class="menu-toggle-btn"
+          aria-controls="manual-sidebar"
+          aria-expanded="false"
+        >
+          Menu
+        </button>
+        <div class="brand-mark">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <span>Agent PM Control Plane — Visual User Manual</span>
+        </div>
+      </div>
+
+      <div class="header-controls">
+        <button type="button" id="search-shortcut-hint" class="shortcut-hint" title="Focus manual search">
+          <span>Search</span>
+          <kbd>/</kbd>
+        </button>
+
+        <div class="segmented-control" role="group" aria-label="Color theme">
+          <button type="button" class="segmented-btn" data-theme-choice="system" aria-pressed="false">System</button>
+          <button type="button" class="segmented-btn" data-theme-choice="light" aria-pressed="false">Light</button>
+          <button type="button" class="segmented-btn" data-theme-choice="dark" aria-pressed="false">Dark</button>
+        </div>
+
+        <button type="button" class="btn-action" data-print-manual>
+          <span class="btn-print-label">Print / PDF</span>
+          <span class="visually-hidden">Print or export manual to PDF</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div id="sidebar-backdrop" class="sidebar-backdrop"></div>
+
+  <div class="manual-layout">
+    <aside id="manual-sidebar" class="manual-sidebar" aria-label="Manual navigation">
+      <div class="sidebar-mobile-head">
+        <span>Manual Contents</span>
+        <button type="button" id="drawer-close-btn" class="btn-chip">Close</button>
+      </div>
+
+      <div class="sidebar-search-box">
+        <label for="toc-search" class="visually-hidden">Filter manual sections</label>
+        <div class="search-input-wrap">
+          <input
+            id="toc-search"
+            class="search-input"
+            type="search"
+            placeholder="Filter chapters, errors, tools..."
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button
+            type="button"
+            id="toc-search-clear"
+            class="search-clear-btn"
+            aria-label="Clear search"
+          >
+            &times;
+          </button>
+        </div>
+        <div id="toc-search-status" class="search-status" aria-live="polite">9 chapters</div>
+      </div>
+
+      <nav class="toc-nav" aria-label="Table of contents">
+        <ol class="toc-list">
+          <li class="toc-chapter">
+            <a class="toc-link" href="#ch-overview"><span class="toc-num">01</span><span>Overview &amp; Architecture</span></a>
+            <ol class="toc-sublist">
+              <li><a class="toc-sublink" href="#sec-system-architecture">System Architecture</a></li>
+              <li><a class="toc-sublink" href="#sec-lifecycle-statechart">Work Item Lifecycle Statechart</a></li>
+            </ol>
+          </li>
+          <li class="toc-chapter">
+            <a class="toc-link" href="#ch-app-shell"><span class="toc-num">02</span><span>App Shell &amp; Navigation</span></a>
+          </li>
+          <li class="toc-chapter">
+            <a class="toc-link" href="#ch-board"><span class="toc-num">03</span><span>Execution Board &amp; Lanes</span></a>
+            <ol class="toc-sublist">
+              <li><a class="toc-sublink" href="#sec-kanban-columns">Kanban Columns &amp; Status Mapping</a></li>
+            </ol>
+          </li>
+          <li class="toc-chapter">
+            <a class="toc-link" href="#ch-creating"><span class="toc-num">04</span><span>Creating Work Items &amp; Briefs</span></a>
+          </li>
+          <li class="toc-chapter">
+            <a class="toc-link" href="#ch-inspector"><span class="toc-num">05</span><span>Work Item Inspector &amp; Statechart</span></a>
+            <ol class="toc-sublist">
+              <li><a class="toc-sublink" href="#sec-inspector-detail">Detail, Spec &amp; Budgets</a></li>
+              <li><a class="toc-sublink" href="#sec-inspector-media">Verdicts, Findings &amp; R2 Media</a></li>
+              <li><a class="toc-sublink" href="#sec-inspector-statechart">Statechart Inspector &amp; Controls</a></li>
+            </ol>
+          </li>
+          <li class="toc-chapter">
+            <a class="toc-link" href="#ch-dag"><span class="toc-num">06</span><span>Dependency DAG</span></a>
+            <ol class="toc-sublist">
+              <li><a class="toc-sublink" href="#sec-dag-graph">Topological Graph &amp; Critical Path</a></li>
+              <li><a class="toc-sublink" href="#sec-dag-manage">Manage Dependencies &amp; Table</a></li>
+            </ol>
+          </li>
+          <li class="toc-chapter">
+            <a class="toc-link" href="#ch-inbox"><span class="toc-num">07</span><span>Approval Inbox &amp; Quarantine</span></a>
+            <ol class="toc-sublist">
+              <li><a class="toc-sublink" href="#sec-inbox-gate">Trust-Boundary Approval Gates</a></li>
+              <li><a class="toc-sublink" href="#sec-inbox-quarantine">Quarantine &amp; Budget Reset</a></li>
+            </ol>
+          </li>
+          <li class="toc-chapter">
+            <a class="toc-link" href="#ch-telemetry"><span class="toc-num">08</span><span>Telemetry &amp; Budgets</span></a>
+          </li>
+          <li class="toc-chapter">
+            <a class="toc-link" href="#ch-lifecycle"><span class="toc-num">09</span><span>Agent Lifecycle &amp; Troubleshooting</span></a>
+            <ol class="toc-sublist">
+              <li><a class="toc-sublink" href="#sec-e2e-workflow">End-to-End Agent Workflow</a></li>
+              <li><a class="toc-sublink" href="#sec-skills-mcp">Portable Skills &amp; 18 MCP Tools</a></li>
+              <li><a class="toc-sublink" href="#sec-troubleshooting">Troubleshooting Matrix</a></li>
+            </ol>
+          </li>
+        </ol>
+      </nav>
+    </aside>
+
+    <main id="main-content" class="manual-main" tabindex="-1">
+      <div class="manual-content">
+        <section class="manual-hero">
+          <div class="hero-eyebrow">Operator &amp; Agent Handbook</div>
+          <h1>Agent PM Control Plane Visual User Manual</h1>
+          <p>
+            Operate deterministic work items, atomic leases, dependency graphs, R2 verification packets, and human trust-boundary gates from one control plane. Click any screenshot to zoom, toggle numbered pins, or switch between System, Light, and Dark themes.
+          </p>
+          <div class="hero-meta-row">
+            <span class="pill pill-accent">100% Offline Ready</span>
+            <span class="pill pill-neutral">12 XState v5 Lifecycle States</span>
+            <span class="pill pill-neutral">18 Streamable HTTP MCP Tools</span>
+            <span class="pill pill-neutral">10 Domain Error Codes</span>
+          </div>
+        </section>
+
+        <!-- Chapter 1 -->
+        <section id="ch-overview" class="manual-chapter" data-toc-section data-keywords="architecture overview durable object projectcoordinatordo d1 r2 queue workflow react xstate mcp">
+          <header class="chapter-header">
+            <span class="chapter-badge">Chapter 01</span>
+            <h2>Overview &amp; Architecture</h2>
+          </header>
+          <p>
+            Agent PM Control Plane replaces informal issue comments and memory files with a single-writer Durable Object coordinator. Every project isolates its leases, fencing tokens, dependency checks, and budget counters inside Cloudflare Workers.
+          </p>
+
+          <div id="sec-system-architecture" data-toc-section data-keywords="workers hono projectcoordinatordo d1 r2 queues prreconciliationworkflow websocket">
+            <h3>System Architecture</h3>
+            <p>
+              Human operators use the React 19 and XState v5 web application. Autonomous agents connect over Streamable HTTP MCP, and GitHub webhooks feed durable reconciliation workflows.
+            </p>
+
+            <div class="diagram-card">
+              <div class="diagram-header">
+                <span class="diagram-title">Figure 1.1 · Edge Control Plane Architecture</span>
+                <span class="diagram-subtitle">Single-writer ProjectCoordinatorDO backed by D1, R2, Queues, and Workflows</span>
+              </div>
+              <div class="diagram-svg-wrap">
+                <svg class="diagram-svg" viewBox="0 0 960 400" role="img" aria-label="Agent PM Control Plane system architecture diagram">
+                  <title>Agent PM Control Plane System Architecture</title>
+                  <defs>
+                    <marker id="arch-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                      <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--border-strong)" />
+                    </marker>
+                    <marker id="arch-arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                      <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)" />
+                    </marker>
+                  </defs>
+
+                  <!-- Column 1: External Actors & Web UI -->
+                  <rect x="20" y="26" width="210" height="86" rx="10" fill="var(--bg-surface-muted)" stroke="var(--accent)" stroke-width="1.8" />
+                  <text x="36" y="52" font-size="13" font-weight="700" fill="var(--text-primary)">Human Operator</text>
+                  <text x="36" y="72" font-size="11.5" fill="var(--text-secondary)">Web UI (React 19 + XState v5)</text>
+                  <text x="36" y="92" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">CF Access JWT / Dev Bypass</text>
+
+                  <rect x="20" y="156" width="210" height="86" rx="10" fill="var(--bg-surface-muted)" stroke="var(--status-active-fg)" stroke-width="1.6" />
+                  <text x="36" y="182" font-size="13" font-weight="700" fill="var(--text-primary)">Coding &amp; Review Agents</text>
+                  <text x="36" y="202" font-size="11.5" fill="var(--text-secondary)">Builder, Reviewer &amp; Triage</text>
+                  <text x="36" y="222" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">Bearer Token + /mcp</text>
+
+                  <rect x="20" y="286" width="210" height="86" rx="10" fill="var(--bg-surface-muted)" stroke="var(--border-strong)" stroke-width="1.6" />
+                  <text x="36" y="312" font-size="13" font-weight="700" fill="var(--text-primary)">GitHub App</text>
+                  <text x="36" y="332" font-size="11.5" fill="var(--text-secondary)">PRs, Checks &amp; Auto-Merge</text>
+                  <text x="36" y="352" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">HMAC X-Hub-Signature-256</text>
+
+                  <!-- Column 2: Workers + Hono Gateway -->
+                  <rect x="285" y="40" width="205" height="318" rx="12" fill="var(--bg-canvas)" stroke="var(--accent)" stroke-width="2" />
+                  <text x="303" y="68" font-size="13.5" font-weight="700" fill="var(--accent)">Workers + Hono Gateway</text>
+                  <text x="303" y="88" font-size="11" fill="var(--text-muted)">src/index.ts · src/api/routes.ts</text>
+
+                  <rect x="303" y="106" width="169" height="36" rx="6" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
+                  <text x="315" y="128" font-size="11.5" font-family="var(--font-mono)" fill="var(--text-primary)">/api/v1/* REST API</text>
+
+                  <rect x="303" y="152" width="169" height="36" rx="6" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
+                  <text x="315" y="174" font-size="11.5" font-family="var(--font-mono)" fill="var(--text-primary)">/mcp (18 MCP Tools)</text>
+
+                  <rect x="303" y="198" width="169" height="36" rx="6" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
+                  <text x="315" y="220" font-size="11.5" font-family="var(--font-mono)" fill="var(--text-primary)">/ws/projects/:projectId</text>
+
+                  <rect x="303" y="244" width="169" height="36" rx="6" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
+                  <text x="315" y="266" font-size="11.5" font-family="var(--font-mono)" fill="var(--text-primary)">/webhooks/github</text>
+
+                  <rect x="303" y="290" width="169" height="36" rx="6" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
+                  <text x="315" y="312" font-size="11.5" font-family="var(--font-mono)" fill="var(--text-primary)">/media/* R2 Proxy</text>
+
+                  <!-- Column 3: ProjectCoordinatorDO -->
+                  <rect x="545" y="40" width="215" height="190" rx="12" fill="var(--status-ready-bg)" stroke="var(--status-ready-fg)" stroke-width="2" />
+                  <text x="563" y="68" font-size="13.5" font-weight="700" fill="var(--status-ready-fg)">ProjectCoordinatorDO</text>
+                  <text x="563" y="88" font-size="11" fill="var(--text-primary)">SQLite Durable Object per project</text>
+                  <text x="563" y="114" font-size="11" fill="var(--text-secondary)">• Atomic leases &amp; fencing tokens</text>
+                  <text x="563" y="134" font-size="11" fill="var(--text-secondary)">• XState v5 lifecycle enforcement</text>
+                  <text x="563" y="154" font-size="11" fill="var(--text-secondary)">• DFS dependency cycle detection</text>
+                  <text x="563" y="174" font-size="11" fill="var(--text-secondary)">• Alarm expiry &amp; budget caps</text>
+                  <text x="563" y="194" font-size="11" fill="var(--text-secondary)">• Hibernatable WebSocket room</text>
+
+                  <!-- Column 3 bottom: Queues & Workflows -->
+                  <rect x="545" y="254" width="215" height="104" rx="10" fill="var(--status-review-bg)" stroke="var(--status-review-fg)" stroke-width="1.6" />
+                  <text x="563" y="280" font-size="12.5" font-weight="700" fill="var(--status-review-fg)">GITHUB_EVENTS_QUEUE</text>
+                  <text x="563" y="302" font-size="11.5" font-weight="600" fill="var(--text-primary)">PrReconciliationWorkflow</text>
+                  <text x="563" y="322" font-size="10.5" fill="var(--text-secondary)">Reconciles PRs, CI checks &amp; reviews</text>
+                  <text x="563" y="340" font-size="10.5" fill="var(--text-secondary)">Triggers safe auto-merge &amp; unlock</text>
+
+                  <!-- Column 4: D1 & R2 -->
+                  <rect x="805" y="54" width="135" height="100" rx="10" fill="var(--bg-surface)" stroke="var(--border-strong)" stroke-width="1.6" />
+                  <text x="820" y="82" font-size="12.5" font-weight="700" fill="var(--text-primary)">Cloudflare D1</text>
+                  <text x="820" y="101" font-size="11" font-family="var(--font-mono)" fill="var(--accent)">DB (agent-pm-db)</text>
+                  <text x="820" y="122" font-size="10.5" fill="var(--text-secondary)">Relational mirror,</text>
+                  <text x="820" y="137" font-size="10.5" fill="var(--text-secondary)">search &amp; telemetry</text>
+
+                  <rect x="805" y="182" width="135" height="108" rx="10" fill="var(--bg-surface)" stroke="var(--border-strong)" stroke-width="1.6" />
+                  <text x="820" y="210" font-size="12.5" font-weight="700" fill="var(--text-primary)">Cloudflare R2</text>
+                  <text x="820" y="229" font-size="10.5" font-family="var(--font-mono)" fill="var(--accent)">ARTIFACTS_BUCKET</text>
+                  <text x="820" y="250" font-size="10.5" fill="var(--text-secondary)">Verification packets,</text>
+                  <text x="820" y="265" font-size="10.5" fill="var(--text-secondary)">checkpoints &amp; media</text>
+
+                  <!-- Connectors -->
+                  <path d="M 230 69 L 281 118" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#arch-arrow-accent)" />
+                  <path d="M 230 199 L 281 170" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#arch-arrow-accent)" />
+                  <path d="M 230 329 L 281 264" fill="none" stroke="var(--border-strong)" stroke-width="1.8" marker-end="url(#arch-arrow)" />
+
+                  <path d="M 490 140 L 541 125" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#arch-arrow-accent)" />
+                  <path d="M 490 264 L 541 296" fill="none" stroke="var(--border-strong)" stroke-width="1.8" marker-end="url(#arch-arrow)" />
+                  <path d="M 652 254 L 652 234" fill="none" stroke="var(--accent)" stroke-width="1.8" marker-end="url(#arch-arrow-accent)" />
+
+                  <path d="M 760 104 L 801 104" fill="none" stroke="var(--border-strong)" stroke-width="1.8" marker-end="url(#arch-arrow)" />
+                  <path d="M 760 185 L 801 224" fill="none" stroke="var(--border-strong)" stroke-width="1.8" marker-end="url(#arch-arrow)" />
+                </svg>
+              </div>
+            </div>
+          </div>
+
+          <div id="sec-lifecycle-statechart" data-toc-section data-keywords="statechart lifecycle backlog ready leased in_progress awaiting_external in_review changes_requested awaiting_human_approval blocked quarantined done canceled">
+            <h3>Interactive Work Item Lifecycle Statechart</h3>
+            <p>
+              Every work item runs inside an XState v5 machine with 12 domain statuses and an orthogonal budget health region. Select any state node to inspect its description, XState path, active tags, outgoing events, guards, and responsible roles.
+            </p>
+
+            <div class="diagram-card">
+              <div class="diagram-header">
+                <span class="diagram-title">Figure 1.2 · Work Item Lifecycle Statechart (All 12 States)</span>
+                <span class="diagram-subtitle">Click or focus a node and press Enter to inspect transitions</span>
+              </div>
+
+              <div class="statechart-workbench">
+                <div class="statechart-svg-panel">
+                  <svg class="lifecycle-svg" viewBox="0 0 720 470" role="img" aria-label="Interactive 12-state work item lifecycle statechart">
+                    <title>Work Item Lifecycle Statechart</title>
+                    <defs>
+                      <marker id="sc-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                        <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--border-strong)" />
+                      </marker>
+                    </defs>
+
+                    <!-- Region Containers -->
+                    <rect x="208" y="88" width="236" height="132" rx="10" fill="none" stroke="var(--status-active-fg)" stroke-dasharray="5 3" stroke-width="1.2" />
+                    <text x="218" y="105" font-size="10.5" font-weight="700" fill="var(--status-active-fg)">active (hasActiveLease)</text>
+
+                    <rect x="472" y="88" width="228" height="132" rx="10" fill="none" stroke="var(--status-review-fg)" stroke-dasharray="5 3" stroke-width="1.2" />
+                    <text x="482" y="105" font-size="10.5" font-weight="700" fill="var(--status-review-fg)">review (inReview)</text>
+
+                    <!-- Transition Arrows -->
+                    <path d="M 150 42 L 210 42" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+                    <path d="M 85 64 L 85 112" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+                    <path d="M 150 135 L 180 62" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+                    <path d="M 276 64 L 276 112" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+                    <path d="M 276 154 L 276 170" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+                    <path d="M 354 190 L 404 268" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+                    <path d="M 332 270 L 245 66" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+                    <path d="M 366 135 L 484 135" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+                    <path d="M 366 190 L 484 148" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+                    <path d="M 580 156 L 580 170" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+                    <path d="M 526 212 L 320 342" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+                    <path d="M 580 156 L 580 264" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+                    <path d="M 505 290 L 330 212" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+                    <path d="M 235 362 L 222 66" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+                    <path d="M 300 384 L 460 384" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+                    <path d="M 650 135 L 650 384 L 590 384" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+
+                    <!-- 1. backlog -->
+                    <g class="sc-node" role="button" tabindex="0" data-state="backlog" aria-pressed="false" aria-label="State: backlog">
+                      <rect class="sc-node-ring" x="17" y="17" width="136" height="48" rx="10" />
+                      <rect class="sc-node-rect" x="20" y="20" width="130" height="42" rx="8" fill="var(--status-muted-bg)" stroke="var(--status-muted-fg)" stroke-width="1.6" />
+                      <text x="85" y="45" font-size="12" font-weight="700" text-anchor="middle" fill="var(--status-muted-fg)">Backlog</text>
+                    </g>
+
+                    <!-- 2. ready -->
+                    <g class="sc-node" role="button" tabindex="0" data-state="ready" aria-pressed="false" aria-label="State: ready">
+                      <rect class="sc-node-ring" x="211" y="17" width="136" height="48" rx="10" />
+                      <rect class="sc-node-rect" x="214" y="20" width="130" height="42" rx="8" fill="var(--status-ready-bg)" stroke="var(--status-ready-fg)" stroke-width="1.8" />
+                      <text x="279" y="45" font-size="12" font-weight="700" text-anchor="middle" fill="var(--status-ready-fg)">Ready</text>
+                    </g>
+
+                    <!-- 3. blocked -->
+                    <g class="sc-node" role="button" tabindex="0" data-state="blocked" aria-pressed="false" aria-label="State: blocked">
+                      <rect class="sc-node-ring" x="17" y="113" width="136" height="48" rx="10" />
+                      <rect class="sc-node-rect" x="20" y="116" width="130" height="42" rx="8" fill="var(--status-muted-bg)" stroke="var(--status-muted-fg)" stroke-width="1.6" />
+                      <text x="85" y="141" font-size="12" font-weight="700" text-anchor="middle" fill="var(--status-muted-fg)">Blocked</text>
+                    </g>
+
+                    <!-- 4. leased -->
+                    <g class="sc-node" role="button" tabindex="0" data-state="leased" aria-pressed="false" aria-label="State: leased">
+                      <rect class="sc-node-ring" x="217" y="111" width="146" height="44" rx="10" />
+                      <rect class="sc-node-rect" x="220" y="114" width="140" height="38" rx="8" fill="var(--status-active-bg)" stroke="var(--status-active-fg)" stroke-width="1.6" />
+                      <text x="290" y="137" font-size="12" font-weight="700" text-anchor="middle" fill="var(--status-active-fg)">Leased</text>
+                    </g>
+
+                    <!-- 5. in_progress -->
+                    <g class="sc-node" role="button" tabindex="0" data-state="in_progress" aria-pressed="false" aria-label="State: in_progress">
+                      <rect class="sc-node-ring" x="217" y="169" width="146" height="44" rx="10" />
+                      <rect class="sc-node-rect" x="220" y="172" width="140" height="38" rx="8" fill="var(--status-active-bg)" stroke="var(--status-active-fg)" stroke-width="1.6" />
+                      <text x="290" y="195" font-size="12" font-weight="700" text-anchor="middle" fill="var(--status-active-fg)">In Progress</text>
+                    </g>
+
+                    <!-- 6. awaiting_external -->
+                    <g class="sc-node" role="button" tabindex="0" data-state="awaiting_external" aria-pressed="false" aria-label="State: awaiting_external">
+                      <rect class="sc-node-ring" x="329" y="265" width="148" height="48" rx="10" />
+                      <rect class="sc-node-rect" x="332" y="268" width="142" height="42" rx="8" fill="var(--status-review-bg)" stroke="var(--status-review-fg)" stroke-width="1.6" stroke-dasharray="4 2" />
+                      <text x="403" y="293" font-size="11.5" font-weight="700" text-anchor="middle" fill="var(--status-review-fg)">Awaiting External</text>
+                    </g>
+
+                    <!-- 7. in_review -->
+                    <g class="sc-node is-selected" role="button" tabindex="0" data-state="in_review" aria-pressed="true" aria-label="State: in_review">
+                      <rect class="sc-node-ring" x="485" y="111" width="198" height="44" rx="10" />
+                      <rect class="sc-node-rect" x="488" y="114" width="192" height="38" rx="8" fill="var(--status-review-bg)" stroke="var(--status-review-fg)" stroke-width="1.8" />
+                      <text x="584" y="137" font-size="12" font-weight="700" text-anchor="middle" fill="var(--status-review-fg)">In Review</text>
+                    </g>
+
+                    <!-- 8. awaiting_human_approval -->
+                    <g class="sc-node" role="button" tabindex="0" data-state="awaiting_human_approval" aria-pressed="false" aria-label="State: awaiting_human_approval">
+                      <rect class="sc-node-ring" x="485" y="169" width="198" height="44" rx="10" />
+                      <rect class="sc-node-rect" x="488" y="172" width="192" height="38" rx="8" fill="var(--status-approval-bg)" stroke="var(--status-approval-fg)" stroke-width="1.6" />
+                      <text x="584" y="195" font-size="12" font-weight="700" text-anchor="middle" fill="var(--status-approval-fg)">Awaiting Approval</text>
+                    </g>
+
+                    <!-- 9. changes_requested -->
+                    <g class="sc-node" role="button" tabindex="0" data-state="changes_requested" aria-pressed="false" aria-label="State: changes_requested">
+                      <rect class="sc-node-ring" x="503" y="265" width="176" height="48" rx="10" />
+                      <rect class="sc-node-rect" x="506" y="268" width="170" height="42" rx="8" fill="var(--status-approval-bg)" stroke="var(--status-approval-fg)" stroke-width="1.6" />
+                      <text x="591" y="293" font-size="11.5" font-weight="700" text-anchor="middle" fill="var(--status-approval-fg)">Changes Requested</text>
+                    </g>
+
+                    <!-- 10. quarantined -->
+                    <g class="sc-node" role="button" tabindex="0" data-state="quarantined" aria-pressed="false" aria-label="State: quarantined">
+                      <rect class="sc-node-ring" x="157" y="347" width="146" height="48" rx="10" />
+                      <rect class="sc-node-rect" x="160" y="350" width="140" height="42" rx="8" fill="var(--status-quarantine-bg)" stroke="var(--status-quarantine-fg)" stroke-width="1.8" />
+                      <text x="230" y="375" font-size="12" font-weight="700" text-anchor="middle" fill="var(--status-quarantine-fg)">Quarantined</text>
+                    </g>
+
+                    <!-- 11. done -->
+                    <g class="sc-node" role="button" tabindex="0" data-state="done" aria-pressed="false" aria-label="State: done">
+                      <rect class="sc-node-ring" x="459" y="347" width="128" height="48" rx="10" />
+                      <rect class="sc-node-rect" x="462" y="350" width="122" height="42" rx="8" fill="var(--status-done-bg)" stroke="var(--status-done-fg)" stroke-width="2" />
+                      <text x="523" y="375" font-size="12" font-weight="700" text-anchor="middle" fill="var(--status-done-fg)">Done (Final)</text>
+                    </g>
+
+                    <!-- 12. canceled -->
+                    <g class="sc-node" role="button" tabindex="0" data-state="canceled" aria-pressed="false" aria-label="State: canceled">
+                      <rect class="sc-node-ring" x="17" y="347" width="126" height="48" rx="10" />
+                      <rect class="sc-node-rect" x="20" y="350" width="120" height="42" rx="8" fill="var(--status-muted-bg)" stroke="var(--status-muted-fg)" stroke-width="1.8" />
+                      <text x="80" y="375" font-size="12" font-weight="700" text-anchor="middle" fill="var(--status-muted-fg)">Canceled (Final)</text>
+                    </g>
+
+                    <text x="20" y="438" font-size="10.5" fill="var(--text-muted)">Orthogonal budgetHealth region tracks within_budget, warning (budgetWarning), and breached (budgetBreached).</text>
+                    <text x="20" y="454" font-size="10.5" fill="var(--text-muted)">MARK_MERGED and CANCEL are valid from any running state.</text>
+                  </svg>
+                </div>
+
+                <aside id="statechart-detail-card" class="statechart-detail-card" aria-live="polite">
+                  <div class="sc-detail-head">
+                    <h4 class="sc-detail-title" data-sc-title>In Review (in_review)</h4>
+                    <span class="pill pill-tone" data-tone="review" data-sc-tone>In Review</span>
+                  </div>
+                  <p class="sc-detail-desc" data-sc-desc>Submitted for independent review verification.</p>
+
+                  <div class="sc-detail-row">
+                    <div class="sc-detail-label">XState Path</div>
+                    <code class="mono" data-sc-path>running.lifecycle.review.in_review</code>
+                  </div>
+
+                  <div class="sc-detail-row">
+                    <div class="sc-detail-label">Active Tags</div>
+                    <div class="sc-pill-row" data-sc-tags></div>
+                  </div>
+
+                  <div class="sc-detail-row">
+                    <div class="sc-detail-label">Responsible Actor Roles</div>
+                    <div class="sc-pill-row" data-sc-actors></div>
+                  </div>
+
+                  <div class="sc-detail-row">
+                    <div class="sc-detail-label">Outgoing Events &amp; Guards</div>
+                    <ul class="sc-transitions-list" data-sc-transitions></ul>
+                  </div>
+                </aside>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Chapter 2 -->
+        <section id="ch-app-shell" class="manual-chapter" data-toc-section data-keywords="app shell navigation project switcher load demo data live ws websocket actor role theme switcher tabs">
+          <header class="chapter-header">
+            <span class="chapter-badge">Chapter 02</span>
+            <h2>App Shell &amp; Navigation</h2>
+          </header>
+          <p>
+            The top header keeps project context, real-time WebSocket status, actor identity, and theme controls pinned across every workspace tab.
+          </p>
+
+          <figure class="annotated-figure" data-figure="fig-2-1">
+            <div class="figure-toolbar">
+              <span class="figure-title">Figure 2.1 · App Shell &amp; Global Controls</span>
+              <div class="figure-actions">
+                <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+                <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+              </div>
+            </div>
+            <div class="figure-stage">
+              <img
+                class="annotated-img"
+                src="assets/board-light.png"
+                data-light="assets/board-light.png"
+                data-dark="assets/board-dark.png"
+                alt="App shell top bar showing project switcher, Load Demo Data button, Live WS badge, actor role pill, theme switcher, and primary navigation tabs"
+                loading="lazy"
+              />
+              <ol class="callout-pins" aria-label="Screenshot callout pins">
+                <li><button type="button" class="callout-pin" data-callout="1" style="left: 23.5%; top: 3.6%;" aria-label="Callout 1: Project switcher">1</button></li>
+                <li><button type="button" class="callout-pin" data-callout="2" style="left: 65.4%; top: 3.6%;" aria-label="Callout 2: Load Demo Data">2</button></li>
+                <li><button type="button" class="callout-pin" data-callout="3" style="left: 72.2%; top: 3.6%;" aria-label="Callout 3: Live WS indicator">3</button></li>
+                <li><button type="button" class="callout-pin" data-callout="4" style="left: 81.2%; top: 3.6%;" aria-label="Callout 4: Actor identity and role pill">4</button></li>
+                <li><button type="button" class="callout-pin" data-callout="5" style="left: 93.0%; top: 3.6%;" aria-label="Callout 5: Theme switcher">5</button></li>
+                <li><button type="button" class="callout-pin" data-callout="6" style="left: 20.5%; top: 10.2%;" aria-label="Callout 6: Control plane tabs">6</button></li>
+              </ol>
+            </div>
+            <figcaption>
+              <ol class="callout-legend">
+                <li data-callout="1"><div><strong>Project switcher.</strong> Selects the active workspace such as <code>CORE — Agent PM Core</code>, reloads board and telemetry views, and reconnects the WebSocket stream.</div></li>
+                <li data-callout="2"><div><strong>Load Demo Data.</strong> Appears when <code>DEV_BYPASS_AUTH=true</code> is active. Calls <code>POST /api/v1/dev/seed</code> to populate sample work items, a dependency DAG, an R2 packet, and a quarantined item.</div></li>
+                <li data-callout="3"><div><strong>Live WS indicator.</strong> Displays <code>Live WS</code>, <code>Reconnecting</code>, or <code>Offline</code> for the hibernatable WebSocket connected to <code>/ws/projects/:projectId</code>.</div></li>
+                <li data-callout="4"><div><strong>Actor identity &amp; role pill.</strong> Displays your authenticated name and role, such as <code>Local Developer (human)</code>, resolved from Bearer tokens, Cloudflare Access, or dev bypass.</div></li>
+                <li data-callout="5"><div><strong>Theme switcher.</strong> Switches between <code>System</code>, <code>Light</code>, and <code>Dark</code> modes and stores the choice in <code>localStorage</code> under <code>agent-pm-theme</code>.</div></li>
+                <li data-callout="6"><div><strong>Control plane tabs.</strong> Switches between <code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code> with its live badge count, and <code>Telemetry</code>.</div></li>
+              </ol>
+            </figcaption>
+          </figure>
+        </section>
+
+        <!-- Chapter 3 -->
+        <section id="ch-board" class="manual-chapter" data-toc-section data-keywords="execution board kanban columns lanes filter search brief awaiting external quarantined done">
+          <header class="chapter-header">
+            <span class="chapter-badge">Chapter 03</span>
+            <h2>Execution Board &amp; Lanes</h2>
+          </header>
+          <p>
+            The <code>Board</code> tab arranges all 12 work item statuses into six actionable columns. Cards display live lease countdowns, lane tags, priority pills, and turn or USD budget meters.
+          </p>
+
+          <figure class="annotated-figure" data-figure="fig-3-1">
+            <div class="figure-toolbar">
+              <span class="figure-title">Figure 3.1 · Execution Board &amp; Kanban Columns</span>
+              <div class="figure-actions">
+                <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+                <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+              </div>
+            </div>
+            <div class="figure-stage">
+              <img
+                class="annotated-img"
+                src="assets/board-light.png"
+                data-light="assets/board-light.png"
+                data-dark="assets/board-dark.png"
+                alt="Execution Board view with New Work Item button, search filter, lane filter, status summary pills, and six Kanban columns"
+                loading="lazy"
+              />
+              <ol class="callout-pins" aria-label="Screenshot callout pins">
+                <li><button type="button" class="callout-pin" data-callout="1" style="left: 94.5%; top: 19.0%;" aria-label="Callout 1: New Work Item button">1</button></li>
+                <li><button type="button" class="callout-pin" data-callout="2" style="left: 6.8%; top: 26.2%;" aria-label="Callout 2: Live search box">2</button></li>
+                <li><button type="button" class="callout-pin" data-callout="3" style="left: 17.6%; top: 26.2%;" aria-label="Callout 3: Lane dropdown filter">3</button></li>
+                <li><button type="button" class="callout-pin" data-callout="4" style="left: 83.5%; top: 26.2%;" aria-label="Callout 4: Status summary pills">4</button></li>
+                <li><button type="button" class="callout-pin" data-callout="5" style="left: 25.0%; top: 43.2%;" aria-label="Callout 5: Ready column and CORE-9 Brief badge">5</button></li>
+                <li><button type="button" class="callout-pin" data-callout="6" style="left: 41.8%; top: 56.5%;" aria-label="Callout 6: Active / Waiting column and CORE-10 Awaiting External card">6</button></li>
+                <li><button type="button" class="callout-pin" data-callout="7" style="left: 90.0%; top: 56.0%;" aria-label="Callout 7: Quarantined / Done column and CORE-8 breached meter">7</button></li>
+              </ol>
+            </div>
+            <figcaption>
+              <ol class="callout-legend">
+                <li data-callout="1"><div><strong>New Work Item button.</strong> Opens the <code>Create Work Item</code> modal to register a full specification or lightweight brief.</div></li>
+                <li data-callout="2"><div><strong>Live search box.</strong> Filters cards instantly across item key, title, type, status, lane, active lease actor, and labels using the placeholder <code>Filter by key, title, agent, lane, or label…</code>.</div></li>
+                <li data-callout="3"><div><strong>Lane dropdown filter.</strong> Filters the board from <code>All lanes</code> down to one execution lane such as <code>infra</code>, <code>auth</code>, <code>mcp</code>, or <code>ui</code>.</div></li>
+                <li data-callout="4"><div><strong>Status summary pills.</strong> Displays live counts for <code>Ready</code>, <code>Active</code>, <code>Awaiting External</code> when greater than zero, <code>Blocked</code>, and <code>Done</code>.</div></li>
+                <li data-callout="5"><div><strong>Ready column &amp; Brief badge.</strong> Lists claimable <code>ready</code> and <code>changes_requested</code> items sorted by priority. The <code>Brief</code> pill on <code>CORE-9</code> marks a lightweight brief.</div></li>
+                <li data-callout="6"><div><strong>Active / Waiting column &amp; Awaiting External card.</strong> Groups leased, in-progress, and external-wait items. Dashed card styling highlights <code>CORE-10</code> in <code>Awaiting External</code> status.</div></li>
+                <li data-callout="7"><div><strong>Quarantined / Done column &amp; breached budget meter.</strong> Sorts <code>quarantined</code> items above <code>done</code> and <code>canceled</code> so breached turn or spend meters like <code>CORE-8</code> appear first.</div></li>
+              </ol>
+            </figcaption>
+          </figure>
+
+          <div id="sec-kanban-columns" class="table-wrap" data-toc-section data-keywords="kanban columns status mapping backlog blocked ready changes_requested leased in_progress awaiting_external in_review awaiting_human_approval quarantined done canceled">
+            <table>
+              <caption>Table 3.1 · Kanban Column to WorkItemStatus Mapping</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Kanban Column</th>
+                  <th scope="col">Included Statuses</th>
+                  <th scope="col">Sort Order &amp; Operator Focus</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">Backlog / Blocked</th>
+                  <td><code>backlog</code>, <code>blocked</code></td>
+                  <td>Sorted by priority then key. Shows queued items and dependency-blocked tasks.</td>
+                </tr>
+                <tr>
+                  <th scope="row">Ready</th>
+                  <td><code>ready</code>, <code>changes_requested</code></td>
+                  <td>Sorted by priority then key. Mirrors the agent claimable queue from <code>list_ready_tasks</code>.</td>
+                </tr>
+                <tr>
+                  <th scope="row">Active / Waiting</th>
+                  <td><code>leased</code>, <code>in_progress</code>, <code>awaiting_external</code></td>
+                  <td>Shows active lease actor countdowns and dashed external-wait cards.</td>
+                </tr>
+                <tr>
+                  <th scope="row">In Review</th>
+                  <td><code>in_review</code></td>
+                  <td>Awaits independent review findings, SHA-bound verdicts, or PR merge.</td>
+                </tr>
+                <tr>
+                  <th scope="row">Awaiting Approval</th>
+                  <td><code>awaiting_human_approval</code></td>
+                  <td>Paused on a trust-boundary or manual gate awaiting a human decision.</td>
+                </tr>
+                <tr>
+                  <th scope="row">Quarantined / Done</th>
+                  <td><code>quarantined</code>, <code>done</code>, <code>canceled</code></td>
+                  <td>Places <code>quarantined</code> items first, followed by <code>done</code>, then <code>canceled</code>.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Chapter 4 -->
+        <section id="ch-creating" class="manual-chapter" data-toc-section data-keywords="create work item dialog brief title type priority specification markdown acceptance criteria lane labels budget blocked by">
+          <header class="chapter-header">
+            <span class="chapter-badge">Chapter 04</span>
+            <h2>Creating Work Items &amp; Briefs</h2>
+          </header>
+          <p>
+            Click <code>New Work Item</code> on the Execution Board to open the <code>Create Work Item</code> modal. New items receive a monotonic <code>&lt;PROJECT_KEY&gt;-&lt;N&gt;</code> key inside <code>ProjectCoordinatorDO</code>.
+          </p>
+
+          <figure class="annotated-figure" data-figure="fig-4-1">
+            <div class="figure-toolbar">
+              <span class="figure-title">Figure 4.1 · Create Work Item Dialog</span>
+              <div class="figure-actions">
+                <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+                <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+              </div>
+            </div>
+            <div class="figure-stage">
+              <img
+                class="annotated-img"
+                src="assets/new-work-item-light.png"
+                data-light="assets/new-work-item-light.png"
+                data-dark="assets/new-work-item-dark.png"
+                alt="Create Work Item modal form with Title, metadata fields, Specification Markdown, Acceptance Criteria, Lane, Labels, budget inputs, Lightweight brief checkbox, and Blocked By selector"
+                loading="lazy"
+              />
+              <ol class="callout-pins" aria-label="Screenshot callout pins">
+                <li><button type="button" class="callout-pin" data-callout="1" style="left: 42.0%; top: 21.3%;" aria-label="Callout 1: Title">1</button></li>
+                <li><button type="button" class="callout-pin" data-callout="2" style="left: 42.0%; top: 31.2%;" aria-label="Callout 2: Metadata grid">2</button></li>
+                <li><button type="button" class="callout-pin" data-callout="3" style="left: 42.0%; top: 43.5%;" aria-label="Callout 3: Specification Markdown">3</button></li>
+                <li><button type="button" class="callout-pin" data-callout="4" style="left: 42.0%; top: 59.8%;" aria-label="Callout 4: Acceptance Criteria">4</button></li>
+                <li><button type="button" class="callout-pin" data-callout="5" style="left: 42.0%; top: 72.5%;" aria-label="Callout 5: Lane, Labels, Max Agent Turns, Max Cost USD">5</button></li>
+                <li><button type="button" class="callout-pin" data-callout="6" style="left: 26.0%; top: 78.6%;" aria-label="Callout 6: Lightweight brief and Blocked By">6</button></li>
+                <li><button type="button" class="callout-pin" data-callout="7" style="left: 74.6%; top: 89.8%;" aria-label="Callout 7: Create Work Item submit button">7</button></li>
+              </ol>
+            </div>
+            <figcaption>
+              <ol class="callout-legend">
+                <li data-callout="1"><div><strong><code>Title *</code>.</strong> Required concise summary shown on board cards, DAG nodes, and Approval Inbox headers.</div></li>
+                <li data-callout="2"><div><strong>Metadata grid.</strong> Sets <code>Type</code> (<code>Feature</code>, <code>Bug</code>, <code>Chore</code>, <code>Spike</code>, <code>Epic</code>), <code>Priority</code> (<code>P0</code> through <code>P4</code>), <code>Initial Status</code> (<code>Ready</code> or <code>Backlog</code>), and <code>Target Repository</code>.</div></li>
+                <li data-callout="3"><div><strong><code>Specification Markdown *</code>.</strong> Required technical instructions delivered to agents via <code>get_task_context</code>.</div></li>
+                <li data-callout="4"><div><strong><code>Acceptance Criteria (one per line)</code>.</strong> Line-separated checklist items verified by reviewers and cross-checked in the Approval Inbox.</div></li>
+                <li data-callout="5"><div><strong><code>Lane</code>, <code>Labels</code>, <code>Max Agent Turns</code>, <code>Max Cost USD</code>.</strong> Assigns an optional lane, comma-separated labels, and custom turn or USD overrides above project defaults.</div></li>
+                <li data-callout="6"><div><strong><code>Lightweight brief</code> &amp; <code>Blocked By (optional)</code>.</strong> Checks <code>isBrief</code> for streamlined tasks and picks upstream blockers that prevent claim until they reach <code>done</code>.</div></li>
+                <li data-callout="7"><div><strong><code>Create Work Item</code> submit button.</strong> Validates required fields and persists the item. Any unfinished selected blocker moves initial status automatically to <code>blocked</code>.</div></li>
+              </ol>
+            </figcaption>
+          </figure>
+        </section>
+
+        <!-- Chapter 5 -->
+        <section id="ch-inspector" class="manual-chapter" data-toc-section data-keywords="work item dialog inspector statechart review verdicts findings screenshots media r2 checkpoints lease external wait">
+          <header class="chapter-header">
+            <span class="chapter-badge">Chapter 05</span>
+            <h2>Work Item Inspector &amp; Statechart</h2>
+          </header>
+          <p>
+            Clicking any card, DAG node, or telemetry row opens the Work Item Inspector modal. It aggregates specifications, budgets, live XState transition evaluations, SHA-bound verdicts, R2 media, checkpoints, and inline gate actions.
+          </p>
+
+          <div id="sec-inspector-detail" data-toc-section data-keywords="badges specification acceptance criteria budget utilization attempts fix rounds agent turns spend usd">
+            <h3>Detail Header, Specification &amp; Budgets</h3>
+            <figure class="annotated-figure" data-figure="fig-5-1">
+              <div class="figure-toolbar">
+                <span class="figure-title">Figure 5.1 · Work Item Detail, Specification &amp; Budget Utilization</span>
+                <div class="figure-actions">
+                  <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+                  <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+                </div>
+              </div>
+              <div class="figure-stage">
+                <img
+                  class="annotated-img"
+                  src="assets/work-item-detail-light.png"
+                  data-light="assets/work-item-detail-light.png"
+                  data-dark="assets/work-item-detail-dark.png"
+                  alt="Work item detail modal showing header badges, Specification, Acceptance Criteria, and Budget Utilization meters"
+                  loading="lazy"
+                />
+                <ol class="callout-pins" aria-label="Screenshot callout pins">
+                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 30.5%; top: 9.8%;" aria-label="Callout 1: Header badges">1</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 45.0%; top: 28.0%;" aria-label="Callout 2: Specification">2</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 45.0%; top: 47.0%;" aria-label="Callout 3: Acceptance Criteria">3</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="4" style="left: 45.0%; top: 64.5%;" aria-label="Callout 4: Budget Utilization">4</button></li>
+                </ol>
+              </div>
+              <figcaption>
+                <ol class="callout-legend">
+                  <li data-callout="1"><div><strong>Header badges.</strong> Shows item key, priority badge, current <code>StatusBadge</code>, type pill, optional lane badge, and <code>Brief</code> flag.</div></li>
+                  <li data-callout="2"><div><strong><code>Specification</code>.</strong> Displays the full <code>specMarkdown</code> instructions returned inside <code>get_task_context</code>.</div></li>
+                  <li data-callout="3"><div><strong><code>Acceptance Criteria</code>.</strong> Lists every line-item requirement that must pass before merge.</div></li>
+                  <li data-callout="4"><div><strong><code>Budget Utilization</code>.</strong> Tracks <code>Attempts</code>, <code>Fix Rounds</code>, <code>Agent Turns</code>, and <code>Spend USD</code> progress bars against hard quarantine caps.</div></li>
+                </ol>
+              </figcaption>
+            </figure>
+          </div>
+
+          <div id="sec-inspector-media" data-toc-section data-keywords="review verdicts review findings screenshots media r2 before after sha">
+            <h3>Review Verdicts, Findings &amp; R2 Media Gallery</h3>
+            <figure class="annotated-figure" data-figure="fig-5-2">
+              <div class="figure-toolbar">
+                <span class="figure-title">Figure 5.2 · Verdicts, Findings &amp; Screenshots Gallery</span>
+                <div class="figure-actions">
+                  <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+                  <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+                </div>
+              </div>
+              <div class="figure-stage">
+                <img
+                  class="annotated-img"
+                  src="assets/work-item-media-light.png"
+                  data-light="assets/work-item-media-light.png"
+                  data-dark="assets/work-item-media-dark.png"
+                  alt="Work item detail modal showing SHA-bound Review Verdicts, Review Findings, and Screenshots and Media before/after gallery"
+                  loading="lazy"
+                />
+                <ol class="callout-pins" aria-label="Screenshot callout pins">
+                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 42.0%; top: 24.5%;" aria-label="Callout 1: SHA-bound Review Verdicts">1</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 42.0%; top: 42.0%;" aria-label="Callout 2: Review Findings">2</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 40.0%; top: 67.5%;" aria-label="Callout 3: Screenshots and Media gallery">3</button></li>
+                </ol>
+              </div>
+              <figcaption>
+                <ol class="callout-legend">
+                  <li data-callout="1"><div><strong>SHA-bound <code>Review Verdicts</code>.</strong> Displays <code>PASS</code>, <code>BLOCK</code>, or <code>ERROR</code> verdicts tied to a specific <code>reviewedSha</code>, focus area, <code>Advisory</code> flag, and <code>provider / model</code>.</div></li>
+                  <li data-callout="2"><div><strong><code>Review Findings</code>.</strong> Lists grouped or standalone reviewer findings with severity, optional <code>ruleName</code>, <code>filePath:lineNumber</code> tag, and <code>Resolved</code> status.</div></li>
+                  <li data-callout="3"><div><strong><code>Screenshots &amp; Media</code> before/after gallery.</strong> Renders R2 images served from <code>/media/*</code> with <code>pairGroup · pairRole</code> labels and <code>Open in new tab</code> links.</div></li>
+                </ol>
+              </figcaption>
+            </figure>
+          </div>
+
+          <div id="sec-inspector-statechart" data-toc-section data-keywords="statechart inspector active state path active tags next transitions enabled guarded lease external wait checkpoint timeline">
+            <h3>Statechart Inspector &amp; Operational Sections</h3>
+            <figure class="annotated-figure" data-figure="fig-5-3">
+              <div class="figure-toolbar">
+                <span class="figure-title">Figure 5.3 · Statechart Inspector &amp; Next Transitions</span>
+                <div class="figure-actions">
+                  <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+                  <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+                </div>
+              </div>
+              <div class="figure-stage">
+                <img
+                  class="annotated-img"
+                  src="assets/work-item-statechart-light.png"
+                  data-light="assets/work-item-statechart-light.png"
+                  data-dark="assets/work-item-statechart-dark.png"
+                  alt="Statechart Inspector showing Active State Path, Budget Health, Active Tags, and Next Transitions with Enabled and Guarded pills"
+                  loading="lazy"
+                />
+                <ol class="callout-pins" aria-label="Screenshot callout pins">
+                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 33.0%; top: 29.0%;" aria-label="Callout 1: Active State Path and Budget Health">1</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 60.0%; top: 29.0%;" aria-label="Callout 2: Active Tags">2</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 48.0%; top: 53.0%;" aria-label="Callout 3: Next Transitions">3</button></li>
+                </ol>
+              </div>
+              <figcaption>
+                <ol class="callout-legend">
+                  <li data-callout="1"><div><strong><code>Active State Path</code> &amp; Budget Health.</strong> Displays the XState path such as <code>running.lifecycle.review.in_review</code> alongside <code>Within Budget</code>, <code>Budget Warning</code>, <code>Budget Breached</code>, or <code>Terminal</code>.</div></li>
+                  <li data-callout="2"><div><strong><code>Active Tags</code>.</strong> Lists machine tags active on the current snapshot, such as <code>claimable</code>, <code>hasActiveLease</code>, <code>inReview</code>, or <code>needsHumanAttention</code>.</div></li>
+                  <li data-callout="3"><div><strong><code>Next Transitions</code> with <code>Enabled</code> / <code>Guarded</code> pills.</strong> Evaluates candidate events live via <code>getAvailableEventSummaries</code>, printing target statuses and guard failure explanations when <code>Guarded</code>.</div></li>
+                </ol>
+              </figcaption>
+            </figure>
+
+            <div class="card-grid">
+              <div class="info-card">
+                <h4>Active Lease</h4>
+                <p>Shows the live lease countdown for <code>activeLeaseActorId</code> and the current monotonic <code>Fencing token #N</code>.</p>
+              </div>
+              <div class="info-card">
+                <h4>External Wait</h4>
+                <p>Appears when status is <code>awaiting_external</code>. Displays <code>externalRef</code>, <code>checkCommand</code>, <code>Remaining work</code>, and the <code>Resume to Ready</code> button.</p>
+              </div>
+              <div class="info-card">
+                <h4>Dependencies &amp; Pull Requests</h4>
+                <p><code>Blocked By</code> and <code>Unlocks</code> buttons jump directly to related items. <code>Pull Requests</code> lists PR links, branch, SHA, and <code>CI</code> status.</p>
+              </div>
+              <div class="info-card">
+                <h4>Checkpoint Timeline &amp; Inline Controls</h4>
+                <p>Lists saved <code>agent_checkpoints</code> with turn/cost deltas and trust-boundary file pills. Also renders inline <code>Pending Approval Gate</code> and <code>Reset Quarantine Budget</code> controls when active.</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Chapter 6 -->
+        <section id="ch-dag" class="manual-chapter" data-toc-section data-keywords="dependency dag critical path unlocks layer blocker cycle detected dfs remove edge">
+          <header class="chapter-header">
+            <span class="chapter-badge">Chapter 06</span>
+            <h2>Dependency DAG</h2>
+          </header>
+          <p>
+            The <code>Dependency DAG</code> tab renders a topological layered graph computed by <code>computeDagMetrics</code>. Every blocking edge prevents downstream items from entering <code>ready</code> until all blockers reach <code>done</code>.
+          </p>
+
+          <div id="sec-dag-graph" data-toc-section data-keywords="critical path core-1 unlocks layer-0 parallel">
+            <h3>Topological Graph &amp; Critical Path</h3>
+            <figure class="annotated-figure" data-figure="fig-6-1">
+              <div class="figure-toolbar">
+                <span class="figure-title">Figure 6.1 · Dependency DAG Visualization</span>
+                <div class="figure-actions">
+                  <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+                  <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+                </div>
+              </div>
+              <div class="figure-stage">
+                <img
+                  class="annotated-img"
+                  src="assets/dependency-dag-light.png"
+                  data-light="assets/dependency-dag-light.png"
+                  data-dark="assets/dependency-dag-dark.png"
+                  alt="Dependency DAG view showing summary critical path subtitle, CORE-1 root node, highlighted critical path chain, and parallel Layer-0 nodes"
+                  loading="lazy"
+                />
+                <ol class="callout-pins" aria-label="Screenshot callout pins">
+                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 22.0%; top: 23.2%;" aria-label="Callout 1: Summary and critical path">1</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 12.5%; top: 36.5%;" aria-label="Callout 2: CORE-1 root node">2</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 55.0%; top: 36.5%;" aria-label="Callout 3: Critical path chain">3</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="4" style="left: 12.5%; top: 64.0%;" aria-label="Callout 4: Parallel and L0 nodes">4</button></li>
+                </ol>
+              </div>
+              <figcaption>
+                <ol class="callout-legend">
+                  <li data-callout="1"><div><strong>Summary &amp; critical path.</strong> Prints total items, edge count, and the longest dependency chain in the header subtitle.</div></li>
+                  <li data-callout="2"><div><strong><code>CORE-1</code> root node.</strong> Shows a Layer-0 blocker with its status color bar and <code>Unlocks N</code> downstream impact badge. Clicking any node opens its Work Item Inspector.</div></li>
+                  <li data-callout="3"><div><strong>Critical path chain.</strong> Accent node borders, thicker Bezier connectors, and <code>Critical Path</code> labels highlight the chain governing project completion.</div></li>
+                  <li data-callout="4"><div><strong>Parallel &amp; L0 nodes.</strong> Independent Layer-0 and parallel-branch items with zero unfinished blockers can be claimed concurrently by agents.</div></li>
+                </ol>
+              </figcaption>
+            </figure>
+          </div>
+
+          <div id="sec-dag-manage" data-toc-section data-keywords="manage dependencies add dependency dfs cycle guard topological dependency table remove">
+            <h3>Manage Dependencies &amp; Topological Table</h3>
+            <figure class="annotated-figure" data-figure="fig-6-2">
+              <div class="figure-toolbar">
+                <span class="figure-title">Figure 6.2 · Manage Dependencies &amp; Topological Table</span>
+                <div class="figure-actions">
+                  <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+                  <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+                </div>
+              </div>
+              <div class="figure-stage">
+                <img
+                  class="annotated-img"
+                  src="assets/dependency-dag-manage-light.png"
+                  data-light="assets/dependency-dag-manage-light.png"
+                  data-dark="assets/dependency-dag-manage-dark.png"
+                  alt="Manage Dependencies form with Blocker and Blocked Item selectors, Add Dependency button, Topological dependency table, and Remove buttons"
+                  loading="lazy"
+                />
+                <ol class="callout-pins" aria-label="Screenshot callout pins">
+                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 17.0%; top: 22.8%;" aria-label="Callout 1: Blocker and Blocked selectors">1</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 37.5%; top: 22.8%;" aria-label="Callout 2: Add Dependency DFS cycle guard">2</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 55.0%; top: 44.0%;" aria-label="Callout 3: Topological dependency table">3</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="4" style="left: 87.0%; top: 94.0%;" aria-label="Callout 4: Edge Remove buttons">4</button></li>
+                </ol>
+              </div>
+              <figcaption>
+                <ol class="callout-legend">
+                  <li data-callout="1"><div><strong><code>Blocker</code> &amp; <code>Blocked Item</code> selectors.</strong> Selects an upstream prerequisite and a downstream work item to link.</div></li>
+                  <li data-callout="2"><div><strong><code>Add Dependency</code> DFS cycle guard.</strong> Runs a depth-first reachability check inside <code>ProjectCoordinatorDO</code> and rejects self-loops or cycles with <code>409 CYCLE_DETECTED</code>.</div></li>
+                  <li data-callout="3"><div><strong><code>Topological dependency table</code>.</strong> Displays every item ordered by topological layer (<code>L0</code>, <code>L1</code>, and deeper) with <code>Status</code>, <code>Critical Path</code>, <code>Unlocks</code>, and <code>Blockers</code>.</div></li>
+                  <li data-callout="4"><div><strong>Edge <code>Remove</code> buttons.</strong> Deletes a dependency edge and dispatches <code>DEPENDENCY_REMOVED</code>, automatically promoting the item to <code>ready</code> when no blockers remain.</div></li>
+                </ol>
+              </figcaption>
+            </figure>
+          </div>
+        </section>
+
+        <!-- Chapter 7 -->
+        <section id="ch-inbox" class="manual-chapter" data-toc-section data-keywords="approval inbox trust boundary gate r2 verification packet commands executed acceptance criteria approve gate request changes quarantine reset">
+          <header class="chapter-header">
+            <span class="chapter-badge">Chapter 07</span>
+            <h2>Approval Inbox &amp; Quarantine</h2>
+          </header>
+          <p>
+            The <code>Approval Inbox</code> tab surfaces every item waiting on human judgment. Pending trust-boundary gates appear first, followed by quarantined items that exceeded attempt, fix-round, turn, or USD caps.
+          </p>
+
+          <div id="sec-inbox-gate" data-toc-section data-keywords="trust boundary verification packet commands executed acceptance criteria review findings approve gate request changes">
+            <h3>Trust-Boundary Approval Gates</h3>
+            <figure class="annotated-figure" data-figure="fig-7-1">
+              <div class="figure-toolbar">
+                <span class="figure-title">Figure 7.1 · Approval Inbox Trust-Boundary Gate</span>
+                <div class="figure-actions">
+                  <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+                  <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+                </div>
+              </div>
+              <div class="figure-stage">
+                <img
+                  class="annotated-img"
+                  src="assets/approval-inbox-gate-light.png"
+                  data-light="assets/approval-inbox-gate-light.png"
+                  data-dark="assets/approval-inbox-gate-dark.png"
+                  alt="Approval Inbox gate card showing trust-boundary matched paths, R2 Verification Packet Summary, Commands Executed table, Acceptance Criteria Verification, Review Findings, and Approve Gate controls"
+                  loading="lazy"
+                />
+                <ol class="callout-pins" aria-label="Screenshot callout pins">
+                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 22.0%; top: 4.5%;" aria-label="Callout 1: Trust-boundary matched paths and PR/CI pills">1</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 30.0%; top: 12.8%;" aria-label="Callout 2: R2 Verification Packet Summary">2</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 35.0%; top: 31.0%;" aria-label="Callout 3: Commands Executed">3</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="4" style="left: 35.0%; top: 58.0%;" aria-label="Callout 4: Acceptance Criteria Verification">4</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="5" style="left: 35.0%; top: 80.5%;" aria-label="Callout 5: Review Findings">5</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="6" style="left: 80.5%; top: 94.5%;" aria-label="Callout 6: Decision Note and Approve Gate or Request Changes">6</button></li>
+                </ol>
+              </div>
+              <figcaption>
+                <ol class="callout-legend">
+                  <li data-callout="1"><div><strong>Trust-boundary matched paths &amp; PR/CI pills.</strong> Highlights matched file globs such as <code>src/auth/**</code>, blast-radius counts, <code>Open PR #N Diff</code>, branch, SHA, and <code>CI</code> status.</div></li>
+                  <li data-callout="2"><div><strong>R2 <code>Verification Packet Summary</code>.</strong> Displays the immutable JSON verification summary and diff notes fetched from Cloudflare R2.</div></li>
+                  <li data-callout="3"><div><strong><code>Commands Executed</code>.</strong> Shows every test or build command from <code>testsRun</code> with <code>PASS</code> or <code>FAIL</code> status, exit code, and output summary.</div></li>
+                  <li data-callout="4"><div><strong><code>Acceptance Criteria Verification</code>.</strong> Computes <code>Pass</code>, <code>Needs Review</code>, or <code>Pending Packet</code> per criterion from test runs and open findings.</div></li>
+                  <li data-callout="5"><div><strong><code>Review Findings</code>.</strong> Lists independent reviewer annotations with actor ID, verdict, severity, and file-line tags.</div></li>
+                  <li data-callout="6"><div><strong><code>Decision Note</code> + <code>Approve Gate</code> / <code>Request Changes</code>.</strong> Human-only controls (<code>role === "human"</code>) that return the item to <code>in_review</code> on approval or <code>changes_requested</code> on rejection.</div></li>
+                </ol>
+              </figcaption>
+            </figure>
+          </div>
+
+          <div id="sec-inbox-quarantine" data-toc-section data-keywords="quarantined budget meters checkpoint runaway history reset quarantine budget">
+            <h3>Quarantined Incidents &amp; Budget Reset</h3>
+            <figure class="annotated-figure" data-figure="fig-7-2">
+              <div class="figure-toolbar">
+                <span class="figure-title">Figure 7.2 · Quarantined Incident &amp; Budget Reset</span>
+                <div class="figure-actions">
+                  <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+                  <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+                </div>
+              </div>
+              <div class="figure-stage">
+                <img
+                  class="annotated-img"
+                  src="assets/approval-inbox-quarantine-light.png"
+                  data-light="assets/approval-inbox-quarantine-light.png"
+                  data-dark="assets/approval-inbox-quarantine-dark.png"
+                  alt="Quarantined item card showing Inspect Full Context, breached budget meters, Checkpoint Runaway History, and Reset Quarantine Budget controls"
+                  loading="lazy"
+                />
+                <ol class="callout-pins" aria-label="Screenshot callout pins">
+                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 91.0%; top: 43.2%;" aria-label="Callout 1: Quarantined header and Inspect Full Context">1</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 65.0%; top: 50.8%;" aria-label="Callout 2: Breached budget meters">2</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 35.0%; top: 64.0%;" aria-label="Callout 3: Checkpoint Runaway History">3</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="4" style="left: 37.5%; top: 93.0%;" aria-label="Callout 4: Reset Quarantine Budget controls">4</button></li>
+                </ol>
+              </div>
+              <figcaption>
+                <ol class="callout-legend">
+                  <li data-callout="1"><div><strong>Quarantined header &amp; <code>Inspect Full Context</code>.</strong> Marks the halted card with danger styling and opens the full Work Item Inspector modal.</div></li>
+                  <li data-callout="2"><div><strong>Breached budget meters.</strong> Reveals which cap (<code>Attempts</code>, <code>Fix Rounds</code>, <code>Agent Turns</code>, or <code>Spend USD</code>) locked the work item.</div></li>
+                  <li data-callout="3"><div><strong><code>Checkpoint Runaway History</code>.</strong> Displays saved checkpoints with per-step turn and USD deltas so operators can diagnose retry loops.</div></li>
+                  <li data-callout="4"><div><strong><code>New Max Agent Turns</code> / <code>New Max Cost USD</code> + <code>Reset Quarantine Budget</code>.</strong> Raises limits, resets exhausted attempt or fix-round counters when needed, and returns the item to <code>ready</code>.</div></li>
+                </ol>
+              </figcaption>
+            </figure>
+          </div>
+        </section>
+
+        <!-- Chapter 8 -->
+        <section id="ch-telemetry" class="manual-chapter" data-toc-section data-keywords="telemetry budgets kpi pass rate avg fix rounds quarantine rate total spend turns actor role breakdown per-item budget utilization">
+          <header class="chapter-header">
+            <span class="chapter-badge">Chapter 08</span>
+            <h2>Telemetry &amp; Budgets</h2>
+          </header>
+          <p>
+            The <code>Telemetry</code> tab tracks project-wide completion efficiency, role activity, and per-item budget consumption.
+          </p>
+
+          <figure class="annotated-figure" data-figure="fig-8-1">
+            <div class="figure-toolbar">
+              <span class="figure-title">Figure 8.1 · Agent Telemetry &amp; Budget Dashboard</span>
+              <div class="figure-actions">
+                <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+                <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+              </div>
+            </div>
+            <div class="figure-stage">
+              <img
+                class="annotated-img"
+                src="assets/telemetry-light.png"
+                data-light="assets/telemetry-light.png"
+                data-dark="assets/telemetry-dark.png"
+                alt="Telemetry dashboard showing four KPI cards, Actor Role Breakdown table, and Per-Item Budget Utilization table"
+                loading="lazy"
+              />
+              <ol class="callout-pins" aria-label="Screenshot callout pins">
+                <li><button type="button" class="callout-pin" data-callout="1" style="left: 48.0%; top: 33.5%;" aria-label="Callout 1: 4 KPI cards">1</button></li>
+                <li><button type="button" class="callout-pin" data-callout="2" style="left: 48.0%; top: 57.5%;" aria-label="Callout 2: Actor Role Breakdown table">2</button></li>
+                <li><button type="button" class="callout-pin" data-callout="3" style="left: 48.0%; top: 89.5%;" aria-label="Callout 3: Per-Item Budget Utilization table">3</button></li>
+              </ol>
+            </div>
+            <figcaption>
+              <ol class="callout-legend">
+                <li data-callout="1"><div><strong>4 KPI cards.</strong> Reports <code>Pass Rate</code>, <code>Avg Fix Rounds</code>, <code>Quarantine Rate</code>, and <code>Total Spend &amp; Turns</code> across the project.</div></li>
+                <li data-callout="2"><div><strong><code>Actor Role Breakdown</code> table.</strong> Aggregates active leases, checkpoints, turns used, spend USD, review findings, and decided approvals by <code>ActorRole</code>.</div></li>
+                <li data-callout="3"><div><strong><code>Per-Item Budget Utilization</code> table.</strong> Lists status, attempts, fix rounds, turn meters, and spend meters for every item with clickable row triggers.</div></li>
+              </ol>
+            </figcaption>
+          </figure>
+        </section>
+
+        <!-- Chapter 9 -->
+        <section id="ch-lifecycle" class="manual-chapter" data-toc-section data-keywords="end-to-end lifecycle skills projectz-pm projectz-worker projectz-review-gate projectz-upload-screenshot mcp tools troubleshooting error recovery">
+          <header class="chapter-header">
+            <span class="chapter-badge">Chapter 09</span>
+            <h2>End-to-End Agent Lifecycle &amp; Quick Troubleshooting Matrix</h2>
+          </header>
+          <p>
+            Autonomous runs coordinate across four portable skills and 18 MCP tools while preserving actor separation, lease fencing, and human trust-boundary review.
+          </p>
+
+          <div id="sec-e2e-workflow" data-toc-section data-keywords="workflow pm builder screenshot upload reviewer human gate github merge">
+            <h3>End-to-End Agent Workflow</h3>
+            <div class="diagram-card">
+              <div class="diagram-header">
+                <span class="diagram-title">Figure 9.1 · Multi-Actor Execution &amp; Reconciliation Flow</span>
+                <span class="diagram-subtitle">PM planning through lease execution, visual proof, independent review, human gate, and PR merge</span>
+              </div>
+              <div class="diagram-svg-wrap">
+                <svg class="diagram-svg" viewBox="0 0 960 220" role="img" aria-label="End-to-end agent lifecycle workflow diagram">
+                  <title>End-to-End Agent Lifecycle Workflow</title>
+                  <defs>
+                    <marker id="wf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                      <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)" />
+                    </marker>
+                  </defs>
+
+                  <!-- Step 1 -->
+                  <rect x="12" y="24" width="142" height="168" rx="10" fill="var(--bg-surface-muted)" stroke="var(--border-strong)" stroke-width="1.5" />
+                  <text x="24" y="48" font-size="11.5" font-weight="700" fill="var(--accent)">1. PM / Triage</text>
+                  <text x="24" y="66" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-primary)">projectz-pm</text>
+                  <text x="24" y="92" font-size="10" fill="var(--text-secondary)">• get_boot_report</text>
+                  <text x="24" y="110" font-size="10" fill="var(--text-secondary)">• create_work_item</text>
+                  <text x="24" y="128" font-size="10" fill="var(--text-secondary)">• create_subtask</text>
+                  <text x="24" y="146" font-size="10" fill="var(--text-secondary)">• send_role_message</text>
+                  <text x="24" y="174" font-size="9.5" fill="var(--text-muted)">Status: ready</text>
+
+                  <!-- Step 2 -->
+                  <rect x="172" y="24" width="146" height="168" rx="10" fill="var(--status-active-bg)" stroke="var(--status-active-fg)" stroke-width="1.5" />
+                  <text x="184" y="48" font-size="11.5" font-weight="700" fill="var(--status-active-fg)">2. Builder Agent</text>
+                  <text x="184" y="66" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-primary)">projectz-worker</text>
+                  <text x="184" y="92" font-size="10" fill="var(--text-secondary)">• claim_task (token)</text>
+                  <text x="184" y="110" font-size="10" fill="var(--text-secondary)">• save_checkpoint</text>
+                  <text x="184" y="128" font-size="10" fill="var(--text-secondary)">• pause_for_external</text>
+                  <text x="184" y="146" font-size="10" fill="var(--text-secondary)">• submit_for_review</text>
+                  <text x="184" y="174" font-size="9.5" fill="var(--text-muted)">leased -&gt; in_progress</text>
+
+                  <!-- Step 3 -->
+                  <rect x="336" y="24" width="142" height="168" rx="10" fill="var(--status-ready-bg)" stroke="var(--status-ready-fg)" stroke-width="1.5" />
+                  <text x="348" y="48" font-size="11.5" font-weight="700" fill="var(--status-ready-fg)">3. UI Proof</text>
+                  <text x="348" y="66" font-size="10" font-family="var(--font-mono)" fill="var(--text-primary)">projectz-upload-</text>
+                  <text x="348" y="80" font-size="10" font-family="var(--font-mono)" fill="var(--text-primary)">screenshot</text>
+                  <text x="348" y="106" font-size="10" fill="var(--text-secondary)">• POST .../media</text>
+                  <text x="348" y="124" font-size="10" fill="var(--text-secondary)">• R2 /media/* URLs</text>
+                  <text x="348" y="142" font-size="10" fill="var(--text-secondary)">• before/after pairs</text>
+                  <text x="348" y="174" font-size="9.5" fill="var(--text-muted)">Attached to PR &amp; modal</text>
+
+                  <!-- Step 4 -->
+                  <rect x="496" y="24" width="146" height="168" rx="10" fill="var(--status-review-bg)" stroke="var(--status-review-fg)" stroke-width="1.5" />
+                  <text x="508" y="48" font-size="11.5" font-weight="700" fill="var(--status-review-fg)">4. Fresh Review</text>
+                  <text x="508" y="66" font-size="10" font-family="var(--font-mono)" fill="var(--text-primary)">projectz-review-gate</text>
+                  <text x="508" y="92" font-size="10" fill="var(--text-secondary)">• Actor separation</text>
+                  <text x="508" y="110" font-size="10" fill="var(--text-secondary)">• get_task_context</text>
+                  <text x="508" y="128" font-size="10" fill="var(--text-secondary)">• submit_review_</text>
+                  <text x="508" y="142" font-size="10" fill="var(--text-secondary)">  verdict (SHA-bound)</text>
+                  <text x="508" y="174" font-size="9.5" fill="var(--text-muted)">pass / block / error</text>
+
+                  <!-- Step 5 -->
+                  <rect x="660" y="24" width="142" height="168" rx="10" fill="var(--status-approval-bg)" stroke="var(--status-approval-fg)" stroke-width="1.5" />
+                  <text x="672" y="48" font-size="11.5" font-weight="700" fill="var(--status-approval-fg)">5. Human Gate</text>
+                  <text x="672" y="66" font-size="10.5" fill="var(--text-primary)">Approval Inbox</text>
+                  <text x="672" y="92" font-size="10" fill="var(--text-secondary)">• Trust-boundary glob</text>
+                  <text x="672" y="110" font-size="10" fill="var(--text-secondary)">• Inspect R2 packet</text>
+                  <text x="672" y="128" font-size="10" fill="var(--text-secondary)">• Approve Gate or</text>
+                  <text x="672" y="146" font-size="10" fill="var(--text-secondary)">  Request Changes</text>
+                  <text x="672" y="174" font-size="9.5" fill="var(--text-muted)">awaiting_human_approval</text>
+
+                  <!-- Step 6 -->
+                  <rect x="820" y="24" width="128" height="168" rx="10" fill="var(--status-done-bg)" stroke="var(--status-done-fg)" stroke-width="1.5" />
+                  <text x="832" y="48" font-size="11.5" font-weight="700" fill="var(--status-done-fg)">6. PR Merge</text>
+                  <text x="832" y="66" font-size="10" font-family="var(--font-mono)" fill="var(--text-primary)">PrReconciliation</text>
+                  <text x="832" y="80" font-size="10" font-family="var(--font-mono)" fill="var(--text-primary)">Workflow</text>
+                  <text x="832" y="106" font-size="10" fill="var(--text-secondary)">• Queue event</text>
+                  <text x="832" y="124" font-size="10" fill="var(--text-secondary)">• Mark item done</text>
+                  <text x="832" y="142" font-size="10" fill="var(--text-secondary)">• Unlock DAG</text>
+                  <text x="832" y="174" font-size="9.5" fill="var(--text-muted)">done -&gt; children ready</text>
+
+                  <path d="M 154 108 L 168 108" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#wf-arrow)" />
+                  <path d="M 318 108 L 332 108" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#wf-arrow)" />
+                  <path d="M 478 108 L 492 108" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#wf-arrow)" />
+                  <path d="M 642 108 L 656 108" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#wf-arrow)" />
+                  <path d="M 802 108 L 816 108" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#wf-arrow)" />
+                </svg>
+              </div>
+            </div>
+          </div>
+
+          <div id="sec-skills-mcp" data-toc-section data-keywords="skills mcp tools list_ready_tasks search_work_items get_task_context get_boot_report poll_lane_events create_work_item update_work_item create_subtask claim_task renew_lease save_checkpoint pause_for_external submit_for_review record_review_finding submit_review_verdict request_human_approval send_role_message ack_role_message">
+            <h3>Portable Skills &amp; 18 MCP Tools</h3>
+
+            <div class="table-wrap">
+              <table>
+                <caption>Table 9.1 · Portable Projectz Skills (<code>skills/</code>)</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Skill</th>
+                    <th scope="col">Actor Role</th>
+                    <th scope="col">Responsibility</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row"><code>projectz-pm</code></th>
+                    <td><code>triage_agent</code> / <code>human</code></td>
+                    <td>Boots with <code>get_boot_report</code>, creates and decomposes work items, sends cross-lane role messages, and monitors <code>poll_lane_events</code>.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>projectz-worker</code></th>
+                    <td><code>builder_agent</code></td>
+                    <td>Claims ready items, builds in an isolated git worktree, saves checkpoints, pauses on external waits, and calls <code>submit_for_review</code>.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>projectz-upload-screenshot</code></th>
+                    <td><code>builder_agent</code> / <code>human</code></td>
+                    <td>Uploads synthetic screenshots or before/after pairs to R2 via <code>POST /api/v1/work-items/:id/media</code> for PRs and inspection.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>projectz-review-gate</code></th>
+                    <td><code>reviewer_agent</code></td>
+                    <td>Verifies a clean git tip, loads context via <code>get_task_context</code>, and records SHA-bound <code>pass</code>, <code>block</code>, or <code>error</code> verdicts.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="table-wrap">
+              <table>
+                <caption>Table 9.2 · All 18 MCP Tools Grouped by Lifecycle Phase (<code>/mcp</code>)</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Phase</th>
+                    <th scope="col">Tool Name</th>
+                    <th scope="col">Required Scope</th>
+                    <th scope="col">Purpose</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row" rowspan="5">Discovery &amp; Telemetry</th>
+                    <td><code>list_ready_tasks</code></td>
+                    <td><code>tasks:read</code></td>
+                    <td>Lists unblocked <code>ready</code> or <code>changes_requested</code> items sorted by priority and creation time.</td>
+                  </tr>
+                  <tr>
+                    <td><code>search_work_items</code></td>
+                    <td><code>tasks:read</code></td>
+                    <td>Searches project work items by query text, lane, status, type, or linked PRs.</td>
+                  </tr>
+                  <tr>
+                    <td><code>get_task_context</code></td>
+                    <td><code>tasks:read</code></td>
+                    <td>Returns a 10,000-character context bundle with spec, checkpoints, PRs, findings, and media URIs.</td>
+                  </tr>
+                  <tr>
+                    <td><code>get_boot_report</code></td>
+                    <td><code>tasks:read</code></td>
+                    <td>Builds a Layer 2 role boot report and marks unread role messages as <code>seen</code>.</td>
+                  </tr>
+                  <tr>
+                    <td><code>poll_lane_events</code></td>
+                    <td><code>tasks:read</code></td>
+                    <td>Polls compact project and lane event lines since the role cursor.</td>
+                  </tr>
+
+                  <tr>
+                    <th scope="row" rowspan="5">Planning &amp; Role Bus</th>
+                    <td><code>create_work_item</code></td>
+                    <td><code>tasks:create</code></td>
+                    <td>Registers a new top-level or child work item with lane, brief flag, blockers, and budget overrides.</td>
+                  </tr>
+                  <tr>
+                    <td><code>update_work_item</code></td>
+                    <td><code>tasks:write</code></td>
+                    <td>Updates title, spec, acceptance criteria, priority, lane, labels, brief flag, or status.</td>
+                  </tr>
+                  <tr>
+                    <td><code>create_subtask</code></td>
+                    <td><code>tasks:create</code></td>
+                    <td>Creates a child item under a parent work item and inherits its lane by default.</td>
+                  </tr>
+                  <tr>
+                    <td><code>send_role_message</code></td>
+                    <td><code>tasks:write</code></td>
+                    <td>Sends a coordination message to another role on the Layer 2 role bus.</td>
+                  </tr>
+                  <tr>
+                    <td><code>ack_role_message</code></td>
+                    <td><code>tasks:write</code></td>
+                    <td>Marks a Layer 2 role message as <code>seen</code> or <code>archived</code>.</td>
+                  </tr>
+
+                  <tr>
+                    <th scope="row" rowspan="5">Execution &amp; Leasing</th>
+                    <td><code>claim_task</code></td>
+                    <td><code>tasks:claim</code></td>
+                    <td>Atomically leases a claimable item and issues a monotonic <code>fencingToken</code>.</td>
+                  </tr>
+                  <tr>
+                    <td><code>renew_lease</code></td>
+                    <td><code>tasks:claim</code></td>
+                    <td>Extends the active lease TTL up to 3,600 seconds using the matching <code>fencingToken</code>.</td>
+                  </tr>
+                  <tr>
+                    <td><code>save_checkpoint</code></td>
+                    <td><code>tasks:write</code></td>
+                    <td>Saves incremental progress, updates turn and USD counters, and transitions <code>leased</code> to <code>in_progress</code>.</td>
+                  </tr>
+                  <tr>
+                    <td><code>pause_for_external</code></td>
+                    <td><code>tasks:write</code></td>
+                    <td>Moves a leased item to <code>awaiting_external</code> without incrementing <code>attemptsUsed</code>.</td>
+                  </tr>
+                  <tr>
+                    <td><code>submit_for_review</code></td>
+                    <td><code>tasks:write</code></td>
+                    <td>Stores the verification packet in R2, links PR metadata, and checks trust-boundary globs.</td>
+                  </tr>
+
+                  <tr>
+                    <th scope="row" rowspan="3">Review &amp; Gates</th>
+                    <td><code>record_review_finding</code></td>
+                    <td><code>reviews:write</code></td>
+                    <td>Records a structured finding while enforcing actor separation and fix-round limits.</td>
+                  </tr>
+                  <tr>
+                    <td><code>submit_review_verdict</code></td>
+                    <td><code>reviews:write</code></td>
+                    <td>Records a SHA-bound review gate verdict (<code>pass</code>, <code>block</code>, or <code>error</code>) with optional findings.</td>
+                  </tr>
+                  <tr>
+                    <td><code>request_human_approval</code></td>
+                    <td><code>approvals:request</code></td>
+                    <td>Creates an explicit human approval gate and pauses the item in <code>awaiting_human_approval</code>.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="sec-troubleshooting" data-toc-section data-keywords="troubleshooting error recovery bad_request unauthorized forbidden actor_separation_violation not_found conflict stale_fencing_token cycle_detected budget_exceeded invalid_transition offline load demo data lease expired">
+            <h3>Quick Troubleshooting &amp; Error Recovery Matrix</h3>
+            <div class="table-wrap">
+              <table>
+                <caption>Table 9.3 · Domain Error Codes &amp; Common UI Operational Checks</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Code / Symptom</th>
+                    <th scope="col">HTTP / Signal</th>
+                    <th scope="col">Root Cause</th>
+                    <th scope="col">Recovery Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row"><code>BAD_REQUEST</code></th>
+                    <td><code>400</code></td>
+                    <td>Payload failed Zod schema validation or project key rules.</td>
+                    <td>Check required fields, UUIDs, and schema bounds, then retry.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>UNAUTHORIZED</code></th>
+                    <td><code>401</code></td>
+                    <td>Missing, expired, or invalid Bearer token or Cloudflare Access JWT.</td>
+                    <td>Refresh credentials or verify Access policy configuration.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>FORBIDDEN</code></th>
+                    <td><code>403</code></td>
+                    <td>Actor lacks the required scope or attempted a human-only action.</td>
+                    <td>Use an actor token with the needed scope or switch to a <code>human</code> session for gates and resets.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>ACTOR_SEPARATION_VIOLATION</code></th>
+                    <td><code>403</code></td>
+                    <td>A non-human actor tried to review a work item it built or currently leases.</td>
+                    <td>Dispatch review to an independent <code>reviewer_agent</code> actor token.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>NOT_FOUND</code></th>
+                    <td><code>404</code></td>
+                    <td>Referenced project, work item, approval gate, or R2 object does not exist.</td>
+                    <td>Re-query <code>list_ready_tasks</code> or <code>search_work_items</code> to verify current IDs.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>CONFLICT</code></th>
+                    <td><code>409</code></td>
+                    <td>Item is already leased, quarantined, blocked, or not claimable.</td>
+                    <td>Pick another claimable item from <code>list_ready_tasks</code>.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>STALE_FENCING_TOKEN</code></th>
+                    <td><code>409</code></td>
+                    <td>Supplied <code>fencingToken</code> does not match the active lease or the lease expired.</td>
+                    <td>Stop writing immediately. Re-check ownership with <code>get_task_context</code> before reclaiming.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>CYCLE_DETECTED</code></th>
+                    <td><code>409</code></td>
+                    <td>Proposed dependency edge is a self-loop or introduces a cycle in the DAG.</td>
+                    <td>Remove the cyclic blocker edge before adding the dependency.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>BUDGET_EXCEEDED</code></th>
+                    <td><code>409</code></td>
+                    <td>Operation breached configured attempt, fix-round, turn, or USD limits.</td>
+                    <td>Inspect runaway checkpoints in Approval Inbox and run <code>Reset Quarantine Budget</code>.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>INVALID_TRANSITION</code></th>
+                    <td><code>409</code></td>
+                    <td>Requested event or status update is disallowed from the current XState node.</td>
+                    <td>Inspect <code>Statechart Inspector</code> or <code>get_task_context</code> to align with valid outgoing transitions.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>Offline</code> WS badge</th>
+                    <td>UI Header</td>
+                    <td>WebSocket to <code>/ws/projects/:projectId</code> disconnected or failed auth.</td>
+                    <td>Confirm Worker availability and authentication headers, then reload the workspace.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Missing <code>Load Demo Data</code></th>
+                    <td>UI Header</td>
+                    <td><code>DEV_BYPASS_AUTH</code> is disabled in staging or production deployments.</td>
+                    <td>Create projects via REST or MCP, or enable <code>DEV_BYPASS_AUTH=true</code> only in local dev.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Expired lease recovery</th>
+                    <td>DO Alarm</td>
+                    <td>Worker crashed or failed to call <code>renew_lease</code> before <code>leaseExpiresAt</code>.</td>
+                    <td><code>ProjectCoordinatorDO</code> alarm increments <code>attemptsUsed</code> and returns the item to <code>ready</code> (or <code>quarantined</code> if attempts exhausted).</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <footer class="manual-footer">
+          <span>Agent PM Control Plane Visual User Manual</span>
+          <nav class="footer-links" aria-label="Related documentation">
+            <a href="../getting-started.md">Getting Started</a>
+            <a href="../onboarding-project.md">Onboarding a Project</a>
+            <a href="../glossary.md">Glossary</a>
+            <a href="../slides/index.html">Slide Deck</a>
+          </nav>
+        </footer>
+      </div>
+    </main>
+  </div>
+
+  <dialog id="lightbox-dialog" class="lightbox-dialog" aria-labelledby="lightbox-title">
+    <div class="lightbox-shell">
+      <div class="lightbox-header">
+        <h2 id="lightbox-title" class="lightbox-title">Screenshot Preview</h2>
+        <div class="lightbox-actions">
+          <div class="segmented-control" role="group" aria-label="Lightbox color theme">
+            <button type="button" class="segmented-btn" data-theme-choice="system" aria-pressed="false">System</button>
+            <button type="button" class="segmented-btn" data-theme-choice="light" aria-pressed="false">Light</button>
+            <button type="button" class="segmented-btn" data-theme-choice="dark" aria-pressed="false">Dark</button>
+          </div>
+          <button type="button" id="lightbox-close" class="btn-chip">Close</button>
+        </div>
+      </div>
+      <div class="lightbox-body">
+        <img id="lightbox-img" class="lightbox-img" src="" alt="" />
+      </div>
+      <div id="lightbox-caption" class="lightbox-caption"></div>
+    </div>
+  </dialog>
+</body>
+</html>

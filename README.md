@@ -270,6 +270,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 
 ## Documentation
 
+- [Visual user manual](docs/manual/index.html) interactive offline guide covering every Web UI view, annotated Light/Dark screenshots, interactive lifecycle statechart, MCP workflow, and troubleshooting matrix.
 - [Getting started](docs/getting-started.md) step-by-step setup for local development, Remote MCP agent onboarding, and Cloudflare deployment.
 - [Onboarding a project](docs/onboarding-project.md) runbook for registering a GitHub repository, provisioning agent tokens, and verifying Remote MCP on a live deployment.
 - [Glossary of terms](docs/glossary.md) for human operators and coding agents (states, fencing tokens, DAG rules, scopes, and error codes).
@@ -293,6 +294,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 ├── docs/
 │   ├── getting-started.md     Local setup, MCP onboarding, and deployment guide
 │   ├── glossary.md            Term definitions for users and coding agents
+│   ├── manual/                Offline interactive visual user manual with Light/Dark screenshots
 │   ├── onboarding-project.md  Runbook for onboarding repositories onto a live deployment
 │   └── slides/                Offline 12-slide feature and UI walkthrough deck
 ├── migrations/
