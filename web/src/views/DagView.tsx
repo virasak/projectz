@@ -371,6 +371,7 @@ export function DagView({ dag, onSelectWorkItem, onMutated }: DagViewProps) {
             const palette = getSvgStatusPalette(entry.node.status);
             const statusText = formatStatusLabel(entry.node.status);
             return (
+              /* biome-ignore lint/a11y/useSemanticElements: SVG node group requires role="button" */
               <g
                 key={entry.node.id}
                 className="dag-node"
@@ -485,9 +486,8 @@ export function DagView({ dag, onSelectWorkItem, onMutated }: DagViewProps) {
         </form>
       </div>
 
-      <div
+      <section
         tabIndex={0}
-        role="region"
         aria-labelledby={tableCaptionId}
         className="table-wrapper"
       >
@@ -556,7 +556,7 @@ export function DagView({ dag, onSelectWorkItem, onMutated }: DagViewProps) {
             })}
           </tbody>
         </table>
-      </div>
+      </section>
     </section>
   );
 }

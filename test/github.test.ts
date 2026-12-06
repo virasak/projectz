@@ -21,7 +21,7 @@ import {
   getInstallationAccessToken,
   signGitHubAppJwt,
 } from "../src/github/auth";
-import { GitHubApiError, GitHubClient } from "../src/github/client";
+import { type GitHubApiError, GitHubClient } from "../src/github/client";
 import { extractWorkItemKey } from "../src/github/parser";
 import worker from "../src/index";
 import { addProjectRepository, getWorkItemById } from "../src/services/work-items";

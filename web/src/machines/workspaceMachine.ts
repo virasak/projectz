@@ -156,7 +156,7 @@ type WithInput<TMachine, TInput> = TMachine extends StateMachine<
   infer TDelay,
   infer TStateValue,
   infer TTag,
-  any,
+  infer _TInput,
   infer TOutput,
   infer TEmitted,
   infer TStateMeta,

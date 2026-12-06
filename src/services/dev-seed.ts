@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ActorRole } from "../domain/types";
+import type { ActorRole, ActorScope } from "../domain/types";
 import {
   addProjectRepository,
   createActor,
@@ -14,7 +14,7 @@ interface SeedActorSpec {
   id: string;
   displayName: string;
   role: ActorRole;
-  scopes: string[];
+  scopes: ActorScope[];
 }
 
 const DEMO_ACTORS: readonly SeedActorSpec[] = [

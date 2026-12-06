@@ -21,12 +21,22 @@ const ORDERED_LIST_RE = /^(\s*)(\d+)\.\s+(.*)$/;
 const TASK_ITEM_RE = /^\[([ xX])\]\s*(.*)$/;
 const TABLE_SEP_CELL_RE = /^:?-{1,}:?$/;
 
+function hasControlCharacter(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function classifyMarkdownUrl(rawUrl: string): ClassifiedUrl | null {
   let trimmed = rawUrl.trim();
   if (trimmed.startsWith("<") && trimmed.endsWith(">") && trimmed.length >= 2) {
     trimmed = trimmed.slice(1, -1).trim();
   }
-  if (trimmed.length === 0 || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+  if (trimmed.length === 0 || hasControlCharacter(trimmed)) {
     return null;
   }
   if (trimmed.startsWith("/")) {

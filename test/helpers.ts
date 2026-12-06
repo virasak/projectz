@@ -1,6 +1,6 @@
 import { applyD1Migrations, env, SELF } from "cloudflare:test";
 import { z } from "zod";
-import type { ActorRole, WorkItemBudget } from "../src/domain/types";
+import type { ActorRole, ActorScope, WorkItemBudget } from "../src/domain/types";
 import { createActor, createProject } from "../src/services/work-items";
 
 export async function applyTestMigrations(): Promise<void> {
@@ -26,7 +26,7 @@ export async function seedActor(options: {
   id?: string;
   displayName: string;
   role: ActorRole;
-  scopes: string[];
+  scopes: ActorScope[];
 }) {
   return createActor(env.DB, options);
 }

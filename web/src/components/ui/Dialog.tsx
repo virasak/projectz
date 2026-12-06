@@ -73,7 +73,7 @@ export function Dialog({
         <div className="dialog-header">
           <div className="dialog-header-main">
             {headerMeta}
-            <DialogTitle render={<h1 />}>{title}</DialogTitle>
+            <DialogTitle render={(props) => <h1 {...props}>{title}</h1>} />
             {description ? <DialogDescription>{description}</DialogDescription> : null}
           </div>
           <DialogClose size="sm">{closeLabel}</DialogClose>

@@ -1,0 +1,13 @@
+# Project Guardrails
+
+## Verification Gate
+
+- Run `npm run check` (`npm run lint && npm run typecheck && npm test && npm run dry-run`) before completing any change.
+- For live Worker, React SPA, REST API, or Streamable HTTP MCP behavior changes, follow `.agents/skills/verify-projectz/SKILL.md` with isolated local Wrangler state.
+
+## Architecture Invariants
+
+- **State machine ownership:** `src/domain/state-machine.ts` owns all XState v5 work-item lifecycle transitions and budget quarantine rules. Do not add ad-hoc status mutations in `src/api/routes.ts` or `src/services/`.
+- **Single-writer coordination:** `ProjectCoordinatorDO` (`src/do/ProjectCoordinatorDO.ts`) is the single writer per `projectId` for atomic task claims, monotonic fencing tokens, DAG cycle detection, and D1 projections.
+- **Single source of domain contracts:** Define shared Zod schemas, inferred types, `ActorScope` permissions, and `glob.ts` matchers once in `src/domain/` and import them from both the Worker and `web/src/`. Never hand-duplicate schemas or glob logic in `web/src/api.ts`.
+- **Boundary validation:** Parse untrusted JSON and external payloads through `parseJsonWithSchema` (`src/lib/json.ts`) or Zod schemas at the boundary; never cast raw JSON with `as any` or `as unknown as`.

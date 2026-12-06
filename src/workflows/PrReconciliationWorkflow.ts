@@ -1,4 +1,4 @@
-import { WorkflowEntrypoint, WorkflowStep } from "cloudflare:workers";
+import { WorkflowEntrypoint, type WorkflowStep } from "cloudflare:workers";
 import type { WorkflowEvent } from "cloudflare:workers";
 import { GitHubQueueMessageSchema } from "../domain/schemas";
 import type { GitHubQueueMessage } from "../domain/types";

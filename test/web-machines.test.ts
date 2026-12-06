@@ -4,8 +4,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createActor, fromCallback, fromPromise, waitFor } from "xstate";
 import {
   ApiError,
+  AuthenticatedActorSchema,
+  BOARD_EVENT_KINDS,
+  BoardEventSchema,
+  getTrustBoundaryMatches,
   updateWorkItem,
   WorkItemDetailSchema,
+  WorkItemRecordSchema,
   type AuthenticatedActor,
   type ProjectBoard,
   type ProjectDag,
@@ -359,9 +364,8 @@ describe("workspaceMachine", () => {
     expect(actor.getSnapshot().context.reconnectAttempt).toBe(0);
 
     const expectedBackoffsMs = [2000, 4000, 8000, 16000];
-    for (let i = 0; i < expectedBackoffsMs.length; i++) {
+    for (const [i, delayMs] of expectedBackoffsMs.entries()) {
       const attempt = i + 1;
-      const delayMs = expectedBackoffsMs[i]!;
 
       actor.send({ type: "SOCKET_CLOSED" });
       const snap = actor.getSnapshot();
@@ -501,7 +505,7 @@ describe("workItemDialogMachine", () => {
     const initialDetail = options?.initialDetail ?? makeWorkItemDetail();
     const reloadedDetail = options?.reloadedDetail ?? makeWorkItemDetail();
 
-    const fetchDetail = vi.fn(async ({ input }: { input: { workItemId: string } }) => {
+    const fetchDetail = vi.fn(async (_arg: { input: { workItemId: string } }) => {
       fetchCount += 1;
       return fetchCount === 1 ? initialDetail : reloadedDetail;
     });
@@ -835,6 +839,45 @@ describe("api extensions", () => {
         method: "PATCH",
       })
     );
+
+    for (const kind of [...BOARD_EVENT_KINDS, "pong"] as const) {
+      expect(
+        BoardEventSchema.safeParse({
+          kind,
+          projectId: kind === "pong" ? undefined : "proj-1",
+          workItemId: kind === "role_message_created" ? null : "wi-1",
+          timestamp: "2026-01-01T00:00:00.000Z",
+        }).success
+      ).toBe(true);
+    }
+    expect(
+      BoardEventSchema.safeParse({
+        kind: "unexpected_event",
+        projectId: "proj-1",
+        timestamp: "2026-01-01T00:00:00.000Z",
+      }).success
+    ).toBe(false);
+
+    expect(
+      AuthenticatedActorSchema.safeParse({
+        id: "human-1",
+        displayName: "Operator",
+        role: "human",
+        scopes: ["bad:scope"],
+        authSource: "dev_bypass",
+      }).success
+    ).toBe(false);
+
+    const { lane: _lane, isBrief: _isBrief, externalWait: _externalWait, ...legacyWorkItem } =
+      makeWorkItem();
+    const parsedLegacyWorkItem = WorkItemRecordSchema.parse(legacyWorkItem);
+    expect(parsedLegacyWorkItem.lane).toBeNull();
+    expect(parsedLegacyWorkItem.isBrief).toBe(false);
+    expect(parsedLegacyWorkItem.externalWait).toBeNull();
+
+    expect(
+      getTrustBoundaryMatches(["./src\\auth\\jwt.ts", "web/src/App.tsx"], ["src/auth/**"])
+    ).toEqual(["src/auth/jwt.ts"]);
   });
 });
 
