@@ -1,5 +1,11 @@
 import { z } from "zod";
-import type { GitHubQueueMessage, WorkItemBudget } from "./types";
+import type {
+  GitHubProjectConfig,
+  ProjectVcsSettingsView,
+  UpdateProjectVcsSettingsInput,
+  VcsProviderMetadata,
+} from "../vcs/types";
+import type { VcsQueueMessage, WorkItemBudget } from "./types";
 
 export const DEFAULT_WORK_ITEM_BUDGET: WorkItemBudget = {
   maxAttempts: 3,
@@ -81,13 +87,128 @@ export const CreateProjectInputSchema = z.object({
   trustBoundaryGlobs: z.array(z.string().trim().min(1)).optional(),
 });
 
-export const CreateRepoInputSchema = z.object({
-  githubOwner: z.string().trim().min(1).max(100),
-  githubRepo: z.string().trim().min(1).max(100),
-  defaultBranch: z.string().trim().min(1).max(100).optional(),
-  installationId: z.number().int().nonnegative(),
-  autoMergeEnabled: z.boolean().optional(),
+export const VcsProviderIdSchema = z.enum(["none", "github"]);
+
+export const ActiveVcsProviderIdSchema = z.enum(["github"]);
+
+const REPO_IDENTIFIER_RE = /^[A-Za-z0-9._-]+$/;
+
+export const RepoIdentifierPartSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(100)
+  .regex(
+    REPO_IDENTIFIER_RE,
+    "Repository owner and name may only contain letters, numbers, '.', '_', and '-'"
+  )
+  .refine((value) => value !== "." && value !== "..", {
+    message: "Repository owner and name must not be '.' or '..'",
+  });
+
+export function isHttpUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+export const HttpUrlSchema = z.url().refine(isHttpUrl, {
+  message: "URL must use http or https protocol",
 });
+
+function validateRepoIdentifier(opts: {
+  primary: string | undefined;
+  legacy: string | undefined;
+  primaryField: "owner" | "repo";
+  legacyField: "githubOwner" | "githubRepo";
+  ctx: z.RefinementCtx;
+}): void {
+  const candidate = opts.primary ?? opts.legacy;
+  const issuePath =
+    opts.primary !== undefined
+      ? [opts.primaryField]
+      : opts.legacy !== undefined
+        ? [opts.legacyField]
+        : [opts.primaryField];
+
+  if (candidate === undefined) {
+    opts.ctx.addIssue({
+      code: "custom",
+      path: issuePath,
+      message: `${opts.primaryField} (or ${opts.legacyField}) is required`,
+    });
+    return;
+  }
+
+  const parsed = RepoIdentifierPartSchema.safeParse(candidate);
+  if (!parsed.success) {
+    const trimmedLength = candidate.trim().length;
+    const message =
+      trimmedLength === 0
+        ? `${issuePath[0]} must not be empty`
+        : trimmedLength > 100
+          ? `${issuePath[0]} must be at most 100 characters`
+          : (parsed.error.issues[0]?.message ?? `${issuePath[0]} is invalid`);
+    opts.ctx.addIssue({
+      code: "custom",
+      path: issuePath,
+      message,
+    });
+  }
+}
+
+export const CreateRepoInputSchema = z
+  .object({
+    provider: ActiveVcsProviderIdSchema.optional(),
+    owner: z.string().optional(),
+    repo: z.string().optional(),
+    githubOwner: z.string().optional(),
+    githubRepo: z.string().optional(),
+    defaultBranch: z.string().trim().min(1).max(100).optional(),
+    installationId: z.number().int().nonnegative().default(0),
+    autoMergeEnabled: z.boolean().optional(),
+  })
+  .superRefine((value, ctx) => {
+    validateRepoIdentifier({
+      primary: value.owner,
+      legacy: value.githubOwner,
+      primaryField: "owner",
+      legacyField: "githubOwner",
+      ctx,
+    });
+    validateRepoIdentifier({
+      primary: value.repo,
+      legacy: value.githubRepo,
+      primaryField: "repo",
+      legacyField: "githubRepo",
+      ctx,
+    });
+  })
+  .transform((value) => ({
+    provider: value.provider,
+    owner: (value.owner ?? value.githubOwner ?? "").trim(),
+    repo: (value.repo ?? value.githubRepo ?? "").trim(),
+    defaultBranch: value.defaultBranch,
+    installationId: value.installationId,
+    autoMergeEnabled: value.autoMergeEnabled,
+  }));
+
+export const UpdateRepoInputSchema = z
+  .object({
+    defaultBranch: z.string().trim().min(1).max(100).optional(),
+    installationId: z.number().int().nonnegative().optional(),
+    autoMergeEnabled: z.boolean().optional(),
+  })
+  .refine(
+    (v) =>
+      v.defaultBranch !== undefined ||
+      v.installationId !== undefined ||
+      v.autoMergeEnabled !== undefined,
+    "At least one repository field must be provided"
+  );
 
 export const CreateActorInputSchema = z.object({
   id: z.string().trim().min(1).max(100).optional(),
@@ -224,7 +345,7 @@ export const VerificationPacketInputSchema = z.object({
 export const PullRequestSubmissionSchema = z.object({
   repoId: z.string().min(1),
   prNumber: z.number().int().positive(),
-  prUrl: z.url(),
+  prUrl: HttpUrlSchema,
   branchName: z.string().min(1),
   headSha: z.string().min(1),
   ciStatus: z.enum(["pending", "success", "failure"]).optional(),
@@ -697,12 +818,87 @@ export const ProjectRowSchema = z.object({
 export const ProjectRepositoryRowSchema = z.object({
   id: z.string(),
   project_id: z.string(),
+  provider: z.string().nullable().optional(),
   github_owner: z.string(),
   github_repo: z.string(),
   default_branch: z.string(),
   installation_id: z.number(),
   auto_merge_enabled: z.number(),
 });
+
+export const ProjectVcsIntegrationRowSchema = z.object({
+  project_id: z.string(),
+  provider: VcsProviderIdSchema,
+  enabled: z.number(),
+  config_json: z.string(),
+  secrets_json: z.string(),
+  created_at: z.string(),
+  updated_at: z.string(),
+});
+
+export const VcsProviderMetadataSchema: z.ZodType<VcsProviderMetadata> = z.object({
+  id: VcsProviderIdSchema,
+  displayName: z.string(),
+  description: z.string(),
+  supportsWebhooks: z.boolean(),
+  supportsPrComments: z.boolean(),
+  supportsAutoMerge: z.boolean(),
+});
+
+export const GitHubProjectConfigSchema: z.ZodType<GitHubProjectConfig> = z.object({
+  apiBaseUrl: z.string().trim().pipe(z.url()),
+  appId: z.string().trim().min(1).nullable(),
+  defaultInstallationId: z.number().int().nonnegative().nullable(),
+});
+
+export const ProjectVcsSettingsViewSchema: z.ZodType<ProjectVcsSettingsView> =
+  z.discriminatedUnion("provider", [
+    z.object({
+      projectId: z.string(),
+      provider: z.literal("none"),
+      enabled: z.literal(false),
+      webhookUrl: z.null(),
+      config: z.record(z.string(), z.never()),
+      secretsStatus: z.record(z.string(), z.never()),
+      updatedAt: z.string().nullable(),
+    }),
+    z.object({
+      projectId: z.string(),
+      provider: z.literal("github"),
+      enabled: z.boolean(),
+      webhookUrl: z.string(),
+      config: GitHubProjectConfigSchema,
+      secretsStatus: z.object({
+        hasPrivateKey: z.boolean(),
+        hasWebhookSecret: z.boolean(),
+      }),
+      updatedAt: z.string().nullable(),
+    }),
+  ]);
+
+export const UpdateProjectVcsSettingsInputSchema: z.ZodType<UpdateProjectVcsSettingsInput> =
+  z.discriminatedUnion("provider", [
+    z.object({
+      provider: z.literal("none"),
+    }),
+    z.object({
+      provider: z.literal("github"),
+      enabled: z.boolean(),
+      config: z
+        .object({
+          apiBaseUrl: z.string().trim().pipe(z.url()).optional(),
+          appId: z.string().trim().min(1).max(100).nullable().optional(),
+          defaultInstallationId: z.number().int().nonnegative().nullable().optional(),
+        })
+        .optional(),
+      secrets: z
+        .object({
+          privateKeyPem: z.string().trim().min(1).nullable().optional(),
+          webhookSecret: z.string().trim().min(1).nullable().optional(),
+        })
+        .optional(),
+    }),
+  ]);
 
 export const WorkItemRowSchema = z.object({
   id: z.string(),
@@ -868,8 +1064,10 @@ export const ActorRowSchema = z.object({
 
 export const PullRequestQueueMessageSchema = z.object({
   kind: z.literal("pull_request_event"),
+  projectId: z.string().min(1),
+  provider: ActiveVcsProviderIdSchema,
   deliveryId: z.string().min(1),
-  installationId: z.number().int().nonnegative(),
+  installationId: z.number().int().nonnegative().default(0),
   owner: z.string().min(1),
   repo: z.string().min(1),
   prNumber: z.number().int().positive(),
@@ -878,15 +1076,17 @@ export const PullRequestQueueMessageSchema = z.object({
   mergedAt: z.string().nullable().optional(),
   headSha: z.string().min(1),
   branchName: z.string().min(1),
-  prUrl: z.string().min(1),
+  prUrl: HttpUrlSchema,
   prState: z.enum(["open", "closed", "merged"]),
   prBody: z.string().nullable().optional(),
 });
 
 export const CheckRunQueueMessageSchema = z.object({
   kind: z.literal("check_run_event"),
+  projectId: z.string().min(1),
+  provider: ActiveVcsProviderIdSchema,
   deliveryId: z.string().min(1),
-  installationId: z.number().int().nonnegative(),
+  installationId: z.number().int().nonnegative().default(0),
   owner: z.string().min(1),
   repo: z.string().min(1),
   action: z.string().min(1).optional(),
@@ -900,8 +1100,10 @@ export const CheckRunQueueMessageSchema = z.object({
 
 export const CheckSuiteQueueMessageSchema = z.object({
   kind: z.literal("check_suite_event"),
+  projectId: z.string().min(1),
+  provider: ActiveVcsProviderIdSchema,
   deliveryId: z.string().min(1),
-  installationId: z.number().int().nonnegative(),
+  installationId: z.number().int().nonnegative().default(0),
   owner: z.string().min(1),
   repo: z.string().min(1),
   action: z.string().min(1).optional(),
@@ -914,8 +1116,10 @@ export const CheckSuiteQueueMessageSchema = z.object({
 
 export const PullRequestReviewQueueMessageSchema = z.object({
   kind: z.literal("pull_request_review_event"),
+  projectId: z.string().min(1),
+  provider: ActiveVcsProviderIdSchema,
   deliveryId: z.string().min(1),
-  installationId: z.number().int().nonnegative(),
+  installationId: z.number().int().nonnegative().default(0),
   owner: z.string().min(1),
   repo: z.string().min(1),
   prNumber: z.number().int().positive(),
@@ -928,8 +1132,10 @@ export const PullRequestReviewQueueMessageSchema = z.object({
 
 export const IssueCommentQueueMessageSchema = z.object({
   kind: z.literal("issue_comment_event"),
+  projectId: z.string().min(1),
+  provider: ActiveVcsProviderIdSchema,
   deliveryId: z.string().min(1),
-  installationId: z.number().int().nonnegative(),
+  installationId: z.number().int().nonnegative().default(0),
   owner: z.string().min(1),
   repo: z.string().min(1),
   prNumber: z.number().int().positive(),
@@ -938,7 +1144,7 @@ export const IssueCommentQueueMessageSchema = z.object({
   createdAt: z.string().min(1),
 });
 
-export const GitHubQueueMessageSchema: z.ZodType<GitHubQueueMessage> = z.discriminatedUnion(
+export const VcsQueueMessageSchema: z.ZodType<VcsQueueMessage> = z.discriminatedUnion(
   "kind",
   [
     PullRequestQueueMessageSchema,

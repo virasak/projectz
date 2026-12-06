@@ -5,7 +5,7 @@ description: Launch, drive, and capture proof for Agent PM Control Plane (projec
 
 # Verify projectz
 
-Agent PM Control Plane serves a React 19 SPA from `web/dist`, a Hono REST API under `/api/v1/*`, a Streamable HTTP MCP endpoint at `/mcp`, hibernatable WebSockets at `/ws/projects/:projectId`, and GitHub webhooks at `/webhooks/github`. The primary user surface is the Web UI backed by Cloudflare D1, SQLite Durable Objects (`ProjectCoordinatorDO`), R2 (`ARTIFACTS_BUCKET`), Queues, and Workflows.
+Agent PM Control Plane serves a React 19 SPA from `web/dist`, a Hono REST API under `/api/v1/*`, a Streamable HTTP MCP endpoint at `/mcp`, hibernatable WebSockets at `/ws/projects/:projectId`, and project-scoped VCS webhooks at `/webhooks/projects/:projectId/:provider` (for example `/webhooks/projects/:projectId/github`). The primary user surface is the Web UI backed by Cloudflare D1, SQLite Durable Objects (`ProjectCoordinatorDO`), R2 (`ARTIFACTS_BUCKET`), Queues, and Workflows.
 
 Each verification run uses its own ephemeral TCP port, inspector port, and `--persist-to` directory under `/tmp/projectz-verify-run/<run-id>/`, with `DEV_BYPASS_AUTH=true` injected via `--var`. Never drive port `8787` or `.wrangler/state` from a developer session.
 
@@ -50,7 +50,8 @@ Run the read-only health check before driving any feature and whenever behavior 
 Drive the Web UI with `browser_subagent` using ARIA roles and accessible names from the components in `web/src/`.
 
 - **Empty state and seed.** Click button `Load Demo Data`. Wait for `CORE — Agent PM Core` in the `Project` combobox, `Live WS` in the header, and the six Kanban columns on `Execution Board`.
-- **Navigation tabs.** Inside `tablist` `Control plane sections`, switch between tabs `Board`, `Dependency DAG`, `Approval Inbox`, and `Telemetry`.
+- **Navigation tabs.** Inside `tablist` `Control plane sections`, switch between tabs `Board`, `Dependency DAG`, `Approval Inbox`, `Telemetry`, and `Settings`.
+- **Project Settings.** On `Settings`, configure the per-project VCS provider (`None (Disabled)` or `GitHub`), copy the project webhook URL (`/webhooks/projects/:projectId/github`), manage encrypted webhook/App secrets, and add, update (`autoMergeEnabled`), or remove connected repositories (`owner`, `repo`, `defaultBranch`, `installationId`).
 - **Board filtering and creation.** Fill the `searchbox` (placeholder `Filter by key, title, agent, or label…`) to filter cards. Click button `New Work Item` to open dialog `Create Work Item`, fill required fields `Title *` and `Specification Markdown *` (plus optional `Acceptance Criteria (one per line)`, `Labels (comma-separated)`, `Type`, `Priority`, `Initial Status`, `Target Repository`), and click `Create Work Item`.
 - **Work item inspection.** Click any card button or table row button to open `WorkItemDialog` showing `Specification`, `Acceptance Criteria`, `Budget Utilization`, `Dependencies`, `Pull Requests`, `Review Findings`, and `Checkpoint Timeline`. Close with button `Close`.
 - **Dependency DAG.** On `Dependency DAG`, pick options in `Blocker (must finish first)` and `Blocked Item`, click `Add Dependency`, and verify the edge appears in `Topological dependency table`. Remove an edge with button `Remove blocker <BLOCKER_KEY> from <BLOCKED_KEY>`.

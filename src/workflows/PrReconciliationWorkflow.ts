@@ -1,18 +1,16 @@
 import { WorkflowEntrypoint, WorkflowStep } from "cloudflare:workers";
 import type { WorkflowEvent } from "cloudflare:workers";
-import { GitHubQueueMessageSchema } from "../domain/schemas";
-import type { GitHubQueueMessage } from "../domain/types";
-import { reconcileGitHubEvent, type ReconcileResult } from "./reconcile";
+import { VcsQueueMessageSchema } from "../domain/schemas";
+import type { VcsQueueMessage } from "../domain/types";
+import { reconcileVcsEvent, type ReconcileResult } from "./reconcile";
 
-/** Durable workflow entrypoint that reconciles queued GitHub webhook events. */
-export class PrReconciliationWorkflow extends WorkflowEntrypoint<Env, GitHubQueueMessage> {
+/** Durable workflow entrypoint that reconciles queued VCS webhook events. */
+export class PrReconciliationWorkflow extends WorkflowEntrypoint<Env, VcsQueueMessage> {
   override async run(
-    event: Readonly<WorkflowEvent<GitHubQueueMessage>>,
+    event: Readonly<WorkflowEvent<VcsQueueMessage>>,
     step: WorkflowStep
   ): Promise<ReconcileResult> {
-    const payload = GitHubQueueMessageSchema.parse(event.payload);
-    return step.do("reconcile-github-event", async () => {
-      return reconcileGitHubEvent(this.env, payload);
-    });
+    const payload = VcsQueueMessageSchema.parse(event.payload);
+    return step.do("reconcile-vcs-event", () => reconcileVcsEvent(this.env, payload));
   }
 }

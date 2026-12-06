@@ -1,3 +1,5 @@
+import type { ActiveVcsProviderId } from "../vcs/types";
+
 export type WorkItemStatus =
   | "backlog"
   | "ready"
@@ -177,8 +179,9 @@ export interface ProjectRecord {
 export interface ProjectRepositoryRecord {
   id: string;
   projectId: string;
-  githubOwner: string;
-  githubRepo: string;
+  provider: ActiveVcsProviderId;
+  owner: string;
+  repo: string;
   defaultBranch: string;
   installationId: number;
   autoMergeEnabled: boolean;
@@ -467,9 +470,11 @@ export type BoardEvent =
       timestamp: string;
     };
 
-export type GitHubQueueMessage =
+export type VcsQueueMessage =
   | {
       kind: "pull_request_event";
+      projectId: string;
+      provider: ActiveVcsProviderId;
       deliveryId: string;
       installationId: number;
       owner: string;
@@ -486,6 +491,8 @@ export type GitHubQueueMessage =
     }
   | {
       kind: "check_run_event";
+      projectId: string;
+      provider: ActiveVcsProviderId;
       deliveryId: string;
       installationId: number;
       owner: string;
@@ -500,6 +507,8 @@ export type GitHubQueueMessage =
     }
   | {
       kind: "check_suite_event";
+      projectId: string;
+      provider: ActiveVcsProviderId;
       deliveryId: string;
       installationId: number;
       owner: string;
@@ -513,6 +522,8 @@ export type GitHubQueueMessage =
     }
   | {
       kind: "pull_request_review_event";
+      projectId: string;
+      provider: ActiveVcsProviderId;
       deliveryId: string;
       installationId: number;
       owner: string;
@@ -526,6 +537,8 @@ export type GitHubQueueMessage =
     }
   | {
       kind: "issue_comment_event";
+      projectId: string;
+      provider: ActiveVcsProviderId;
       deliveryId: string;
       installationId: number;
       owner: string;
