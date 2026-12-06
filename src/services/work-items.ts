@@ -4,6 +4,7 @@ import { computeDagMetrics, type DagEdge, type DagMetrics } from "../domain/dag"
 import { formatBoardEventLine } from "../domain/event-lines";
 import { fenceUntrustedGitHubText, truncateToTokenBudget } from "../domain/fencing";
 import {
+  ActiveVcsProviderIdSchema,
   ActorRowSchema,
   ApprovalGateRowSchema,
   CheckpointRowSchema,
@@ -15,6 +16,7 @@ import {
   ReviewFindingRowSchema,
   ReviewVerdictRowSchema,
   StringArraySchema,
+  VcsProviderIdSchema,
   WorkItemBudgetSchema,
   WorkItemMediaRowSchema,
   WorkItemRowSchema,
@@ -40,10 +42,19 @@ import type {
 import { generateUlid } from "../domain/ulid";
 import { DomainError } from "../lib/errors";
 import { buildWorkItemPermalink } from "../lib/urls";
+import { isActiveVcsProviderId } from "../vcs/registry";
+import type { ActiveVcsProviderId } from "../vcs/types";
 import { buildPublicMediaUrl, putPublicMediaArtifact } from "./artifacts";
 import { mapProjectEventRow, mapRoleMessageRow } from "./event-mappers";
 
 const MAX_CONTEXT_CHARS = 10_000;
+const EXTERNAL_VCS_ACTOR_PREFIXES = ["github", "gitlab", "vcs"] as const;
+
+function isExternalVcsActorId(actorId: string): boolean {
+  return EXTERNAL_VCS_ACTOR_PREFIXES.some(
+    (prefix) => actorId === prefix || actorId.startsWith(`${prefix}:`)
+  );
+}
 
 export const ALL_STATUSES: readonly WorkItemStatus[] = [
   "backlog",
@@ -115,11 +126,16 @@ export function mapProjectRow(rawRow: unknown): ProjectRecord {
 
 export function mapRepositoryRow(rawRow: unknown): ProjectRepositoryRecord {
   const row = ProjectRepositoryRowSchema.parse(rawRow);
+  const provider: ActiveVcsProviderId =
+    row.provider === undefined || row.provider === null
+      ? "github"
+      : ActiveVcsProviderIdSchema.parse(row.provider);
   return {
     id: row.id,
     projectId: row.project_id,
-    githubOwner: row.github_owner,
-    githubRepo: row.github_repo,
+    provider,
+    owner: row.github_owner,
+    repo: row.github_repo,
     defaultBranch: row.default_branch,
     installationId: row.installation_id,
     autoMergeEnabled: row.auto_merge_enabled === 1,
@@ -385,36 +401,59 @@ export async function getProjectById(
   return mapProjectRow(row);
 }
 
+const IntegrationProviderRowSchema = z.object({
+  provider: VcsProviderIdSchema,
+});
+
+async function resolveDefaultRepositoryProvider(
+  db: D1Database,
+  projectId: string
+): Promise<ActiveVcsProviderId> {
+  const row = await db
+    .prepare("SELECT provider FROM project_vcs_integrations WHERE project_id = ? LIMIT 1")
+    .bind(projectId)
+    .first();
+  if (!row) {
+    return "github";
+  }
+  const parsed = IntegrationProviderRowSchema.parse(row);
+  return isActiveVcsProviderId(parsed.provider) ? parsed.provider : "github";
+}
+
 export async function addProjectRepository(
   db: D1Database,
   projectId: string,
   input: {
-    githubOwner: string;
-    githubRepo: string;
+    provider?: ActiveVcsProviderId;
+    owner: string;
+    repo: string;
     defaultBranch?: string;
-    installationId: number;
+    installationId?: number;
     autoMergeEnabled?: boolean;
   }
 ): Promise<ProjectRepositoryRecord> {
   await getProjectById(db, projectId);
   const id = generateUlid();
+  const provider = input.provider ?? (await resolveDefaultRepositoryProvider(db, projectId));
   const defaultBranch = input.defaultBranch ?? "main";
+  const installationId = input.installationId ?? 0;
   const autoMergeEnabled = input.autoMergeEnabled ?? false;
 
   try {
     await db
       .prepare(
         `INSERT INTO project_repositories (
-          id, project_id, github_owner, github_repo, default_branch, installation_id, auto_merge_enabled
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)`
+          id, project_id, provider, github_owner, github_repo, default_branch, installation_id, auto_merge_enabled
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .bind(
         id,
         projectId,
-        input.githubOwner,
-        input.githubRepo,
+        provider,
+        input.owner,
+        input.repo,
         defaultBranch,
-        input.installationId,
+        installationId,
         autoMergeEnabled ? 1 : 0
       )
       .run();
@@ -422,7 +461,7 @@ export async function addProjectRepository(
     if (isUniqueConstraintError(error)) {
       throw new DomainError(
         "CONFLICT",
-        `Repository '${input.githubOwner}/${input.githubRepo}' is already registered`
+        `Repository '${input.owner}/${input.repo}' is already registered`
       );
     }
     throw error;
@@ -431,12 +470,92 @@ export async function addProjectRepository(
   return {
     id,
     projectId,
-    githubOwner: input.githubOwner,
-    githubRepo: input.githubRepo,
+    provider,
+    owner: input.owner,
+    repo: input.repo,
     defaultBranch,
-    installationId: input.installationId,
+    installationId,
     autoMergeEnabled,
   };
+}
+
+export async function updateProjectRepository(
+  db: D1Database,
+  projectId: string,
+  repoId: string,
+  input: {
+    defaultBranch?: string;
+    installationId?: number;
+    autoMergeEnabled?: boolean;
+  }
+): Promise<ProjectRepositoryRecord> {
+  await getProjectById(db, projectId);
+  const row = await db
+    .prepare("SELECT * FROM project_repositories WHERE id = ? AND project_id = ? LIMIT 1")
+    .bind(repoId, projectId)
+    .first();
+  if (!row) {
+    throw new DomainError(
+      "NOT_FOUND",
+      `Repository '${repoId}' not found in project '${projectId}'`
+    );
+  }
+
+  const existing = mapRepositoryRow(row);
+  const defaultBranch =
+    input.defaultBranch !== undefined ? input.defaultBranch.trim() : existing.defaultBranch;
+  if (!defaultBranch) {
+    throw new DomainError("BAD_REQUEST", "defaultBranch must not be empty");
+  }
+  const installationId =
+    input.installationId !== undefined ? input.installationId : existing.installationId;
+  const autoMergeEnabled =
+    input.autoMergeEnabled !== undefined ? input.autoMergeEnabled : existing.autoMergeEnabled;
+
+  await db
+    .prepare(
+      `UPDATE project_repositories
+       SET default_branch = ?, installation_id = ?, auto_merge_enabled = ?
+       WHERE id = ? AND project_id = ?`
+    )
+    .bind(defaultBranch, installationId, autoMergeEnabled ? 1 : 0, repoId, projectId)
+    .run();
+
+  return {
+    ...existing,
+    defaultBranch,
+    installationId,
+    autoMergeEnabled,
+  };
+}
+
+export async function deleteProjectRepository(
+  db: D1Database,
+  projectId: string,
+  repoId: string
+): Promise<{ deleted: true; repoId: string }> {
+  await getProjectById(db, projectId);
+  const row = await db
+    .prepare("SELECT id FROM project_repositories WHERE id = ? AND project_id = ? LIMIT 1")
+    .bind(repoId, projectId)
+    .first();
+  if (!row) {
+    throw new DomainError(
+      "NOT_FOUND",
+      `Repository '${repoId}' not found in project '${projectId}'`
+    );
+  }
+
+  await db.batch([
+    db
+      .prepare("UPDATE work_items SET target_repo_id = NULL WHERE target_repo_id = ?")
+      .bind(repoId),
+    db
+      .prepare("DELETE FROM project_repositories WHERE id = ? AND project_id = ?")
+      .bind(repoId, projectId),
+  ]);
+
+  return { deleted: true, repoId };
 }
 
 export async function listProjectRepositories(
@@ -1067,9 +1186,8 @@ export async function buildTaskContext(
   for (const raw of findingsRes.results) {
     const row = ReviewFindingRowSchema.parse(raw);
     const boundedBody = truncateToTokenBudget(row.body, 500);
-    const isGitHubComment =
-      row.actor_id === "github" || row.actor_id.startsWith("github:");
-    if (isGitHubComment) {
+    const isExternalVcsComment = isExternalVcsActorId(row.actor_id);
+    if (isExternalVcsComment) {
       fencedComments.push(fenceUntrustedGitHubText(boundedBody));
     }
     unresolvedFindings.push({
@@ -1081,7 +1199,7 @@ export async function buildTaskContext(
       filePath: row.file_path,
       lineNumber: row.line_number,
       severity: row.severity,
-      body: isGitHubComment ? fenceUntrustedGitHubText(boundedBody) : boundedBody,
+      body: isExternalVcsComment ? fenceUntrustedGitHubText(boundedBody) : boundedBody,
       createdAt: row.created_at,
     });
   }
@@ -1349,8 +1467,8 @@ export async function getWorkItemDetail(
       .all(),
     workItem.targetRepoId
       ? db
-          .prepare("SELECT * FROM project_repositories WHERE id = ? LIMIT 1")
-          .bind(workItem.targetRepoId)
+          .prepare("SELECT * FROM project_repositories WHERE id = ? AND project_id = ? LIMIT 1")
+          .bind(workItem.targetRepoId, workItem.projectId)
           .first()
       : Promise.resolve(null),
     db
@@ -1710,7 +1828,7 @@ export async function getProjectTelemetry(
     if (actorId === "dev-human" || actorId.includes("human")) {
       return "human";
     }
-    if (actorId.includes("review") || actorId.startsWith("github:")) {
+    if (actorId.includes("review") || isExternalVcsActorId(actorId)) {
       return "reviewer_agent";
     }
     if (actorId.includes("triage")) {

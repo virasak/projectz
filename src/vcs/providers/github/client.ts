@@ -1,11 +1,16 @@
 import { z } from "zod";
-import { logWarn } from "../lib/logger";
-import { getInstallationAccessToken } from "./auth";
+import { logWarn } from "../../../lib/logger";
+import type { VcsClient } from "../../types";
+import {
+  DEFAULT_GITHUB_API_BASE_URL,
+  getInstallationAccessToken,
+  validateGitHubApiBaseUrl,
+  type GitHubAppCredentials,
+} from "./auth";
 
 const GITHUB_API_VERSION = "2022-11-28";
 const GITHUB_ACCEPT_HEADER = "application/vnd.github+json";
 const GITHUB_USER_AGENT = "agent-pm-control-plane";
-const DEFAULT_API_BASE_URL = "https://api.github.com";
 
 const PR_COMMENT_MARKER = "<!-- agent-pm-tracking -->";
 const TRUNCATION_NOTICE = "\n\n...[truncated: comment exceeded 60000 character limit]";
@@ -107,8 +112,12 @@ interface EtagCacheEntry {
 }
 
 export interface GitHubClientOptions {
-  fetchImpl?: typeof fetch;
+  appId: string;
+  privateKeyPem: string;
   apiBaseUrl?: string;
+  defaultInstallationId?: number | null;
+  fetchImpl?: typeof fetch;
+  allowLocalHttp?: boolean;
 }
 
 function parseOptionalIntHeader(headers: Headers, name: string): number | null {
@@ -166,19 +175,46 @@ export function formatPrCommentBody(rawBody: string): string {
 }
 
 /** GitHub REST + GraphQL client with App token auth, ETag caching, and rate-limit awareness. */
-export class GitHubClient {
-  private readonly env: Env;
+export class GitHubClient implements VcsClient {
+  private readonly credentials: GitHubAppCredentials;
+  private readonly defaultInstallationId: number | null;
   private readonly fetchImpl: typeof fetch;
   private readonly apiBaseUrl: string;
   private readonly etagCache = new Map<string, EtagCacheEntry>();
   private readonly rateLimitsByInstallation = new Map<number, GitHubRateLimitInfo>();
 
-  constructor(env: Env, options?: GitHubClientOptions) {
-    this.env = env;
+  constructor(options: GitHubClientOptions) {
+    const allowLocalHttp = options.allowLocalHttp ?? false;
+    this.apiBaseUrl = validateGitHubApiBaseUrl(
+      options.apiBaseUrl?.trim() || DEFAULT_GITHUB_API_BASE_URL,
+      { allowLocalHttp }
+    );
+    this.credentials = {
+      appId: options.appId,
+      privateKeyPem: options.privateKeyPem,
+      apiBaseUrl: this.apiBaseUrl,
+      allowLocalHttp,
+    };
+    this.defaultInstallationId = options.defaultInstallationId ?? null;
     this.fetchImpl =
-      options?.fetchImpl ??
+      options.fetchImpl ??
       ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
-    this.apiBaseUrl = (options?.apiBaseUrl ?? DEFAULT_API_BASE_URL).replace(/\/+$/, "");
+  }
+
+  private resolveInstallationId(installationId?: number): number {
+    const resolved =
+      installationId !== undefined && installationId > 0
+        ? installationId
+        : this.defaultInstallationId !== null && this.defaultInstallationId > 0
+          ? this.defaultInstallationId
+          : 0;
+    if (!Number.isInteger(resolved) || resolved <= 0) {
+      throw new GitHubApiError("GitHub installationId must be a positive integer", {
+        status: 400,
+        retryable: false,
+      });
+    }
+    return resolved;
   }
 
   /** Returns the last observed rate-limit headers for an installation, if any. */
@@ -209,7 +245,7 @@ export class GitHubClient {
     schema: z.ZodType<T>;
   }): Promise<T> {
     const token = await getInstallationAccessToken(
-      this.env,
+      this.credentials,
       opts.installationId,
       this.fetchImpl
     );
@@ -237,6 +273,7 @@ export class GitHubClient {
 
     const response = await this.fetchImpl(url, {
       method: opts.method,
+      redirect: "error",
       headers,
       body: requestBody,
     });
@@ -299,12 +336,13 @@ export class GitHubClient {
     repo: string;
     prNumber: number;
     body: string;
-    installationId: number;
+    installationId?: number;
   }): Promise<{ id: number; htmlUrl: string; updated: boolean }> {
+    const installationId = this.resolveInstallationId(opts.installationId);
     const commentsListPath = `/repos/${encodeURIComponent(opts.owner)}/${encodeURIComponent(opts.repo)}/issues/${opts.prNumber}/comments?per_page=100`;
     const comments = await this.getJson({
       path: commentsListPath,
-      installationId: opts.installationId,
+      installationId,
       schema: IssueCommentListSchema,
     });
 
@@ -313,13 +351,13 @@ export class GitHubClient {
       (comment) => typeof comment.body === "string" && comment.body.includes(PR_COMMENT_MARKER)
     );
 
-    const listCacheKey = `${opts.installationId}:${this.apiBaseUrl}${commentsListPath}`;
+    const listCacheKey = `${installationId}:${this.apiBaseUrl}${commentsListPath}`;
 
     if (existing) {
       const updated = await this.requestJson({
         method: "PATCH",
         path: `/repos/${encodeURIComponent(opts.owner)}/${encodeURIComponent(opts.repo)}/issues/comments/${existing.id}`,
-        installationId: opts.installationId,
+        installationId,
         body: { body: formattedBody },
         schema: IssueCommentSchema,
       });
@@ -334,7 +372,7 @@ export class GitHubClient {
     const created = await this.requestJson({
       method: "POST",
       path: `/repos/${encodeURIComponent(opts.owner)}/${encodeURIComponent(opts.repo)}/issues/${opts.prNumber}/comments`,
-      installationId: opts.installationId,
+      installationId,
       body: { body: formattedBody },
       schema: IssueCommentSchema,
     });
@@ -354,15 +392,16 @@ export class GitHubClient {
     prNumber: number;
     prNodeId?: string;
     mergeMethod?: "MERGE" | "SQUASH" | "REBASE";
-    installationId: number;
+    installationId?: number;
   }): Promise<{ pullRequestId: string; enabledAt: string | null }> {
+    const installationId = this.resolveInstallationId(opts.installationId);
     let pullRequestId = opts.prNodeId;
 
     if (!pullRequestId) {
       const queryResult = await this.requestJson({
         method: "POST",
         path: "/graphql",
-        installationId: opts.installationId,
+        installationId,
         body: {
           query: `query GetPullRequestNodeId($owner: String!, $repo: String!, $prNumber: Int!) {
             repository(owner: $owner, name: $repo) {
@@ -400,7 +439,7 @@ export class GitHubClient {
     const mutationResult = await this.requestJson({
       method: "POST",
       path: "/graphql",
-      installationId: opts.installationId,
+      installationId,
       body: {
         query: `mutation EnablePullRequestAutoMerge($pullRequestId: ID!, $mergeMethod: PullRequestMergeMethod!) {
           enablePullRequestAutoMerge(input: { pullRequestId: $pullRequestId, mergeMethod: $mergeMethod }) {

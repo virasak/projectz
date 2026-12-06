@@ -259,8 +259,8 @@ describe("ProjectCoordinatorDO", () => {
       trustBoundaryGlobs: ["src/auth/**", "migrations/*.sql"],
     });
     const repo = await addProjectRepository(env.DB, project.id, {
-      githubOwner: "acme",
-      githubRepo: "control-plane",
+      owner: "acme",
+      repo: "control-plane",
       installationId: 42,
     });
     const builder = await seedActor({

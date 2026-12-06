@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { getTrustBoundaryMatches, type ReviewFinding } from "../api";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { workItemDialogMachine } from "../machines/workItemDialogMachine";
-import { buildTicketPath, buildTicketPermalink, isPlainLeftClick } from "../router";
+import { buildTicketPath, buildTicketPermalink, isPlainLeftClick, isSafeHttpUrl } from "../router";
 import { StatechartInspector } from "./StatechartInspector";
 import {
   BudgetMeter,
@@ -334,14 +334,18 @@ export function WorkItemDialog({
                 {detail.pullRequests.map((pr) => (
                   <li key={pr.id} className="finding-item">
                     <div className="inbox-meta">
-                      <a
-                        href={pr.prUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="mono"
-                      >
-                        PR #{pr.prNumber}
-                      </a>
+                      {isSafeHttpUrl(pr.prUrl) ? (
+                        <a
+                          href={pr.prUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="mono"
+                        >
+                          PR #{pr.prNumber}
+                        </a>
+                      ) : (
+                        <span className="mono">PR #{pr.prNumber}</span>
+                      )}
                       <span className="pill pill-neutral">{pr.prState}</span>
                       <span
                         className="pill pill-status"

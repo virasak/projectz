@@ -12,6 +12,7 @@ function parseTab(value: string | null): ActiveTab | null {
     case "dag":
     case "inbox":
     case "telemetry":
+    case "settings":
       return value;
     default:
       return null;
@@ -66,6 +67,15 @@ export function buildWorkspaceUrl(options: {
   }
   const query = params.toString();
   return query.length > 0 ? `/?${query}` : "/";
+}
+
+export function isSafeHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
 }
 
 export function isPlainLeftClick(event: {

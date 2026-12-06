@@ -45,7 +45,7 @@
   ],
   "queues": {
     "producers": [
-      { "binding": "GITHUB_EVENTS_QUEUE", "queue": "github-events-q" }
+      { "binding": "VCS_EVENTS_QUEUE", "queue": "github-events-q" }
     ],
     "consumers": [
       {
@@ -99,7 +99,7 @@
     ],
     "queues": {
       "producers": [
-        { "binding": "GITHUB_EVENTS_QUEUE", "queue": "github-events-q" }
+        { "binding": "VCS_EVENTS_QUEUE", "queue": "github-events-q" }
       ]
     },
     "workflows": [

@@ -1,9 +1,7 @@
 export {};
 
 interface AppOptionalEnv {
-  GITHUB_APP_ID?: string;
-  GITHUB_APP_PRIVATE_KEY?: string;
-  GITHUB_WEBHOOK_SECRET?: string;
+  SETTINGS_ENCRYPTION_KEY?: string;
   CF_ACCESS_TEAM_DOMAIN?: string;
   CF_ACCESS_AUD?: string;
   DEV_BYPASS_AUTH?: string;

@@ -78,11 +78,77 @@ export const ProjectRecordSchema = z.object({
 });
 export type ProjectRecord = z.infer<typeof ProjectRecordSchema>;
 
+export const VcsProviderIdSchema = z.enum(["none", "github"]);
+export type VcsProviderId = z.infer<typeof VcsProviderIdSchema>;
+
+export const ActiveVcsProviderIdSchema = z.enum(["github"]);
+
+export const VcsProviderMetadataSchema = z.object({
+  id: VcsProviderIdSchema,
+  displayName: z.string(),
+  description: z.string(),
+  supportsWebhooks: z.boolean(),
+  supportsPrComments: z.boolean(),
+  supportsAutoMerge: z.boolean(),
+});
+export type VcsProviderMetadata = z.infer<typeof VcsProviderMetadataSchema>;
+
+export const GitHubProjectConfigSchema = z.object({
+  apiBaseUrl: z.string(),
+  appId: z.string().nullable(),
+  defaultInstallationId: z.number().nullable(),
+});
+export type GitHubProjectConfig = z.infer<typeof GitHubProjectConfigSchema>;
+
+export const ProjectVcsSettingsSchema = z.discriminatedUnion("provider", [
+  z.object({
+    projectId: z.string(),
+    provider: z.literal("none"),
+    enabled: z.literal(false),
+    webhookUrl: z.null(),
+    config: z.record(z.string(), z.never()),
+    secretsStatus: z.record(z.string(), z.never()),
+    updatedAt: z.string().nullable(),
+  }),
+  z.object({
+    projectId: z.string(),
+    provider: z.literal("github"),
+    enabled: z.boolean(),
+    webhookUrl: z.string(),
+    config: GitHubProjectConfigSchema,
+    secretsStatus: z.object({
+      hasPrivateKey: z.boolean(),
+      hasWebhookSecret: z.boolean(),
+    }),
+    updatedAt: z.string().nullable(),
+  }),
+]);
+export type ProjectVcsSettings = z.infer<typeof ProjectVcsSettingsSchema>;
+
+export type UpdateProjectVcsSettingsPayload =
+  | {
+      provider: "none";
+    }
+  | {
+      provider: "github";
+      enabled: boolean;
+      config?: {
+        apiBaseUrl?: string;
+        appId?: string | null;
+        defaultInstallationId?: number | null;
+      };
+      secrets?: {
+        privateKeyPem?: string | null;
+        webhookSecret?: string | null;
+      };
+    };
+
 export const ProjectRepositoryRecordSchema = z.object({
   id: z.string(),
   projectId: z.string(),
-  githubOwner: z.string(),
-  githubRepo: z.string(),
+  provider: ActiveVcsProviderIdSchema,
+  owner: z.string(),
+  repo: z.string(),
   defaultBranch: z.string(),
   installationId: z.number(),
   autoMergeEnabled: z.boolean(),
@@ -307,6 +373,20 @@ const RepositoriesResponseSchema = z.object({
   repositories: z.array(ProjectRepositoryRecordSchema),
 });
 
+export const ProjectVcsResponseSchema = z.object({
+  vcs: ProjectVcsSettingsSchema,
+  providers: z.array(VcsProviderMetadataSchema),
+});
+
+export const RepositoryMutationResponseSchema = z.object({
+  repository: ProjectRepositoryRecordSchema,
+});
+
+export const DeleteRepositoryResponseSchema = z.object({
+  deleted: z.literal(true),
+  repoId: z.string(),
+});
+
 export const ProjectBoardSchema = z.object({
   project: ProjectRecordSchema,
   items: z.array(WorkItemRecordSchema),
@@ -528,6 +608,92 @@ export async function fetchProjectRepositories(
     RepositoriesResponseSchema
   );
   return res.repositories;
+}
+
+/** Fetches per-project VCS settings and available provider metadata. */
+export async function fetchProjectVcsSettings(
+  projectId: string
+): Promise<{ vcs: ProjectVcsSettings; providers: VcsProviderMetadata[] }> {
+  return requestJson(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/vcs`,
+    ProjectVcsResponseSchema
+  );
+}
+
+/** Updates per-project VCS settings and returns the refreshed sanitized settings view. */
+export async function updateProjectVcsSettings(
+  projectId: string,
+  payload: UpdateProjectVcsSettingsPayload
+): Promise<{ vcs: ProjectVcsSettings; providers: VcsProviderMetadata[] }> {
+  return requestJson(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/vcs`,
+    ProjectVcsResponseSchema,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+/** Registers a new connected repository on a project. */
+export async function createProjectRepository(
+  projectId: string,
+  payload: {
+    provider?: "github";
+    owner: string;
+    repo: string;
+    defaultBranch?: string;
+    installationId?: number;
+    autoMergeEnabled?: boolean;
+  }
+): Promise<ProjectRepositoryRecord> {
+  const res = await requestJson(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/repositories`,
+    RepositoryMutationResponseSchema,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return res.repository;
+}
+
+/** Updates settings for a connected project repository. */
+export async function updateProjectRepository(
+  projectId: string,
+  repoId: string,
+  payload: {
+    defaultBranch?: string;
+    installationId?: number;
+    autoMergeEnabled?: boolean;
+  }
+): Promise<ProjectRepositoryRecord> {
+  const res = await requestJson(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/repositories/${encodeURIComponent(repoId)}`,
+    RepositoryMutationResponseSchema,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return res.repository;
+}
+
+/** Removes a connected repository from a project. */
+export async function deleteProjectRepository(
+  projectId: string,
+  repoId: string
+): Promise<{ deleted: true; repoId: string }> {
+  return requestJson(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/repositories/${encodeURIComponent(repoId)}`,
+    DeleteRepositoryResponseSchema,
+    {
+      method: "DELETE",
+    }
+  );
 }
 
 export async function fetchProjectBoard(projectId: string): Promise<ProjectBoard> {

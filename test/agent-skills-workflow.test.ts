@@ -17,7 +17,8 @@ import {
   WorkItemMediaOutputSchema,
 } from "../src/domain/schemas";
 import { addProjectRepository, getWorkItemById } from "../src/services/work-items";
-import { reconcileGitHubEvent } from "../src/workflows/reconcile";
+import { upsertProjectVcsSettings } from "../src/vcs/settings";
+import { reconcileVcsEvent } from "../src/workflows/reconcile";
 import { applyTestMigrations, callMcp, parseJsonResponse, seedActor, seedProject } from "./helpers";
 
 const ToolCallResultSchema = z.object({
@@ -231,9 +232,13 @@ describe("Agent Skills Workflow Integration (Phases 1-3)", () => {
   it("pauses for external wait without consuming attempts and auto-resumes on GitHub check_suite completion", async () => {
     const project = await seedProject({ key: "WAIT" });
     const repo = await addProjectRepository(env.DB, project.id, {
-      githubOwner: "acme",
-      githubRepo: "wait-repo",
+      owner: "acme",
+      repo: "wait-repo",
       installationId: 77,
+    });
+    await upsertProjectVcsSettings(env, project.id, {
+      provider: "github",
+      enabled: true,
     });
     const builder = await seedActor({
       id: "wait-builder",
@@ -289,8 +294,10 @@ describe("Agent Skills Workflow Integration (Phases 1-3)", () => {
     expect(itemAfterPause.activeLeaseActorId).toBeNull();
     expect(itemAfterPause.externalWait?.externalRef).toBe("pr:42");
 
-    const reconcileRes = await reconcileGitHubEvent(env, {
+    const reconcileRes = await reconcileVcsEvent(env, {
       kind: "check_suite_event",
+      projectId: project.id,
+      provider: "github",
       deliveryId: "deliv-wait-ci-1",
       installationId: 77,
       owner: "acme",
@@ -325,8 +332,8 @@ describe("Agent Skills Workflow Integration (Phases 1-3)", () => {
   it("supports PM tools: create_work_item, update_work_item, search_work_items, lane filtering, and isBrief", async () => {
     const project = await seedProject({ key: "PM" });
     const repo = await addProjectRepository(env.DB, project.id, {
-      githubOwner: "acme",
-      githubRepo: "pm-repo",
+      owner: "acme",
+      repo: "pm-repo",
       installationId: 88,
     });
     const pm = await seedActor({
