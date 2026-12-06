@@ -1,13 +1,26 @@
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import {
   createProjectRepository,
   deleteProjectRepository,
+  formatProviderDisplayName,
+  testProjectVcsConnection,
   updateProjectRepository,
   updateProjectVcsSettings,
+  type ActiveVcsProviderId,
   type ProjectRecord,
   type ProjectRepositoryRecord,
   type ProjectVcsSettings,
   type UpdateProjectVcsSettingsPayload,
+  type VcsConnectionTestResult,
+  type VcsMergeMethod,
   type VcsProviderId,
   type VcsProviderMetadata,
 } from "../api";
@@ -21,6 +34,7 @@ import {
   TextArea,
   TextInput,
 } from "../components/ui/Field";
+import { Select, type SelectOption } from "../components/ui/Select";
 import { toast } from "../components/ui/Toast";
 import { copyTextToClipboard } from "../lib/clipboard";
 
@@ -34,6 +48,16 @@ export interface ProjectSettingsViewProps {
 }
 
 const DEFAULT_GITHUB_API_BASE_URL = "https://api.github.com";
+const DEFAULT_GITLAB_API_BASE_URL = "https://gitlab.com/api/v4";
+const DEFAULT_GITEA_API_BASE_URL = "https://gitea.com/api/v1";
+const DEFAULT_FORGEJO_API_BASE_URL = "https://codeberg.org/api/v1";
+
+const DEFAULT_API_BASE_URLS: Record<ActiveVcsProviderId, string> = {
+  github: DEFAULT_GITHUB_API_BASE_URL,
+  gitlab: DEFAULT_GITLAB_API_BASE_URL,
+  gitea: DEFAULT_GITEA_API_BASE_URL,
+  forgejo: DEFAULT_FORGEJO_API_BASE_URL,
+};
 
 const DEFAULT_VCS_PROVIDERS: readonly VcsProviderMetadata[] = [
   {
@@ -54,7 +78,53 @@ const DEFAULT_VCS_PROVIDERS: readonly VcsProviderMetadata[] = [
     supportsPrComments: true,
     supportsAutoMerge: true,
   },
+  {
+    id: "gitlab",
+    displayName: "GitLab",
+    description:
+      "Receive merge request, pipeline, and note webhooks from GitLab and post tracking comments or enable auto-merge via a GitLab access token.",
+    supportsWebhooks: true,
+    supportsPrComments: true,
+    supportsAutoMerge: true,
+  },
+  {
+    id: "gitea",
+    displayName: "Gitea",
+    description:
+      "Receive pull request, review, and commit status webhooks from Gitea and post tracking comments or enable auto-merge via API token.",
+    supportsWebhooks: true,
+    supportsPrComments: true,
+    supportsAutoMerge: true,
+  },
+  {
+    id: "forgejo",
+    displayName: "Forgejo",
+    description:
+      "Receive pull request, review, and commit status webhooks from Forgejo and post tracking comments or enable auto-merge via API token.",
+    supportsWebhooks: true,
+    supportsPrComments: true,
+    supportsAutoMerge: true,
+  },
 ];
+
+const MERGE_METHOD_OPTIONS: readonly SelectOption[] = [
+  { value: "SQUASH", label: "Squash & Merge (SQUASH)" },
+  { value: "MERGE", label: "Merge Commit (MERGE)" },
+  { value: "REBASE", label: "Rebase (REBASE)" },
+];
+
+const WEBHOOK_EVENT_HINTS: Record<ActiveVcsProviderId, readonly string[]> = {
+  github: [
+    "pull_request",
+    "check_run",
+    "check_suite",
+    "pull_request_review",
+    "issue_comment",
+  ],
+  gitlab: ["Merge request events", "Pipeline events", "Comments"],
+  gitea: ["Pull request", "Pull request review", "Issue comment", "Commit status"],
+  forgejo: ["Pull request", "Pull request review", "Issue comment", "Commit status"],
+};
 
 function generateHexSecret(byteLength = 32): string {
   const bytes = new Uint8Array(byteLength);
@@ -62,10 +132,18 @@ function generateHexSecret(byteLength = 32): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function resolveWebhookUrl(projectId: string, vcsSettings: ProjectVcsSettings): string {
-  const fallbackPath = `/webhooks/projects/${encodeURIComponent(projectId)}/github`;
+function resolveWebhookUrl(
+  projectId: string,
+  selectedProvider: VcsProviderId,
+  vcsSettings: ProjectVcsSettings
+): string {
+  const effectiveProvider: ActiveVcsProviderId =
+    selectedProvider === "none" ? "github" : selectedProvider;
+  const fallbackPath = `/webhooks/projects/${encodeURIComponent(projectId)}/${encodeURIComponent(effectiveProvider)}`;
   const raw =
-    vcsSettings.provider === "github" && vcsSettings.webhookUrl
+    selectedProvider !== "none" &&
+    vcsSettings.provider === selectedProvider &&
+    vcsSettings.webhookUrl
       ? vcsSettings.webhookUrl
       : fallbackPath;
   if (raw.startsWith("http://") || raw.startsWith("https://")) {
@@ -78,10 +156,14 @@ function resolveWebhookUrl(projectId: string, vcsSettings: ProjectVcsSettings): 
   return raw;
 }
 
-function validateApiBaseUrlInput(rawUrl: string): string | null {
+function validateApiBaseUrlInput(
+  rawUrl: string,
+  provider: ActiveVcsProviderId
+): string | null {
+  const displayName = formatProviderDisplayName(provider);
   const trimmed = rawUrl.trim();
   if (trimmed.length === 0) {
-    return "Enter a GitHub API base URL (for example, https://api.github.com).";
+    return `Enter a ${displayName} API base URL (for example, ${DEFAULT_API_BASE_URLS[provider]}).`;
   }
   let parsed: URL;
   try {
@@ -94,10 +176,22 @@ function validateApiBaseUrlInput(rawUrl: string): string | null {
     parsed.protocol === "http:" &&
     (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1");
   if (!isHttps && !isLocalHttp) {
-    return "GitHub API base URL must use https:// (or http:// for localhost/127.0.0.1).";
+    return `${displayName} API base URL must use https:// (or http:// for localhost/127.0.0.1).`;
   }
   if (parsed.username || parsed.password || parsed.search || parsed.hash) {
-    return "GitHub API base URL must not include credentials, query parameters, or fragments.";
+    return `${displayName} API base URL must not include credentials, query parameters, or fragments.`;
+  }
+  if (parsed.pathname.split("/").some((segment) => segment === "..")) {
+    return `${displayName} API base URL must not contain path traversal segments.`;
+  }
+  if (
+    provider === "github" &&
+    parsed.pathname !== "" &&
+    parsed.pathname !== "/" &&
+    parsed.pathname !== "/api/v3" &&
+    parsed.pathname !== "/api/v3/"
+  ) {
+    return "GitHub API base URL pathname must be '/' or '/api/v3'.";
   }
   return null;
 }
@@ -128,6 +222,7 @@ function parseNonNegativeIntInput(
   return { value: parsed, error: null };
 }
 
+/** Builds a stable sync key reflecting all persisted VCS settings and secret flags. */
 export function buildVcsSyncKey(projectId: string, vcsSettings: ProjectVcsSettings): string {
   switch (vcsSettings.provider) {
     case "none":
@@ -141,6 +236,20 @@ export function buildVcsSyncKey(projectId: string, vcsSettings: ProjectVcsSettin
         vcsSettings.config.appId ?? "",
         String(vcsSettings.config.defaultInstallationId ?? ""),
         String(vcsSettings.secretsStatus.hasPrivateKey),
+        String(vcsSettings.secretsStatus.hasAccessToken),
+        String(vcsSettings.secretsStatus.hasWebhookSecret),
+        vcsSettings.updatedAt ?? "",
+      ].join("|");
+    case "gitlab":
+    case "gitea":
+    case "forgejo":
+      return [
+        projectId,
+        vcsSettings.provider,
+        String(vcsSettings.enabled),
+        vcsSettings.config.apiBaseUrl,
+        vcsSettings.config.mergeMethod,
+        String(vcsSettings.secretsStatus.hasAccessToken),
         String(vcsSettings.secretsStatus.hasWebhookSecret),
         vcsSettings.updatedAt ?? "",
       ].join("|");
@@ -169,6 +278,189 @@ function formatUpdatedAt(iso: string): string {
   }).format(ms);
 }
 
+function isActiveProviderId(value: string): value is ActiveVcsProviderId {
+  return (
+    value === "github" ||
+    value === "gitlab" ||
+    value === "gitea" ||
+    value === "forgejo"
+  );
+}
+
+function isVcsMergeMethod(value: string): value is VcsMergeMethod {
+  return value === "MERGE" || value === "SQUASH" || value === "REBASE";
+}
+
+function resolveDefaultRepoProvider(
+  selectedProvider: VcsProviderId,
+  vcsSettings: ProjectVcsSettings
+): ActiveVcsProviderId {
+  if (selectedProvider !== "none") {
+    return selectedProvider;
+  }
+  if (vcsSettings.provider !== "none") {
+    return vcsSettings.provider;
+  }
+  return "github";
+}
+
+function getInitialProviderFields(
+  provider: VcsProviderId,
+  vcsSettings: ProjectVcsSettings
+): {
+  enabled: boolean;
+  apiBaseUrl: string;
+  appId: string;
+  defaultInstallationId: string;
+  mergeMethod: VcsMergeMethod;
+} {
+  if (provider === "none") {
+    return {
+      enabled: true,
+      apiBaseUrl: DEFAULT_GITHUB_API_BASE_URL,
+      appId: "",
+      defaultInstallationId: "",
+      mergeMethod: "SQUASH",
+    };
+  }
+
+  if (vcsSettings.provider === provider) {
+    if (vcsSettings.provider === "github") {
+      return {
+        enabled: vcsSettings.enabled,
+        apiBaseUrl: vcsSettings.config.apiBaseUrl || DEFAULT_GITHUB_API_BASE_URL,
+        appId: vcsSettings.config.appId ?? "",
+        defaultInstallationId:
+          vcsSettings.config.defaultInstallationId !== null
+            ? String(vcsSettings.config.defaultInstallationId)
+            : "",
+        mergeMethod: "SQUASH",
+      };
+    }
+    return {
+      enabled: vcsSettings.enabled,
+      apiBaseUrl:
+        vcsSettings.config.apiBaseUrl || DEFAULT_API_BASE_URLS[vcsSettings.provider],
+      appId: "",
+      defaultInstallationId: "",
+      mergeMethod: vcsSettings.config.mergeMethod,
+    };
+  }
+
+  return {
+    enabled: true,
+    apiBaseUrl: DEFAULT_API_BASE_URLS[provider],
+    appId: "",
+    defaultInstallationId: "",
+    mergeMethod: "SQUASH",
+  };
+}
+
+interface SecretInputFieldProps {
+  inputId: string;
+  helpId: string;
+  name: string;
+  label: string;
+  hasStored: boolean;
+  value: string;
+  onValueChange: (next: string) => void;
+  show: boolean;
+  onToggleShow: () => void;
+  showAriaLabel: string;
+  clear: boolean;
+  onClearChange: (checked: boolean) => void;
+  clearName: string;
+  clearLabel: string;
+  placeholder: string;
+  helpText: string;
+  extraAction?: ReactNode;
+}
+
+function SecretInputField({
+  inputId,
+  helpId,
+  name,
+  label,
+  hasStored,
+  value,
+  onValueChange,
+  show,
+  onToggleShow,
+  showAriaLabel,
+  clear,
+  onClearChange,
+  clearName,
+  clearLabel,
+  placeholder,
+  helpText,
+  extraAction,
+}: SecretInputFieldProps) {
+  return (
+    <div className="field-stack">
+      <div className="field-label-row">
+        <label htmlFor={inputId} className="ui-field-label">
+          {label}
+        </label>
+        <span
+          className={hasStored ? "pill pill-status" : "pill pill-neutral"}
+          data-status={hasStored ? "done" : undefined}
+        >
+          {hasStored ? "Configured" : "Not set"}
+        </span>
+      </div>
+      <div className="secret-input-row">
+        <input
+          id={inputId}
+          name={name}
+          type={show ? "text" : "password"}
+          autoComplete="new-password"
+          autoCorrect="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          value={value}
+          disabled={clear}
+          aria-describedby={helpId}
+          placeholder={placeholder}
+          onChange={(e) => {
+            onValueChange(e.target.value);
+            if (e.target.value.length > 0 && clear) {
+              onClearChange(false);
+            }
+          }}
+          className="ui-input mono"
+        />
+        <Button
+          type="button"
+          size="sm"
+          aria-controls={inputId}
+          aria-label={showAriaLabel}
+          onClick={onToggleShow}
+        >
+          {show ? "Hide" : "Show"}
+        </Button>
+        {extraAction}
+      </div>
+      <span id={helpId} className="field-hint">
+        {helpText}
+      </span>
+      {hasStored ? (
+        <CheckboxRow
+          name={clearName}
+          checked={clear}
+          onCheckedChange={(checked) => {
+            onClearChange(checked);
+            if (checked) {
+              onValueChange("");
+            }
+          }}
+        >
+          {clearLabel}
+        </CheckboxRow>
+      ) : null}
+    </div>
+  );
+}
+
 /** Per-project settings view for configuring VCS integration and managing connected repositories. */
 export function ProjectSettingsView({
   project,
@@ -187,37 +479,44 @@ export function ProjectSettingsView({
   const webhookHelpId = useId();
   const webhookSecretInputId = useId();
   const webhookSecretHelpId = useId();
+  const accessTokenInputId = useId();
+  const accessTokenHelpId = useId();
   const privateKeyInputId = useId();
 
   const providers = vcsProviders.length > 0 ? vcsProviders : DEFAULT_VCS_PROVIDERS;
+  const activeProviders = useMemo(
+    () =>
+      providers.filter(
+        (item): item is VcsProviderMetadata & { id: ActiveVcsProviderId } =>
+          item.id !== "none"
+      ),
+    [providers]
+  );
+
   const serverSyncKey = useMemo(
     () => buildVcsSyncKey(project.id, vcsSettings),
     [project.id, vcsSettings]
   );
 
-  const [selectedProvider, setSelectedProvider] = useState<VcsProviderId>(
-    initialSelectedProvider ?? vcsSettings.provider
-  );
-  const [githubEnabled, setGithubEnabled] = useState<boolean>(
-    vcsSettings.provider === "github" ? vcsSettings.enabled : true
-  );
-  const [appId, setAppId] = useState<string>(
-    vcsSettings.provider === "github" ? (vcsSettings.config.appId ?? "") : ""
-  );
-  const [apiBaseUrl, setApiBaseUrl] = useState<string>(
-    vcsSettings.provider === "github"
-      ? vcsSettings.config.apiBaseUrl || DEFAULT_GITHUB_API_BASE_URL
-      : DEFAULT_GITHUB_API_BASE_URL
-  );
+  const initialProvider = initialSelectedProvider ?? vcsSettings.provider;
+  const initialFields = getInitialProviderFields(initialProvider, vcsSettings);
+
+  const [selectedProvider, setSelectedProvider] = useState<VcsProviderId>(initialProvider);
+  const [providerEnabled, setProviderEnabled] = useState<boolean>(initialFields.enabled);
+  const [appId, setAppId] = useState<string>(initialFields.appId);
+  const [apiBaseUrl, setApiBaseUrl] = useState<string>(initialFields.apiBaseUrl);
   const [defaultInstallationId, setDefaultInstallationId] = useState<string>(
-    vcsSettings.provider === "github" && vcsSettings.config.defaultInstallationId !== null
-      ? String(vcsSettings.config.defaultInstallationId)
-      : ""
+    initialFields.defaultInstallationId
   );
+  const [mergeMethod, setMergeMethod] = useState<VcsMergeMethod>(initialFields.mergeMethod);
 
   const [webhookSecretInput, setWebhookSecretInput] = useState("");
   const [showWebhookSecret, setShowWebhookSecret] = useState(false);
   const [clearWebhookSecret, setClearWebhookSecret] = useState(false);
+
+  const [accessTokenInput, setAccessTokenInput] = useState("");
+  const [showAccessToken, setShowAccessToken] = useState(false);
+  const [clearAccessToken, setClearAccessToken] = useState(false);
 
   const [privateKeyInput, setPrivateKeyInput] = useState("");
   const [clearPrivateKey, setClearPrivateKey] = useState(false);
@@ -226,6 +525,9 @@ export function ProjectSettingsView({
   const [defaultInstallTouched, setDefaultInstallTouched] = useState(false);
   const [vcsError, setVcsError] = useState<string | null>(null);
   const [savingVcs, setSavingVcs] = useState(false);
+  const [testingVcs, setTestingVcs] = useState(false);
+  const [testResult, setTestResult] = useState<VcsConnectionTestResult | null>(null);
+  const [generatedWebhookSecret, setGeneratedWebhookSecret] = useState<string | null>(null);
 
   const [copyStatus, setCopyStatus] = useState("");
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
@@ -236,6 +538,10 @@ export function ProjectSettingsView({
   const [busyRepoId, setBusyRepoId] = useState<string | null>(null);
   const [confirmRemoveRepoId, setConfirmRemoveRepoId] = useState<string | null>(null);
 
+  const [repoProvider, setRepoProvider] = useState<ActiveVcsProviderId>(() =>
+    resolveDefaultRepoProvider(initialProvider, vcsSettings)
+  );
+  const [repoProviderTouched, setRepoProviderTouched] = useState(false);
   const [owner, setOwner] = useState("");
   const [repoName, setRepoName] = useState("");
   const [defaultBranch, setDefaultBranch] = useState("main");
@@ -262,34 +568,43 @@ export function ProjectSettingsView({
   } | null>(null);
   const latestVcsSettingsRef = useRef(vcsSettings);
   latestVcsSettingsRef.current = vcsSettings;
+  const isInitialSyncRef = useRef(true);
 
-  useEffect(() => {
-    const latest = latestVcsSettingsRef.current;
-    setSelectedProvider(latest.provider);
-    if (latest.provider === "github") {
-      setGithubEnabled(latest.enabled);
-      setAppId(latest.config.appId ?? "");
-      setApiBaseUrl(latest.config.apiBaseUrl || DEFAULT_GITHUB_API_BASE_URL);
-      setDefaultInstallationId(
-        latest.config.defaultInstallationId !== null
-          ? String(latest.config.defaultInstallationId)
-          : ""
-      );
-    } else {
-      setGithubEnabled(true);
-      setAppId("");
-      setApiBaseUrl(DEFAULT_GITHUB_API_BASE_URL);
-      setDefaultInstallationId("");
-    }
+  const resetFormForProvider = (
+    nextProvider: VcsProviderId,
+    latestSettings: ProjectVcsSettings
+  ) => {
+    const nextFields = getInitialProviderFields(nextProvider, latestSettings);
+    setProviderEnabled(nextFields.enabled);
+    setAppId(nextFields.appId);
+    setApiBaseUrl(nextFields.apiBaseUrl);
+    setDefaultInstallationId(nextFields.defaultInstallationId);
+    setMergeMethod(nextFields.mergeMethod);
     setWebhookSecretInput("");
     setShowWebhookSecret(false);
     setClearWebhookSecret(false);
+    setAccessTokenInput("");
+    setShowAccessToken(false);
+    setClearAccessToken(false);
     setPrivateKeyInput("");
     setClearPrivateKey(false);
     setApiBaseUrlTouched(false);
     setDefaultInstallTouched(false);
     setVcsError(null);
-  }, [serverSyncKey]);
+    setTestResult(null);
+  };
+
+  useEffect(() => {
+    const latest = latestVcsSettingsRef.current;
+    if (isInitialSyncRef.current) {
+      isInitialSyncRef.current = false;
+      if (initialSelectedProvider !== undefined && initialSelectedProvider !== latest.provider) {
+        return;
+      }
+    }
+    setSelectedProvider(latest.provider);
+    resetFormForProvider(latest.provider, latest);
+  }, [serverSyncKey, initialSelectedProvider]);
 
   useEffect(() => {
     pendingRepoFocusRef.current = null;
@@ -298,7 +613,16 @@ export function ProjectSettingsView({
     setAddRepoError(null);
     setCopyStatus("");
     setCopyState("idle");
+    setGeneratedWebhookSecret(null);
+    setRepoProviderTouched(false);
+    setRepoProvider(resolveDefaultRepoProvider(selectedProvider, latestVcsSettingsRef.current));
   }, [project.id]);
+
+  useEffect(() => {
+    if (!repoProviderTouched) {
+      setRepoProvider(resolveDefaultRepoProvider(selectedProvider, vcsSettings));
+    }
+  }, [repoProviderTouched, selectedProvider, vcsSettings]);
 
   useEffect(() => {
     const pending = pendingRepoFocusRef.current;
@@ -324,17 +648,26 @@ export function ProjectSettingsView({
     };
   }, []);
 
-  const hasWebhookSecret =
-    vcsSettings.provider === "github" && vcsSettings.secretsStatus.hasWebhookSecret;
+  const activeSavedSettings =
+    selectedProvider !== "none" && vcsSettings.provider === selectedProvider
+      ? vcsSettings
+      : null;
+
+  const hasWebhookSecret = Boolean(activeSavedSettings?.secretsStatus.hasWebhookSecret);
+  const hasAccessToken = Boolean(activeSavedSettings?.secretsStatus.hasAccessToken);
   const hasPrivateKey =
-    vcsSettings.provider === "github" && vcsSettings.secretsStatus.hasPrivateKey;
+    activeSavedSettings?.provider === "github" &&
+    activeSavedSettings.secretsStatus.hasPrivateKey;
 
   const resolvedWebhookUrl = useMemo(
-    () => resolveWebhookUrl(project.id, vcsSettings),
-    [project.id, vcsSettings]
+    () => resolveWebhookUrl(project.id, selectedProvider, vcsSettings),
+    [project.id, selectedProvider, vcsSettings]
   );
 
-  const apiBaseUrlValidationError = validateApiBaseUrlInput(apiBaseUrl);
+  const apiBaseUrlValidationError =
+    selectedProvider !== "none"
+      ? validateApiBaseUrlInput(apiBaseUrl, selectedProvider)
+      : null;
   const apiBaseUrlInvalid = apiBaseUrlTouched && apiBaseUrlValidationError !== null;
 
   const parsedDefaultInstall = parseNonNegativeIntInput(defaultInstallationId, {
@@ -350,7 +683,17 @@ export function ProjectSettingsView({
     emptyAsNull: false,
     fieldLabel: "Installation ID",
   });
-  const repoInstallInvalid = repoInstallTouched && parsedRepoInstall.error !== null;
+  const repoInstallInvalid =
+    repoProvider === "github" && repoInstallTouched && parsedRepoInstall.error !== null;
+
+  const clearTransientVcsFeedback = () => {
+    if (vcsError) {
+      setVcsError(null);
+    }
+    if (testResult) {
+      setTestResult(null);
+    }
+  };
 
   const handleCopyWebhookUrl = async () => {
     if (copyTimerRef.current !== null) {
@@ -377,27 +720,64 @@ export function ProjectSettingsView({
   const handleGenerateWebhookSecret = () => {
     setClearWebhookSecret(false);
     setWebhookSecretInput(generateHexSecret(32));
+    clearTransientVcsFeedback();
+  };
+
+  const handleTestConnection = async () => {
+    setTestingVcs(true);
+    setVcsError(null);
+    setTestResult(null);
+    try {
+      const result = await testProjectVcsConnection(project.id);
+      setTestResult(result);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Connection test failed";
+      const provider = vcsSettings.provider === "none" ? "github" : vcsSettings.provider;
+      setTestResult({
+        ok: false,
+        provider,
+        apiBaseUrl: apiBaseUrl.trim() || DEFAULT_API_BASE_URLS[provider],
+        account: null,
+        message,
+      });
+    } finally {
+      setTestingVcs(false);
+    }
   };
 
   const handleSaveVcs = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setVcsError(null);
+    setTestResult(null);
+    setGeneratedWebhookSecret(null);
 
-    if (selectedProvider === "github") {
+    if (selectedProvider !== "none") {
       setApiBaseUrlTouched(true);
-      setDefaultInstallTouched(true);
-
       if (apiBaseUrlValidationError) {
         setVcsError(apiBaseUrlValidationError);
         apiBaseUrlInputRef.current?.focus();
         return;
       }
-      if (parsedDefaultInstall.error) {
-        setVcsError(parsedDefaultInstall.error);
-        defaultInstallInputRef.current?.focus();
-        return;
+      if (selectedProvider === "github") {
+        setDefaultInstallTouched(true);
+        if (parsedDefaultInstall.error) {
+          setVcsError(parsedDefaultInstall.error);
+          defaultInstallInputRef.current?.focus();
+          return;
+        }
       }
     }
+
+    const nextWebhookSecret = clearWebhookSecret
+      ? null
+      : webhookSecretInput.trim().length > 0
+        ? webhookSecretInput.trim()
+        : undefined;
+    const nextAccessToken = clearAccessToken
+      ? null
+      : accessTokenInput.trim().length > 0
+        ? accessTokenInput.trim()
+        : undefined;
 
     let payload: UpdateProjectVcsSettingsPayload;
     switch (selectedProvider) {
@@ -407,20 +787,22 @@ export function ProjectSettingsView({
       case "github": {
         const trimmedAppId = appId.trim();
         const trimmedApiBaseUrl = apiBaseUrl.trim().replace(/\/+$/, "");
-        const nextWebhookSecret = clearWebhookSecret
-          ? null
-          : webhookSecretInput.trim().length > 0
-            ? webhookSecretInput.trim()
-            : undefined;
         const nextPrivateKeyPem = clearPrivateKey
           ? null
           : privateKeyInput.trim().length > 0
             ? privateKeyInput.trim()
             : undefined;
 
-        const secrets: { privateKeyPem?: string | null; webhookSecret?: string | null } = {};
+        const secrets: {
+          privateKeyPem?: string | null;
+          accessToken?: string | null;
+          webhookSecret?: string | null;
+        } = {};
         if (nextPrivateKeyPem !== undefined) {
           secrets.privateKeyPem = nextPrivateKeyPem;
+        }
+        if (nextAccessToken !== undefined) {
+          secrets.accessToken = nextAccessToken;
         }
         if (nextWebhookSecret !== undefined) {
           secrets.webhookSecret = nextWebhookSecret;
@@ -428,11 +810,37 @@ export function ProjectSettingsView({
 
         payload = {
           provider: "github",
-          enabled: githubEnabled,
+          enabled: providerEnabled,
           config: {
             apiBaseUrl: trimmedApiBaseUrl,
             appId: trimmedAppId.length > 0 ? trimmedAppId : null,
             defaultInstallationId: parsedDefaultInstall.value,
+          },
+          ...(Object.keys(secrets).length > 0 ? { secrets } : {}),
+        };
+        break;
+      }
+      case "gitlab":
+      case "gitea":
+      case "forgejo": {
+        const trimmedApiBaseUrl = apiBaseUrl.trim().replace(/\/+$/, "");
+        const secrets: {
+          accessToken?: string | null;
+          webhookSecret?: string | null;
+        } = {};
+        if (nextAccessToken !== undefined) {
+          secrets.accessToken = nextAccessToken;
+        }
+        if (nextWebhookSecret !== undefined) {
+          secrets.webhookSecret = nextWebhookSecret;
+        }
+
+        payload = {
+          provider: selectedProvider,
+          enabled: providerEnabled,
+          config: {
+            apiBaseUrl: trimmedApiBaseUrl,
+            mergeMethod,
           },
           ...(Object.keys(secrets).length > 0 ? { secrets } : {}),
         };
@@ -446,12 +854,17 @@ export function ProjectSettingsView({
 
     setSavingVcs(true);
     try {
-      await updateProjectVcsSettings(project.id, payload);
+      const response = await updateProjectVcsSettings(project.id, payload);
       setWebhookSecretInput("");
+      setAccessTokenInput("");
       setPrivateKeyInput("");
       setClearWebhookSecret(false);
+      setClearAccessToken(false);
       setClearPrivateKey(false);
       await onMutated(`Updated VCS settings for ${project.key}`);
+      if (response.generatedWebhookSecret) {
+        setGeneratedWebhookSecret(response.generatedWebhookSecret);
+      }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Failed to update VCS settings";
       setVcsError(message);
@@ -502,7 +915,9 @@ export function ProjectSettingsView({
     setOwnerTouched(true);
     setRepoTouched(true);
     setBranchTouched(true);
-    setRepoInstallTouched(true);
+    if (repoProvider === "github") {
+      setRepoInstallTouched(true);
+    }
     setAddRepoError(null);
 
     const trimmedOwner = owner.trim();
@@ -510,7 +925,11 @@ export function ProjectSettingsView({
     const trimmedBranch = defaultBranch.trim();
 
     if (trimmedOwner.length === 0) {
-      setAddRepoError("Repository owner is required.");
+      setAddRepoError(
+        repoProvider === "gitlab"
+          ? "Repository owner or group path is required."
+          : "Repository owner is required."
+      );
       ownerInputRef.current?.focus();
       return;
     }
@@ -524,26 +943,24 @@ export function ProjectSettingsView({
       branchInputRef.current?.focus();
       return;
     }
-    if (parsedRepoInstall.error || parsedRepoInstall.value === null) {
-      setAddRepoError(parsedRepoInstall.error ?? "Installation ID must be a non-negative integer.");
+    if (repoProvider === "github" && (parsedRepoInstall.error || parsedRepoInstall.value === null)) {
+      setAddRepoError(
+        parsedRepoInstall.error ?? "Installation ID must be a non-negative integer."
+      );
       repoInstallInputRef.current?.focus();
       return;
     }
 
     setAddingRepo(true);
     try {
-      const repoProvider =
-        selectedProvider !== "none"
-          ? selectedProvider
-          : vcsSettings.provider !== "none"
-            ? vcsSettings.provider
-            : "github";
       const created = await createProjectRepository(project.id, {
         provider: repoProvider,
         owner: trimmedOwner,
         repo: trimmedRepo,
         defaultBranch: trimmedBranch,
-        installationId: parsedRepoInstall.value,
+        ...(repoProvider === "github" && parsedRepoInstall.value !== null
+          ? { installationId: parsedRepoInstall.value }
+          : {}),
         autoMergeEnabled,
       });
       setOwner("");
@@ -555,6 +972,7 @@ export function ProjectSettingsView({
       setRepoTouched(false);
       setBranchTouched(false);
       setRepoInstallTouched(false);
+      setRepoProviderTouched(false);
       await onMutated(`Connected repository ${created.owner}/${created.repo}`);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Failed to add repository";
@@ -564,6 +982,15 @@ export function ProjectSettingsView({
       setAddingRepo(false);
     }
   };
+
+  const activeDisplayName =
+    selectedProvider !== "none" ? formatProviderDisplayName(selectedProvider) : "";
+  const canTestConnection =
+    selectedProvider === vcsSettings.provider && vcsSettings.provider !== "none";
+  const repoProviderOptions: SelectOption[] = activeProviders.map((item) => ({
+    value: item.id,
+    label: item.displayName,
+  }));
 
   return (
     <section aria-labelledby={pageHeadingId}>
@@ -582,15 +1009,49 @@ export function ProjectSettingsView({
             <h2 id={vcsHeadingId}>VCS Provider Configuration</h2>
             {vcsSettings.updatedAt ? (
               <span className="field-hint">
-                Updated <time dateTime={vcsSettings.updatedAt}>{formatUpdatedAt(vcsSettings.updatedAt)}</time>
+                Updated{" "}
+                <time dateTime={vcsSettings.updatedAt}>
+                  {formatUpdatedAt(vcsSettings.updatedAt)}
+                </time>
               </span>
             ) : null}
           </div>
 
-          <form aria-labelledby={vcsHeadingId} className="settings-form" onSubmit={handleSaveVcs} noValidate>
+          <form
+            aria-labelledby={vcsHeadingId}
+            className="settings-form"
+            onSubmit={handleSaveVcs}
+            noValidate
+          >
             {vcsError ? (
               <div className="status-banner" data-tone="error" role="alert">
                 <span>{vcsError}</span>
+              </div>
+            ) : null}
+
+            {generatedWebhookSecret ? (
+              <div className="status-banner" data-tone="success" role="status">
+                <span>
+                  Generated webhook secret (shown once):{" "}
+                  <code className="mono">{generatedWebhookSecret}</code>
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => setGeneratedWebhookSecret(null)}
+                >
+                  Dismiss
+                </Button>
+              </div>
+            ) : null}
+
+            {testResult ? (
+              <div
+                className="status-banner"
+                data-tone={testResult.ok ? "success" : "error"}
+                role={testResult.ok ? "status" : "alert"}
+              >
+                <span>{testResult.message}</span>
               </div>
             ) : null}
 
@@ -616,13 +1077,16 @@ export function ProjectSettingsView({
                           checked={isSelected}
                           onChange={() => {
                             setSelectedProvider(providerMeta.id);
-                            setVcsError(null);
+                            setGeneratedWebhookSecret(null);
+                            resetFormForProvider(providerMeta.id, vcsSettings);
                           }}
                           className="provider-radio-input"
                         />
                         <span className="provider-radio-title">{providerMeta.displayName}</span>
                       </span>
-                      <span className="provider-radio-description">{providerMeta.description}</span>
+                      <span className="provider-radio-description">
+                        {providerMeta.description}
+                      </span>
                       {providerMeta.supportsWebhooks ||
                       providerMeta.supportsPrComments ||
                       providerMeta.supportsAutoMerge ? (
@@ -653,14 +1117,17 @@ export function ProjectSettingsView({
               </div>
             ) : null}
 
-            {selectedProvider === "github" ? (
+            {selectedProvider !== "none" ? (
               <div className="settings-fields-stack">
                 <CheckboxRow
-                  name="githubEnabled"
-                  checked={githubEnabled}
-                  onCheckedChange={setGithubEnabled}
+                  name="providerEnabled"
+                  checked={providerEnabled}
+                  onCheckedChange={(checked) => {
+                    setProviderEnabled(checked);
+                    clearTransientVcsFeedback();
+                  }}
                 >
-                  Enable GitHub integration
+                  Enable {activeDisplayName} integration
                 </CheckboxRow>
 
                 <div className="field-stack">
@@ -694,210 +1161,293 @@ export function ProjectSettingsView({
                     </span>
                   </div>
                   <span id={webhookHelpId} className="field-hint">
-                    Subscribe to GitHub webhook events:{" "}
-                    <code className="mono">pull_request</code>,{" "}
-                    <code className="mono">check_run</code>,{" "}
-                    <code className="mono">check_suite</code>,{" "}
-                    <code className="mono">pull_request_review</code>,{" "}
-                    <code className="mono">issue_comment</code>.
+                    Subscribe to {activeDisplayName} webhook events:{" "}
+                    {WEBHOOK_EVENT_HINTS[selectedProvider].map((eventName, index) => (
+                      <span key={eventName}>
+                        {index > 0 ? ", " : ""}
+                        <code className="mono">{eventName}</code>
+                      </span>
+                    ))}
+                    .
                   </span>
                 </div>
 
-                <div className="field-stack">
-                  <div className="field-label-row">
-                    <label htmlFor={webhookSecretInputId} className="ui-field-label">
-                      Webhook Secret
-                    </label>
-                    <span
-                      className={hasWebhookSecret ? "pill pill-status" : "pill pill-neutral"}
-                      data-status={hasWebhookSecret ? "done" : undefined}
-                    >
-                      {hasWebhookSecret ? "Configured" : "Not set"}
-                    </span>
-                  </div>
-                  <div className="secret-input-row">
-                    <input
-                      id={webhookSecretInputId}
-                      name="webhookSecret"
-                      type={showWebhookSecret ? "text" : "password"}
-                      autoComplete="new-password"
-                      autoCorrect="off"
-                      autoCapitalize="none"
-                      spellCheck={false}
-                      value={webhookSecretInput}
-                      disabled={clearWebhookSecret}
-                      aria-describedby={webhookSecretHelpId}
-                      placeholder={hasWebhookSecret ? "••••••••••••••••" : "Enter or generate secret"}
-                      onChange={(e) => {
-                        setWebhookSecretInput(e.target.value);
-                        if (e.target.value.length > 0 && clearWebhookSecret) {
-                          setClearWebhookSecret(false);
-                        }
-                      }}
-                      className="ui-input mono"
-                    />
-                    <Button
-                      type="button"
-                      size="sm"
-                      aria-controls={webhookSecretInputId}
-                      aria-label={showWebhookSecret ? "Hide webhook secret" : "Show webhook secret"}
-                      onClick={() => setShowWebhookSecret((prev) => !prev)}
-                    >
-                      {showWebhookSecret ? "Hide" : "Show"}
-                    </Button>
+                <SecretInputField
+                  inputId={webhookSecretInputId}
+                  helpId={webhookSecretHelpId}
+                  name="webhookSecret"
+                  label="Webhook Secret"
+                  hasStored={hasWebhookSecret}
+                  value={webhookSecretInput}
+                  onValueChange={(val) => {
+                    setWebhookSecretInput(val);
+                    clearTransientVcsFeedback();
+                  }}
+                  show={showWebhookSecret}
+                  onToggleShow={() => setShowWebhookSecret((prev) => !prev)}
+                  showAriaLabel={showWebhookSecret ? "Hide webhook secret" : "Show webhook secret"}
+                  clear={clearWebhookSecret}
+                  onClearChange={(checked) => {
+                    setClearWebhookSecret(checked);
+                    clearTransientVcsFeedback();
+                  }}
+                  clearName="clearWebhookSecret"
+                  clearLabel="Clear stored webhook secret"
+                  placeholder={hasWebhookSecret ? "••••••••••••••••" : "Enter or generate secret"}
+                  helpText="Leave blank to keep existing secret."
+                  extraAction={
                     <Button type="button" size="sm" onClick={handleGenerateWebhookSecret}>
                       Generate
                     </Button>
-                  </div>
-                  <span id={webhookSecretHelpId} className="field-hint">
-                    Leave blank to keep existing secret.
-                  </span>
-                  {hasWebhookSecret ? (
-                    <CheckboxRow
-                      name="clearWebhookSecret"
-                      checked={clearWebhookSecret}
-                      onCheckedChange={(checked) => {
-                        setClearWebhookSecret(checked);
-                        if (checked) {
-                          setWebhookSecretInput("");
+                  }
+                />
+
+                {selectedProvider === "github" ? (
+                  <>
+                    <div className="form-grid">
+                      <Field name="appId">
+                        <FieldLabel>GitHub App ID</FieldLabel>
+                        <TextInput
+                          type="text"
+                          inputMode="numeric"
+                          autoCorrect="off"
+                          autoCapitalize="none"
+                          spellCheck={false}
+                          value={appId}
+                          onValueChange={(val) => {
+                            setAppId(val);
+                            clearTransientVcsFeedback();
+                          }}
+                          placeholder="123456"
+                        />
+                        <FieldDescription>
+                          Optional if using Personal Access Token or inbound webhooks only.
+                        </FieldDescription>
+                      </Field>
+
+                      <Field
+                        name="defaultInstallationId"
+                        invalid={defaultInstallInvalid ? true : undefined}
+                      >
+                        <FieldLabel>Default Installation ID</FieldLabel>
+                        <TextInput
+                          ref={defaultInstallInputRef}
+                          type="text"
+                          inputMode="numeric"
+                          autoCorrect="off"
+                          autoCapitalize="none"
+                          spellCheck={false}
+                          value={defaultInstallationId}
+                          onBlur={() => setDefaultInstallTouched(true)}
+                          onValueChange={(val) => {
+                            setDefaultInstallationId(val);
+                            clearTransientVcsFeedback();
+                          }}
+                          placeholder="Optional fallback ID"
+                        />
+                        <FieldDescription>
+                          Optional fallback when repository installation ID is 0.
+                        </FieldDescription>
+                        {defaultInstallInvalid ? (
+                          <FieldError match>{parsedDefaultInstall.error}</FieldError>
+                        ) : null}
+                      </Field>
+                    </div>
+
+                    <Field name="privateKeyPem">
+                      <div className="field-label-row">
+                        <FieldLabel htmlFor={privateKeyInputId}>
+                          GitHub App Private Key (PEM)
+                        </FieldLabel>
+                        <span
+                          className={hasPrivateKey ? "pill pill-status" : "pill pill-neutral"}
+                          data-status={hasPrivateKey ? "done" : undefined}
+                        >
+                          {hasPrivateKey ? "Configured" : "Not set"}
+                        </span>
+                      </div>
+                      <TextArea
+                        id={privateKeyInputId}
+                        className="mono"
+                        rows={5}
+                        spellCheck={false}
+                        autoCorrect="off"
+                        autoCapitalize="none"
+                        value={privateKeyInput}
+                        disabled={clearPrivateKey}
+                        placeholder={
+                          hasPrivateKey
+                            ? "Leave blank to keep existing private key"
+                            : "-----BEGIN PRIVATE KEY-----\n..."
                         }
-                      }}
-                    >
-                      Clear stored webhook secret
-                    </CheckboxRow>
-                  ) : null}
-                </div>
+                        onValueChange={(val) => {
+                          setPrivateKeyInput(val);
+                          if (val.length > 0 && clearPrivateKey) {
+                            setClearPrivateKey(false);
+                          }
+                          clearTransientVcsFeedback();
+                        }}
+                      />
+                      <FieldDescription>
+                        Leave blank to keep existing private key. Required for GitHub App auth.
+                      </FieldDescription>
+                      {hasPrivateKey ? (
+                        <CheckboxRow
+                          name="clearPrivateKey"
+                          checked={clearPrivateKey}
+                          onCheckedChange={(checked) => {
+                            setClearPrivateKey(checked);
+                            if (checked) {
+                              setPrivateKeyInput("");
+                            }
+                            clearTransientVcsFeedback();
+                          }}
+                        >
+                          Clear stored private key
+                        </CheckboxRow>
+                      ) : null}
+                    </Field>
 
-                <div className="form-grid">
-                  <Field name="appId">
-                    <FieldLabel>GitHub App ID</FieldLabel>
-                    <TextInput
-                      type="text"
-                      inputMode="numeric"
-                      autoCorrect="off"
-                      autoCapitalize="none"
-                      spellCheck={false}
-                      value={appId}
-                      onValueChange={setAppId}
-                      placeholder="123456"
-                    />
-                    <FieldDescription>Optional if using inbound webhooks only.</FieldDescription>
-                  </Field>
+                    <Field name="apiBaseUrl" invalid={apiBaseUrlInvalid ? true : undefined}>
+                      <FieldLabel>GitHub API Base URL</FieldLabel>
+                      <TextInput
+                        ref={apiBaseUrlInputRef}
+                        type="url"
+                        autoCorrect="off"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        value={apiBaseUrl}
+                        onBlur={() => setApiBaseUrlTouched(true)}
+                        onValueChange={(val) => {
+                          setApiBaseUrl(val);
+                          clearTransientVcsFeedback();
+                        }}
+                        placeholder={DEFAULT_GITHUB_API_BASE_URL}
+                      />
+                      <FieldDescription>
+                        Defaults to {DEFAULT_GITHUB_API_BASE_URL}.
+                      </FieldDescription>
+                      {apiBaseUrlInvalid ? (
+                        <FieldError match>{apiBaseUrlValidationError}</FieldError>
+                      ) : null}
+                    </Field>
 
-                  <Field
-                    name="defaultInstallationId"
-                    invalid={defaultInstallInvalid ? true : undefined}
-                  >
-                    <FieldLabel>Default Installation ID</FieldLabel>
-                    <TextInput
-                      ref={defaultInstallInputRef}
-                      type="text"
-                      inputMode="numeric"
-                      autoCorrect="off"
-                      autoCapitalize="none"
-                      spellCheck={false}
-                      value={defaultInstallationId}
-                      onBlur={() => setDefaultInstallTouched(true)}
+                    <SecretInputField
+                      inputId={accessTokenInputId}
+                      helpId={accessTokenHelpId}
+                      name="accessToken"
+                      label="Personal Access Token (Optional)"
+                      hasStored={hasAccessToken}
+                      value={accessTokenInput}
                       onValueChange={(val) => {
-                        setDefaultInstallationId(val);
-                        if (vcsError) {
-                          setVcsError(null);
-                        }
+                        setAccessTokenInput(val);
+                        clearTransientVcsFeedback();
                       }}
-                      placeholder="Optional fallback ID"
+                      show={showAccessToken}
+                      onToggleShow={() => setShowAccessToken((prev) => !prev)}
+                      showAriaLabel={showAccessToken ? "Hide access token" : "Show access token"}
+                      clear={clearAccessToken}
+                      onClearChange={(checked) => {
+                        setClearAccessToken(checked);
+                        clearTransientVcsFeedback();
+                      }}
+                      clearName="clearAccessToken"
+                      clearLabel="Clear stored access token"
+                      placeholder={
+                        hasAccessToken ? "••••••••••••••••" : "github_pat_... or ghp_..."
+                      }
+                      helpText="Optional alternative or fallback to GitHub App credentials. Leave blank to keep existing token."
                     />
-                    <FieldDescription>
-                      Optional fallback when repository installation ID is 0.
-                    </FieldDescription>
-                    {defaultInstallInvalid ? (
-                      <FieldError match>{parsedDefaultInstall.error}</FieldError>
-                    ) : null}
-                  </Field>
-                </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="form-grid">
+                      <Field name="apiBaseUrl" invalid={apiBaseUrlInvalid ? true : undefined}>
+                        <FieldLabel>{activeDisplayName} API Base URL</FieldLabel>
+                        <TextInput
+                          ref={apiBaseUrlInputRef}
+                          type="url"
+                          autoCorrect="off"
+                          autoCapitalize="none"
+                          spellCheck={false}
+                          value={apiBaseUrl}
+                          onBlur={() => setApiBaseUrlTouched(true)}
+                          onValueChange={(val) => {
+                            setApiBaseUrl(val);
+                            clearTransientVcsFeedback();
+                          }}
+                          placeholder={DEFAULT_API_BASE_URLS[selectedProvider]}
+                        />
+                        <FieldDescription>
+                          Defaults to {DEFAULT_API_BASE_URLS[selectedProvider]}. Self-hosted URLs
+                          with custom base paths are supported.
+                        </FieldDescription>
+                        {apiBaseUrlInvalid ? (
+                          <FieldError match>{apiBaseUrlValidationError}</FieldError>
+                        ) : null}
+                      </Field>
 
-                <Field name="privateKeyPem">
-                  <div className="field-label-row">
-                    <FieldLabel htmlFor={privateKeyInputId}>GitHub App Private Key (PEM)</FieldLabel>
-                    <span
-                      className={hasPrivateKey ? "pill pill-status" : "pill pill-neutral"}
-                      data-status={hasPrivateKey ? "done" : undefined}
-                    >
-                      {hasPrivateKey ? "Configured" : "Not set"}
-                    </span>
-                  </div>
-                  <TextArea
-                    id={privateKeyInputId}
-                    className="mono"
-                    rows={5}
-                    spellCheck={false}
-                    autoCorrect="off"
-                    autoCapitalize="none"
-                    value={privateKeyInput}
-                    disabled={clearPrivateKey}
-                    placeholder={
-                      hasPrivateKey
-                        ? "Leave blank to keep existing private key"
-                        : "-----BEGIN PRIVATE KEY-----\n..."
-                    }
-                    onValueChange={(val) => {
-                      setPrivateKeyInput(val);
-                      if (val.length > 0 && clearPrivateKey) {
-                        setClearPrivateKey(false);
-                      }
-                    }}
-                  />
-                  <FieldDescription>
-                    Leave blank to keep existing private key. Required only for posting PR
-                    comments and enabling auto-merge.
-                  </FieldDescription>
-                  {hasPrivateKey ? (
-                    <CheckboxRow
-                      name="clearPrivateKey"
-                      checked={clearPrivateKey}
-                      onCheckedChange={(checked) => {
-                        setClearPrivateKey(checked);
-                        if (checked) {
-                          setPrivateKeyInput("");
-                        }
+                      <Field name="mergeMethod">
+                        <FieldLabel>Merge Method</FieldLabel>
+                        <Select
+                          name="mergeMethod"
+                          value={mergeMethod}
+                          onValueChange={(val) => {
+                            if (isVcsMergeMethod(val)) {
+                              setMergeMethod(val);
+                              clearTransientVcsFeedback();
+                            }
+                          }}
+                          options={MERGE_METHOD_OPTIONS}
+                        />
+                        <FieldDescription>
+                          Preferred merge strategy used when auto-merge runs.
+                        </FieldDescription>
+                      </Field>
+                    </div>
+
+                    <SecretInputField
+                      inputId={accessTokenInputId}
+                      helpId={accessTokenHelpId}
+                      name="accessToken"
+                      label={`${activeDisplayName} Access Token`}
+                      hasStored={hasAccessToken}
+                      value={accessTokenInput}
+                      onValueChange={(val) => {
+                        setAccessTokenInput(val);
+                        clearTransientVcsFeedback();
                       }}
-                    >
-                      Clear stored private key
-                    </CheckboxRow>
-                  ) : null}
-                </Field>
-
-                <Field name="apiBaseUrl" invalid={apiBaseUrlInvalid ? true : undefined}>
-                  <FieldLabel>GitHub API Base URL</FieldLabel>
-                  <TextInput
-                    ref={apiBaseUrlInputRef}
-                    type="url"
-                    autoCorrect="off"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    value={apiBaseUrl}
-                    onBlur={() => setApiBaseUrlTouched(true)}
-                    onValueChange={(val) => {
-                      setApiBaseUrl(val);
-                      if (vcsError) {
-                        setVcsError(null);
-                      }
-                    }}
-                    placeholder={DEFAULT_GITHUB_API_BASE_URL}
-                  />
-                  <FieldDescription>
-                    Defaults to {DEFAULT_GITHUB_API_BASE_URL}.
-                  </FieldDescription>
-                  {apiBaseUrlInvalid ? (
-                    <FieldError match>{apiBaseUrlValidationError}</FieldError>
-                  ) : null}
-                </Field>
+                      show={showAccessToken}
+                      onToggleShow={() => setShowAccessToken((prev) => !prev)}
+                      showAriaLabel={showAccessToken ? "Hide access token" : "Show access token"}
+                      clear={clearAccessToken}
+                      onClearChange={(checked) => {
+                        setClearAccessToken(checked);
+                        clearTransientVcsFeedback();
+                      }}
+                      clearName="clearAccessToken"
+                      clearLabel="Clear stored access token"
+                      placeholder={hasAccessToken ? "••••••••••••••••" : "Enter API access token"}
+                      helpText="Leave blank to keep existing token. Required for posting PR/MR comments and auto-merge."
+                    />
+                  </>
+                )}
               </div>
             ) : null}
 
             <div className="settings-form-actions">
-              <Button type="submit" variant="primary" disabled={savingVcs}>
+              <Button type="submit" variant="primary" disabled={savingVcs || testingVcs}>
                 {savingVcs ? "Saving…" : "Save VCS Settings"}
               </Button>
+              {canTestConnection ? (
+                <Button
+                  type="button"
+                  disabled={savingVcs || testingVcs}
+                  onClick={() => void handleTestConnection()}
+                >
+                  {testingVcs ? "Testing…" : "Test Connection"}
+                </Button>
+              ) : null}
             </div>
           </form>
         </section>
@@ -944,7 +1494,7 @@ export function ProjectSettingsView({
                     return (
                       <tr key={repo.id}>
                         <th scope="row">
-                          <span className="pill pill-neutral">
+                          <span className="pill pill-provider" data-provider={repo.provider}>
                             {getProviderDisplayName(repo.provider, providers)}
                           </span>
                         </th>
@@ -952,7 +1502,9 @@ export function ProjectSettingsView({
                           {repo.owner}/{repo.repo}
                         </td>
                         <td className="mono">{repo.defaultBranch}</td>
-                        <td className="mono tabular">{repo.installationId}</td>
+                        <td className="mono tabular">
+                          {repo.provider === "github" ? repo.installationId : "—"}
+                        </td>
                         <td>
                           <Button
                             type="button"
@@ -1055,9 +1607,28 @@ export function ProjectSettingsView({
               ) : null}
 
               <div className="form-grid">
+                <Field name="repoProvider">
+                  <FieldLabel>Provider</FieldLabel>
+                  <Select
+                    name="repoProvider"
+                    value={repoProvider}
+                    onValueChange={(val) => {
+                      if (isActiveProviderId(val)) {
+                        setRepoProvider(val);
+                        setRepoProviderTouched(true);
+                        if (addRepoError) {
+                          setAddRepoError(null);
+                        }
+                      }
+                    }}
+                    options={repoProviderOptions}
+                  />
+                </Field>
+
                 <Field name="owner" invalid={ownerInvalid ? true : undefined}>
                   <FieldLabel>
-                    Owner <span aria-hidden="true">*</span>
+                    {repoProvider === "gitlab" ? "Owner / Group Path" : "Owner"}{" "}
+                    <span aria-hidden="true">*</span>
                   </FieldLabel>
                   <TextInput
                     ref={ownerInputRef}
@@ -1074,10 +1645,19 @@ export function ProjectSettingsView({
                         setAddRepoError(null);
                       }
                     }}
-                    placeholder="acme"
+                    placeholder={repoProvider === "gitlab" ? "acme/platform" : "acme"}
                   />
+                  {repoProvider === "gitlab" ? (
+                    <FieldDescription>
+                      Nested GitLab subgroups (for example, acme/platform/team) are supported.
+                    </FieldDescription>
+                  ) : null}
                   {ownerInvalid ? (
-                    <FieldError match>Enter the repository owner or organization.</FieldError>
+                    <FieldError match>
+                      {repoProvider === "gitlab"
+                        ? "Enter the repository owner or group path."
+                        : "Enter the repository owner or organization."}
+                    </FieldError>
                   ) : null}
                 </Field>
 
@@ -1128,29 +1708,31 @@ export function ProjectSettingsView({
                   ) : null}
                 </Field>
 
-                <Field name="installationId" invalid={repoInstallInvalid ? true : undefined}>
-                  <FieldLabel>Installation ID</FieldLabel>
-                  <TextInput
-                    ref={repoInstallInputRef}
-                    type="text"
-                    inputMode="numeric"
-                    autoCorrect="off"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    value={repoInstallationId}
-                    onBlur={() => setRepoInstallTouched(true)}
-                    onValueChange={(val) => {
-                      setRepoInstallationId(val);
-                      if (addRepoError) {
-                        setAddRepoError(null);
-                      }
-                    }}
-                    placeholder="0"
-                  />
-                  {repoInstallInvalid ? (
-                    <FieldError match>{parsedRepoInstall.error}</FieldError>
-                  ) : null}
-                </Field>
+                {repoProvider === "github" ? (
+                  <Field name="installationId" invalid={repoInstallInvalid ? true : undefined}>
+                    <FieldLabel>Installation ID</FieldLabel>
+                    <TextInput
+                      ref={repoInstallInputRef}
+                      type="text"
+                      inputMode="numeric"
+                      autoCorrect="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      value={repoInstallationId}
+                      onBlur={() => setRepoInstallTouched(true)}
+                      onValueChange={(val) => {
+                        setRepoInstallationId(val);
+                        if (addRepoError) {
+                          setAddRepoError(null);
+                        }
+                      }}
+                      placeholder="0"
+                    />
+                    {repoInstallInvalid ? (
+                      <FieldError match>{parsedRepoInstall.error}</FieldError>
+                    ) : null}
+                  </Field>
+                ) : null}
               </div>
 
               <CheckboxRow

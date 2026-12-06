@@ -14,6 +14,8 @@ import {
   getAllowedUpdateStatuses,
 } from "../../../src/domain/state-machine";
 import {
+  formatPrLabel,
+  formatProviderDisplayName,
   getTrustBoundaryMatches,
   type ApprovalGateRecord,
   type ReviewFinding,
@@ -884,22 +886,26 @@ export function TicketDetailView({
             <section className="ticket-card">
               <h2>Pull Requests ({detail.pullRequests.length})</h2>
               <ul className="findings-list">
-                {detail.pullRequests.map((pr) => (
-                  <li key={pr.id} className="finding-item">
-                    <div className="inbox-meta">
-                      {isSafeHttpUrl(pr.prUrl) ? (
-                        <a
-                          href={pr.prUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="mono"
-                        >
-                          PR #{pr.prNumber}
-                        </a>
-                      ) : (
-                        <span className="mono">PR #{pr.prNumber}</span>
-                      )}
-                      <span className="pill pill-neutral">{pr.prState}</span>
+                {detail.pullRequests.map((pr) => {
+                  const prProvider =
+                    detail.targetRepo?.id === pr.repoId ? detail.targetRepo.provider : null;
+                  const prLabel = formatPrLabel(pr.prNumber, prProvider, pr.prUrl);
+                  return (
+                    <li key={pr.id} className="finding-item">
+                      <div className="inbox-meta">
+                        {isSafeHttpUrl(pr.prUrl) ? (
+                          <a
+                            href={pr.prUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="mono"
+                          >
+                            {prLabel}
+                          </a>
+                        ) : (
+                          <span className="mono">{prLabel}</span>
+                        )}
+                        <span className="pill pill-neutral">{pr.prState}</span>
                       <span
                         className="pill pill-status"
                         data-status={
@@ -919,7 +925,8 @@ export function TicketDetailView({
                       </span>
                     </div>
                   </li>
-                ))}
+                  );
+                })}
               </ul>
             </section>
           ) : null}
@@ -1504,6 +1511,12 @@ export function TicketDetailView({
                 <div className="ticket-meta-item">
                   <dt>Target Repo</dt>
                   <dd className="inbox-meta">
+                    <span
+                      className="pill pill-provider"
+                      data-provider={detail.targetRepo.provider}
+                    >
+                      {formatProviderDisplayName(detail.targetRepo.provider)}
+                    </span>
                     <span className="mono">
                       {detail.targetRepo.owner}/{detail.targetRepo.repo}
                     </span>

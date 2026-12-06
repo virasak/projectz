@@ -543,6 +543,7 @@ export function App() {
                   {inbox ? (
                     <InboxView
                       inbox={inbox}
+                      repositories={repositories}
                       refreshNonce={refreshNonce}
                       onSelectWorkItem={(id) =>
                         actorRef.send({ type: "OPEN_WORK_ITEM", workItemId: id })
@@ -590,6 +591,7 @@ export function App() {
 
       <WorkItemDialog
         workItemId={selectedWorkItemId}
+        repositories={repositories}
         refreshNonce={refreshNonce}
         onClose={() => actorRef.send({ type: "CLOSE_WORK_ITEM" })}
         onSelectWorkItem={(id) => actorRef.send({ type: "OPEN_WORK_ITEM", workItemId: id })}

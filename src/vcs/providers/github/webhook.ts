@@ -1,9 +1,9 @@
 import { ZodError, z } from "zod";
 import { HttpUrlSchema, RepoIdentifierPartSchema } from "../../../domain/schemas";
 import type { VcsQueueMessage } from "../../../domain/types";
+import { verifyHmacSha256Hex } from "../../crypto";
 import type { ResolvedProjectVcsConfig, VcsWebhookVerifyResult } from "../../types";
 
-const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder();
 const SIGNATURE_RE = /^sha256=([0-9a-f]{64})$/i;
 const MAX_BOUNDED_TEXT_CHARS = 8_192;
@@ -93,6 +93,7 @@ const PullRequestReviewWebhookPayloadSchema = z.object({
     user: z
       .object({
         login: z.string().min(1),
+        type: z.string().nullable().optional(),
       })
       .nullable()
       .optional(),
@@ -116,6 +117,7 @@ const IssueCommentWebhookPayloadSchema = z.object({
     user: z
       .object({
         login: z.string().min(1),
+        type: z.string().nullable().optional(),
       })
       .nullable()
       .optional(),
@@ -124,15 +126,15 @@ const IssueCommentWebhookPayloadSchema = z.object({
   installation: GitHubInstallationSchema,
 });
 
-const GenericJsonObjectSchema = z.record(z.string(), z.unknown());
+const StatusWebhookPayloadSchema = z.object({
+  sha: z.string().min(1),
+  state: z.enum(["pending", "success", "failure", "error"]),
+  context: z.string().min(1).optional(),
+  target_url: z.string().nullable().optional(),
+  repository: GitHubOwnerRepoSchema,
+});
 
-function hexToBytes(hex: string): Uint8Array<ArrayBuffer> {
-  const bytes = new Uint8Array(hex.length / 2);
-  for (let i = 0; i < bytes.length; i++) {
-    bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-  }
-  return bytes;
-}
+const GenericJsonObjectSchema = z.record(z.string(), z.unknown());
 
 function boundText(value: string | null | undefined): string | null {
   if (value === null || value === undefined) {
@@ -220,6 +222,7 @@ function parseWebhookQueueMessage(opts: {
 
     case "pull_request_review": {
       const parsed = PullRequestReviewWebhookPayloadSchema.parse(opts.rawPayload);
+      const authorLogin = parsed.review.user?.login ?? "unknown";
       return {
         kind: "pull_request_review_event",
         projectId: opts.projectId,
@@ -231,7 +234,8 @@ function parseWebhookQueueMessage(opts: {
         prNumber: parsed.pull_request.number,
         action: parsed.action,
         reviewState: parsed.review.state.toLowerCase(),
-        authorLogin: parsed.review.user?.login ?? "unknown",
+        authorLogin,
+        authorIsBot: parsed.review.user?.type === "Bot" || authorLogin.endsWith("[bot]"),
         body: boundText(parsed.review.body) ?? "",
         submittedAt: parsed.review.submitted_at ?? new Date().toISOString(),
       };
@@ -242,6 +246,7 @@ function parseWebhookQueueMessage(opts: {
       if (!parsed.issue.pull_request) {
         return null;
       }
+      const authorLogin = parsed.comment.user?.login ?? "unknown";
       return {
         kind: "issue_comment_event",
         projectId: opts.projectId,
@@ -251,9 +256,30 @@ function parseWebhookQueueMessage(opts: {
         owner: parsed.repository.owner.login,
         repo: parsed.repository.name,
         prNumber: parsed.issue.number,
-        authorLogin: parsed.comment.user?.login ?? "unknown",
+        authorLogin,
+        authorIsBot: parsed.comment.user?.type === "Bot" || authorLogin.endsWith("[bot]"),
         body: boundText(parsed.comment.body) ?? "",
         createdAt: parsed.comment.created_at,
+      };
+    }
+
+    case "status": {
+      const parsed = StatusWebhookPayloadSchema.parse(opts.rawPayload);
+      const isPending = parsed.state === "pending";
+      return {
+        kind: "check_run_event",
+        projectId: opts.projectId,
+        provider: "github",
+        deliveryId: opts.deliveryId,
+        installationId: 0,
+        owner: parsed.repository.owner.login,
+        repo: parsed.repository.name,
+        action: isPending ? "in_progress" : "completed",
+        headSha: parsed.sha,
+        conclusion: parsed.state === "success" ? "success" : isPending ? null : "failure",
+        status: isPending ? "in_progress" : "completed",
+        checkName: parsed.context ?? "status",
+        detailsUrl: parsed.target_url ?? null,
       };
     }
 
@@ -280,16 +306,7 @@ export async function verifyGitHubSignature(
     return false;
   }
 
-  const signatureBytes = hexToBytes(hexDigest);
-  const key = await crypto.subtle.importKey(
-    "raw",
-    TEXT_ENCODER.encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["verify"]
-  );
-
-  return crypto.subtle.verify("HMAC", key, signatureBytes, rawBody);
+  return verifyHmacSha256Hex(rawBody, hexDigest, secret);
 }
 
 /** Verifies a GitHub webhook signature and parses supported events into a normalized queue message. */

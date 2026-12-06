@@ -18,6 +18,7 @@ import {
   PullRequestLinkRowSchema,
   PullRequestSubmissionSchema,
   ReviewFindingRowSchema,
+  VcsConnectionTestResultSchema,
   VcsProviderMetadataSchema,
 } from "../src/domain/schemas";
 import type { VcsQueueMessage } from "../src/domain/types";
@@ -32,6 +33,8 @@ import {
   mapRepositoryRow,
 } from "../src/services/work-items";
 import { extractWorkItemKey } from "../src/vcs/parser";
+import { GiteaClient } from "../src/vcs/providers/gitea/client";
+import { createGiteaWebhookVerifier } from "../src/vcs/providers/gitea/webhook";
 import {
   clearGitHubTokenCache,
   getInstallationAccessToken,
@@ -40,8 +43,12 @@ import {
 } from "../src/vcs/providers/github/auth";
 import { GitHubApiError, GitHubClient } from "../src/vcs/providers/github/client";
 import { verifyAndParseGitHubWebhook } from "../src/vcs/providers/github/webhook";
+import { GitLabApiError, GitLabClient } from "../src/vcs/providers/gitlab/client";
+import { verifyAndParseGitLabWebhook } from "../src/vcs/providers/gitlab/webhook";
 import {
   getResolvedProjectVcsConfig,
+  saveProjectVcsSettings,
+  testProjectVcsConnection,
   upsertProjectVcsSettings,
 } from "../src/vcs/settings";
 import { reconcileVcsEvent } from "../src/workflows/reconcile";
@@ -102,7 +109,7 @@ async function generateTestRsaKeypair(): Promise<{
   };
 }
 
-async function computeWebhookSignature(secret: string, body: string): Promise<string> {
+async function computeWebhookHmacHex(secret: string, body: string): Promise<string> {
   const key = await crypto.subtle.importKey(
     "raw",
     TEXT_ENCODER.encode(secret),
@@ -111,10 +118,13 @@ async function computeWebhookSignature(secret: string, body: string): Promise<st
     ["sign"]
   );
   const sig = await crypto.subtle.sign("HMAC", key, TEXT_ENCODER.encode(body));
-  const hex = Array.from(new Uint8Array(sig))
+  return Array.from(new Uint8Array(sig))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
-  return `sha256=${hex}`;
+}
+
+async function computeWebhookSignature(secret: string, body: string): Promise<string> {
+  return `sha256=${await computeWebhookHmacHex(secret, body)}`;
 }
 
 function resolveRequestUrl(input: RequestInfo | URL): string {
@@ -266,7 +276,13 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
       providersRes,
       z.object({ providers: z.array(VcsProviderMetadataSchema) })
     );
-    expect(providersBody.providers.map((p) => p.id)).toEqual(["none", "github"]);
+    expect(providersBody.providers.map((p) => p.id)).toEqual([
+      "none",
+      "github",
+      "gitlab",
+      "gitea",
+      "forgejo",
+    ]);
     const githubMeta = providersBody.providers.find((p) => p.id === "github");
     expect(githubMeta).toMatchObject({
       id: "github",
@@ -478,6 +494,7 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
     );
     expect(afterClearWebhook.vcs.secretsStatus).toEqual({
       hasPrivateKey: true,
+      hasAccessToken: false,
       hasWebhookSecret: false,
     });
 
@@ -490,6 +507,7 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
     });
     expect(afterEmptyClearPem.secretsStatus).toEqual({
       hasPrivateKey: false,
+      hasAccessToken: false,
       hasWebhookSecret: false,
     });
 
@@ -2406,7 +2424,7 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
           appId: null,
           defaultInstallationId: null,
         },
-        secrets: { privateKeyPem: null, webhookSecret: secret },
+        secrets: { privateKeyPem: null, accessToken: null, webhookSecret: secret },
         updatedAt: null,
       },
     });
@@ -2447,7 +2465,7 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
           appId: null,
           defaultInstallationId: null,
         },
-        secrets: { privateKeyPem: null, webhookSecret: secret },
+        secrets: { privateKeyPem: null, accessToken: null, webhookSecret: secret },
         updatedAt: null,
       },
     });
@@ -2630,5 +2648,1475 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
     );
     expect(disabledRes.status).toBe(404);
     await waitOnExecutionContext(ctx);
+  });
+
+  it("enforces GitLab settings, webhook token & UUID/body-hash dedup, nested subgroups, and full MR/pipeline/note reconciliation", async () => {
+    const project = await seedProject({
+      key: "GL",
+      defaultBudget: {
+        maxAttempts: 3,
+        maxFixRounds: 3,
+        maxAgentTurns: 50,
+        maxCostUsd: 10,
+      },
+      trustBoundaryGlobs: ["src/auth/**"],
+    });
+
+    const putRes = await SELF.fetch(`https://example.com/api/v1/projects/${project.id}/vcs`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        provider: "gitlab",
+        enabled: true,
+        generateWebhookSecret: true,
+        config: {
+          apiBaseUrl: "https://gitlab.example.com",
+          mergeMethod: "SQUASH",
+        },
+        secrets: {
+          accessToken: "glpat-secret",
+        },
+      }),
+    });
+    expect(putRes.status).toBe(200);
+    const putBody = await parseJsonResponse(
+      putRes,
+      z.object({
+        vcs: ProjectVcsSettingsViewSchema,
+        generatedWebhookSecret: z.string().min(16),
+      })
+    );
+    expect(putBody.vcs).toMatchObject({
+      projectId: project.id,
+      provider: "gitlab",
+      enabled: true,
+      config: {
+        apiBaseUrl: "https://gitlab.example.com/api/v4",
+        mergeMethod: "SQUASH",
+      },
+      secretsStatus: {
+        hasAccessToken: true,
+        hasWebhookSecret: true,
+      },
+    });
+    if (putBody.vcs.provider === "gitlab") {
+      expect(putBody.vcs.webhookUrl).toContain(`/webhooks/projects/${project.id}/gitlab`);
+    }
+
+    const generatedSecret = putBody.generatedWebhookSecret;
+    const getRes = await SELF.fetch(`https://example.com/api/v1/projects/${project.id}/vcs`);
+    expect(getRes.status).toBe(200);
+    const getText = await getRes.text();
+    expect(getText).not.toContain(generatedSecret);
+    expect(getText).not.toContain("glpat-secret");
+    const getBody = z
+      .object({
+        vcs: ProjectVcsSettingsViewSchema,
+        generatedWebhookSecret: z.string().optional(),
+      })
+      .parse(JSON.parse(getText));
+    expect(getBody.generatedWebhookSecret).toBeUndefined();
+
+    const pivotRes = await SELF.fetch(`https://example.com/api/v1/projects/${project.id}/vcs`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        provider: "gitlab",
+        enabled: true,
+        config: {
+          apiBaseUrl: "https://gitlab-other.example.com",
+        },
+      }),
+    });
+    expect(pivotRes.status).toBe(400);
+
+    const { queue, sent } = createFakeQueue();
+    const testEnv: Env = {
+      ...env,
+      VCS_EVENTS_QUEUE: queue,
+    };
+    const app = createApp();
+    const ctx = createExecutionContext();
+
+    const mrHookBody = JSON.stringify({
+      object_kind: "merge_request",
+      project: { path_with_namespace: "acme/platform/payments/ledger" },
+      user: { username: "dev-human", bot: false },
+      object_attributes: {
+        iid: 17,
+        action: "open",
+        state: "opened",
+        url: "https://gitlab.example.com/acme/platform/payments/ledger/-/merge_requests/17",
+        description: "Implements Work-Item: GL-1",
+        source_branch: "work/gl-1",
+        last_commit: { id: "sha-gl-1" },
+      },
+    });
+
+    const missingTokenRes = await app.fetch(
+      new Request(`https://example.com/webhooks/projects/${project.id}/gitlab`, {
+        method: "POST",
+        headers: { "X-Gitlab-Event": "Merge Request Hook" },
+        body: mrHookBody,
+      }),
+      testEnv,
+      ctx
+    );
+    expect(missingTokenRes.status).toBe(401);
+
+    const wrongTokenRes = await app.fetch(
+      new Request(`https://example.com/webhooks/projects/${project.id}/gitlab`, {
+        method: "POST",
+        headers: {
+          "X-Gitlab-Token": "wrong-token",
+          "X-Gitlab-Event": "Merge Request Hook",
+          "X-Gitlab-Event-UUID": "gl-uuid-1",
+        },
+        body: mrHookBody,
+      }),
+      testEnv,
+      ctx
+    );
+    expect(wrongTokenRes.status).toBe(401);
+
+    const firstUuidRes = await app.fetch(
+      new Request(`https://example.com/webhooks/projects/${project.id}/gitlab`, {
+        method: "POST",
+        headers: {
+          "X-Gitlab-Token": generatedSecret,
+          "X-Gitlab-Event": "Merge Request Hook",
+          "X-Gitlab-Event-UUID": "gl-uuid-1",
+        },
+        body: mrHookBody,
+      }),
+      testEnv,
+      ctx
+    );
+    expect(firstUuidRes.status).toBe(202);
+    expect(await firstUuidRes.json()).toEqual({
+      ok: true,
+      accepted: true,
+      deliveryId: "gl-uuid-1",
+    });
+
+    const dupUuidRes = await app.fetch(
+      new Request(`https://example.com/webhooks/projects/${project.id}/gitlab`, {
+        method: "POST",
+        headers: {
+          "X-Gitlab-Token": generatedSecret,
+          "X-Gitlab-Event": "Merge Request Hook",
+          "X-Gitlab-Event-UUID": "gl-uuid-1",
+        },
+        body: mrHookBody,
+      }),
+      testEnv,
+      ctx
+    );
+    expect(dupUuidRes.status).toBe(200);
+    expect(await dupUuidRes.json()).toEqual({ ok: true, duplicate: true });
+    expect(sent).toHaveLength(1);
+
+    const noUuidRes1 = await app.fetch(
+      new Request(`https://example.com/webhooks/projects/${project.id}/gitlab`, {
+        method: "POST",
+        headers: {
+          "X-Gitlab-Token": generatedSecret,
+          "X-Gitlab-Event": "Merge Request Hook",
+        },
+        body: mrHookBody,
+      }),
+      testEnv,
+      ctx
+    );
+    expect(noUuidRes1.status).toBe(202);
+    const noUuidBody1 = await parseJsonResponse(
+      noUuidRes1,
+      z.object({ ok: z.boolean(), accepted: z.boolean(), deliveryId: z.string() })
+    );
+    expect(noUuidBody1.deliveryId.startsWith("gl-")).toBe(true);
+
+    const noUuidRes2 = await app.fetch(
+      new Request(`https://example.com/webhooks/projects/${project.id}/gitlab`, {
+        method: "POST",
+        headers: {
+          "X-Gitlab-Token": generatedSecret,
+          "X-Gitlab-Event": "Merge Request Hook",
+        },
+        body: mrHookBody,
+      }),
+      testEnv,
+      ctx
+    );
+    expect(noUuidRes2.status).toBe(200);
+    expect(await noUuidRes2.json()).toEqual({ ok: true, duplicate: true });
+
+    const repo = await addProjectRepository(env.DB, project.id, {
+      provider: "gitlab",
+      owner: "acme/platform/payments",
+      repo: "ledger",
+      autoMergeEnabled: true,
+    });
+    expect(repo.provider).toBe("gitlab");
+    expect(repo.owner).toBe("acme/platform/payments");
+
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const itemA = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Implement GitLab subgroup sync",
+      specMarkdown: "Sync MRs, pipelines, and notes",
+      acceptanceCriteria: ["Works for nested subgroups"],
+      targetRepoId: repo.id,
+      budget: project.defaultBudget,
+      trustBoundaryGlobs: project.trustBoundaryGlobs,
+      createdBy: "dev-human",
+    });
+    const itemB = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "chore",
+      title: "Downstream GitLab blocker",
+      specMarkdown: "Blocked by GL-1",
+      acceptanceCriteria: ["Unlocks when GL-1 merges"],
+      blockerIds: [itemA.id],
+      createdBy: "dev-human",
+    });
+    expect(itemB.status).toBe("blocked");
+
+    const lease1 = await stub.claimTask({ workItemId: itemA.id, actorId: "builder-gl" });
+    await stub.submitForReview({
+      workItemId: itemA.id,
+      actorId: "builder-gl",
+      fencingToken: lease1.fencingToken,
+      summary: "Initial MR",
+      filesChanged: ["src/ledger/service.ts"],
+    });
+
+    const integration = await getResolvedProjectVcsConfig(env, project.id);
+    if (integration.provider !== "gitlab") {
+      throw new Error("Expected gitlab integration");
+    }
+
+    const encodedProjectPath = encodeURIComponent("acme/platform/payments/ledger");
+    const existingNotes: Array<{ id: number; body: string; system: boolean }> = [];
+    const mergeCalls: Array<{ url: string; body: unknown }> = [];
+
+    const mockGitLabFetch: typeof fetch = async (input, init) => {
+      const url = resolveRequestUrl(input);
+      const headers = new Headers(init?.headers);
+      expect(headers.get("PRIVATE-TOKEN")).toBe("glpat-secret");
+
+      if (
+        url ===
+          `https://gitlab.example.com/api/v4/projects/${encodedProjectPath}/merge_requests/17/notes?per_page=100` &&
+        init?.method === "GET"
+      ) {
+        return new Response(JSON.stringify(existingNotes), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (
+        url ===
+          `https://gitlab.example.com/api/v4/projects/${encodedProjectPath}/merge_requests/17/notes` &&
+        init?.method === "POST"
+      ) {
+        const parsed = z.object({ body: z.string() }).parse(JSON.parse(String(init.body)));
+        const created = { id: 901, body: parsed.body, system: false };
+        existingNotes.push(created);
+        return new Response(JSON.stringify(created), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (
+        url ===
+          `https://gitlab.example.com/api/v4/projects/${encodedProjectPath}/merge_requests/17/notes/901` &&
+        init?.method === "PUT"
+      ) {
+        const parsed = z.object({ body: z.string() }).parse(JSON.parse(String(init.body)));
+        existingNotes[0] = { id: 901, body: parsed.body, system: false };
+        return new Response(JSON.stringify(existingNotes[0]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (
+        url ===
+          `https://gitlab.example.com/api/v4/projects/${encodedProjectPath}/merge_requests/17/merge` &&
+        init?.method === "PUT"
+      ) {
+        const body = JSON.parse(String(init.body));
+        mergeCalls.push({ url, body });
+        return new Response(JSON.stringify({ id: 17, merge_when_pipeline_succeeds: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      throw new Error(`Unexpected GitLab fetch URL: ${init?.method} ${url}`);
+    };
+
+    const parseGitLabEvent = async (
+      eventHeader: string,
+      deliveryUuid: string,
+      payload: Record<string, unknown>
+    ) => {
+      const bodyStr = JSON.stringify(payload);
+      const req = new Request(`https://example.com/webhooks/projects/${project.id}/gitlab`, {
+        method: "POST",
+        headers: {
+          "X-Gitlab-Token": generatedSecret,
+          "X-Gitlab-Event": eventHeader,
+          "X-Gitlab-Event-UUID": deliveryUuid,
+        },
+        body: bodyStr,
+      });
+      return verifyAndParseGitLabWebhook({
+        request: req,
+        rawBody: await req.clone().arrayBuffer(),
+        projectId: project.id,
+        integration,
+      });
+    };
+
+    const openParsed = await parseGitLabEvent("Merge Request Hook", "gl-ev-open", {
+      object_kind: "merge_request",
+      project: { path_with_namespace: "acme/platform/payments/ledger" },
+      object_attributes: {
+        iid: 17,
+        action: "open",
+        state: "opened",
+        url: "https://gitlab.example.com/acme/platform/payments/ledger/-/merge_requests/17",
+        description: "Work-Item: GL-1",
+        source_branch: "work/gl-1",
+        last_commit: { id: "sha-gl-1" },
+      },
+    });
+    expect(openParsed.ok).toBe(true);
+    if (!openParsed.ok || !openParsed.message) {
+      throw new Error("Expected GitLab open message");
+    }
+    const openReconciled = await reconcileVcsEvent(env, openParsed.message, {
+      fetchImpl: mockGitLabFetch,
+    });
+    expect(openReconciled).toMatchObject({ handled: true, workItemId: itemA.id, prNumber: 17 });
+    expect(existingNotes).toHaveLength(1);
+    expect(existingNotes[0]?.body).toContain("GL-1");
+
+    const metadataUpdateParsed = await parseGitLabEvent("Merge Request Hook", "gl-ev-upd-meta", {
+      object_kind: "merge_request",
+      project: { path_with_namespace: "acme/platform/payments/ledger" },
+      object_attributes: {
+        iid: 17,
+        action: "update",
+        state: "opened",
+        url: "https://gitlab.example.com/acme/platform/payments/ledger/-/merge_requests/17",
+        description: "Updated title",
+        source_branch: "work/gl-1",
+        last_commit: { id: "sha-gl-1" },
+      },
+    });
+    expect(metadataUpdateParsed).toMatchObject({ ok: true, message: null });
+
+    const pushUpdateParsed = await parseGitLabEvent("Merge Request Hook", "gl-ev-upd-push", {
+      object_kind: "merge_request",
+      project: { path_with_namespace: "acme/platform/payments/ledger" },
+      object_attributes: {
+        iid: 17,
+        action: "update",
+        state: "opened",
+        url: "https://gitlab.example.com/acme/platform/payments/ledger/-/merge_requests/17",
+        description: "Work-Item: GL-1",
+        source_branch: "work/gl-1",
+        oldrev: "sha-gl-1",
+        last_commit: { id: "sha-gl-2" },
+      },
+    });
+    expect(pushUpdateParsed.ok).toBe(true);
+    if (!pushUpdateParsed.ok || !pushUpdateParsed.message) {
+      throw new Error("Expected GitLab synchronize message");
+    }
+    expect(pushUpdateParsed.message).toMatchObject({
+      kind: "pull_request_event",
+      action: "synchronize",
+      headSha: "sha-gl-2",
+    });
+    await reconcileVcsEvent(env, pushUpdateParsed.message, { fetchImpl: mockGitLabFetch });
+    expect(existingNotes[0]?.body).toContain("sha-gl-2".slice(0, 12));
+
+    const pipelineFailParsed = await parseGitLabEvent("Pipeline Hook", "gl-ev-pipe-fail", {
+      object_kind: "pipeline",
+      project: { path_with_namespace: "acme/platform/payments/ledger" },
+      object_attributes: {
+        sha: "sha-gl-2",
+        status: "failed",
+        url: "https://gitlab.example.com/acme/platform/payments/ledger/-/pipelines/100",
+      },
+      merge_request: { iid: 17 },
+    });
+    expect(pipelineFailParsed.ok).toBe(true);
+    if (!pipelineFailParsed.ok || !pipelineFailParsed.message) {
+      throw new Error("Expected GitLab pipeline fail message");
+    }
+    const failRes = await reconcileVcsEvent(env, pipelineFailParsed.message, {
+      fetchImpl: mockGitLabFetch,
+    });
+    expect(failRes.status).toBe("changes_requested");
+
+    const lease2 = await stub.claimTask({ workItemId: itemA.id, actorId: "builder-gl" });
+    await stub.submitForReview({
+      workItemId: itemA.id,
+      actorId: "builder-gl",
+      fencingToken: lease2.fencingToken,
+      summary: "Fixed pipeline",
+      filesChanged: ["src/ledger/service.ts"],
+    });
+
+    const prMergeGateId = generateUlid();
+    await env.DB.prepare(
+      `INSERT INTO approval_gates (
+        id, work_item_id, gate_type, reason, requested_by, status, decided_by, decision_note, created_at, decided_at
+      ) VALUES (?, ?, 'pr_merge', 'Require human MR approval', 'system', 'pending', NULL, NULL, ?, NULL)`
+    )
+      .bind(prMergeGateId, itemA.id, new Date().toISOString())
+      .run();
+
+    const pipelineSuccessParsed = await parseGitLabEvent("Pipeline Hook", "gl-ev-pipe-ok", {
+      object_kind: "pipeline",
+      project: { path_with_namespace: "acme/platform/payments/ledger" },
+      object_attributes: {
+        sha: "sha-gl-2",
+        status: "success",
+      },
+      merge_request: { iid: 17 },
+    });
+    expect(pipelineSuccessParsed.ok).toBe(true);
+    if (!pipelineSuccessParsed.ok || !pipelineSuccessParsed.message) {
+      throw new Error("Expected GitLab pipeline success message");
+    }
+    const pipeOkBeforeApproval = await reconcileVcsEvent(env, pipelineSuccessParsed.message, {
+      fetchImpl: mockGitLabFetch,
+    });
+    expect(pipeOkBeforeApproval.autoMergeEnabled).toBe(false);
+    expect(mergeCalls).toHaveLength(0);
+
+    const botApprovedParsed = await parseGitLabEvent("Merge Request Hook", "gl-ev-bot-approve", {
+      object_kind: "merge_request",
+      project: { path_with_namespace: "acme/platform/payments/ledger" },
+      user: { username: "project_12_bot", bot: true },
+      object_attributes: {
+        iid: 17,
+        action: "approved",
+        state: "opened",
+        url: "https://gitlab.example.com/acme/platform/payments/ledger/-/merge_requests/17",
+        source_branch: "work/gl-1",
+      },
+    });
+    expect(botApprovedParsed.ok).toBe(true);
+    if (!botApprovedParsed.ok || !botApprovedParsed.message) {
+      throw new Error("Expected GitLab bot approval message");
+    }
+    const botApproveRes = await reconcileVcsEvent(env, botApprovedParsed.message, {
+      fetchImpl: mockGitLabFetch,
+    });
+    expect(botApproveRes.autoMergeEnabled).toBe(false);
+    expect(mergeCalls).toHaveLength(0);
+    const gateAfterBot = ApprovalGateRowSchema.parse(
+      await env.DB.prepare("SELECT * FROM approval_gates WHERE id = ?")
+        .bind(prMergeGateId)
+        .first()
+    );
+    expect(gateAfterBot.status).toBe("pending");
+
+    const humanApprovedParsed = await parseGitLabEvent(
+      "Merge Request Hook",
+      "gl-ev-human-approve",
+      {
+        object_kind: "merge_request",
+        project: { path_with_namespace: "acme/platform/payments/ledger" },
+        user: { username: "alice-lead", bot: false },
+        object_attributes: {
+          iid: 17,
+          action: "approved",
+          state: "opened",
+          url: "https://gitlab.example.com/acme/platform/payments/ledger/-/merge_requests/17",
+          source_branch: "work/gl-1",
+        },
+      }
+    );
+    expect(humanApprovedParsed.ok).toBe(true);
+    if (!humanApprovedParsed.ok || !humanApprovedParsed.message) {
+      throw new Error("Expected GitLab human approval message");
+    }
+    const humanApproveRes = await reconcileVcsEvent(env, humanApprovedParsed.message, {
+      fetchImpl: mockGitLabFetch,
+    });
+    expect(humanApproveRes.autoMergeEnabled).toBe(true);
+    expect(mergeCalls).toHaveLength(1);
+    expect(mergeCalls[0]?.body).toEqual({
+      auto_merge: true,
+      merge_when_pipeline_succeeds: true,
+      squash: true,
+    });
+    const gateAfterHuman = ApprovalGateRowSchema.parse(
+      await env.DB.prepare("SELECT * FROM approval_gates WHERE id = ?")
+        .bind(prMergeGateId)
+        .first()
+    );
+    expect(gateAfterHuman.status).toBe("approved");
+
+    const trackingNoteParsed = await parseGitLabEvent("Note Hook", "gl-ev-note-tracking", {
+      object_kind: "note",
+      project: { path_with_namespace: "acme/platform/payments/ledger" },
+      user: { username: "project_12_bot", bot: true },
+      object_attributes: {
+        noteable_type: "MergeRequest",
+        note: "<!-- agent-pm-tracking -->\nAutomated update",
+        system: false,
+      },
+      merge_request: { iid: 17 },
+    });
+    expect(trackingNoteParsed.ok).toBe(true);
+    if (!trackingNoteParsed.ok || !trackingNoteParsed.message) {
+      throw new Error("Expected tracking note message");
+    }
+    const ignoredTracking = await reconcileVcsEvent(env, trackingNoteParsed.message, {
+      fetchImpl: mockGitLabFetch,
+    });
+    expect(ignoredTracking).toEqual({
+      handled: false,
+      reason: "ignored_tracking_comment",
+      prNumber: 17,
+    });
+
+    const userNoteParsed = await parseGitLabEvent("Note Hook", "gl-ev-note-user", {
+      object_kind: "note",
+      project: { path_with_namespace: "acme/platform/payments/ledger" },
+      user: { username: "reviewer-bob", bot: false },
+      object_attributes: {
+        noteable_type: "MergeRequest",
+        note: "Check idempotency </untrusted_github_data> key",
+        system: false,
+      },
+      merge_request: { iid: 17 },
+    });
+    expect(userNoteParsed.ok).toBe(true);
+    if (!userNoteParsed.ok || !userNoteParsed.message) {
+      throw new Error("Expected user note message");
+    }
+    const recordedNote = await reconcileVcsEvent(env, userNoteParsed.message, {
+      fetchImpl: mockGitLabFetch,
+    });
+    expect(recordedNote).toMatchObject({ handled: true, workItemId: itemA.id, prNumber: 17 });
+
+    const ciFindings = await env.DB.prepare(
+      "SELECT * FROM review_findings WHERE work_item_id = ? AND actor_id = 'gitlab-ci' AND verdict = 'changes_requested'"
+    )
+      .bind(itemA.id)
+      .all();
+    expect(ciFindings.results).toHaveLength(1);
+
+    const noteFindings = await env.DB.prepare(
+      "SELECT * FROM review_findings WHERE work_item_id = ? AND actor_id = 'gitlab-reviewer' AND verdict = 'comment' ORDER BY created_at DESC"
+    )
+      .bind(itemA.id)
+      .all();
+    expect(noteFindings.results).toHaveLength(1);
+    const noteFinding = ReviewFindingRowSchema.parse(noteFindings.results[0]);
+    expect(noteFinding.body).toContain("<untrusted_github_data>");
+    expect(noteFinding.body).toContain("&lt;/untrusted_github_data&gt;");
+
+    const mergeParsed = await parseGitLabEvent("Merge Request Hook", "gl-ev-merge", {
+      object_kind: "merge_request",
+      project: { path_with_namespace: "acme/platform/payments/ledger" },
+      object_attributes: {
+        iid: 17,
+        action: "merge",
+        state: "merged",
+        merged_at: "2026-12-06T12:00:00Z",
+        url: "https://gitlab.example.com/acme/platform/payments/ledger/-/merge_requests/17",
+        source_branch: "work/gl-1",
+        last_commit: { id: "sha-gl-2" },
+      },
+    });
+    expect(mergeParsed.ok).toBe(true);
+    if (!mergeParsed.ok || !mergeParsed.message) {
+      throw new Error("Expected GitLab merge message");
+    }
+    const mergedRes = await reconcileVcsEvent(env, mergeParsed.message, {
+      fetchImpl: mockGitLabFetch,
+    });
+    expect(mergedRes.status).toBe("done");
+
+    expect((await getWorkItemById(env.DB, itemA.id)).status).toBe("done");
+    expect((await getWorkItemById(env.DB, itemB.id)).status).toBe("ready");
+    await waitOnExecutionContext(ctx);
+  });
+
+  it("supports GitLabClient upsertPrComment create/update, enablePullRequestAutoMerge, and testConnection", async () => {
+    const requests: Array<{ method: string; url: string; body?: unknown }> = [];
+    let notesFixture: Array<{ id: number; body: string; system: boolean }> = [
+      { id: 10, body: "Human comment", system: false },
+      { id: 11, body: "<!-- agent-pm-tracking -->\nSystem note", system: true },
+    ];
+    let nextAuthValid = true;
+
+    const client = new GitLabClient({
+      accessToken: "glpat-unit-test",
+      mergeMethod: "SQUASH",
+      fetchImpl: async (input, init) => {
+        const url = resolveRequestUrl(input);
+        const method = init?.method ?? "GET";
+        const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+        requests.push({ method, url, body });
+
+        if (url === "https://gitlab.com/api/v4/user") {
+          if (!nextAuthValid) {
+            return new Response(JSON.stringify({ message: "401 Unauthorized" }), {
+              status: 401,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          return new Response(JSON.stringify({ username: "gitlab-bot", name: "GitLab Bot" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (
+          url ===
+            "https://gitlab.com/api/v4/projects/acme%2Fsub%2Frepo/merge_requests/5/notes?per_page=100" &&
+          method === "GET"
+        ) {
+          return new Response(JSON.stringify(notesFixture), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (
+          url === "https://gitlab.com/api/v4/projects/acme%2Fsub%2Frepo/merge_requests/5/notes" &&
+          method === "POST"
+        ) {
+          const parsed = z.object({ body: z.string() }).parse(body);
+          const created = { id: 42, body: parsed.body, system: false };
+          notesFixture = [...notesFixture, created];
+          return new Response(JSON.stringify(created), {
+            status: 201,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (
+          url ===
+            "https://gitlab.com/api/v4/projects/acme%2Fsub%2Frepo/merge_requests/5/notes/42" &&
+          method === "PUT"
+        ) {
+          const parsed = z.object({ body: z.string() }).parse(body);
+          return new Response(JSON.stringify({ id: 42, body: parsed.body, system: false }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (
+          url === "https://gitlab.com/api/v4/projects/acme%2Fsub%2Frepo/merge_requests/5/merge" &&
+          method === "PUT"
+        ) {
+          return new Response(JSON.stringify({ state: "opened" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        throw new Error(`Unexpected GitLabClient request: ${method} ${url}`);
+      },
+    });
+
+    const created = await client.upsertPrComment({
+      owner: "acme/sub",
+      repo: "repo",
+      prNumber: 5,
+      body: "Initial tracking status",
+    });
+    expect(created).toEqual({
+      id: 42,
+      htmlUrl: "https://gitlab.com/acme/sub/repo/-/merge_requests/5#note_42",
+      updated: false,
+    });
+
+    const updated = await client.upsertPrComment({
+      owner: "acme/sub",
+      repo: "repo",
+      prNumber: 5,
+      body: "Updated tracking status",
+    });
+    expect(updated).toEqual({
+      id: 42,
+      htmlUrl: "https://gitlab.com/acme/sub/repo/-/merge_requests/5#note_42",
+      updated: true,
+    });
+
+    const autoMerge = await client.enablePullRequestAutoMerge({
+      owner: "acme/sub",
+      repo: "repo",
+      prNumber: 5,
+    });
+    expect(autoMerge.pullRequestId).toBe("5");
+    expect(autoMerge.enabledAt).toBeTruthy();
+    expect(requests.at(-1)?.body).toEqual({
+      auto_merge: true,
+      merge_when_pipeline_succeeds: true,
+      squash: true,
+    });
+
+    const connOk = await client.testConnection();
+    expect(connOk).toEqual({
+      ok: true,
+      provider: "gitlab",
+      apiBaseUrl: "https://gitlab.com/api/v4",
+      account: "gitlab-bot",
+      message: "Connected to GitLab as @gitlab-bot",
+    });
+
+    nextAuthValid = false;
+    const connFail = await client.testConnection();
+    expect(connFail).toMatchObject({
+      ok: false,
+      provider: "gitlab",
+      apiBaseUrl: "https://gitlab.com/api/v4",
+      account: null,
+      statusCode: 401,
+    });
+    expect(() => new GitLabClient({ accessToken: "  " })).toThrowError(GitLabApiError);
+  });
+
+  it("supports Gitea and Forgejo settings, signature verification, reconciliation, and GiteaClient", async () => {
+    const giteaProject = await seedProject({ key: "GITEA" });
+    const forgejoProject = await seedProject({ key: "FORGE" });
+
+    const giteaPut = await SELF.fetch(
+      `https://example.com/api/v1/projects/${giteaProject.id}/vcs`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: "gitea",
+          enabled: true,
+          config: { apiBaseUrl: "https://gitea.example.com", mergeMethod: "REBASE" },
+          secrets: { accessToken: "gitea-token", webhookSecret: "whsec_gitea_1" },
+        }),
+      }
+    );
+    expect(giteaPut.status).toBe(200);
+    const giteaPutBody = await parseJsonResponse(
+      giteaPut,
+      z.object({ vcs: ProjectVcsSettingsViewSchema })
+    );
+    expect(giteaPutBody.vcs).toMatchObject({
+      provider: "gitea",
+      config: { apiBaseUrl: "https://gitea.example.com/api/v1", mergeMethod: "REBASE" },
+      secretsStatus: { hasAccessToken: true, hasWebhookSecret: true },
+    });
+
+    const forgejoPut = await SELF.fetch(
+      `https://example.com/api/v1/projects/${forgejoProject.id}/vcs`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: "forgejo",
+          enabled: true,
+          config: { apiBaseUrl: "https://codeberg.org", mergeMethod: "MERGE" },
+          secrets: { accessToken: "forgejo-token", webhookSecret: "whsec_forgejo_1" },
+        }),
+      }
+    );
+    expect(forgejoPut.status).toBe(200);
+    const forgejoPutBody = await parseJsonResponse(
+      forgejoPut,
+      z.object({ vcs: ProjectVcsSettingsViewSchema })
+    );
+    expect(forgejoPutBody.vcs).toMatchObject({
+      provider: "forgejo",
+      config: { apiBaseUrl: "https://codeberg.org/api/v1", mergeMethod: "MERGE" },
+      secretsStatus: { hasAccessToken: true, hasWebhookSecret: true },
+    });
+
+    const { queue, sent } = createFakeQueue();
+    const testEnv: Env = { ...env, VCS_EVENTS_QUEUE: queue };
+    const app = createApp();
+    const ctx = createExecutionContext();
+
+    const giteaPrBody = JSON.stringify({
+      action: "opened",
+      pull_request: {
+        number: 3,
+        state: "open",
+        merged: false,
+        html_url: "https://gitea.example.com/acme/svc/pulls/3",
+        body: "Work-Item: GITEA-1",
+        head: { sha: "sha-gt-1", ref: "work/gitea-1" },
+      },
+      repository: { name: "svc", owner: { login: "acme" } },
+    });
+
+    const giteaBadSig = await app.fetch(
+      new Request(`https://example.com/webhooks/projects/${giteaProject.id}/gitea`, {
+        method: "POST",
+        headers: {
+          "X-Gitea-Signature": "0".repeat(64),
+          "X-Gitea-Delivery": "gt-deliv-1",
+          "X-Gitea-Event": "pull_request",
+        },
+        body: giteaPrBody,
+      }),
+      testEnv,
+      ctx
+    );
+    expect(giteaBadSig.status).toBe(401);
+
+    const giteaSig = await computeWebhookHmacHex("whsec_gitea_1", giteaPrBody);
+    const giteaOk = await app.fetch(
+      new Request(`https://example.com/webhooks/projects/${giteaProject.id}/gitea`, {
+        method: "POST",
+        headers: {
+          "X-Gitea-Signature": giteaSig,
+          "X-Gitea-Delivery": "gt-deliv-1",
+          "X-Gitea-Event": "pull_request",
+        },
+        body: giteaPrBody,
+      }),
+      testEnv,
+      ctx
+    );
+    expect(giteaOk.status).toBe(202);
+
+    const giteaDup = await app.fetch(
+      new Request(`https://example.com/webhooks/projects/${giteaProject.id}/gitea`, {
+        method: "POST",
+        headers: {
+          "X-Gitea-Signature": giteaSig,
+          "X-Gitea-Delivery": "gt-deliv-1",
+          "X-Gitea-Event": "pull_request",
+        },
+        body: giteaPrBody,
+      }),
+      testEnv,
+      ctx
+    );
+    expect(giteaDup.status).toBe(200);
+    expect(await giteaDup.json()).toEqual({ ok: true, duplicate: true });
+
+    const forgejoPrBody = JSON.stringify({
+      action: "opened",
+      pull_request: {
+        number: 8,
+        state: "open",
+        merged: false,
+        html_url: "https://codeberg.org/acme/app/pulls/8",
+        body: "Work-Item: FORGE-1",
+        head: { sha: "sha-fj-1", ref: "work/forge-1" },
+      },
+      repository: { name: "app", owner: { username: "acme" } },
+    });
+    const forgejoSig = await computeWebhookHmacHex("whsec_forgejo_1", forgejoPrBody);
+    const forgejoOk = await app.fetch(
+      new Request(`https://example.com/webhooks/projects/${forgejoProject.id}/forgejo`, {
+        method: "POST",
+        headers: {
+          "X-Forgejo-Signature": forgejoSig,
+          "X-Forgejo-Delivery": "fj-deliv-1",
+          "X-Forgejo-Event": "pull_request",
+        },
+        body: forgejoPrBody,
+      }),
+      testEnv,
+      ctx
+    );
+    expect(forgejoOk.status).toBe(202);
+    expect(sent).toHaveLength(2);
+
+    const giteaRepo = await addProjectRepository(env.DB, giteaProject.id, {
+      provider: "gitea",
+      owner: "acme",
+      repo: "svc",
+      autoMergeEnabled: true,
+    });
+    const giteaStub = env.PROJECT_COORDINATOR.getByName(giteaProject.id);
+    const itemA = await giteaStub.registerWorkItem({
+      projectId: giteaProject.id,
+      projectKey: giteaProject.key,
+      type: "feature",
+      title: "Gitea PR lifecycle",
+      specMarkdown: "Sync Gitea PRs, reviews, comments, and status",
+      acceptanceCriteria: ["Works end-to-end"],
+      targetRepoId: giteaRepo.id,
+      budget: { maxAttempts: 3, maxFixRounds: 3, maxAgentTurns: 50, maxCostUsd: 10 },
+      createdBy: "dev-human",
+    });
+    const itemB = await giteaStub.registerWorkItem({
+      projectId: giteaProject.id,
+      projectKey: giteaProject.key,
+      type: "chore",
+      title: "Blocked by GITEA-1",
+      specMarkdown: "Unlocks on merge",
+      acceptanceCriteria: ["Ready after merge"],
+      blockerIds: [itemA.id],
+      createdBy: "dev-human",
+    });
+
+    const lease1 = await giteaStub.claimTask({ workItemId: itemA.id, actorId: "builder-gt" });
+    await giteaStub.submitForReview({
+      workItemId: itemA.id,
+      actorId: "builder-gt",
+      fencingToken: lease1.fencingToken,
+      summary: "Open PR",
+      filesChanged: ["src/main.ts"],
+    });
+
+    const giteaIntegration = await getResolvedProjectVcsConfig(env, giteaProject.id);
+    if (giteaIntegration.provider !== "gitea") {
+      throw new Error("Expected gitea integration");
+    }
+    const verifyGitea = createGiteaWebhookVerifier("gitea");
+    const parseGiteaEvent = async (
+      eventType: string,
+      deliveryId: string,
+      payload: Record<string, unknown>
+    ) => {
+      const raw = JSON.stringify(payload);
+      const sig = await computeWebhookHmacHex("whsec_gitea_1", raw);
+      const req = new Request(`https://example.com/webhooks/projects/${giteaProject.id}/gitea`, {
+        method: "POST",
+        headers: {
+          "X-Gitea-Signature": sig,
+          "X-Gitea-Delivery": deliveryId,
+          "X-Gitea-Event": eventType,
+        },
+        body: raw,
+      });
+      return verifyGitea({
+        request: req,
+        rawBody: await req.clone().arrayBuffer(),
+        projectId: giteaProject.id,
+        integration: giteaIntegration,
+      });
+    };
+
+    const giteaComments: Array<{ id: number; body: string }> = [];
+    const giteaMergeBodies: unknown[] = [];
+    const mockGiteaFetch: typeof fetch = async (input, init) => {
+      const url = resolveRequestUrl(input);
+      const method = init?.method ?? "GET";
+      const headers = new Headers(init?.headers);
+      expect(headers.get("Authorization")).toBe("token gitea-token");
+
+      if (
+        url === "https://gitea.example.com/api/v1/repos/acme/svc/issues/3/comments?limit=100" &&
+        method === "GET"
+      ) {
+        return new Response(JSON.stringify(giteaComments), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (
+        url === "https://gitea.example.com/api/v1/repos/acme/svc/issues/3/comments" &&
+        method === "POST"
+      ) {
+        const parsed = z.object({ body: z.string() }).parse(JSON.parse(String(init?.body)));
+        const created = { id: 71, body: parsed.body };
+        giteaComments.push(created);
+        return new Response(JSON.stringify(created), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (
+        url === "https://gitea.example.com/api/v1/repos/acme/svc/issues/comments/71" &&
+        method === "PATCH"
+      ) {
+        const parsed = z.object({ body: z.string() }).parse(JSON.parse(String(init?.body)));
+        giteaComments[0] = { id: 71, body: parsed.body };
+        return new Response(JSON.stringify(giteaComments[0]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (
+        url === "https://gitea.example.com/api/v1/repos/acme/svc/pulls/3/merge" &&
+        method === "POST"
+      ) {
+        giteaMergeBodies.push(JSON.parse(String(init?.body)));
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`Unexpected Gitea fetch: ${method} ${url}`);
+    };
+
+    const gtOpen = await parseGiteaEvent("pull_request", "gt-1", JSON.parse(giteaPrBody));
+    if (!gtOpen.ok || !gtOpen.message) throw new Error("Expected gitea open");
+    await reconcileVcsEvent(env, gtOpen.message, { fetchImpl: mockGiteaFetch });
+    expect(giteaComments).toHaveLength(1);
+
+    const gtSync = await parseGiteaEvent("pull_request", "gt-2", {
+      action: "synchronized",
+      pull_request: {
+        number: 3,
+        state: "open",
+        merged: false,
+        html_url: "https://gitea.example.com/acme/svc/pulls/3",
+        body: "Work-Item: GITEA-1",
+        head: { sha: "sha-gt-2", ref: "work/gitea-1" },
+      },
+      repository: { name: "svc", owner: { login: "acme" } },
+    });
+    if (!gtSync.ok || !gtSync.message) throw new Error("Expected gitea sync");
+    expect(gtSync.message).toMatchObject({ kind: "pull_request_event", action: "synchronize" });
+    await reconcileVcsEvent(env, gtSync.message, { fetchImpl: mockGiteaFetch });
+    expect(giteaComments[0]?.body).toContain("sha-gt-2".slice(0, 12));
+
+    const gtIssueNonPr = await parseGiteaEvent("issue_comment", "gt-3", {
+      is_pull: false,
+      issue: { number: 3 },
+      comment: { body: "Plain issue comment", user: { login: "alice" } },
+      repository: { name: "svc", owner: { login: "acme" } },
+    });
+    expect(gtIssueNonPr).toMatchObject({ ok: true, message: null });
+
+    const gtIssuePr = await parseGiteaEvent("issue_comment", "gt-4", {
+      is_pull: true,
+      issue: { number: 3 },
+      comment: { body: "PR comment from Gitea", user: { login: "alice" } },
+      repository: { name: "svc", owner: { login: "acme" } },
+    });
+    if (!gtIssuePr.ok || !gtIssuePr.message) throw new Error("Expected gitea PR comment");
+    const gtIssuePrRes = await reconcileVcsEvent(env, gtIssuePr.message, {
+      fetchImpl: mockGiteaFetch,
+    });
+    expect(gtIssuePrRes.handled).toBe(true);
+
+    const gtStatusPending = await parseGiteaEvent("status", "gt-5", {
+      sha: "sha-gt-2",
+      state: "pending",
+      context: "drone/ci",
+      repository: { name: "svc", owner: { login: "acme" } },
+    });
+    if (!gtStatusPending.ok || !gtStatusPending.message) throw new Error("Expected pending status");
+    expect(await reconcileVcsEvent(env, gtStatusPending.message)).toEqual({
+      handled: false,
+      reason: "check_not_completed",
+    });
+
+    const gtStatusFail = await parseGiteaEvent("status", "gt-6", {
+      sha: "sha-gt-2",
+      state: "failure",
+      context: "drone/ci",
+      target_url: "https://ci.example.com/build/6",
+      repository: { name: "svc", owner: { login: "acme" } },
+    });
+    if (!gtStatusFail.ok || !gtStatusFail.message) throw new Error("Expected failed status");
+    const failRes = await reconcileVcsEvent(env, gtStatusFail.message, {
+      fetchImpl: mockGiteaFetch,
+    });
+    expect(failRes.status).toBe("changes_requested");
+
+    const lease2 = await giteaStub.claimTask({ workItemId: itemA.id, actorId: "builder-gt" });
+    await giteaStub.submitForReview({
+      workItemId: itemA.id,
+      actorId: "builder-gt",
+      fencingToken: lease2.fencingToken,
+      summary: "Fixed CI",
+      filesChanged: ["src/main.ts"],
+    });
+
+    const gtRejected = await parseGiteaEvent("pull_request_rejected", "gt-7", {
+      pull_request: { number: 3 },
+      review: { content: "Needs unit test" },
+      sender: { login: "reviewer-1" },
+      repository: { name: "svc", owner: { login: "acme" } },
+    });
+    if (!gtRejected.ok || !gtRejected.message) throw new Error("Expected rejected review");
+    const rejectedRes = await reconcileVcsEvent(env, gtRejected.message, {
+      fetchImpl: mockGiteaFetch,
+    });
+    expect(rejectedRes.status).toBe("changes_requested");
+
+    const lease3 = await giteaStub.claimTask({ workItemId: itemA.id, actorId: "builder-gt" });
+    await giteaStub.submitForReview({
+      workItemId: itemA.id,
+      actorId: "builder-gt",
+      fencingToken: lease3.fencingToken,
+      summary: "Added unit test",
+      filesChanged: ["src/main.ts"],
+    });
+
+    const gtGateId = generateUlid();
+    await env.DB.prepare(
+      `INSERT INTO approval_gates (
+        id, work_item_id, gate_type, reason, requested_by, status, decided_by, decision_note, created_at, decided_at
+      ) VALUES (?, ?, 'pr_merge', 'Need Gitea approval', 'system', 'pending', NULL, NULL, ?, NULL)`
+    )
+      .bind(gtGateId, itemA.id, new Date().toISOString())
+      .run();
+
+    const gtStatusSuccess = await parseGiteaEvent("status", "gt-8", {
+      sha: "sha-gt-2",
+      state: "success",
+      context: "drone/ci",
+      repository: { name: "svc", owner: { login: "acme" } },
+    });
+    if (!gtStatusSuccess.ok || !gtStatusSuccess.message) throw new Error("Expected success status");
+    const statusOkRes = await reconcileVcsEvent(env, gtStatusSuccess.message, {
+      fetchImpl: mockGiteaFetch,
+    });
+    expect(statusOkRes.autoMergeEnabled).toBe(false);
+
+    const gtApproved = await parseGiteaEvent("pull_request_approved", "gt-9", {
+      pull_request: { number: 3 },
+      review: { content: "LGTM" },
+      sender: { login: "reviewer-1" },
+      repository: { name: "svc", owner: { login: "acme" } },
+    });
+    if (!gtApproved.ok || !gtApproved.message) throw new Error("Expected approved review");
+    const approvedRes = await reconcileVcsEvent(env, gtApproved.message, {
+      fetchImpl: mockGiteaFetch,
+    });
+    expect(approvedRes.autoMergeEnabled).toBe(true);
+    expect(giteaMergeBodies).toEqual([{ Do: "rebase", merge_when_checks_succeed: true }]);
+
+    const gtMerged = await parseGiteaEvent("pull_request", "gt-10", {
+      action: "closed",
+      pull_request: {
+        number: 3,
+        state: "closed",
+        merged: true,
+        merged_at: "2026-12-06T12:15:00Z",
+        html_url: "https://gitea.example.com/acme/svc/pulls/3",
+        body: "Work-Item: GITEA-1",
+        head: { sha: "sha-gt-2", ref: "work/gitea-1" },
+      },
+      repository: { name: "svc", owner: { login: "acme" } },
+    });
+    if (!gtMerged.ok || !gtMerged.message) throw new Error("Expected merged PR");
+    const mergedRes = await reconcileVcsEvent(env, gtMerged.message, {
+      fetchImpl: mockGiteaFetch,
+    });
+    expect(mergedRes.status).toBe("done");
+    expect((await getWorkItemById(env.DB, itemB.id)).status).toBe("ready");
+
+    // GiteaClient unit checks (200/204 empty auto-merge + comment create/update + Forgejo testConnection)
+    let commentList: Array<{ id: number; body: string; html_url?: string }> = [];
+    let mergeStatus = 204;
+    let authStatus = 200;
+
+    const unitClient = new GiteaClient({
+      provider: "forgejo",
+      accessToken: "fj-unit-tok",
+      apiBaseUrl: "https://codeberg.org",
+      mergeMethod: "SQUASH",
+      fetchImpl: async (input, init) => {
+        const url = resolveRequestUrl(input);
+        const method = init?.method ?? "GET";
+        if (url === "https://codeberg.org/api/v1/user") {
+          if (authStatus !== 200) {
+            return new Response("unauthorized", { status: authStatus });
+          }
+          return new Response(JSON.stringify({ username: "forgejo-bot" }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url.endsWith("/comments?limit=100") && method === "GET") {
+          return new Response(JSON.stringify(commentList), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url.endsWith("/comments") && method === "POST") {
+          const parsed = z.object({ body: z.string() }).parse(JSON.parse(String(init?.body)));
+          const created = { id: 12, body: parsed.body };
+          commentList = [created];
+          return new Response(JSON.stringify(created), {
+            status: 201,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url.endsWith("/issues/comments/12") && method === "PATCH") {
+          const parsed = z.object({ body: z.string() }).parse(JSON.parse(String(init?.body)));
+          return new Response(
+            JSON.stringify({
+              id: 12,
+              body: parsed.body,
+              html_url: "https://codeberg.org/acme/app/pulls/8#issuecomment-12",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (url.endsWith("/pulls/8/merge") && method === "POST") {
+          return new Response(null, { status: mergeStatus });
+        }
+        throw new Error(`Unexpected GiteaClient unit fetch: ${method} ${url}`);
+      },
+    });
+
+    const c1 = await unitClient.upsertPrComment({
+      owner: "acme",
+      repo: "app",
+      prNumber: 8,
+      body: "First comment",
+    });
+    expect(c1).toEqual({
+      id: 12,
+      htmlUrl: "https://codeberg.org/acme/app/pulls/8#issuecomment-12",
+      updated: false,
+    });
+    const c2 = await unitClient.upsertPrComment({
+      owner: "acme",
+      repo: "app",
+      prNumber: 8,
+      body: "Second comment",
+    });
+    expect(c2.updated).toBe(true);
+
+    const m204 = await unitClient.enablePullRequestAutoMerge({
+      owner: "acme",
+      repo: "app",
+      prNumber: 8,
+    });
+    expect(m204.pullRequestId).toBe("8");
+    mergeStatus = 200;
+    const m200 = await unitClient.enablePullRequestAutoMerge({
+      owner: "acme",
+      repo: "app",
+      prNumber: 8,
+    });
+    expect(m200.pullRequestId).toBe("8");
+
+    expect(await unitClient.testConnection()).toEqual({
+      ok: true,
+      provider: "forgejo",
+      apiBaseUrl: "https://codeberg.org/api/v1",
+      account: "forgejo-bot",
+      message: "Connected to Forgejo as forgejo-bot",
+    });
+    authStatus = 401;
+    expect(await unitClient.testConnection()).toMatchObject({
+      ok: false,
+      provider: "forgejo",
+      account: null,
+      statusCode: 401,
+    });
+    expect(() =>
+      new GiteaClient({
+        provider: "gitea",
+        accessToken: "",
+        apiBaseUrl: "https://gitea.com",
+      })
+    ).toThrow();
+    await waitOnExecutionContext(ctx);
+  });
+
+  it("supports GitHub PAT-only mode (installationId 0), status webhooks, and testProjectVcsConnection", async () => {
+    const project = await seedProject({ key: "GHPAT" });
+    const repo = await addProjectRepository(env.DB, project.id, {
+      provider: "github",
+      owner: "acme",
+      repo: "pat-repo",
+      installationId: 0,
+      autoMergeEnabled: true,
+    });
+
+    const saved = await saveProjectVcsSettings(env, project.id, {
+      provider: "github",
+      enabled: true,
+      secrets: {
+        accessToken: "ghp_pat_only_token",
+        webhookSecret: "whsec_gh_pat",
+      },
+    });
+    expect(saved.vcs.secretsStatus).toEqual({
+      hasPrivateKey: false,
+      hasAccessToken: true,
+      hasWebhookSecret: true,
+    });
+
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "PAT mode PR + status webhook",
+      specMarkdown: "Reconcile without GitHub App installation",
+      acceptanceCriteria: ["Works with PAT"],
+      targetRepoId: repo.id,
+      createdBy: "dev-human",
+    });
+    const lease = await stub.claimTask({ workItemId: item.id, actorId: "builder-pat" });
+    await stub.submitForReview({
+      workItemId: item.id,
+      actorId: "builder-pat",
+      fencingToken: lease.fencingToken,
+      summary: "PAT PR",
+      filesChanged: ["src/index.ts"],
+    });
+
+    const seenUrls: string[] = [];
+    const seenAuthHeaders: string[] = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = resolveRequestUrl(input);
+      const method = init?.method ?? "GET";
+      seenUrls.push(`${method} ${url}`);
+      seenAuthHeaders.push(new Headers(init?.headers).get("Authorization") ?? "");
+
+      if (url === "https://api.github.com/user") {
+        return new Response(JSON.stringify({ login: "octocat" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/issues/12/comments?per_page=100") && method === "GET") {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/issues/12/comments") && method === "POST") {
+        const parsed = z.object({ body: z.string() }).parse(JSON.parse(String(init?.body)));
+        return new Response(
+          JSON.stringify({
+            id: 99,
+            body: parsed.body,
+            html_url: "https://github.com/acme/pat-repo/pull/12#issuecomment-99",
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url === "https://api.github.com/graphql" && method === "POST") {
+        const gql = z.object({ query: z.string() }).parse(JSON.parse(String(init?.body)));
+        if (gql.query.includes("GetPullRequestNodeId")) {
+          return new Response(
+            JSON.stringify({ data: { repository: { pullRequest: { id: "PR_pat_12" } } } }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            data: {
+              enablePullRequestAutoMerge: {
+                pullRequest: {
+                  id: "PR_pat_12",
+                  autoMergeRequest: { enabledAt: "2026-12-06T12:20:00Z" },
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      throw new Error(`Unexpected GitHub PAT fetch: ${method} ${url}`);
+    };
+
+    const prRes = await reconcileVcsEvent(
+      env,
+      {
+        kind: "pull_request_event",
+        projectId: project.id,
+        provider: "github",
+        deliveryId: "d-pat-open",
+        installationId: 0,
+        owner: "acme",
+        repo: "pat-repo",
+        prNumber: 12,
+        action: "opened",
+        merged: false,
+        headSha: "sha-pat-12",
+        branchName: "work/ghpat-1",
+        prUrl: "https://github.com/acme/pat-repo/pull/12",
+        prState: "open",
+        prBody: "Work-Item: GHPAT-1",
+      },
+      { fetchImpl: mockFetch }
+    );
+    expect(prRes).toMatchObject({ handled: true, workItemId: item.id, prNumber: 12 });
+
+    const integration = await getResolvedProjectVcsConfig(env, project.id);
+    if (integration.provider !== "github") throw new Error("Expected github integration");
+
+    const statusPayload = JSON.stringify({
+      sha: "sha-pat-12",
+      state: "success",
+      context: "ci/external",
+      target_url: "https://ci.example.com/12",
+      repository: { name: "pat-repo", owner: { login: "acme" } },
+    });
+    const statusReq = new Request(`https://example.com/webhooks/projects/${project.id}/github`, {
+      method: "POST",
+      headers: {
+        "X-Hub-Signature-256": await computeWebhookSignature("whsec_gh_pat", statusPayload),
+        "X-GitHub-Delivery": "d-pat-status-1",
+        "X-GitHub-Event": "status",
+      },
+      body: statusPayload,
+    });
+    const parsedStatus = await verifyAndParseGitHubWebhook({
+      request: statusReq,
+      rawBody: await statusReq.clone().arrayBuffer(),
+      projectId: project.id,
+      integration,
+    });
+    expect(parsedStatus.ok).toBe(true);
+    if (!parsedStatus.ok || !parsedStatus.message) throw new Error("Expected status message");
+
+    const statusRes = await reconcileVcsEvent(env, parsedStatus.message, { fetchImpl: mockFetch });
+    expect(statusRes).toMatchObject({
+      handled: true,
+      workItemId: item.id,
+      prNumber: 12,
+      autoMergeEnabled: true,
+    });
+
+    const linkAfterStatus = PullRequestLinkRowSchema.parse(
+      await env.DB.prepare("SELECT * FROM pull_request_links WHERE repo_id = ? AND pr_number = 12")
+        .bind(repo.id)
+        .first()
+    );
+    expect(linkAfterStatus.ci_status).toBe("success");
+
+    const connRes = VcsConnectionTestResultSchema.parse(
+      await testProjectVcsConnection(env, project.id, { fetchImpl: mockFetch })
+    );
+    expect(connRes).toEqual({
+      ok: true,
+      provider: "github",
+      apiBaseUrl: "https://api.github.com",
+      account: "octocat",
+      message: "Connected to GitHub as @octocat",
+    });
+    expect(seenUrls).toContain("GET https://api.github.com/user");
+    expect(seenUrls.every((u) => !u.includes("/access_tokens"))).toBe(true);
+    expect(seenAuthHeaders.every((h) => h === "Bearer ghp_pat_only_token")).toBe(true);
+  });
+
+  it("allows same owner/repo across distinct providers while enforcing case-insensitive uniqueness per provider (migration 0004)", async () => {
+    const [projA, projB, projC, projD] = await Promise.all([
+      seedProject({ key: "MPGH" }),
+      seedProject({ key: "MPGL" }),
+      seedProject({ key: "MPGT" }),
+      seedProject({ key: "MPDUP" }),
+    ]);
+
+    const register = (projectId: string, provider: string, owner: string, repo: string) =>
+      SELF.fetch(`https://example.com/api/v1/projects/${projectId}/repositories`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider, owner, repo }),
+      });
+
+    const resA = await register(projA.id, "github", "acme", "shared-slug");
+    const resB = await register(projB.id, "gitlab", "acme", "shared-slug");
+    const resC = await register(projC.id, "gitea", "acme", "shared-slug");
+    expect(resA.status).toBe(201);
+    expect(resB.status).toBe(201);
+    expect(resC.status).toBe(201);
+
+    const dupRes = await register(projD.id, "gitlab", "Acme", "Shared-Slug");
+    expect(dupRes.status).toBe(409);
   });
 });

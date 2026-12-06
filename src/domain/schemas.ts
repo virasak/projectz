@@ -1,8 +1,11 @@
 import { z } from "zod";
 import type {
+  GiteaProjectConfig,
   GitHubProjectConfig,
+  GitLabProjectConfig,
   ProjectVcsSettingsView,
   UpdateProjectVcsSettingsInput,
+  VcsConnectionTestResult,
   VcsProviderMetadata,
 } from "../vcs/types";
 import type { VcsQueueMessage, WorkItemBudget } from "./types";
@@ -87,9 +90,11 @@ export const CreateProjectInputSchema = z.object({
   trustBoundaryGlobs: z.array(z.string().trim().min(1)).optional(),
 });
 
-export const VcsProviderIdSchema = z.enum(["none", "github"]);
+export const VcsProviderIdSchema = z.enum(["none", "github", "gitlab", "gitea", "forgejo"]);
 
-export const ActiveVcsProviderIdSchema = z.enum(["github"]);
+export const ActiveVcsProviderIdSchema = z.enum(["github", "gitlab", "gitea", "forgejo"]);
+
+export const VcsMergeMethodSchema = z.enum(["MERGE", "SQUASH", "REBASE"]);
 
 const REPO_IDENTIFIER_RE = /^[A-Za-z0-9._-]+$/;
 
@@ -105,6 +110,26 @@ export const RepoIdentifierPartSchema = z
   .refine((value) => value !== "." && value !== "..", {
     message: "Repository owner and name must not be '.' or '..'",
   });
+
+export const GitLabNamespaceSchema = z
+  .string()
+  .trim()
+  .min(1, "Repository owner must not be empty")
+  .max(200, "Repository owner must be at most 200 characters")
+  .refine(
+    (value) => {
+      const segments = value.split("/");
+      return (
+        segments.length >= 1 &&
+        segments.length <= 20 &&
+        segments.every((seg) => seg === seg.trim() && RepoIdentifierPartSchema.safeParse(seg).success)
+      );
+    },
+    {
+      message:
+        "GitLab owner/namespace must contain 1 to 20 '/' separated segments with only letters, numbers, '.', '_', and '-'",
+    }
+  );
 
 export function isHttpUrl(rawUrl: string): boolean {
   try {
@@ -124,6 +149,8 @@ function validateRepoIdentifier(opts: {
   legacy: string | undefined;
   primaryField: "owner" | "repo";
   legacyField: "githubOwner" | "githubRepo";
+  schema: z.ZodType<string>;
+  maxLength: number;
   ctx: z.RefinementCtx;
 }): void {
   const candidate = opts.primary ?? opts.legacy;
@@ -143,14 +170,14 @@ function validateRepoIdentifier(opts: {
     return;
   }
 
-  const parsed = RepoIdentifierPartSchema.safeParse(candidate);
+  const parsed = opts.schema.safeParse(candidate);
   if (!parsed.success) {
     const trimmedLength = candidate.trim().length;
     const message =
       trimmedLength === 0
         ? `${issuePath[0]} must not be empty`
-        : trimmedLength > 100
-          ? `${issuePath[0]} must be at most 100 characters`
+        : trimmedLength > opts.maxLength
+          ? `${issuePath[0]} must be at most ${opts.maxLength} characters`
           : (parsed.error.issues[0]?.message ?? `${issuePath[0]} is invalid`);
     opts.ctx.addIssue({
       code: "custom",
@@ -172,11 +199,17 @@ export const CreateRepoInputSchema = z
     autoMergeEnabled: z.boolean().optional(),
   })
   .superRefine((value, ctx) => {
+    const isSingleSegmentOwner =
+      value.provider === "github" ||
+      value.provider === "gitea" ||
+      value.provider === "forgejo";
     validateRepoIdentifier({
       primary: value.owner,
       legacy: value.githubOwner,
       primaryField: "owner",
       legacyField: "githubOwner",
+      schema: isSingleSegmentOwner ? RepoIdentifierPartSchema : GitLabNamespaceSchema,
+      maxLength: isSingleSegmentOwner ? 100 : 200,
       ctx,
     });
     validateRepoIdentifier({
@@ -184,6 +217,8 @@ export const CreateRepoInputSchema = z
       legacy: value.githubRepo,
       primaryField: "repo",
       legacyField: "githubRepo",
+      schema: RepoIdentifierPartSchema,
+      maxLength: 100,
       ctx,
     });
   })
@@ -851,6 +886,67 @@ export const GitHubProjectConfigSchema: z.ZodType<GitHubProjectConfig> = z.objec
   defaultInstallationId: z.number().int().nonnegative().nullable(),
 });
 
+export const GitLabProjectConfigSchema: z.ZodType<GitLabProjectConfig> = z.object({
+  apiBaseUrl: z.string().trim().pipe(z.url()),
+  mergeMethod: VcsMergeMethodSchema,
+});
+
+export const GiteaProjectConfigSchema: z.ZodType<GiteaProjectConfig> = z.object({
+  apiBaseUrl: z.string().trim().pipe(z.url()),
+  mergeMethod: VcsMergeMethodSchema,
+});
+
+export const VcsConnectionTestResultSchema: z.ZodType<VcsConnectionTestResult> = z.object({
+  ok: z.boolean(),
+  provider: ActiveVcsProviderIdSchema,
+  apiBaseUrl: z.string(),
+  account: z.string().nullable(),
+  message: z.string(),
+  statusCode: z.number().int().optional(),
+});
+
+const TokenProviderSecretsStatusSchema = z.object({
+  hasAccessToken: z.boolean(),
+  hasWebhookSecret: z.boolean(),
+});
+
+function createTokenProviderSettingsViewSchema<T extends "gitlab" | "gitea" | "forgejo">(
+  provider: T,
+  configSchema: z.ZodType<GitLabProjectConfig | GiteaProjectConfig>
+) {
+  return z.object({
+    projectId: z.string(),
+    provider: z.literal(provider),
+    enabled: z.boolean(),
+    webhookUrl: z.string(),
+    config: configSchema,
+    secretsStatus: TokenProviderSecretsStatusSchema,
+    updatedAt: z.string().nullable(),
+  });
+}
+
+function createTokenProviderSettingsInputSchema<T extends "gitlab" | "gitea" | "forgejo">(
+  provider: T
+) {
+  return z.object({
+    provider: z.literal(provider),
+    enabled: z.boolean(),
+    config: z
+      .object({
+        apiBaseUrl: z.string().trim().pipe(z.url()).optional(),
+        mergeMethod: VcsMergeMethodSchema.optional(),
+      })
+      .optional(),
+    secrets: z
+      .object({
+        accessToken: z.string().trim().min(1).nullable().optional(),
+        webhookSecret: z.string().trim().min(1).nullable().optional(),
+      })
+      .optional(),
+    generateWebhookSecret: z.boolean().optional(),
+  });
+}
+
 export const ProjectVcsSettingsViewSchema: z.ZodType<ProjectVcsSettingsView> =
   z.discriminatedUnion("provider", [
     z.object({
@@ -870,10 +966,14 @@ export const ProjectVcsSettingsViewSchema: z.ZodType<ProjectVcsSettingsView> =
       config: GitHubProjectConfigSchema,
       secretsStatus: z.object({
         hasPrivateKey: z.boolean(),
+        hasAccessToken: z.boolean(),
         hasWebhookSecret: z.boolean(),
       }),
       updatedAt: z.string().nullable(),
     }),
+    createTokenProviderSettingsViewSchema("gitlab", GitLabProjectConfigSchema),
+    createTokenProviderSettingsViewSchema("gitea", GiteaProjectConfigSchema),
+    createTokenProviderSettingsViewSchema("forgejo", GiteaProjectConfigSchema),
   ]);
 
 export const UpdateProjectVcsSettingsInputSchema: z.ZodType<UpdateProjectVcsSettingsInput> =
@@ -894,10 +994,15 @@ export const UpdateProjectVcsSettingsInputSchema: z.ZodType<UpdateProjectVcsSett
       secrets: z
         .object({
           privateKeyPem: z.string().trim().min(1).nullable().optional(),
+          accessToken: z.string().trim().min(1).nullable().optional(),
           webhookSecret: z.string().trim().min(1).nullable().optional(),
         })
         .optional(),
+      generateWebhookSecret: z.boolean().optional(),
     }),
+    createTokenProviderSettingsInputSchema("gitlab"),
+    createTokenProviderSettingsInputSchema("gitea"),
+    createTokenProviderSettingsInputSchema("forgejo"),
   ]);
 
 export const WorkItemRowSchema = z.object({
@@ -1126,6 +1231,7 @@ export const PullRequestReviewQueueMessageSchema = z.object({
   action: z.string().min(1),
   reviewState: z.string().min(1),
   authorLogin: z.string().min(1),
+  authorIsBot: z.boolean().optional(),
   body: z.string(),
   submittedAt: z.string().min(1),
 });
@@ -1140,6 +1246,7 @@ export const IssueCommentQueueMessageSchema = z.object({
   repo: z.string().min(1),
   prNumber: z.number().int().positive(),
   authorLogin: z.string().min(1),
+  authorIsBot: z.boolean().optional(),
   body: z.string(),
   createdAt: z.string().min(1),
 });

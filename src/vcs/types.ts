@@ -1,10 +1,21 @@
 import type { VcsQueueMessage } from "../domain/types";
 
-export const VCS_PROVIDER_IDS = ["none", "github"] as const;
+export const VCS_PROVIDER_IDS = ["none", "github", "gitlab", "gitea", "forgejo"] as const;
 
 export type VcsProviderId = (typeof VCS_PROVIDER_IDS)[number];
 
 export type ActiveVcsProviderId = Exclude<VcsProviderId, "none">;
+
+export type VcsMergeMethod = "MERGE" | "SQUASH" | "REBASE";
+
+export interface VcsConnectionTestResult {
+  ok: boolean;
+  provider: ActiveVcsProviderId;
+  apiBaseUrl: string;
+  account: string | null;
+  message: string;
+  statusCode?: number;
+}
 
 export interface VcsProviderMetadata {
   id: VcsProviderId;
@@ -21,6 +32,16 @@ export interface GitHubProjectConfig {
   defaultInstallationId: number | null;
 }
 
+export interface GitLabProjectConfig {
+  apiBaseUrl: string;
+  mergeMethod: VcsMergeMethod;
+}
+
+export interface GiteaProjectConfig {
+  apiBaseUrl: string;
+  mergeMethod: VcsMergeMethod;
+}
+
 export type ResolvedProjectVcsConfig =
   | {
       projectId: string;
@@ -35,6 +56,29 @@ export type ResolvedProjectVcsConfig =
       config: GitHubProjectConfig;
       secrets: {
         privateKeyPem: string | null;
+        accessToken: string | null;
+        webhookSecret: string | null;
+      };
+      updatedAt: string | null;
+    }
+  | {
+      projectId: string;
+      provider: "gitlab";
+      enabled: boolean;
+      config: GitLabProjectConfig;
+      secrets: {
+        accessToken: string | null;
+        webhookSecret: string | null;
+      };
+      updatedAt: string | null;
+    }
+  | {
+      projectId: string;
+      provider: "gitea" | "forgejo";
+      enabled: boolean;
+      config: GiteaProjectConfig;
+      secrets: {
+        accessToken: string | null;
         webhookSecret: string | null;
       };
       updatedAt: string | null;
@@ -58,6 +102,31 @@ export type ProjectVcsSettingsView =
       config: GitHubProjectConfig;
       secretsStatus: {
         hasPrivateKey: boolean;
+        hasAccessToken: boolean;
+        hasWebhookSecret: boolean;
+      };
+      updatedAt: string | null;
+    }
+  | {
+      projectId: string;
+      provider: "gitlab";
+      enabled: boolean;
+      webhookUrl: string;
+      config: GitLabProjectConfig;
+      secretsStatus: {
+        hasAccessToken: boolean;
+        hasWebhookSecret: boolean;
+      };
+      updatedAt: string | null;
+    }
+  | {
+      projectId: string;
+      provider: "gitea" | "forgejo";
+      enabled: boolean;
+      webhookUrl: string;
+      config: GiteaProjectConfig;
+      secretsStatus: {
+        hasAccessToken: boolean;
         hasWebhookSecret: boolean;
       };
       updatedAt: string | null;
@@ -77,8 +146,36 @@ export type UpdateProjectVcsSettingsInput =
       };
       secrets?: {
         privateKeyPem?: string | null;
+        accessToken?: string | null;
         webhookSecret?: string | null;
       };
+      generateWebhookSecret?: boolean;
+    }
+  | {
+      provider: "gitlab";
+      enabled: boolean;
+      config?: {
+        apiBaseUrl?: string;
+        mergeMethod?: VcsMergeMethod;
+      };
+      secrets?: {
+        accessToken?: string | null;
+        webhookSecret?: string | null;
+      };
+      generateWebhookSecret?: boolean;
+    }
+  | {
+      provider: "gitea" | "forgejo";
+      enabled: boolean;
+      config?: {
+        apiBaseUrl?: string;
+        mergeMethod?: VcsMergeMethod;
+      };
+      secrets?: {
+        accessToken?: string | null;
+        webhookSecret?: string | null;
+      };
+      generateWebhookSecret?: boolean;
     };
 
 export interface VcsClient {
@@ -93,9 +190,10 @@ export interface VcsClient {
     owner: string;
     repo: string;
     prNumber: number;
-    mergeMethod?: "MERGE" | "SQUASH" | "REBASE";
+    mergeMethod?: VcsMergeMethod;
     installationId?: number;
   }): Promise<{ pullRequestId: string; enabledAt: string | null }>;
+  testConnection(): Promise<VcsConnectionTestResult>;
 }
 
 export type VcsWebhookVerifyResult =
@@ -128,5 +226,6 @@ export interface VcsProviderAdapter<
     integration: Extract<ResolvedProjectVcsConfig, { provider: TProvider }>;
     fetchImpl?: typeof fetch;
     allowLocalHttp?: boolean;
+    installationId?: number;
   }): VcsClient | null;
 }
