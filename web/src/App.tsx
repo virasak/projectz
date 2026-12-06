@@ -26,6 +26,7 @@ import {
 import { BoardView } from "./views/BoardView";
 import { DagView } from "./views/DagView";
 import { InboxView } from "./views/InboxView";
+import { ProjectSettingsView } from "./views/ProjectSettingsView";
 import { TelemetryView } from "./views/TelemetryView";
 import { TicketDetailView } from "./views/TicketDetailView";
 
@@ -84,6 +85,7 @@ const TAB_TITLES: Record<ActiveTab, string> = {
   dag: "Dependency DAG",
   inbox: "Approval Inbox",
   telemetry: "Telemetry",
+  settings: "Project Settings",
 };
 
 const THEME_OPTIONS: readonly SegmentedOption<ThemePreference>[] = [
@@ -119,6 +121,8 @@ export function App() {
   const selectedProjectId = useSelector(actorRef, (s) => s.context.selectedProjectId);
   const activeTab = useSelector(actorRef, (s) => s.context.activeTab);
   const repositories = useSelector(actorRef, (s) => s.context.repositories);
+  const vcsSettings = useSelector(actorRef, (s) => s.context.vcsSettings);
+  const vcsProviders = useSelector(actorRef, (s) => s.context.vcsProviders);
   const board = useSelector(actorRef, (s) => s.context.board);
   const dag = useSelector(actorRef, (s) => s.context.dag);
   const inbox = useSelector(actorRef, (s) => s.context.inbox);
@@ -331,6 +335,7 @@ export function App() {
       badgeCount: pendingInboxCount,
     },
     { value: "telemetry", label: "Telemetry" },
+    { value: "settings", label: "Settings" },
   ];
 
   const renderLoadingPanel = (tab: ActiveTab) =>
@@ -560,6 +565,21 @@ export function App() {
                     />
                   ) : (
                     renderLoadingPanel("telemetry")
+                  )}
+                </TabsPanel>
+
+                <TabsPanel value="settings" className="tabs-panel">
+                  {selectedProject && vcsSettings ? (
+                    <ProjectSettingsView
+                      key={selectedProject.id}
+                      project={selectedProject}
+                      vcsSettings={vcsSettings}
+                      vcsProviders={vcsProviders}
+                      repositories={repositories}
+                      onMutated={handleMutationSuccess}
+                    />
+                  ) : (
+                    renderLoadingPanel("settings")
                   )}
                 </TabsPanel>
               </>

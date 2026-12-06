@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  ActiveVcsProviderIdSchema,
   ActorRoleSchema,
   ActorScopeSchema,
   AgentCheckpointSchema,
@@ -11,9 +12,11 @@ import {
   ExternalWaitInfoSchema,
   GateStatusSchema,
   GateTypeSchema,
+  GitHubProjectConfigSchema,
   ProjectEventRecordSchema,
   ProjectRecordSchema,
   ProjectRepositoryRecordSchema,
+  ProjectVcsSettingsViewSchema,
   PullRequestLinkRecordSchema,
   ReviewFindingSchema,
   ReviewGateVerdictSchema,
@@ -23,12 +26,15 @@ import {
   RoleMessageRecordSchema,
   RoleMessageStatusSchema,
   UpdateWorkItemInputSchema,
+  VcsProviderIdSchema,
+  VcsProviderMetadataSchema,
   VerificationPacketSchema,
   WorkItemBudgetSchema,
   WorkItemMediaRecordSchema,
   WorkItemRecordSchema,
   WorkItemStatusSchema,
   WorkItemTypeSchema,
+  type ActiveVcsProviderId,
   type ActorRole,
   type ActorScope,
   type AgentCheckpoint,
@@ -38,9 +44,11 @@ import {
   type ExternalWaitInfo,
   type GateStatus,
   type GateType,
+  type GitHubProjectConfig,
   type ProjectEventRecord,
   type ProjectRecord,
   type ProjectRepositoryRecord,
+  type ProjectVcsSettingsView as ProjectVcsSettings,
   type PullRequestLinkRecord,
   type ReviewFinding,
   type ReviewGateVerdict,
@@ -49,6 +57,9 @@ import {
   type ReviewVerdictRecord,
   type RoleMessageRecord,
   type RoleMessageStatus,
+  type UpdateProjectVcsSettingsInput as UpdateProjectVcsSettingsPayload,
+  type VcsProviderId,
+  type VcsProviderMetadata,
   type VerificationPacket,
   type WorkItemBudget,
   type WorkItemMediaRecord,
@@ -59,6 +70,7 @@ import {
 
 export { getTrustBoundaryMatches } from "../../src/domain/glob";
 export {
+  ActiveVcsProviderIdSchema,
   ActorRoleSchema,
   ActorScopeSchema,
   AgentCheckpointSchema,
@@ -70,9 +82,11 @@ export {
   ExternalWaitInfoSchema,
   GateStatusSchema,
   GateTypeSchema,
+  GitHubProjectConfigSchema,
   ProjectEventRecordSchema,
   ProjectRecordSchema,
   ProjectRepositoryRecordSchema,
+  ProjectVcsSettingsViewSchema as ProjectVcsSettingsSchema,
   PullRequestLinkRecordSchema,
   ReviewFindingSchema,
   ReviewGateVerdictSchema,
@@ -82,6 +96,8 @@ export {
   RoleMessageRecordSchema,
   RoleMessageStatusSchema,
   UpdateWorkItemInputSchema,
+  VcsProviderIdSchema,
+  VcsProviderMetadataSchema,
   VerificationPacketSchema,
   WorkItemBudgetSchema,
   WorkItemMediaRecordSchema,
@@ -90,6 +106,7 @@ export {
   WorkItemTypeSchema,
 };
 export type {
+  ActiveVcsProviderId,
   ActorRole,
   ActorScope,
   AgentCheckpoint,
@@ -99,9 +116,11 @@ export type {
   ExternalWaitInfo,
   GateStatus,
   GateType,
+  GitHubProjectConfig,
   ProjectEventRecord,
   ProjectRecord,
   ProjectRepositoryRecord,
+  ProjectVcsSettings,
   PullRequestLinkRecord,
   ReviewFinding,
   ReviewGateVerdict,
@@ -110,6 +129,9 @@ export type {
   ReviewVerdictRecord,
   RoleMessageRecord,
   RoleMessageStatus,
+  UpdateProjectVcsSettingsPayload,
+  VcsProviderId,
+  VcsProviderMetadata,
   VerificationPacket,
   WorkItemBudget,
   WorkItemMediaRecord,
@@ -139,6 +161,20 @@ const ProjectsResponseSchema = z.object({
 
 const RepositoriesResponseSchema = z.object({
   repositories: z.array(ProjectRepositoryRecordSchema),
+});
+
+export const ProjectVcsResponseSchema = z.object({
+  vcs: ProjectVcsSettingsViewSchema,
+  providers: z.array(VcsProviderMetadataSchema),
+});
+
+export const RepositoryMutationResponseSchema = z.object({
+  repository: ProjectRepositoryRecordSchema,
+});
+
+export const DeleteRepositoryResponseSchema = z.object({
+  deleted: z.literal(true),
+  repoId: z.string(),
 });
 
 export const ProjectBoardSchema = z.object({
@@ -362,6 +398,92 @@ export async function fetchProjectRepositories(
     RepositoriesResponseSchema
   );
   return res.repositories;
+}
+
+/** Fetches per-project VCS settings and available provider metadata. */
+export async function fetchProjectVcsSettings(
+  projectId: string
+): Promise<{ vcs: ProjectVcsSettings; providers: VcsProviderMetadata[] }> {
+  return requestJson(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/vcs`,
+    ProjectVcsResponseSchema
+  );
+}
+
+/** Updates per-project VCS settings and returns the refreshed sanitized settings view. */
+export async function updateProjectVcsSettings(
+  projectId: string,
+  payload: UpdateProjectVcsSettingsPayload
+): Promise<{ vcs: ProjectVcsSettings; providers: VcsProviderMetadata[] }> {
+  return requestJson(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/vcs`,
+    ProjectVcsResponseSchema,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+/** Registers a new connected repository on a project. */
+export async function createProjectRepository(
+  projectId: string,
+  payload: {
+    provider?: "github";
+    owner: string;
+    repo: string;
+    defaultBranch?: string;
+    installationId?: number;
+    autoMergeEnabled?: boolean;
+  }
+): Promise<ProjectRepositoryRecord> {
+  const res = await requestJson(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/repositories`,
+    RepositoryMutationResponseSchema,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return res.repository;
+}
+
+/** Updates settings for a connected project repository. */
+export async function updateProjectRepository(
+  projectId: string,
+  repoId: string,
+  payload: {
+    defaultBranch?: string;
+    installationId?: number;
+    autoMergeEnabled?: boolean;
+  }
+): Promise<ProjectRepositoryRecord> {
+  const res = await requestJson(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/repositories/${encodeURIComponent(repoId)}`,
+    RepositoryMutationResponseSchema,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return res.repository;
+}
+
+/** Removes a connected repository from a project. */
+export async function deleteProjectRepository(
+  projectId: string,
+  repoId: string
+): Promise<{ deleted: true; repoId: string }> {
+  return requestJson(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/repositories/${encodeURIComponent(repoId)}`,
+    DeleteRepositoryResponseSchema,
+    {
+      method: "DELETE",
+    }
+  );
 }
 
 export async function fetchProjectBoard(projectId: string): Promise<ProjectBoard> {

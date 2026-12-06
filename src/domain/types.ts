@@ -1,4 +1,5 @@
 import type {
+  ActiveVcsProviderId,
   ActorRole,
   ActorScope,
   AgentCheckpoint,
@@ -7,9 +8,11 @@ import type {
   ExternalWaitInfo,
   GateStatus,
   GateType,
+  GitHubProjectConfig,
   ProjectEventRecord,
   ProjectRecord,
   ProjectRepositoryRecord,
+  ProjectVcsSettingsView,
   PullRequestLinkRecord,
   RequiredScope,
   ReviewFinding,
@@ -19,6 +22,9 @@ import type {
   ReviewVerdictRecord,
   RoleMessageRecord,
   RoleMessageStatus,
+  UpdateProjectVcsSettingsInput,
+  VcsProviderId,
+  VcsProviderMetadata,
   VerificationPacket,
   WorkItemBudget,
   WorkItemMediaRecord,
@@ -28,6 +34,7 @@ import type {
 } from "./schemas";
 
 export type {
+  ActiveVcsProviderId,
   ActorRole,
   ActorScope,
   AgentCheckpoint,
@@ -36,9 +43,11 @@ export type {
   ExternalWaitInfo,
   GateStatus,
   GateType,
+  GitHubProjectConfig,
   ProjectEventRecord,
   ProjectRecord,
   ProjectRepositoryRecord,
+  ProjectVcsSettingsView,
   PullRequestLinkRecord,
   RequiredScope,
   ReviewFinding,
@@ -48,6 +57,9 @@ export type {
   ReviewVerdictRecord,
   RoleMessageRecord,
   RoleMessageStatus,
+  UpdateProjectVcsSettingsInput,
+  VcsProviderId,
+  VcsProviderMetadata,
   VerificationPacket,
   WorkItemBudget,
   WorkItemMediaRecord,
@@ -275,9 +287,11 @@ export type BoardEvent =
       timestamp: string;
     };
 
-export type GitHubQueueMessage =
+export type VcsQueueMessage =
   | {
       kind: "pull_request_event";
+      projectId: string;
+      provider: ActiveVcsProviderId;
       deliveryId: string;
       installationId: number;
       owner: string;
@@ -294,6 +308,8 @@ export type GitHubQueueMessage =
     }
   | {
       kind: "check_run_event";
+      projectId: string;
+      provider: ActiveVcsProviderId;
       deliveryId: string;
       installationId: number;
       owner: string;
@@ -308,6 +324,8 @@ export type GitHubQueueMessage =
     }
   | {
       kind: "check_suite_event";
+      projectId: string;
+      provider: ActiveVcsProviderId;
       deliveryId: string;
       installationId: number;
       owner: string;
@@ -321,6 +339,8 @@ export type GitHubQueueMessage =
     }
   | {
       kind: "pull_request_review_event";
+      projectId: string;
+      provider: ActiveVcsProviderId;
       deliveryId: string;
       installationId: number;
       owner: string;
@@ -334,6 +354,8 @@ export type GitHubQueueMessage =
     }
   | {
       kind: "issue_comment_event";
+      projectId: string;
+      provider: ActiveVcsProviderId;
       deliveryId: string;
       installationId: number;
       owner: string;

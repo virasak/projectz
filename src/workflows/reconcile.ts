@@ -8,22 +8,24 @@ import {
   formatGitHubPrSyncedLine,
 } from "../domain/event-lines";
 import { fenceUntrustedGitHubText } from "../domain/fencing";
-import {
-  ApprovalGateRowSchema,
-  ProjectRepositoryRowSchema,
-  PullRequestLinkRowSchema,
-} from "../domain/schemas";
+import { ApprovalGateRowSchema, PullRequestLinkRowSchema } from "../domain/schemas";
 import type {
-  GitHubQueueMessage,
   ProjectRepositoryRecord,
+  VcsQueueMessage,
   WorkItemRecord,
   WorkItemStatus,
 } from "../domain/types";
 import { generateUlid } from "../domain/ulid";
-import { GitHubClient } from "../github/client";
-import { extractWorkItemKey } from "../github/parser";
-import { logInfo } from "../lib/logger";
+import { logInfo, logWarn } from "../lib/logger";
 import { getWorkItemById, mapActorRow, mapRepositoryRow, mapWorkItemRow } from "../services/work-items";
+import { extractWorkItemKey } from "../vcs/parser";
+import { getVcsProviderAdapter } from "../vcs/registry";
+import { getResolvedProjectVcsConfig } from "../vcs/settings";
+import type {
+  ActiveVcsProviderId,
+  ResolvedProjectVcsConfig,
+  VcsClient,
+} from "../vcs/types";
 
 const CountRowSchema = z.object({
   cnt: z.number(),
@@ -40,7 +42,7 @@ const SUPPORTED_PR_ACTIONS = new Set([
 
 export type ReconcileOptions = {
   fetchImpl?: typeof fetch;
-  githubClient?: GitHubClient;
+  vcsClient?: VcsClient;
 };
 
 export type ReconcileResult = {
@@ -54,21 +56,28 @@ export type ReconcileResult = {
 
 type PullRequestLinkRow = z.infer<typeof PullRequestLinkRowSchema>;
 
+function getProviderDisplayName(provider: ActiveVcsProviderId): string {
+  return getVcsProviderAdapter(provider)?.metadata.displayName ?? provider;
+}
+
 async function findRepository(
   db: D1Database,
-  owner: string,
-  repo: string
+  opts: {
+    projectId: string;
+    provider: ActiveVcsProviderId;
+    owner: string;
+    repo: string;
+  }
 ): Promise<ProjectRepositoryRecord | null> {
   const raw = await db
     .prepare(
-      "SELECT * FROM project_repositories WHERE LOWER(github_owner) = LOWER(?) AND LOWER(github_repo) = LOWER(?) LIMIT 1"
+      "SELECT * FROM project_repositories WHERE project_id = ? AND provider = ? AND LOWER(github_owner) = LOWER(?) AND LOWER(github_repo) = LOWER(?) LIMIT 1"
     )
-    .bind(owner, repo)
+    .bind(opts.projectId, opts.provider, opts.owner, opts.repo)
     .first();
   if (!raw) {
     return null;
   }
-  ProjectRepositoryRowSchema.parse(raw);
   return mapRepositoryRow(raw);
 }
 
@@ -137,13 +146,13 @@ async function countPendingApprovalGates(db: D1Database, workItemId: string): Pr
 
 async function resolveMatchedActor(
   db: D1Database,
-  githubLogin: string
+  externalLogin: string
 ): Promise<{ id: string; role: string } | null> {
   const raw = await db
     .prepare(
       "SELECT id, display_name, role, token_hash, scopes_json, is_active, created_at FROM actors WHERE id = ? AND is_active = 1 LIMIT 1"
     )
-    .bind(githubLogin)
+    .bind(externalLogin)
     .first();
   if (!raw) {
     return null;
@@ -166,18 +175,39 @@ function mapCheckConclusion(conclusion: string | null): "success" | "failure" | 
   }
 }
 
-function hasAppCredentials(env: Env): boolean {
-  return Boolean(env.GITHUB_APP_ID?.trim() && env.GITHUB_APP_PRIVATE_KEY?.trim());
-}
-
-function createOptionalClient(env: Env, options?: ReconcileOptions): GitHubClient | null {
-  if (options?.githubClient) {
-    return options.githubClient;
-  }
-  if (!hasAppCredentials(env)) {
+function ensureSameProject(
+  repo: ProjectRepositoryRecord,
+  workItem: WorkItemRecord
+): ReconcileResult | null {
+  if (workItem.projectId === repo.projectId) {
     return null;
   }
-  return new GitHubClient(env, { fetchImpl: options?.fetchImpl });
+  logWarn("vcs_reconcile_cross_project_mismatch", {
+    repoProjectId: repo.projectId,
+    workItemProjectId: workItem.projectId,
+    workItemId: workItem.id,
+    repoId: repo.id,
+  });
+  return { handled: false, reason: "cross_project_mismatch" };
+}
+
+function createOptionalClient(params: {
+  integration: ResolvedProjectVcsConfig;
+  options?: ReconcileOptions;
+  allowLocalHttp: boolean;
+}): VcsClient | null {
+  if (!params.integration.enabled) {
+    return null;
+  }
+  const adapter = getVcsProviderAdapter(params.integration.provider);
+  if (!adapter) {
+    return null;
+  }
+  return adapter.createClient({
+    integration: params.integration,
+    fetchImpl: params.options?.fetchImpl,
+    allowLocalHttp: params.allowLocalHttp,
+  });
 }
 
 async function maybeEnableAutoMerge(params: {
@@ -186,7 +216,7 @@ async function maybeEnableAutoMerge(params: {
   workItem: WorkItemRecord;
   prLink: PullRequestLinkRow;
   installationId: number;
-  client: GitHubClient | null;
+  client: VcsClient | null;
 }): Promise<boolean> {
   if (!params.repo.autoMergeEnabled || !params.client) {
     return false;
@@ -204,8 +234,8 @@ async function maybeEnableAutoMerge(params: {
   }
 
   await params.client.enablePullRequestAutoMerge({
-    owner: params.repo.githubOwner,
-    repo: params.repo.githubRepo,
+    owner: params.repo.owner,
+    repo: params.repo.repo,
     prNumber: params.prLink.pr_number,
     installationId: params.installationId,
   });
@@ -242,9 +272,9 @@ function buildTrackingCommentBody(params: {
 async function reconcilePullRequestEvent(
   env: Env,
   repo: ProjectRepositoryRecord,
-  message: Extract<GitHubQueueMessage, { kind: "pull_request_event" }>,
+  message: Extract<VcsQueueMessage, { kind: "pull_request_event" }>,
   installationId: number,
-  client: GitHubClient | null
+  client: VcsClient | null
 ): Promise<ReconcileResult> {
   if (!SUPPORTED_PR_ACTIONS.has(message.action)) {
     return {
@@ -276,6 +306,11 @@ async function reconcilePullRequestEvent(
         prNumber: message.prNumber,
       };
     }
+  }
+
+  const mismatch = ensureSameProject(repo, workItem);
+  if (mismatch) {
+    return mismatch;
   }
 
   const nowIso = new Date().toISOString();
@@ -411,9 +446,9 @@ async function reconcilePullRequestEvent(
 async function reconcileCheckEvent(
   env: Env,
   repo: ProjectRepositoryRecord,
-  message: Extract<GitHubQueueMessage, { kind: "check_run_event" | "check_suite_event" }>,
+  message: Extract<VcsQueueMessage, { kind: "check_run_event" | "check_suite_event" }>,
   installationId: number,
-  client: GitHubClient | null
+  client: VcsClient | null
 ): Promise<ReconcileResult> {
   if (message.status !== "completed" || (message.action && message.action !== "completed")) {
     return {
@@ -430,13 +465,24 @@ async function reconcileCheckEvent(
     };
   }
 
+  const providerLabel = getProviderDisplayName(message.provider);
   const ciStatus = mapCheckConclusion(message.conclusion);
   const nowIso = new Date().toISOString();
   let lastResult: ReconcileResult = {
     handled: true,
   };
 
+  const resolvedLinks: Array<{ link: PullRequestLinkRow; workItem: WorkItemRecord }> = [];
   for (const link of links) {
+    const workItem = await getWorkItemById(env.DB, link.work_item_id);
+    const mismatch = ensureSameProject(repo, workItem);
+    if (mismatch) {
+      return mismatch;
+    }
+    resolvedLinks.push({ link, workItem });
+  }
+
+  for (const { link, workItem } of resolvedLinks) {
     await env.DB.prepare(
       "UPDATE pull_request_links SET ci_status = ?, last_synced_at = ? WHERE id = ?"
     )
@@ -448,7 +494,6 @@ async function reconcileCheckEvent(
       ci_status: ciStatus,
       last_synced_at: nowIso,
     };
-    const workItem = await getWorkItemById(env.DB, link.work_item_id);
     const stub = env.PROJECT_COORDINATOR.getByName(workItem.projectId);
 
     if (ciStatus === "success" || ciStatus === "failure") {
@@ -470,9 +515,9 @@ async function reconcileCheckEvent(
       if (workItem.status === "awaiting_external") {
         const resumed = await stub.resumeFromExternal({
           workItemId: workItem.id,
-          actorId: "github-webhook",
+          actorId: `${message.provider}-webhook`,
           outcome: ciStatus,
-          reason: `GitHub check concluded with '${ciStatus}' at ${message.headSha}`,
+          reason: `${providerLabel} check concluded with '${ciStatus}' at ${message.headSha}`,
         });
         lastResult = {
           handled: true,
@@ -495,15 +540,15 @@ async function reconcileCheckEvent(
           ? ` (${message.detailsUrl})`
           : "";
       const fencedBody = fenceUntrustedGitHubText(
-        `GitHub check '${checkLabel}' concluded with '${message.conclusion ?? "failure"}' at ${message.headSha}.${detailsSuffix}`
+        `${providerLabel} check '${checkLabel}' concluded with '${message.conclusion ?? "failure"}' at ${message.headSha}.${detailsSuffix}`
       );
 
       await env.DB.prepare(
         `INSERT INTO review_findings (
           id, work_item_id, actor_id, verdict, file_path, line_number, severity, body, is_resolved, created_at
-        ) VALUES (?, ?, 'github-ci', 'changes_requested', NULL, NULL, 'error', ?, 0, ?)`
+        ) VALUES (?, ?, ?, 'changes_requested', NULL, NULL, 'error', ?, 0, ?)`
       )
-        .bind(generateUlid(), workItem.id, fencedBody, nowIso)
+        .bind(generateUlid(), workItem.id, `${message.provider}-ci`, fencedBody, nowIso)
         .run();
 
       const transitioned = await stub.transitionFromWebhook({
@@ -557,9 +602,9 @@ async function reconcileCheckEvent(
 async function reconcilePullRequestReviewEvent(
   env: Env,
   repo: ProjectRepositoryRecord,
-  message: Extract<GitHubQueueMessage, { kind: "pull_request_review_event" }>,
+  message: Extract<VcsQueueMessage, { kind: "pull_request_review_event" }>,
   installationId: number,
-  client: GitHubClient | null
+  client: VcsClient | null
 ): Promise<ReconcileResult> {
   if (message.action !== "submitted") {
     return {
@@ -578,14 +623,19 @@ async function reconcilePullRequestReviewEvent(
     };
   }
 
+  const providerLabel = getProviderDisplayName(message.provider);
   const workItem = await getWorkItemById(env.DB, link.work_item_id);
+  const mismatch = ensureSameProject(repo, workItem);
+  if (mismatch) {
+    return mismatch;
+  }
   const matchedActor = await resolveMatchedActor(env.DB, message.authorLogin);
   const reviewState = message.reviewState.toLowerCase();
   const rawBody = message.body.trim();
   const bodyToFence =
     rawBody.length > 0
       ? rawBody
-      : `GitHub review '${reviewState}' submitted by @${message.authorLogin}`;
+      : `${providerLabel} review '${reviewState}' submitted by @${message.authorLogin}`;
   const fencedBody = fenceUntrustedGitHubText(bodyToFence);
 
   const verdict =
@@ -605,7 +655,7 @@ async function reconcilePullRequestReviewEvent(
     .bind(
       generateUlid(),
       workItem.id,
-      matchedActor?.id ?? "github-reviewer",
+      matchedActor?.id ?? `${message.provider}-reviewer`,
       verdict,
       severity,
       fencedBody,
@@ -642,7 +692,7 @@ async function reconcilePullRequestReviewEvent(
     const transitioned = await stub.transitionFromWebhook({
       workItemId: workItem.id,
       toStatus: "changes_requested",
-      reason: `GitHub PR #${message.prNumber} review requested changes by @${message.authorLogin}`,
+      reason: `${providerLabel} PR #${message.prNumber} review requested changes by @${message.authorLogin}`,
       incrementFixRound: true,
     });
     return {
@@ -670,10 +720,10 @@ async function reconcilePullRequestReviewEvent(
         const gate = ApprovalGateRowSchema.parse(rawGate);
         const decided = await stub.decideApprovalGate({
           gateId: gate.id,
-          actorId: matchedActor?.id ?? `github:${message.authorLogin}`,
+          actorId: matchedActor?.id ?? `${message.provider}:${message.authorLogin}`,
           actorRole: "human",
           decision: "approved",
-          decisionNote: `Approved via GitHub PR #${message.prNumber} review by @${message.authorLogin}`,
+          decisionNote: `Approved via ${providerLabel} PR #${message.prNumber} review by @${message.authorLogin}`,
         });
         currentStatus = decided.status;
       }
@@ -709,7 +759,7 @@ async function reconcilePullRequestReviewEvent(
 async function reconcileIssueCommentEvent(
   env: Env,
   repo: ProjectRepositoryRecord,
-  message: Extract<GitHubQueueMessage, { kind: "issue_comment_event" }>
+  message: Extract<VcsQueueMessage, { kind: "issue_comment_event" }>
 ): Promise<ReconcileResult> {
   const link = await findPrLinkByNumber(env.DB, repo.id, message.prNumber);
   if (!link) {
@@ -720,8 +770,12 @@ async function reconcileIssueCommentEvent(
     };
   }
 
-  const matchedActor = await resolveMatchedActor(env.DB, message.authorLogin);
   const workItem = await getWorkItemById(env.DB, link.work_item_id);
+  const mismatch = ensureSameProject(repo, workItem);
+  if (mismatch) {
+    return mismatch;
+  }
+  const matchedActor = await resolveMatchedActor(env.DB, message.authorLogin);
   const fencedBody = fenceUntrustedGitHubText(message.body);
   const nowIso = new Date().toISOString();
 
@@ -733,7 +787,7 @@ async function reconcileIssueCommentEvent(
     .bind(
       generateUlid(),
       link.work_item_id,
-      matchedActor?.id ?? "github-reviewer",
+      matchedActor?.id ?? `${message.provider}-reviewer`,
       fencedBody,
       nowIso
     )
@@ -765,15 +819,32 @@ async function reconcileIssueCommentEvent(
   };
 }
 
-/** Reconciles a normalized GitHub queue event against D1, ProjectCoordinatorDO, and GitHub API. */
-export async function reconcileGitHubEvent(
+/** Reconciles a normalized VCS queue event against D1, ProjectCoordinatorDO, and the provider API. */
+export async function reconcileVcsEvent(
   env: Env,
-  message: GitHubQueueMessage,
+  message: VcsQueueMessage,
   options?: ReconcileOptions
 ): Promise<ReconcileResult> {
-  const repo = await findRepository(env.DB, message.owner, message.repo);
+  const integration = await getResolvedProjectVcsConfig(env, message.projectId, {
+    decrypt: ["privateKeyPem"],
+  });
+  if (!integration.enabled || integration.provider !== message.provider) {
+    return {
+      handled: false,
+      reason: "vcs_provider_disabled",
+    };
+  }
+
+  const repo = await findRepository(env.DB, {
+    projectId: message.projectId,
+    provider: message.provider,
+    owner: message.owner,
+    repo: message.repo,
+  });
   if (!repo) {
-    logInfo("github_reconcile_unknown_repo", {
+    logInfo("vcs_reconcile_unknown_repo", {
+      projectId: message.projectId,
+      provider: message.provider,
       owner: message.owner,
       repo: message.repo,
       deliveryId: message.deliveryId,
@@ -785,8 +856,30 @@ export async function reconcileGitHubEvent(
   }
 
   const installationId =
-    message.installationId > 0 ? message.installationId : repo.installationId;
-  const client = createOptionalClient(env, options);
+    message.installationId > 0
+      ? message.installationId
+      : repo.installationId > 0
+        ? repo.installationId
+        : integration.provider === "github"
+          ? (integration.config.defaultInstallationId ?? 0)
+          : 0;
+
+  let client: VcsClient | null = null;
+  if (options?.vcsClient) {
+    client = options.vcsClient;
+  } else if (installationId <= 0) {
+    logWarn("vcs_reconcile_missing_installation_id", {
+      projectId: message.projectId,
+      provider: message.provider,
+      repoId: repo.id,
+    });
+  } else {
+    client = createOptionalClient({
+      integration,
+      options,
+      allowLocalHttp: env.DEV_BYPASS_AUTH === "true",
+    });
+  }
 
   switch (message.kind) {
     case "pull_request_event":

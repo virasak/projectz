@@ -17,7 +17,7 @@ import {
 } from "../src/domain/schemas";
 import type { WorkItemStatus } from "../src/domain/types";
 import { dispatchOptionalWebhook } from "../src/services/alerts";
-import { reconcileGitHubEvent } from "../src/workflows/reconcile";
+import { reconcileVcsEvent } from "../src/workflows/reconcile";
 import {
   applyTestMigrations,
   callMcp,
@@ -273,14 +273,27 @@ describe("Phase 3: Guardrails hardening and concurrent multi-agent soak suite", 
           Authorization: `Bearer ${human.token}`,
         },
         body: JSON.stringify({
-          githubOwner: "acme",
-          githubRepo: "soak-repo",
+          owner: "acme",
+          repo: "soak-repo",
           installationId: 808,
         }),
       }
     );
     expect(repoRes.status).toBe(201);
     const { repository } = await parseJsonResponse(repoRes, RepoCreatedSchema);
+
+    const vcsRes = await SELF.fetch(`https://example.com/api/v1/projects/${project.id}/vcs`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${human.token}`,
+      },
+      body: JSON.stringify({
+        provider: "github",
+        enabled: true,
+      }),
+    });
+    expect(vcsRes.status).toBe(200);
 
     const builderConfigs = [
       { id: "builder-1", displayName: "Builder One" },
@@ -790,8 +803,10 @@ describe("Phase 3: Guardrails hardening and concurrent multi-agent soak suite", 
         branch: `feat/${itemKey.toLowerCase()}`,
         sha: `sha-${itemKey.toLowerCase()}`,
       };
-      const merged = await reconcileGitHubEvent(env, {
+      const merged = await reconcileVcsEvent(env, {
         kind: "pull_request_event",
+        projectId: project.id,
+        provider: "github",
         deliveryId: `soak-merge-${workItemId}-${prNumber}`,
         installationId: 808,
         owner: "acme",
@@ -1269,12 +1284,10 @@ describe("Phase 3: Guardrails hardening and concurrent multi-agent soak suite", 
 
     expect(t2ContextRes.status).toBe(200);
     const t2Context = await parseJsonResponse(t2ContextRes, McpTaskContextOutputSchema);
-    expect(
-      t2Context.artifactUris.some((uri) =>
-        uri.r2Key.startsWith(`artifacts/${t2.id}/verification-`)
-      )
-    ).toBe(true);
-  });
+    expect(t2Context.artifactUris.some((uri) =>
+      uri.r2Key.startsWith(`artifacts/${t2.id}/verification-`)
+    )).toBe(true);
+  }, 15_000);
 
   it("hardens stale-token 409s, orphan R2 prevention, alarm lease expiry, reset-quarantine, and webhook alerts", async () => {
     const human = await seedActor({

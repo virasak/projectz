@@ -1,6 +1,7 @@
 import { ZodError, z } from "zod";
-import type { GitHubQueueMessage } from "../domain/types";
-import { logError, logInfo } from "../lib/logger";
+import { HttpUrlSchema, RepoIdentifierPartSchema } from "../../../domain/schemas";
+import type { VcsQueueMessage } from "../../../domain/types";
+import type { ResolvedProjectVcsConfig, VcsWebhookVerifyResult } from "../../types";
 
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder();
@@ -8,9 +9,9 @@ const SIGNATURE_RE = /^sha256=([0-9a-f]{64})$/i;
 const MAX_BOUNDED_TEXT_CHARS = 8_192;
 
 const GitHubOwnerRepoSchema = z.object({
-  name: z.string().min(1),
+  name: RepoIdentifierPartSchema,
   owner: z.object({
-    login: z.string().min(1),
+    login: RepoIdentifierPartSchema,
   }),
 });
 
@@ -27,7 +28,7 @@ const PullRequestWebhookPayloadSchema = z.object({
     state: z.string().min(1),
     merged: z.boolean().nullable().optional(),
     merged_at: z.string().nullable().optional(),
-    html_url: z.string().min(1),
+    html_url: HttpUrlSchema,
     body: z.string().nullable().optional(),
     head: z.object({
       sha: z.string().min(1),
@@ -133,13 +134,6 @@ function hexToBytes(hex: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-function jsonResponse(body: unknown, status: number): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json; charset=utf-8" },
-  });
-}
-
 function boundText(value: string | null | undefined): string | null {
   if (value === null || value === undefined) {
     return null;
@@ -149,14 +143,15 @@ function boundText(value: string | null | undefined): string | null {
     : value;
 }
 
-function parseWebhookQueueMessage(
-  eventType: string,
-  deliveryId: string,
-  rawPayload: unknown
-): GitHubQueueMessage | null {
-  switch (eventType) {
+function parseWebhookQueueMessage(opts: {
+  projectId: string;
+  eventType: string;
+  deliveryId: string;
+  rawPayload: unknown;
+}): VcsQueueMessage | null {
+  switch (opts.eventType) {
     case "pull_request": {
-      const parsed = PullRequestWebhookPayloadSchema.parse(rawPayload);
+      const parsed = PullRequestWebhookPayloadSchema.parse(opts.rawPayload);
       const merged = Boolean(parsed.pull_request.merged);
       const prState: "open" | "closed" | "merged" =
         parsed.action === "closed" && merged
@@ -166,7 +161,9 @@ function parseWebhookQueueMessage(
             : "open";
       return {
         kind: "pull_request_event",
-        deliveryId,
+        projectId: opts.projectId,
+        provider: "github",
+        deliveryId: opts.deliveryId,
         installationId: parsed.installation?.id ?? 0,
         owner: parsed.repository.owner.login,
         repo: parsed.repository.name,
@@ -183,10 +180,12 @@ function parseWebhookQueueMessage(
     }
 
     case "check_run": {
-      const parsed = CheckRunWebhookPayloadSchema.parse(rawPayload);
+      const parsed = CheckRunWebhookPayloadSchema.parse(opts.rawPayload);
       return {
         kind: "check_run_event",
-        deliveryId,
+        projectId: opts.projectId,
+        provider: "github",
+        deliveryId: opts.deliveryId,
         installationId: parsed.installation?.id ?? 0,
         owner: parsed.repository.owner.login,
         repo: parsed.repository.name,
@@ -201,10 +200,12 @@ function parseWebhookQueueMessage(
     }
 
     case "check_suite": {
-      const parsed = CheckSuiteWebhookPayloadSchema.parse(rawPayload);
+      const parsed = CheckSuiteWebhookPayloadSchema.parse(opts.rawPayload);
       return {
         kind: "check_suite_event",
-        deliveryId,
+        projectId: opts.projectId,
+        provider: "github",
+        deliveryId: opts.deliveryId,
         installationId: parsed.installation?.id ?? 0,
         owner: parsed.repository.owner.login,
         repo: parsed.repository.name,
@@ -218,10 +219,12 @@ function parseWebhookQueueMessage(
     }
 
     case "pull_request_review": {
-      const parsed = PullRequestReviewWebhookPayloadSchema.parse(rawPayload);
+      const parsed = PullRequestReviewWebhookPayloadSchema.parse(opts.rawPayload);
       return {
         kind: "pull_request_review_event",
-        deliveryId,
+        projectId: opts.projectId,
+        provider: "github",
+        deliveryId: opts.deliveryId,
         installationId: parsed.installation?.id ?? 0,
         owner: parsed.repository.owner.login,
         repo: parsed.repository.name,
@@ -235,13 +238,15 @@ function parseWebhookQueueMessage(
     }
 
     case "issue_comment": {
-      const parsed = IssueCommentWebhookPayloadSchema.parse(rawPayload);
+      const parsed = IssueCommentWebhookPayloadSchema.parse(opts.rawPayload);
       if (!parsed.issue.pull_request) {
         return null;
       }
       return {
         kind: "issue_comment_event",
-        deliveryId,
+        projectId: opts.projectId,
+        provider: "github",
+        deliveryId: opts.deliveryId,
         installationId: parsed.installation?.id ?? 0,
         owner: parsed.repository.owner.login,
         repo: parsed.repository.name,
@@ -253,7 +258,7 @@ function parseWebhookQueueMessage(
     }
 
     default: {
-      GenericJsonObjectSchema.parse(rawPayload);
+      GenericJsonObjectSchema.parse(opts.rawPayload);
       return null;
     }
   }
@@ -287,102 +292,80 @@ export async function verifyGitHubSignature(
   return crypto.subtle.verify("HMAC", key, signatureBytes, rawBody);
 }
 
-/** Handles `POST /webhooks/github`: signature check, Zod boundary parse, D1 dedup, and queue publish. */
-export async function handleGitHubWebhook(request: Request, env: Env): Promise<Response> {
-  const rawBody = await request.arrayBuffer();
-  const webhookSecret = env.GITHUB_WEBHOOK_SECRET?.trim();
-  const signatureHeader = request.headers.get("X-Hub-Signature-256");
-
+/** Verifies a GitHub webhook signature and parses supported events into a normalized queue message. */
+export async function verifyAndParseGitHubWebhook(opts: {
+  request: Request;
+  rawBody: ArrayBuffer;
+  projectId: string;
+  integration: Extract<ResolvedProjectVcsConfig, { provider: "github" }>;
+}): Promise<VcsWebhookVerifyResult> {
+  const webhookSecret = opts.integration.secrets.webhookSecret?.trim();
   if (!webhookSecret) {
-    return jsonResponse(
-      { error: { code: "UNAUTHORIZED", message: "Webhook secret is not configured" } },
-      401
-    );
+    return {
+      ok: false,
+      status: 401,
+      code: "UNAUTHORIZED",
+      message: "Webhook secret is not configured for this project",
+    };
   }
 
-  const validSignature = await verifyGitHubSignature(rawBody, signatureHeader, webhookSecret);
+  const signatureHeader = opts.request.headers.get("X-Hub-Signature-256");
+  const validSignature = await verifyGitHubSignature(opts.rawBody, signatureHeader, webhookSecret);
   if (!validSignature) {
-    return jsonResponse(
-      { error: { code: "UNAUTHORIZED", message: "Invalid webhook signature" } },
-      401
-    );
+    return {
+      ok: false,
+      status: 401,
+      code: "UNAUTHORIZED",
+      message: "Invalid webhook signature",
+    };
   }
 
-  const deliveryId = request.headers.get("X-GitHub-Delivery")?.trim();
-  const eventType = request.headers.get("X-GitHub-Event")?.trim();
+  const deliveryId = opts.request.headers.get("X-GitHub-Delivery")?.trim();
+  const eventType = opts.request.headers.get("X-GitHub-Event")?.trim();
   if (!deliveryId || !eventType) {
-    return jsonResponse(
-      {
-        error: {
-          code: "BAD_REQUEST",
-          message: "Missing X-GitHub-Delivery or X-GitHub-Event header",
-        },
-      },
-      400
-    );
+    return {
+      ok: false,
+      status: 400,
+      code: "BAD_REQUEST",
+      message: "Missing X-GitHub-Delivery or X-GitHub-Event header",
+    };
   }
 
   let parsedJson: unknown;
   try {
-    parsedJson = JSON.parse(TEXT_DECODER.decode(rawBody));
+    parsedJson = JSON.parse(TEXT_DECODER.decode(opts.rawBody));
   } catch {
-    return jsonResponse(
-      { error: { code: "BAD_REQUEST", message: "Webhook body must be valid JSON" } },
-      400
-    );
+    return {
+      ok: false,
+      status: 400,
+      code: "BAD_REQUEST",
+      message: "Webhook body must be valid JSON",
+    };
   }
 
-  let queueMessage: GitHubQueueMessage | null;
   try {
-    queueMessage = parseWebhookQueueMessage(eventType, deliveryId, parsedJson);
+    const message = parseWebhookQueueMessage({
+      projectId: opts.projectId,
+      eventType,
+      deliveryId,
+      rawPayload: parsedJson,
+    });
+    return {
+      ok: true,
+      deliveryId,
+      eventType,
+      message,
+    };
   } catch (error) {
     if (error instanceof ZodError) {
-      return jsonResponse(
-        {
-          error: {
-            code: "BAD_REQUEST",
-            message: "Webhook payload validation failed",
-            issues: error.issues,
-          },
-        },
-        400
-      );
+      return {
+        ok: false,
+        status: 400,
+        code: "BAD_REQUEST",
+        message: "Webhook payload validation failed",
+        issues: error.issues,
+      };
     }
     throw error;
   }
-
-  const receivedAt = new Date().toISOString();
-  const insertResult = await env.DB.prepare(
-    "INSERT OR IGNORE INTO github_webhook_deliveries (delivery_id, event_type, received_at) VALUES (?, ?, ?)"
-  )
-    .bind(deliveryId, eventType, receivedAt)
-    .run();
-
-  if ((insertResult.meta.changes ?? 0) === 0) {
-    logInfo("github_webhook_duplicate", { deliveryId, eventType });
-    return jsonResponse({ ok: true, duplicate: true }, 200);
-  }
-
-  if (!queueMessage) {
-    logInfo("github_webhook_ignored", { deliveryId, eventType });
-    return jsonResponse({ ok: true, accepted: false, ignored: true, deliveryId }, 200);
-  }
-
-  try {
-    await env.GITHUB_EVENTS_QUEUE.send(queueMessage);
-  } catch (error) {
-    await env.DB.prepare("DELETE FROM github_webhook_deliveries WHERE delivery_id = ?")
-      .bind(deliveryId)
-      .run();
-    logError("github_webhook_enqueue_failed", { deliveryId, eventType, error });
-    throw error;
-  }
-
-  logInfo("github_webhook_accepted", {
-    deliveryId,
-    eventType,
-    kind: queueMessage.kind,
-  });
-
-  return jsonResponse({ ok: true, accepted: true, deliveryId }, 202);
 }

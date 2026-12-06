@@ -954,6 +954,20 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
   }
 
   async registerWorkItem(input: RegisterWorkItemInput): Promise<WorkItemRecord> {
+    if (input.targetRepoId !== null && input.targetRepoId !== undefined) {
+      const repoRow = await this.env.DB.prepare(
+        "SELECT id FROM project_repositories WHERE id = ? AND project_id = ? LIMIT 1"
+      )
+        .bind(input.targetRepoId, input.projectId)
+        .first();
+      if (!repoRow) {
+        throw new DomainError(
+          "BAD_REQUEST",
+          `Target repository '${input.targetRepoId}' does not belong to project '${input.projectId}'`
+        );
+      }
+    }
+
     const id = input.id ?? generateUlid();
     const nowIso = new Date().toISOString();
     const priority = input.priority ?? 2;
@@ -2232,6 +2246,20 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     if (!preSnap.can(submitPreEvent)) {
       const rejection = explainTransitionRejection(preSnap, submitPreEvent);
       throw new DomainError(rejection.code, rejection.message);
+    }
+
+    if (input.pullRequest) {
+      const prRepoRow = await this.env.DB.prepare(
+        "SELECT id FROM project_repositories WHERE id = ? AND project_id = ? LIMIT 1"
+      )
+        .bind(input.pullRequest.repoId, preRow.project_id)
+        .first();
+      if (!prRepoRow) {
+        throw new DomainError(
+          "BAD_REQUEST",
+          `Pull request repository '${input.pullRequest.repoId}' does not belong to project '${preRow.project_id}'`
+        );
+      }
     }
 
     const combinedFiles = Array.from(

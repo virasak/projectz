@@ -7,7 +7,12 @@ import {
   AuthenticatedActorSchema,
   BOARD_EVENT_KINDS,
   BoardEventSchema,
+  createProjectRepository,
+  deleteProjectRepository,
+  fetchProjectVcsSettings,
   getTrustBoundaryMatches,
+  updateProjectRepository,
+  updateProjectVcsSettings,
   updateWorkItem,
   WorkItemDetailSchema,
   WorkItemRecordSchema,
@@ -18,7 +23,9 @@ import {
   type ProjectRecord,
   type ProjectRepositoryRecord,
   type ProjectTelemetry,
+  type ProjectVcsSettings,
   type UpdateWorkItemPayload,
+  type VcsProviderMetadata,
   type VerificationPacket,
   type WorkItemBudget,
   type WorkItemDetail,
@@ -26,6 +33,7 @@ import {
 } from "../web/src/api";
 import type { WorkItemStatus } from "../src/domain/types";
 import { MarkdownView } from "../web/src/components/MarkdownView";
+import { buildVcsSyncKey, ProjectSettingsView } from "../web/src/views/ProjectSettingsView";
 import { copyTextToClipboard } from "../web/src/lib/clipboard";
 import {
   ticketPageMachine,
@@ -49,6 +57,7 @@ import {
   buildTicketPermalink,
   buildWorkspaceUrl,
   isPlainLeftClick,
+  isSafeHttpUrl,
   parseLocation,
 } from "../web/src/router";
 
@@ -138,18 +147,50 @@ function makeActorUser(): AuthenticatedActor {
   };
 }
 
+function makeVcsProviders(): VcsProviderMetadata[] {
+  return [
+    {
+      id: "none",
+      displayName: "None (Disabled)",
+      description: "Disable external VCS webhook ingestion.",
+      supportsWebhooks: false,
+      supportsPrComments: false,
+      supportsAutoMerge: false,
+    },
+    {
+      id: "github",
+      displayName: "GitHub",
+      description: "Receive GitHub webhooks and post PR comments.",
+      supportsWebhooks: true,
+      supportsPrComments: true,
+      supportsAutoMerge: true,
+    },
+  ];
+}
+
 function makeProjectData(project: ProjectRecord, items: WorkItemRecord[] = []): ProjectDataOutput {
   const repositories: ProjectRepositoryRecord[] = [
     {
       id: "repo-1",
       projectId: project.id,
-      githubOwner: "acme",
-      githubRepo: "projectz",
+      provider: "github",
+      owner: "acme",
+      repo: "projectz",
       defaultBranch: "main",
       installationId: 101,
       autoMergeEnabled: false,
     },
   ];
+  const vcsProviders = makeVcsProviders();
+  const vcsSettings: ProjectVcsSettings = {
+    projectId: project.id,
+    provider: "none",
+    enabled: false,
+    webhookUrl: null,
+    config: {},
+    secretsStatus: {},
+    updatedAt: null,
+  };
   const countsByStatus = emptyStatusCounts({ ready: items.length });
   const board: ProjectBoard = { project, items, countsByStatus };
   const dag: ProjectDag = {
@@ -185,7 +226,7 @@ function makeProjectData(project: ProjectRecord, items: WorkItemRecord[] = []): 
       costUsdUsed: 0,
     },
   };
-  return { repositories, board, dag, inbox, telemetry };
+  return { repositories, vcsSettings, vcsProviders, board, dag, inbox, telemetry };
 }
 
 function makeWorkItemDetail(overrides?: Partial<WorkItemDetail>): WorkItemDetail {
@@ -258,6 +299,8 @@ describe("workspaceMachine", () => {
     expect(snapshot.context.projects).toEqual([proj1, proj2]);
     expect(snapshot.context.selectedProjectId).toBe(proj1.id);
     expect(snapshot.context.repositories).toHaveLength(1);
+    expect(snapshot.context.vcsSettings?.provider).toBe("none");
+    expect(snapshot.context.vcsProviders).toHaveLength(2);
     expect(snapshot.context.board?.items).toEqual([item1]);
     expect(snapshot.context.dag?.nodes).toHaveLength(1);
     expect(snapshot.context.inbox?.projectId).toBe(proj1.id);
@@ -493,6 +536,19 @@ describe("workspaceMachine", () => {
     );
     expect(fallbackSnap.context.activeTab).toBe("board");
     expect(fallbackSnap.context.selectedProjectId).toBe(proj1.id);
+
+    const settingsActor = createActor(makeTestMachine(), {
+      input: { initialTab: "settings", initialProjectKey: "CORE" },
+    }).start();
+    const settingsSnap = await waitFor(settingsActor, (s) =>
+      s.matches({ workspace: { ready: "idle" } })
+    );
+    expect(settingsSnap.context.activeTab).toBe("settings");
+    expect(settingsSnap.context.vcsSettings?.projectId).toBe(proj1.id);
+
+    settingsActor.send({ type: "SELECT_PROJECT", projectId: null });
+    expect(settingsActor.getSnapshot().context.vcsSettings).toBeNull();
+    expect(settingsActor.getSnapshot().context.vcsProviders).toEqual([]);
   });
 });
 
@@ -697,6 +753,11 @@ describe("router", () => {
       projectKey: "CORE",
       tab: "dag",
     });
+    expect(parseLocation("/", "?project=CORE&tab=settings")).toEqual({
+      kind: "workspace",
+      projectKey: "CORE",
+      tab: "settings",
+    });
     expect(parseLocation("/", "?project=&tab=invalid")).toEqual({
       kind: "workspace",
       projectKey: null,
@@ -710,6 +771,9 @@ describe("router", () => {
     expect(buildTicketPermalink("CORE-1", "")).toBe("/tickets/CORE-1");
     expect(buildWorkspaceUrl({ projectKey: "CORE", tab: "inbox" })).toBe(
       "/?project=CORE&tab=inbox"
+    );
+    expect(buildWorkspaceUrl({ projectKey: "CORE", tab: "settings" })).toBe(
+      "/?project=CORE&tab=settings"
     );
     expect(buildWorkspaceUrl({ projectKey: "  ", tab: null })).toBe("/");
 
@@ -878,6 +942,222 @@ describe("api extensions", () => {
     expect(
       getTrustBoundaryMatches(["./src\\auth\\jwt.ts", "web/src/App.tsx"], ["src/auth/**"])
     ).toEqual(["src/auth/jwt.ts"]);
+  });
+
+  it("parses and calls VCS settings and repository CRUD endpoints", async () => {
+    const githubVcs: ProjectVcsSettings = {
+      projectId: "proj-1",
+      provider: "github",
+      enabled: true,
+      webhookUrl: "/webhooks/projects/proj-1/github",
+      config: {
+        apiBaseUrl: "https://api.github.com",
+        appId: "42",
+        defaultInstallationId: 99,
+      },
+      secretsStatus: {
+        hasPrivateKey: true,
+        hasWebhookSecret: true,
+      },
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const providers = makeVcsProviders();
+    const repo: ProjectRepositoryRecord = {
+      id: "repo-1",
+      projectId: "proj-1",
+      provider: "github",
+      owner: "acme",
+      repo: "projectz",
+      defaultBranch: "main",
+      installationId: 99,
+      autoMergeEnabled: true,
+    };
+
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ vcs: githubVcs, providers }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ vcs: githubVcs, providers }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ repository: repo }), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ repository: { ...repo, autoMergeEnabled: false } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ deleted: true, repoId: "repo-1" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+
+    const fetched = await fetchProjectVcsSettings("proj-1");
+    expect(fetched.vcs).toEqual(githubVcs);
+    expect(fetched.providers).toHaveLength(2);
+
+    const updated = await updateProjectVcsSettings("proj-1", {
+      provider: "github",
+      enabled: true,
+      config: { appId: "42", defaultInstallationId: 99 },
+    });
+    expect(updated.vcs.provider).toBe("github");
+
+    const createdRepo = await createProjectRepository("proj-1", {
+      provider: "github",
+      owner: "acme",
+      repo: "projectz",
+      defaultBranch: "main",
+      installationId: 99,
+      autoMergeEnabled: true,
+    });
+    expect(createdRepo.owner).toBe("acme");
+
+    const patchedRepo = await updateProjectRepository("proj-1", "repo-1", {
+      autoMergeEnabled: false,
+    });
+    expect(patchedRepo.autoMergeEnabled).toBe(false);
+
+    const deleted = await deleteProjectRepository("proj-1", "repo-1");
+    expect(deleted).toEqual({ deleted: true, repoId: "repo-1" });
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
+});
+
+describe("ProjectSettingsView", () => {
+  it("renders VCS configuration controls, webhook copy live region, and connected repositories table", () => {
+    const project = makeProject();
+    const vcsSettings: ProjectVcsSettings = {
+      projectId: project.id,
+      provider: "github",
+      enabled: true,
+      webhookUrl: "https://pm.example.com/webhooks/projects/proj-1/github",
+      config: {
+        apiBaseUrl: "https://api.github.com",
+        appId: "42",
+        defaultInstallationId: 99,
+      },
+      secretsStatus: {
+        hasPrivateKey: true,
+        hasWebhookSecret: true,
+      },
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const repositories: ProjectRepositoryRecord[] = [
+      {
+        id: "repo-1",
+        projectId: project.id,
+        provider: "github",
+        owner: "acme",
+        repo: "projectz",
+        defaultBranch: "main",
+        installationId: 99,
+        autoMergeEnabled: true,
+      },
+    ];
+
+    const html = renderToStaticMarkup(
+      createElement(ProjectSettingsView, {
+        project,
+        vcsSettings,
+        vcsProviders: makeVcsProviders(),
+        repositories,
+        onMutated: () => {},
+      })
+    );
+
+    expect(html).toContain("VCS Provider Configuration");
+    expect(html).toContain("Copy Webhook URL");
+    expect(html).toContain('role="status"');
+    expect(html).toContain("https://pm.example.com/webhooks/projects/proj-1/github");
+    expect(html).toContain("Clear stored webhook secret");
+    expect(html).toContain("Clear stored private key");
+    expect(html).toContain("acme/projectz");
+    expect(html).toContain("Save VCS Settings");
+    expect(html).toContain("Add Repository");
+    expect(html).toContain('aria-label="Show webhook secret"');
+    expect(html).not.toMatch(/<button[^>]*Show webhook secret[^>]*aria-pressed/);
+    expect(html).not.toMatch(/<button[^>]*aria-pressed[^>]*Show webhook secret/);
+    expect(html).toContain('aria-pressed="true" aria-label="Auto-merge for acme/projectz"');
+    expect(html).not.toContain("permanently clears stored configuration and encrypted secrets");
+
+    const disabledRepoHtml = renderToStaticMarkup(
+      createElement(ProjectSettingsView, {
+        project,
+        vcsSettings,
+        vcsProviders: makeVcsProviders(),
+        repositories: repositories.map((repo) => ({ ...repo, autoMergeEnabled: false })),
+        onMutated: () => {},
+      })
+    );
+    expect(disabledRepoHtml).toContain(
+      'aria-pressed="false" aria-label="Auto-merge for acme/projectz"'
+    );
+
+    const disableWarningHtml = renderToStaticMarkup(
+      createElement(ProjectSettingsView, {
+        project,
+        vcsSettings,
+        vcsProviders: makeVcsProviders(),
+        repositories,
+        onMutated: () => {},
+        initialSelectedProvider: "none",
+      })
+    );
+    expect(disableWarningHtml).toContain("permanently clears stored configuration and encrypted secrets");
+    expect(disableWarningHtml).toContain('data-tone="warning"');
+  });
+
+  it("keeps buildVcsSyncKey stable across cloned settings objects and validates safe PR URLs", () => {
+    const baseSettings: ProjectVcsSettings = {
+      projectId: "proj-1",
+      provider: "github",
+      enabled: true,
+      webhookUrl: "https://pm.example.com/webhooks/projects/proj-1/github",
+      config: {
+        apiBaseUrl: "https://api.github.com",
+        appId: "42",
+        defaultInstallationId: 99,
+      },
+      secretsStatus: {
+        hasPrivateKey: true,
+        hasWebhookSecret: false,
+      },
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const clonedSettings: ProjectVcsSettings = {
+      ...baseSettings,
+      config: { ...baseSettings.config },
+      secretsStatus: { ...baseSettings.secretsStatus },
+    };
+
+    expect(buildVcsSyncKey("proj-1", baseSettings)).toBe(buildVcsSyncKey("proj-1", clonedSettings));
+    expect(
+      buildVcsSyncKey("proj-1", {
+        ...baseSettings,
+        config: { ...baseSettings.config, appId: "43" },
+      })
+    ).not.toBe(buildVcsSyncKey("proj-1", baseSettings));
+
+    expect(isSafeHttpUrl("https://github.com/acme/projectz/pull/1")).toBe(true);
+    expect(isSafeHttpUrl("http://localhost:8787/pull/1")).toBe(true);
+    expect(isSafeHttpUrl("javascript:alert(1)")).toBe(false);
+    expect(isSafeHttpUrl("data:text/html,<script>alert(1)</script>")).toBe(false);
+    expect(isSafeHttpUrl("/relative/path")).toBe(false);
   });
 });
 

@@ -18,6 +18,7 @@ import {
   fetchProjectRepositories,
   fetchProjects,
   fetchProjectTelemetry,
+  fetchProjectVcsSettings,
   triggerDevSeed,
   type AuthenticatedActor,
   type BoardEvent,
@@ -27,12 +28,14 @@ import {
   type ProjectRecord,
   type ProjectRepositoryRecord,
   type ProjectTelemetry,
+  type ProjectVcsSettings,
   type SocketStatus,
+  type VcsProviderMetadata,
 } from "../api";
 
 export type { SocketStatus };
 
-export type ActiveTab = "board" | "dag" | "inbox" | "telemetry";
+export type ActiveTab = "board" | "dag" | "inbox" | "telemetry" | "settings";
 
 export interface WorkspaceBanner {
   tone: "info" | "success" | "error";
@@ -52,6 +55,8 @@ export interface WorkspaceMachineContext {
   initialProjectKey?: string | null;
   activeTab: ActiveTab;
   repositories: ProjectRepositoryRecord[];
+  vcsSettings: ProjectVcsSettings | null;
+  vcsProviders: VcsProviderMetadata[];
   board: ProjectBoard | null;
   dag: ProjectDag | null;
   inbox: ProjectInbox | null;
@@ -92,6 +97,8 @@ export interface BootWorkspaceOutput {
 
 export interface ProjectDataOutput {
   repositories: ProjectRepositoryRecord[];
+  vcsSettings: ProjectVcsSettings | null;
+  vcsProviders: VcsProviderMetadata[];
   board: ProjectBoard;
   dag: ProjectDag;
   inbox: ProjectInbox;
@@ -135,7 +142,8 @@ function readWorkspaceInput(input: unknown): WorkspaceMachineInput {
     (input.initialTab === "board" ||
       input.initialTab === "dag" ||
       input.initialTab === "inbox" ||
-      input.initialTab === "telemetry")
+      input.initialTab === "telemetry" ||
+      input.initialTab === "settings")
       ? input.initialTab
       : undefined;
   const initialProjectKey =
@@ -203,14 +211,23 @@ const workspaceSetup = setup({
     }),
     loadProjectData: fromPromise(
       async ({ input }: { input: { projectId: string } }): Promise<ProjectDataOutput> => {
-        const [repositories, board, dag, inbox, telemetry] = await Promise.all([
+        const [repositories, board, dag, inbox, telemetry, vcsRes] = await Promise.all([
           fetchProjectRepositories(input.projectId),
           fetchProjectBoard(input.projectId),
           fetchProjectDag(input.projectId),
           fetchProjectInbox(input.projectId),
           fetchProjectTelemetry(input.projectId),
+          fetchProjectVcsSettings(input.projectId),
         ]);
-        return { repositories, board, dag, inbox, telemetry };
+        return {
+          repositories,
+          vcsSettings: vcsRes.vcs,
+          vcsProviders: vcsRes.providers,
+          board,
+          dag,
+          inbox,
+          telemetry,
+        };
       }
     ),
     seedDemoProject: fromPromise(async (): Promise<SeedDemoOutput> => {
@@ -315,6 +332,8 @@ const rawWorkspaceMachine = workspaceSetup.createMachine({
       initialProjectKey: parsedInput.initialProjectKey ?? null,
       activeTab: parsedInput.initialTab ?? "board",
       repositories: [],
+      vcsSettings: null,
+      vcsProviders: [],
       board: null,
       dag: null,
       inbox: null,
@@ -419,6 +438,8 @@ const rawWorkspaceMachine = workspaceSetup.createMachine({
                     ...(changed
                       ? {
                           repositories: [],
+                          vcsSettings: null,
+                          vcsProviders: [],
                           board: null,
                           dag: null,
                           inbox: null,
@@ -433,6 +454,8 @@ const rawWorkspaceMachine = workspaceSetup.createMachine({
                 actions: assign({
                   selectedProjectId: null,
                   repositories: [],
+                  vcsSettings: null,
+                  vcsProviders: [],
                   board: null,
                   dag: null,
                   inbox: null,
@@ -525,6 +548,8 @@ const rawWorkspaceMachine = workspaceSetup.createMachine({
                   target: "idle",
                   actions: assign(({ context, event }) => ({
                     repositories: event.output.repositories,
+                    vcsSettings: event.output.vcsSettings,
+                    vcsProviders: event.output.vcsProviders,
                     board: event.output.board,
                     dag: event.output.dag,
                     inbox: event.output.inbox,

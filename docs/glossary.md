@@ -6,7 +6,7 @@ Each entry states what the term means in the system and, where relevant, the exa
 
 ## Core planning terms
 
-- **Project (`projects`).** Top-level logical workspace identified by a ULID (`id`) and a short uppercase `key` such as `CORE`. A single project can link multiple GitHub repositories via `project_repositories`.
+- **Project (`projects`).** Top-level logical workspace identified by a ULID (`id`) and a short uppercase `key` such as `CORE`. A single project links repositories via `ProjectRepository` (`project_repositories`) and configures its VCS provider credentials via `ProjectVcsIntegration` (`project_vcs_integrations`).
 - **Work item (`work_items`).** The unit of tracked work replacing a GitHub Issue or Project item. Every work item belongs to one project and carries a specification (`specMarkdown`), `acceptanceCriteria`, status, priority, optional dependency edges, and a budget.
 - **Item key (`itemKey`).** Monotonic human-readable identifier formatted as `<PROJECT_KEY>-<N>`, such as `CORE-1` or `CORE-142`. Coding agents should include `Work-Item: <ITEM_KEY>` in PR descriptions or use a `work/<ITEM_KEY>-*` branch name so GitHub webhooks link PRs automatically.
 - **Work item type (`WorkItemType`).** One of `epic`, `feature`, `bug`, `chore`, or `spike`. Only `epic` decomposition via `create_subtask` creates child items linked through `parentId`.
@@ -70,18 +70,20 @@ Transitions are enforced deterministically inside `ProjectCoordinatorDO`.
 | `builder_agent` | Coding agent claiming and implementing tasks | `tasks:read`, `tasks:claim`, `tasks:write`, `approvals:request` |
 | `reviewer_agent` | Independent review agent inspecting PRs | `tasks:read`, `reviews:write` |
 | `triage_agent` | Planning or decomposition agent splitting epics | `tasks:read`, `tasks:create` |
-| `system` | Internal automation (`github-webhook`, workflows) | Webhook reconciliation and internal transitions |
+| `system` | Internal automation (`<provider>-webhook`, `<provider>-ci`, `<provider>-reviewer`, workflows) | Webhook reconciliation and internal transitions |
 
 - **Authentication sources (`authSource`).** Requests resolve through `bearer` (`Authorization: Bearer <token>` hashed with SHA-256 and checked via `timingSafeEqualHex`), `cf_access` (`Cf-Access-Jwt-Assertion` verified against Cloudflare Access JWKS), or `dev_bypass` (active only when `DEV_BYPASS_AUTH=true`).
 - **Token scopes.** Fine-grained capabilities checked on REST and MCP endpoints: `tasks:read`, `tasks:claim`, `tasks:write`, `tasks:create`, `reviews:write`, `approvals:request`, and `*`.
 
-## GitHub and MCP protocol terms
+## VCS and MCP protocol terms
 
-- **Remote MCP server (`/mcp`).** Stateless Streamable HTTP Model Context Protocol handler built with `createMcpHandler` exposing 9 tools (`list_ready_tasks`, `get_task_context`, `claim_task`, `renew_lease`, `save_checkpoint`, `submit_for_review`, `record_review_finding`, `request_human_approval`, `create_subtask`).
+- **Remote MCP server (`/mcp`).** Stateless Streamable HTTP Model Context Protocol handler built with `createMcpHandler` exposing 18 tools (`list_ready_tasks`, `search_work_items`, `get_task_context`, `create_work_item`, `update_work_item`, `claim_task`, `renew_lease`, `save_checkpoint`, `pause_for_external`, `submit_for_review`, `record_review_finding`, `submit_review_verdict`, `request_human_approval`, `create_subtask`, `get_boot_report`, `poll_lane_events`, `send_role_message`, and `ack_role_message`).
 - **Context packing (`get_task_context`).** Builds a compact agent context bundle capped at `10,000` characters (~`2,500` tokens) containing spec, acceptance criteria, latest 3 checkpoints, dependency summaries, PR status, unresolved findings, and R2 URIs.
+- **Project repository (`ProjectRepository` / `project_repositories`).** Connected repository registered under a project with `provider`, `owner`, `repo`, `defaultBranch`, `installationId`, and `autoMergeEnabled`.
+- **Project VCS integration (`ProjectVcsIntegration` / `project_vcs_integrations`).** Per-project VCS configuration selecting `provider` (`none` or `github`), `enabled` flag, non-secret `config_json`, and AES-256-GCM encrypted `secrets_json` (protected by `SETTINGS_ENCRYPTION_KEY`), paired with a project-scoped webhook URL (`/webhooks/projects/:projectId/:provider`).
 - **Pull request link (`pull_request_links`).** Bridges a work item to a GitHub PR by `(repoId, prNumber)` alongside `branchName`, `headSha`, `prState`, `ciStatus`, and `verificationR2Key`.
-- **Webhook delivery deduplication (`github_webhook_deliveries`).** Records each `X-GitHub-Delivery` UUID using `INSERT OR IGNORE` after raw-body `X-Hub-Signature-256` verification so duplicate webhook deliveries return `200` without spawning duplicate workflows.
-- **`PrReconciliationWorkflow`.** Durable Cloudflare Workflow consumed from `GITHUB_EVENTS_QUEUE` that reconciles `pull_request`, `check_suite`, `check_run`, `pull_request_review`, and `issue_comment` events.
+- **Webhook delivery deduplication (`vcs_webhook_deliveries`).** Records each delivery ID keyed by `(project_id, provider, delivery_id)` using `INSERT OR IGNORE` after per-project signature verification on `POST /webhooks/projects/:projectId/:provider` so duplicate webhook deliveries return `200` without spawning duplicate workflows.
+- **`PrReconciliationWorkflow`.** Durable Cloudflare Workflow consumed from `VCS_EVENTS_QUEUE` that reconciles `pull_request`, `check_suite`, `check_run`, `pull_request_review`, and `issue_comment` events.
 - **Safe auto-merge.** Optional per-repository setting (`autoMergeEnabled`) that calls GitHub GraphQL `enablePullRequestAutoMerge` only when `ciStatus === "success"`, the item is `in_review`, and zero `approval_gates` remain `pending`. Never bypasses GitHub branch protection.
 
 ## Domain error codes and agent recovery

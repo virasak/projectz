@@ -14,6 +14,7 @@ export default defineConfig(async () => {
           bindings: {
             TEST_MIGRATIONS: migrations,
             DEV_BYPASS_AUTH: "true",
+            SETTINGS_ENCRYPTION_KEY: "test-settings-encryption-key-32bytes!",
           },
         },
       }),

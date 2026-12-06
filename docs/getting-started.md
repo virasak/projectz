@@ -50,12 +50,13 @@ For shared vocabulary and state-machine rules, see the [Glossary of terms](gloss
 
 ## Explore the human oversight UI
 
-Open `http://localhost:8787` in your browser to switch across the four operational views.
+Open `http://localhost:8787` in your browser to switch across the five operational views.
 
 - **Execution Board.** Displays Kanban columns synchronized over `/ws/projects/:projectId`, work-item inspection drawers with checkpoints and verification packets, and the **+ New Work Item** dialog.
 - **Dependency DAG.** Visualizes upstream and downstream blocking edges, highlights the critical path, displays `Unlocks N` impact badges, and lets operators add or remove edges.
 - **Approval Inbox.** Lists pending `trust_boundary`, `budget_override`, `production_action`, and `pr_merge` gates alongside `quarantined` items waiting for a human budget reset.
 - **Telemetry & Budget.** Tracks per-project and per-actor turn consumption and USD spend against each item's `WorkItemBudget` limits.
+- **Settings.** Configures the project's VCS integration (provider selection, webhook secret, GitHub App credentials) and manages connected repositories (`owner`, `repo`, `defaultBranch`, `installationId`, `autoMergeEnabled`).
 
 ## Create a project, repository, and work item
 
@@ -88,17 +89,40 @@ To set up a workspace from scratch via the REST API, create a project, attach a 
    curl -X POST http://localhost:8787/api/v1/projects/<PROJECT_ID>/repositories \
      -H "Content-Type: application/json" \
      -d '{
-       "githubOwner": "your-org",
-       "githubRepo": "your-repo",
+       "provider": "github",
+       "owner": "your-org",
+       "repo": "your-repo",
        "defaultBranch": "main",
        "installationId": 123456,
        "autoMergeEnabled": false
      }'
    ```
 
-   Save `repository.id` as `<REPO_ID>`.
+   Save `repository.id` as `<REPO_ID>`. You can also manage connected repositories in the **Settings** tab or update them via `PATCH` and `DELETE /api/v1/projects/<PROJECT_ID>/repositories/<REPO_ID>`.
 
-3. Create a ready work item linked to that repository.
+3. Optionally configure per-project GitHub VCS settings (for webhook verification and outbound PR comments/auto-merge) via the **Settings** tab or `PUT /api/v1/projects/<PROJECT_ID>/vcs`.
+
+   ```bash
+   curl -X PUT http://localhost:8787/api/v1/projects/<PROJECT_ID>/vcs \
+     -H "Content-Type: application/json" \
+     -d '{
+       "provider": "github",
+       "enabled": true,
+       "config": {
+         "apiBaseUrl": "https://api.github.com",
+         "appId": "123456",
+         "defaultInstallationId": 123456
+       },
+       "secrets": {
+         "webhookSecret": "your-webhook-secret",
+         "privateKeyPem": "-----BEGIN PRIVATE KEY-----\n..."
+       }
+     }'
+   ```
+
+   The response returns the project's webhook ingress URL at `/webhooks/projects/<PROJECT_ID>/github` alongside `secretsStatus` boolean flags.
+
+4. Create a ready work item linked to that repository.
 
    ```bash
    curl -X POST http://localhost:8787/api/v1/projects/<PROJECT_ID>/work-items \
@@ -206,7 +230,7 @@ To run the four `projectz` workflow skills in Antigravity, Claude Code, Codex, o
    - **Metadata.** Read-only.
    - **Issues and Projects.** No access.
 
-2. Set the GitHub App webhook URL to `https://<worker-domain>/webhooks/github`, configure a strong webhook secret, and subscribe to `pull_request`, `check_suite`, `check_run`, `pull_request_review`, and `issue_comment`.
+2. Point the GitHub App webhook URL for a project at `https://<worker-domain>/webhooks/projects/<PROJECT_ID>/github` (copied from the **Settings** tab or `GET /api/v1/projects/<PROJECT_ID>/vcs`), configure a strong webhook secret, and subscribe to `pull_request`, `check_suite`, `check_run`, `pull_request_review`, and `issue_comment`.
 
 3. Provision the required Cloudflare resources and paste the resulting `database_id` into `wrangler.jsonc`.
 
@@ -217,16 +241,16 @@ To run the four `projectz` workflow skills in Antigravity, Claude Code, Codex, o
    npx wrangler queues create github-events-dlq
    ```
 
-4. Apply the D1 schema remotely and upload production secrets. Leave `DEV_BYPASS_AUTH` unset in production so all requests enforce Bearer tokens or Cloudflare Access JWTs (`Cf-Access-Jwt-Assertion`).
+4. Apply the D1 schema remotely and upload production secrets. Set `SETTINGS_ENCRYPTION_KEY` so the Worker can encrypt per-project VCS credentials in D1, and leave `DEV_BYPASS_AUTH` unset in production so all requests enforce Bearer tokens or Cloudflare Access JWTs (`Cf-Access-Jwt-Assertion`).
 
    ```bash
    npx wrangler d1 migrations apply agent-pm-db --remote
-   npx wrangler secret put GITHUB_WEBHOOK_SECRET
-   npx wrangler secret put GITHUB_APP_ID
-   npx wrangler secret put GITHUB_APP_PRIVATE_KEY
+   npx wrangler secret put SETTINGS_ENCRYPTION_KEY
    npx wrangler secret put CF_ACCESS_TEAM_DOMAIN
    npx wrangler secret put CF_ACCESS_AUD
    ```
+
+   Then configure each project's GitHub App ID, private key PEM, and webhook secret in the Web UI **Settings** tab or via `PUT /api/v1/projects/<PROJECT_ID>/vcs`.
 
    Optionally set `APP_BASE_URL`, `ALERT_WEBHOOK_URL`, and `READY_TASK_WEBHOOK_URL` as Worker variables or secrets for outbound PR verification links and event alerts.
 

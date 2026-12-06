@@ -183,7 +183,7 @@ export function NewWorkItemDialog({
     { value: NONE_REPO_VALUE, label: "None" },
     ...repositories.map((repo) => ({
       value: repo.id,
-      label: `${repo.githubOwner}/${repo.githubRepo}`,
+      label: `${repo.owner}/${repo.repo}`,
     })),
   ];
 

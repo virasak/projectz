@@ -8,7 +8,7 @@ For initial local setup and production deployment, see [Getting started](getting
 
 - **Deployed Worker origin** (`PM_BASE_URL`) returning HTTP `200` on `GET ${PM_BASE_URL}/api/v1/health`.
 - **CLI tools** `curl`, `jq`, and `node` installed locally.
-- **Authenticated `wrangler` CLI** only when bootstrapping the first `human` admin actor on a brand-new production database or updating `installation_id` later.
+- **Authenticated `wrangler` CLI** only when bootstrapping the first `human` admin actor on a brand-new production database.
 
 Set your target deployment URL and repository slug in your current shell before starting.
 
@@ -96,8 +96,9 @@ REPO_JSON=$(curl -fsS -X POST "${PM_BASE_URL}/api/v1/projects/${PROJECT_ID}/repo
   -H "Authorization: Bearer ${PM_ADMIN_TOKEN}" \
   -H "Content-Type: application/json" \
   -d '{
-    "githubOwner": "your-org",
-    "githubRepo": "my-app",
+    "provider": "github",
+    "owner": "your-org",
+    "repo": "my-app",
     "defaultBranch": "main",
     "installationId": 0,
     "autoMergeEnabled": false
@@ -107,12 +108,18 @@ echo "$REPO_JSON" | jq .
 export REPO_ID=$(echo "$REPO_JSON" | jq -er '.repository.id')
 ```
 
-After installing the GitHub App on the repository, update `installation_id` with its live numeric GitHub installation ID.
+After installing the GitHub App on the repository, update `installationId` (and optionally `defaultBranch` or `autoMergeEnabled`) via `PATCH /api/v1/projects/${PROJECT_ID}/repositories/${REPO_ID}` or in the **Settings** tab.
 
 ```bash
-CI=true npx wrangler d1 execute agent-pm-db --remote \
-  --command "UPDATE project_repositories SET installation_id = <GITHUB_INSTALLATION_ID> WHERE id = '${REPO_ID}';"
+curl -fsS -X PATCH "${PM_BASE_URL}/api/v1/projects/${PROJECT_ID}/repositories/${REPO_ID}" \
+  -H "Authorization: Bearer ${PM_ADMIN_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "installationId": <GITHUB_INSTALLATION_ID>
+  }' | jq .
 ```
+
+To enable webhook verification and PR tracking comments for the project, save the GitHub App credentials in the **Settings** tab or via `PUT /api/v1/projects/${PROJECT_ID}/vcs` (requires `SETTINGS_ENCRYPTION_KEY` in production Worker secrets), and point the GitHub App webhook URL to `${PM_BASE_URL}/webhooks/projects/${PROJECT_ID}/github`.
 
 ## Step 4. Provision scoped agent actors
 
@@ -296,5 +303,5 @@ curl -fsS -X POST "${PM_BASE_URL}/mcp" \
 ## Step 8. Post-onboarding checklist
 
 - **Human Web UI access.** Configure Cloudflare Access for the Worker hostname and upload `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` via `wrangler secret put` so engineers sign in to the board without Bearer tokens.
-- **GitHub App & webhooks.** Install a least-privilege GitHub App on the onboarded repository (`Contents` read, `Pull requests` read/write, `Checks` and `Commit statuses` read, `Metadata` read, zero access to GitHub Issues/Projects), subscribe `/webhooks/github` to `pull_request`, `check_suite`, `check_run`, `pull_request_review`, and `issue_comment`, upload `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, and `GITHUB_WEBHOOK_SECRET`, and replace placeholder `installationId: 0` in D1.
+- **GitHub App & per-project VCS webhooks.** Ensure `SETTINGS_ENCRYPTION_KEY` is uploaded via `wrangler secret put SETTINGS_ENCRYPTION_KEY`, install a least-privilege GitHub App on the onboarded repository (`Contents` read, `Pull requests` read/write, `Checks` and `Commit statuses` read, `Metadata` read, zero access to GitHub Issues/Projects), subscribe `${PM_BASE_URL}/webhooks/projects/${PROJECT_ID}/github` to `pull_request`, `check_suite`, `check_run`, `pull_request_review`, and `issue_comment`, save the App ID, private key PEM, and webhook secret in the **Settings** tab (or `PUT /api/v1/projects/${PROJECT_ID}/vcs`), and update placeholder `installationId: 0` via `PATCH /api/v1/projects/${PROJECT_ID}/repositories/${REPO_ID}` (or the **Settings** tab).
 - **Safe auto-merge.** Enable `autoMergeEnabled` on the repository only after verifying GitHub branch protection rules and pending `approval_gates` behavior in a test PR.

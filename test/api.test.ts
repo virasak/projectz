@@ -77,8 +77,21 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
     expect(repoRes.status).toBe(201);
     const { repository } = await parseJsonResponse(
       repoRes,
-      z.object({ repository: z.object({ id: z.string() }) })
+      z.object({
+        repository: z.object({
+          id: z.string(),
+          provider: z.literal("github"),
+          owner: z.string(),
+          repo: z.string(),
+          defaultBranch: z.string(),
+          installationId: z.number(),
+          autoMergeEnabled: z.boolean(),
+        }),
+      })
     );
+    expect(repository.provider).toBe("github");
+    expect(repository.owner).toBe("acme");
+    expect(repository.repo).toBe("api-repo");
 
     const actorRes = await SELF.fetch("https://example.com/api/v1/actors", {
       method: "POST",
@@ -585,8 +598,9 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
       z.object({
         repositories: z.array(
           z.object({
-            githubOwner: z.string(),
-            githubRepo: z.string(),
+            provider: z.string(),
+            owner: z.string(),
+            repo: z.string(),
             installationId: z.number(),
             autoMergeEnabled: z.boolean(),
           })
@@ -594,8 +608,9 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
       })
     );
     expect(reposBody.repositories).toHaveLength(1);
-    expect(reposBody.repositories[0]?.githubOwner).toBe("acme");
-    expect(reposBody.repositories[0]?.githubRepo).toBe("agent-pm");
+    expect(reposBody.repositories[0]?.provider).toBe("github");
+    expect(reposBody.repositories[0]?.owner).toBe("acme");
+    expect(reposBody.repositories[0]?.repo).toBe("agent-pm");
     expect(reposBody.repositories[0]?.installationId).toBe(42001);
 
     const boardBody = await parseJsonResponse(
@@ -870,8 +885,9 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
       targetRepo: z
         .object({
           id: z.string(),
-          githubOwner: z.string(),
-          githubRepo: z.string(),
+          provider: z.string(),
+          owner: z.string(),
+          repo: z.string(),
         })
         .nullable(),
       events: z.array(
@@ -922,8 +938,9 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
         status: "ready",
       },
     ]);
-    expect(detail.targetRepo?.githubOwner).toBe("acme");
-    expect(detail.targetRepo?.githubRepo).toBe("agent-pm");
+    expect(detail.targetRepo?.provider).toBe("github");
+    expect(detail.targetRepo?.owner).toBe("acme");
+    expect(detail.targetRepo?.repo).toBe("agent-pm");
     expect(detail.events.length).toBeGreaterThan(0);
     expect(detail.events.every((event) => event.workItemId === core2Id)).toBe(true);
     expect(detail.roleMessages.map((msg) => msg.id)).toEqual([parentMsg.message.id]);
@@ -1038,5 +1055,130 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
       headers: { Authorization: `Bearer ${seeded.token}` },
     });
     expect(unknownScopeRes.status).toBe(401);
+  });
+
+  it("supports repository PATCH and DELETE (clearing work_items.target_repo_id)", async () => {
+    const projectRes = await SELF.fetch("https://example.com/api/v1/projects", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        key: "REPOCRUD",
+        name: "Repository CRUD Project",
+      }),
+    });
+    expect(projectRes.status).toBe(201);
+    const { project } = await parseJsonResponse(
+      projectRes,
+      z.object({ project: z.object({ id: z.string() }) })
+    );
+
+    const repoSchema = z.object({
+      repository: z.object({
+        id: z.string(),
+        projectId: z.string(),
+        provider: z.literal("github"),
+        owner: z.string(),
+        repo: z.string(),
+        defaultBranch: z.string(),
+        installationId: z.number(),
+        autoMergeEnabled: z.boolean(),
+      }),
+    });
+
+    const createRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/repositories`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: "github",
+          owner: "acme",
+          repo: "crud-repo",
+          defaultBranch: "main",
+          installationId: 10,
+          autoMergeEnabled: false,
+        }),
+      }
+    );
+    expect(createRes.status).toBe(201);
+    const created = await parseJsonResponse(createRes, repoSchema);
+    expect(created.repository.owner).toBe("acme");
+    expect(created.repository.repo).toBe("crud-repo");
+
+    const emptyPatchRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/repositories/${created.repository.id}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      }
+    );
+    expect(emptyPatchRes.status).toBe(400);
+
+    const patchRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/repositories/${created.repository.id}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          defaultBranch: "develop",
+          installationId: 90210,
+          autoMergeEnabled: true,
+        }),
+      }
+    );
+    expect(patchRes.status).toBe(200);
+    const patched = await parseJsonResponse(patchRes, repoSchema);
+    expect(patched.repository.defaultBranch).toBe("develop");
+    expect(patched.repository.installationId).toBe(90210);
+    expect(patched.repository.autoMergeEnabled).toBe(true);
+
+    const workItemRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/work-items`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "chore",
+          title: "Repo deletion target ref cleanup",
+          specMarkdown: "Verify target_repo_id becomes null on repo deletion",
+          targetRepoId: created.repository.id,
+        }),
+      }
+    );
+    expect(workItemRes.status).toBe(201);
+    const { workItem } = await parseJsonResponse(
+      workItemRes,
+      z.object({ workItem: z.object({ id: z.string(), targetRepoId: z.string().nullable() }) })
+    );
+    expect(workItem.targetRepoId).toBe(created.repository.id);
+
+    const deleteRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/repositories/${created.repository.id}`,
+      { method: "DELETE" }
+    );
+    expect(deleteRes.status).toBe(200);
+    expect(await deleteRes.json()).toEqual({
+      deleted: true,
+      repoId: created.repository.id,
+    });
+
+    const listRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/repositories`
+    );
+    expect(listRes.status).toBe(200);
+    expect(await listRes.json()).toEqual({ repositories: [] });
+
+    const detailRes = await SELF.fetch(`https://example.com/api/v1/work-items/${workItem.id}`);
+    expect(detailRes.status).toBe(200);
+    const detail = await parseJsonResponse(
+      detailRes,
+      z.object({
+        workItem: z.object({ targetRepoId: z.string().nullable() }),
+        targetRepo: z.unknown().nullable(),
+      })
+    );
+    expect(detail.workItem.targetRepoId).toBeNull();
+    expect(detail.targetRepo).toBeNull();
   });
 });

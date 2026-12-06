@@ -66,8 +66,8 @@ describe("Remote MCP server (/mcp)", () => {
       trustBoundaryGlobs: ["src/auth/**"],
     });
     const repo = await addProjectRepository(env.DB, project.id, {
-      githubOwner: "acme",
-      githubRepo: "mcp-repo",
+      owner: "acme",
+      repo: "mcp-repo",
       installationId: 99,
     });
 

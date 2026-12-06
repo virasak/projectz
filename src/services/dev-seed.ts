@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ActorRole, ActorScope } from "../domain/types";
+import { upsertProjectVcsSettings } from "../vcs/settings";
 import {
   addProjectRepository,
   createActor,
@@ -124,11 +125,25 @@ export async function seedDemoData(env: Env): Promise<DevSeedResult> {
   });
 
   const repository = await addProjectRepository(env.DB, project.id, {
-    githubOwner: "acme",
-    githubRepo: "agent-pm",
+    provider: "github",
+    owner: "acme",
+    repo: "agent-pm",
     defaultBranch: "main",
     installationId: 42001,
     autoMergeEnabled: true,
+  });
+
+  await upsertProjectVcsSettings(env, project.id, {
+    provider: "github",
+    enabled: true,
+    config: {
+      apiBaseUrl: "https://api.github.com",
+      appId: "123456",
+      defaultInstallationId: 42001,
+    },
+    secrets: {
+      webhookSecret: "dev-webhook-secret",
+    },
   });
 
   for (const actorSpec of DEMO_ACTORS) {
@@ -457,7 +472,7 @@ export async function seedDemoData(env: Env): Promise<DevSeedResult> {
     fencingToken: lease4.fencingToken,
     summary: "Added conditional If-None-Match header injection and ETag cache table",
     decisions: ["Key ETag entries by installationId + request path"],
-    filesTouched: ["src/github/client.ts"],
+    filesTouched: ["src/vcs/providers/github/client.ts"],
     gitBranch: "feat/core-4",
     gitHeadSha: "d400c0re40000004",
     nextStep: "Handle 304 response hydration and add unit tests",
@@ -470,7 +485,7 @@ export async function seedDemoData(env: Env): Promise<DevSeedResult> {
     fencingToken: lease4.fencingToken,
     summary: "Implemented 304 cache hit path and rate-limit header logging",
     decisions: ["Skip cache write on non-GET mutations"],
-    filesTouched: ["src/github/client.ts", "test/github.test.ts"],
+    filesTouched: ["src/vcs/providers/github/client.ts", "test/github.test.ts"],
     gitBranch: "feat/core-4",
     gitHeadSha: "d400c0re40000005",
     nextStep: "Run github.test.ts suite and open PR",
@@ -580,7 +595,7 @@ export async function seedDemoData(env: Env): Promise<DevSeedResult> {
     fencingToken: lease8.fencingToken,
     summary: "Captured raw UTF-8 payload byte lengths around X-Hub-Signature-256 verifier",
     decisions: ["Preserve raw body ArrayBuffer before parsing webhook envelope"],
-    filesTouched: ["src/github/webhook.ts"],
+    filesTouched: ["src/vcs/providers/github/webhook.ts"],
     gitBranch: "fix/core-8",
     gitHeadSha: "e800c0re80000008",
     nextStep: "Replay failing delivery fixture against queue consumer",
@@ -596,7 +611,7 @@ export async function seedDemoData(env: Env): Promise<DevSeedResult> {
     decisions: [
       "Identified CRLF payload re-serialization in test harness causing signature drift",
     ],
-    filesTouched: ["src/github/webhook.ts", "src/workflows/reconcile.ts"],
+    filesTouched: ["src/vcs/providers/github/webhook.ts", "src/workflows/reconcile.ts"],
     gitBranch: "fix/core-8",
     gitHeadSha: "e800c0re80000009",
     nextStep: "Human review needed to reset quarantine budget and finish regression test",

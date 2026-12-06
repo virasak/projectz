@@ -22,12 +22,13 @@ import {
   SendRoleMessageInputSchema,
   SubmitForReviewInputSchema,
   SubmitReviewVerdictInputSchema,
+  UpdateProjectVcsSettingsInputSchema,
+  UpdateRepoInputSchema,
   UpdateWorkItemInputSchema,
   WorkItemStatusSchema,
   WorkItemTypeSchema,
 } from "../domain/schemas";
 import type { AuthenticatedActor } from "../domain/types";
-import { handleGitHubWebhook } from "../github/webhook";
 import { DomainError, parseDomainError } from "../lib/errors";
 import { logError } from "../lib/logger";
 import { buildWorkItemPermalink } from "../lib/urls";
@@ -46,6 +47,7 @@ import {
   buildTaskContext,
   createActor,
   createProject,
+  deleteProjectRepository,
   getApprovalGateWithProject,
   getApprovalInbox,
   getProjectBoard,
@@ -62,7 +64,11 @@ import {
   listWorkItems,
   recordWorkItemMedia,
   searchWorkItems,
+  updateProjectRepository,
 } from "../services/work-items";
+import { listVcsProviderMetadata } from "../vcs/registry";
+import { getProjectVcsSettingsView, upsertProjectVcsSettings } from "../vcs/settings";
+import { handleProjectVcsWebhook } from "../vcs/webhook";
 
 type AppBindings = {
   Bindings: Env;
@@ -214,8 +220,13 @@ export function createApp(): Hono<AppBindings> {
     return handleMcpRequest(c.req.raw, c.env, actor);
   });
 
-  app.post("/webhooks/github", (c) => {
-    return handleGitHubWebhook(c.req.raw, c.env);
+  app.post("/webhooks/projects/:projectId/:provider", (c) => {
+    return handleProjectVcsWebhook(
+      c.req.raw,
+      c.env,
+      c.req.param("projectId"),
+      c.req.param("provider")
+    );
   });
 
   app.all("/webhooks/*", (c) => {
@@ -267,6 +278,25 @@ export function createApp(): Hono<AppBindings> {
     return c.json({ project }, 201);
   });
 
+  app.get("/api/v1/vcs/providers", (c) => {
+    requireScope(c.get("actor"), "projects:read");
+    return c.json({ providers: listVcsProviderMetadata() });
+  });
+
+  app.get("/api/v1/projects/:projectId/vcs", async (c) => {
+    requireScope(c.get("actor"), "projects:read");
+    const vcs = await getProjectVcsSettingsView(c.env, c.req.param("projectId"));
+    return c.json({ vcs, providers: listVcsProviderMetadata() });
+  });
+
+  app.put("/api/v1/projects/:projectId/vcs", async (c) => {
+    requireScope(c.get("actor"), "projects:write");
+    const projectId = c.req.param("projectId");
+    const input = await parseJsonBody(c.req.raw, UpdateProjectVcsSettingsInputSchema);
+    const vcs = await upsertProjectVcsSettings(c.env, projectId, input);
+    return c.json({ vcs, providers: listVcsProviderMetadata() });
+  });
+
   app.get("/api/v1/projects/:projectId/repositories", async (c) => {
     requireScope(c.get("actor"), "projects:read");
     const repositories = await listProjectRepositories(
@@ -282,6 +312,23 @@ export function createApp(): Hono<AppBindings> {
     const input = await parseJsonBody(c.req.raw, CreateRepoInputSchema);
     const repository = await addProjectRepository(c.env.DB, projectId, input);
     return c.json({ repository }, 201);
+  });
+
+  app.patch("/api/v1/projects/:projectId/repositories/:repoId", async (c) => {
+    requireScope(c.get("actor"), "projects:write");
+    const projectId = c.req.param("projectId");
+    const repoId = c.req.param("repoId");
+    const input = await parseJsonBody(c.req.raw, UpdateRepoInputSchema);
+    const repository = await updateProjectRepository(c.env.DB, projectId, repoId, input);
+    return c.json({ repository });
+  });
+
+  app.delete("/api/v1/projects/:projectId/repositories/:repoId", async (c) => {
+    requireScope(c.get("actor"), "projects:write");
+    const projectId = c.req.param("projectId");
+    const repoId = c.req.param("repoId");
+    const result = await deleteProjectRepository(c.env.DB, projectId, repoId);
+    return c.json(result);
   });
 
   app.get("/api/v1/actors", async (c) => {

@@ -51,6 +51,7 @@ import {
   buildTicketPermalink,
   buildWorkspaceUrl,
   isPlainLeftClick,
+  isSafeHttpUrl,
 } from "../router";
 
 export interface TicketDetailViewProps {
@@ -884,14 +885,18 @@ export function TicketDetailView({
                 {detail.pullRequests.map((pr) => (
                   <li key={pr.id} className="finding-item">
                     <div className="inbox-meta">
-                      <a
-                        href={pr.prUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="mono"
-                      >
-                        PR #{pr.prNumber}
-                      </a>
+                      {isSafeHttpUrl(pr.prUrl) ? (
+                        <a
+                          href={pr.prUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="mono"
+                        >
+                          PR #{pr.prNumber}
+                        </a>
+                      ) : (
+                        <span className="mono">PR #{pr.prNumber}</span>
+                      )}
                       <span className="pill pill-neutral">{pr.prState}</span>
                       <span
                         className="pill pill-status"
@@ -1498,7 +1503,7 @@ export function TicketDetailView({
                   <dt>Target Repo</dt>
                   <dd className="inbox-meta">
                     <span className="mono">
-                      {detail.targetRepo.githubOwner}/{detail.targetRepo.githubRepo}
+                      {detail.targetRepo.owner}/{detail.targetRepo.repo}
                     </span>
                     <span className="pill pill-neutral mono">
                       {detail.targetRepo.defaultBranch}
