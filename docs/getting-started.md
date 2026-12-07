@@ -8,7 +8,7 @@ For shared vocabulary and state-machine rules, see the [Glossary of terms](gloss
 
 - **Node.js 24 or newer** and `npm` for local development and testing.
 - **Cloudflare account** with Wrangler authenticated (`npx wrangler login`) when deploying to production.
-- **GitHub App** with repository access when enabling live pull request and CI webhook reconciliation.
+- **VCS provider credentials** (GitHub App or PAT, GitLab Cloud/self-hosted token, Gitea token, or Forgejo token) with repository access when enabling live PR/MR (`PR #N` / `MR !N`) and CI webhook reconciliation.
 
 ## Run locally in 5 minutes
 
@@ -56,11 +56,11 @@ Open `http://localhost:8787` in your browser to switch across the five operation
 - **Dependency DAG.** Visualizes upstream and downstream blocking edges, highlights the critical path, displays `Unlocks N` impact badges, and lets operators add or remove edges.
 - **Approval Inbox.** Lists pending `trust_boundary`, `budget_override`, `production_action`, and `pr_merge` gates alongside `quarantined` items waiting for a human budget reset.
 - **Telemetry & Budget.** Tracks per-project and per-actor turn consumption and USD spend against each item's `WorkItemBudget` limits.
-- **Settings.** Configures the project's VCS integration (provider selection, webhook secret, GitHub App credentials) and manages connected repositories (`owner`, `repo`, `defaultBranch`, `installationId`, `autoMergeEnabled`).
+- **Settings.** Configures the project's VCS integration (select `none`, `github`, `gitlab`, `gitea`, or `forgejo`, generate or set the webhook secret, configure GitHub App/PAT or GitLab/Gitea/Forgejo API token credentials, and run **Test Connection**) and manages connected repositories (`provider`, `owner`, `repo`, `defaultBranch`, `installationId`, `autoMergeEnabled`).
 
 ## Create a project, repository, and work item
 
-To set up a workspace from scratch via the REST API, create a project, attach a GitHub repository, and add your first `ready` work item.
+To set up a workspace from scratch via the REST API, create a project, attach a repository (`github`, `gitlab`, `gitea`, or `forgejo`), and add your first `ready` work item.
 
 1. Create a project with an uppercase `key` and default guardrails.
 
@@ -83,7 +83,7 @@ To set up a workspace from scratch via the REST API, create a project, attach a 
 
    Save `project.id` from the JSON response as `<PROJECT_ID>`.
 
-2. Link a target GitHub repository to the project.
+2. Link a target repository to the project (`provider`: `"github"`, `"gitlab"`, `"gitea"`, or `"forgejo"`; GitLab nested subgroups use `"owner": "org/group/subgroup"`).
 
    ```bash
    curl -X POST http://localhost:8787/api/v1/projects/<PROJECT_ID>/repositories \
@@ -100,7 +100,7 @@ To set up a workspace from scratch via the REST API, create a project, attach a 
 
    Save `repository.id` as `<REPO_ID>`. You can also manage connected repositories in the **Settings** tab or update them via `PATCH` and `DELETE /api/v1/projects/<PROJECT_ID>/repositories/<REPO_ID>`.
 
-3. Optionally configure per-project GitHub VCS settings (for webhook verification and outbound PR comments/auto-merge) via the **Settings** tab or `PUT /api/v1/projects/<PROJECT_ID>/vcs`.
+3. Optionally configure per-project VCS settings (`github`, `gitlab`, `gitea`, or `forgejo`) for webhook verification and outbound PR/MR comments/auto-merge via the **Settings** tab or `PUT /api/v1/projects/<PROJECT_ID>/vcs`.
 
    ```bash
    curl -X PUT http://localhost:8787/api/v1/projects/<PROJECT_ID>/vcs \
@@ -120,7 +120,7 @@ To set up a workspace from scratch via the REST API, create a project, attach a 
      }'
    ```
 
-   The response returns the project's webhook ingress URL at `/webhooks/projects/<PROJECT_ID>/github` alongside `secretsStatus` boolean flags.
+   For GitHub PATs or GitLab/Gitea/Forgejo integrations, pass `secrets.accessToken` instead of GitHub App keys (the response exposes `secretsStatus.hasAccessToken`), and optionally pass `"generateWebhookSecret": true` to have the server generate `generatedWebhookSecret`. The response returns the project's webhook ingress URL at `/webhooks/projects/<PROJECT_ID>/<provider>` alongside `secretsStatus` boolean flags. Click **Test Connection** in the **Settings** tab (or call `POST /api/v1/projects/<PROJECT_ID>/vcs/test`) to verify outbound API credentials.
 
 4. Create a ready work item linked to that repository.
 
@@ -214,23 +214,21 @@ A standard agent execution loop uses these MCP tools in order.
 3. Call `get_task_context` with `{"workItemId": "<WORK_ITEM_ID>"}` to read the compact spec, acceptance criteria, latest 3 checkpoints, PR links, `lastReviewedSha`, `openBlockers`, `media`, R2 artifact URIs, and `<untrusted_github_data>`-fenced external comments.
 4. Call `claim_task` with `{"workItemId": "<WORK_ITEM_ID>"}` (and optional `ttlSeconds` between `30` and `3600`, defaulting to `900`). Record `fencingToken` and `recommendedBranch`.
 5. Write code locally and call `save_checkpoint` regularly with your current `fencingToken`, `summary`, `nextStep`, `turnsUsedDelta`, and `costUsdDelta`. For long runs, call `renew_lease` with the same `fencingToken` before `expiresAt`. If you must wait on an external CI run or deploy, commit, push, and call `pause_for_external`.
-6. Push your branch (`feat/<slug>`, `fix/<slug>`, `chore/<slug>`, or `work/<ITEM_KEY>-<slug>`) and open a GitHub pull request with `Work-Item: <ITEM_KEY>` in the PR body. For UI changes, upload synthetic screenshots via `POST /api/v1/work-items/<WORK_ITEM_ID>/media` (or `skills/projectz-upload-screenshot/upload-screenshot.sh`) and paste the returned `/media/*` Markdown links into the PR body.
+6. Push your branch (`feat/<slug>`, `fix/<slug>`, `chore/<slug>`, or `work/<ITEM_KEY>-<slug>`) and open a Pull Request (`PR #N` on GitHub/Gitea/Forgejo) or Merge Request (`MR !N` on GitLab) with `Work-Item: <ITEM_KEY>` in the description. For UI changes, upload synthetic screenshots via `POST /api/v1/work-items/<WORK_ITEM_ID>/media` (or `skills/projectz-upload-screenshot/upload-screenshot.sh`) and paste the returned `/media/*` Markdown links into the PR/MR description.
 7. Have your separate `reviewer_agent` client run `submit_review_verdict` (`pass`, `block`, or `error`, with `reviewedSha`, `focus`, and batch findings) or `record_review_finding`, then call `submit_for_review` with `fencingToken`, `summary`, `filesChanged`, `verificationPacket`, and `pullRequest` metadata. If any changed file matches `trustBoundaryGlobs`, the coordinator creates a `trust_boundary` approval gate and transitions the item to `awaiting_human_approval`.
 
 ## Install portable skills
 
 To run the four `projectz` workflow skills in Antigravity, Claude Code, Codex, or Pi, symlink `skills/projectz-pm`, `skills/projectz-worker`, `skills/projectz-review-gate`, and `skills/projectz-upload-screenshot` into your harness skills directory and copy [templates/orchestrate.md](../templates/orchestrate.md) to `.agent/orchestrate.md` in your target repository.
 
-## Connect GitHub App and deploy to Cloudflare Workers
+## Connect a VCS provider and deploy to Cloudflare Workers
 
-1. Create a GitHub App with these repository permissions.
-   - **Contents.** Read-only.
-   - **Pull requests.** Read and write.
-   - **Checks and Commit statuses.** Read-only.
-   - **Metadata.** Read-only.
-   - **Issues and Projects.** No access.
+1. Configure your VCS provider credentials and permissions:
+   - **GitHub (`github`).** Create a GitHub App (`Contents` read-only, `Pull requests` read/write, `Checks` and `Commit statuses` read-only, `Metadata` read-only, zero access to `Issues` and `Projects`) or use a Personal Access Token (`accessToken`). Subscribe to `pull_request`, `check_suite`, `check_run`, `pull_request_review`, and `issue_comment`.
+   - **GitLab (`gitlab`).** Use a GitLab Cloud or self-hosted API token (`accessToken`) and subscribe to `Merge request events`, `Pipeline events`, and `Comments`.
+   - **Gitea & Forgejo (`gitea`, `forgejo`).** Use an API token (`accessToken`) and subscribe to `Pull request`, `Pull request review`, `Issue comment`, and `Commit status` / `Status`.
 
-2. Point the GitHub App webhook URL for a project at `https://<worker-domain>/webhooks/projects/<PROJECT_ID>/github` (copied from the **Settings** tab or `GET /api/v1/projects/<PROJECT_ID>/vcs`), configure a strong webhook secret, and subscribe to `pull_request`, `check_suite`, `check_run`, `pull_request_review`, and `issue_comment`.
+2. Point the provider webhook URL for a project at `https://<worker-domain>/webhooks/projects/<PROJECT_ID>/<provider>` (copied from the **Settings** tab or `GET /api/v1/projects/<PROJECT_ID>/vcs`) and configure a strong webhook secret (or generate one with `generateWebhookSecret: true`). Incoming `PR #N` (GitHub, Gitea, Forgejo) and `MR !N` (GitLab) events reconcile work items via `PrReconciliationWorkflow`.
 
 3. Provision the required Cloudflare resources and paste the resulting `database_id` into `wrangler.jsonc`.
 
@@ -250,7 +248,7 @@ To run the four `projectz` workflow skills in Antigravity, Claude Code, Codex, o
    npx wrangler secret put CF_ACCESS_AUD
    ```
 
-   Then configure each project's GitHub App ID, private key PEM, and webhook secret in the Web UI **Settings** tab or via `PUT /api/v1/projects/<PROJECT_ID>/vcs`.
+   Then configure each project's VCS provider (`github`, `gitlab`, `gitea`, or `forgejo`), credentials, and webhook secret in the Web UI **Settings** tab or via `PUT /api/v1/projects/<PROJECT_ID>/vcs`, and click **Test Connection** (or call `POST /api/v1/projects/<PROJECT_ID>/vcs/test`) to verify outbound API access.
 
    Optionally set `APP_BASE_URL`, `ALERT_WEBHOOK_URL`, and `READY_TASK_WEBHOOK_URL` as Worker variables or secrets for outbound PR verification links and event alerts.
 

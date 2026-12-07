@@ -1,20 +1,33 @@
 import { z } from "zod";
 import { logWarn } from "../../../lib/logger";
-import type { VcsClient } from "../../types";
+import {
+  MAX_PR_COMMENT_CHARS,
+  PR_COMMENT_MARKER,
+  formatPrCommentBody,
+} from "../../comments";
+import type { VcsClient, VcsConnectionTestResult } from "../../types";
 import {
   DEFAULT_GITHUB_API_BASE_URL,
   getInstallationAccessToken,
+  signGitHubAppJwt,
   validateGitHubApiBaseUrl,
   type GitHubAppCredentials,
 } from "./auth";
+
+export { MAX_PR_COMMENT_CHARS, formatPrCommentBody };
 
 const GITHUB_API_VERSION = "2022-11-28";
 const GITHUB_ACCEPT_HEADER = "application/vnd.github+json";
 const GITHUB_USER_AGENT = "agent-pm-control-plane";
 
-const PR_COMMENT_MARKER = "<!-- agent-pm-tracking -->";
-const TRUNCATION_NOTICE = "\n\n...[truncated: comment exceeded 60000 character limit]";
-export const MAX_PR_COMMENT_CHARS = 59_999;
+const GitHubAppInfoSchema = z.object({
+  slug: z.string().nullable().optional(),
+  name: z.string().nullable().optional(),
+});
+
+const GitHubUserSchema = z.object({
+  login: z.string().min(1),
+});
 
 const IssueCommentSchema = z.object({
   id: z.number().int().positive(),
@@ -112,8 +125,9 @@ interface EtagCacheEntry {
 }
 
 export interface GitHubClientOptions {
-  appId: string;
-  privateKeyPem: string;
+  appId?: string | null;
+  privateKeyPem?: string | null;
+  accessToken?: string | null;
   apiBaseUrl?: string;
   defaultInstallationId?: number | null;
   fetchImpl?: typeof fetch;
@@ -160,23 +174,10 @@ function extractRateLimitInfo(headers: Headers, nowMs: number): GitHubRateLimitI
   };
 }
 
-/** Bounds a PR comment strictly under 60,000 characters with a truncation notice when clipped. */
-export function formatPrCommentBody(rawBody: string): string {
-  const bodyWithMarker = rawBody.includes(PR_COMMENT_MARKER)
-    ? rawBody
-    : `${PR_COMMENT_MARKER}\n${rawBody}`;
-
-  if (bodyWithMarker.length <= MAX_PR_COMMENT_CHARS) {
-    return bodyWithMarker;
-  }
-
-  const maxPrefixLength = MAX_PR_COMMENT_CHARS - TRUNCATION_NOTICE.length;
-  return `${bodyWithMarker.slice(0, maxPrefixLength)}${TRUNCATION_NOTICE}`;
-}
-
-/** GitHub REST + GraphQL client with App token auth, ETag caching, and rate-limit awareness. */
+/** GitHub REST + GraphQL client with App or PAT auth, ETag caching, and rate-limit awareness. */
 export class GitHubClient implements VcsClient {
-  private readonly credentials: GitHubAppCredentials;
+  private readonly credentials: GitHubAppCredentials | null;
+  private readonly accessToken: string | null;
   private readonly defaultInstallationId: number | null;
   private readonly fetchImpl: typeof fetch;
   private readonly apiBaseUrl: string;
@@ -189,12 +190,27 @@ export class GitHubClient implements VcsClient {
       options.apiBaseUrl?.trim() || DEFAULT_GITHUB_API_BASE_URL,
       { allowLocalHttp }
     );
-    this.credentials = {
-      appId: options.appId,
-      privateKeyPem: options.privateKeyPem,
-      apiBaseUrl: this.apiBaseUrl,
-      allowLocalHttp,
-    };
+    const appId = options.appId?.trim();
+    const privateKeyPem = options.privateKeyPem?.trim();
+    this.credentials =
+      appId && privateKeyPem
+        ? {
+            appId,
+            privateKeyPem,
+            apiBaseUrl: this.apiBaseUrl,
+            allowLocalHttp,
+          }
+        : null;
+    this.accessToken = options.accessToken?.trim() || null;
+    if (!this.credentials && !this.accessToken) {
+      throw new GitHubApiError(
+        "GitHub client requires either App credentials or an access token",
+        {
+          status: 400,
+          retryable: false,
+        }
+      );
+    }
     this.defaultInstallationId = options.defaultInstallationId ?? null;
     this.fetchImpl =
       options.fetchImpl ??
@@ -208,13 +224,21 @@ export class GitHubClient implements VcsClient {
         : this.defaultInstallationId !== null && this.defaultInstallationId > 0
           ? this.defaultInstallationId
           : 0;
-    if (!Number.isInteger(resolved) || resolved <= 0) {
-      throw new GitHubApiError("GitHub installationId must be a positive integer", {
-        status: 400,
-        retryable: false,
-      });
+    if (this.credentials && Number.isInteger(resolved) && resolved > 0) {
+      return resolved;
     }
-    return resolved;
+    if (this.accessToken) {
+      return 0;
+    }
+    throw new GitHubApiError("GitHub installationId must be a positive integer", {
+      status: 400,
+      retryable: false,
+    });
+  }
+
+  private buildCacheKey(installationId: number, url: string): string {
+    const effectiveKey = installationId > 0 && this.credentials ? String(installationId) : "pat";
+    return `${effectiveKey}:${url}`;
   }
 
   /** Returns the last observed rate-limit headers for an installation, if any. */
@@ -225,7 +249,7 @@ export class GitHubClient implements VcsClient {
   /** Performs a conditional GET request with ETag / If-None-Match caching. */
   async getJson<T>(opts: {
     path: string;
-    installationId: number;
+    installationId?: number;
     schema: z.ZodType<T>;
   }): Promise<T> {
     return this.requestJson({
@@ -240,18 +264,35 @@ export class GitHubClient implements VcsClient {
   async requestJson<T>(opts: {
     method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
     path: string;
-    installationId: number;
+    installationId?: number;
     body?: unknown;
     schema: z.ZodType<T>;
   }): Promise<T> {
-    const token = await getInstallationAccessToken(
-      this.credentials,
-      opts.installationId,
-      this.fetchImpl
-    );
+    const effectiveInstId = opts.installationId ?? 0;
+    let token: string;
+    if (this.credentials && effectiveInstId > 0) {
+      token = await getInstallationAccessToken(
+        this.credentials,
+        effectiveInstId,
+        this.fetchImpl
+      );
+    } else if (this.accessToken) {
+      token = this.accessToken;
+    } else if (this.credentials) {
+      throw new GitHubApiError("GitHub installationId must be a positive integer", {
+        status: 400,
+        retryable: false,
+      });
+    } else {
+      throw new GitHubApiError("GitHub client requires either App credentials or an access token", {
+        status: 400,
+        retryable: false,
+      });
+    }
+
     const normalizedPath = opts.path.startsWith("/") ? opts.path : `/${opts.path}`;
     const url = `${this.apiBaseUrl}${normalizedPath}`;
-    const cacheKey = `${opts.installationId}:${url}`;
+    const cacheKey = this.buildCacheKey(effectiveInstId, url);
 
     const headers: Record<string, string> = {
       Authorization: `Bearer ${token}`,
@@ -280,10 +321,10 @@ export class GitHubClient implements VcsClient {
 
     const rateLimit = extractRateLimitInfo(response.headers, Date.now());
     if (rateLimit.remaining !== null || rateLimit.resetEpochSeconds !== null) {
-      this.rateLimitsByInstallation.set(opts.installationId, rateLimit);
+      this.rateLimitsByInstallation.set(effectiveInstId, rateLimit);
       if (rateLimit.remaining === 0 && response.ok) {
         logWarn("github_rate_limit_remaining_zero", {
-          installationId: opts.installationId,
+          installationId: effectiveInstId,
           path: normalizedPath,
           resetEpochSeconds: rateLimit.resetEpochSeconds,
         });
@@ -351,7 +392,10 @@ export class GitHubClient implements VcsClient {
       (comment) => typeof comment.body === "string" && comment.body.includes(PR_COMMENT_MARKER)
     );
 
-    const listCacheKey = `${installationId}:${this.apiBaseUrl}${commentsListPath}`;
+    const listCacheKey = this.buildCacheKey(
+      installationId,
+      `${this.apiBaseUrl}${commentsListPath}`
+    );
 
     if (existing) {
       const updated = await this.requestJson({
@@ -471,5 +515,85 @@ export class GitHubClient implements VcsClient {
       pullRequestId: pr?.id ?? pullRequestId,
       enabledAt: pr?.autoMergeRequest?.enabledAt ?? null,
     };
+  }
+
+  /** Verifies GitHub App or PAT connectivity without throwing on HTTP or network errors. */
+  async testConnection(): Promise<VcsConnectionTestResult> {
+    try {
+      const useAppAuth =
+        this.credentials !== null &&
+        (!this.accessToken || (this.defaultInstallationId ?? 0) > 0);
+
+      if (useAppAuth && this.credentials) {
+        const jwt = await signGitHubAppJwt(
+          this.credentials.appId,
+          this.credentials.privateKeyPem
+        );
+        const response = await this.fetchImpl(`${this.apiBaseUrl}/app`, {
+          method: "GET",
+          redirect: "error",
+          headers: {
+            Authorization: `Bearer ${jwt}`,
+            Accept: GITHUB_ACCEPT_HEADER,
+            "X-GitHub-Api-Version": GITHUB_API_VERSION,
+            "User-Agent": GITHUB_USER_AGENT,
+          },
+        });
+        if (!response.ok) {
+          const errorText = await response.text();
+          throw new GitHubApiError(
+            `GitHub API GET /app failed (${response.status}): ${errorText.slice(0, 300)}`,
+            {
+              status: response.status,
+              retryable: response.status === 429 || response.status >= 500,
+            }
+          );
+        }
+        const rawJson: unknown = await response.json();
+        const data = GitHubAppInfoSchema.parse(rawJson);
+        if (this.defaultInstallationId && this.defaultInstallationId > 0) {
+          await getInstallationAccessToken(
+            this.credentials,
+            this.defaultInstallationId,
+            this.fetchImpl
+          );
+        }
+        const account = data.slug ?? data.name ?? this.credentials.appId;
+        return {
+          ok: true,
+          provider: "github",
+          apiBaseUrl: this.apiBaseUrl,
+          account,
+          message:
+            this.defaultInstallationId && this.defaultInstallationId > 0
+              ? `Connected to GitHub App ${account} (installation ${this.defaultInstallationId})`
+              : `Connected to GitHub App ${account}`,
+        };
+      }
+
+      const user = await this.requestJson({
+        method: "GET",
+        path: "/user",
+        schema: GitHubUserSchema,
+      });
+      return {
+        ok: true,
+        provider: "github",
+        apiBaseUrl: this.apiBaseUrl,
+        account: user.login,
+        message: `Connected to GitHub as @${user.login}`,
+      };
+    } catch (error) {
+      const statusCode = error instanceof GitHubApiError ? error.status : undefined;
+      const message = error instanceof Error ? error.message : "GitHub connection test failed";
+      return {
+        ok: false,
+        provider: "github",
+        apiBaseUrl: this.apiBaseUrl,
+        account: null,
+        ...(statusCode !== undefined ? { statusCode } : {}),
+        message,
+      };
+    }
   }
 }

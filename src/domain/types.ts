@@ -349,6 +349,7 @@ export type VcsQueueMessage =
       action: string;
       reviewState: string;
       authorLogin: string;
+      authorIsBot?: boolean;
       body: string;
       submittedAt: string;
     }
@@ -362,6 +363,7 @@ export type VcsQueueMessage =
       repo: string;
       prNumber: number;
       authorLogin: string;
+      authorIsBot?: boolean;
       body: string;
       createdAt: string;
     };

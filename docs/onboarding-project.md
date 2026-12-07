@@ -1,6 +1,6 @@
 # Onboarding a project
 
-This runbook shows how to register any GitHub repository on a live Agent PM Control Plane deployment (for example `https://projectz.virasak.com`), provision isolated actor tokens for coding and review agents, seed initial work items through `ProjectCoordinatorDO`, and verify both REST API and Remote MCP (`/mcp`) access.
+This runbook shows how to register a repository (GitHub, GitLab, Gitea, or Forgejo) on a live Agent PM Control Plane deployment (for example `https://projectz.virasak.com`), provision isolated actor tokens for coding and review agents, seed initial work items through `ProjectCoordinatorDO`, and verify both REST API and Remote MCP (`/mcp`) access.
 
 For initial local setup and production deployment, see [Getting started](getting-started.md). For annotated Web UI walkthroughs and error recovery tables, open the [Visual user manual](manual/index.html). For shared terminology and error recovery rules, see [Glossary of terms](glossary.md).
 
@@ -87,9 +87,9 @@ echo "$PROJECT_JSON" | jq .
 export PROJECT_ID=$(echo "$PROJECT_JSON" | jq -er '.project.id')
 ```
 
-## Step 3. Link the GitHub repository
+## Step 3. Link the repository and configure VCS
 
-Register the target GitHub repository under `PROJECT_ID`. If the GitHub App is not installed on that repository yet, pass `0` as a placeholder `installationId` and leave `autoMergeEnabled` set to `false` until webhook reconciliation and branch protection checks are active.
+Register the target repository under `PROJECT_ID` with `provider` set to `github`, `gitlab`, `gitea`, or `forgejo`. For GitLab repositories inside nested subgroups, set `owner` to the full group path (for example `"org/group/subgroup"`). If using a GitHub App that is not installed on that repository yet, pass `0` as a placeholder `installationId` and leave `autoMergeEnabled` set to `false` until webhook reconciliation and branch protection checks are active.
 
 ```bash
 REPO_JSON=$(curl -fsS -X POST "${PM_BASE_URL}/api/v1/projects/${PROJECT_ID}/repositories" \
@@ -108,7 +108,7 @@ echo "$REPO_JSON" | jq .
 export REPO_ID=$(echo "$REPO_JSON" | jq -er '.repository.id')
 ```
 
-After installing the GitHub App on the repository, update `installationId` (and optionally `defaultBranch` or `autoMergeEnabled`) via `PATCH /api/v1/projects/${PROJECT_ID}/repositories/${REPO_ID}` or in the **Settings** tab.
+If using a GitHub App, update `installationId` after installation (and optionally `defaultBranch` or `autoMergeEnabled`) via `PATCH /api/v1/projects/${PROJECT_ID}/repositories/${REPO_ID}` or in the **Settings** tab.
 
 ```bash
 curl -fsS -X PATCH "${PM_BASE_URL}/api/v1/projects/${PROJECT_ID}/repositories/${REPO_ID}" \
@@ -119,7 +119,13 @@ curl -fsS -X PATCH "${PM_BASE_URL}/api/v1/projects/${PROJECT_ID}/repositories/${
   }' | jq .
 ```
 
-To enable webhook verification and PR tracking comments for the project, save the GitHub App credentials in the **Settings** tab or via `PUT /api/v1/projects/${PROJECT_ID}/vcs` (requires `SETTINGS_ENCRYPTION_KEY` in production Worker secrets), and point the GitHub App webhook URL to `${PM_BASE_URL}/webhooks/projects/${PROJECT_ID}/github`.
+To enable webhook verification and PR/MR tracking comments for the project, select `github`, `gitlab`, `gitea`, or `forgejo` in the **Settings** tab or via `PUT /api/v1/projects/${PROJECT_ID}/vcs` (requires `SETTINGS_ENCRYPTION_KEY` in production Worker secrets), and point the provider's webhook URL to `${PM_BASE_URL}/webhooks/projects/${PROJECT_ID}/<provider>`:
+
+- **GitHub (`github`).** Authenticate with either a GitHub App (`appId`, `defaultInstallationId`, `privateKeyPem`) or a Personal Access Token (`accessToken`), and subscribe to `pull_request`, `check_suite`, `check_run`, `pull_request_review`, and `issue_comment`.
+- **GitLab (`gitlab`).** Supports GitLab Cloud and self-hosted `apiBaseUrl`, nested subgroup paths (`owner: "org/group/subgroup"`), API token (`accessToken`), and Merge Request webhooks (`Merge request events`, `Pipeline events`, `Comments`).
+- **Gitea / Forgejo (`gitea`, `forgejo`).** Configure `apiBaseUrl` and an API token (`accessToken`), and subscribe to `Pull request`, `Pull request review`, `Issue comment`, and `Commit status` / `Status`.
+
+After saving credentials, click **Test Connection** in the **Settings** tab (or call `POST /api/v1/projects/${PROJECT_ID}/vcs/test`) to verify outbound API credentials.
 
 ## Step 4. Provision scoped agent actors
 
@@ -268,7 +274,7 @@ Point your coding agent's MCP client at `${PM_BASE_URL}/mcp` with the builder Be
 }
 ```
 
-When opening pull requests against the onboarded GitHub repository, agents should use the `recommendedBranch` returned by `claim_task` (`feat/<item-key>` or `fix/<item-key>`, or a branch matching `work/<ITEM_KEY>-*`) and include `Work-Item: <ITEM_KEY>` in the PR body so webhook events reconcile back to the work item.
+When opening pull requests or merge requests against the onboarded repository, agents should use the `recommendedBranch` returned by `claim_task` (`feat/<item-key>` or `fix/<item-key>`, or a branch matching `work/<ITEM_KEY>-*`) and include `Work-Item: <ITEM_KEY>` in the PR/MR description so webhook events reconcile back to the work item.
 
 ## Step 7. Verify board, DAG, and live Remote MCP
 
@@ -303,5 +309,5 @@ curl -fsS -X POST "${PM_BASE_URL}/mcp" \
 ## Step 8. Post-onboarding checklist
 
 - **Human Web UI access.** Configure Cloudflare Access for the Worker hostname and upload `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` via `wrangler secret put` so engineers sign in to the board without Bearer tokens.
-- **GitHub App & per-project VCS webhooks.** Ensure `SETTINGS_ENCRYPTION_KEY` is uploaded via `wrangler secret put SETTINGS_ENCRYPTION_KEY`, install a least-privilege GitHub App on the onboarded repository (`Contents` read, `Pull requests` read/write, `Checks` and `Commit statuses` read, `Metadata` read, zero access to GitHub Issues/Projects), subscribe `${PM_BASE_URL}/webhooks/projects/${PROJECT_ID}/github` to `pull_request`, `check_suite`, `check_run`, `pull_request_review`, and `issue_comment`, save the App ID, private key PEM, and webhook secret in the **Settings** tab (or `PUT /api/v1/projects/${PROJECT_ID}/vcs`), and update placeholder `installationId: 0` via `PATCH /api/v1/projects/${PROJECT_ID}/repositories/${REPO_ID}` (or the **Settings** tab).
-- **Safe auto-merge.** Enable `autoMergeEnabled` on the repository only after verifying GitHub branch protection rules and pending `approval_gates` behavior in a test PR.
+- **Per-project VCS & webhooks.** Ensure `SETTINGS_ENCRYPTION_KEY` is uploaded via `wrangler secret put SETTINGS_ENCRYPTION_KEY`. Select `github`, `gitlab`, `gitea`, or `forgejo` in the **Settings** tab (or `PUT /api/v1/projects/${PROJECT_ID}/vcs`), point the provider webhook at `${PM_BASE_URL}/webhooks/projects/${PROJECT_ID}/<provider>`, and click **Test Connection** (or call `POST /api/v1/projects/${PROJECT_ID}/vcs/test`) to verify outbound API access. For a GitHub App (`Contents` read, `Pull requests` read/write, `Checks` and `Commit statuses` read, `Metadata` read, zero access to GitHub Issues/Projects), update placeholder `installationId: 0` via `PATCH /api/v1/projects/${PROJECT_ID}/repositories/${REPO_ID}` (or the **Settings** tab).
+- **Safe auto-merge.** Enable `autoMergeEnabled` on the repository only after verifying branch protection rules and pending `approval_gates` behavior in a test PR/MR.

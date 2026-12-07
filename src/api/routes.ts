@@ -67,7 +67,11 @@ import {
   updateProjectRepository,
 } from "../services/work-items";
 import { listVcsProviderMetadata } from "../vcs/registry";
-import { getProjectVcsSettingsView, upsertProjectVcsSettings } from "../vcs/settings";
+import {
+  getProjectVcsSettingsView,
+  saveProjectVcsSettings,
+  testProjectVcsConnection,
+} from "../vcs/settings";
 import { handleProjectVcsWebhook } from "../vcs/webhook";
 
 type AppBindings = {
@@ -293,8 +297,20 @@ export function createApp(): Hono<AppBindings> {
     requireScope(c.get("actor"), "projects:write");
     const projectId = c.req.param("projectId");
     const input = await parseJsonBody(c.req.raw, UpdateProjectVcsSettingsInputSchema);
-    const vcs = await upsertProjectVcsSettings(c.env, projectId, input);
-    return c.json({ vcs, providers: listVcsProviderMetadata() });
+    const saved = await saveProjectVcsSettings(c.env, projectId, input);
+    return c.json({
+      vcs: saved.vcs,
+      providers: listVcsProviderMetadata(),
+      ...(saved.generatedWebhookSecret
+        ? { generatedWebhookSecret: saved.generatedWebhookSecret }
+        : {}),
+    });
+  });
+
+  app.post("/api/v1/projects/:projectId/vcs/test", async (c) => {
+    requireScope(c.get("actor"), "projects:write");
+    const result = await testProjectVcsConnection(c.env, c.req.param("projectId"));
+    return c.json({ result });
   });
 
   app.get("/api/v1/projects/:projectId/repositories", async (c) => {

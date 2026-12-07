@@ -957,6 +957,7 @@ describe("api extensions", () => {
       },
       secretsStatus: {
         hasPrivateKey: true,
+        hasAccessToken: false,
         hasWebhookSecret: true,
       },
       updatedAt: "2026-01-01T00:00:00.000Z",
@@ -1053,6 +1054,7 @@ describe("ProjectSettingsView", () => {
       },
       secretsStatus: {
         hasPrivateKey: true,
+        hasAccessToken: false,
         hasWebhookSecret: true,
       },
       updatedAt: "2026-01-01T00:00:00.000Z",
@@ -1123,7 +1125,7 @@ describe("ProjectSettingsView", () => {
   });
 
   it("keeps buildVcsSyncKey stable across cloned settings objects and validates safe PR URLs", () => {
-    const baseSettings: ProjectVcsSettings = {
+    const baseSettings: Extract<ProjectVcsSettings, { provider: "github" }> = {
       projectId: "proj-1",
       provider: "github",
       enabled: true,
@@ -1135,6 +1137,7 @@ describe("ProjectSettingsView", () => {
       },
       secretsStatus: {
         hasPrivateKey: true,
+        hasAccessToken: false,
         hasWebhookSecret: false,
       },
       updatedAt: "2026-01-01T00:00:00.000Z",

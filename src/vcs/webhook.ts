@@ -1,35 +1,13 @@
 import { parseDomainError } from "../lib/errors";
 import { logError, logInfo } from "../lib/logger";
-import { getVcsProviderAdapter } from "./registry";
+import { getVcsProviderAdapter, verifyVcsWebhook } from "./registry";
 import { getResolvedProjectVcsConfig } from "./settings";
-import type {
-  ResolvedProjectVcsConfig,
-  VcsProviderAdapter,
-  VcsWebhookVerifyResult,
-} from "./types";
+import type { ResolvedProjectVcsConfig } from "./types";
 
 function jsonResponse(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: { "Content-Type": "application/json; charset=utf-8" },
-  });
-}
-
-async function verifyWithAdapter(opts: {
-  adapter: VcsProviderAdapter;
-  request: Request;
-  rawBody: ArrayBuffer;
-  projectId: string;
-  integration: ResolvedProjectVcsConfig;
-}): Promise<VcsWebhookVerifyResult | null> {
-  if (!opts.integration.enabled || opts.integration.provider !== opts.adapter.id) {
-    return null;
-  }
-  return opts.adapter.verifyAndParseWebhook({
-    request: opts.request,
-    rawBody: opts.rawBody,
-    projectId: opts.projectId,
-    integration: opts.integration,
   });
 }
 
@@ -78,8 +56,8 @@ export async function handleProjectVcsWebhook(
   }
 
   const rawBody = await request.arrayBuffer();
-  const verifyResult = await verifyWithAdapter({
-    adapter,
+  const verifyResult = await verifyVcsWebhook({
+    provider: adapter.id,
     request,
     rawBody,
     projectId,

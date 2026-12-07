@@ -15,15 +15,26 @@ export const githubVcsAdapter: VcsProviderAdapter<"github"> = {
     supportsAutoMerge: true,
   },
   verifyAndParseWebhook: verifyAndParseGitHubWebhook,
-  createClient({ integration, fetchImpl, allowLocalHttp }) {
-    const appId = integration.config.appId?.trim();
-    const privateKeyPem = integration.secrets.privateKeyPem?.trim();
-    if (!appId || !privateKeyPem) {
+  createClient({ integration, fetchImpl, allowLocalHttp, installationId }) {
+    const hasAppCreds = Boolean(
+      integration.config.appId?.trim() && integration.secrets.privateKeyPem?.trim()
+    );
+    const hasPat = Boolean(integration.secrets.accessToken?.trim());
+    if (!hasAppCreds && !hasPat) {
+      return null;
+    }
+    if (
+      installationId !== undefined &&
+      !hasPat &&
+      installationId <= 0 &&
+      (integration.config.defaultInstallationId ?? 0) <= 0
+    ) {
       return null;
     }
     return new GitHubClient({
-      appId,
-      privateKeyPem,
+      appId: integration.config.appId,
+      privateKeyPem: integration.secrets.privateKeyPem,
+      accessToken: integration.secrets.accessToken,
       apiBaseUrl: integration.config.apiBaseUrl,
       defaultInstallationId: integration.config.defaultInstallationId,
       fetchImpl,

@@ -12,7 +12,9 @@ import {
   ExternalWaitInfoSchema,
   GateStatusSchema,
   GateTypeSchema,
+  GiteaProjectConfigSchema,
   GitHubProjectConfigSchema,
+  GitLabProjectConfigSchema,
   ProjectEventRecordSchema,
   ProjectRecordSchema,
   ProjectRepositoryRecordSchema,
@@ -26,6 +28,8 @@ import {
   RoleMessageRecordSchema,
   RoleMessageStatusSchema,
   UpdateWorkItemInputSchema,
+  VcsConnectionTestResultSchema,
+  VcsMergeMethodSchema,
   VcsProviderIdSchema,
   VcsProviderMetadataSchema,
   VerificationPacketSchema,
@@ -44,7 +48,9 @@ import {
   type ExternalWaitInfo,
   type GateStatus,
   type GateType,
+  type GiteaProjectConfig,
   type GitHubProjectConfig,
+  type GitLabProjectConfig,
   type ProjectEventRecord,
   type ProjectRecord,
   type ProjectRepositoryRecord,
@@ -58,6 +64,8 @@ import {
   type RoleMessageRecord,
   type RoleMessageStatus,
   type UpdateProjectVcsSettingsInput as UpdateProjectVcsSettingsPayload,
+  type VcsConnectionTestResult,
+  type VcsMergeMethod,
   type VcsProviderId,
   type VcsProviderMetadata,
   type VerificationPacket,
@@ -82,7 +90,9 @@ export {
   ExternalWaitInfoSchema,
   GateStatusSchema,
   GateTypeSchema,
+  GiteaProjectConfigSchema,
   GitHubProjectConfigSchema,
+  GitLabProjectConfigSchema,
   ProjectEventRecordSchema,
   ProjectRecordSchema,
   ProjectRepositoryRecordSchema,
@@ -96,6 +106,8 @@ export {
   RoleMessageRecordSchema,
   RoleMessageStatusSchema,
   UpdateWorkItemInputSchema,
+  VcsConnectionTestResultSchema,
+  VcsMergeMethodSchema,
   VcsProviderIdSchema,
   VcsProviderMetadataSchema,
   VerificationPacketSchema,
@@ -116,7 +128,9 @@ export type {
   ExternalWaitInfo,
   GateStatus,
   GateType,
+  GiteaProjectConfig,
   GitHubProjectConfig,
+  GitLabProjectConfig,
   ProjectEventRecord,
   ProjectRecord,
   ProjectRepositoryRecord,
@@ -130,6 +144,8 @@ export type {
   RoleMessageRecord,
   RoleMessageStatus,
   UpdateProjectVcsSettingsPayload,
+  VcsConnectionTestResult,
+  VcsMergeMethod,
   VcsProviderId,
   VcsProviderMetadata,
   VerificationPacket,
@@ -166,6 +182,11 @@ const RepositoriesResponseSchema = z.object({
 export const ProjectVcsResponseSchema = z.object({
   vcs: ProjectVcsSettingsViewSchema,
   providers: z.array(VcsProviderMetadataSchema),
+  generatedWebhookSecret: z.string().optional(),
+});
+
+const VcsConnectionTestResponseSchema = z.object({
+  result: VcsConnectionTestResultSchema,
 });
 
 export const RepositoryMutationResponseSchema = z.object({
@@ -414,7 +435,11 @@ export async function fetchProjectVcsSettings(
 export async function updateProjectVcsSettings(
   projectId: string,
   payload: UpdateProjectVcsSettingsPayload
-): Promise<{ vcs: ProjectVcsSettings; providers: VcsProviderMetadata[] }> {
+): Promise<{
+  vcs: ProjectVcsSettings;
+  providers: VcsProviderMetadata[];
+  generatedWebhookSecret?: string;
+}> {
   return requestJson(
     `/api/v1/projects/${encodeURIComponent(projectId)}/vcs`,
     ProjectVcsResponseSchema,
@@ -426,11 +451,25 @@ export async function updateProjectVcsSettings(
   );
 }
 
+/** Tests the currently saved VCS provider credentials and API connectivity for a project. */
+export async function testProjectVcsConnection(
+  projectId: string
+): Promise<VcsConnectionTestResult> {
+  const res = await requestJson(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/vcs/test`,
+    VcsConnectionTestResponseSchema,
+    {
+      method: "POST",
+    }
+  );
+  return res.result;
+}
+
 /** Registers a new connected repository on a project. */
 export async function createProjectRepository(
   projectId: string,
   payload: {
-    provider?: "github";
+    provider?: ActiveVcsProviderId;
     owner: string;
     repo: string;
     defaultBranch?: string;
@@ -666,3 +705,26 @@ export async function resumeFromExternal(
 }
 
 export type SocketStatus = "connected" | "reconnecting" | "offline";
+const PROVIDER_DISPLAY_NAMES: Record<ActiveVcsProviderId, string> = {
+  github: "GitHub",
+  gitlab: "GitLab",
+  gitea: "Gitea",
+  forgejo: "Forgejo",
+};
+
+/** Formats an active VCS provider identifier into its UI display name. */
+export function formatProviderDisplayName(provider: ActiveVcsProviderId): string {
+  return PROVIDER_DISPLAY_NAMES[provider];
+}
+
+/** Formats a pull request or merge request label based on provider or URL pattern. */
+export function formatPrLabel(
+  prNumber: number,
+  provider?: ActiveVcsProviderId | null,
+  prUrl?: string
+): string {
+  const isGitLabMr =
+    provider === "gitlab" ||
+    (provider == null && Boolean(prUrl?.includes("/-/merge_requests/")));
+  return isGitLabMr ? `MR !${prNumber}` : `PR #${prNumber}`;
+}

@@ -14,6 +14,7 @@ import {
   ProjectRepositoryRowSchema,
   ProjectRowSchema,
   PullRequestLinkRowSchema,
+  RepoIdentifierPartSchema,
   ReviewFindingRowSchema,
   ReviewVerdictRowSchema,
   StringArraySchema,
@@ -51,7 +52,7 @@ import { buildPublicMediaUrl, putPublicMediaArtifact } from "./artifacts";
 import { mapProjectEventRow, mapRoleMessageRow } from "./event-mappers";
 
 const MAX_CONTEXT_CHARS = 10_000;
-const EXTERNAL_VCS_ACTOR_PREFIXES = ["github", "gitlab", "vcs"] as const;
+const EXTERNAL_VCS_ACTOR_PREFIXES = ["github", "gitlab", "gitea", "forgejo", "vcs"] as const;
 
 function isExternalVcsActorId(actorId: string): boolean {
   return EXTERNAL_VCS_ACTOR_PREFIXES.some(
@@ -428,6 +429,15 @@ export async function addProjectRepository(
   await getProjectById(db, projectId);
   const id = generateUlid();
   const provider = input.provider ?? (await resolveDefaultRepositoryProvider(db, projectId));
+  if (provider !== "gitlab") {
+    const parsed = RepoIdentifierPartSchema.safeParse(input.owner);
+    if (!parsed.success) {
+      throw new DomainError(
+        "BAD_REQUEST",
+        parsed.error.issues[0]?.message ?? "Repository owner is invalid"
+      );
+    }
+  }
   const defaultBranch = input.defaultBranch ?? "main";
   const installationId = input.installationId ?? 0;
   const autoMergeEnabled = input.autoMergeEnabled ?? false;

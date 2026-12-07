@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createApp } from "../src/api/routes";
 import { clearCfAccessJwksCache } from "../src/auth/cf-access";
+import { VcsProviderMetadataSchema } from "../src/domain/schemas";
 import { generateUlid } from "../src/domain/ulid";
 import { buildWorkItemPermalink } from "../src/lib/urls";
 import { applyTestMigrations, parseJsonResponse, seedActor } from "./helpers";
@@ -1180,5 +1181,138 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
     );
     expect(detail.workItem.targetRepoId).toBeNull();
     expect(detail.targetRepo).toBeNull();
+  });
+
+  it("lists all 5 VCS providers, rejects invalid vcs/test states with 400, and enforces provider-aware owner subgroup rules", async () => {
+    const providersRes = await SELF.fetch("https://example.com/api/v1/vcs/providers");
+    expect(providersRes.status).toBe(200);
+    const providersBody = await parseJsonResponse(
+      providersRes,
+      z.object({ providers: z.array(VcsProviderMetadataSchema) })
+    );
+    expect(providersBody.providers.map((p) => p.id)).toEqual([
+      "none",
+      "github",
+      "gitlab",
+      "gitea",
+      "forgejo",
+    ]);
+
+    const projectRes = await SELF.fetch("https://example.com/api/v1/projects", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        key: "VCSAPI",
+        name: "VCS API Rules Project",
+      }),
+    });
+    expect(projectRes.status).toBe(201);
+    const { project } = await parseJsonResponse(
+      projectRes,
+      z.object({ project: z.object({ id: z.string() }) })
+    );
+
+    const testWhenNoneRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/vcs/test`,
+      { method: "POST" }
+    );
+    expect(testWhenNoneRes.status).toBe(400);
+
+    const saveNoCredsRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/vcs`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: "gitlab",
+          enabled: true,
+          secrets: { webhookSecret: "whsec_only" },
+        }),
+      }
+    );
+    expect(saveNoCredsRes.status).toBe(200);
+
+    const testWithoutCredsRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/vcs/test`,
+      { method: "POST" }
+    );
+    expect(testWithoutCredsRes.status).toBe(400);
+
+    const explicitGitLabSubgroupRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/repositories`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: "gitlab",
+          owner: "org/sub/team",
+          repo: "svc",
+        }),
+      }
+    );
+    expect(explicitGitLabSubgroupRes.status).toBe(201);
+
+    const inferredGitLabSubgroupRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/repositories`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          owner: "org/sub/inferred",
+          repo: "svc-inferred",
+        }),
+      }
+    );
+    expect(inferredGitLabSubgroupRes.status).toBe(201);
+    const inferredGitLabBody = await parseJsonResponse(
+      inferredGitLabSubgroupRes,
+      z.object({ repository: z.object({ provider: z.string(), owner: z.string() }) })
+    );
+    expect(inferredGitLabBody.repository).toMatchObject({
+      provider: "gitlab",
+      owner: "org/sub/inferred",
+    });
+
+    for (const provider of ["github", "gitea", "forgejo"] as const) {
+      const badExplicitRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/repositories`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            provider,
+            owner: "org/sub",
+            repo: `svc-${provider}`,
+          }),
+        }
+      );
+      expect(badExplicitRes.status).toBe(400);
+
+      const switchProviderRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/vcs`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            provider,
+            enabled: true,
+          }),
+        }
+      );
+      expect(switchProviderRes.status).toBe(200);
+
+      const badInferredRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/repositories`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            owner: "org/sub",
+            repo: `svc-inferred-${provider}`,
+          }),
+        }
+      );
+      expect(badInferredRes.status).toBe(400);
+    }
   });
 });
