@@ -1,6 +1,7 @@
 import { useActorRef, useSelector } from "@xstate/react";
 import { useEffect, useId, useRef, useState } from "react";
-import type { WorkItemDetail } from "./api";
+import { hasScope, type WorkItemDetail } from "./api";
+import { NewProjectDialog } from "./components/NewProjectDialog";
 import { NewWorkItemDialog } from "./components/NewWorkItemDialog";
 import { Button } from "./components/ui/Button";
 import { Label } from "./components/ui/Field";
@@ -130,6 +131,7 @@ export function App() {
   const workerClients = useSelector(actorRef, (s) => s.context.workerClients);
   const selectedWorkItemId = useSelector(actorRef, (s) => s.context.selectedWorkItemId);
   const newItemDialogOpen = useSelector(actorRef, (s) => s.context.newItemDialogOpen);
+  const newProjectDialogOpen = useSelector(actorRef, (s) => s.context.newProjectDialogOpen);
   const banner = useSelector(actorRef, (s) => s.context.banner);
   const refreshNonce = useSelector(actorRef, (s) => s.context.refreshNonce);
 
@@ -348,6 +350,7 @@ export function App() {
     ) : null;
 
   const selectedProject = projects.find((p) => p.id === selectedProjectId) ?? null;
+  const canCreateProject = actor !== null && hasScope(actor, "projects:write");
   const connectedWorkers = workerClients?.connectedCount ?? 0;
   const busyWorkers = workerClients?.busyCount ?? 0;
   const connectedReviewers = (workerClients?.workers ?? []).filter(
@@ -397,30 +400,40 @@ export function App() {
             </div>
 
             {projects.length > 0 ? (
-              <div className="field-inline">
-                <Label id={projectLabelId} htmlFor={projectSelectId}>
-                  Project
-                </Label>
-                <Select
-                  id={projectSelectId}
-                  ariaLabelledBy={projectLabelId}
-                  value={selectedProjectId}
-                  onValueChange={(next) => {
-                    const nextId = next || null;
-                    actorRef.send({ type: "SELECT_PROJECT", projectId: nextId });
-                    if (route.kind === "ticket") {
-                      const nextProj = projects.find((p) => p.id === nextId);
-                      navigateToWorkspace({
-                        projectKey: nextProj?.key ?? nextId,
-                        tab: activeTab,
-                      });
-                    }
-                  }}
-                  options={projectOptions}
-                  placeholder="Select project…"
-                  className="project-select"
-                />
-              </div>
+              <>
+                <div className="field-inline">
+                  <Label id={projectLabelId} htmlFor={projectSelectId}>
+                    Project
+                  </Label>
+                  <Select
+                    id={projectSelectId}
+                    ariaLabelledBy={projectLabelId}
+                    value={selectedProjectId}
+                    onValueChange={(next) => {
+                      const nextId = next || null;
+                      actorRef.send({ type: "SELECT_PROJECT", projectId: nextId });
+                      if (route.kind === "ticket") {
+                        const nextProj = projects.find((p) => p.id === nextId);
+                        navigateToWorkspace({
+                          projectKey: nextProj?.key ?? nextId,
+                          tab: activeTab,
+                        });
+                      }
+                    }}
+                    options={projectOptions}
+                    placeholder="Select project…"
+                    className="project-select"
+                  />
+                </div>
+                {canCreateProject ? (
+                  <Button
+                    size="sm"
+                    onClick={() => actorRef.send({ type: "SET_NEW_PROJECT_DIALOG", open: true })}
+                  >
+                    New Project
+                  </Button>
+                ) : null}
+              </>
             ) : null}
           </div>
 
@@ -528,20 +541,39 @@ export function App() {
             {!bootLoading && projects.length === 0 ? (
               <section className="empty-state">
                 <h1>No Projects Found</h1>
-                <p>
-                  {devMode
-                    ? "Load the seeded CORE demo project to explore the multi-layer DAG, trust-boundary approval gate, R2 verification packet, and quarantined incident."
-                    : "Create a project via the REST API or MCP server to start coordinating agent execution."}
-                </p>
-                {devMode ? (
-                  <Button
-                    variant="primary"
-                    disabled={seeding}
-                    onClick={() => actorRef.send({ type: "SEED_DEMO" })}
-                  >
-                    {seeding ? "Loading Demo Data…" : "Load Demo Data"}
-                  </Button>
-                ) : null}
+                {canCreateProject ? (
+                  <>
+                    <p>
+                      {devMode
+                        ? "Create your first project to start coordinating agent execution, or click Load Demo Data to explore the seeded CORE workspace."
+                        : "Create your first project to start coordinating agent execution across your repositories."}
+                    </p>
+                    <div className="empty-state-actions">
+                      <Button
+                        variant="primary"
+                        onClick={() =>
+                          actorRef.send({ type: "SET_NEW_PROJECT_DIALOG", open: true })
+                        }
+                      >
+                        Create Project
+                      </Button>
+                      {devMode ? (
+                        <Button
+                          disabled={seeding}
+                          onClick={() => actorRef.send({ type: "SEED_DEMO" })}
+                        >
+                          {seeding ? "Loading Demo Data…" : "Load Demo Data"}
+                        </Button>
+                      ) : null}
+                    </div>
+                  </>
+                ) : (
+                  <p>
+                    No projects exist yet. An administrator with{" "}
+                    <span className="mono">projects:write</span> access can create the first
+                    project.
+                  </p>
+                )}
               </section>
             ) : null}
 
@@ -649,6 +681,19 @@ export function App() {
           onCreated={(created) =>
             handleMutationSuccess(`Created ${created.itemKey}: ${created.title}`)
           }
+        />
+      ) : null}
+
+      {canCreateProject ? (
+        <NewProjectDialog
+          open={newProjectDialogOpen}
+          onClose={() => actorRef.send({ type: "SET_NEW_PROJECT_DIALOG", open: false })}
+          onCreated={(project) => {
+            actorRef.send({ type: "PROJECT_CREATED", project });
+            if (route.kind === "ticket") {
+              navigateToWorkspace({ projectKey: project.key, tab: "board" });
+            }
+          }}
         />
       ) : null}
 

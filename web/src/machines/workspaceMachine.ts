@@ -66,6 +66,7 @@ export interface WorkspaceMachineContext {
   workerClients: WorkerClientsResponse | null;
   selectedWorkItemId: string | null;
   newItemDialogOpen: boolean;
+  newProjectDialogOpen: boolean;
   banner: WorkspaceBanner | null;
   refreshNonce: number;
   reconnectAttempt: number;
@@ -78,6 +79,8 @@ export type WorkspaceMachineEvent =
   | { type: "OPEN_WORK_ITEM"; workItemId: string }
   | { type: "CLOSE_WORK_ITEM" }
   | { type: "SET_NEW_ITEM_DIALOG"; open: boolean }
+  | { type: "SET_NEW_PROJECT_DIALOG"; open: boolean }
+  | { type: "PROJECT_CREATED"; project: ProjectRecord }
   | { type: "DISMISS_BANNER" }
   | { type: "MUTATION_SUCCESS"; message: string }
   | { type: "SEED_DEMO" }
@@ -348,6 +351,7 @@ const rawWorkspaceMachine = workspaceSetup.createMachine({
       workerClients: null,
       selectedWorkItemId: null,
       newItemDialogOpen: false,
+      newProjectDialogOpen: false,
       banner: null,
       refreshNonce: 0,
       reconnectAttempt: 0,
@@ -428,6 +432,43 @@ const rawWorkspaceMachine = workspaceSetup.createMachine({
               actions: assign({
                 newItemDialogOpen: ({ event }) => event.open,
               }),
+            },
+            SET_NEW_PROJECT_DIALOG: {
+              actions: assign({
+                newProjectDialogOpen: ({ event }) => event.open,
+              }),
+            },
+            PROJECT_CREATED: {
+              target: ".loadingProject",
+              reenter: true,
+              actions: [
+                assign(({ context, event }) => ({
+                  projects: [
+                    event.project,
+                    ...context.projects.filter((p) => p.id !== event.project.id),
+                  ],
+                  selectedProjectId: event.project.id,
+                  repositories: [],
+                  vcsSettings: null,
+                  vcsProviders: [],
+                  board: null,
+                  dag: null,
+                  inbox: null,
+                  telemetry: null,
+                  workerClients: null,
+                  newProjectDialogOpen: false,
+                  banner: {
+                    tone: "success" as const,
+                    text: `Created project ${event.project.key}: ${event.project.name}`,
+                  },
+                })),
+                emit(({ event }) => ({
+                  type: "NOTIFY" as const,
+                  tone: "success" as const,
+                  title: "Project created",
+                  description: `Created project ${event.project.key}: ${event.project.name}`,
+                })),
+              ],
             },
             DISMISS_BANNER: {
               actions: assign({
@@ -710,6 +751,15 @@ const rawWorkspaceMachine = workspaceSetup.createMachine({
                 }),
               },
             ],
+            PROJECT_CREATED: {
+              guard: ({ context, event }) => event.project.id !== context.selectedProjectId,
+              target: "session",
+              reenter: true,
+              actions: assign({
+                socketConnected: false,
+                reconnectAttempt: 0,
+              }),
+            },
           },
           states: {
             connecting: {
@@ -764,6 +814,13 @@ const rawWorkspaceMachine = workspaceSetup.createMachine({
                 }),
               },
             ],
+            PROJECT_CREATED: {
+              target: "session",
+              actions: assign({
+                socketConnected: false,
+                reconnectAttempt: 0,
+              }),
+            },
           },
         },
       },

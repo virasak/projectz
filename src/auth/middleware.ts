@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ActorRowSchema, ActorScopeSchema } from "../domain/schemas";
+import { ActorRowSchema, ActorScopeSchema, hasScope } from "../domain/schemas";
 import type { ActorScope, AuthenticatedActor, RequiredScope } from "../domain/types";
 import { DomainError } from "../lib/errors";
 import { parseJsonWithSchema } from "../lib/json";
@@ -126,31 +126,7 @@ export async function authenticateRequest(
   throw new DomainError("UNAUTHORIZED", "Missing authentication credentials");
 }
 
-const WILDCARD_FOR_SCOPE: Record<RequiredScope, ActorScope> = {
-  "projects:read": "projects:*",
-  "projects:write": "projects:*",
-  "actors:read": "actors:*",
-  "actors:write": "actors:*",
-  "tasks:read": "tasks:*",
-  "tasks:create": "tasks:*",
-  "tasks:write": "tasks:*",
-  "tasks:claim": "tasks:*",
-  "reviews:write": "reviews:*",
-  "approvals:request": "approvals:*",
-  "approvals:decide": "approvals:*",
-  "artifacts:read": "artifacts:*",
-};
-
-/** Checks whether an actor holds a given permission scope. */
-export function hasScope(actor: AuthenticatedActor, requiredScope: RequiredScope): boolean {
-  if (actor.scopes.includes("*")) {
-    return true;
-  }
-  if (actor.scopes.includes(requiredScope)) {
-    return true;
-  }
-  return actor.scopes.includes(WILDCARD_FOR_SCOPE[requiredScope]);
-}
+export { hasScope };
 
 /** Throws a 403 FORBIDDEN DomainError if the actor lacks the required scope. */
 export function requireScope(actor: AuthenticatedActor, requiredScope: RequiredScope): void {

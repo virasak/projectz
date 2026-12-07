@@ -8,7 +8,9 @@ import {
   AuthenticatedActorSchema,
   BOARD_EVENT_KINDS,
   BoardEventKindSchema,
+  CreateProjectInputSchema,
   CreateWorkItemInputSchema,
+  DEFAULT_WORK_ITEM_BUDGET,
   ExternalWaitInfoSchema,
   GateStatusSchema,
   GateTypeSchema,
@@ -45,6 +47,7 @@ import {
   WorkItemRecordSchema,
   WorkItemStatusSchema,
   WorkItemTypeSchema,
+  hasScope,
   type ActiveVcsProviderId,
   type ActorRole,
   type ActorScope,
@@ -100,7 +103,9 @@ export {
   AuthenticatedActorSchema,
   BOARD_EVENT_KINDS,
   BoardEventKindSchema,
+  CreateProjectInputSchema,
   CreateWorkItemInputSchema,
+  DEFAULT_WORK_ITEM_BUDGET,
   ExternalWaitInfoSchema,
   GateStatusSchema,
   GateTypeSchema,
@@ -137,6 +142,7 @@ export {
   WorkItemRecordSchema,
   WorkItemStatusSchema,
   WorkItemTypeSchema,
+  hasScope,
 };
 export type {
   ActiveVcsProviderId,
@@ -437,6 +443,22 @@ export async function triggerDevSeed(): Promise<{
 export async function fetchProjects(): Promise<ProjectRecord[]> {
   const res = await requestJson("/api/v1/projects", ProjectsResponseSchema);
   return res.projects;
+}
+
+export type CreateProjectPayload = z.input<typeof CreateProjectInputSchema>;
+
+const CreateProjectResponseSchema = z.object({
+  project: ProjectRecordSchema,
+});
+
+/** Creates a new project via the REST API. */
+export async function createProject(payload: CreateProjectPayload): Promise<ProjectRecord> {
+  const res = await requestJson("/api/v1/projects", CreateProjectResponseSchema, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return res.project;
 }
 
 export async function fetchProjectRepositories(
