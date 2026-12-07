@@ -7,11 +7,13 @@ Each entry states what the term means in the system and, where relevant, the exa
 ## Core planning terms
 
 - **Project (`projects`).** Top-level logical workspace identified by a ULID (`id`) and a short uppercase `key` such as `CORE`. A single project links repositories via `ProjectRepository` (`project_repositories`) and configures its VCS provider credentials via `ProjectVcsIntegration` (`project_vcs_integrations`).
-- **Work item (`work_items`).** The unit of tracked work replacing a GitHub Issue or Project item. Every work item belongs to one project and carries a specification (`specMarkdown`), `acceptanceCriteria`, status, priority, optional dependency edges, and a budget.
-- **Item key (`itemKey`).** Monotonic human-readable identifier formatted as `<PROJECT_KEY>-<N>`, such as `CORE-1` or `CORE-142`. Coding agents should include `Work-Item: <ITEM_KEY>` in PR descriptions or use a `work/<ITEM_KEY>-*` branch name so GitHub webhooks link PRs automatically.
+- **Work item (`work_items`).** The unit of tracked work replacing a GitHub Issue or Project item. Every work item belongs to one project and carries a specification (`specMarkdown`), `acceptanceCriteria`, status, priority, optional `lane`, `isBrief` flag, dependency edges, and a budget.
+- **Item key (`itemKey`).** Monotonic human-readable identifier formatted as `<PROJECT_KEY>-<N>`, such as `CORE-1` or `CORE-142`. Coding agents should include `Work-Item: <ITEM_KEY>` in PR or MR descriptions or use a `work/<ITEM_KEY>-*` branch name so VCS webhooks link pull and merge requests automatically.
 - **Work item type (`WorkItemType`).** One of `epic`, `feature`, `bug`, `chore`, or `spike`. Only `epic` decomposition via `create_subtask` creates child items linked through `parentId`.
+- **Lane (`lane`) and Brief (`isBrief`).** Optional execution lane tag (for example `ui`, `auth`, or `mcp`) used to filter ready queues, boot reports, and WebSocket streams. Marking `isBrief: true` flags a lightweight single-PR specification.
 - **Priority (`priority`).** Integer from `0` to `4` where `0` is `P0` Critical, `1` is `P1` High, `2` is `P2` Normal (default), `3` is `P3` Low, and `4` is `P4` Backlog. Lower numbers sort first in `list_ready_tasks`.
-- **Ready queue (`list_ready_tasks`).** Query returning unblocked, unleased work items in `ready` or `changes_requested` status sorted by `priority ASC, created_at ASC`. Coding agents pull work from this queue instead of polling GitHub.
+- **Ready queue (`list_ready_tasks`).** Query returning unblocked, unleased work items in `ready` or `changes_requested` status sorted by `priority ASC, created_at ASC`. Coding agents pull work from this queue instead of polling external VCS issues.
+- **Ticket permalink (`/tickets/:idOrKey`).** Dedicated SPA route rendering a full-page detail view for a single work item (including inline `Edit Content`, `Statechart Inspector`, grouped review verdicts, R2 media pairs, and a one-click `Copy Permalink` button).
 
 ## Work item lifecycle states (`WorkItemStatus`)
 
@@ -23,11 +25,12 @@ Transitions are enforced deterministically inside `ProjectCoordinatorDO`.
 | `blocked` | Waiting on at least one unfinished dependency or external blocker | Do not claim; wait for upstream items to reach `done` |
 | `ready` | All blockers are `done` and the item is eligible for work | Claim atomically via `claim_task` |
 | `leased` | Atomically assigned to one actor with an active TTL and fencing token | Renew lease or call `save_checkpoint` to enter `in_progress` |
-| `in_progress` | Active work is underway with at least one checkpoint saved | Save checkpoints with `nextStep` and submit via `submit_for_review` |
-| `in_review` | Submitted with verification evidence and awaiting reviewer or CI | Reviewers call `record_review_finding`; builders wait |
+| `in_progress` | Active work is underway with at least one checkpoint saved | Save checkpoints with `nextStep`, pause with `pause_for_external`, or submit via `submit_for_review` |
+| `awaiting_external` | Paused while waiting for an external CI pipeline, deploy, or webhook | Release lease cleanly via `pause_for_external`; resumes to `ready` when external check finishes |
+| `in_review` | Submitted with verification evidence and awaiting reviewer or CI | Reviewers call `submit_review_verdict` or `record_review_finding`; builders wait |
 | `changes_requested` | Reviewer, CI check, or rejected approval gate requested fixes | Eligible for re-claim via `claim_task`; increments `fixRoundsUsed` |
 | `awaiting_human_approval` | Paused for human decision on a trust boundary or manual gate | Release or wait; only `human` actors can approve or reject |
-| `done` | Linked PR merged on GitHub; downstream DAG items unlocked | Terminal state; never re-claim |
+| `done` | Linked PR or MR merged on the VCS provider; downstream DAG items unlocked | Terminal state; never re-claim |
 | `quarantined` | Halted after breaching attempts, fix rounds, turns, or USD caps | Unclaimable by agents until a human calls `reset-quarantine` |
 | `canceled` | Permanently withdrawn from execution | Terminal state; never claim |
 
@@ -36,7 +39,8 @@ Transitions are enforced deterministically inside `ProjectCoordinatorDO`.
 - **`ProjectCoordinatorDO`.** SQLite-backed Cloudflare Durable Object instantiated once per `projectId`. It is the single-writer authority for claims, fencing tokens, dependency cycle checks, alarm expiry, and WebSocket broadcasts, and it serializes mirror writes to D1.
 - **Atomic lease.** Exclusive time-bounded claim granted by `claim_task`. Defaults to `900` seconds (15 minutes) and clamps requested `ttlSeconds` between `30` and `3600` seconds. Only one actor can hold an unexpired lease on a work item at a time.
 - **Lease renewal (`renew_lease`).** Extends an active lease TTL up to `3600` seconds using the holder's current `fencingToken`. Long-running agents should renew before expiry to avoid losing ownership.
-- **Fencing token (`activeFencingToken`).** Monotonically increasing integer incremented on every `claim_task`. Every `renew_lease`, `save_checkpoint`, `submit_for_review`, `request_human_approval`, and `declare_blocker` call must pass the matching token, or the coordinator rejects the write with `409 STALE_FENCING_TOKEN`.
+- **Fencing token (`activeFencingToken`).** Monotonically increasing integer incremented on every `claim_task`. Every `renew_lease`, `save_checkpoint`, `pause_for_external`, `submit_for_review`, `request_human_approval`, and `declare_blocker` call must pass the matching token, or the coordinator rejects the write with `409 STALE_FENCING_TOKEN`.
+- **External wait (`awaiting_external` / `externalWait`).** Structured pause state created by `pause_for_external` storing `externalRef`, `checkCommand`, `remainingWork`, and `gitHeadSha`. Releases the active lease without incrementing `attemptsUsed` until a webhook or `resume-external` returns the item to `ready`.
 - **Structured checkpoint (`agent_checkpoints`).** Durable handoff snapshot storing `summary`, `decisions`, `filesTouched`, `gitBranch`, `gitHeadSha`, `nextStep`, `turnsUsedDelta`, and `costUsdDelta`. Replaces ad-hoc `MEMORY.md` files and flat comment threads so a new agent can resume after a crash or lease expiry.
 - **DO alarm expiry recovery.** Background Durable Object `alarm()` scheduled for the earliest active `leaseExpiresAt`. When a lease expires, the coordinator increments `attemptsUsed` and moves the item back to `ready` while keeping all checkpoints, or moves it to `quarantined` if `attemptsUsed >= maxAttempts`.
 
@@ -46,7 +50,7 @@ Transitions are enforced deterministically inside `ProjectCoordinatorDO`.
 - **Cycle detection.** Server-side DFS reachability check executed inside `ProjectCoordinatorDO` before adding any edge. Self-links and cycles fail with `409 CYCLE_DETECTED`.
 - **Critical path.** Longest chain of unresolved or structural dependency edges computed by `computeDagMetrics` and highlighted in the Dependency DAG view.
 - **Unlock impact.** Count of downstream work items reachable from a node in the DAG, shown as `Unlocks N` badges to help operators prioritize high-leverage blockers.
-- **Post-merge unlocking (`markMergedAndUnlock`).** Automatic transition triggered when a linked GitHub PR merges. Marks the item `done` and promotes any `blocked` child whose remaining blockers are all `done` into `ready`.
+- **Post-merge unlocking (`markMergedAndUnlock`).** Automatic transition triggered when a linked PR or MR merges on the configured VCS provider. Marks the item `done` and promotes any `blocked` child whose remaining blockers are all `done` into `ready`.
 
 ## Guardrails, verification, and human-in-the-loop (HITL)
 
@@ -56,9 +60,12 @@ Transitions are enforced deterministically inside `ProjectCoordinatorDO`.
 - **Trust-boundary globs (`trustBoundaryGlobs`).** Per-project glob patterns such as `src/auth/**` or `migrations/**`. When `submit_for_review` sees touched files matching any glob, it creates a mandatory `trust_boundary` approval gate and routes the item to `awaiting_human_approval`.
 - **Verification packet (`VerificationPacket`).** Structured JSON evidence uploaded immutably to R2 under `artifacts/<workItemId>/verification-<ulid>.json`. Captures `summary`, `testsRun` commands and pass/fail status, `filesChanged`, `diffSummary`, and R2 artifact keys.
 - **Approval gate (`approval_gates`).** Explicit human checkpoint typed as `trust_boundary`, `budget_override`, `production_action`, or `pr_merge`. Pending gates block safe auto-merge until a human records `approved` or `rejected` in the Approval Inbox or via API.
-- **Review finding (`review_findings`).** Structured code-review note carrying `verdict` (`approved`, `changes_requested`, `comment`), `severity` (`info`, `warning`, `error`, `critical`), optional `filePath`, `lineNumber` (`path:line`), and `body`.
-- **Actor separation.** Security invariant preventing a non-human actor from reviewing a work item it built (`actorId === lastBuilderActorId` or `activeLeaseActorId`), enforced with `403 ACTOR_SEPARATION_VIOLATION`.
-- **Untrusted data fencing (`fenceUntrustedGitHubText`).** Escapes closing markers and wraps externally sourced GitHub PR comments and review text in `<untrusted_github_data>` delimiters inside `get_task_context` to reduce prompt injection risk.
+- **Review finding (`review_findings`).** Structured code-review note carrying `verdict` (`approved`, `changes_requested`, `comment`), `severity` (`info`, `warning`, `error`, `critical`), optional `filePath`, `lineNumber` (`path:line`), `ruleName`, `verdictId`, and `body`.
+- **Review verdict (`review_verdicts` / `submit_review_verdict`).** SHA-bound post-submit review outcome (`pass`, `block`, `error`) scoped by `focus` (for example `code` or `security`), `isAdvisory` flag, `reviewedSha`, `baseSha`, `frozenDefaultSha`, optional `provider`/`model`, and batch `findings`. Required `block` verdicts transition the item to `changes_requested` and deduplicate `fixRoundsUsed` per `(workItemId, reviewedSha)`.
+- **Review lease (`review_leases`).** Exclusive time-bounded lease inside `ProjectCoordinatorDO` keyed by `(workItemId, focus, reviewedSha)` and managed via `claim-review`, `renew-review`, and `release-review` so concurrent reviewer daemons do not duplicate reviews on the same commit.
+- **Actor separation.** Security invariant preventing a non-human actor from claiming a review (`claim-review`) or submitting a finding/verdict (`submit_review_verdict`, `record_review_finding`) on a work item it built (`actorId === lastBuilderActorId` or `activeLeaseActorId`), enforced with `403 ACTOR_SEPARATION_VIOLATION`.
+- **Untrusted data fencing (`fenceUntrustedGitHubText`).** Escapes closing markers and wraps externally sourced VCS PR/MR comments and review text in `<untrusted_github_data>` delimiters inside `get_task_context` to reduce prompt injection risk.
+- **Work item media (`work_item_media` / `/media/*`).** Permanent synthetic screenshots (single or `before`/`after` pairs) uploaded via `POST /api/v1/work-items/:id/media` and served publicly at `GET /media/*` for PR/MR Markdown embeds and ticket inspection.
 
 ## Actors, roles, authentication, and scopes
 
@@ -73,18 +80,20 @@ Transitions are enforced deterministically inside `ProjectCoordinatorDO`.
 | `system` | Internal automation (`<provider>-webhook`, `<provider>-ci`, `<provider>-reviewer`, workflows) | Webhook reconciliation and internal transitions |
 
 - **Authentication sources (`authSource`).** Requests resolve through `bearer` (`Authorization: Bearer <token>` hashed with SHA-256 and checked via `timingSafeEqualHex`), `cf_access` (`Cf-Access-Jwt-Assertion` verified against Cloudflare Access JWKS), or `dev_bypass` (active only when `DEV_BYPASS_AUTH=true`).
-- **Token scopes.** Fine-grained capabilities checked on REST and MCP endpoints: `tasks:read`, `tasks:claim`, `tasks:write`, `tasks:create`, `reviews:write`, `approvals:request`, and `*`.
+- **Token scopes.** Fine-grained capabilities checked on REST and MCP endpoints: `projects:read`, `projects:write`, `actors:read`, `actors:write`, `tasks:read`, `tasks:create`, `tasks:write`, `tasks:claim`, `reviews:write`, `approvals:request`, `approvals:decide`, and `artifacts:read`, plus wildcard scopes `*`, `projects:*`, `actors:*`, `tasks:*`, `reviews:*`, `approvals:*`, and `artifacts:*`.
 
-## VCS and MCP protocol terms
+## VCS, worker daemon, and MCP protocol terms
 
-- **Remote MCP server (`/mcp`).** Stateless Streamable HTTP Model Context Protocol handler built with `createMcpHandler` exposing 18 tools (`list_ready_tasks`, `search_work_items`, `get_task_context`, `create_work_item`, `update_work_item`, `claim_task`, `renew_lease`, `save_checkpoint`, `pause_for_external`, `submit_for_review`, `record_review_finding`, `submit_review_verdict`, `request_human_approval`, `create_subtask`, `get_boot_report`, `poll_lane_events`, `send_role_message`, and `ack_role_message`).
-- **Context packing (`get_task_context`).** Builds a compact agent context bundle capped at `10,000` characters (~`2,500` tokens) containing spec, acceptance criteria, latest 3 checkpoints, dependency summaries, PR status, unresolved findings, and R2 URIs.
+- **Remote MCP server (`/mcp`).** Stateless Streamable HTTP Model Context Protocol handler built with `createMcpHandler` exposing 20 tools (`list_ready_tasks`, `search_work_items`, `get_task_context`, `create_work_item`, `update_work_item`, `claim_task`, `renew_lease`, `save_checkpoint`, `pause_for_external`, `submit_for_review`, `record_review_finding`, `submit_review_verdict`, `request_human_approval`, `create_subtask`, `get_boot_report`, `poll_lane_events`, `send_role_message`, `ack_role_message`, `list_connected_workers`, and `list_review_tasks`).
+- **Context packing (`get_task_context`).** Builds a compact agent context bundle capped at `10,000` characters (~`2,500` tokens) containing spec, acceptance criteria, latest 3 checkpoints, dependency summaries, PR status, `lastReviewedSha`, `openBlockers`, `media`, and R2 URIs.
+- **Worker & reviewer daemons (`projectz-worker`, `projectz-reviewer`).** Standalone Node CLIs (`worker-client/`) that connect to `GET /ws/projects/:projectId/worker`, register presence in `ProjectCoordinatorDO`'s `worker_clients` table (`builder` or `reviewer` role), receive instant push events (`ticket_ready`, `review_ready`), manage task or review leases, and spawn headless coding agents (`agy`, `claude`, `codex`, `custom`) inside isolated git worktrees.
+- **Role bus & event log (`role_messages`, `role_cursors`, `project_events`).** Coordination primitives for PM and TL lanes exposed via `get_boot_report`, `poll_lane_events`, `send_role_message`, and `ack_role_message`, returning compact `EVENTS.md`-style `eventLines`.
 - **Project repository (`ProjectRepository` / `project_repositories`).** Connected repository registered under a project with `provider`, `owner`, `repo`, `defaultBranch`, `installationId`, and `autoMergeEnabled`.
 - **Project VCS integration (`ProjectVcsIntegration` / `project_vcs_integrations`).** Per-project VCS configuration selecting `provider` (`none`, `github`, `gitlab`, `gitea`, or `forgejo`), `enabled` flag, non-secret `config_json`, and AES-256-GCM encrypted `secrets_json` (protected by `SETTINGS_ENCRYPTION_KEY`), paired with a project-scoped webhook URL (`/webhooks/projects/:projectId/:provider`).
-- **Pull request link (`pull_request_links`).** Bridges a work item to a GitHub PR by `(repoId, prNumber)` alongside `branchName`, `headSha`, `prState`, `ciStatus`, and `verificationR2Key`.
+- **Pull request link (`pull_request_links`).** Bridges a work item to a GitHub, Gitea, or Forgejo PR (`PR #N`) or GitLab MR (`MR !N`) by `(repoId, prNumber)` alongside `branchName`, `headSha`, `prState`, `ciStatus`, and `verificationR2Key`.
 - **Webhook delivery deduplication (`vcs_webhook_deliveries`).** Records each delivery ID keyed by `(project_id, provider, delivery_id)` using `INSERT OR IGNORE` after per-project signature verification on `POST /webhooks/projects/:projectId/:provider` so duplicate webhook deliveries return `200` without spawning duplicate workflows.
-- **`PrReconciliationWorkflow`.** Durable Cloudflare Workflow consumed from `VCS_EVENTS_QUEUE` that reconciles `pull_request`, `check_suite`, `check_run`, `pull_request_review`, and `issue_comment` events.
-- **Safe auto-merge.** Optional per-repository setting (`autoMergeEnabled`) that calls GitHub GraphQL `enablePullRequestAutoMerge` only when `ciStatus === "success"`, the item is `in_review`, and zero `approval_gates` remain `pending`. Never bypasses GitHub branch protection.
+- **`PrReconciliationWorkflow`.** Durable Cloudflare Workflow consumed from `VCS_EVENTS_QUEUE` that reconciles pull request, merge request, CI check/pipeline, review, and comment events across supported VCS providers.
+- **Safe auto-merge.** Optional per-repository setting (`autoMergeEnabled`) that enables provider-side auto-merge only when `ciStatus === "success"`, the item is `in_review`, and zero `approval_gates` remain `pending`. Never bypasses repository branch protection.
 
 ## Domain error codes and agent recovery
 

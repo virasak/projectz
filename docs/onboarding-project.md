@@ -129,7 +129,7 @@ After saving credentials, click **Test Connection** in the **Settings** tab (or 
 
 ## Step 4. Provision scoped agent actors
 
-Actor separation requires distinct actor IDs for implementation and review. Any non-human actor that attempts `record_review_finding` on a work item it previously built or leased fails with `403 ACTOR_SEPARATION_VIOLATION`.
+Actor separation requires distinct actor IDs for implementation and review. Any non-human actor that attempts `claim-review`, `submit_review_verdict`, or `record_review_finding` on a work item it previously built or leased fails with `403 ACTOR_SEPARATION_VIOLATION`.
 
 Provision `builder_agent`, `reviewer_agent`, and `triage_agent` identities and save their one-time plaintext tokens into `~/.config/projectz/${PROJECT_SLUG}-tokens.json` with `0600` permissions (never inside a git repository).
 
@@ -234,7 +234,7 @@ Always create work items through `POST /api/v1/projects/${PROJECT_ID}/work-items
    export TASK1_ID=$(echo "$TASK1_JSON" | jq -er '.workItem.id')
    ```
 
-2. Create a downstream task blocked by the first one using `blockerIds`. Because it has an unfinished blocker, `ProjectCoordinatorDO` places it in `blocked` until `TASK1_ID` merges on GitHub and reaches `done`.
+2. Create a downstream task blocked by the first one using `blockerIds`. Because it has an unfinished blocker, `ProjectCoordinatorDO` places it in `blocked` until `TASK1_ID` merges on your VCS provider and reaches `done`.
 
    ```bash
    curl -fsS -X POST "${PM_BASE_URL}/api/v1/projects/${PROJECT_ID}/work-items" \
@@ -256,7 +256,7 @@ Always create work items through `POST /api/v1/projects/${PROJECT_ID}/work-items
      }" | jq '{id: .workItem.id, itemKey: .workItem.itemKey, status: .workItem.status}'
    ```
 
-## Step 6. Connect coding agents over Remote MCP
+## Step 6. Connect coding agents over Remote MCP or worker daemons
 
 Point your coding agent's MCP client at `${PM_BASE_URL}/mcp` with the builder Bearer token stored in `~/.config/projectz/${PROJECT_SLUG}-tokens.json`.
 
@@ -276,9 +276,18 @@ Point your coding agent's MCP client at `${PM_BASE_URL}/mcp` with the builder Be
 
 When opening pull requests or merge requests against the onboarded repository, agents should use the `recommendedBranch` returned by `claim_task` (`feat/<item-key>` or `fix/<item-key>`, or a branch matching `work/<ITEM_KEY>-*`) and include `Work-Item: <ITEM_KEY>` in the PR/MR description so webhook events reconcile back to the work item.
 
+To run automated builder and reviewer daemons instead of manual MCP sessions, build `worker-client/` (`npm run build:worker`) and connect both tokens over `/ws/projects/:projectId/worker`:
+
+```bash
+export REVIEWER_TOKEN=$(jq -er ".actors[\"${PROJECT_SLUG}-reviewer\"].token" ~/.config/projectz/${PROJECT_SLUG}-tokens.json)
+
+npx projectz-worker --url "${PM_BASE_URL}" --project "${PROJECT_ID}" --token "${BUILDER_TOKEN}" --worktree-dir ../worktrees
+npx projectz-reviewer --url "${PM_BASE_URL}" --project "${PROJECT_ID}" --token "${REVIEWER_TOKEN}" --focus code
+```
+
 ## Step 7. Verify board, DAG, and live Remote MCP
 
-Confirm the REST board columns, DAG edges, and Remote MCP `list_ready_tasks` tool return matching state (with blocked items excluded from the ready queue).
+Confirm the REST board columns, DAG edges, Remote MCP `list_ready_tasks` tool, and worker/review endpoints return matching state (with blocked items excluded from the ready queue).
 
 ```bash
 curl -fsS -H "Authorization: Bearer ${PM_ADMIN_TOKEN}" \
@@ -288,6 +297,10 @@ curl -fsS -H "Authorization: Bearer ${PM_ADMIN_TOKEN}" \
 curl -fsS -H "Authorization: Bearer ${PM_ADMIN_TOKEN}" \
   "${PM_BASE_URL}/api/v1/projects/${PROJECT_ID}/dag" \
   | jq '{nodeCount: (.nodes | length), edgeCount: (.edges | length), edges: .edges}'
+
+curl -fsS -H "Authorization: Bearer ${PM_ADMIN_TOKEN}" \
+  "${PM_BASE_URL}/api/v1/projects/${PROJECT_ID}/workers" \
+  | jq '{counts: .counts, workerCount: (.workers | length)}'
 
 curl -fsS -X POST "${PM_BASE_URL}/mcp" \
   -H "Authorization: Bearer ${BUILDER_TOKEN}" \
@@ -304,6 +317,15 @@ curl -fsS -X POST "${PM_BASE_URL}/mcp" \
   -d "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"list_ready_tasks\",\"arguments\":{\"projectId\":\"${PROJECT_ID}\"}}}" \
   | sed -n 's/^data: //p' \
   | jq '.result.structuredContent.items | map({id, itemKey, status, priority})'
+
+curl -fsS -X POST "${PM_BASE_URL}/mcp" \
+  -H "Authorization: Bearer ${BUILDER_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "MCP-Protocol-Version: 2025-03-26" \
+  -d "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"list_review_tasks\",\"arguments\":{\"projectId\":\"${PROJECT_ID}\"}}}" \
+  | sed -n 's/^data: //p' \
+  | jq '.result.structuredContent.items | length'
 ```
 
 ## Step 8. Post-onboarding checklist

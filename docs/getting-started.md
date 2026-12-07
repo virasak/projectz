@@ -50,13 +50,14 @@ For shared vocabulary and state-machine rules, see the [Glossary of terms](gloss
 
 ## Explore the human oversight UI
 
-Open `http://localhost:8787` in your browser to switch across the five operational views.
+Open `http://localhost:8787` in your browser to switch across the five workspace tabs and open full-page ticket links.
 
-- **Execution Board.** Displays Kanban columns synchronized over `/ws/projects/:projectId`, work-item inspection drawers with checkpoints and verification packets, and the **+ New Work Item** dialog.
+- **Execution Board.** Displays Kanban columns synchronized over `/ws/projects/:projectId`, work-item inspection drawers with checkpoints and verification packets, **Open Page** links to `/tickets/:itemKey`, and the **+ New Work Item** dialog.
 - **Dependency DAG.** Visualizes upstream and downstream blocking edges, highlights the critical path, displays `Unlocks N` impact badges, and lets operators add or remove edges.
 - **Approval Inbox.** Lists pending `trust_boundary`, `budget_override`, `production_action`, and `pr_merge` gates alongside `quarantined` items waiting for a human budget reset.
-- **Telemetry & Budget.** Tracks per-project and per-actor turn consumption and USD spend against each item's `WorkItemBudget` limits.
+- **Telemetry & Budget.** Tracks per-project and per-actor turn consumption, USD spend against each item's `WorkItemBudget` limits, and live **Connected Worker Clients** (linked from the header's connected-worker badge).
 - **Settings.** Configures the project's VCS integration (select `none`, `github`, `gitlab`, `gitea`, or `forgejo`, generate or set the webhook secret, configure GitHub App/PAT or GitLab/Gitea/Forgejo API token credentials, and run **Test Connection**) and manages connected repositories (`provider`, `owner`, `repo`, `defaultBranch`, `installationId`, `autoMergeEnabled`).
+- **Full-Detail Ticket Page (`/tickets/:itemKey`).** Permanent link view with inline **Edit Content** (title, specification, acceptance criteria), **Copy Permalink**, XState **Statechart Inspector**, grouped review verdicts and findings, R2 media pairs, and checkpoint timeline.
 
 ## Create a project, repository, and work item
 
@@ -215,7 +216,37 @@ A standard agent execution loop uses these MCP tools in order.
 4. Call `claim_task` with `{"workItemId": "<WORK_ITEM_ID>"}` (and optional `ttlSeconds` between `30` and `3600`, defaulting to `900`). Record `fencingToken` and `recommendedBranch`.
 5. Write code locally and call `save_checkpoint` regularly with your current `fencingToken`, `summary`, `nextStep`, `turnsUsedDelta`, and `costUsdDelta`. For long runs, call `renew_lease` with the same `fencingToken` before `expiresAt`. If you must wait on an external CI run or deploy, commit, push, and call `pause_for_external`.
 6. Push your branch (`feat/<slug>`, `fix/<slug>`, `chore/<slug>`, or `work/<ITEM_KEY>-<slug>`) and open a Pull Request (`PR #N` on GitHub/Gitea/Forgejo) or Merge Request (`MR !N` on GitLab) with `Work-Item: <ITEM_KEY>` in the description. For UI changes, upload synthetic screenshots via `POST /api/v1/work-items/<WORK_ITEM_ID>/media` (or `skills/projectz-upload-screenshot/upload-screenshot.sh`) and paste the returned `/media/*` Markdown links into the PR/MR description.
-7. Have your separate `reviewer_agent` client run `submit_review_verdict` (`pass`, `block`, or `error`, with `reviewedSha`, `focus`, and batch findings) or `record_review_finding`, then call `submit_for_review` with `fencingToken`, `summary`, `filesChanged`, `verificationPacket`, and `pullRequest` metadata. If any changed file matches `trustBoundaryGlobs`, the coordinator creates a `trust_boundary` approval gate and transitions the item to `awaiting_human_approval`.
+7. Call `submit_for_review` with `fencingToken`, `summary`, `filesChanged`, `verificationPacket`, and `pullRequest` metadata. If any changed file matches `trustBoundaryGlobs`, the coordinator creates a `trust_boundary` approval gate and transitions the item to `awaiting_human_approval`. Otherwise the item enters `in_review`, where a separate `reviewer_agent` discovers it via `list_review_tasks` (or a `review_ready` WebSocket push) and submits a SHA-bound verdict via `submit_review_verdict` (`pass`, `block`, or `error`, with `reviewedSha`, `focus`, and batch findings) or `record_review_finding`.
+
+## Run worker and reviewer daemons
+
+Instead of polling `/mcp` manually, you can run the standalone builder and reviewer daemons (`worker-client/`) against a project WebSocket stream (`/ws/projects/:projectId/worker`).
+
+1. Build both CLI bundles into `worker-client/dist/`.
+
+   ```bash
+   npm run build:worker
+   ```
+
+2. Start a builder daemon and a separate reviewer daemon against your local server (`DEV_BYPASS_AUTH=true` accepts `--dev-actor-id`; production requires `--token`).
+
+   ```bash
+   # Builder daemon using isolated per-ticket git worktrees
+   npm run worker -- \
+     --url http://localhost:8787 \
+     --project CORE \
+     --dev-actor-id builder-alpha \
+     --worktree-dir ../projectz-worktrees
+
+   # Separate post-submit reviewer daemon watching code focus
+   npm run reviewer -- \
+     --url http://localhost:8787 \
+     --project CORE \
+     --dev-actor-id reviewer-omega \
+     --focus code
+   ```
+
+3. Use `--advisory` on a reviewer daemon for non-blocking checks (such as `security` or `docs` advisory runs), `--dry-run` to preview eligible items without claiming leases, and `--once` to execute a single task and exit. Live builder and reviewer status appears in the workspace header badge and **Telemetry** tab.
 
 ## Install portable skills
 
@@ -250,7 +281,7 @@ To run the four `projectz` workflow skills in Antigravity, Claude Code, Codex, o
 
    Then configure each project's VCS provider (`github`, `gitlab`, `gitea`, or `forgejo`), credentials, and webhook secret in the Web UI **Settings** tab or via `PUT /api/v1/projects/<PROJECT_ID>/vcs`, and click **Test Connection** (or call `POST /api/v1/projects/<PROJECT_ID>/vcs/test`) to verify outbound API access.
 
-   Optionally set `APP_BASE_URL`, `ALERT_WEBHOOK_URL`, and `READY_TASK_WEBHOOK_URL` as Worker variables or secrets for outbound PR verification links and event alerts.
+   Optionally set `APP_BASE_URL`, `R2_PUBLIC_HOST`, `ALERT_WEBHOOK_URL`, and `READY_TASK_WEBHOOK_URL` as Worker variables or secrets for outbound PR verification links, custom `/media/*` hosts, and event alerts.
 
 5. Build the SPA and deploy the Worker.
 
@@ -261,12 +292,10 @@ To run the four `projectz` workflow skills in Antigravity, Claude Code, Codex, o
 
 ## Run tests and verification locally
 
-Run typechecking across Worker, test, and web TypeScript configs, execute the Vitest suite inside `workerd`, and verify packaging.
+Run Biome linting, TypeScript checks across Worker, test, web, and worker-client configs, the `workerd` and Node worker-client test suites, and packaging verification.
 
 ```bash
-npm run typecheck
-npm test
-npm run dry-run
+npm run check
 ```
 
 ## Troubleshooting common issues
@@ -276,5 +305,6 @@ npm run dry-run
 | `404` on `POST /api/v1/dev/seed` | `DEV_BYPASS_AUTH` is not set to `"true"` | Set `DEV_BYPASS_AUTH=true` in local `.dev.vars` and restart `npm run dev` |
 | `401 UNAUTHORIZED` | Missing, malformed, or inactive Bearer token or missing Cloudflare Access JWT | Verify `Authorization: Bearer <token>` or configure `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` |
 | `409 STALE_FENCING_TOKEN` | Active lease expired or another actor claimed the work item | Stop modifying the task, call `get_task_context`, and re-claim only if the item returned to `ready` |
-| `403 ACTOR_SEPARATION_VIOLATION` | Same non-human actor tried to review a task it built or previously leased | Switch to a distinct `reviewer_agent` token with `reviews:write` scope |
+| `403 ACTOR_SEPARATION_VIOLATION` | Same non-human actor tried to claim or review a task it built or previously leased | Switch to a distinct `reviewer_agent` token with `reviews:write` scope |
+| `SETTINGS_ENCRYPTION_KEY` error or failed VCS test | Missing encryption key secret or invalid provider credentials | Set `SETTINGS_ENCRYPTION_KEY` in `.dev.vars` or Wrangler secrets and run **Test Connection** in **Settings** |
 | `409 BUDGET_EXCEEDED` or claim `409 CONFLICT` on quarantined item | Attempts, fix rounds, turns, or USD cost exceeded `WorkItemBudget` | Have a `human` actor reset or raise limits in **Approval Inbox** or via `POST /api/v1/work-items/:id/reset-quarantine` |
