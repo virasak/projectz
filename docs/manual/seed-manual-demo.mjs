@@ -177,6 +177,23 @@ async function main() {
     throw new Error("Project with key 'CORE' not found after /api/v1/dev/seed");
   }
 
+  const vcsSettings = await requestJson(`/api/v1/projects/${project.id}/vcs`);
+  if (vcsSettings?.provider === "none") {
+    await requestJson(`/api/v1/projects/${project.id}/vcs`, {
+      method: "PUT",
+      body: {
+        provider: "github",
+        enabled: true,
+        config: {
+          apiBaseUrl: "https://api.github.com",
+          appId: "942180",
+          defaultInstallationId: 58102412,
+        },
+        generateWebhookSecret: true,
+      },
+    });
+  }
+
   const { repositories } = await requestJson(`/api/v1/projects/${project.id}/repositories`);
   const repoId = repositories?.[0]?.id ?? null;
 
@@ -298,7 +315,7 @@ async function main() {
         baseSha: "8a1b004c",
         provider: "anthropic",
         model: "claude-sonnet-4",
-        summary: "All 18 MCP tool schemas, scope checks, and unit tests pass.",
+        summary: "All 20 MCP tool schemas, scope checks, and unit tests pass.",
       },
     });
   }

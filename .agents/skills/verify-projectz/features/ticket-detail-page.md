@@ -22,8 +22,8 @@ Preconditions:
 
 - Isolated instance is running, `verify-env.sh doctor "$RUN_ID"` passed, and `CORE` demo data is seeded (`verify-env.sh seed "$RUN_ID"`).
 
-- **Open ticket page directly.** Navigate to `$BASE_URL/tickets/CORE-3` with `browser_subagent`. Confirm heading `Add /mcp Streamable HTTP tool handlers and auth` renders alongside breadcrumbs (`CORE`, `CORE-3`), `Copy Permalink`, `Edit Content`, and `Statechart Inspector`.
-- **Copy permalink.** Click `Copy Permalink` and confirm toast `Permanent link copied` appears.
+- **Open ticket page directly.** Navigate to `$BASE_URL/tickets/CORE-3` with `browser_subagent`. Confirm heading `Implement Streamable HTTP MCP server tools` renders alongside breadcrumbs (`CORE`, `CORE-3`), `Copy Link`, `Edit Content`, and `Statechart Inspector`.
+- **Copy permalink.** Click `Copy Link` and confirm toast `Permanent link copied` appears.
 - **Edit specification and acceptance criteria inline.** Click `Edit Content`, append a line to `Specification Markdown`, add a line to `Acceptance Criteria (one per line)`, and click `Save Changes`. Confirm the updated text renders immediately and persists after a full browser reload.
 - **Cross-check REST state and capture proof.** Save the verified screenshot to `$EVIDENCE_DIR/ticket-detail.png` and verify persisted content via REST.
   ```bash
@@ -34,4 +34,4 @@ Preconditions:
 ## Gotchas
 
 - `Status` select in the sidebar disables manual overrides while the item holds an active lease (`leased` or `in_progress`) or sits in `quarantined` or `awaiting_human_approval`.
-- `Copy Permalink` uses `navigator.clipboard.writeText`, which requires a secure origin (`http://127.0.0.1` or `https://`); headless contexts without clipboard permission trigger the fallback copy path or error toast.
+- `Copy Link` uses `navigator.clipboard.writeText`, which requires a secure origin (`http://127.0.0.1` or `https://`); headless contexts without clipboard permission trigger the fallback copy path or error toast.

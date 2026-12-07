@@ -37,7 +37,7 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 ## Features
 
 - [Execution board](./execution-board.md) covers empty-state demo seeding, live card filtering, creating work items, dialog inspection, and reload persistence.
-- [Full-detail ticket page](./ticket-detail-page.md) covers `/tickets/:idOrKey` routing, Copy Permalink, inline `Edit Content`, Statechart Inspector, grouped review verdicts, and R2 media pairs.
+- [Full-detail ticket page](./ticket-detail-page.md) covers `/tickets/:idOrKey` routing, `Copy Link`, inline `Edit Content`, Statechart Inspector, grouped review verdicts, and R2 media pairs.
 - [Dependency DAG](./dependency-dag.md) covers graph rendering, adding blocking edges, cycle rejection alerts, and removing edges.
 - [Approval inbox](./approval-inbox.md) covers trust-boundary gate inspection, R2 verification packet tables, gate decisions, and quarantine budget resets.
 - [Telemetry dashboard](./telemetry-dashboard.md) covers KPI cards, Connected Worker Clients, actor role breakdowns, per-item budget utilization, and REST cross-checks.

@@ -57,7 +57,7 @@ Open `http://localhost:8787` in your browser to switch across the five workspace
 - **Approval Inbox.** Lists pending `trust_boundary`, `budget_override`, `production_action`, and `pr_merge` gates alongside `quarantined` items waiting for a human budget reset.
 - **Telemetry & Budget.** Tracks per-project and per-actor turn consumption, USD spend against each item's `WorkItemBudget` limits, and live **Connected Worker Clients** (linked from the header's connected-worker badge).
 - **Settings.** Configures the project's VCS integration (select `none`, `github`, `gitlab`, `gitea`, or `forgejo`, generate or set the webhook secret, configure GitHub App/PAT or GitLab/Gitea/Forgejo API token credentials, and run **Test Connection**) and manages connected repositories (`provider`, `owner`, `repo`, `defaultBranch`, `installationId`, `autoMergeEnabled`).
-- **Full-Detail Ticket Page (`/tickets/:itemKey`).** Permanent link view with inline **Edit Content** (title, specification, acceptance criteria), **Copy Permalink**, XState **Statechart Inspector**, grouped review verdicts and findings, R2 media pairs, and checkpoint timeline.
+- **Full-Detail Ticket Page (`/tickets/:itemKey`).** Permanent link view with inline **Edit Content** (title, specification, acceptance criteria), **Copy Link**, XState **Statechart Inspector**, grouped review verdicts and findings, R2 media pairs, and checkpoint timeline.
 
 ## Create a project, repository, and work item
 
