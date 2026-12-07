@@ -68,6 +68,36 @@ export const ActorScopeSchema = z.enum([...REQUIRED_SCOPES, ...WILDCARD_SCOPES])
 export type RequiredScope = z.infer<typeof RequiredScopeSchema>;
 export type ActorScope = z.infer<typeof ActorScopeSchema>;
 
+/** Maps each granular required scope to its domain wildcard scope. */
+export const WILDCARD_FOR_SCOPE: Record<RequiredScope, ActorScope> = {
+  "projects:read": "projects:*",
+  "projects:write": "projects:*",
+  "actors:read": "actors:*",
+  "actors:write": "actors:*",
+  "tasks:read": "tasks:*",
+  "tasks:create": "tasks:*",
+  "tasks:write": "tasks:*",
+  "tasks:claim": "tasks:*",
+  "reviews:write": "reviews:*",
+  "approvals:request": "approvals:*",
+  "approvals:decide": "approvals:*",
+  "artifacts:read": "artifacts:*",
+};
+
+/** Checks whether an actor holds a given permission scope directly or via wildcard. */
+export function hasScope(
+  actor: { scopes: readonly ActorScope[] },
+  requiredScope: RequiredScope
+): boolean {
+  if (actor.scopes.includes("*")) {
+    return true;
+  }
+  if (actor.scopes.includes(requiredScope)) {
+    return true;
+  }
+  return actor.scopes.includes(WILDCARD_FOR_SCOPE[requiredScope]);
+}
+
 export const GateTypeSchema = z.enum([
   "trust_boundary",
   "budget_override",

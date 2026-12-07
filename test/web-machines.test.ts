@@ -7,11 +7,13 @@ import {
   AuthenticatedActorSchema,
   BOARD_EVENT_KINDS,
   BoardEventSchema,
+  createProject,
   createProjectRepository,
   deleteProjectRepository,
   fetchProjectVcsSettings,
   fetchProjectWorkers,
   getTrustBoundaryMatches,
+  hasScope,
   updateProjectRepository,
   updateProjectVcsSettings,
   updateWorkItem,
@@ -40,6 +42,10 @@ import {
 } from "../web/src/api";
 import type { WorkItemStatus } from "../src/domain/types";
 import { MarkdownView } from "../web/src/components/MarkdownView";
+import {
+  NewProjectDialog,
+  validateAndBuildCreateProjectPayload,
+} from "../web/src/components/NewProjectDialog";
 import { ProjectSettingsView, buildVcsSyncKey } from "../web/src/views/ProjectSettingsView";
 import { TelemetryView } from "../web/src/views/TelemetryView";
 import { copyTextToClipboard } from "../web/src/lib/clipboard";
@@ -594,6 +600,359 @@ describe("workspaceMachine", () => {
     expect(settingsActor.getSnapshot().context.vcsSettings).toBeNull();
     expect(settingsActor.getSnapshot().context.vcsProviders).toEqual([]);
     expect(settingsActor.getSnapshot().context.workerClients).toBeNull();
+  });
+
+  it("handles SET_NEW_PROJECT_DIALOG and PROJECT_CREATED from 0 projects", async () => {
+    const newProject = makeProject({ id: "proj-new", key: "ALPHA", name: "Alpha Project" });
+    const loadProjectData = vi.fn(
+      async ({ input }: { input: { projectId: string } }): Promise<ProjectDataOutput> =>
+        makeProjectData(newProject, [makeWorkItem({ projectId: input.projectId })])
+    );
+
+    const machine = workspaceMachine.provide({
+      actors: {
+        bootWorkspace: fromPromise(async (): Promise<BootWorkspaceOutput> => ({
+          devMode: false,
+          actor: makeActorUser(),
+          projects: [],
+        })),
+        loadProjectData: fromPromise(loadProjectData),
+        seedDemoProject: fromPromise(async (): Promise<SeedDemoOutput> => ({
+          seedRes: { ok: true, seeded: false, projectId: newProject.id },
+          projects: [newProject],
+        })),
+        projectSocket: fromCallback(() => () => {}),
+      },
+    });
+
+    const emitted: WorkspaceMachineEmittedEvent[] = [];
+    const actor = createActor(machine);
+    actor.on("NOTIFY", (event) => emitted.push(event));
+    actor.start();
+
+    await waitFor(actor, (s) => s.matches({ workspace: { ready: "idle" } }));
+    expect(actor.getSnapshot().context.selectedProjectId).toBeNull();
+    expect(actor.getSnapshot().matches({ socket: "offline" })).toBe(true);
+
+    actor.send({ type: "SET_NEW_PROJECT_DIALOG", open: true });
+    expect(actor.getSnapshot().context.newProjectDialogOpen).toBe(true);
+
+    actor.send({ type: "PROJECT_CREATED", project: newProject });
+    expect(actor.getSnapshot().context.newProjectDialogOpen).toBe(false);
+    expect(actor.getSnapshot().context.selectedProjectId).toBe(newProject.id);
+    expect(actor.getSnapshot().matches({ socket: { session: "connecting" } })).toBe(true);
+
+    const readySnap = await waitFor(
+      actor,
+      (s) => s.matches({ workspace: { ready: "idle" } }) && s.context.refreshNonce === 1
+    );
+    expect(readySnap.context.projects).toEqual([newProject]);
+    expect(readySnap.context.board?.project.id).toBe(newProject.id);
+    expect(readySnap.context.banner).toEqual({
+      tone: "success",
+      text: "Created project ALPHA: Alpha Project",
+    });
+    expect(loadProjectData).toHaveBeenCalledWith(
+      expect.objectContaining({ input: { projectId: newProject.id } })
+    );
+    expect(emitted).toContainEqual({
+      type: "NOTIFY",
+      tone: "success",
+      title: "Project created",
+      description: "Created project ALPHA: Alpha Project",
+    });
+
+    actor.send({ type: "SOCKET_OPEN" });
+    expect(actor.getSnapshot().matches({ socket: { session: "live" } })).toBe(true);
+  });
+
+  it("handles PROJECT_CREATED from an existing project by prepending, clearing stale data, and re-entering socket.session", async () => {
+    const existingProject = makeProject({ id: "proj-1", key: "CORE", name: "Core Platform" });
+    const createdProject = makeProject({ id: "proj-2", key: "BETA", name: "Beta Platform" });
+    const secondLoadDeferred: { resolve: ((data: ProjectDataOutput) => void) | null } = {
+      resolve: null,
+    };
+
+    const loadProjectData = vi.fn(
+      async ({ input }: { input: { projectId: string } }): Promise<ProjectDataOutput> => {
+        if (input.projectId === existingProject.id) {
+          return makeProjectData(existingProject, [makeWorkItem({ projectId: existingProject.id })]);
+        }
+        return new Promise<ProjectDataOutput>((resolve) => {
+          secondLoadDeferred.resolve = resolve;
+        });
+      }
+    );
+
+    const machine = workspaceMachine.provide({
+      actors: {
+        bootWorkspace: fromPromise(async (): Promise<BootWorkspaceOutput> => ({
+          devMode: false,
+          actor: makeActorUser(),
+          projects: [existingProject],
+        })),
+        loadProjectData: fromPromise(loadProjectData),
+        seedDemoProject: fromPromise(async (): Promise<SeedDemoOutput> => ({
+          seedRes: { ok: true, seeded: false, projectId: existingProject.id },
+          projects: [existingProject],
+        })),
+        projectSocket: fromCallback(() => () => {}),
+      },
+    });
+
+    const emitted: WorkspaceMachineEmittedEvent[] = [];
+    const actor = createActor(machine);
+    actor.on("NOTIFY", (event) => emitted.push(event));
+    actor.start();
+
+    await waitFor(actor, (s) => s.matches({ workspace: { ready: "idle" } }));
+    actor.send({ type: "SOCKET_OPEN" });
+    expect(actor.getSnapshot().matches({ socket: { session: "live" } })).toBe(true);
+
+    actor.send({ type: "SET_NEW_PROJECT_DIALOG", open: true });
+    actor.send({ type: "PROJECT_CREATED", project: createdProject });
+
+    const transitionSnap = actor.getSnapshot();
+    expect(transitionSnap.matches({ workspace: { ready: "loadingProject" } })).toBe(true);
+    expect(transitionSnap.matches({ socket: { session: "connecting" } })).toBe(true);
+    expect(transitionSnap.context.socketConnected).toBe(false);
+    expect(transitionSnap.context.reconnectAttempt).toBe(0);
+    expect(transitionSnap.context.newProjectDialogOpen).toBe(false);
+    expect(transitionSnap.context.projects).toEqual([createdProject, existingProject]);
+    expect(transitionSnap.context.selectedProjectId).toBe(createdProject.id);
+    expect(transitionSnap.context.repositories).toEqual([]);
+    expect(transitionSnap.context.vcsSettings).toBeNull();
+    expect(transitionSnap.context.vcsProviders).toEqual([]);
+    expect(transitionSnap.context.board).toBeNull();
+    expect(transitionSnap.context.dag).toBeNull();
+    expect(transitionSnap.context.inbox).toBeNull();
+    expect(transitionSnap.context.telemetry).toBeNull();
+    expect(transitionSnap.context.workerClients).toBeNull();
+
+    expect(secondLoadDeferred.resolve).not.toBeNull();
+    secondLoadDeferred.resolve?.(makeProjectData(createdProject));
+    const settledSnap = await waitFor(
+      actor,
+      (s) => s.matches({ workspace: { ready: "idle" } }) && s.context.refreshNonce === 2
+    );
+    expect(settledSnap.context.board?.project.id).toBe(createdProject.id);
+    expect(emitted).toContainEqual({
+      type: "NOTIFY",
+      tone: "success",
+      title: "Project created",
+      description: "Created project BETA: Beta Platform",
+    });
+  });
+});
+
+describe("hasScope and createProject", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("checks wildcard, domain wildcard, exact, and missing scopes", () => {
+    expect(hasScope({ scopes: ["*"] }, "projects:write")).toBe(true);
+    expect(hasScope({ scopes: ["projects:*"] }, "projects:write")).toBe(true);
+    expect(hasScope({ scopes: ["projects:write"] }, "projects:write")).toBe(true);
+    expect(hasScope({ scopes: ["projects:read", "tasks:write"] }, "projects:write")).toBe(false);
+    expect(hasScope({ scopes: [] }, "projects:write")).toBe(false);
+  });
+
+  it("posts to /api/v1/projects and surfaces 409 CONFLICT as ApiError", async () => {
+    const created = makeProject({ id: "proj-api", key: "APIX", name: "API Project" });
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ project: created }), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: { code: "CONFLICT", message: "Project key 'APIX' already exists" },
+          }),
+          {
+            status: 409,
+            headers: { "Content-Type": "application/json" },
+          }
+        )
+      );
+
+    const result = await createProject({
+      key: "APIX",
+      name: "API Project",
+      description: "Created from UI",
+      trustBoundaryGlobs: ["src/auth/**"],
+    });
+    expect(result).toEqual(created);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "/api/v1/projects",
+      expect.objectContaining({
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          key: "APIX",
+          name: "API Project",
+          description: "Created from UI",
+          trustBoundaryGlobs: ["src/auth/**"],
+        }),
+      })
+    );
+
+    await expect(createProject({ key: "APIX", name: "Duplicate" })).rejects.toMatchObject({
+      name: "Error",
+      status: 409,
+      code: "CONFLICT",
+      message: "Project key 'APIX' already exists",
+    });
+  });
+});
+
+describe("NewProjectDialog", () => {
+  it("validates and builds CreateProjectPayload and catches invalid budget numbers", () => {
+    const minimal = validateAndBuildCreateProjectPayload({
+      key: " CORE ",
+      name: " Core Platform ",
+      description: "   ",
+      trustBoundaryGlobsText: "\n   \n",
+      maxAttempts: "",
+      maxFixRounds: "",
+      maxAgentTurns: "",
+      maxCostUsd: "",
+    });
+    expect(minimal).toEqual({
+      payload: {
+        key: "CORE",
+        name: "Core Platform",
+      },
+      fieldErrors: {},
+      firstInvalidField: null,
+    });
+
+    const full = validateAndBuildCreateProjectPayload({
+      key: "OPS_1",
+      name: "Operations",
+      description: "Ops automation",
+      trustBoundaryGlobsText: " src/auth/** \n\n infra/** ",
+      maxAttempts: "4",
+      maxFixRounds: "2",
+      maxAgentTurns: "250",
+      maxCostUsd: "12.5",
+    });
+    expect(full).toEqual({
+      payload: {
+        key: "OPS_1",
+        name: "Operations",
+        description: "Ops automation",
+        trustBoundaryGlobs: ["src/auth/**", "infra/**"],
+        defaultBudget: {
+          maxAttempts: 4,
+          maxFixRounds: 2,
+          maxAgentTurns: 250,
+          maxCostUsd: 12.5,
+        },
+      },
+      fieldErrors: {},
+      firstInvalidField: null,
+    });
+
+    const invalidKeyAndName = validateAndBuildCreateProjectPayload({
+      key: "a",
+      name: "  ",
+      description: "",
+      trustBoundaryGlobsText: "",
+      maxAttempts: "",
+      maxFixRounds: "",
+      maxAgentTurns: "",
+      maxCostUsd: "",
+    });
+    expect(invalidKeyAndName.payload).toBeNull();
+    expect(invalidKeyAndName.firstInvalidField).toBe("key");
+    expect(invalidKeyAndName.fieldErrors.key).toBeDefined();
+    expect(invalidKeyAndName.fieldErrors.name).toBeDefined();
+
+    const lowercaseKey = validateAndBuildCreateProjectPayload({
+      key: "core",
+      name: "Core",
+      description: "",
+      trustBoundaryGlobsText: "",
+      maxAttempts: "",
+      maxFixRounds: "",
+      maxAgentTurns: "",
+      maxCostUsd: "",
+    });
+    expect(lowercaseKey.payload).toBeNull();
+    expect(lowercaseKey.fieldErrors.key).toBeDefined();
+
+    const invalidBudgets = validateAndBuildCreateProjectPayload({
+      key: "CORE",
+      name: "Core Platform",
+      description: "",
+      trustBoundaryGlobsText: "",
+      maxAttempts: "0",
+      maxFixRounds: "-5",
+      maxAgentTurns: "1.5",
+      maxCostUsd: "0",
+    });
+    expect(invalidBudgets.payload).toBeNull();
+    expect(invalidBudgets.firstInvalidField).toBe("maxAttempts");
+    expect(invalidBudgets.fieldErrors.maxAttempts).toBeDefined();
+    expect(invalidBudgets.fieldErrors.maxFixRounds).toBeDefined();
+    expect(invalidBudgets.fieldErrors.maxAgentTurns).toBeDefined();
+    expect(invalidBudgets.fieldErrors.maxCostUsd).toBeDefined();
+  });
+
+  it("renders open dialog fields and omits dialog content when closed", () => {
+    const openHtml = renderToStaticMarkup(
+      createElement(NewProjectDialog, {
+        open: true,
+        onClose: () => {},
+        onCreated: () => {},
+      })
+    );
+
+    expect(openHtml).toContain("Create Project");
+    expect(openHtml).toContain("Project Key");
+    expect(openHtml).toContain("Project Name");
+    expect(openHtml).toContain("Description (optional)");
+    expect(openHtml).toContain("Trust Boundary Globs (optional)");
+    expect(openHtml).toContain("Default Work-Item Budget (optional)");
+    expect(openHtml).toContain("Max Attempts");
+    expect(openHtml).toContain("Max Fix Rounds");
+    expect(openHtml).toContain("Max Agent Turns");
+    expect(openHtml).toContain("Max Cost USD");
+    expect(openHtml).toContain("Cancel");
+
+    const closedHtml = renderToStaticMarkup(
+      createElement(NewProjectDialog, {
+        open: false,
+        onClose: () => {},
+        onCreated: () => {},
+      })
+    );
+    expect(closedHtml).not.toContain("Project Key");
+    expect(closedHtml).not.toContain("Default Work-Item Budget");
+
+    const writerActor: AuthenticatedActor = {
+      id: "writer-1",
+      displayName: "Writer",
+      role: "human",
+      scopes: ["projects:write"],
+      authSource: "bearer",
+    };
+    const viewerActor: AuthenticatedActor = {
+      id: "viewer-1",
+      displayName: "Viewer",
+      role: "builder_agent",
+      scopes: ["projects:read", "tasks:read"],
+      authSource: "bearer",
+    };
+    expect(hasScope(writerActor, "projects:write")).toBe(true);
+    expect(hasScope(viewerActor, "projects:write")).toBe(false);
   });
 });
 
