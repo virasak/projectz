@@ -94,7 +94,7 @@
             &times;
           </button>
         </div>
-        <div id="toc-search-status" class="search-status" aria-live="polite">9 chapters</div>
+        <div id="toc-search-status" class="search-status" aria-live="polite">11 chapters</div>
       </div>
 
       <nav class="toc-nav" aria-label="Table of contents">
@@ -119,11 +119,12 @@
             <a class="toc-link" href="#ch-creating"><span class="toc-num">04</span><span>Creating Work Items &amp; Briefs</span></a>
           </li>
           <li class="toc-chapter">
-            <a class="toc-link" href="#ch-inspector"><span class="toc-num">05</span><span>Work Item Inspector &amp; Statechart</span></a>
+            <a class="toc-link" href="#ch-inspector"><span class="toc-num">05</span><span>Work Item Inspector, Ticket Page &amp; Statechart</span></a>
             <ol class="toc-sublist">
               <li><a class="toc-sublink" href="#sec-inspector-detail">Detail, Spec &amp; Budgets</a></li>
               <li><a class="toc-sublink" href="#sec-inspector-media">Verdicts, Findings &amp; R2 Media</a></li>
               <li><a class="toc-sublink" href="#sec-inspector-statechart">Statechart Inspector &amp; Controls</a></li>
+              <li><a class="toc-sublink" href="#sec-ticket-detail-page">Full-Detail Ticket Page</a></li>
             </ol>
           </li>
           <li class="toc-chapter">
@@ -144,10 +145,24 @@
             <a class="toc-link" href="#ch-telemetry"><span class="toc-num">08</span><span>Telemetry &amp; Budgets</span></a>
           </li>
           <li class="toc-chapter">
-            <a class="toc-link" href="#ch-lifecycle"><span class="toc-num">09</span><span>Agent Lifecycle &amp; Troubleshooting</span></a>
+            <a class="toc-link" href="#ch-settings"><span class="toc-num">09</span><span>Project Settings &amp; Multi-VCS</span></a>
+            <ol class="toc-sublist">
+              <li><a class="toc-sublink" href="#sec-settings-vcs">VCS Provider Configuration</a></li>
+              <li><a class="toc-sublink" href="#sec-settings-repos">Providers, Encryption &amp; Repositories</a></li>
+            </ol>
+          </li>
+          <li class="toc-chapter">
+            <a class="toc-link" href="#ch-daemons"><span class="toc-num">10</span><span>Worker &amp; Reviewer Daemons</span></a>
+            <ol class="toc-sublist">
+              <li><a class="toc-sublink" href="#sec-daemon-cli">CLI Modes, Flags &amp; Runtimes</a></li>
+              <li><a class="toc-sublink" href="#sec-daemon-reviewer">Reviewer Mode, Leases &amp; Isolation</a></li>
+            </ol>
+          </li>
+          <li class="toc-chapter">
+            <a class="toc-link" href="#ch-lifecycle"><span class="toc-num">11</span><span>Agent Lifecycle &amp; Troubleshooting</span></a>
             <ol class="toc-sublist">
               <li><a class="toc-sublink" href="#sec-e2e-workflow">End-to-End Agent Workflow</a></li>
-              <li><a class="toc-sublink" href="#sec-skills-mcp">Portable Skills &amp; 18 MCP Tools</a></li>
+              <li><a class="toc-sublink" href="#sec-skills-mcp">Portable Skills &amp; 20 MCP Tools</a></li>
               <li><a class="toc-sublink" href="#sec-troubleshooting">Troubleshooting Matrix</a></li>
             </ol>
           </li>
@@ -161,39 +176,41 @@
           <div class="hero-eyebrow">Operator &amp; Agent Handbook</div>
           <h1>Agent PM Control Plane Visual User Manual</h1>
           <p>
-            Operate deterministic work items, atomic leases, dependency graphs, R2 verification packets, and human trust-boundary gates from one control plane. Click any screenshot to zoom, toggle numbered pins, or switch between System, Light, and Dark themes.
+            Operate deterministic work items, atomic leases, dependency graphs, multi-VCS webhooks, worker and reviewer daemons, R2 verification packets, and human trust-boundary gates from one control plane. Click any screenshot to zoom, toggle numbered pins, or switch between System, Light, and Dark themes.
           </p>
           <div class="hero-meta-row">
             <span class="pill pill-accent">100% Offline Ready</span>
+            <span class="pill pill-neutral">5 Tabs + Ticket Permalinks</span>
             <span class="pill pill-neutral">12 XState v5 Lifecycle States</span>
-            <span class="pill pill-neutral">18 Streamable HTTP MCP Tools</span>
+            <span class="pill pill-neutral">20 Streamable HTTP MCP Tools</span>
+            <span class="pill pill-neutral">17 D1 &amp; 5 DO SQLite Tables</span>
             <span class="pill pill-neutral">10 Domain Error Codes</span>
           </div>
         </section>
 
         <!-- Chapter 1 -->
-        <section id="ch-overview" class="manual-chapter" data-toc-section data-keywords="architecture overview durable object projectcoordinatordo d1 r2 queue workflow react xstate mcp">
+        <section id="ch-overview" class="manual-chapter" data-toc-section data-keywords="architecture overview durable object projectcoordinatordo d1 r2 queue workflow react xstate mcp multi-vcs github gitlab gitea forgejo worker reviewer">
           <header class="chapter-header">
             <span class="chapter-badge">Chapter 01</span>
             <h2>Overview &amp; Architecture</h2>
           </header>
           <p>
-            Agent PM Control Plane replaces informal issue comments and memory files with a single-writer Durable Object coordinator. Every project isolates its leases, fencing tokens, dependency checks, and budget counters inside Cloudflare Workers.
+            Agent PM Control Plane replaces informal issue comments and memory files with a single-writer Durable Object coordinator. Every project isolates its leases, fencing tokens, dependency checks, worker presence, review leases, and budget counters inside Cloudflare Workers.
           </p>
 
-          <div id="sec-system-architecture" data-toc-section data-keywords="workers hono projectcoordinatordo d1 r2 queues prreconciliationworkflow websocket">
+          <div id="sec-system-architecture" data-toc-section data-keywords="workers hono projectcoordinatordo d1 r2 queues prreconciliationworkflow websocket webhooks github gitlab gitea forgejo worker_clients review_leases">
             <h3>System Architecture</h3>
             <p>
-              Human operators use the React 19 and XState v5 web application. Autonomous agents connect over Streamable HTTP MCP, and GitHub webhooks feed durable reconciliation workflows.
+              Human operators use a React 19 and XState v5 web application spanning five workspace tabs (<code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code>, <code>Telemetry</code>, and <code>Settings</code>) plus direct ticket permalinks at <code>/tickets/:itemKey</code>. Autonomous agents call 20 tools over Streamable HTTP at <code>/mcp</code>, builder and reviewer CLI daemons stream push updates over <code>/ws/projects/:projectId/worker</code>, and project-scoped webhooks at <code>/webhooks/projects/:projectId/:provider</code> reconcile GitHub, GitLab, Gitea, and Forgejo events through <code>VCS_EVENTS_QUEUE</code> and <code>PrReconciliationWorkflow</code>. State persists across 17 Cloudflare D1 tables (migrations <code>0001</code> through <code>0004</code>), 5 <code>ProjectCoordinatorDO</code> SQLite tables, and Cloudflare R2.
             </p>
 
             <div class="diagram-card">
               <div class="diagram-header">
                 <span class="diagram-title">Figure 1.1 · Edge Control Plane Architecture</span>
-                <span class="diagram-subtitle">Single-writer ProjectCoordinatorDO backed by D1, R2, Queues, and Workflows</span>
+                <span class="diagram-subtitle">Single-writer ProjectCoordinatorDO backed by 17 D1 tables, 5 DO tables, R2, Queues, and Workflows</span>
               </div>
               <div class="diagram-svg-wrap">
-                <svg class="diagram-svg" viewBox="0 0 960 400" role="img" aria-label="Agent PM Control Plane system architecture diagram">
+                <svg class="diagram-svg" viewBox="0 0 960 440" role="img" aria-label="Agent PM Control Plane system architecture diagram">
                   <title>Agent PM Control Plane System Architecture</title>
                   <defs>
                     <marker id="arch-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -204,83 +221,92 @@
                     </marker>
                   </defs>
 
-                  <!-- Column 1: External Actors & Web UI -->
-                  <rect x="20" y="26" width="210" height="86" rx="10" fill="var(--bg-surface-muted)" stroke="var(--accent)" stroke-width="1.8" />
-                  <text x="36" y="52" font-size="13" font-weight="700" fill="var(--text-primary)">Human Operator</text>
-                  <text x="36" y="72" font-size="11.5" fill="var(--text-secondary)">Web UI (React 19 + XState v5)</text>
-                  <text x="36" y="92" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">CF Access JWT / Dev Bypass</text>
+                  <!-- Column 1: External Actors & Multi-VCS -->
+                  <rect x="16" y="24" width="224" height="106" rx="10" fill="var(--bg-surface-muted)" stroke="var(--accent)" stroke-width="1.8" />
+                  <text x="32" y="50" font-size="13" font-weight="700" fill="var(--text-primary)">Human Operator</text>
+                  <text x="32" y="70" font-size="11.5" fill="var(--text-secondary)">Web UI (React 19 + XState v5)</text>
+                  <text x="32" y="90" font-size="11" fill="var(--text-secondary)">5 workspace tabs + /tickets/:itemKey</text>
+                  <text x="32" y="110" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">CF Access JWT / Dev Bypass</text>
 
-                  <rect x="20" y="156" width="210" height="86" rx="10" fill="var(--bg-surface-muted)" stroke="var(--status-active-fg)" stroke-width="1.6" />
-                  <text x="36" y="182" font-size="13" font-weight="700" fill="var(--text-primary)">Coding &amp; Review Agents</text>
-                  <text x="36" y="202" font-size="11.5" fill="var(--text-secondary)">Builder, Reviewer &amp; Triage</text>
-                  <text x="36" y="222" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">Bearer Token + /mcp</text>
+                  <rect x="16" y="158" width="224" height="114" rx="10" fill="var(--bg-surface-muted)" stroke="var(--status-active-fg)" stroke-width="1.6" />
+                  <text x="32" y="184" font-size="13" font-weight="700" fill="var(--text-primary)">Agents &amp; CLI Daemons</text>
+                  <text x="32" y="204" font-size="11" fill="var(--text-secondary)">projectz-worker &amp; projectz-reviewer</text>
+                  <text x="32" y="224" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">Bearer Token + /mcp (20 tools)</text>
+                  <text x="32" y="244" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">/ws/projects/:projectId/worker</text>
 
-                  <rect x="20" y="286" width="210" height="86" rx="10" fill="var(--bg-surface-muted)" stroke="var(--border-strong)" stroke-width="1.6" />
-                  <text x="36" y="312" font-size="13" font-weight="700" fill="var(--text-primary)">GitHub App</text>
-                  <text x="36" y="332" font-size="11.5" fill="var(--text-secondary)">PRs, Checks &amp; Auto-Merge</text>
-                  <text x="36" y="352" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">HMAC X-Hub-Signature-256</text>
+                  <rect x="16" y="300" width="224" height="114" rx="10" fill="var(--bg-surface-muted)" stroke="var(--border-strong)" stroke-width="1.6" />
+                  <text x="32" y="326" font-size="13" font-weight="700" fill="var(--text-primary)">Multi-VCS Providers</text>
+                  <text x="32" y="346" font-size="11.5" fill="var(--text-secondary)">GitHub · GitLab · Gitea · Forgejo</text>
+                  <text x="32" y="366" font-size="11" fill="var(--text-secondary)">PR/MR, Checks, Reviews &amp; Merge</text>
+                  <text x="32" y="386" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">Per-project HMAC / Token verify</text>
 
                   <!-- Column 2: Workers + Hono Gateway -->
-                  <rect x="285" y="40" width="205" height="318" rx="12" fill="var(--bg-canvas)" stroke="var(--accent)" stroke-width="2" />
-                  <text x="303" y="68" font-size="13.5" font-weight="700" fill="var(--accent)">Workers + Hono Gateway</text>
-                  <text x="303" y="88" font-size="11" fill="var(--text-muted)">src/index.ts · src/api/routes.ts</text>
+                  <rect x="282" y="34" width="218" height="372" rx="12" fill="var(--bg-canvas)" stroke="var(--accent)" stroke-width="2" />
+                  <text x="298" y="62" font-size="13.5" font-weight="700" fill="var(--accent)">Workers + Hono Gateway</text>
+                  <text x="298" y="82" font-size="11" fill="var(--text-muted)">src/index.ts · src/api/routes.ts</text>
 
-                  <rect x="303" y="106" width="169" height="36" rx="6" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
-                  <text x="315" y="128" font-size="11.5" font-family="var(--font-mono)" fill="var(--text-primary)">/api/v1/* REST API</text>
+                  <rect x="298" y="102" width="186" height="40" rx="6" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
+                  <text x="309" y="126" font-size="11.5" font-family="var(--font-mono)" fill="var(--text-primary)">/api/v1/* REST API</text>
 
-                  <rect x="303" y="152" width="169" height="36" rx="6" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
-                  <text x="315" y="174" font-size="11.5" font-family="var(--font-mono)" fill="var(--text-primary)">/mcp (18 MCP Tools)</text>
+                  <rect x="298" y="152" width="186" height="40" rx="6" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
+                  <text x="309" y="176" font-size="11.5" font-family="var(--font-mono)" fill="var(--text-primary)">/mcp (20 MCP Tools)</text>
 
-                  <rect x="303" y="198" width="169" height="36" rx="6" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
-                  <text x="315" y="220" font-size="11.5" font-family="var(--font-mono)" fill="var(--text-primary)">/ws/projects/:projectId</text>
+                  <rect x="298" y="202" width="186" height="50" rx="6" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
+                  <text x="309" y="223" font-size="11" font-family="var(--font-mono)" fill="var(--text-primary)">/ws/projects/:projectId</text>
+                  <text x="309" y="241" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">(+ /worker daemon stream)</text>
 
-                  <rect x="303" y="244" width="169" height="36" rx="6" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
-                  <text x="315" y="266" font-size="11.5" font-family="var(--font-mono)" fill="var(--text-primary)">/webhooks/github</text>
+                  <rect x="298" y="262" width="186" height="50" rx="6" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
+                  <text x="309" y="283" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-primary)">/webhooks/projects/</text>
+                  <text x="309" y="301" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">:projectId/:provider</text>
 
-                  <rect x="303" y="290" width="169" height="36" rx="6" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
-                  <text x="315" y="312" font-size="11.5" font-family="var(--font-mono)" fill="var(--text-primary)">/media/* R2 Proxy</text>
+                  <rect x="298" y="322" width="186" height="40" rx="6" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
+                  <text x="309" y="346" font-size="11.5" font-family="var(--font-mono)" fill="var(--text-primary)">/media/* R2 Proxy</text>
 
-                  <!-- Column 3: ProjectCoordinatorDO -->
-                  <rect x="545" y="40" width="215" height="190" rx="12" fill="var(--status-ready-bg)" stroke="var(--status-ready-fg)" stroke-width="2" />
-                  <text x="563" y="68" font-size="13.5" font-weight="700" fill="var(--status-ready-fg)">ProjectCoordinatorDO</text>
-                  <text x="563" y="88" font-size="11" fill="var(--text-primary)">SQLite Durable Object per project</text>
-                  <text x="563" y="114" font-size="11" fill="var(--text-secondary)">• Atomic leases &amp; fencing tokens</text>
-                  <text x="563" y="134" font-size="11" fill="var(--text-secondary)">• XState v5 lifecycle enforcement</text>
-                  <text x="563" y="154" font-size="11" fill="var(--text-secondary)">• DFS dependency cycle detection</text>
-                  <text x="563" y="174" font-size="11" fill="var(--text-secondary)">• Alarm expiry &amp; budget caps</text>
-                  <text x="563" y="194" font-size="11" fill="var(--text-secondary)">• Hibernatable WebSocket room</text>
+                  <!-- Column 3: ProjectCoordinatorDO & Async Pipeline -->
+                  <rect x="542" y="34" width="222" height="226" rx="12" fill="var(--status-ready-bg)" stroke="var(--status-ready-fg)" stroke-width="2" />
+                  <text x="558" y="62" font-size="13.5" font-weight="700" fill="var(--status-ready-fg)">ProjectCoordinatorDO</text>
+                  <text x="558" y="82" font-size="11" fill="var(--text-primary)">5 SQLite tables per project</text>
+                  <text x="558" y="106" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-secondary)">• work_item_state, dag_edges</text>
+                  <text x="558" y="126" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-secondary)">• counters, worker_clients</text>
+                  <text x="558" y="146" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-secondary)">• review_leases (SHA-keyed)</text>
+                  <text x="558" y="170" font-size="11" fill="var(--text-secondary)">• XState v5 &amp; DFS cycle guard</text>
+                  <text x="558" y="190" font-size="11" fill="var(--text-secondary)">• Fencing tokens &amp; alarm expiry</text>
+                  <text x="558" y="210" font-size="11" fill="var(--text-secondary)">• Hibernatable board/worker WS</text>
+                  <text x="558" y="230" font-size="11" fill="var(--text-secondary)">• Actor separation enforcement</text>
 
-                  <!-- Column 3 bottom: Queues & Workflows -->
-                  <rect x="545" y="254" width="215" height="104" rx="10" fill="var(--status-review-bg)" stroke="var(--status-review-fg)" stroke-width="1.6" />
-                  <text x="563" y="280" font-size="12.5" font-weight="700" fill="var(--status-review-fg)">GITHUB_EVENTS_QUEUE</text>
-                  <text x="563" y="302" font-size="11.5" font-weight="600" fill="var(--text-primary)">PrReconciliationWorkflow</text>
-                  <text x="563" y="322" font-size="10.5" fill="var(--text-secondary)">Reconciles PRs, CI checks &amp; reviews</text>
-                  <text x="563" y="340" font-size="10.5" fill="var(--text-secondary)">Triggers safe auto-merge &amp; unlock</text>
+                  <rect x="542" y="284" width="222" height="122" rx="10" fill="var(--status-review-bg)" stroke="var(--status-review-fg)" stroke-width="1.6" />
+                  <text x="558" y="310" font-size="12.5" font-weight="700" fill="var(--status-review-fg)">VCS_EVENTS_QUEUE</text>
+                  <text x="558" y="332" font-size="11.5" font-weight="600" fill="var(--text-primary)">PrReconciliationWorkflow</text>
+                  <text x="558" y="354" font-size="10.5" fill="var(--text-secondary)">Deduplicates deliveries &amp; reconciles</text>
+                  <text x="558" y="370" font-size="10.5" fill="var(--text-secondary)">PR/MR, CI check &amp; review events</text>
+                  <text x="558" y="390" font-size="10.5" fill="var(--text-secondary)">Triggers safe auto-merge &amp; unlock</text>
 
                   <!-- Column 4: D1 & R2 -->
-                  <rect x="805" y="54" width="135" height="100" rx="10" fill="var(--bg-surface)" stroke="var(--border-strong)" stroke-width="1.6" />
-                  <text x="820" y="82" font-size="12.5" font-weight="700" fill="var(--text-primary)">Cloudflare D1</text>
-                  <text x="820" y="101" font-size="11" font-family="var(--font-mono)" fill="var(--accent)">DB (agent-pm-db)</text>
-                  <text x="820" y="122" font-size="10.5" fill="var(--text-secondary)">Relational mirror,</text>
-                  <text x="820" y="137" font-size="10.5" fill="var(--text-secondary)">search &amp; telemetry</text>
+                  <rect x="804" y="48" width="140" height="134" rx="10" fill="var(--bg-surface)" stroke="var(--border-strong)" stroke-width="1.6" />
+                  <text x="818" y="76" font-size="12.5" font-weight="700" fill="var(--text-primary)">Cloudflare D1</text>
+                  <text x="818" y="96" font-size="10.5" font-family="var(--font-mono)" fill="var(--accent)">DB (agent-pm-db)</text>
+                  <text x="818" y="118" font-size="10.5" fill="var(--text-secondary)">17 tables across</text>
+                  <text x="818" y="134" font-size="10.5" fill="var(--text-secondary)">migrations 0001-0004</text>
+                  <text x="818" y="152" font-size="10.5" fill="var(--text-secondary)">AES-256-GCM VCS</text>
+                  <text x="818" y="167" font-size="10.5" fill="var(--text-secondary)">secrets &amp; telemetry</text>
 
-                  <rect x="805" y="182" width="135" height="108" rx="10" fill="var(--bg-surface)" stroke="var(--border-strong)" stroke-width="1.6" />
-                  <text x="820" y="210" font-size="12.5" font-weight="700" fill="var(--text-primary)">Cloudflare R2</text>
-                  <text x="820" y="229" font-size="10.5" font-family="var(--font-mono)" fill="var(--accent)">ARTIFACTS_BUCKET</text>
-                  <text x="820" y="250" font-size="10.5" fill="var(--text-secondary)">Verification packets,</text>
-                  <text x="820" y="265" font-size="10.5" fill="var(--text-secondary)">checkpoints &amp; media</text>
+                  <rect x="804" y="210" width="140" height="118" rx="10" fill="var(--bg-surface)" stroke="var(--border-strong)" stroke-width="1.6" />
+                  <text x="818" y="238" font-size="12.5" font-weight="700" fill="var(--text-primary)">Cloudflare R2</text>
+                  <text x="818" y="258" font-size="10.5" font-family="var(--font-mono)" fill="var(--accent)">ARTIFACTS_BUCKET</text>
+                  <text x="818" y="280" font-size="10.5" fill="var(--text-secondary)">Verification packets,</text>
+                  <text x="818" y="296" font-size="10.5" fill="var(--text-secondary)">checkpoints &amp; media</text>
 
                   <!-- Connectors -->
-                  <path d="M 230 69 L 281 118" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#arch-arrow-accent)" />
-                  <path d="M 230 199 L 281 170" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#arch-arrow-accent)" />
-                  <path d="M 230 329 L 281 264" fill="none" stroke="var(--border-strong)" stroke-width="1.8" marker-end="url(#arch-arrow)" />
+                  <path d="M 240 77 L 278 122" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#arch-arrow-accent)" />
+                  <path d="M 240 215 L 278 176" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#arch-arrow-accent)" />
+                  <path d="M 240 357 L 278 287" fill="none" stroke="var(--border-strong)" stroke-width="1.8" marker-end="url(#arch-arrow)" />
 
-                  <path d="M 490 140 L 541 125" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#arch-arrow-accent)" />
-                  <path d="M 490 264 L 541 296" fill="none" stroke="var(--border-strong)" stroke-width="1.8" marker-end="url(#arch-arrow)" />
-                  <path d="M 652 254 L 652 234" fill="none" stroke="var(--accent)" stroke-width="1.8" marker-end="url(#arch-arrow-accent)" />
+                  <path d="M 500 155 L 538 145" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#arch-arrow-accent)" />
+                  <path d="M 500 287 L 538 335" fill="none" stroke="var(--border-strong)" stroke-width="1.8" marker-end="url(#arch-arrow)" />
+                  <path d="M 653 284 L 653 264" fill="none" stroke="var(--accent)" stroke-width="1.8" marker-end="url(#arch-arrow-accent)" />
 
-                  <path d="M 760 104 L 801 104" fill="none" stroke="var(--border-strong)" stroke-width="1.8" marker-end="url(#arch-arrow)" />
-                  <path d="M 760 185 L 801 224" fill="none" stroke="var(--border-strong)" stroke-width="1.8" marker-end="url(#arch-arrow)" />
+                  <path d="M 764 115 L 800 115" fill="none" stroke="var(--border-strong)" stroke-width="1.8" marker-end="url(#arch-arrow)" />
+                  <path d="M 764 210 L 800 262" fill="none" stroke="var(--border-strong)" stroke-width="1.8" marker-end="url(#arch-arrow)" />
                 </svg>
               </div>
             </div>
@@ -455,13 +481,13 @@
         </section>
 
         <!-- Chapter 2 -->
-        <section id="ch-app-shell" class="manual-chapter" data-toc-section data-keywords="app shell navigation project switcher load demo data live ws websocket actor role theme switcher tabs">
+        <section id="ch-app-shell" class="manual-chapter" data-toc-section data-keywords="app shell navigation project switcher load demo data live ws websocket connected workers builder reviewer actor role theme switcher tabs settings">
           <header class="chapter-header">
             <span class="chapter-badge">Chapter 02</span>
             <h2>App Shell &amp; Navigation</h2>
           </header>
           <p>
-            The top header keeps project context, real-time WebSocket status, actor identity, and theme controls pinned across every workspace tab.
+            The top header keeps project context, WebSocket status, live worker daemon presence, actor identity, and theme controls pinned across all five workspace tabs (<code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code>, <code>Telemetry</code>, and <code>Settings</code>) as well as dedicated ticket pages at <code>/tickets/:itemKey</code>.
           </p>
 
           <figure class="annotated-figure" data-figure="fig-2-1">
@@ -478,26 +504,28 @@
                 src="assets/board-light.png"
                 data-light="assets/board-light.png"
                 data-dark="assets/board-dark.png"
-                alt="App shell top bar showing project switcher, Load Demo Data button, Live WS badge, actor role pill, theme switcher, and primary navigation tabs"
+                alt="App shell top bar showing project switcher, Load Demo Data button, Live WS badge, Connected Workers pill, actor role pill, theme switcher, and five primary navigation tabs"
                 loading="lazy"
               />
               <ol class="callout-pins" aria-label="Screenshot callout pins">
-                <li><button type="button" class="callout-pin" data-callout="1" style="left: 23.5%; top: 3.6%;" aria-label="Callout 1: Project switcher">1</button></li>
-                <li><button type="button" class="callout-pin" data-callout="2" style="left: 65.4%; top: 3.6%;" aria-label="Callout 2: Load Demo Data">2</button></li>
-                <li><button type="button" class="callout-pin" data-callout="3" style="left: 72.2%; top: 3.6%;" aria-label="Callout 3: Live WS indicator">3</button></li>
-                <li><button type="button" class="callout-pin" data-callout="4" style="left: 81.2%; top: 3.6%;" aria-label="Callout 4: Actor identity and role pill">4</button></li>
-                <li><button type="button" class="callout-pin" data-callout="5" style="left: 93.0%; top: 3.6%;" aria-label="Callout 5: Theme switcher">5</button></li>
-                <li><button type="button" class="callout-pin" data-callout="6" style="left: 20.5%; top: 10.2%;" aria-label="Callout 6: Control plane tabs">6</button></li>
+                <li><button type="button" class="callout-pin" data-callout="1" style="left: 26.5%; top: 3.6%;" aria-label="Callout 1: Project switcher">1</button></li>
+                <li><button type="button" class="callout-pin" data-callout="2" style="left: 51.2%; top: 3.6%;" aria-label="Callout 2: Load Demo Data">2</button></li>
+                <li><button type="button" class="callout-pin" data-callout="3" style="left: 59.0%; top: 3.6%;" aria-label="Callout 3: Live WS indicator">3</button></li>
+                <li><button type="button" class="callout-pin" data-callout="4" style="left: 67.2%; top: 3.6%;" aria-label="Callout 4: Connected Workers badge">4</button></li>
+                <li><button type="button" class="callout-pin" data-callout="5" style="left: 79.0%; top: 3.6%;" aria-label="Callout 5: Actor identity and role pill">5</button></li>
+                <li><button type="button" class="callout-pin" data-callout="6" style="left: 92.5%; top: 3.6%;" aria-label="Callout 6: Theme switcher">6</button></li>
+                <li><button type="button" class="callout-pin" data-callout="7" style="left: 22.0%; top: 10.2%;" aria-label="Callout 7: Control plane tabs">7</button></li>
               </ol>
             </div>
             <figcaption>
               <ol class="callout-legend">
-                <li data-callout="1"><div><strong>Project switcher.</strong> Selects the active workspace such as <code>CORE — Agent PM Core</code>, reloads board and telemetry views, and reconnects the WebSocket stream.</div></li>
+                <li data-callout="1"><div><strong>Project switcher.</strong> Selects the active workspace such as <code>CORE — Agent PM Core</code>, reloads board, telemetry, and settings views, and reconnects the WebSocket stream.</div></li>
                 <li data-callout="2"><div><strong>Load Demo Data.</strong> Appears when <code>DEV_BYPASS_AUTH=true</code> is active. Calls <code>POST /api/v1/dev/seed</code> to populate sample work items, a dependency DAG, an R2 packet, and a quarantined item.</div></li>
                 <li data-callout="3"><div><strong>Live WS indicator.</strong> Displays <code>Live WS</code>, <code>Reconnecting</code>, or <code>Offline</code> for the hibernatable WebSocket connected to <code>/ws/projects/:projectId</code>.</div></li>
-                <li data-callout="4"><div><strong>Actor identity &amp; role pill.</strong> Displays your authenticated name and role, such as <code>Local Developer (human)</code>, resolved from Bearer tokens, Cloudflare Access, or dev bypass.</div></li>
-                <li data-callout="5"><div><strong>Theme switcher.</strong> Switches between <code>System</code>, <code>Light</code>, and <code>Dark</code> modes and stores the choice in <code>localStorage</code> under <code>agent-pm-theme</code>.</div></li>
-                <li data-callout="6"><div><strong>Control plane tabs.</strong> Switches between <code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code> with its live badge count, and <code>Telemetry</code>.</div></li>
+                <li data-callout="4"><div><strong>Connected Workers badge.</strong> Shows live daemon count (<code>2 Workers (1B/1R)</code> when both builder and reviewer daemons are connected, plus busy counts when active). Clicking jumps to the <code>Telemetry</code> tab.</div></li>
+                <li data-callout="5"><div><strong>Actor identity &amp; role pill.</strong> Displays your authenticated name and role, such as <code>Local Developer (human)</code>, resolved from Bearer tokens, Cloudflare Access, or dev bypass.</div></li>
+                <li data-callout="6"><div><strong>Theme switcher.</strong> Switches between <code>System</code>, <code>Light</code>, and <code>Dark</code> modes and stores the choice in <code>localStorage</code> under <code>agent-pm-theme</code>.</div></li>
+                <li data-callout="7"><div><strong>Control plane tabs.</strong> Switches across all five workspace views, <code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code> (with its live badge count), <code>Telemetry</code>, and <code>Settings</code>.</div></li>
               </ol>
             </figcaption>
           </figure>
@@ -531,13 +559,13 @@
                 loading="lazy"
               />
               <ol class="callout-pins" aria-label="Screenshot callout pins">
-                <li><button type="button" class="callout-pin" data-callout="1" style="left: 94.5%; top: 19.0%;" aria-label="Callout 1: New Work Item button">1</button></li>
-                <li><button type="button" class="callout-pin" data-callout="2" style="left: 6.8%; top: 26.2%;" aria-label="Callout 2: Live search box">2</button></li>
-                <li><button type="button" class="callout-pin" data-callout="3" style="left: 17.6%; top: 26.2%;" aria-label="Callout 3: Lane dropdown filter">3</button></li>
-                <li><button type="button" class="callout-pin" data-callout="4" style="left: 83.5%; top: 26.2%;" aria-label="Callout 4: Status summary pills">4</button></li>
-                <li><button type="button" class="callout-pin" data-callout="5" style="left: 25.0%; top: 43.2%;" aria-label="Callout 5: Ready column and CORE-9 Brief badge">5</button></li>
-                <li><button type="button" class="callout-pin" data-callout="6" style="left: 41.8%; top: 56.5%;" aria-label="Callout 6: Active / Waiting column and CORE-10 Awaiting External card">6</button></li>
-                <li><button type="button" class="callout-pin" data-callout="7" style="left: 90.0%; top: 56.0%;" aria-label="Callout 7: Quarantined / Done column and CORE-8 breached meter">7</button></li>
+                <li><button type="button" class="callout-pin" data-callout="1" style="left: 94.0%; top: 19.0%;" aria-label="Callout 1: New Work Item button">1</button></li>
+                <li><button type="button" class="callout-pin" data-callout="2" style="left: 7.5%; top: 26.0%;" aria-label="Callout 2: Live search box">2</button></li>
+                <li><button type="button" class="callout-pin" data-callout="3" style="left: 19.5%; top: 26.0%;" aria-label="Callout 3: Lane dropdown filter">3</button></li>
+                <li><button type="button" class="callout-pin" data-callout="4" style="left: 83.0%; top: 26.0%;" aria-label="Callout 4: Status summary pills">4</button></li>
+                <li><button type="button" class="callout-pin" data-callout="5" style="left: 25.5%; top: 43.2%;" aria-label="Callout 5: Ready column and CORE-9 Brief badge">5</button></li>
+                <li><button type="button" class="callout-pin" data-callout="6" style="left: 42.5%; top: 56.5%;" aria-label="Callout 6: Active / Waiting column and CORE-10 Awaiting External card">6</button></li>
+                <li><button type="button" class="callout-pin" data-callout="7" style="left: 92.5%; top: 56.0%;" aria-label="Callout 7: Quarantined / Done column and CORE-8 breached meter">7</button></li>
               </ol>
             </div>
             <figcaption>
@@ -651,13 +679,13 @@
         </section>
 
         <!-- Chapter 5 -->
-        <section id="ch-inspector" class="manual-chapter" data-toc-section data-keywords="work item dialog inspector statechart review verdicts findings screenshots media r2 checkpoints lease external wait">
+        <section id="ch-inspector" class="manual-chapter" data-toc-section data-keywords="work item dialog inspector ticket detail page permalink /tickets/ statechart review verdicts findings screenshots media r2 checkpoints lease external wait copy link edit content triage controls">
           <header class="chapter-header">
             <span class="chapter-badge">Chapter 05</span>
-            <h2>Work Item Inspector &amp; Statechart</h2>
+            <h2>Work Item Inspector, Ticket Page &amp; Statechart</h2>
           </header>
           <p>
-            Clicking any card, DAG node, or telemetry row opens the Work Item Inspector modal. It aggregates specifications, budgets, live XState transition evaluations, SHA-bound verdicts, R2 media, checkpoints, and inline gate actions.
+            Clicking any card, DAG node, or telemetry row opens the Work Item Inspector modal (<code>WorkItemDialog</code>). It aggregates specifications, budgets, live XState transition evaluations, SHA-bound verdicts, R2 media, checkpoints, and inline gate actions. Use the dialog footer buttons (<code>Copy link</code> and <code>Open full page</code>) or visit <code>/tickets/:itemKey</code> directly to open the dedicated Full-Detail Ticket Page.
           </p>
 
           <div id="sec-inspector-detail" data-toc-section data-keywords="badges specification acceptance criteria budget utilization attempts fix rounds agent turns spend usd">
@@ -784,6 +812,51 @@
                 <p>Lists saved <code>agent_checkpoints</code> with turn/cost deltas and trust-boundary file pills. Also renders inline <code>Pending Approval Gate</code> and <code>Reset Quarantine Budget</code> controls when active.</p>
               </div>
             </div>
+          </div>
+
+          <div id="sec-ticket-detail-page" data-toc-section data-keywords="ticket detail page /tickets/:idOrKey open full page copy link edit content rendered raw triage controls permanent link statechart inspector verification packet">
+            <h3>Full-Detail Ticket Page (<code>/tickets/:itemKey</code>)</h3>
+            <p>
+              Clicking <code>Open full page</code> inside <code>WorkItemDialog</code> or opening a bookmarkable URL such as <code>/tickets/CORE-3</code> renders <code>TicketDetailView</code>. The full-page layout keeps the workspace header pinned while giving operators inline content editing (<code>title</code>, <code>specMarkdown</code>, and <code>acceptanceCriteria</code>), a <code>Rendered</code>/<code>Raw</code> Markdown toggle, live <code>Triage Controls</code>, <code>Verification Packet &amp; Artifacts</code>, <code>Permanent Link</code> copy actions, and an embedded <code>Statechart Inspector</code>.
+            </p>
+
+            <figure class="annotated-figure" data-figure="fig-5-4">
+              <div class="figure-toolbar">
+                <span class="figure-title">Figure 5.4 · Full-Detail Ticket Page (<code>/tickets/CORE-3</code>)</span>
+                <div class="figure-actions">
+                  <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+                  <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+                </div>
+              </div>
+              <div class="figure-stage">
+                <img
+                  class="annotated-img"
+                  src="assets/ticket-detail-light.png"
+                  data-light="assets/ticket-detail-light.png"
+                  data-dark="assets/ticket-detail-dark.png"
+                  alt="Full-Detail Ticket Page for CORE-3 showing Back navigation, Copy Link, Edit Content, Rendered and Raw spec toggle, Triage Controls, Verification Packet and Artifacts, and Permanent Link"
+                  loading="lazy"
+                />
+                <ol class="callout-pins" aria-label="Screenshot callout pins">
+                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 15.0%; top: 19.5%;" aria-label="Callout 1: Back link and breadcrumbs">1</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 90.5%; top: 19.5%;" aria-label="Callout 2: Copy Link and Edit Content buttons">2</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 68.0%; top: 37.2%;" aria-label="Callout 3: Rendered or Raw specification toggle and verification table">3</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="4" style="left: 85.0%; top: 50.0%;" aria-label="Callout 4: Triage Controls">4</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="5" style="left: 25.0%; top: 91.5%;" aria-label="Callout 5: Verification Packet and Artifacts">5</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="6" style="left: 85.0%; top: 92.5%;" aria-label="Callout 6: Permanent Link and Target Repo">6</button></li>
+                </ol>
+              </div>
+              <figcaption>
+                <ol class="callout-legend">
+                  <li data-callout="1"><div><strong>Back link &amp; breadcrumbs.</strong> Returns to the active workspace tab via <code>← Back to Execution Board</code> or navigates project and parent-epic links (<code>CORE / CORE-3</code>).</div></li>
+                  <li data-callout="2"><div><strong><code>Copy Link</code> &amp; <code>Edit Content</code>.</strong> Copies the full ticket permalink to the clipboard or opens inline editors for <code>Title</code>, <code>Specification Markdown</code>, and <code>Acceptance Criteria</code>.</div></li>
+                  <li data-callout="3"><div><strong><code>Rendered</code> / <code>Raw</code> toggle &amp; criteria verification.</strong> Switches specification display between formatted Markdown and raw text above the <code>Acceptance Criteria Verification</code> status table.</div></li>
+                  <li data-callout="4"><div><strong><code>Triage Controls</code>.</strong> Updates <code>Status</code> (constrained by <code>getAllowedUpdateStatuses</code> and locked while an active lease is held), <code>Priority</code>, <code>Brief</code> checkbox, <code>Lane</code>, and comma-separated <code>Labels</code>.</div></li>
+                  <li data-callout="5"><div><strong><code>Verification Packet &amp; Artifacts</code>.</strong> Shows the immutable R2 packet summary, test commands, changed files, and artifact links, with grouped verdicts, checkpoints, and <code>Statechart Inspector</code> below.</div></li>
+                  <li data-callout="6"><div><strong><code>Permanent Link</code> &amp; <code>Target Repo</code>.</strong> Displays the canonical <code>/tickets/CORE-3</code> path with a <code>Copy</code> button alongside target repository provider, owner/repo, and default branch badges.</div></li>
+                </ol>
+              </figcaption>
+            </figure>
           </div>
         </section>
 
@@ -962,18 +1035,18 @@
         </section>
 
         <!-- Chapter 8 -->
-        <section id="ch-telemetry" class="manual-chapter" data-toc-section data-keywords="telemetry budgets kpi pass rate avg fix rounds quarantine rate total spend turns actor role breakdown per-item budget utilization">
+        <section id="ch-telemetry" class="manual-chapter" data-toc-section data-keywords="telemetry budgets kpi pass rate avg fix rounds quarantine rate total spend turns connected workers worker clients builder reviewer focus advisory actor role breakdown per-item budget utilization">
           <header class="chapter-header">
             <span class="chapter-badge">Chapter 08</span>
             <h2>Telemetry &amp; Budgets</h2>
           </header>
           <p>
-            The <code>Telemetry</code> tab tracks project-wide completion efficiency, role activity, and per-item budget consumption.
+            The <code>Telemetry</code> tab tracks project-wide completion efficiency, live WebSocket worker daemon presence, role activity, and per-item budget consumption.
           </p>
 
           <figure class="annotated-figure" data-figure="fig-8-1">
             <div class="figure-toolbar">
-              <span class="figure-title">Figure 8.1 · Agent Telemetry &amp; Budget Dashboard</span>
+              <span class="figure-title">Figure 8.1 · Agent Telemetry, Connected Workers &amp; Budget Dashboard</span>
               <div class="figure-actions">
                 <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
                 <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
@@ -985,44 +1058,288 @@
                 src="assets/telemetry-light.png"
                 data-light="assets/telemetry-light.png"
                 data-dark="assets/telemetry-dark.png"
-                alt="Telemetry dashboard showing four KPI cards, Actor Role Breakdown table, and Per-Item Budget Utilization table"
+                alt="Telemetry dashboard showing five KPI cards including Connected Workers, Connected Worker Clients table, and Actor Role Breakdown table"
                 loading="lazy"
               />
               <ol class="callout-pins" aria-label="Screenshot callout pins">
-                <li><button type="button" class="callout-pin" data-callout="1" style="left: 48.0%; top: 33.5%;" aria-label="Callout 1: 4 KPI cards">1</button></li>
-                <li><button type="button" class="callout-pin" data-callout="2" style="left: 48.0%; top: 57.5%;" aria-label="Callout 2: Actor Role Breakdown table">2</button></li>
-                <li><button type="button" class="callout-pin" data-callout="3" style="left: 48.0%; top: 89.5%;" aria-label="Callout 3: Per-Item Budget Utilization table">3</button></li>
+                <li><button type="button" class="callout-pin" data-callout="1" style="left: 30.0%; top: 31.0%;" aria-label="Callout 1: Four throughput and budget KPI cards">1</button></li>
+                <li><button type="button" class="callout-pin" data-callout="2" style="left: 89.5%; top: 31.0%;" aria-label="Callout 2: Connected Workers KPI card">2</button></li>
+                <li><button type="button" class="callout-pin" data-callout="3" style="left: 48.0%; top: 56.0%;" aria-label="Callout 3: Connected Worker Clients table">3</button></li>
+                <li><button type="button" class="callout-pin" data-callout="4" style="left: 48.0%; top: 88.0%;" aria-label="Callout 4: Actor Role Breakdown and Per-Item Budget Utilization tables">4</button></li>
               </ol>
             </div>
             <figcaption>
               <ol class="callout-legend">
-                <li data-callout="1"><div><strong>4 KPI cards.</strong> Reports <code>Pass Rate</code>, <code>Avg Fix Rounds</code>, <code>Quarantine Rate</code>, and <code>Total Spend &amp; Turns</code> across the project.</div></li>
-                <li data-callout="2"><div><strong><code>Actor Role Breakdown</code> table.</strong> Aggregates active leases, checkpoints, turns used, spend USD, review findings, and decided approvals by <code>ActorRole</code>.</div></li>
-                <li data-callout="3"><div><strong><code>Per-Item Budget Utilization</code> table.</strong> Lists status, attempts, fix rounds, turn meters, and spend meters for every item with clickable row triggers.</div></li>
+                <li data-callout="1"><div><strong>Efficiency &amp; spend KPI cards.</strong> Reports <code>Pass Rate</code>, <code>Avg Fix Rounds</code>, <code>Quarantine Rate</code>, and <code>Total Spend &amp; Turns</code> across the project.</div></li>
+                <li data-callout="2"><div><strong><code>Connected Workers</code> KPI card.</strong> Counts live WebSocket worker daemons and breaks them down across <code>idle</code>, <code>busy</code>, <code>draining</code>, <code>builder</code>, and <code>reviewer</code> states.</div></li>
+                <li data-callout="3"><div><strong><code>Connected Worker Clients</code> table.</strong> Shows each registered daemon (such as <code>reviewer-omega-sec</code> and <code>builder-alpha-local</code>), its status, actor, role, review focus, optional <code>advisory</code> badge, runtime, lane filter, active job chips, completed/failed counts, and last heartbeat.</div></li>
+                <li data-callout="4"><div><strong><code>Actor Role Breakdown</code> &amp; <code>Per-Item Budget Utilization</code>.</strong> Aggregates active leases, checkpoints, turns used, spend USD, review findings, and decided approvals by <code>ActorRole</code>, followed below by per-item budget meters.</div></li>
               </ol>
             </figcaption>
           </figure>
         </section>
 
         <!-- Chapter 9 -->
-        <section id="ch-lifecycle" class="manual-chapter" data-toc-section data-keywords="end-to-end lifecycle skills projectz-pm projectz-worker projectz-review-gate projectz-upload-screenshot mcp tools troubleshooting error recovery">
+        <section id="ch-settings" class="manual-chapter" data-toc-section data-keywords="project settings multi-vcs github gitlab gitea forgejo none webhook secret generate show test connection settings_encryption_key aes-256-gcm connected repositories add repository auto-merge">
           <header class="chapter-header">
             <span class="chapter-badge">Chapter 09</span>
+            <h2>Project Settings &amp; Multi-VCS Integration</h2>
+          </header>
+          <p>
+            The <code>Settings</code> tab (<code>ProjectSettingsView</code>) configures per-project VCS provider credentials, project-scoped webhook ingress, outbound credential checks, and connected repositories. Each project chooses one active provider independently without server restarts.
+          </p>
+
+          <div id="sec-settings-vcs" data-toc-section data-keywords="vcs provider configuration webhook url generate secret show test connection">
+            <h3>VCS Provider Configuration</h3>
+            <p>
+              Select a provider card, toggle integration activation, copy the generated <code>Project Webhook URL</code> into your Git host, and configure either a generated webhook secret or provider API credentials. Clicking <code>Test Connection</code> calls <code>POST /api/v1/projects/:projectId/vcs/test</code> to verify outbound API access against your configured <code>apiBaseUrl</code> and credentials.
+            </p>
+
+            <figure class="annotated-figure" data-figure="fig-9-1">
+              <div class="figure-toolbar">
+                <span class="figure-title">Figure 9.1 · Project Settings &amp; VCS Provider Configuration</span>
+                <div class="figure-actions">
+                  <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+                  <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+                </div>
+              </div>
+              <div class="figure-stage">
+                <img
+                  class="annotated-img"
+                  src="assets/project-settings-light.png"
+                  data-light="assets/project-settings-light.png"
+                  data-dark="assets/project-settings-dark.png"
+                  alt="Project Settings view showing the five VCS Provider cards, Enable checkbox, Project Webhook URL with Copy button, and Webhook Secret with Show and Generate buttons"
+                  loading="lazy"
+                />
+                <ol class="callout-pins" aria-label="Screenshot callout pins">
+                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 36.5%; top: 43.0%;" aria-label="Callout 1: VCS Provider cards">1</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 14.0%; top: 71.8%;" aria-label="Callout 2: Enable integration checkbox">2</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 59.5%; top: 80.2%;" aria-label="Callout 3: Project Webhook URL and Copy button">3</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="4" style="left: 66.0%; top: 91.2%;" aria-label="Callout 4: Webhook Secret with Show and Generate">4</button></li>
+                </ol>
+              </div>
+              <figcaption>
+                <ol class="callout-legend">
+                  <li data-callout="1"><div><strong><code>VCS Provider</code> selector.</strong> Picks <code>None (Disabled)</code>, <code>GitHub</code>, <code>GitLab</code>, <code>Gitea</code>, or <code>Forgejo</code> and displays capability pills (<code>Webhooks</code>, <code>PR Comments</code>, <code>Auto-Merge</code>).</div></li>
+                  <li data-callout="2"><div><strong><code>Enable</code> integration checkbox.</strong> Pauses or resumes webhook ingestion and outbound PR/MR actions without deleting stored encrypted credentials.</div></li>
+                  <li data-callout="3"><div><strong><code>Project Webhook URL</code> &amp; <code>Copy Webhook URL</code>.</strong> Exposes the project-scoped route <code>/webhooks/projects/:projectId/:provider</code> alongside provider-specific webhook event hints.</div></li>
+                  <li data-callout="4"><div><strong><code>Webhook Secret</code> (<code>Show</code> &amp; <code>Generate</code>).</strong> Shows a <code>Configured</code> status badge when stored. Clicking <code>Generate</code> inserts a random 64-hex-character secret shown once as <code>generatedWebhookSecret</code> after saving.</div></li>
+                </ol>
+              </figcaption>
+            </figure>
+          </div>
+
+          <div id="sec-settings-repos" data-toc-section data-keywords="github gitlab gitea forgejo none encryption settings_encryption_key aes-256-gcm connected repositories nested subgroups auto-merge">
+            <h3>Supported Providers, Encryption &amp; Connected Repositories</h3>
+            <p>
+              All sensitive VCS credentials (<code>webhookSecret</code>, <code>privateKeyPem</code>, and <code>accessToken</code>) are encrypted at rest with AES-256-GCM inside <code>project_vcs_integrations.secrets_json</code> using the Worker secret <code>SETTINGS_ENCRYPTION_KEY</code> (<code>src/lib/secret-box.ts</code>). API reads from <code>GET /api/v1/projects/:projectId/vcs</code> never return plaintext secrets; they return <code>secretsStatus</code> presence flags (<code>hasPrivateKey</code>, <code>hasAccessToken</code>, <code>hasWebhookSecret</code>).
+            </p>
+
+            <div class="note-box">
+              <strong>Security note.</strong> Configure <code>SETTINGS_ENCRYPTION_KEY</code> in <code>.dev.vars</code> locally and via <code>wrangler secret put SETTINGS_ENCRYPTION_KEY</code> in production before saving VCS secrets. Saving <code>None (Disabled)</code> clears stored provider configuration and encrypted secrets for that project.
+            </div>
+
+            <div class="table-wrap">
+              <table>
+                <caption>Table 9.1 · Multi-VCS Provider Capabilities &amp; Auth Fields</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Provider ID</th>
+                    <th scope="col">Authentication &amp; Config</th>
+                    <th scope="col">Webhook Verification</th>
+                    <th scope="col">Notes</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row"><code>none</code></th>
+                    <td>No credentials stored</td>
+                    <td>Disabled</td>
+                    <td>Turns off external VCS webhooks and PR/MR sync for the project.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>github</code></th>
+                    <td>GitHub App (<code>appId</code>, <code>defaultInstallationId</code>, <code>privateKeyPem</code>) or PAT (<code>accessToken</code>), <code>apiBaseUrl</code></td>
+                    <td>HMAC-SHA256 via <code>X-Hub-Signature-256</code></td>
+                    <td>Supports GitHub.com and GitHub Enterprise Server (<code>/api/v3</code>).</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>gitlab</code></th>
+                    <td><code>apiBaseUrl</code>, <code>accessToken</code>, <code>mergeMethod</code> (<code>SQUASH</code>, <code>MERGE</code>, <code>REBASE</code>)</td>
+                    <td>Secret token via <code>X-Gitlab-Token</code></td>
+                    <td>Supports nested subgroups in repository owner paths (such as <code>org/group/subgroup</code>) and <code>MR !N</code> links.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>gitea</code></th>
+                    <td><code>apiBaseUrl</code>, <code>accessToken</code>, <code>mergeMethod</code></td>
+                    <td>HMAC-SHA256 via <code>X-Gitea-Signature</code></td>
+                    <td>Supports self-hosted instances, PR comments, commit statuses, and auto-merge.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>forgejo</code></th>
+                    <td><code>apiBaseUrl</code>, <code>accessToken</code>, <code>mergeMethod</code></td>
+                    <td>HMAC-SHA256 via <code>X-Forgejo-Signature</code></td>
+                    <td>Shares the Gitea adapter family with Forgejo-native headers and Codeberg defaults.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="card-grid">
+              <div class="info-card">
+                <h4>Connected Repositories Table</h4>
+                <p>Lists every repository registered via <code>/api/v1/projects/:projectId/repositories</code> with its provider pill, <code>owner/repo</code>, default branch, GitHub installation ID, inline <code>Auto-Merge</code> toggle, and two-step <code>Remove</code> confirmation.</p>
+              </div>
+              <div class="info-card">
+                <h4>Add Repository &amp; Auto-Merge</h4>
+                <p>Registers repositories with optional <code>autoMergeEnabled</code>. When CI passes, the item is <code>in_review</code>, and zero <code>approval_gates</code> remain pending, <code>PrReconciliationWorkflow</code> triggers provider-side auto-merge.</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Chapter 10 -->
+        <section id="ch-daemons" class="manual-chapter" data-toc-section data-keywords="worker client daemon projectz-worker projectz-reviewer websocket /ws/projects/ review_leases actor_separation_violation agy claude codex custom claim-mode focus advisory base-branch worktree-dir">
+          <header class="chapter-header">
+            <span class="chapter-badge">Chapter 10</span>
+            <h2>Worker &amp; Reviewer Client Daemons</h2>
+          </header>
+          <p>
+            The standalone Node CLI package (<code>worker-client/</code>) ships two binaries, <code>projectz-worker</code> and <code>projectz-reviewer</code>. Both connect over <code>GET /ws/projects/:projectId/worker</code> to register presence in <code>ProjectCoordinatorDO</code>, receive instant push notifications, manage task or review leases, and spawn headless coding agents inside isolated git worktrees.
+          </p>
+
+          <div id="sec-daemon-cli" data-toc-section data-keywords="projectz-worker projectz-reviewer npm run build:worker agy claude codex custom claim-mode lane concurrency worktree-dir env">
+            <h3>CLI Modes, Flags &amp; Agent Runtimes</h3>
+            <p>
+              Build both bundles with <code>npm run build:worker</code>, then run either daemon against a project with a scoped actor token (or <code>--dev-actor-id</code> when <code>DEV_BYPASS_AUTH=true</code>). Every option can also be passed through <code>PROJECTZ_*</code> environment variables.
+            </p>
+
+            <pre class="code-block"><code># Build worker-client/dist/cli.js and worker-client/dist/reviewer-cli.js
+npm run build:worker
+
+# Start a builder daemon on the ui lane using agy and per-ticket worktrees
+npx projectz-worker --url https://projectz.virasak.com --project CORE --token &lt;BUILDER_TOKEN&gt; --lane ui --worktree-dir ../worktrees
+
+# Start a post-submit reviewer daemon watching the code focus
+npx projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;REVIEWER_TOKEN&gt; --focus code</code></pre>
+
+            <p>
+              In the default <code>--claim-mode client</code>, the daemon pre-claims each ticket via <code>POST /api/v1/work-items/:id/claim</code>, injects <code>PROJECTZ_FENCING_TOKEN</code> into the child process, and renews the lease on a timer. With <code>--claim-mode agent</code>, the daemon omits <code>PROJECTZ_FENCING_TOKEN</code> and the spawned agent calls <code>claim_task</code> itself. Supported runtimes are <code>agy</code> (default), <code>claude</code>, <code>codex</code>, and <code>custom</code> (using <code>--custom-cmd</code> with placeholders <code>{prompt}</code>, <code>{workItemId}</code>, <code>{itemKey}</code>, <code>{projectId}</code>, <code>{projectKey}</code>, <code>{branch}</code>, <code>{repoDir}</code>, and <code>{fencingToken}</code>).
+            </p>
+
+            <div class="table-wrap">
+              <table>
+                <caption>Table 10.1 · Key Worker &amp; Reviewer CLI Flags and Environment Variables</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">CLI Flag</th>
+                    <th scope="col">Env Variable</th>
+                    <th scope="col">Default &amp; Behavior</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row"><code>--url</code>, <code>--project</code>, <code>--token</code></th>
+                    <td><code>PROJECTZ_URL</code>, <code>PROJECTZ_PROJECT</code>, <code>PROJECTZ_TOKEN</code></td>
+                    <td>Required control plane URL, project ID or key, and actor Bearer token (or <code>--dev-actor-id</code> / <code>PROJECTZ_DEV_ACTOR_ID</code> locally).</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>--role &lt;builder|reviewer&gt;</code></th>
+                    <td><code>PROJECTZ_ROLE</code></td>
+                    <td>Defaults to <code>builder</code> for <code>projectz-worker</code> and <code>reviewer</code> for <code>projectz-reviewer</code>.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>--focus &lt;name&gt;</code></th>
+                    <td><code>PROJECTZ_REVIEW_FOCUS</code></td>
+                    <td>Review focus filter in reviewer mode (default <code>code</code>, such as <code>security</code> or <code>tests</code>).</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>--advisory</code></th>
+                    <td><code>PROJECTZ_REVIEW_ADVISORY</code></td>
+                    <td>Marks submitted review verdicts with <code>isAdvisory: true</code> so findings do not transition status or consume <code>maxFixRounds</code>.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>--base-branch &lt;name&gt;</code></th>
+                    <td><code>PROJECTZ_BASE_BRANCH</code></td>
+                    <td>Overrides the default base branch used to resolve <code>baseSha</code> and <code>frozenDefaultSha</code> for review diffs.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>--runtime &lt;name&gt;</code></th>
+                    <td><code>PROJECTZ_RUNTIME</code></td>
+                    <td>Selects <code>agy</code> (default), <code>claude</code>, <code>codex</code>, or <code>custom</code> (paired with <code>--custom-cmd</code>, <code>--model</code>, and <code>--effort</code>).</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>--claim-mode &lt;client|agent&gt;</code></th>
+                    <td><code>PROJECTZ_CLAIM_MODE</code></td>
+                    <td><code>client</code> (default) pre-claims task or review leases and renews automatically; <code>agent</code> lets the spawned agent claim.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>--lane</code>, <code>--concurrency</code></th>
+                    <td><code>PROJECTZ_LANE</code>, <code>PROJECTZ_CONCURRENCY</code></td>
+                    <td>Optional single-lane filter and concurrent job cap from <code>1</code> to <code>16</code> (default <code>1</code>).</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>--worktree-dir &lt;path&gt;</code></th>
+                    <td><code>PROJECTZ_WORKTREE_DIR</code></td>
+                    <td>Creates isolated per-ticket git worktrees under <code>&lt;path&gt;</code> instead of modifying <code>--repo-dir</code> in place.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>--once</code>, <code>--dry-run</code></th>
+                    <td>—</td>
+                    <td><code>--once</code> executes at most one ticket or exits immediately; <code>--dry-run</code> prints resolved spawn commands without claiming.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="sec-daemon-reviewer" data-toc-section data-keywords="reviewer mode detached-head worktree review_leases actor_separation_violation claim-review renew-review release-review projectz_reviewed_sha">
+            <h3>Automated Reviewer Mode, Leases &amp; Actor Separation</h3>
+            <p>
+              Running <code>projectz-reviewer</code> listens for <code>review_ready</code> and <code>review_snapshot</code> WebSocket pushes and polls <code>GET /api/v1/projects/:projectId/review-tasks</code> for eligible <code>in_review</code> items.
+            </p>
+
+            <div class="card-grid">
+              <div class="info-card">
+                <h4>Detached-HEAD Review Worktrees</h4>
+                <p>For each review task, the daemon fetches the PR <code>headSha</code> (falling back to <code>refs/pull/&lt;prNumber&gt;/head</code>), resolves <code>baseSha</code> and <code>frozenDefaultSha</code> against <code>--base-branch</code>, and checks out a clean <code>git worktree add --detach</code> directory.</p>
+              </div>
+              <div class="info-card">
+                <h4><code>review_leases</code> Deduplication</h4>
+                <p>In <code>client</code> claim mode, the daemon claims an exclusive lease in <code>ProjectCoordinatorDO</code>'s <code>review_leases</code> table keyed by <code>(workItemId, focus, reviewedSha)</code> via <code>POST .../claim-review</code>, renews via <code>renew-review</code>, and releases via <code>release-review</code> on abort.</p>
+              </div>
+              <div class="info-card">
+                <h4><code>ACTOR_SEPARATION_VIOLATION</code></h4>
+                <p><code>ProjectCoordinatorDO</code> rejects non-human actors that attempt to claim a review or submit findings/verdicts on a work item they built (<code>403 ACTOR_SEPARATION_VIOLATION</code>), preventing self-approval across tokens belonging to the same actor.</p>
+              </div>
+              <div class="info-card">
+                <h4><code>PROJECTZ_REVIEW_*</code> Skill Handoff</h4>
+                <p>The daemon passes <code>PROJECTZ_REVIEWED_SHA</code>, <code>PROJECTZ_BASE_SHA</code>, <code>PROJECTZ_FROZEN_DEFAULT_SHA</code>, <code>PROJECTZ_REVIEW_FOCUS</code>, <code>PROJECTZ_REVIEW_ADVISORY</code>, and <code>PROJECTZ_REVIEW_LEASE_ID</code> to <code>skills/projectz-review-gate/SKILL.md</code> before <code>submit_review_verdict</code>.</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Chapter 11 -->
+        <section id="ch-lifecycle" class="manual-chapter" data-toc-section data-keywords="end-to-end lifecycle skills projectz-pm projectz-worker projectz-review-gate projectz-upload-screenshot 20 mcp tools list_connected_workers list_review_tasks troubleshooting error recovery">
+          <header class="chapter-header">
+            <span class="chapter-badge">Chapter 11</span>
             <h2>End-to-End Agent Lifecycle &amp; Quick Troubleshooting Matrix</h2>
           </header>
           <p>
-            Autonomous runs coordinate across four portable skills and 18 MCP tools while preserving actor separation, lease fencing, and human trust-boundary review.
+            Autonomous runs coordinate across four portable skills, builder and reviewer CLI daemons, and 20 MCP tools while preserving actor separation, lease fencing, and human trust-boundary review.
           </p>
 
-          <div id="sec-e2e-workflow" data-toc-section data-keywords="workflow pm builder screenshot upload reviewer human gate github merge">
+          <div id="sec-e2e-workflow" data-toc-section data-keywords="workflow pm builder screenshot upload projectz-reviewer daemon human gate multi-vcs merge">
             <h3>End-to-End Agent Workflow</h3>
             <div class="diagram-card">
               <div class="diagram-header">
-                <span class="diagram-title">Figure 9.1 · Multi-Actor Execution &amp; Reconciliation Flow</span>
-                <span class="diagram-subtitle">PM planning through lease execution, visual proof, independent review, human gate, and PR merge</span>
+                <span class="diagram-title">Figure 11.1 · Multi-Actor Execution &amp; Reconciliation Flow</span>
+                <span class="diagram-subtitle">PM planning through builder daemon execution, UI proof, automated post-submit review, human gate, and multi-VCS PR/MR merge</span>
               </div>
               <div class="diagram-svg-wrap">
-                <svg class="diagram-svg" viewBox="0 0 960 220" role="img" aria-label="End-to-end agent lifecycle workflow diagram">
+                <svg class="diagram-svg" viewBox="0 0 960 225" role="img" aria-label="End-to-end agent lifecycle workflow diagram">
                   <title>End-to-End Agent Lifecycle Workflow</title>
                   <defs>
                     <marker id="wf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
@@ -1031,81 +1348,81 @@
                   </defs>
 
                   <!-- Step 1 -->
-                  <rect x="12" y="24" width="142" height="168" rx="10" fill="var(--bg-surface-muted)" stroke="var(--border-strong)" stroke-width="1.5" />
-                  <text x="24" y="48" font-size="11.5" font-weight="700" fill="var(--accent)">1. PM / Triage</text>
-                  <text x="24" y="66" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-primary)">projectz-pm</text>
-                  <text x="24" y="92" font-size="10" fill="var(--text-secondary)">• get_boot_report</text>
-                  <text x="24" y="110" font-size="10" fill="var(--text-secondary)">• create_work_item</text>
-                  <text x="24" y="128" font-size="10" fill="var(--text-secondary)">• create_subtask</text>
-                  <text x="24" y="146" font-size="10" fill="var(--text-secondary)">• send_role_message</text>
-                  <text x="24" y="174" font-size="9.5" fill="var(--text-muted)">Status: ready</text>
+                  <rect x="12" y="22" width="142" height="176" rx="10" fill="var(--bg-surface-muted)" stroke="var(--border-strong)" stroke-width="1.5" />
+                  <text x="24" y="46" font-size="11.5" font-weight="700" fill="var(--accent)">1. PM / Triage</text>
+                  <text x="24" y="64" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-primary)">projectz-pm</text>
+                  <text x="24" y="90" font-size="10" fill="var(--text-secondary)">• get_boot_report</text>
+                  <text x="24" y="108" font-size="10" fill="var(--text-secondary)">• create_work_item</text>
+                  <text x="24" y="126" font-size="10" fill="var(--text-secondary)">• search_work_items</text>
+                  <text x="24" y="144" font-size="10" fill="var(--text-secondary)">• send_role_message</text>
+                  <text x="24" y="178" font-size="9.5" fill="var(--text-muted)">Status: ready</text>
 
                   <!-- Step 2 -->
-                  <rect x="172" y="24" width="146" height="168" rx="10" fill="var(--status-active-bg)" stroke="var(--status-active-fg)" stroke-width="1.5" />
-                  <text x="184" y="48" font-size="11.5" font-weight="700" fill="var(--status-active-fg)">2. Builder Agent</text>
-                  <text x="184" y="66" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-primary)">projectz-worker</text>
-                  <text x="184" y="92" font-size="10" fill="var(--text-secondary)">• claim_task (token)</text>
-                  <text x="184" y="110" font-size="10" fill="var(--text-secondary)">• save_checkpoint</text>
-                  <text x="184" y="128" font-size="10" fill="var(--text-secondary)">• pause_for_external</text>
-                  <text x="184" y="146" font-size="10" fill="var(--text-secondary)">• submit_for_review</text>
-                  <text x="184" y="174" font-size="9.5" fill="var(--text-muted)">leased -&gt; in_progress</text>
+                  <rect x="172" y="22" width="146" height="176" rx="10" fill="var(--status-active-bg)" stroke="var(--status-active-fg)" stroke-width="1.5" />
+                  <text x="184" y="46" font-size="11.5" font-weight="700" fill="var(--status-active-fg)">2. Builder Daemon</text>
+                  <text x="184" y="64" font-size="10" font-family="var(--font-mono)" fill="var(--text-primary)">projectz-worker</text>
+                  <text x="184" y="90" font-size="10" fill="var(--text-secondary)">• claim_task (token)</text>
+                  <text x="184" y="108" font-size="10" fill="var(--text-secondary)">• save_checkpoint</text>
+                  <text x="184" y="126" font-size="10" fill="var(--text-secondary)">• pause_for_external</text>
+                  <text x="184" y="144" font-size="10" fill="var(--text-secondary)">• submit_for_review</text>
+                  <text x="184" y="178" font-size="9.5" fill="var(--text-muted)">leased -&gt; in_progress</text>
 
                   <!-- Step 3 -->
-                  <rect x="336" y="24" width="142" height="168" rx="10" fill="var(--status-ready-bg)" stroke="var(--status-ready-fg)" stroke-width="1.5" />
-                  <text x="348" y="48" font-size="11.5" font-weight="700" fill="var(--status-ready-fg)">3. UI Proof</text>
-                  <text x="348" y="66" font-size="10" font-family="var(--font-mono)" fill="var(--text-primary)">projectz-upload-</text>
-                  <text x="348" y="80" font-size="10" font-family="var(--font-mono)" fill="var(--text-primary)">screenshot</text>
-                  <text x="348" y="106" font-size="10" fill="var(--text-secondary)">• POST .../media</text>
-                  <text x="348" y="124" font-size="10" fill="var(--text-secondary)">• R2 /media/* URLs</text>
-                  <text x="348" y="142" font-size="10" fill="var(--text-secondary)">• before/after pairs</text>
-                  <text x="348" y="174" font-size="9.5" fill="var(--text-muted)">Attached to PR &amp; modal</text>
+                  <rect x="336" y="22" width="142" height="176" rx="10" fill="var(--status-ready-bg)" stroke="var(--status-ready-fg)" stroke-width="1.5" />
+                  <text x="348" y="46" font-size="11.5" font-weight="700" fill="var(--status-ready-fg)">3. UI Proof</text>
+                  <text x="348" y="64" font-size="10" font-family="var(--font-mono)" fill="var(--text-primary)">projectz-upload-</text>
+                  <text x="348" y="78" font-size="10" font-family="var(--font-mono)" fill="var(--text-primary)">screenshot</text>
+                  <text x="348" y="104" font-size="10" fill="var(--text-secondary)">• POST .../media</text>
+                  <text x="348" y="122" font-size="10" fill="var(--text-secondary)">• R2 /media/* URLs</text>
+                  <text x="348" y="140" font-size="10" fill="var(--text-secondary)">• before/after pairs</text>
+                  <text x="348" y="178" font-size="9.5" fill="var(--text-muted)">Attached to PR &amp; ticket</text>
 
                   <!-- Step 4 -->
-                  <rect x="496" y="24" width="146" height="168" rx="10" fill="var(--status-review-bg)" stroke="var(--status-review-fg)" stroke-width="1.5" />
-                  <text x="508" y="48" font-size="11.5" font-weight="700" fill="var(--status-review-fg)">4. Fresh Review</text>
-                  <text x="508" y="66" font-size="10" font-family="var(--font-mono)" fill="var(--text-primary)">projectz-review-gate</text>
-                  <text x="508" y="92" font-size="10" fill="var(--text-secondary)">• Actor separation</text>
-                  <text x="508" y="110" font-size="10" fill="var(--text-secondary)">• get_task_context</text>
-                  <text x="508" y="128" font-size="10" fill="var(--text-secondary)">• submit_review_</text>
-                  <text x="508" y="142" font-size="10" fill="var(--text-secondary)">  verdict (SHA-bound)</text>
-                  <text x="508" y="174" font-size="9.5" fill="var(--text-muted)">pass / block / error</text>
+                  <rect x="496" y="22" width="146" height="176" rx="10" fill="var(--status-review-bg)" stroke="var(--status-review-fg)" stroke-width="1.5" />
+                  <text x="508" y="46" font-size="11.5" font-weight="700" fill="var(--status-review-fg)">4. Reviewer Daemon</text>
+                  <text x="508" y="64" font-size="10" font-family="var(--font-mono)" fill="var(--text-primary)">projectz-reviewer</text>
+                  <text x="508" y="90" font-size="10" fill="var(--text-secondary)">• list_review_tasks</text>
+                  <text x="508" y="108" font-size="10" fill="var(--text-secondary)">• review_leases lock</text>
+                  <text x="508" y="126" font-size="10" fill="var(--text-secondary)">• Detached worktree</text>
+                  <text x="508" y="144" font-size="10" fill="var(--text-secondary)">• submit_review_verdict</text>
+                  <text x="508" y="178" font-size="9.5" fill="var(--text-muted)">pass / block / error</text>
 
                   <!-- Step 5 -->
-                  <rect x="660" y="24" width="142" height="168" rx="10" fill="var(--status-approval-bg)" stroke="var(--status-approval-fg)" stroke-width="1.5" />
-                  <text x="672" y="48" font-size="11.5" font-weight="700" fill="var(--status-approval-fg)">5. Human Gate</text>
-                  <text x="672" y="66" font-size="10.5" fill="var(--text-primary)">Approval Inbox</text>
-                  <text x="672" y="92" font-size="10" fill="var(--text-secondary)">• Trust-boundary glob</text>
-                  <text x="672" y="110" font-size="10" fill="var(--text-secondary)">• Inspect R2 packet</text>
-                  <text x="672" y="128" font-size="10" fill="var(--text-secondary)">• Approve Gate or</text>
-                  <text x="672" y="146" font-size="10" fill="var(--text-secondary)">  Request Changes</text>
-                  <text x="672" y="174" font-size="9.5" fill="var(--text-muted)">awaiting_human_approval</text>
+                  <rect x="660" y="22" width="142" height="176" rx="10" fill="var(--status-approval-bg)" stroke="var(--status-approval-fg)" stroke-width="1.5" />
+                  <text x="672" y="46" font-size="11.5" font-weight="700" fill="var(--status-approval-fg)">5. Human Gate</text>
+                  <text x="672" y="64" font-size="10.5" fill="var(--text-primary)">Approval Inbox</text>
+                  <text x="672" y="90" font-size="10" fill="var(--text-secondary)">• Trust-boundary glob</text>
+                  <text x="672" y="108" font-size="10" fill="var(--text-secondary)">• Inspect R2 packet</text>
+                  <text x="672" y="126" font-size="10" fill="var(--text-secondary)">• Approve Gate or</text>
+                  <text x="672" y="144" font-size="10" fill="var(--text-secondary)">  Request Changes</text>
+                  <text x="672" y="178" font-size="9.5" fill="var(--text-muted)">awaiting_human_approval</text>
 
                   <!-- Step 6 -->
-                  <rect x="820" y="24" width="128" height="168" rx="10" fill="var(--status-done-bg)" stroke="var(--status-done-fg)" stroke-width="1.5" />
-                  <text x="832" y="48" font-size="11.5" font-weight="700" fill="var(--status-done-fg)">6. PR Merge</text>
-                  <text x="832" y="66" font-size="10" font-family="var(--font-mono)" fill="var(--text-primary)">PrReconciliation</text>
-                  <text x="832" y="80" font-size="10" font-family="var(--font-mono)" fill="var(--text-primary)">Workflow</text>
-                  <text x="832" y="106" font-size="10" fill="var(--text-secondary)">• Queue event</text>
-                  <text x="832" y="124" font-size="10" fill="var(--text-secondary)">• Mark item done</text>
-                  <text x="832" y="142" font-size="10" fill="var(--text-secondary)">• Unlock DAG</text>
-                  <text x="832" y="174" font-size="9.5" fill="var(--text-muted)">done -&gt; children ready</text>
+                  <rect x="820" y="22" width="128" height="176" rx="10" fill="var(--status-done-bg)" stroke="var(--status-done-fg)" stroke-width="1.5" />
+                  <text x="832" y="46" font-size="11.5" font-weight="700" fill="var(--status-done-fg)">6. PR/MR Merge</text>
+                  <text x="832" y="64" font-size="10" font-family="var(--font-mono)" fill="var(--text-primary)">PrReconciliation</text>
+                  <text x="832" y="78" font-size="10" font-family="var(--font-mono)" fill="var(--text-primary)">Workflow</text>
+                  <text x="832" y="104" font-size="10" fill="var(--text-secondary)">• Multi-VCS webhook</text>
+                  <text x="832" y="122" font-size="10" fill="var(--text-secondary)">• Safe auto-merge</text>
+                  <text x="832" y="140" font-size="10" fill="var(--text-secondary)">• Mark done &amp; unlock</text>
+                  <text x="832" y="178" font-size="9.5" fill="var(--text-muted)">done -&gt; children ready</text>
 
-                  <path d="M 154 108 L 168 108" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#wf-arrow)" />
-                  <path d="M 318 108 L 332 108" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#wf-arrow)" />
-                  <path d="M 478 108 L 492 108" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#wf-arrow)" />
-                  <path d="M 642 108 L 656 108" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#wf-arrow)" />
-                  <path d="M 802 108 L 816 108" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#wf-arrow)" />
+                  <path d="M 154 110 L 168 110" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#wf-arrow)" />
+                  <path d="M 318 110 L 332 110" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#wf-arrow)" />
+                  <path d="M 478 110 L 492 110" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#wf-arrow)" />
+                  <path d="M 642 110 L 656 110" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#wf-arrow)" />
+                  <path d="M 802 110 L 816 110" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#wf-arrow)" />
                 </svg>
               </div>
             </div>
           </div>
 
-          <div id="sec-skills-mcp" data-toc-section data-keywords="skills mcp tools list_ready_tasks search_work_items get_task_context get_boot_report poll_lane_events create_work_item update_work_item create_subtask claim_task renew_lease save_checkpoint pause_for_external submit_for_review record_review_finding submit_review_verdict request_human_approval send_role_message ack_role_message">
-            <h3>Portable Skills &amp; 18 MCP Tools</h3>
+          <div id="sec-skills-mcp" data-toc-section data-keywords="skills mcp tools list_ready_tasks search_work_items get_task_context get_boot_report poll_lane_events list_connected_workers list_review_tasks create_work_item update_work_item create_subtask claim_task renew_lease save_checkpoint pause_for_external submit_for_review record_review_finding submit_review_verdict request_human_approval send_role_message ack_role_message">
+            <h3>Portable Skills &amp; 20 MCP Tools</h3>
 
             <div class="table-wrap">
               <table>
-                <caption>Table 9.1 · Portable Projectz Skills (<code>skills/</code>)</caption>
+                <caption>Table 11.1 · Portable Projectz Skills (<code>skills/</code>)</caption>
                 <thead>
                   <tr>
                     <th scope="col">Skill</th>
@@ -1117,22 +1434,22 @@
                   <tr>
                     <th scope="row"><code>projectz-pm</code></th>
                     <td><code>triage_agent</code> / <code>human</code></td>
-                    <td>Boots with <code>get_boot_report</code>, creates and decomposes work items, sends cross-lane role messages, and monitors <code>poll_lane_events</code>.</td>
+                    <td>Boots with <code>get_boot_report</code>, searches work items with <code>search_work_items</code>, creates and updates tasks, sends role messages, and monitors <code>poll_lane_events</code>.</td>
                   </tr>
                   <tr>
                     <th scope="row"><code>projectz-worker</code></th>
                     <td><code>builder_agent</code></td>
-                    <td>Claims ready items, builds in an isolated git worktree, saves checkpoints, pauses on external waits, and calls <code>submit_for_review</code>.</td>
+                    <td>Claims ready items (or reads <code>PROJECTZ_FENCING_TOKEN</code> in daemon <code>client</code> claim mode), builds in an isolated git worktree, saves checkpoints, pauses on external waits, and calls <code>submit_for_review</code>.</td>
                   </tr>
                   <tr>
                     <th scope="row"><code>projectz-upload-screenshot</code></th>
                     <td><code>builder_agent</code> / <code>human</code></td>
-                    <td>Uploads synthetic screenshots or before/after pairs to R2 via <code>POST /api/v1/work-items/:id/media</code> for PRs and inspection.</td>
+                    <td>Uploads synthetic screenshots or before/after pairs to R2 via <code>POST /api/v1/work-items/:id/media</code> for PR/MR embeds and ticket inspection.</td>
                   </tr>
                   <tr>
                     <th scope="row"><code>projectz-review-gate</code></th>
                     <td><code>reviewer_agent</code></td>
-                    <td>Verifies a clean git tip, loads context via <code>get_task_context</code>, and records SHA-bound <code>pass</code>, <code>block</code>, or <code>error</code> verdicts.</td>
+                    <td>Lists eligible work with <code>list_review_tasks</code>, loads context via <code>get_task_context</code>, inspects the SHA-bound delta in a detached worktree, and submits <code>pass</code>, <code>block</code>, or <code>error</code> verdicts via <code>submit_review_verdict</code>.</td>
                   </tr>
                 </tbody>
               </table>
@@ -1140,7 +1457,7 @@
 
             <div class="table-wrap">
               <table>
-                <caption>Table 9.2 · All 18 MCP Tools Grouped by Lifecycle Phase (<code>/mcp</code>)</caption>
+                <caption>Table 11.2 · All 20 MCP Tools Grouped by Lifecycle Phase (<code>/mcp</code>)</caption>
                 <thead>
                   <tr>
                     <th scope="col">Phase</th>
@@ -1151,7 +1468,7 @@
                 </thead>
                 <tbody>
                   <tr>
-                    <th scope="row" rowspan="5">Discovery &amp; Telemetry</th>
+                    <th scope="row" rowspan="7">Discovery &amp; Telemetry</th>
                     <td><code>list_ready_tasks</code></td>
                     <td><code>tasks:read</code></td>
                     <td>Lists unblocked <code>ready</code> or <code>changes_requested</code> items sorted by priority and creation time.</td>
@@ -1164,7 +1481,7 @@
                   <tr>
                     <td><code>get_task_context</code></td>
                     <td><code>tasks:read</code></td>
-                    <td>Returns a 10,000-character context bundle with spec, checkpoints, PRs, findings, and media URIs.</td>
+                    <td>Returns a 10,000-character context bundle with spec, checkpoints, PRs, <code>lastReviewedSha</code>, findings, and media URIs.</td>
                   </tr>
                   <tr>
                     <td><code>get_boot_report</code></td>
@@ -1175,6 +1492,16 @@
                     <td><code>poll_lane_events</code></td>
                     <td><code>tasks:read</code></td>
                     <td>Polls compact project and lane event lines since the role cursor.</td>
+                  </tr>
+                  <tr>
+                    <td><code>list_connected_workers</code></td>
+                    <td><code>tasks:read</code></td>
+                    <td>Lists worker daemon clients connected over WebSocket, including status counts and active jobs.</td>
+                  </tr>
+                  <tr>
+                    <td><code>list_review_tasks</code></td>
+                    <td><code>tasks:read</code></td>
+                    <td>Lists <code>in_review</code> work items eligible for review in a given <code>focus</code>, excluding items with active review leases or finalized verdicts.</td>
                   </tr>
 
                   <tr>
@@ -1252,11 +1579,11 @@
             </div>
           </div>
 
-          <div id="sec-troubleshooting" data-toc-section data-keywords="troubleshooting error recovery bad_request unauthorized forbidden actor_separation_violation not_found conflict stale_fencing_token cycle_detected budget_exceeded invalid_transition offline load demo data lease expired">
+          <div id="sec-troubleshooting" data-toc-section data-keywords="troubleshooting error recovery bad_request unauthorized forbidden actor_separation_violation not_found conflict stale_fencing_token cycle_detected budget_exceeded invalid_transition offline load demo data lease expired settings_encryption_key test connection review_leases">
             <h3>Quick Troubleshooting &amp; Error Recovery Matrix</h3>
             <div class="table-wrap">
               <table>
-                <caption>Table 9.3 · Domain Error Codes &amp; Common UI Operational Checks</caption>
+                <caption>Table 11.3 · Domain Error Codes, VCS Checks &amp; Daemon Recovery</caption>
                 <thead>
                   <tr>
                     <th scope="col">Code / Symptom</th>
@@ -1287,8 +1614,8 @@
                   <tr>
                     <th scope="row"><code>ACTOR_SEPARATION_VIOLATION</code></th>
                     <td><code>403</code></td>
-                    <td>A non-human actor tried to review a work item it built or currently leases.</td>
-                    <td>Dispatch review to an independent <code>reviewer_agent</code> actor token.</td>
+                    <td>A non-human actor tried to claim a review or submit findings/verdicts for a work item it built or leases.</td>
+                    <td>Dispatch <code>projectz-reviewer</code> with an independent <code>reviewer_agent</code> actor token.</td>
                   </tr>
                   <tr>
                     <th scope="row"><code>NOT_FOUND</code></th>
@@ -1299,8 +1626,8 @@
                   <tr>
                     <th scope="row"><code>CONFLICT</code></th>
                     <td><code>409</code></td>
-                    <td>Item is already leased, quarantined, blocked, or not claimable.</td>
-                    <td>Pick another claimable item from <code>list_ready_tasks</code>.</td>
+                    <td>Item is already leased, quarantined, blocked, or not claimable (or an active <code>review_leases</code> entry already exists).</td>
+                    <td>Pick another item from <code>list_ready_tasks</code> or <code>list_review_tasks</code>.</td>
                   </tr>
                   <tr>
                     <th scope="row"><code>STALE_FENCING_TOKEN</code></th>
@@ -1325,6 +1652,24 @@
                     <td><code>409</code></td>
                     <td>Requested event or status update is disallowed from the current XState node.</td>
                     <td>Inspect <code>Statechart Inspector</code> or <code>get_task_context</code> to align with valid outgoing transitions.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>SETTINGS_ENCRYPTION_KEY</code> error</th>
+                    <td>Settings Save / 500</td>
+                    <td><code>SETTINGS_ENCRYPTION_KEY</code> is missing or rotated relative to stored <code>project_vcs_integrations.secrets_json</code> ciphertext.</td>
+                    <td>Set a consistent <code>SETTINGS_ENCRYPTION_KEY</code> in <code>.dev.vars</code> or Wrangler secrets, then re-save credentials in <code>Settings</code>.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>Test Connection</code> failure</th>
+                    <td>Settings Tab</td>
+                    <td>Invalid <code>apiBaseUrl</code>, expired API token, or missing GitHub App private key or installation ID.</td>
+                    <td>Verify provider base URL, credentials, and repository permissions, save settings, and re-run <code>Test Connection</code>.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Review lease contention</th>
+                    <td><code>review_leases</code> / 409</td>
+                    <td>Another <code>projectz-reviewer</code> instance holds an active lease for <code>(workItemId, focus, reviewedSha)</code>.</td>
+                    <td>Allow the active reviewer to finish or wait for lease TTL expiry; aborted daemons release leases via <code>release-review</code>.</td>
                   </tr>
                   <tr>
                     <th scope="row"><code>Offline</code> WS badge</th>

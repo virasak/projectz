@@ -4,7 +4,7 @@ The Full-Detail Ticket Page renders a dedicated permanent route at `/tickets/:id
 
 ## Sub-features
 
-- `ticket-route` resolves `/tickets/:itemKey` or `/tickets/:workItemId` directly on reload and via `Open Page` inside `WorkItemDialog`.
+- `ticket-route` resolves `/tickets/:itemKey` or `/tickets/:workItemId` directly on reload and via `Open full page` inside `WorkItemDialog`.
 - `ticket-permalink` copies the canonical `/tickets/<ITEM_KEY>` URL and shows a confirmation toast.
 - `ticket-edit` updates title, specification Markdown, and acceptance criteria inline via `Edit Content` and persists changes to `PATCH /api/v1/work-items/:id`.
 - `ticket-sidebar` updates `Status`, `Priority`, `Lane`, and `Labels` from the ticket details sidebar.
@@ -13,7 +13,7 @@ The Full-Detail Ticket Page renders a dedicated permanent route at `/tickets/:id
 ## How to get to it (user POV)
 
 - Open `$BASE_URL/tickets/CORE-3` directly in the browser.
-- Click any work-card button on `Board` to open `WorkItemDialog`, then click `Open Page`.
+- Click any work-card button on `Board` to open `WorkItemDialog`, then click `Open full page`.
 - Click `Back to Execution Board` (or browser Back) to return to the active workspace tab.
 
 ## Driving it with browser_subagent and curl

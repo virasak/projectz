@@ -202,7 +202,7 @@
         {
           event: "MARK_MERGED / WEBHOOK_TRANSITION",
           targets: ["done", "changes_requested", "awaiting_human_approval", "quarantined"],
-          guard: "GitHub PR merge or CI reconciliation",
+          guard: "VCS PR/MR merge or CI reconciliation",
         },
       ],
     },
@@ -763,6 +763,10 @@
     var statusEl = document.getElementById("toc-search-status");
     var shortcutHint = document.getElementById("search-shortcut-hint");
     var index = buildSearchIndex();
+
+    if (statusEl) {
+      statusEl.textContent = index.length + " chapters";
+    }
 
     function applyFilter() {
       if (!searchInput) {
