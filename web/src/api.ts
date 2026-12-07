@@ -33,6 +33,11 @@ import {
   VcsProviderIdSchema,
   VcsProviderMetadataSchema,
   VerificationPacketSchema,
+  WorkerActiveJobSchema,
+  WorkerAgentRuntimeSchema,
+  WorkerClientRecordSchema,
+  WorkerClientsResponseSchema,
+  WorkerClientStatusSchema,
   WorkItemBudgetSchema,
   WorkItemMediaRecordSchema,
   WorkItemRecordSchema,
@@ -69,6 +74,11 @@ import {
   type VcsProviderId,
   type VcsProviderMetadata,
   type VerificationPacket,
+  type WorkerActiveJob,
+  type WorkerAgentRuntime,
+  type WorkerClientRecord,
+  type WorkerClientsResponse,
+  type WorkerClientStatus,
   type WorkItemBudget,
   type WorkItemMediaRecord,
   type WorkItemRecord,
@@ -111,6 +121,11 @@ export {
   VcsProviderIdSchema,
   VcsProviderMetadataSchema,
   VerificationPacketSchema,
+  WorkerActiveJobSchema,
+  WorkerAgentRuntimeSchema,
+  WorkerClientRecordSchema,
+  WorkerClientsResponseSchema,
+  WorkerClientStatusSchema,
   WorkItemBudgetSchema,
   WorkItemMediaRecordSchema,
   WorkItemRecordSchema,
@@ -149,6 +164,11 @@ export type {
   VcsProviderId,
   VcsProviderMetadata,
   VerificationPacket,
+  WorkerActiveJob,
+  WorkerAgentRuntime,
+  WorkerClientRecord,
+  WorkerClientsResponse,
+  WorkerClientStatus,
   WorkItemBudget,
   WorkItemMediaRecord,
   WorkItemRecord,
@@ -550,6 +570,18 @@ export async function fetchProjectTelemetry(projectId: string): Promise<ProjectT
   return requestJson(
     `/api/v1/projects/${encodeURIComponent(projectId)}/telemetry`,
     ProjectTelemetrySchema
+  );
+}
+
+/** Fetches connected (and optionally disconnected) worker clients for a project. */
+export async function fetchProjectWorkers(
+  projectId: string,
+  includeDisconnected = true
+): Promise<WorkerClientsResponse> {
+  const query = includeDisconnected ? "true" : "false";
+  return requestJson(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/workers?includeDisconnected=${query}`,
+    WorkerClientsResponseSchema
   );
 }
 

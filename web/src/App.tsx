@@ -127,6 +127,7 @@ export function App() {
   const dag = useSelector(actorRef, (s) => s.context.dag);
   const inbox = useSelector(actorRef, (s) => s.context.inbox);
   const telemetry = useSelector(actorRef, (s) => s.context.telemetry);
+  const workerClients = useSelector(actorRef, (s) => s.context.workerClients);
   const selectedWorkItemId = useSelector(actorRef, (s) => s.context.selectedWorkItemId);
   const newItemDialogOpen = useSelector(actorRef, (s) => s.context.newItemDialogOpen);
   const banner = useSelector(actorRef, (s) => s.context.banner);
@@ -347,6 +348,13 @@ export function App() {
     ) : null;
 
   const selectedProject = projects.find((p) => p.id === selectedProjectId) ?? null;
+  const connectedWorkers = workerClients?.connectedCount ?? 0;
+  const busyWorkers = workerClients?.busyCount ?? 0;
+  const workersUnit = connectedWorkers === 1 ? "Worker" : "Workers";
+  const workersLabel =
+    busyWorkers > 0
+      ? `${connectedWorkers} ${workersUnit} (${busyWorkers} busy)`
+      : `${connectedWorkers} ${workersUnit}`;
   const backLabel = `Back to ${TAB_TITLES[activeTab]}`;
   const backHref = buildWorkspaceUrl({
     projectKey: selectedProject?.key ?? loadedTicket?.projectKey ?? null,
@@ -426,6 +434,24 @@ export function App() {
                     : "Offline"}
               </span>
             </span>
+
+            {selectedProject ? (
+              <button
+                type="button"
+                className="workers-badge"
+                data-state={connectedWorkers > 0 ? "active" : "idle"}
+                aria-label={`${workersLabel} — view in Telemetry`}
+                onClick={() => {
+                  actorRef.send({ type: "SET_TAB", tab: "telemetry" });
+                  if (route.kind === "ticket") {
+                    navigateToWorkspace({ tab: "telemetry" });
+                  }
+                }}
+              >
+                <span className="workers-dot" aria-hidden="true" />
+                <span>{workersLabel}</span>
+              </button>
+            ) : null}
 
             {actor ? (
               <span className="actor-pill mono">
@@ -560,6 +586,8 @@ export function App() {
                     <TelemetryView
                       telemetry={telemetry}
                       fallbackItems={board?.items ?? []}
+                      workerClients={workerClients}
+                      projectKey={selectedProject?.key ?? null}
                       onSelectWorkItem={(id) =>
                         actorRef.send({ type: "OPEN_WORK_ITEM", workItemId: id })
                       }

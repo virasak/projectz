@@ -19,6 +19,7 @@ import {
   fetchProjects,
   fetchProjectTelemetry,
   fetchProjectVcsSettings,
+  fetchProjectWorkers,
   triggerDevSeed,
   type AuthenticatedActor,
   type BoardEvent,
@@ -31,6 +32,7 @@ import {
   type ProjectVcsSettings,
   type SocketStatus,
   type VcsProviderMetadata,
+  type WorkerClientsResponse,
 } from "../api";
 
 export type { SocketStatus };
@@ -61,6 +63,7 @@ export interface WorkspaceMachineContext {
   dag: ProjectDag | null;
   inbox: ProjectInbox | null;
   telemetry: ProjectTelemetry | null;
+  workerClients: WorkerClientsResponse | null;
   selectedWorkItemId: string | null;
   newItemDialogOpen: boolean;
   banner: WorkspaceBanner | null;
@@ -103,6 +106,7 @@ export interface ProjectDataOutput {
   dag: ProjectDag;
   inbox: ProjectInbox;
   telemetry: ProjectTelemetry;
+  workerClients: WorkerClientsResponse;
 }
 
 export interface SeedDemoOutput {
@@ -211,14 +215,16 @@ const workspaceSetup = setup({
     }),
     loadProjectData: fromPromise(
       async ({ input }: { input: { projectId: string } }): Promise<ProjectDataOutput> => {
-        const [repositories, board, dag, inbox, telemetry, vcsRes] = await Promise.all([
-          fetchProjectRepositories(input.projectId),
-          fetchProjectBoard(input.projectId),
-          fetchProjectDag(input.projectId),
-          fetchProjectInbox(input.projectId),
-          fetchProjectTelemetry(input.projectId),
-          fetchProjectVcsSettings(input.projectId),
-        ]);
+        const [repositories, board, dag, inbox, telemetry, vcsRes, workerClients] =
+          await Promise.all([
+            fetchProjectRepositories(input.projectId),
+            fetchProjectBoard(input.projectId),
+            fetchProjectDag(input.projectId),
+            fetchProjectInbox(input.projectId),
+            fetchProjectTelemetry(input.projectId),
+            fetchProjectVcsSettings(input.projectId),
+            fetchProjectWorkers(input.projectId, true),
+          ]);
         return {
           repositories,
           vcsSettings: vcsRes.vcs,
@@ -227,6 +233,7 @@ const workspaceSetup = setup({
           dag,
           inbox,
           telemetry,
+          workerClients,
         };
       }
     ),
@@ -338,6 +345,7 @@ const rawWorkspaceMachine = workspaceSetup.createMachine({
       dag: null,
       inbox: null,
       telemetry: null,
+      workerClients: null,
       selectedWorkItemId: null,
       newItemDialogOpen: false,
       banner: null,
@@ -444,6 +452,7 @@ const rawWorkspaceMachine = workspaceSetup.createMachine({
                           dag: null,
                           inbox: null,
                           telemetry: null,
+                          workerClients: null,
                         }
                       : {}),
                   };
@@ -460,6 +469,7 @@ const rawWorkspaceMachine = workspaceSetup.createMachine({
                   dag: null,
                   inbox: null,
                   telemetry: null,
+                  workerClients: null,
                 }),
               },
             ],
@@ -554,6 +564,7 @@ const rawWorkspaceMachine = workspaceSetup.createMachine({
                     dag: event.output.dag,
                     inbox: event.output.inbox,
                     telemetry: event.output.telemetry,
+                    workerClients: event.output.workerClients,
                     refreshNonce: context.refreshNonce + 1,
                   })),
                 },
