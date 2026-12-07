@@ -1,13 +1,14 @@
 # Telemetry dashboard
 
-The Telemetry dashboard aggregates pass rate, fix-round averages, quarantine rate, total spend and turns, per-role actor metrics, and per-item budget utilization.
+The Telemetry dashboard aggregates pass rate, fix-round averages, quarantine rate, total spend and turns, connected worker/reviewer counts, live Connected Worker Clients, per-role actor metrics, and per-item budget utilization.
 
 ## Sub-features
 
-- `telemetry-kpis` renders the four top KPI cards (`Pass Rate`, `Avg Fix Rounds`, `Quarantine Rate`, `Total Spend & Turns`).
+- `telemetry-kpis` renders the five top KPI cards (`Pass Rate`, `Avg Fix Rounds`, `Quarantine Rate`, `Total Spend & Turns`, and `Connected Workers`).
+- `telemetry-workers` renders the `Connected Worker Clients` table (or empty CLI connection hints) showing role (`builder` or `reviewer`), `reviewFocus`, `advisory` badge, runtime, lane, and active jobs.
 - `telemetry-roles` renders the `Actor Role Breakdown` table across human, builder, reviewer, triage, and system roles.
 - `telemetry-items` renders `Per-Item Budget Utilization` meters and links each row to `WorkItemDialog`.
-- `telemetry-api-parity` verifies UI figures match `GET /api/v1/projects/:projectId/telemetry`.
+- `telemetry-api-parity` verifies UI figures match `GET /api/v1/projects/:projectId/telemetry` and `GET /api/v1/projects/:projectId/workers`.
 
 ## How to get to it (user POV)
 
@@ -21,12 +22,13 @@ Preconditions:
 - Isolated instance is running, `doctor` passed, and `CORE` demo data is seeded (`verify-env.sh seed "$RUN_ID"`).
 
 - **Open Telemetry tab.** Click tab `Telemetry`. Confirm heading `Agent Telemetry & Budget Dashboard` and subtitle showing `8 total work items · 2 active lease(s) · 1 pending gate(s) · 2 open PR(s)` (or updated counts if prior mutations ran).
-- **Verify KPI cards.** Read `Pass Rate` (`50.0%` with `1 done · 1 quarantined` on fresh `CORE` seed), `Avg Fix Rounds`, `Quarantine Rate` (`12.5%` with `1 of 8 work item(s)`), and `Total Spend & Turns`.
+- **Verify KPI cards and Connected Worker Clients.** Read `Pass Rate` (`50.0%` with `1 done · 1 quarantined` on fresh `CORE` seed), `Avg Fix Rounds`, `Quarantine Rate` (`12.5%` with `1 of 8 work item(s)`), `Total Spend & Turns`, and `Connected Workers`. Confirm `Connected Worker Clients` shows either the CLI quickstart commands when empty or active builder/reviewer rows with role, focus, advisory badges, and active jobs.
 - **Verify tables and drill into an item.** Confirm `Actor Role Breakdown` shows rows for `Builder Agent`, `Reviewer Agent`, `Triage Agent`, and `Human`. In `Per-Item Budget Utilization`, click `CORE-8 — Investigate flaky webhook signature retry loop` to open `WorkItemDialog`, confirm `33 / 30` turns and `$2.30 / $2.00` spend match the row, then click `Close`.
-- **Cross-check REST telemetry and capture proof.** Save the verified screenshot to `$EVIDENCE_DIR/telemetry.png` and compare UI numbers against the API payload.
+- **Cross-check REST telemetry and capture proof.** Save the verified screenshot to `$EVIDENCE_DIR/telemetry.png` and compare UI numbers against the API payloads.
   ```bash
   PROJECT_ID=$(curl -fsS "$BASE_URL/api/v1/projects" | jq -r '.projects[0].id')
   curl -fsS "$BASE_URL/api/v1/projects/$PROJECT_ID/telemetry" | tee "$EVIDENCE_DIR/telemetry-after.json"
+  curl -fsS "$BASE_URL/api/v1/projects/$PROJECT_ID/workers" | tee "$EVIDENCE_DIR/workers-after.json"
   ```
 
 ## Gotchas

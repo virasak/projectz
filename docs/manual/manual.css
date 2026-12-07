@@ -306,6 +306,28 @@ code {
   overflow-wrap: anywhere;
 }
 
+pre.code-block {
+  margin: 0.85rem 0 1.25rem;
+  padding: 0.9rem 1.05rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-sm);
+  overflow-x: auto;
+  font-size: 0.84rem;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+
+pre.code-block code {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: inherit;
+  overflow-wrap: normal;
+  white-space: pre;
+}
+
 kbd {
   display: inline-flex;
   align-items: center;

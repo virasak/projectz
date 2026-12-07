@@ -8,7 +8,7 @@ description: >
 
 # Projectz Upload Screenshot
 
-Include a screenshot in every PR that changes rendered UI. Upload only synthetic or demo data because `/media/*` URLs are publicly readable so GitHub PR bodies render them.
+Include a screenshot in every PR or MR that changes rendered UI. Upload only synthetic or demo data because `/media/*` URLs are publicly readable so PR and MR bodies render them.
 
 ## Configuration
 
@@ -30,4 +30,4 @@ Supported formats are PNG (`image/png`), WebP (`image/webp`), and JPEG (`image/j
 
 Pair mode uploads both files under a shared `pairGroup` (`before` and `after` roles) and rejects byte-identical images both locally (`shasum`) and on the server (`409` / `400`).
 
-Paste the printed Markdown lines directly into the PR body alongside `Work-Item: <ITEM_KEY>`. Uploaded media also appears automatically in `get_task_context` and the `projectz` **Work Item Details** dialog.
+Paste the printed Markdown lines directly into the PR or MR body alongside `Work-Item: <ITEM_KEY>`. Uploaded media also appears automatically in `get_task_context`, the **Work Item Details** dialog, and the full-detail ticket page (`/tickets/:itemKey`).

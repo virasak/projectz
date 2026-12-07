@@ -8,12 +8,13 @@ This system replaces GitHub Issues and GitHub Projects as the system of record f
 
 | Component | Cloudflare primitive | Files | Responsibility |
 | :--- | :--- | :--- | :--- |
-| API, MCP, and SPA gateway | Workers + Static Assets | `src/index.ts`, `src/api/routes.ts` | Serves `/api/v1/*`, Streamable HTTP `/mcp`, `/webhooks/projects/:projectId/:provider`, `/ws/projects/:projectId`, and `web/dist` |
-| Lease and DAG coordinator | SQLite Durable Object (`ProjectCoordinatorDO`) | `src/do/ProjectCoordinatorDO.ts` | One DO instance per `projectId` for atomic task claims, monotonic fencing tokens, cycle detection, alarm-based lease expiry, budget quarantine, and hibernatable WebSockets |
+| API, MCP, and SPA gateway | Workers + Static Assets | `src/index.ts`, `src/api/routes.ts` | Serves `/api/v1/*`, Streamable HTTP `/mcp`, `/webhooks/projects/:projectId/:provider`, `/ws/projects/:projectId`, `/ws/projects/:projectId/worker`, and `web/dist` |
+| Lease and DAG coordinator | SQLite Durable Object (`ProjectCoordinatorDO`) | `src/do/ProjectCoordinatorDO.ts` | One DO instance per `projectId` for atomic task claims, monotonic fencing tokens, cycle detection, alarm-based lease expiry, budget quarantine, `worker_clients`, `review_leases`, and hibernatable WebSockets |
 | Relational database | Cloudflare D1 (`DB`) | `migrations/`, `src/services/work-items.ts`, `src/vcs/settings.ts` | Stores projects, repositories, encrypted per-project VCS settings, work items, dependencies, checkpoints, PR links, review findings, approval gates, webhook delivery IDs, and actors |
 | Artifact store | Cloudflare R2 (`ARTIFACTS_BUCKET`) | `src/services/artifacts.ts` | Stores immutable `VerificationPacket` and execution log blobs under `artifacts/<workItemId>/<prefix>-<ulid>.json` and streams reads through `GET /api/v1/artifacts/*` |
 | Async webhook pipeline | Queues (`VCS_EVENTS_QUEUE`) + Workflows (`PrReconciliationWorkflow`) | `src/vcs/webhook.ts`, `src/vcs/providers/` (`github`, `gitlab`, `gitea`), `src/workflows/PrReconciliationWorkflow.ts`, `src/workflows/reconcile.ts` | Verifies per-project webhook signatures, deduplicates `(project_id, provider, delivery_id)`, and reconciles PR/MR, review, and CI check events |
-| Human-on-the-loop UI | React 19 + Vite SPA | `web/src/` | Execution Board, Dependency DAG view, Approval Inbox, Telemetry & Budget dashboard, and Project Settings (VCS & repositories) |
+| Human-on-the-loop UI | React 19 + Vite SPA | `web/src/` | Execution Board, Dependency DAG view, Approval Inbox, Telemetry & Budget dashboard (with Connected Workers), Project Settings (VCS & repositories), and Full-Detail Ticket Page (`/tickets/:idOrKey`) |
+| Builder & reviewer daemons | Node CLI (`worker-client/`) | `worker-client/src/`, `src/domain/worker-protocol.ts` | Connects over `/ws/projects/:projectId/worker`, claims task or review leases, prepares isolated worktrees, and spawns `agy`, `claude`, `codex`, or `custom` agents |
 
 ## Local development
 
@@ -45,13 +46,13 @@ Prerequisites are Node.js 24 or newer and `npm`.
    curl -X POST http://localhost:8787/api/v1/dev/seed
    ```
 
-5. Run typechecking, the Workers runtime test suite (`@cloudflare/vitest-plugin`), and packaging verification.
+5. Run linting, typechecking, the `workerd` and Node worker-client test suites, and packaging verification.
 
    ```bash
-   npm run typecheck
-   npm test
-   npm run dry-run
+   npm run check
    ```
+
+   Or run individual gates during development (`npm run lint`, `npm run typecheck`, `npm test`, `npm run test:worker`, `npm run build:worker`, and `npm run dry-run`).
 
 ## Remote MCP server
 
@@ -213,7 +214,7 @@ Non-secret configuration lives in `wrangler.jsonc`. Sensitive values belong in `
    npx wrangler deploy
    ```
 
-The workflow in `.github/workflows/ci.yml` runs `npm run build:web`, `npm run typecheck`, `npm test`, and `npx wrangler deploy --dry-run` on every push to `main` and every pull request. Pull request previews (`preview` and `cleanup-preview`) and production deploys (`deploy` to `projectz.virasak.com`) activate automatically once `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are set in GitHub repository secrets.
+The workflow in `.github/workflows/ci.yml` runs `npm run build:web`, `npm run lint`, `npm run typecheck`, `npm test`, and `npx wrangler deploy --dry-run` on every push to `main` and every pull request. Pull request previews (`preview` and `cleanup-preview`, using the isolated `previews` bindings in `wrangler.jsonc`) and production deploys (`deploy` to `projectz.virasak.com`) activate automatically once `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are set in GitHub repository secrets.
 
 ### Configuring GitHub Actions secrets via CLI
 
@@ -328,11 +329,11 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 
 ## Documentation
 
-- [Visual user manual](docs/manual/index.html) interactive offline guide covering every Web UI view, annotated Light/Dark screenshots, interactive lifecycle statechart, MCP workflow, and troubleshooting matrix.
-- [Getting started](docs/getting-started.md) step-by-step setup for local development, Remote MCP agent onboarding, and Cloudflare deployment.
-- [Onboarding a project](docs/onboarding-project.md) runbook for registering a GitHub repository, provisioning agent tokens, and verifying Remote MCP on a live deployment.
-- [Glossary of terms](docs/glossary.md) for human operators and coding agents (states, fencing tokens, DAG rules, scopes, and error codes).
-- [Interactive slide deck](docs/slides/index.html) walking through architecture, MCP tools, and every Web UI view.
+- [Visual user manual](docs/manual/index.html) interactive offline guide (11 chapters) covering every Web UI view, Full-Detail Ticket Page, Project Settings, Worker & Reviewer Daemons, annotated Light/Dark screenshots, interactive lifecycle statechart, 20 MCP tools, and troubleshooting matrix.
+- [Getting started](docs/getting-started.md) step-by-step setup for local development, Remote MCP agent onboarding, worker/reviewer daemons, and Cloudflare deployment.
+- [Onboarding a project](docs/onboarding-project.md) runbook for registering a repository (`github`, `gitlab`, `gitea`, or `forgejo`), provisioning agent tokens, and verifying Remote MCP on a live deployment.
+- [Glossary of terms](docs/glossary.md) for human operators and coding agents (states, fencing tokens, DAG rules, scopes, review leases, and error codes).
+- [Interactive slide deck](docs/slides/index.html) walking through architecture, 20 MCP tools, worker/reviewer daemons, and every Web UI view across 15 slides.
 
 ## Scripts and repository layout
 
@@ -340,25 +341,29 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 | :--- | :--- |
 | `npm run dev` | Runs `wrangler dev` locally |
 | `npm run build:web` | Builds the React SPA into `web/dist` |
-| `npm run build:worker` | Builds the worker client CLI into `worker-client/dist/cli.js` |
+| `npm run build:worker` | Builds both CLI bundles (`worker-client/dist/cli.js` and `worker-client/dist/reviewer-cli.js`) |
 | `npm run worker` | Runs the compiled `projectz-worker` CLI (`npm run worker -- ...`) |
 | `npm run reviewer` | Runs the compiled `projectz-reviewer` CLI (`npm run reviewer -- ...`) |
 | `npm run cf-typegen` | Regenerates `worker-configuration.d.ts` from `wrangler.jsonc` |
+| `npm run lint` | Runs Biome linting across the repository (`biome lint .`) |
 | `npm run typecheck` | Runs `wrangler types`, Worker/test `tsc --noEmit`, `web`, and `worker-client` typechecks |
 | `npm test` | Runs Vitest inside `workerd` via `@cloudflare/vitest-plugin` |
 | `npm run test:worker` | Runs the Node worker-client test suite (`vitest.worker.config.ts`) |
+| `npm run check` | Runs `lint`, `typecheck`, `test`, `test:worker`, `build:worker`, and `dry-run` in sequence |
 | `npm run db:migrate:local` | Applies D1 migrations to local `.wrangler` state |
 | `npm run dry-run` | Builds `web/dist` and runs `wrangler deploy --dry-run` |
 
 ```text
 .
 ├── .github/workflows/ci.yml
+├── AGENTS.md                   Project verification gate and architecture invariants
+├── biome.json                  Biome formatter and lint configuration
 ├── docs/
 │   ├── getting-started.md     Local setup, MCP onboarding, and deployment guide
 │   ├── glossary.md            Term definitions for users and coding agents
 │   ├── manual/                Offline interactive visual user manual with Light/Dark screenshots
 │   ├── onboarding-project.md  Runbook for onboarding repositories onto a live deployment
-│   └── slides/                Offline 12-slide feature and UI walkthrough deck
+│   └── slides/                Offline 15-slide feature and UI walkthrough deck
 ├── migrations/
 │   ├── 0001_initial.sql
 │   ├── 0002_agent_skills_workflow.sql
@@ -374,15 +379,16 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 ├── src/
 │   ├── api/            Hono REST router, public /media/* serving, and artifact streaming
 │   ├── auth/           Bearer token, Cloudflare Access JWT, and scope guards
-│   ├── do/             ProjectCoordinatorDO (leases, fencing, DAG, alarms, WS)
-│   ├── domain/         Types, Zod schemas, state machine, event lines, DAG, glob, fencing, ULID
-│   ├── lib/            AES-256-GCM secret box, structured JSON logger, URL helpers, and DomainError helpers
+│   ├── do/             ProjectCoordinatorDO (leases, fencing, DAG, alarms, workers, review leases, WS)
+│   ├── domain/         Types, Zod schemas, state machine, worker protocol, event lines, DAG, glob, fencing, ULID
+│   ├── lib/            AES-256-GCM secret box, parseJsonWithSchema, structured logger, URL and DomainError helpers
 │   ├── mcp/            Remote Streamable HTTP MCP server (20 tools)
 │   ├── services/       D1 queries, coordination/boot/events, R2 artifacts & media, webhooks, dev seed
 │   ├── vcs/            VCS provider registry, encrypted per-project settings, webhook ingress, and providers/ (github, gitlab, gitea)
 │   └── workflows/      PrReconciliationWorkflow and event reconciliation
-├── test/               Vitest + workerd unit, integration, and concurrent soak suites
+├── test/               Vitest + workerd unit, integration, guardrail, and concurrent soak suites
+├── vitest.worker.config.ts
 ├── web/                React 19 + Vite human oversight SPA
-├── worker-client/      Standalone Node CLI daemon for executing ready tickets
+├── worker-client/      Standalone Node CLI builder and reviewer daemons (`projectz-worker`, `projectz-reviewer`)
 └── wrangler.jsonc
 ```
