@@ -5,6 +5,7 @@
     "includes": [
       "**",
       "!web/dist",
+      "!worker-client/dist",
       "!docs/manual",
       "!docs/slides",
       "!worker-configuration.d.ts",

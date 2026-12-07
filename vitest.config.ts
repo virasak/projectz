@@ -7,6 +7,9 @@ export default defineConfig(async () => {
   const migrations = await readD1Migrations(migrationsPath);
 
   return {
+    test: {
+      include: ["test/**/*.test.ts"],
+    },
     plugins: [
       cloudflareTest({
         wrangler: { configPath: "./wrangler.jsonc" },

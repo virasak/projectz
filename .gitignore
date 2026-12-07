@@ -1,6 +1,7 @@
 node_modules/
 dist/
 web/dist/
+worker-client/dist/
 .wrangler/
 .dev.vars
 worker-configuration.d.ts
