@@ -1,9 +1,15 @@
 import { execFile, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import type { WorkerReadyTicket } from "../../src/domain/worker-protocol";
+import type {
+  WorkerClientRole,
+  WorkerReadyTicket,
+  WorkerReviewTicket,
+} from "../../src/domain/worker-protocol";
 import type { ResolvedProject } from "./api-client";
 import type { WorkerClaimMode, WorkerClientConfig } from "./config";
 import type { WorkerLogger } from "./logger";
@@ -28,6 +34,39 @@ export interface BuildWorkerAgentPromptInput {
   claimResult: PreClaimResult | null;
 }
 
+export interface PreparedReviewWorktree {
+  cwd: string;
+  reviewedSha: string;
+  baseSha: string;
+  frozenDefaultSha: string;
+  cleanup: () => Promise<void>;
+}
+
+export interface ReviewAgentEnvContext {
+  role: WorkerClientRole;
+  reviewFocus: string;
+  isAdvisory: boolean;
+  reviewedSha: string;
+  baseSha: string;
+  frozenDefaultSha: string;
+  reviewLeaseId: string | null;
+}
+
+export interface BuildReviewerAgentPromptInput {
+  skill: string;
+  skillPath?: string;
+  url: string;
+  mcpUrl: string;
+  projectId: string;
+  projectKey: string;
+  ticket: WorkerReviewTicket;
+  isAdvisory: boolean;
+  reviewedSha: string;
+  baseSha: string;
+  frozenDefaultSha: string;
+  reviewLeaseId: string | null;
+}
+
 export interface SpawnCommandContext {
   prompt: string;
   workItemId: string;
@@ -37,6 +76,10 @@ export interface SpawnCommandContext {
   branch: string;
   repoDir: string;
   fencingToken: number | null;
+  reviewedSha?: string | null;
+  baseSha?: string | null;
+  frozenDefaultSha?: string | null;
+  reviewFocus?: string | null;
 }
 
 export interface SpawnCommandSpec {
@@ -48,8 +91,9 @@ export interface SpawnAgentProcessOptions {
   runId: string;
   config: WorkerClientConfig;
   project: ResolvedProject;
-  ticket: WorkerReadyTicket;
-  claimResult: PreClaimResult | null;
+  ticket: WorkerReadyTicket | WorkerReviewTicket;
+  claimResult?: PreClaimResult | null;
+  reviewContext?: ReviewAgentEnvContext;
   cwd: string;
   branch: string;
   prompt: string;
@@ -126,6 +170,60 @@ export function buildWorkerAgentPrompt(input: BuildWorkerAgentPromptInput): stri
       "- Pass the returned fencingToken to save_checkpoint, renew_lease, pause_for_external, and submit_for_review."
     );
   }
+
+  return lines.join("\n");
+}
+
+export function buildReviewerAgentPrompt(input: BuildReviewerAgentPromptInput): string {
+  const lines: string[] = [
+    `Execute /${input.skill} for the assigned projectz review.`,
+    "",
+    `Control plane URL: ${input.url}`,
+    `MCP endpoint: ${input.mcpUrl}`,
+    `projectId: ${input.projectId}`,
+    `projectKey: ${input.projectKey}`,
+    `workItemId: ${input.ticket.workItemId}`,
+    `itemKey: ${input.ticket.itemKey}`,
+    `title: ${input.ticket.title}`,
+    `type: ${input.ticket.type}`,
+    `focus: ${input.ticket.focus}`,
+    `isAdvisory: ${String(input.isAdvisory)}`,
+    `reviewedSha: ${input.reviewedSha}`,
+    `baseSha: ${input.baseSha}`,
+    `frozenDefaultSha: ${input.frozenDefaultSha}`,
+  ];
+
+  if (input.ticket.lastReviewedSha) {
+    lines.push(`lastReviewedSha: ${input.ticket.lastReviewedSha}`);
+  }
+  if (input.ticket.prNumber !== null) {
+    lines.push(`prNumber: ${input.ticket.prNumber}`);
+  }
+  if (input.ticket.prUrl) {
+    lines.push(`prUrl: ${input.ticket.prUrl}`);
+  }
+  if (input.ticket.branchName) {
+    lines.push(`branchName: ${input.ticket.branchName}`);
+  }
+  if (input.reviewLeaseId) {
+    lines.push(`reviewLeaseId: ${input.reviewLeaseId}`);
+  }
+  if (input.skillPath) {
+    lines.push(`Skill instructions: ${input.skillPath}`);
+  }
+
+  const deltaHint = input.ticket.lastReviewedSha
+    ? `${input.ticket.lastReviewedSha}...HEAD when lastReviewedSha is an ancestor of HEAD, otherwise ${input.frozenDefaultSha}...HEAD / ${input.baseSha}...HEAD`
+    : `lastReviewedSha...HEAD when lastReviewedSha is an ancestor of HEAD, otherwise ${input.frozenDefaultSha}...HEAD / ${input.baseSha}...HEAD`;
+
+  lines.push(
+    "",
+    "Instructions:",
+    `- Confirm a clean detached-HEAD tip: verify \`git rev-parse HEAD\` equals "${input.reviewedSha}" and \`git status --porcelain\` is empty without fetching or mutating refs.`,
+    `- Call get_task_context with workItemId "${input.ticket.workItemId}".`,
+    `- Review the committed delta (${deltaHint}).`,
+    `- Submit verdict via submit_review_verdict with workItemId "${input.ticket.workItemId}", focus "${input.ticket.focus}", isAdvisory ${String(input.isAdvisory)}, verdict ("pass" | "block" | "error"), reviewedSha "${input.reviewedSha}", baseSha "${input.baseSha}", frozenDefaultSha "${input.frozenDefaultSha}", and findings.`
+  );
 
   return lines.join("\n");
 }
@@ -214,7 +312,7 @@ export function tokenizeCommandTemplate(template: string): string[] {
 }
 
 const PLACEHOLDER_REGEX =
-  /\{(prompt|workItemId|itemKey|projectId|projectKey|branch|repoDir|fencingToken)\}/g;
+  /\{(prompt|workItemId|itemKey|projectId|projectKey|branch|repoDir|fencingToken|reviewedSha|baseSha|frozenDefaultSha|reviewFocus)\}/g;
 
 function substituteCommandPlaceholders(token: string, context: SpawnCommandContext): string {
   return token.replace(PLACEHOLDER_REGEX, (_full, key: string) => {
@@ -235,6 +333,14 @@ function substituteCommandPlaceholders(token: string, context: SpawnCommandConte
         return context.repoDir;
       case "fencingToken":
         return context.fencingToken !== null ? String(context.fencingToken) : "";
+      case "reviewedSha":
+        return context.reviewedSha ?? "";
+      case "baseSha":
+        return context.baseSha ?? "";
+      case "frozenDefaultSha":
+        return context.frozenDefaultSha ?? "";
+      case "reviewFocus":
+        return context.reviewFocus ?? "";
       default:
         return "";
     }
@@ -350,6 +456,190 @@ export async function prepareWorktreeIfConfigured(
   return targetDir;
 }
 
+async function runGit(repoDir: string, args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync("git", args, { cwd: repoDir });
+  return stdout;
+}
+
+async function gitCommitExists(repoDir: string, rev: string): Promise<boolean> {
+  try {
+    await runGit(repoDir, ["cat-file", "-e", `${rev}^{commit}`]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function gitRefExists(repoDir: string, ref: string): Promise<boolean> {
+  try {
+    await runGit(repoDir, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function tryResolveFirstRef(
+  repoDir: string,
+  candidates: readonly string[]
+): Promise<string | null> {
+  for (const candidate of candidates) {
+    if (await gitRefExists(repoDir, candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+async function resolveDefaultBranchRef(repoDir: string, baseBranch?: string): Promise<string> {
+  if (baseBranch) {
+    const candidates = [`origin/${baseBranch}`, baseBranch];
+    const localMatch = await tryResolveFirstRef(repoDir, candidates);
+    if (localMatch) {
+      return localMatch;
+    }
+    try {
+      await runGit(repoDir, ["fetch", "origin", baseBranch]);
+    } catch {
+      // Best-effort fetch when origin/baseBranch is absent locally.
+    }
+    const afterFetchMatch = await tryResolveFirstRef(repoDir, candidates);
+    if (afterFetchMatch) {
+      return afterFetchMatch;
+    }
+    throw new Error(`Unable to resolve base branch '${baseBranch}' in ${repoDir}`);
+  }
+
+  try {
+    const originHead = (
+      await runGit(repoDir, ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"])
+    ).trim();
+    if (originHead && (await gitRefExists(repoDir, originHead))) {
+      return originHead;
+    }
+  } catch {
+    // Fall back to standard default branch refs when origin/HEAD is unset.
+  }
+
+  const fallbackMatch = await tryResolveFirstRef(repoDir, [
+    "origin/main",
+    "origin/master",
+    "main",
+    "master",
+  ]);
+  if (fallbackMatch) {
+    return fallbackMatch;
+  }
+  throw new Error(
+    `Unable to resolve default branch ref in ${repoDir} (tried origin/HEAD, origin/main, origin/master, main, master)`
+  );
+}
+
+export async function prepareReviewWorktree(
+  config: Pick<WorkerClientConfig, "repoDir" | "worktreeDir" | "baseBranch">,
+  ticket: Pick<WorkerReviewTicket, "itemKey" | "focus" | "headSha" | "branchName" | "prNumber">
+): Promise<PreparedReviewWorktree> {
+  if (!(await gitCommitExists(config.repoDir, ticket.headSha))) {
+    try {
+      await runGit(config.repoDir, ["fetch", "origin"]);
+    } catch {
+      // Best-effort fetch.
+    }
+    if (!(await gitCommitExists(config.repoDir, ticket.headSha)) && ticket.branchName) {
+      try {
+        await runGit(config.repoDir, ["fetch", "origin", ticket.branchName]);
+      } catch {
+        // Best-effort branch fetch.
+      }
+    }
+    if (!(await gitCommitExists(config.repoDir, ticket.headSha)) && ticket.prNumber !== null) {
+      try {
+        await runGit(config.repoDir, ["fetch", "origin", `refs/pull/${ticket.prNumber}/head`]);
+      } catch {
+        // Best-effort PR ref fetch.
+      }
+    }
+  }
+
+  let reviewedSha: string;
+  try {
+    reviewedSha = (
+      await runGit(config.repoDir, ["rev-parse", "--verify", `${ticket.headSha}^{commit}`])
+    ).trim();
+  } catch {
+    throw new Error(
+      `Commit '${ticket.headSha}' for ${ticket.itemKey} could not be resolved locally or from origin`
+    );
+  }
+
+  const defaultRef = await resolveDefaultBranchRef(config.repoDir, config.baseBranch);
+  const frozenDefaultSha = (
+    await runGit(config.repoDir, ["rev-parse", "--verify", `${defaultRef}^{commit}`])
+  ).trim();
+
+  let baseSha = frozenDefaultSha;
+  try {
+    const mergeBase = (
+      await runGit(config.repoDir, ["merge-base", frozenDefaultSha, reviewedSha])
+    ).trim();
+    if (mergeBase.length > 0) {
+      baseSha = mergeBase;
+    }
+  } catch {
+    // Fall back to frozenDefaultSha when histories have no merge base.
+  }
+
+  const baseDir = config.worktreeDir ?? path.join(os.tmpdir(), "projectz-review-worktrees");
+  await mkdir(baseDir, { recursive: true });
+  const dirName = sanitizeWorktreeDirName(
+    `rev-${ticket.itemKey}-${ticket.focus}-${reviewedSha.slice(0, 8)}-${randomUUID().slice(0, 8)}`
+  );
+  const targetDir = path.join(baseDir, dirName);
+
+  await runGit(config.repoDir, ["worktree", "add", "--detach", targetDir, reviewedSha]);
+
+  const cleanup = async (): Promise<void> => {
+    try {
+      await runGit(config.repoDir, ["worktree", "remove", "--force", targetDir]);
+    } catch {
+      try {
+        await rm(targetDir, { recursive: true, force: true });
+      } catch {
+        // Never throw from cleanup.
+      }
+      try {
+        await runGit(config.repoDir, ["worktree", "prune"]);
+      } catch {
+        // Never throw from cleanup.
+      }
+    }
+  };
+
+  try {
+    const actualHead = (await runGit(targetDir, ["rev-parse", "HEAD"])).trim();
+    if (actualHead !== reviewedSha) {
+      throw new Error(
+        `Prepared review worktree HEAD '${actualHead}' does not match reviewedSha '${reviewedSha}'`
+      );
+    }
+    const statusOutput = (await runGit(targetDir, ["status", "--porcelain"])).trim();
+    if (statusOutput.length > 0) {
+      throw new Error(`Prepared review worktree '${targetDir}' is dirty`);
+    }
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
+
+  return {
+    cwd: targetDir,
+    reviewedSha,
+    baseSha,
+    frozenDefaultSha,
+    cleanup,
+  };
+}
+
 function attachLineStream(
   stream: NodeJS.ReadableStream | null,
   onLine: (line: string) => void
@@ -378,6 +668,7 @@ function attachLineStream(
 }
 
 export function spawnAgentProcess(options: SpawnAgentProcessOptions): SpawnedAgentHandle {
+  const claimResult = options.claimResult ?? null;
   const command = buildSpawnCommand(options.config, {
     prompt: options.prompt,
     workItemId: options.ticket.workItemId,
@@ -386,7 +677,11 @@ export function spawnAgentProcess(options: SpawnAgentProcessOptions): SpawnedAge
     projectKey: options.project.key,
     branch: options.branch,
     repoDir: options.cwd,
-    fencingToken: options.claimResult?.fencingToken ?? null,
+    fencingToken: claimResult?.fencingToken ?? null,
+    reviewedSha: options.reviewContext?.reviewedSha ?? null,
+    baseSha: options.reviewContext?.baseSha ?? null,
+    frozenDefaultSha: options.reviewContext?.frozenDefaultSha ?? null,
+    reviewFocus: options.reviewContext?.reviewFocus ?? null,
   });
 
   const childEnv: NodeJS.ProcessEnv = {
@@ -399,12 +694,33 @@ export function spawnAgentProcess(options: SpawnAgentProcessOptions): SpawnedAge
     PROJECTZ_ITEM_KEY: options.ticket.itemKey,
     PROJECTZ_SKILL: options.config.skill,
     PROJECTZ_PROMPT: options.prompt,
+    PROJECTZ_ROLE: options.config.role,
   };
 
-  if (options.claimResult !== null) {
-    childEnv.PROJECTZ_FENCING_TOKEN = String(options.claimResult.fencingToken);
+  if (claimResult !== null) {
+    childEnv.PROJECTZ_FENCING_TOKEN = String(claimResult.fencingToken);
   } else {
     delete childEnv.PROJECTZ_FENCING_TOKEN;
+  }
+
+  if (options.reviewContext) {
+    childEnv.PROJECTZ_REVIEW_FOCUS = options.reviewContext.reviewFocus;
+    childEnv.PROJECTZ_REVIEW_ADVISORY = String(options.reviewContext.isAdvisory);
+    childEnv.PROJECTZ_REVIEWED_SHA = options.reviewContext.reviewedSha;
+    childEnv.PROJECTZ_BASE_SHA = options.reviewContext.baseSha;
+    childEnv.PROJECTZ_FROZEN_DEFAULT_SHA = options.reviewContext.frozenDefaultSha;
+    if (options.reviewContext.reviewLeaseId !== null) {
+      childEnv.PROJECTZ_REVIEW_LEASE_ID = options.reviewContext.reviewLeaseId;
+    } else {
+      delete childEnv.PROJECTZ_REVIEW_LEASE_ID;
+    }
+  } else {
+    delete childEnv.PROJECTZ_REVIEW_FOCUS;
+    delete childEnv.PROJECTZ_REVIEW_ADVISORY;
+    delete childEnv.PROJECTZ_REVIEWED_SHA;
+    delete childEnv.PROJECTZ_BASE_SHA;
+    delete childEnv.PROJECTZ_FROZEN_DEFAULT_SHA;
+    delete childEnv.PROJECTZ_REVIEW_LEASE_ID;
   }
 
   if (options.branch) {

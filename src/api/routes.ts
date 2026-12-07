@@ -4,6 +4,7 @@ import { authenticateRequest, requireScope } from "../auth/middleware";
 import {
   AckRoleMessageInputSchema,
   AddDependencyInputSchema,
+  ClaimReviewInputSchema,
   ClaimTaskInputSchema,
   CreateActorInputSchema,
   CreateProjectInputSchema,
@@ -13,7 +14,9 @@ import {
   DeclareBlockerInputSchema,
   PauseForExternalInputSchema,
   RecordReviewFindingInputSchema,
+  ReleaseReviewInputSchema,
   RenewLeaseInputSchema,
+  RenewReviewInputSchema,
   RequestHumanApprovalInputSchema,
   ResetQuarantineInputSchema,
   ResumeFromExternalInputSchema,
@@ -27,7 +30,9 @@ import {
   UpdateWorkItemInputSchema,
   WorkItemStatusSchema,
   WorkItemTypeSchema,
+  WorkerClientRoleSchema,
 } from "../domain/schemas";
+import { DEFAULT_REVIEW_FOCUS } from "../domain/worker-protocol";
 import type { AuthenticatedActor } from "../domain/types";
 import { DomainError, parseDomainError } from "../lib/errors";
 import { logError } from "../lib/logger";
@@ -559,6 +564,24 @@ export function createApp(): Hono<AppBindings> {
     return c.json(await stub.listWorkerClients({ projectId: project.id, includeDisconnected }));
   });
 
+  app.get("/api/v1/projects/:projectId/review-tasks", async (c) => {
+    requireScope(c.get("actor"), "tasks:read");
+    const projectId = c.req.param("projectId");
+    const focusParam = c.req.query("focus");
+    const laneParam = c.req.query("lane");
+    const limitParam = c.req.query("limit");
+    const focus =
+      focusParam !== undefined
+        ? z.string().trim().min(1).max(60).parse(focusParam)
+        : DEFAULT_REVIEW_FOCUS;
+    const lane = laneParam?.trim() || undefined;
+    const limit =
+      limitParam !== undefined ? z.coerce.number().int().min(1).max(100).parse(limitParam) : undefined;
+    const project = await getProjectById(c.env.DB, projectId);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(project.id);
+    return c.json(await stub.listReviewTasks({ projectId: project.id, focus, lane, limit }));
+  });
+
   app.get("/api/v1/work-items/:id", async (c) => {
     requireScope(c.get("actor"), "tasks:read");
     const detail = await getWorkItemDetail(
@@ -746,6 +769,58 @@ export function createApp(): Hono<AppBindings> {
       findings: input.findings,
     });
     return c.json(result, 201);
+  });
+
+  app.post("/api/v1/work-items/:id/claim-review", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "reviews:write");
+    const workItemId = c.req.param("id");
+    const input = await parseJsonBody(c.req.raw, ClaimReviewInputSchema);
+    const workItem = await getWorkItemById(c.env.DB, workItemId);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+    const result = await stub.claimReview({
+      workItemId,
+      actorId: actor.id,
+      actorRole: actor.role,
+      focus: input.focus,
+      reviewedSha: input.reviewedSha,
+      ttlSeconds: input.ttlSeconds,
+    });
+    return c.json(result);
+  });
+
+  app.post("/api/v1/work-items/:id/renew-review", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "reviews:write");
+    const workItemId = c.req.param("id");
+    const input = await parseJsonBody(c.req.raw, RenewReviewInputSchema);
+    const workItem = await getWorkItemById(c.env.DB, workItemId);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+    const result = await stub.renewReview({
+      workItemId,
+      actorId: actor.id,
+      actorRole: actor.role,
+      leaseId: input.leaseId,
+      ttlSeconds: input.ttlSeconds,
+    });
+    return c.json(result);
+  });
+
+  app.post("/api/v1/work-items/:id/release-review", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "reviews:write");
+    const workItemId = c.req.param("id");
+    const input = await parseJsonBody(c.req.raw, ReleaseReviewInputSchema);
+    const workItem = await getWorkItemById(c.env.DB, workItemId);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+    const result = await stub.releaseReview({
+      workItemId,
+      actorId: actor.id,
+      actorRole: actor.role,
+      leaseId: input.leaseId,
+      reason: input.reason,
+    });
+    return c.json(result);
   });
 
   app.post("/api/v1/work-items/:id/pause-external", async (c) => {
@@ -937,8 +1012,17 @@ export function createApp(): Hono<AppBindings> {
 
   app.get("/ws/projects/:projectId/worker", async (c) => {
     const actor = c.get("actor");
+    const roleParam = c.req.query("role");
+    const parsedRole = WorkerClientRoleSchema.safeParse(roleParam ?? "builder");
+    if (!parsedRole.success) {
+      throw new DomainError("BAD_REQUEST", "Invalid worker role");
+    }
     requireScope(actor, "tasks:read");
-    requireScope(actor, "tasks:claim");
+    if (parsedRole.data === "reviewer") {
+      requireScope(actor, "reviews:write");
+    } else {
+      requireScope(actor, "tasks:claim");
+    }
     const projectId = c.req.param("projectId");
     const project = await getProjectById(c.env.DB, projectId);
     const stub = c.env.PROJECT_COORDINATOR.getByName(project.id);

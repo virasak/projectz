@@ -77,7 +77,12 @@ export function TelemetryView({
   const busyCount = workerClients?.busyCount ?? 0;
   const drainingCount = workerClients?.drainingCount ?? 0;
   const workers = workerClients?.workers ?? [];
-  const connectCommand = `npm run worker -- --url <origin> --project ${projectKey ?? "<PROJECT_KEY>"} --token <BUILDER_TOKEN>`;
+  const connectedWorkersList = workers.filter((w) => w.connected);
+  const builderCount = connectedWorkersList.filter((w) => w.role === "builder").length;
+  const reviewerCount = connectedWorkersList.filter((w) => w.role === "reviewer").length;
+  const resolvedProjectKey = projectKey ?? "<PROJECT_KEY>";
+  const connectCommand = `npm run worker -- --url <origin> --project ${resolvedProjectKey} --token <BUILDER_TOKEN>`;
+  const reviewerConnectCommand = `npm run reviewer -- --url <origin> --project ${resolvedProjectKey} --token <REVIEWER_TOKEN> --focus code`;
 
   return (
     <section aria-labelledby={headingId}>
@@ -126,7 +131,8 @@ export function TelemetryView({
           <div className="kpi-label">Connected Workers</div>
           <div className="kpi-value tabular">{connectedCount}</div>
           <div className="kpi-sub tabular">
-            {idleCount} idle · {busyCount} busy · {drainingCount} draining
+            {idleCount} idle · {busyCount} busy · {drainingCount} draining · {builderCount} builder
+            · {reviewerCount} reviewer
           </div>
         </div>
       </div>
@@ -138,7 +144,7 @@ export function TelemetryView({
               <h2 id={workersHeadingId}>Connected Worker Clients</h2>
               <p className="page-subtitle tabular">
                 {connectedCount} connected ({idleCount} idle · {busyCount} busy · {drainingCount}{" "}
-                draining)
+                draining) · {builderCount} builder · {reviewerCount} reviewer
               </p>
             </div>
           </div>
@@ -149,10 +155,16 @@ export function TelemetryView({
                 No worker clients are registered for this project yet.
               </p>
               <p className="field-hint">
-                Connect a local or remote worker daemon to execute ready tickets:
+                Connect a local or remote builder daemon to execute ready tickets:
               </p>
               <pre className="workers-cli-command mono">
                 <code>{connectCommand}</code>
+              </pre>
+              <p className="field-hint">
+                Connect a reviewer daemon to evaluate submitted work items:
+              </p>
+              <pre className="workers-cli-command mono">
+                <code>{reviewerConnectCommand}</code>
               </pre>
             </div>
           ) : (
@@ -166,7 +178,7 @@ export function TelemetryView({
                     <th scope="col">Worker</th>
                     <th scope="col">Status</th>
                     <th scope="col">Actor</th>
-                    <th scope="col">Runtime / Lane</th>
+                    <th scope="col">Role / Runtime / Lane</th>
                     <th scope="col">Concurrency / Active Jobs</th>
                     <th scope="col">Completed / Failed</th>
                     <th scope="col">Last Heartbeat</th>
@@ -200,6 +212,20 @@ export function TelemetryView({
                       </td>
                       <td>
                         <div className="worker-runtime">
+                          <span
+                            className="pill pill-worker-role mono"
+                            data-worker-role={worker.role}
+                          >
+                            {worker.role}
+                          </span>
+                          {worker.role === "reviewer" ? (
+                            <span className="pill pill-neutral mono">
+                              {worker.reviewFocus ?? "code"}
+                            </span>
+                          ) : null}
+                          {worker.isAdvisory ? (
+                            <span className="pill pill-advisory">advisory</span>
+                          ) : null}
                           <span className="pill pill-neutral mono">{worker.runtime}</span>
                           <span className="pill pill-lane">{worker.lane ?? "all lanes"}</span>
                         </div>
@@ -211,17 +237,22 @@ export function TelemetryView({
                           </span>
                           {worker.activeJobs.length > 0 ? (
                             <div className="worker-job-chips">
-                              {worker.activeJobs.map((job) => (
-                                <button
-                                  key={job.runId}
-                                  type="button"
-                                  className="worker-job-chip mono"
-                                  aria-label={`${job.itemKey} — inspect work item`}
-                                  onClick={() => onSelectWorkItem(job.workItemId)}
-                                >
-                                  {job.itemKey}
-                                </button>
-                              ))}
+                              {worker.activeJobs.map((job) => {
+                                const jobLabel = job.focus
+                                  ? `${job.itemKey} (${job.focus})`
+                                  : job.itemKey;
+                                return (
+                                  <button
+                                    key={job.runId}
+                                    type="button"
+                                    className="worker-job-chip mono"
+                                    aria-label={`${jobLabel} — inspect work item`}
+                                    onClick={() => onSelectWorkItem(job.workItemId)}
+                                  >
+                                    {jobLabel}
+                                  </button>
+                                );
+                              })}
                             </div>
                           ) : (
                             <span className="worker-meta">No active jobs</span>

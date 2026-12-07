@@ -754,6 +754,13 @@ export const McpListConnectedWorkersInputSchema = z.object({
   includeDisconnected: z.boolean().optional(),
 });
 
+export const McpListReviewTasksInputSchema = z.object({
+  projectId: z.string().min(1),
+  focus: z.string().trim().min(1).max(60).optional(),
+  lane: z.string().trim().min(1).max(100).optional(),
+  limit: z.number().int().min(1).max(100).optional(),
+});
+
 export const WorkItemSummaryOutputSchema = z.object({
   id: z.string(),
   projectId: z.string(),

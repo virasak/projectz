@@ -1,6 +1,18 @@
 import { z } from "zod";
 import { ProjectRecordSchema, WorkItemTypeSchema } from "../../src/domain/schemas";
-import { type WorkerReadyTicket, WorkerReadyTicketSchema } from "../../src/domain/worker-protocol";
+import {
+  type ClaimReviewResponse,
+  ClaimReviewResponseSchema,
+  DEFAULT_REVIEW_FOCUS,
+  type ReleaseReviewResponse,
+  ReleaseReviewResponseSchema,
+  type RenewReviewResponse,
+  RenewReviewResponseSchema,
+  ReviewTasksResponseSchema,
+  type WorkerReadyTicket,
+  WorkerReadyTicketSchema,
+  type WorkerReviewTicket,
+} from "../../src/domain/worker-protocol";
 
 export interface ResolvedProject {
   id: string;
@@ -19,6 +31,17 @@ export type ClaimTaskOutcome =
   | {
       ok: false;
       conflict: boolean;
+      status: number;
+      code: string;
+      message: string;
+    };
+
+export type ClaimReviewOutcome =
+  | { ok: true; lease: ClaimReviewResponse }
+  | {
+      ok: false;
+      conflict: boolean;
+      actorSeparation: boolean;
       status: number;
       code: string;
       message: string;
@@ -317,5 +340,171 @@ export class ProjectzApiClient {
     }
 
     return parseJsonBody(response, RenewLeaseResponseSchema, "POST /api/v1/work-items/:id/renew");
+  }
+
+  async listReviewTasks(
+    projectId: string,
+    options?: { focus?: string; lane?: string; limit?: number }
+  ): Promise<WorkerReviewTicket[]> {
+    const url = new URL(
+      `${this.baseUrl}/api/v1/projects/${encodeURIComponent(projectId)}/review-tasks`
+    );
+    if (options?.focus) {
+      url.searchParams.set("focus", options.focus);
+    }
+    if (options?.lane) {
+      url.searchParams.set("lane", options.lane);
+    }
+    if (options?.limit !== undefined) {
+      url.searchParams.set("limit", String(options.limit));
+    }
+
+    const response = await this.fetchImpl(url.toString(), {
+      method: "GET",
+      headers: this.buildHeaders(),
+    });
+    if (!response.ok) {
+      const err = await readErrorDetails(response);
+      throw new ProjectzApiError(response.status, err.code, err.message);
+    }
+
+    const parsed = await parseJsonBody(
+      response,
+      ReviewTasksResponseSchema,
+      "GET /api/v1/projects/:projectId/review-tasks"
+    );
+    return parsed.items;
+  }
+
+  async claimReview(
+    workItemId: string,
+    input: { focus?: string; reviewedSha: string; ttlSeconds?: number }
+  ): Promise<ClaimReviewOutcome> {
+    const payload: { focus: string; reviewedSha: string; ttlSeconds?: number } = {
+      focus: input.focus ?? DEFAULT_REVIEW_FOCUS,
+      reviewedSha: input.reviewedSha,
+    };
+    if (input.ttlSeconds !== undefined) {
+      payload.ttlSeconds = input.ttlSeconds;
+    }
+
+    const response = await this.fetchImpl(
+      `${this.baseUrl}/api/v1/work-items/${encodeURIComponent(workItemId)}/claim-review`,
+      {
+        method: "POST",
+        headers: this.buildHeaders(true),
+        body: JSON.stringify(payload),
+      }
+    );
+
+    if (!response.ok) {
+      const err = await readErrorDetails(response);
+      if (
+        response.status === 401 ||
+        (response.status === 403 && err.code !== "ACTOR_SEPARATION_VIOLATION")
+      ) {
+        throw new ProjectzApiError(response.status, err.code, err.message);
+      }
+      if (response.status === 403 && err.code === "ACTOR_SEPARATION_VIOLATION") {
+        return {
+          ok: false,
+          conflict: false,
+          actorSeparation: true,
+          status: response.status,
+          code: err.code,
+          message: err.message,
+        };
+      }
+      if (response.status === 409 || response.status === 400) {
+        return {
+          ok: false,
+          conflict: true,
+          actorSeparation: false,
+          status: response.status,
+          code: err.code,
+          message: err.message,
+        };
+      }
+      return {
+        ok: false,
+        conflict: false,
+        actorSeparation: false,
+        status: response.status,
+        code: err.code,
+        message: err.message,
+      };
+    }
+
+    const parsed = await parseJsonBody(
+      response,
+      ClaimReviewResponseSchema,
+      "POST /api/v1/work-items/:id/claim-review"
+    );
+    return {
+      ok: true,
+      lease: parsed,
+    };
+  }
+
+  async renewReview(
+    workItemId: string,
+    leaseId: string,
+    ttlSeconds?: number
+  ): Promise<RenewReviewResponse> {
+    const payload: { leaseId: string; ttlSeconds?: number } = { leaseId };
+    if (ttlSeconds !== undefined) {
+      payload.ttlSeconds = ttlSeconds;
+    }
+
+    const response = await this.fetchImpl(
+      `${this.baseUrl}/api/v1/work-items/${encodeURIComponent(workItemId)}/renew-review`,
+      {
+        method: "POST",
+        headers: this.buildHeaders(true),
+        body: JSON.stringify(payload),
+      }
+    );
+
+    if (!response.ok) {
+      const err = await readErrorDetails(response);
+      throw new ProjectzApiError(response.status, err.code, err.message);
+    }
+
+    return parseJsonBody(
+      response,
+      RenewReviewResponseSchema,
+      "POST /api/v1/work-items/:id/renew-review"
+    );
+  }
+
+  async releaseReview(
+    workItemId: string,
+    leaseId: string,
+    reason?: string
+  ): Promise<ReleaseReviewResponse> {
+    const payload: { leaseId: string; reason?: string } = { leaseId };
+    if (reason !== undefined) {
+      payload.reason = reason;
+    }
+
+    const response = await this.fetchImpl(
+      `${this.baseUrl}/api/v1/work-items/${encodeURIComponent(workItemId)}/release-review`,
+      {
+        method: "POST",
+        headers: this.buildHeaders(true),
+        body: JSON.stringify(payload),
+      }
+    );
+
+    if (!response.ok) {
+      const err = await readErrorDetails(response);
+      throw new ProjectzApiError(response.status, err.code, err.message);
+    }
+
+    return parseJsonBody(
+      response,
+      ReleaseReviewResponseSchema,
+      "POST /api/v1/work-items/:id/release-review"
+    );
   }
 }

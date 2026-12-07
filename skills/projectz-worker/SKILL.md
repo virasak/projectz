@@ -3,13 +3,13 @@ name: projectz-worker
 description: >
   Worker execution procedure backed by projectz: claim a leased work item, read
   context, build in an isolated git worktree, save checkpoints, pause cleanly on
-  external waits, run fresh review via projectz-review-gate, and submit for
-  review. Trigger: "/projectz-worker".
+  external waits, push a PR, and submit for post-submit review. Trigger:
+  "/projectz-worker".
 ---
 
 # Projectz Worker
 
-You own one `projectz` work item from claim through checks, fresh independent review, push, and PR submission. Run inside an isolated git worktree and connect to `projectz` `/mcp` using a `builder_agent` token.
+You own one `projectz` work item from claim through checks, push, PR submission, and post-submit review handoff. Run inside an isolated git worktree and connect to `projectz` `/mcp` using a `builder_agent` token.
 
 ## Claim and load context
 
@@ -37,14 +37,15 @@ When your work must wait on an external system (CI workflow, deploy, or remote q
 ## PR, screenshots, and fresh review
 
 1. Fetch `origin/<default>`; if new commits touch the same files, merge and rerun checks.
-2. Commit cleanly on your branch and push.
+2. Commit cleanly on your branch and push so the PR `headSha` is reachable on `origin` for independent reviewers.
 3. If rendered UI changed, capture synthetic screenshots and upload them with `projectz-upload-screenshot` (`upload-screenshot.sh <workItemId> ...`), then include the printed Markdown in the PR body.
-4. Open a GitHub PR whose body contains `Work-Item: <ITEM_KEY>` (required for `feat/`, `fix/`, and `chore/` branches so `projectz` links the PR to the work item).
-5. Trigger an independent `reviewer_agent` running `projectz-review-gate` on the clean committed tip (`HEAD`, `base_sha`, `frozen_default_sha`). Never review your own changes with the builder actor token (`403 ACTOR_SEPARATION_VIOLATION`).
-6. If the review verdict is `BLOCK`, fix the named defects, rerun checks, commit, push, and request a delta review against the new `HEAD` (`lastReviewedSha` is tracked in `projectz`). On `ERROR`, retry with another reviewer (uses 0 fix rounds).
+4. Open a PR whose body contains `Work-Item: <ITEM_KEY>` (required for `feat/`, `fix/`, and `chore/` branches so `projectz` links the PR to the work item).
+5. Never review your own changes with the builder actor token (`403 ACTOR_SEPARATION_VIOLATION`). Independent review runs automatically after submission via connected `reviewer_agent` daemons executing `projectz-review-gate`.
 
 ## Submit for review
 
-Once checks pass and the independent review panel returns `PASS`, call `submit_for_review` with `workItemId`, `fencingToken`, `summary`, `filesChanged`, `verificationPacket` (`summary`, `testsRun`, `filesChanged`, `diffSummary`, `artifacts`), and `pullRequest` metadata.
+Once checks pass, your branch is pushed, and the PR is open, call `submit_for_review` with `workItemId`, `fencingToken`, `summary`, `filesChanged`, `verificationPacket` (`summary`, `testsRun`, `filesChanged`, `diffSummary`, `artifacts`), and `pullRequest` metadata.
 
-If any file in `filesChanged` matches the project's `trustBoundaryGlobs`, `projectz` automatically creates a `trust_boundary` approval gate and moves the item to `awaiting_human_approval`. Otherwise it moves to `in_review`.
+- If any file in `filesChanged` matches the project's `trustBoundaryGlobs`, `projectz` automatically creates a `trust_boundary` approval gate and moves the item to `awaiting_human_approval`.
+- Otherwise `submit_for_review` transitions the item to `in_review`, and `projectz` automatically notifies connected `reviewer_agent` daemons running `projectz-review-gate` (over WebSocket `review_ready` and `list_review_tasks`).
+- If a required reviewer returns `BLOCK`, `projectz` transitions the item to `changes_requested` (or `quarantined` once `maxFixRounds` is reached) and re-queues it for a builder to claim, fix each defect in `openBlockers`, rerun checks, commit, push, and re-submit. On `ERROR`, `projectz` keeps the item in `in_review` and re-notifies reviewers without consuming a fix round.

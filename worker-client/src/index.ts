@@ -1,4 +1,5 @@
 export {
+  type ClaimReviewOutcome,
   type ClaimTaskOutcome,
   ProjectzApiClient,
   type ProjectzApiClientOptions,
@@ -26,11 +27,16 @@ export {
   type WorkerSpawnerLike,
 } from "./runner";
 export {
+  type BuildReviewerAgentPromptInput,
   buildDefaultBranchName,
+  buildReviewerAgentPrompt,
   buildSpawnCommand,
   buildWorkerAgentPrompt,
   type PreClaimResult,
+  type PreparedReviewWorktree,
+  prepareReviewWorktree,
   prepareWorktreeIfConfigured,
+  type ReviewAgentEnvContext,
   type SpawnAgentProcessOptions,
   type SpawnCommandContext,
   type SpawnCommandSpec,

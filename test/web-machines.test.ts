@@ -1101,6 +1101,9 @@ describe("api extensions", () => {
           lane: "frontend",
           runtime: "agy",
           maxConcurrency: 2,
+          role: "builder",
+          reviewFocus: null,
+          isAdvisory: false,
           status: "busy",
           connected: true,
           activeJobs: [
@@ -1181,16 +1184,22 @@ describe("TelemetryView", () => {
 
     expect(emptyHtml).toContain("Connected Workers");
     expect(emptyHtml).toContain("Connected Worker Clients");
-    expect(emptyHtml).toContain("0 connected (0 idle · 0 busy · 0 draining)");
+    expect(emptyHtml).toContain("0 idle · 0 busy · 0 draining · 0 builder · 0 reviewer");
+    expect(emptyHtml).toContain(
+      "0 connected (0 idle · 0 busy · 0 draining) · 0 builder · 0 reviewer"
+    );
     expect(emptyHtml).toContain(
       "npm run worker -- --url &lt;origin&gt; --project CORE --token &lt;BUILDER_TOKEN&gt;"
+    );
+    expect(emptyHtml).toContain(
+      "npm run reviewer -- --url &lt;origin&gt; --project CORE --token &lt;REVIEWER_TOKEN&gt; --focus code"
     );
 
     const populatedWorkers: WorkerClientsResponse = {
       projectId: project.id,
-      connectedCount: 3,
+      connectedCount: 4,
       idleCount: 1,
-      busyCount: 1,
+      busyCount: 2,
       drainingCount: 1,
       workers: [
         {
@@ -1203,6 +1212,9 @@ describe("TelemetryView", () => {
           lane: "backend",
           runtime: "agy",
           maxConcurrency: 2,
+          role: "builder",
+          reviewFocus: null,
+          isAdvisory: false,
           status: "busy",
           connected: true,
           activeJobs: [
@@ -1224,6 +1236,41 @@ describe("TelemetryView", () => {
           disconnectedAt: null,
         },
         {
+          clientId: "wrk-rev-sec",
+          projectId: project.id,
+          actorId: "reviewer-1",
+          actorDisplayName: "Reviewer Security",
+          clientName: "review-node-sec",
+          hostname: "review-sec.internal",
+          lane: null,
+          runtime: "claude",
+          maxConcurrency: 2,
+          role: "reviewer",
+          reviewFocus: "security",
+          isAdvisory: true,
+          status: "busy",
+          connected: true,
+          activeJobs: [
+            {
+              runId: "rev-run-1",
+              workItemId: "wi-15",
+              itemKey: "CORE-15",
+              startedAt: "2026-01-01T00:02:00.000Z",
+              fencingToken: null,
+              pid: 2200,
+              branch: "feat/core-15",
+              focus: "security",
+              reviewedSha: "deadbeef",
+            },
+          ],
+          completedCount: 5,
+          failedCount: 0,
+          version: "0.1.0",
+          connectedAt: "2026-01-01T00:00:00.000Z",
+          lastHeartbeatAt: "2026-01-01T00:05:00.000Z",
+          disconnectedAt: null,
+        },
+        {
           clientId: "wrk-idle",
           projectId: project.id,
           actorId: "builder-2",
@@ -1233,6 +1280,9 @@ describe("TelemetryView", () => {
           lane: null,
           runtime: "claude",
           maxConcurrency: 1,
+          role: "builder",
+          reviewFocus: null,
+          isAdvisory: false,
           status: "idle",
           connected: true,
           activeJobs: [],
@@ -1253,6 +1303,9 @@ describe("TelemetryView", () => {
           lane: "ui",
           runtime: "codex",
           maxConcurrency: 1,
+          role: "builder",
+          reviewFocus: null,
+          isAdvisory: false,
           status: "draining",
           connected: true,
           activeJobs: [],
@@ -1273,6 +1326,9 @@ describe("TelemetryView", () => {
           lane: null,
           runtime: "custom",
           maxConcurrency: 1,
+          role: "builder",
+          reviewFocus: null,
+          isAdvisory: false,
           status: "disconnected",
           connected: false,
           activeJobs: [],
@@ -1296,13 +1352,21 @@ describe("TelemetryView", () => {
       })
     );
 
-    expect(populatedHtml).toContain("3 connected (1 idle · 1 busy · 1 draining)");
+    expect(populatedHtml).toContain("1 idle · 2 busy · 1 draining · 3 builder · 1 reviewer");
+    expect(populatedHtml).toContain(
+      "4 connected (1 idle · 2 busy · 1 draining) · 3 builder · 1 reviewer"
+    );
     expect(populatedHtml).toContain("build-node-1");
     expect(populatedHtml).toContain("build-1.internal · v0.1.0");
     expect(populatedHtml).toContain('data-worker-status="busy"');
     expect(populatedHtml).toContain('data-worker-status="idle"');
     expect(populatedHtml).toContain('data-worker-status="draining"');
     expect(populatedHtml).toContain('data-worker-status="disconnected"');
+    expect(populatedHtml).toContain('data-worker-role="reviewer"');
+    expect(populatedHtml).toContain(">reviewer<");
+    expect(populatedHtml).toContain(">security<");
+    expect(populatedHtml).toContain(">advisory<");
+    expect(populatedHtml).toContain("CORE-15 (security)");
     expect(populatedHtml).toContain("Builder One");
     expect(populatedHtml).toContain("all lanes");
     expect(populatedHtml).toContain("1 / 2");

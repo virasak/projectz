@@ -78,6 +78,7 @@ Coding agents connect over Streamable HTTP at `/mcp` with an `Authorization: Bea
 | `send_role_message` | `tasks:write` | Sends a handoff message to another role on the project role bus |
 | `ack_role_message` | `tasks:write` | Marks a role message as `seen` or `archived` |
 | `list_connected_workers` | `tasks:read` | Lists worker daemon clients connected to a project over WebSocket, including status counts and active jobs |
+| `list_review_tasks` | `tasks:read` | Lists `in_review` work items eligible for review in a given `focus`, excluding items with active review leases or finalized verdicts |
 
 ## Portable skills
 
@@ -85,57 +86,77 @@ This repository ships four portable skills under `skills/` plus a target reposit
 
 - `skills/projectz-pm` (`get_boot_report`, `search_work_items`, `create_work_item`, `update_work_item`, `poll_lane_events`, `send_role_message`)
 - `skills/projectz-worker` (`claim_task`, `get_task_context`, `save_checkpoint`, `pause_for_external`, `submit_for_review`)
-- `skills/projectz-review-gate` (`get_task_context`, SHA-bound delta review, `submit_review_verdict`)
+- `skills/projectz-review-gate` (`list_review_tasks`, `get_task_context`, SHA-bound delta review, `submit_review_verdict`)
 - `skills/projectz-upload-screenshot` (uploads synthetic single or before/after UI images to `POST /api/v1/work-items/:id/media`, served publicly under `/media/*` with permanent retention)
 
 Link the `skills/projectz-*` folders into your agent harness skill directory (for example `~/.claude/skills/`, `~/.codex/skills/`, or `~/.gemini/config/skills/`).
 
 ## Worker client
 
-The standalone CLI worker daemon (`worker-client/`) connects to a project over WebSocket for instant push delivery of ready tickets, manages atomic task leases, and spawns headless coding agents inside isolated git worktrees.
+The standalone CLI worker daemon (`worker-client/`) connects to a project over WebSocket for instant push delivery of ready builder tickets or `in_review` review tasks, manages atomic task or review leases, and spawns headless coding agents inside isolated git worktrees.
 
 ### Building and running
 
 ```bash
-# Build the worker CLI bundle into worker-client/dist/cli.js
+# Build the worker and reviewer CLI bundles into worker-client/dist/
 npm run build:worker
 
-# Connect to a project with a builder actor token
+# Connect a builder daemon to a project with a builder actor token
 npm run worker -- --url https://projectz.virasak.com --project CORE --token <BUILDER_TOKEN>
 
-# Or run the linked package binary directly
+# Or run the linked builder binary directly
 npx projectz-worker --url https://projectz.virasak.com --project CORE --token <BUILDER_TOKEN>
+
+# Connect a reviewer daemon (defaults to --role reviewer --focus code)
+npm run reviewer -- --url https://projectz.virasak.com --project CORE --token <REVIEWER_TOKEN> --focus code
+
+# Or run the linked reviewer binary directly
+npx projectz-reviewer --url https://projectz.virasak.com --project CORE --token <REVIEWER_TOKEN> --focus code
 ```
 
-For local `DEV_BYPASS_AUTH=true` development, pass `--dev-actor-id <actorId>` instead of `--token`. Every connection option can also be supplied via `PROJECTZ_*` environment variables (`PROJECTZ_URL`, `PROJECTZ_PROJECT`, `PROJECTZ_TOKEN`, `PROJECTZ_LANE`, `PROJECTZ_RUNTIME`, and `PROJECTZ_CONCURRENCY`).
+For local `DEV_BYPASS_AUTH=true` development, pass `--dev-actor-id <actorId>` instead of `--token`. Every connection option can also be supplied via `PROJECTZ_*` environment variables (`PROJECTZ_URL`, `PROJECTZ_PROJECT`, `PROJECTZ_TOKEN`, `PROJECTZ_LANE`, `PROJECTZ_RUNTIME`, `PROJECTZ_CONCURRENCY`, `PROJECTZ_ROLE`, `PROJECTZ_REVIEW_FOCUS`, `PROJECTZ_REVIEW_ADVISORY`, and `PROJECTZ_BASE_BRANCH`).
 
 ### Runtimes and options
 
+- **`--role <builder|reviewer>`**: Selects daemon mode: `builder` (default, executes `ready`/`changes_requested` tickets) or `reviewer` (evaluates `in_review` work items). `projectz-reviewer` / `npm run reviewer` defaults `--role` to `reviewer` (`PROJECTZ_ROLE`).
+- **`--focus <name>`**: Review focus filter in reviewer mode (default: `code`, env: `PROJECTZ_REVIEW_FOCUS`).
+- **`--advisory`**: Marks reviewer verdicts as advisory (`isAdvisory: true`) so findings do not transition status or count against `maxFixRounds` (env: `PROJECTZ_REVIEW_ADVISORY`).
+- **`--base-branch <branch>`**: Overrides the default base branch used when computing `baseSha` and `frozenDefaultSha` for review diffs (env: `PROJECTZ_BASE_BRANCH`).
 - **`--runtime <name>`**: Selects the headless coding agent runtime: `agy` (default), `claude`, `codex`, or `custom` (pair with `--custom-cmd "<template>"` using `{prompt}`, `{workItemId}`, `{itemKey}`, `{projectId}`, `{projectKey}`, `{branch}`, `{repoDir}`, and `{fencingToken}` placeholders).
 - **`--lane <lane>`**: Restricts pushed and polled tasks to a single execution lane.
 - **`--concurrency <1..16>`**: Runs up to `N` work items in parallel (default: `1`).
-- **`--claim-mode <client|agent>`**: `client` (default) pre-claims the work item atomically and renews its lease in the background; `agent` defers claiming to the spawned agent.
+- **`--claim-mode <client|agent>`**: `client` (default) pre-claims the work item (or review lease) atomically and renews it in the background; `agent` defers claiming to the spawned agent.
+- **`--skill <name>`**: Overrides the skill slash command (defaults to `projectz-worker` for builders and `projectz-review-gate` for reviewers).
 - **`--worktree-dir <path>`**: Creates and reuses per-ticket git worktrees under `<path>` rather than running directly inside `--repo-dir`.
-- **`--once`**: Claims and executes at most one ready ticket (or exits immediately if none are ready), then shuts down cleanly.
-- **`--dry-run`**: Lists ready tickets and prints the resolved spawn commands without claiming tasks or launching agent processes.
+- **`--once`**: Claims and executes at most one ready ticket or review task (or exits immediately if none are eligible), then shuts down cleanly.
+- **`--dry-run`**: Lists ready tickets or review tasks and prints the resolved spawn commands without claiming tasks or launching agent processes.
 
 ### `projectz-worker` skill handoff
 
 In the default `client` claim mode, the worker daemon pre-claims each ticket via `POST /api/v1/work-items/:id/claim`, passes the lease token in `PROJECTZ_FENCING_TOKEN` and the initial prompt, and renews the lease automatically on a timer. When `skills/projectz-worker/SKILL.md` sees `PROJECTZ_FENCING_TOKEN` (or pre-claimed prompt metadata), it skips `claim_task`, calls `get_task_context`, and passes the provided `fencingToken` to `save_checkpoint`, `renew_lease`, `pause_for_external`, and `submit_for_review`. With `--claim-mode agent`, `PROJECTZ_FENCING_TOKEN` is omitted and the spawned agent calls `claim_task` itself.
 
+### Review agent mode
+
+Running `projectz-reviewer` (or `projectz-worker --role reviewer`) runs the daemon as an automated post-submit reviewer listening for `review_ready` / `review_snapshot` WebSocket pushes and polling `GET /api/v1/projects/:projectId/review-tasks`:
+
+- **Isolated detached-HEAD worktrees:** For each review task, the daemon ensures the PR `headSha` is present locally (fetching `origin`, the PR branch, or `refs/pull/<prNumber>/head` if needed), resolves `baseSha` and `frozenDefaultSha` against `--base-branch` (or `origin`'s default branch), and checks out a clean detached-HEAD worktree (`git worktree add --detach`) before launching the reviewer agent.
+- **`review_leases` deduplication:** In default `--claim-mode client`, the daemon claims an exclusive lease in `ProjectCoordinatorDO`'s `review_leases` table via `POST /api/v1/work-items/:id/claim-review` keyed by `(workItemId, focus, reviewedSha)`, renews it via `POST /api/v1/work-items/:id/renew-review`, and releases it via `POST /api/v1/work-items/:id/release-review` on shutdown or failure (`submit_review_verdict` consumes the lease on completion).
+- **`ACTOR_SEPARATION_VIOLATION` enforcement:** `ProjectCoordinatorDO` enforces actor separation so non-human actors cannot claim or submit a review for a work item they built (`403 ACTOR_SEPARATION_VIOLATION`), preventing self-approval even across tokens on the same actor.
+- **`PROJECTZ_REVIEW_*` env handoff to `skills/projectz-review-gate/SKILL.md`:** The daemon spawns the reviewer agent with `PROJECTZ_REVIEWED_SHA`, `PROJECTZ_BASE_SHA`, `PROJECTZ_FROZEN_DEFAULT_SHA`, `PROJECTZ_REVIEW_FOCUS`, `PROJECTZ_REVIEW_ADVISORY`, and `PROJECTZ_REVIEW_LEASE_ID` (in `client` claim mode). The skill confirms `HEAD` and clean status, loads context via `get_task_context`, diffs the SHA-bound delta, and submits the verdict via `submit_review_verdict`.
+
 ### Endpoints and monitoring
 
-- **Worker WebSocket:** `GET /ws/projects/:projectId/worker` registers worker presence in `ProjectCoordinatorDO`, delivers `worker_registered`, `ticket_ready`, and `ready_snapshot` push frames, and ingests `heartbeat` and `worker_status` updates.
-- **REST API:** `GET /api/v1/projects/:projectId/workers?includeDisconnected=true|false` (`tasks:read` scope) returns connected and historical worker records with counts and active jobs.
-- **MCP tool:** `list_connected_workers` (`tasks:read` scope) exposes the same worker presence snapshot to PM/coordinator agents.
-- **Web UI:** The workspace header shows a live connected-worker badge that opens the **Telemetry** tab, which displays the **Connected Worker Clients** table and active job links.
+- **Worker WebSocket:** `GET /ws/projects/:projectId/worker` registers builder and reviewer presence (`role`, `reviewFocus`, `isAdvisory`) in `ProjectCoordinatorDO`, delivers `worker_registered`, `ticket_ready`, `ready_snapshot`, `review_ready`, and `review_snapshot` push frames, and ingests `heartbeat` and `worker_status` updates.
+- **REST API:** `GET /api/v1/projects/:projectId/workers?includeDisconnected=true|false` (`tasks:read` scope) returns connected and historical worker records with counts and active jobs; `GET /api/v1/projects/:projectId/review-tasks` (`tasks:read`) lists eligible review items; `POST /api/v1/work-items/:id/claim-review`, `renew-review`, and `release-review` (`reviews:write`) coordinate review leases.
+- **MCP tools:** `list_connected_workers` (`tasks:read`) exposes worker presence; `list_review_tasks` (`tasks:read`) lists eligible `in_review` items; `submit_review_verdict` (`reviews:write`) records SHA-bound review verdicts.
+- **Web UI:** The workspace header shows a live connected-worker badge (with `B/R` breakdown when reviewers are connected) that opens the **Telemetry** tab, which displays worker role, review focus, advisory badges, and active job focus.
 
 ## REST API and WebSockets
 
 - **Health and auth.** `GET /api/v1/health`, `GET /api/v1/config`, `GET /api/v1/me`, `GET/POST /api/v1/actors`, and dev-only `POST /api/v1/dev/seed` (returns `404` unless `DEV_BYPASS_AUTH=true`).
 - **Projects, VCS settings, and repositories.** `GET/POST /api/v1/projects`, `GET /api/v1/vcs/providers`, `GET/PUT /api/v1/projects/:projectId/vcs`, `POST /api/v1/projects/:projectId/vcs/test`, `GET/POST /api/v1/projects/:projectId/repositories`, `PATCH/DELETE /api/v1/projects/:projectId/repositories/:repoId`, and project-scoped webhook ingress `POST /webhooks/projects/:projectId/:provider`.
-- **Boards, DAG, inbox, and telemetry.** `GET /api/v1/projects/:projectId/board`, `ready-tasks`, `dag`, `inbox`, `telemetry`, `workers`, and `GET/POST /api/v1/projects/:projectId/work-items`.
-- **Work item lifecycle.** `GET /api/v1/work-items/:id`, `PATCH /api/v1/work-items/:id`, `GET /api/v1/work-items/:id/context`, `POST/DELETE /api/v1/work-items/:id/dependencies`, and `POST` actions for `claim`, `renew`, `checkpoint`, `pause-external`, `resume-external`, `submit-review`, `review-findings`, `review-verdicts`, `media`, `request-approval`, `block`, and `reset-quarantine`.
+- **Boards, DAG, inbox, and telemetry.** `GET /api/v1/projects/:projectId/board`, `ready-tasks`, `review-tasks`, `dag`, `inbox`, `telemetry`, `workers`, and `GET/POST /api/v1/projects/:projectId/work-items`.
+- **Work item lifecycle.** `GET /api/v1/work-items/:id`, `PATCH /api/v1/work-items/:id`, `GET /api/v1/work-items/:id/context`, `POST/DELETE /api/v1/work-items/:id/dependencies`, and `POST` actions for `claim`, `renew`, `checkpoint`, `pause-external`, `resume-external`, `submit-review`, `claim-review`, `renew-review`, `release-review`, `review-findings`, `review-verdicts`, `media`, `request-approval`, `block`, and `reset-quarantine`.
 - **Search, coordination, artifacts, and live updates.** `GET /api/v1/projects/:projectId/search`, `boot-report`, `events`, `GET/POST /api/v1/projects/:projectId/role-messages`, `POST /api/v1/role-messages/:id/ack`, `POST /api/v1/approval-gates/:gateId/decide`, authenticated `GET /api/v1/artifacts/*`, public screenshot serving on `GET /media/*`, and WebSocket upgrades on `GET /ws/projects/:projectId?afterSeq=<n>&lane=<lane>` (board stream) and `GET /ws/projects/:projectId/worker` (worker daemon stream).
 
 ## Per-project VCS provider integration
@@ -321,6 +342,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 | `npm run build:web` | Builds the React SPA into `web/dist` |
 | `npm run build:worker` | Builds the worker client CLI into `worker-client/dist/cli.js` |
 | `npm run worker` | Runs the compiled `projectz-worker` CLI (`npm run worker -- ...`) |
+| `npm run reviewer` | Runs the compiled `projectz-reviewer` CLI (`npm run reviewer -- ...`) |
 | `npm run cf-typegen` | Regenerates `worker-configuration.d.ts` from `wrangler.jsonc` |
 | `npm run typecheck` | Runs `wrangler types`, Worker/test `tsc --noEmit`, `web`, and `worker-client` typechecks |
 | `npm test` | Runs Vitest inside `workerd` via `@cloudflare/vitest-plugin` |
@@ -355,7 +377,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── do/             ProjectCoordinatorDO (leases, fencing, DAG, alarms, WS)
 │   ├── domain/         Types, Zod schemas, state machine, event lines, DAG, glob, fencing, ULID
 │   ├── lib/            AES-256-GCM secret box, structured JSON logger, URL helpers, and DomainError helpers
-│   ├── mcp/            Remote Streamable HTTP MCP server (19 tools)
+│   ├── mcp/            Remote Streamable HTTP MCP server (20 tools)
 │   ├── services/       D1 queries, coordination/boot/events, R2 artifacts & media, webhooks, dev seed
 │   ├── vcs/            VCS provider registry, encrypted per-project settings, webhook ingress, and providers/ (github, gitlab, gitea)
 │   └── workflows/      PrReconciliationWorkflow and event reconciliation

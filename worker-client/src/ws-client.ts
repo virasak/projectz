@@ -2,6 +2,7 @@ import {
   WORKER_HEARTBEAT_INTERVAL_MS,
   type WorkerActiveJob,
   type WorkerAgentRuntime,
+  type WorkerClientRole,
   type WorkerClientToServerMessage,
   type WorkerServerToClientMessage,
   WorkerServerToClientMessageSchema,
@@ -40,6 +41,9 @@ export interface WorkerWebSocketClientOptions {
   name: string;
   hostname: string;
   lane?: string;
+  role?: WorkerClientRole;
+  reviewFocus?: string;
+  isAdvisory?: boolean;
   runtime: WorkerAgentRuntime;
   maxConcurrency: number;
   version?: string;
@@ -71,6 +75,9 @@ export function buildWorkerWebSocketUrl(params: {
   name: string;
   hostname: string;
   lane?: string;
+  role?: WorkerClientRole;
+  reviewFocus?: string;
+  isAdvisory?: boolean;
   runtime: WorkerAgentRuntime;
   maxConcurrency: number;
   version?: string;
@@ -84,6 +91,15 @@ export function buildWorkerWebSocketUrl(params: {
   url.searchParams.set("hostname", params.hostname);
   if (params.lane) {
     url.searchParams.set("lane", params.lane);
+  }
+  if (params.role) {
+    url.searchParams.set("role", params.role);
+  }
+  if (params.role === "reviewer") {
+    if (params.reviewFocus) {
+      url.searchParams.set("reviewFocus", params.reviewFocus);
+    }
+    url.searchParams.set("isAdvisory", String(Boolean(params.isAdvisory)));
   }
   url.searchParams.set("runtime", params.runtime);
   url.searchParams.set("maxConcurrency", String(params.maxConcurrency));
@@ -157,6 +173,9 @@ export class WorkerWebSocketClient {
       name: this.options.name,
       hostname: this.options.hostname,
       lane: this.options.lane,
+      role: this.options.role,
+      reviewFocus: this.options.reviewFocus,
+      isAdvisory: this.options.isAdvisory,
       runtime: this.options.runtime,
       maxConcurrency: this.options.maxConcurrency,
       version: this.options.version,
