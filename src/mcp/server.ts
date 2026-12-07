@@ -13,6 +13,7 @@ import {
   McpGetBootReportInputSchema,
   McpGetBootReportOutputSchema,
   McpGetTaskContextInputSchema,
+  McpListConnectedWorkersInputSchema,
   McpListReadyTasksInputSchema,
   McpListReadyTasksOutputSchema,
   McpPauseForExternalInputSchema,
@@ -38,6 +39,7 @@ import {
   McpTaskContextOutputSchema,
   McpUpdateWorkItemInputSchema,
   McpUpdateWorkItemOutputSchema,
+  WorkerClientsResponseSchema,
 } from "../domain/schemas";
 import type { AuthenticatedActor, RequiredScope, WorkItemRecord } from "../domain/types";
 import { DomainError, parseDomainError } from "../lib/errors";
@@ -650,6 +652,25 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
           status: args.status,
         });
         return { message };
+      })
+  );
+
+  server.registerTool(
+    "list_connected_workers",
+    {
+      description:
+        "List worker daemon clients connected to a project over WebSocket, including idle/busy/draining counts and active jobs",
+      inputSchema: McpListConnectedWorkersInputSchema,
+      outputSchema: WorkerClientsResponseSchema,
+    },
+    (args) =>
+      executeMcpTool(actor, "tasks:read", async () => {
+        const project = await getProjectById(env.DB, args.projectId);
+        const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+        return stub.listWorkerClients({
+          projectId: project.id,
+          includeDisconnected: args.includeDisconnected ?? false,
+        });
       })
   );
 

@@ -835,6 +835,47 @@ select:user-invalid,
   background: var(--status-active-fg);
 }
 
+.workers-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.25rem 0.55rem;
+  min-block-size: 28px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.workers-badge:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.workers-dot {
+  inline-size: 0.5rem;
+  block-size: 0.5rem;
+  border-radius: 50%;
+  background: var(--status-muted-fg);
+}
+
+.workers-badge[data-state="active"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.workers-badge[data-state="active"]:hover {
+  filter: brightness(1.04);
+}
+
+.workers-badge[data-state="active"] .workers-dot {
+  background: var(--accent);
+}
+
 .main-container {
   flex: 1;
   padding: 1.25rem;
@@ -1059,6 +1100,26 @@ select:user-invalid,
   background: var(--status-ready-bg);
   color: var(--status-ready-fg);
   border-color: transparent;
+}
+
+.pill-worker-status[data-worker-status="idle"] {
+  background: var(--status-done-bg);
+  color: var(--status-done-fg);
+}
+
+.pill-worker-status[data-worker-status="busy"] {
+  background: var(--status-active-bg);
+  color: var(--status-active-fg);
+}
+
+.pill-worker-status[data-worker-status="draining"] {
+  background: var(--status-approval-bg);
+  color: var(--status-approval-fg);
+}
+
+.pill-worker-status[data-worker-status="disconnected"] {
+  background: var(--status-muted-bg);
+  color: var(--status-muted-fg);
 }
 
 .board-toolbar {
@@ -1422,6 +1483,16 @@ select:user-invalid,
   --label-8: "Approvals Decided";
 }
 
+.workers-table {
+  --label-1: "Worker";
+  --label-2: "Status";
+  --label-3: "Actor";
+  --label-4: "Runtime / Lane";
+  --label-5: "Concurrency / Active Jobs";
+  --label-6: "Completed / Failed";
+  --label-7: "Last Heartbeat";
+}
+
 .budget-table {
   --label-1: "Work Item";
   --label-2: "Status";
@@ -1698,6 +1769,101 @@ select:user-invalid,
   display: flex;
   flex-direction: column;
   gap: 1.25rem;
+}
+
+.workers-section-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-block-end: 0.85rem;
+}
+
+.workers-section-header h2 {
+  margin: 0;
+}
+
+.workers-empty-hint {
+  border: 1px dashed var(--border-strong);
+  border-radius: 6px;
+  padding: 0.85rem 1rem;
+  background: var(--bg-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.workers-empty-title {
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.workers-cli-command {
+  margin: 0.25rem 0 0;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 0.8rem;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.worker-identity,
+.worker-actor,
+.worker-jobs-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.worker-name {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.worker-meta {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.worker-runtime {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.worker-job-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.worker-job-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.16rem 0.5rem;
+  min-block-size: 26px;
+  border-radius: 4px;
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.worker-job-chip:hover {
+  background: var(--accent);
+  color: var(--accent-contrast);
 }
 
 .settings-layout {
@@ -2847,12 +3013,19 @@ select:user-invalid,
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }
+
+  .workers-badge[data-state="active"],
+  .worker-job-chip {
+    border-color: Highlight;
+  }
 }
 
 @media (pointer: coarse) {
   .btn,
   .ui-btn,
   .nav-tab,
+  .workers-badge,
+  .worker-job-chip,
   .ui-select-trigger,
   .ui-select-item,
   .theme-toggle-item,

@@ -10,10 +10,16 @@ import {
   createProjectRepository,
   deleteProjectRepository,
   fetchProjectVcsSettings,
+  fetchProjectWorkers,
   getTrustBoundaryMatches,
   updateProjectRepository,
   updateProjectVcsSettings,
   updateWorkItem,
+  WorkerActiveJobSchema,
+  WorkerAgentRuntimeSchema,
+  WorkerClientRecordSchema,
+  WorkerClientsResponseSchema,
+  WorkerClientStatusSchema,
   WorkItemDetailSchema,
   WorkItemRecordSchema,
   type AuthenticatedActor,
@@ -27,13 +33,15 @@ import {
   type UpdateWorkItemPayload,
   type VcsProviderMetadata,
   type VerificationPacket,
+  type WorkerClientsResponse,
   type WorkItemBudget,
   type WorkItemDetail,
   type WorkItemRecord,
 } from "../web/src/api";
 import type { WorkItemStatus } from "../src/domain/types";
 import { MarkdownView } from "../web/src/components/MarkdownView";
-import { buildVcsSyncKey, ProjectSettingsView } from "../web/src/views/ProjectSettingsView";
+import { ProjectSettingsView, buildVcsSyncKey } from "../web/src/views/ProjectSettingsView";
+import { TelemetryView } from "../web/src/views/TelemetryView";
 import { copyTextToClipboard } from "../web/src/lib/clipboard";
 import {
   ticketPageMachine,
@@ -226,7 +234,24 @@ function makeProjectData(project: ProjectRecord, items: WorkItemRecord[] = []): 
       costUsdUsed: 0,
     },
   };
-  return { repositories, vcsSettings, vcsProviders, board, dag, inbox, telemetry };
+  const workerClients: WorkerClientsResponse = {
+    projectId: project.id,
+    connectedCount: 0,
+    idleCount: 0,
+    busyCount: 0,
+    drainingCount: 0,
+    workers: [],
+  };
+  return {
+    repositories,
+    vcsSettings,
+    vcsProviders,
+    board,
+    dag,
+    inbox,
+    telemetry,
+    workerClients,
+  };
 }
 
 function makeWorkItemDetail(overrides?: Partial<WorkItemDetail>): WorkItemDetail {
@@ -305,6 +330,14 @@ describe("workspaceMachine", () => {
     expect(snapshot.context.dag?.nodes).toHaveLength(1);
     expect(snapshot.context.inbox?.projectId).toBe(proj1.id);
     expect(snapshot.context.telemetry?.totalWorkItems).toBe(1);
+    expect(snapshot.context.workerClients).toEqual({
+      projectId: proj1.id,
+      connectedCount: 0,
+      idleCount: 0,
+      busyCount: 0,
+      drainingCount: 0,
+      workers: [],
+    });
     expect(snapshot.context.refreshNonce).toBe(1);
     expect(snapshot.matches({ socket: { session: "connecting" } })).toBe(true);
   });
@@ -545,10 +578,22 @@ describe("workspaceMachine", () => {
     );
     expect(settingsSnap.context.activeTab).toBe("settings");
     expect(settingsSnap.context.vcsSettings?.projectId).toBe(proj1.id);
+    expect(settingsSnap.context.workerClients?.projectId).toBe(proj1.id);
+
+    settingsActor.send({ type: "SELECT_PROJECT", projectId: proj2.id });
+    expect(settingsActor.getSnapshot().context.workerClients).toBeNull();
+    const switchedSnap = await waitFor(
+      settingsActor,
+      (s) =>
+        s.matches({ workspace: { ready: "idle" } }) &&
+        s.context.workerClients?.projectId === proj2.id
+    );
+    expect(switchedSnap.context.selectedProjectId).toBe(proj2.id);
 
     settingsActor.send({ type: "SELECT_PROJECT", projectId: null });
     expect(settingsActor.getSnapshot().context.vcsSettings).toBeNull();
     expect(settingsActor.getSnapshot().context.vcsProviders).toEqual([]);
+    expect(settingsActor.getSnapshot().context.workerClients).toBeNull();
   });
 });
 
@@ -1036,6 +1081,234 @@ describe("api extensions", () => {
     const deleted = await deleteProjectRepository("proj-1", "repo-1");
     expect(deleted).toEqual({ deleted: true, repoId: "repo-1" });
     expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
+
+  it("parses worker client schemas and calls fetchProjectWorkers", async () => {
+    const workersPayload: WorkerClientsResponse = {
+      projectId: "proj-1",
+      connectedCount: 1,
+      idleCount: 0,
+      busyCount: 1,
+      drainingCount: 0,
+      workers: [
+        {
+          clientId: "wrk-mac-101",
+          projectId: "proj-1",
+          actorId: "builder-1",
+          actorDisplayName: "Builder One",
+          clientName: "mac-studio",
+          hostname: "mac-studio.local",
+          lane: "frontend",
+          runtime: "agy",
+          maxConcurrency: 2,
+          status: "busy",
+          connected: true,
+          activeJobs: [
+            {
+              runId: "run-1",
+              workItemId: "wi-1",
+              itemKey: "CORE-1",
+              startedAt: "2026-01-01T00:00:00.000Z",
+              fencingToken: 4,
+              pid: 4242,
+              branch: "feat/core-1",
+            },
+          ],
+          completedCount: 3,
+          failedCount: 0,
+          version: "0.1.0",
+          connectedAt: "2026-01-01T00:00:00.000Z",
+          lastHeartbeatAt: "2026-01-01T00:01:00.000Z",
+          disconnectedAt: null,
+        },
+      ],
+    };
+
+    expect(WorkerClientStatusSchema.parse("draining")).toBe("draining");
+    expect(WorkerAgentRuntimeSchema.parse("claude")).toBe("claude");
+    expect(WorkerActiveJobSchema.parse(workersPayload.workers[0]?.activeJobs[0])).toBeDefined();
+    expect(WorkerClientRecordSchema.parse(workersPayload.workers[0])).toBeDefined();
+    expect(WorkerClientsResponseSchema.parse(workersPayload)).toEqual(workersPayload);
+
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(workersPayload), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ...workersPayload, workers: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+
+    const withDisconnected = await fetchProjectWorkers("proj-1");
+    expect(withDisconnected).toEqual(workersPayload);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "/api/v1/projects/proj-1/workers?includeDisconnected=true",
+      expect.objectContaining({ credentials: "same-origin" })
+    );
+
+    const activeOnly = await fetchProjectWorkers("proj-1", false);
+    expect(activeOnly.workers).toEqual([]);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      "/api/v1/projects/proj-1/workers?includeDisconnected=false",
+      expect.objectContaining({ credentials: "same-origin" })
+    );
+  });
+});
+
+describe("TelemetryView", () => {
+  it("renders Connected Worker Clients empty state and populated worker rows", () => {
+    const project = makeProject();
+    const item = makeWorkItem({ projectId: project.id });
+    const data = makeProjectData(project, [item]);
+
+    const emptyHtml = renderToStaticMarkup(
+      createElement(TelemetryView, {
+        telemetry: data.telemetry,
+        fallbackItems: data.board.items,
+        workerClients: data.workerClients,
+        projectKey: project.key,
+        onSelectWorkItem: () => {},
+      })
+    );
+
+    expect(emptyHtml).toContain("Connected Workers");
+    expect(emptyHtml).toContain("Connected Worker Clients");
+    expect(emptyHtml).toContain("0 connected (0 idle · 0 busy · 0 draining)");
+    expect(emptyHtml).toContain(
+      "npm run worker -- --url &lt;origin&gt; --project CORE --token &lt;BUILDER_TOKEN&gt;"
+    );
+
+    const populatedWorkers: WorkerClientsResponse = {
+      projectId: project.id,
+      connectedCount: 3,
+      idleCount: 1,
+      busyCount: 1,
+      drainingCount: 1,
+      workers: [
+        {
+          clientId: "wrk-busy",
+          projectId: project.id,
+          actorId: "builder-1",
+          actorDisplayName: "Builder One",
+          clientName: "build-node-1",
+          hostname: "build-1.internal",
+          lane: "backend",
+          runtime: "agy",
+          maxConcurrency: 2,
+          status: "busy",
+          connected: true,
+          activeJobs: [
+            {
+              runId: "run-12",
+              workItemId: "wi-12",
+              itemKey: "CORE-12",
+              startedAt: "2026-01-01T00:00:00.000Z",
+              fencingToken: 7,
+              pid: 1200,
+              branch: "feat/core-12",
+            },
+          ],
+          completedCount: 4,
+          failedCount: 1,
+          version: "0.1.0",
+          connectedAt: "2026-01-01T00:00:00.000Z",
+          lastHeartbeatAt: "2026-01-01T00:05:00.000Z",
+          disconnectedAt: null,
+        },
+        {
+          clientId: "wrk-idle",
+          projectId: project.id,
+          actorId: "builder-2",
+          actorDisplayName: "Builder Two",
+          clientName: "idle-node",
+          hostname: "idle.internal",
+          lane: null,
+          runtime: "claude",
+          maxConcurrency: 1,
+          status: "idle",
+          connected: true,
+          activeJobs: [],
+          completedCount: 1,
+          failedCount: 0,
+          version: null,
+          connectedAt: "2026-01-01T00:00:00.000Z",
+          lastHeartbeatAt: "2026-01-01T00:04:00.000Z",
+          disconnectedAt: null,
+        },
+        {
+          clientId: "wrk-drain",
+          projectId: project.id,
+          actorId: "builder-3",
+          actorDisplayName: "Builder Three",
+          clientName: "drain-node",
+          hostname: "drain.internal",
+          lane: "ui",
+          runtime: "codex",
+          maxConcurrency: 1,
+          status: "draining",
+          connected: true,
+          activeJobs: [],
+          completedCount: 2,
+          failedCount: 0,
+          version: "0.1.0",
+          connectedAt: "2026-01-01T00:00:00.000Z",
+          lastHeartbeatAt: "2026-01-01T00:03:00.000Z",
+          disconnectedAt: null,
+        },
+        {
+          clientId: "wrk-off",
+          projectId: project.id,
+          actorId: "builder-4",
+          actorDisplayName: "Builder Four",
+          clientName: "old-node",
+          hostname: "old.internal",
+          lane: null,
+          runtime: "custom",
+          maxConcurrency: 1,
+          status: "disconnected",
+          connected: false,
+          activeJobs: [],
+          completedCount: 0,
+          failedCount: 2,
+          version: "0.1.0",
+          connectedAt: "2026-01-01T00:00:00.000Z",
+          lastHeartbeatAt: "2026-01-01T00:01:00.000Z",
+          disconnectedAt: "2026-01-01T00:02:00.000Z",
+        },
+      ],
+    };
+
+    const populatedHtml = renderToStaticMarkup(
+      createElement(TelemetryView, {
+        telemetry: data.telemetry,
+        fallbackItems: data.board.items,
+        workerClients: populatedWorkers,
+        projectKey: project.key,
+        onSelectWorkItem: () => {},
+      })
+    );
+
+    expect(populatedHtml).toContain("3 connected (1 idle · 1 busy · 1 draining)");
+    expect(populatedHtml).toContain("build-node-1");
+    expect(populatedHtml).toContain("build-1.internal · v0.1.0");
+    expect(populatedHtml).toContain('data-worker-status="busy"');
+    expect(populatedHtml).toContain('data-worker-status="idle"');
+    expect(populatedHtml).toContain('data-worker-status="draining"');
+    expect(populatedHtml).toContain('data-worker-status="disconnected"');
+    expect(populatedHtml).toContain("Builder One");
+    expect(populatedHtml).toContain("all lanes");
+    expect(populatedHtml).toContain("1 / 2");
+    expect(populatedHtml).toContain("CORE-12");
+    expect(populatedHtml).toContain("4 / 1");
+    expect(populatedHtml).toContain('dateTime="2026-01-01T00:05:00.000Z"');
   });
 });
 

@@ -60,7 +60,7 @@ describe("Remote MCP server (/mcp)", () => {
     vi.restoreAllMocks();
   });
 
-  it("initializes, lists all 18 tools, enforces Bearer auth scopes, and executes core tools", async () => {
+  it("initializes, lists all 19 tools, enforces Bearer auth scopes, and executes core tools", async () => {
     const project = await seedProject({
       key: "MCP",
       trustBoundaryGlobs: ["src/auth/**"],
@@ -143,6 +143,7 @@ describe("Remote MCP server (/mcp)", () => {
       "create_work_item",
       "get_boot_report",
       "get_task_context",
+      "list_connected_workers",
       "list_ready_tasks",
       "pause_for_external",
       "poll_lane_events",

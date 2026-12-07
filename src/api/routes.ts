@@ -550,6 +550,15 @@ export function createApp(): Hono<AppBindings> {
     return c.json(telemetry);
   });
 
+  app.get("/api/v1/projects/:projectId/workers", async (c) => {
+    requireScope(c.get("actor"), "tasks:read");
+    const projectId = c.req.param("projectId");
+    const project = await getProjectById(c.env.DB, projectId);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(project.id);
+    const includeDisconnected = c.req.query("includeDisconnected") === "true";
+    return c.json(await stub.listWorkerClients({ projectId: project.id, includeDisconnected }));
+  });
+
   app.get("/api/v1/work-items/:id", async (c) => {
     requireScope(c.get("actor"), "tasks:read");
     const detail = await getWorkItemDetail(
@@ -924,6 +933,25 @@ export function createApp(): Hono<AppBindings> {
       status: 200,
       headers,
     });
+  });
+
+  app.get("/ws/projects/:projectId/worker", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "tasks:read");
+    requireScope(actor, "tasks:claim");
+    const projectId = c.req.param("projectId");
+    const project = await getProjectById(c.env.DB, projectId);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(project.id);
+    const headers = new Headers(c.req.raw.headers);
+    headers.set("X-Projectz-Project-Id", project.id);
+    headers.set("X-Projectz-Actor-Id", actor.id);
+    headers.set("X-Projectz-Actor-Name", actor.displayName);
+    headers.set("X-Projectz-Actor-Role", actor.role);
+    const forwarded = new Request(c.req.raw.url, {
+      method: c.req.raw.method,
+      headers,
+    });
+    return stub.fetch(forwarded);
   });
 
   app.get("/ws/projects/:projectId", async (c) => {

@@ -77,6 +77,7 @@ Coding agents connect over Streamable HTTP at `/mcp` with an `Authorization: Bea
 | `poll_lane_events` | `tasks:read` | Polls compact `EVENTS.md`-style event lines and structured events since the role's persisted cursor |
 | `send_role_message` | `tasks:write` | Sends a handoff message to another role on the project role bus |
 | `ack_role_message` | `tasks:write` | Marks a role message as `seen` or `archived` |
+| `list_connected_workers` | `tasks:read` | Lists worker daemon clients connected to a project over WebSocket, including status counts and active jobs |
 
 ## Portable skills
 
@@ -89,13 +90,53 @@ This repository ships four portable skills under `skills/` plus a target reposit
 
 Link the `skills/projectz-*` folders into your agent harness skill directory (for example `~/.claude/skills/`, `~/.codex/skills/`, or `~/.gemini/config/skills/`).
 
+## Worker client
+
+The standalone CLI worker daemon (`worker-client/`) connects to a project over WebSocket for instant push delivery of ready tickets, manages atomic task leases, and spawns headless coding agents inside isolated git worktrees.
+
+### Building and running
+
+```bash
+# Build the worker CLI bundle into worker-client/dist/cli.js
+npm run build:worker
+
+# Connect to a project with a builder actor token
+npm run worker -- --url https://projectz.virasak.com --project CORE --token <BUILDER_TOKEN>
+
+# Or run the linked package binary directly
+npx projectz-worker --url https://projectz.virasak.com --project CORE --token <BUILDER_TOKEN>
+```
+
+For local `DEV_BYPASS_AUTH=true` development, pass `--dev-actor-id <actorId>` instead of `--token`. Every connection option can also be supplied via `PROJECTZ_*` environment variables (`PROJECTZ_URL`, `PROJECTZ_PROJECT`, `PROJECTZ_TOKEN`, `PROJECTZ_LANE`, `PROJECTZ_RUNTIME`, and `PROJECTZ_CONCURRENCY`).
+
+### Runtimes and options
+
+- **`--runtime <name>`**: Selects the headless coding agent runtime: `agy` (default), `claude`, `codex`, or `custom` (pair with `--custom-cmd "<template>"` using `{prompt}`, `{workItemId}`, `{itemKey}`, `{projectId}`, `{projectKey}`, `{branch}`, `{repoDir}`, and `{fencingToken}` placeholders).
+- **`--lane <lane>`**: Restricts pushed and polled tasks to a single execution lane.
+- **`--concurrency <1..16>`**: Runs up to `N` work items in parallel (default: `1`).
+- **`--claim-mode <client|agent>`**: `client` (default) pre-claims the work item atomically and renews its lease in the background; `agent` defers claiming to the spawned agent.
+- **`--worktree-dir <path>`**: Creates and reuses per-ticket git worktrees under `<path>` rather than running directly inside `--repo-dir`.
+- **`--once`**: Claims and executes at most one ready ticket (or exits immediately if none are ready), then shuts down cleanly.
+- **`--dry-run`**: Lists ready tickets and prints the resolved spawn commands without claiming tasks or launching agent processes.
+
+### `projectz-worker` skill handoff
+
+In the default `client` claim mode, the worker daemon pre-claims each ticket via `POST /api/v1/work-items/:id/claim`, passes the lease token in `PROJECTZ_FENCING_TOKEN` and the initial prompt, and renews the lease automatically on a timer. When `skills/projectz-worker/SKILL.md` sees `PROJECTZ_FENCING_TOKEN` (or pre-claimed prompt metadata), it skips `claim_task`, calls `get_task_context`, and passes the provided `fencingToken` to `save_checkpoint`, `renew_lease`, `pause_for_external`, and `submit_for_review`. With `--claim-mode agent`, `PROJECTZ_FENCING_TOKEN` is omitted and the spawned agent calls `claim_task` itself.
+
+### Endpoints and monitoring
+
+- **Worker WebSocket:** `GET /ws/projects/:projectId/worker` registers worker presence in `ProjectCoordinatorDO`, delivers `worker_registered`, `ticket_ready`, and `ready_snapshot` push frames, and ingests `heartbeat` and `worker_status` updates.
+- **REST API:** `GET /api/v1/projects/:projectId/workers?includeDisconnected=true|false` (`tasks:read` scope) returns connected and historical worker records with counts and active jobs.
+- **MCP tool:** `list_connected_workers` (`tasks:read` scope) exposes the same worker presence snapshot to PM/coordinator agents.
+- **Web UI:** The workspace header shows a live connected-worker badge that opens the **Telemetry** tab, which displays the **Connected Worker Clients** table and active job links.
+
 ## REST API and WebSockets
 
 - **Health and auth.** `GET /api/v1/health`, `GET /api/v1/config`, `GET /api/v1/me`, `GET/POST /api/v1/actors`, and dev-only `POST /api/v1/dev/seed` (returns `404` unless `DEV_BYPASS_AUTH=true`).
 - **Projects, VCS settings, and repositories.** `GET/POST /api/v1/projects`, `GET /api/v1/vcs/providers`, `GET/PUT /api/v1/projects/:projectId/vcs`, `POST /api/v1/projects/:projectId/vcs/test`, `GET/POST /api/v1/projects/:projectId/repositories`, `PATCH/DELETE /api/v1/projects/:projectId/repositories/:repoId`, and project-scoped webhook ingress `POST /webhooks/projects/:projectId/:provider`.
-- **Boards, DAG, inbox, and telemetry.** `GET /api/v1/projects/:projectId/board`, `ready-tasks`, `dag`, `inbox`, `telemetry`, and `GET/POST /api/v1/projects/:projectId/work-items`.
+- **Boards, DAG, inbox, and telemetry.** `GET /api/v1/projects/:projectId/board`, `ready-tasks`, `dag`, `inbox`, `telemetry`, `workers`, and `GET/POST /api/v1/projects/:projectId/work-items`.
 - **Work item lifecycle.** `GET /api/v1/work-items/:id`, `PATCH /api/v1/work-items/:id`, `GET /api/v1/work-items/:id/context`, `POST/DELETE /api/v1/work-items/:id/dependencies`, and `POST` actions for `claim`, `renew`, `checkpoint`, `pause-external`, `resume-external`, `submit-review`, `review-findings`, `review-verdicts`, `media`, `request-approval`, `block`, and `reset-quarantine`.
-- **Search, coordination, artifacts, and live updates.** `GET /api/v1/projects/:projectId/search`, `boot-report`, `events`, `GET/POST /api/v1/projects/:projectId/role-messages`, `POST /api/v1/role-messages/:id/ack`, `POST /api/v1/approval-gates/:gateId/decide`, authenticated `GET /api/v1/artifacts/*`, public screenshot serving on `GET /media/*`, and WebSocket upgrades on `GET /ws/projects/:projectId?afterSeq=<n>&lane=<lane>`.
+- **Search, coordination, artifacts, and live updates.** `GET /api/v1/projects/:projectId/search`, `boot-report`, `events`, `GET/POST /api/v1/projects/:projectId/role-messages`, `POST /api/v1/role-messages/:id/ack`, `POST /api/v1/approval-gates/:gateId/decide`, authenticated `GET /api/v1/artifacts/*`, public screenshot serving on `GET /media/*`, and WebSocket upgrades on `GET /ws/projects/:projectId?afterSeq=<n>&lane=<lane>` (board stream) and `GET /ws/projects/:projectId/worker` (worker daemon stream).
 
 ## Per-project VCS provider integration
 
@@ -278,9 +319,12 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 | :--- | :--- |
 | `npm run dev` | Runs `wrangler dev` locally |
 | `npm run build:web` | Builds the React SPA into `web/dist` |
+| `npm run build:worker` | Builds the worker client CLI into `worker-client/dist/cli.js` |
+| `npm run worker` | Runs the compiled `projectz-worker` CLI (`npm run worker -- ...`) |
 | `npm run cf-typegen` | Regenerates `worker-configuration.d.ts` from `wrangler.jsonc` |
-| `npm run typecheck` | Runs `wrangler types`, Worker/test `tsc --noEmit`, and `web` `tsc --noEmit` |
+| `npm run typecheck` | Runs `wrangler types`, Worker/test `tsc --noEmit`, `web`, and `worker-client` typechecks |
 | `npm test` | Runs Vitest inside `workerd` via `@cloudflare/vitest-plugin` |
+| `npm run test:worker` | Runs the Node worker-client test suite (`vitest.worker.config.ts`) |
 | `npm run db:migrate:local` | Applies D1 migrations to local `.wrangler` state |
 | `npm run dry-run` | Builds `web/dist` and runs `wrangler deploy --dry-run` |
 
@@ -311,11 +355,12 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── do/             ProjectCoordinatorDO (leases, fencing, DAG, alarms, WS)
 │   ├── domain/         Types, Zod schemas, state machine, event lines, DAG, glob, fencing, ULID
 │   ├── lib/            AES-256-GCM secret box, structured JSON logger, URL helpers, and DomainError helpers
-│   ├── mcp/            Remote Streamable HTTP MCP server (18 tools)
+│   ├── mcp/            Remote Streamable HTTP MCP server (19 tools)
 │   ├── services/       D1 queries, coordination/boot/events, R2 artifacts & media, webhooks, dev seed
 │   ├── vcs/            VCS provider registry, encrypted per-project settings, webhook ingress, and providers/ (github, gitlab, gitea)
 │   └── workflows/      PrReconciliationWorkflow and event reconciliation
 ├── test/               Vitest + workerd unit, integration, and concurrent soak suites
 ├── web/                React 19 + Vite human oversight SPA
+├── worker-client/      Standalone Node CLI daemon for executing ready tickets
 └── wrangler.jsonc
 ```

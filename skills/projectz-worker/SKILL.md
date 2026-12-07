@@ -15,7 +15,7 @@ You own one `projectz` work item from claim through checks, fresh independent re
 
 1. Pick an unblocked item via `list_ready_tasks` (`projectId`, optional `lane`), or inspect the assigned `workItemId`.
 2. Call `get_task_context` (`workItemId`) to read `specMarkdown`, `acceptanceCriteria`, `recentCheckpoints`, `pullRequests`, `lastReviewedSha`, `openBlockers`, `media`, `artifactUris`, and `<untrusted_github_data>` comments.
-3. Call `claim_task` (`workItemId`, optional `ttlSeconds`) to acquire an atomic lease and monotonic `fencingToken`. Record the base SHA (`git merge-base HEAD origin/<default>`).
+3. If spawned by the Projectz Worker Client with `PROJECTZ_FENCING_TOKEN` already set in the environment (or a pre-claimed `fencingToken` provided in the prompt), the ticket is already leased—skip `claim_task` and pass the provided `fencingToken` to `save_checkpoint`, `renew_lease`, `pause_for_external`, and `submit_for_review`. Otherwise, call `claim_task` (`workItemId`, optional `ttlSeconds`) to acquire an atomic lease and monotonic `fencingToken`. Record the base SHA (`git merge-base HEAD origin/<default>`).
 4. Read `.agent/orchestrate.md` and the repo docs it names before making your first edit.
 
 ## Implement and checkpoint
