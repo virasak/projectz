@@ -1,4 +1,6 @@
+import { forgejoVcsAdapter, giteaVcsAdapter } from "./providers/gitea/adapter";
 import { githubVcsAdapter } from "./providers/github/adapter";
+import { gitlabVcsAdapter } from "./providers/gitlab/adapter";
 import type {
   ActiveVcsProviderId,
   VcsProviderAdapter,
@@ -16,6 +18,9 @@ const NONE_PROVIDER_METADATA: VcsProviderMetadata = {
 
 const VCS_ADAPTERS: { [K in ActiveVcsProviderId]: VcsProviderAdapter<K> } = {
   github: githubVcsAdapter,
+  gitlab: gitlabVcsAdapter,
+  gitea: giteaVcsAdapter,
+  forgejo: forgejoVcsAdapter,
 };
 
 /** Type guard checking whether a string identifies a registered active VCS provider. */
@@ -36,5 +41,5 @@ export function getVcsProviderAdapter(provider: string): VcsProviderAdapter | nu
   if (!isActiveVcsProviderId(provider)) {
     return null;
   }
-  return VCS_ADAPTERS[provider];
+  return VCS_ADAPTERS[provider] as unknown as VcsProviderAdapter;
 }

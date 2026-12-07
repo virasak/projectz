@@ -1,6 +1,7 @@
 import { useId, useState, type FormEvent } from "react";
 import {
   createWorkItem,
+  formatProviderDisplayName,
   type ProjectRepositoryRecord,
   type WorkItemRecord,
   type WorkItemType,
@@ -183,7 +184,7 @@ export function NewWorkItemDialog({
     { value: NONE_REPO_VALUE, label: "None" },
     ...repositories.map((repo) => ({
       value: repo.id,
-      label: `${repo.owner}/${repo.repo}`,
+      label: `[${formatProviderDisplayName(repo.provider)}] ${repo.owner}/${repo.repo}`,
     })),
   ];
 

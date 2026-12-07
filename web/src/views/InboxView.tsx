@@ -3,9 +3,11 @@ import {
   decideApprovalGate,
   fetchVerificationPacket,
   fetchWorkItemDetail,
+  formatPrLabel,
   getTrustBoundaryMatches,
   resetQuarantine,
   type ProjectInbox,
+  type ProjectRepositoryRecord,
   type VerificationPacket,
   type WorkItemDetail,
 } from "../api";
@@ -16,6 +18,7 @@ import { toast } from "../components/ui/Toast";
 
 interface InboxViewProps {
   inbox: ProjectInbox;
+  repositories?: readonly ProjectRepositoryRecord[];
   refreshNonce: number;
   onSelectWorkItem: (id: string) => void;
   onMutated: (message: string) => Promise<void> | void;
@@ -29,6 +32,7 @@ interface PacketEntry {
 
 export function InboxView({
   inbox,
+  repositories,
   refreshNonce,
   onSelectWorkItem,
   onMutated,
@@ -307,7 +311,16 @@ export function InboxView({
                       />
                     }
                   >
-                    Open PR #{primaryPr.prNumber} Diff
+                    Open{" "}
+                    {formatPrLabel(
+                      primaryPr.prNumber,
+                      repositories?.find((r) => r.id === primaryPr.repoId)?.provider ??
+                        (detail?.targetRepo?.id === primaryPr.repoId
+                          ? detail.targetRepo.provider
+                          : null),
+                      primaryPr.prUrl
+                    )}{" "}
+                    Diff
                   </Button>
                   <span className="pill pill-neutral mono">{primaryPr.branchName}</span>
                   <span className="pill pill-neutral mono">

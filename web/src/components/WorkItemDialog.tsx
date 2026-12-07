@@ -1,6 +1,12 @@
 import { useActorRef, useSelector } from "@xstate/react";
 import { useEffect, useRef, useState } from "react";
-import { getTrustBoundaryMatches, type ReviewFinding } from "../api";
+import {
+  formatPrLabel,
+  formatProviderDisplayName,
+  getTrustBoundaryMatches,
+  type ProjectRepositoryRecord,
+  type ReviewFinding,
+} from "../api";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { workItemDialogMachine } from "../machines/workItemDialogMachine";
 import { buildTicketPath, buildTicketPermalink, isPlainLeftClick, isSafeHttpUrl } from "../router";
@@ -18,6 +24,7 @@ import { toast } from "./ui/Toast";
 
 interface WorkItemDialogProps {
   workItemId: string | null;
+  repositories?: readonly ProjectRepositoryRecord[];
   refreshNonce: number;
   onClose: () => void;
   onSelectWorkItem: (id: string) => void;
@@ -27,6 +34,7 @@ interface WorkItemDialogProps {
 
 export function WorkItemDialog({
   workItemId,
+  repositories,
   refreshNonce,
   onClose,
   onSelectWorkItem,
@@ -327,43 +335,70 @@ export function WorkItemDialog({
             </section>
           ) : null}
 
+          {detail.targetRepo ? (
+            <section className="dialog-section">
+              <h2>Target Repository</h2>
+              <div className="inbox-meta">
+                <span
+                  className="pill pill-provider"
+                  data-provider={detail.targetRepo.provider}
+                >
+                  {formatProviderDisplayName(detail.targetRepo.provider)}
+                </span>
+                <span className="mono">
+                  {detail.targetRepo.owner}/{detail.targetRepo.repo}
+                </span>
+                <span className="pill pill-neutral mono">
+                  {detail.targetRepo.defaultBranch}
+                </span>
+              </div>
+            </section>
+          ) : null}
+
           {detail.pullRequests.length > 0 ? (
             <section className="dialog-section">
               <h2>Pull Requests</h2>
               <ul className="findings-list">
-                {detail.pullRequests.map((pr) => (
-                  <li key={pr.id} className="finding-item">
-                    <div className="inbox-meta">
-                      {isSafeHttpUrl(pr.prUrl) ? (
-                        <a
-                          href={pr.prUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="mono"
+                {detail.pullRequests.map((pr) => {
+                  const prProvider =
+                    (detail.targetRepo?.id === pr.repoId ? detail.targetRepo.provider : null) ??
+                    repositories?.find((r) => r.id === pr.repoId)?.provider ??
+                    null;
+                  const prLabel = formatPrLabel(pr.prNumber, prProvider, pr.prUrl);
+                  return (
+                    <li key={pr.id} className="finding-item">
+                      <div className="inbox-meta">
+                        {isSafeHttpUrl(pr.prUrl) ? (
+                          <a
+                            href={pr.prUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="mono"
+                          >
+                            {prLabel}
+                          </a>
+                        ) : (
+                          <span className="mono">{prLabel}</span>
+                        )}
+                        <span className="pill pill-neutral">{pr.prState}</span>
+                        <span
+                          className="pill pill-status"
+                          data-status={
+                            pr.ciStatus === "success"
+                              ? "done"
+                              : pr.ciStatus === "failure"
+                                ? "quarantined"
+                                : "in_progress"
+                          }
                         >
-                          PR #{pr.prNumber}
-                        </a>
-                      ) : (
-                        <span className="mono">PR #{pr.prNumber}</span>
-                      )}
-                      <span className="pill pill-neutral">{pr.prState}</span>
-                      <span
-                        className="pill pill-status"
-                        data-status={
-                          pr.ciStatus === "success"
-                            ? "done"
-                            : pr.ciStatus === "failure"
-                              ? "quarantined"
-                              : "in_progress"
-                        }
-                      >
-                        CI: {pr.ciStatus}
-                      </span>
-                      <span className="pill pill-neutral mono">{pr.branchName}</span>
-                      <span className="pill pill-neutral mono">{pr.headSha.slice(0, 8)}</span>
-                    </div>
-                  </li>
-                ))}
+                          CI: {pr.ciStatus}
+                        </span>
+                        <span className="pill pill-neutral mono">{pr.branchName}</span>
+                        <span className="pill pill-neutral mono">{pr.headSha.slice(0, 8)}</span>
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             </section>
           ) : null}

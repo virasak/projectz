@@ -1,0 +1,234 @@
+import { z } from "zod";
+import { formatPrCommentBody, isTrackingCommentBody } from "../../comments";
+import type { VcsClient, VcsConnectionTestResult, VcsMergeMethod } from "../../types";
+import { DEFAULT_GITLAB_API_BASE_URL, validateGitLabApiBaseUrl } from "./auth";
+
+const GITLAB_USER_AGENT = "agent-pm-control-plane";
+
+const MergeRequestNoteSchema = z.object({
+  id: z.number().int().positive(),
+  body: z.string().nullable().optional(),
+  system: z.boolean().optional(),
+});
+
+const MergeRequestNoteListSchema = z.array(MergeRequestNoteSchema);
+
+const MergeRequestMergeResponseSchema = z.record(z.string(), z.unknown());
+
+const GitLabCurrentUserSchema = z.object({
+  username: z.string().min(1),
+  name: z.string().optional(),
+});
+
+/** Error raised by GitLabClient carrying HTTP status and retryability metadata. */
+export class GitLabApiError extends Error {
+  readonly status: number;
+  readonly retryable: boolean;
+
+  constructor(
+    message: string,
+    options: {
+      status: number;
+      retryable: boolean;
+    }
+  ) {
+    super(message);
+    this.name = "GitLabApiError";
+    this.status = options.status;
+    this.retryable = options.retryable;
+  }
+}
+
+export interface GitLabClientOptions {
+  accessToken: string;
+  apiBaseUrl?: string;
+  mergeMethod?: VcsMergeMethod;
+  fetchImpl?: typeof fetch;
+  allowLocalHttp?: boolean;
+}
+
+function encodeProjectPath(owner: string, repo: string): string {
+  return encodeURIComponent(`${owner}/${repo}`);
+}
+
+function deriveWebBaseUrl(apiBaseUrl: string): string {
+  const parsed = new URL(apiBaseUrl);
+  return `${parsed.origin}${parsed.pathname}`.replace(/\/api\/v4$/, "");
+}
+
+/** GitLab REST API v4 client for MR comments, auto-merge, and token verification. */
+export class GitLabClient implements VcsClient {
+  private readonly accessToken: string;
+  private readonly apiBaseUrl: string;
+  private readonly mergeMethod: VcsMergeMethod;
+  private readonly fetchImpl: typeof fetch;
+
+  constructor(options: GitLabClientOptions) {
+    const accessToken = options.accessToken.trim();
+    if (!accessToken) {
+      throw new GitLabApiError("GitLab accessToken must not be empty", {
+        status: 400,
+        retryable: false,
+      });
+    }
+    this.accessToken = accessToken;
+    this.apiBaseUrl = validateGitLabApiBaseUrl(
+      options.apiBaseUrl?.trim() || DEFAULT_GITLAB_API_BASE_URL,
+      { allowLocalHttp: options.allowLocalHttp ?? false }
+    );
+    this.mergeMethod = options.mergeMethod ?? "SQUASH";
+    this.fetchImpl =
+      options.fetchImpl ??
+      ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
+  }
+
+  private async requestJson<T>(opts: {
+    method: "GET" | "POST" | "PUT";
+    path: string;
+    body?: unknown;
+    schema: z.ZodType<T>;
+  }): Promise<T> {
+    const normalizedPath = opts.path.startsWith("/") ? opts.path : `/${opts.path}`;
+    const url = `${this.apiBaseUrl}${normalizedPath}`;
+    const headers: Record<string, string> = {
+      "PRIVATE-TOKEN": this.accessToken,
+      Accept: "application/json",
+      "User-Agent": GITLAB_USER_AGENT,
+    };
+
+    let requestBody: string | undefined;
+    if (opts.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      requestBody = JSON.stringify(opts.body);
+    }
+
+    const response = await this.fetchImpl(url, {
+      method: opts.method,
+      redirect: "error",
+      headers,
+      body: requestBody,
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      const retryable = response.status === 429 || response.status >= 500;
+      throw new GitLabApiError(
+        `GitLab API ${opts.method} ${normalizedPath} failed (${response.status}): ${errorText.slice(0, 300)}`,
+        {
+          status: response.status,
+          retryable,
+        }
+      );
+    }
+
+    const rawJson: unknown = await response.json();
+    return opts.schema.parse(rawJson);
+  }
+
+  /** Creates or updates a single tracked MR note, truncated under 60,000 chars. */
+  async upsertPrComment(opts: {
+    owner: string;
+    repo: string;
+    prNumber: number;
+    body: string;
+  }): Promise<{ id: number; htmlUrl: string; updated: boolean }> {
+    const projectPath = encodeProjectPath(opts.owner, opts.repo);
+    const notesPath = `/projects/${projectPath}/merge_requests/${opts.prNumber}/notes`;
+    const notes = await this.requestJson({
+      method: "GET",
+      path: `${notesPath}?per_page=100`,
+      schema: MergeRequestNoteListSchema,
+    });
+
+    const formattedBody = formatPrCommentBody(opts.body);
+    const existing = notes.find(
+      (note) =>
+        note.system !== true &&
+        typeof note.body === "string" &&
+        isTrackingCommentBody(note.body)
+    );
+
+    const webBaseUrl = deriveWebBaseUrl(this.apiBaseUrl);
+    const buildNoteUrl = (noteId: number) =>
+      `${webBaseUrl}/${opts.owner}/${opts.repo}/-/merge_requests/${opts.prNumber}#note_${noteId}`;
+
+    if (existing) {
+      const updated = await this.requestJson({
+        method: "PUT",
+        path: `${notesPath}/${existing.id}`,
+        body: { body: formattedBody },
+        schema: MergeRequestNoteSchema,
+      });
+      return {
+        id: updated.id,
+        htmlUrl: buildNoteUrl(updated.id),
+        updated: true,
+      };
+    }
+
+    const created = await this.requestJson({
+      method: "POST",
+      path: notesPath,
+      body: { body: formattedBody },
+      schema: MergeRequestNoteSchema,
+    });
+    return {
+      id: created.id,
+      htmlUrl: buildNoteUrl(created.id),
+      updated: false,
+    };
+  }
+
+  /** Schedules auto-merge when pipeline succeeds on a GitLab merge request. */
+  async enablePullRequestAutoMerge(opts: {
+    owner: string;
+    repo: string;
+    prNumber: number;
+    mergeMethod?: VcsMergeMethod;
+  }): Promise<{ pullRequestId: string; enabledAt: string | null }> {
+    const effectiveMethod = opts.mergeMethod ?? this.mergeMethod ?? "SQUASH";
+    const projectPath = encodeProjectPath(opts.owner, opts.repo);
+    await this.requestJson({
+      method: "PUT",
+      path: `/projects/${projectPath}/merge_requests/${opts.prNumber}/merge`,
+      body: {
+        auto_merge: true,
+        merge_when_pipeline_succeeds: true,
+        squash: effectiveMethod === "SQUASH",
+      },
+      schema: MergeRequestMergeResponseSchema,
+    });
+
+    return {
+      pullRequestId: String(opts.prNumber),
+      enabledAt: new Date().toISOString(),
+    };
+  }
+
+  /** Tests the configured GitLab access token by fetching `/user`. */
+  async testConnection(): Promise<VcsConnectionTestResult> {
+    try {
+      const user = await this.requestJson({
+        method: "GET",
+        path: "/user",
+        schema: GitLabCurrentUserSchema,
+      });
+      return {
+        ok: true,
+        provider: "gitlab",
+        apiBaseUrl: this.apiBaseUrl,
+        account: user.username,
+        message: `Connected to GitLab as @${user.username}`,
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        provider: "gitlab",
+        apiBaseUrl: this.apiBaseUrl,
+        account: null,
+        statusCode: error instanceof GitLabApiError ? error.status : undefined,
+        message: error instanceof Error ? error.message : "Failed to connect to GitLab",
+      };
+    }
+  }
+}

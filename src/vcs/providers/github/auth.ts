@@ -1,12 +1,10 @@
 import { z } from "zod";
 import { sha256Hex } from "../../../auth/crypto";
-import { DomainError } from "../../../lib/errors";
+import { validateVcsApiBaseUrl } from "../../url";
 
 const TEXT_ENCODER = new TextEncoder();
 const TOKEN_REFRESH_BUFFER_MS = 60_000;
 const GITHUB_API_VERSION = "2022-11-28";
-const IPV4_LITERAL_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
-const DECIMAL_HOST_RE = /^\d+$/;
 export const DEFAULT_GITHUB_API_BASE_URL = "https://api.github.com";
 
 const InstallationTokenResponseSchema = z.object({
@@ -33,80 +31,11 @@ export function validateGitHubApiBaseUrl(
   rawUrl: string,
   options: { allowLocalHttp: boolean }
 ): string {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) {
-    throw new DomainError("BAD_REQUEST", "GitHub apiBaseUrl must not be empty");
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    throw new DomainError("BAD_REQUEST", "GitHub apiBaseUrl must be a valid URL");
-  }
-
-  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
-    throw new DomainError(
-      "BAD_REQUEST",
-      "GitHub apiBaseUrl must not contain credentials, query parameters, or fragments"
-    );
-  }
-
-  const hostname = parsed.hostname.toLowerCase();
-  if (!hostname || hostname.endsWith(".")) {
-    throw new DomainError("BAD_REQUEST", "GitHub apiBaseUrl must target a valid hostname");
-  }
-  if (hostname.startsWith("[") || hostname.includes(":")) {
-    throw new DomainError("BAD_REQUEST", "GitHub apiBaseUrl must not target an IPv6 literal");
-  }
-
-  const isLocalDevHost = hostname === "localhost" || hostname === "127.0.0.1";
-  const isIpv4 = IPV4_LITERAL_RE.test(hostname) || DECIMAL_HOST_RE.test(hostname);
-
-  if (parsed.protocol === "http:") {
-    if (!options.allowLocalHttp || !isLocalDevHost) {
-      throw new DomainError(
-        "BAD_REQUEST",
-        "GitHub apiBaseUrl must use https (or http for localhost/127.0.0.1 in development)"
-      );
-    }
-  } else if (parsed.protocol === "https:") {
-    if (isIpv4) {
-      throw new DomainError("BAD_REQUEST", "GitHub apiBaseUrl must not target an IP address literal");
-    }
-    if (hostname === "localhost" && !options.allowLocalHttp) {
-      throw new DomainError("BAD_REQUEST", "GitHub apiBaseUrl must not target localhost");
-    }
-  } else {
-    throw new DomainError("BAD_REQUEST", "GitHub apiBaseUrl must use https");
-  }
-
-  if (
-    hostname === "local" ||
-    hostname === "internal" ||
-    hostname.endsWith(".local") ||
-    hostname.endsWith(".internal") ||
-    hostname.endsWith(".localhost")
-  ) {
-    throw new DomainError(
-      "BAD_REQUEST",
-      "GitHub apiBaseUrl must not target local or internal domain names"
-    );
-  }
-
-  if (
-    parsed.pathname !== "" &&
-    parsed.pathname !== "/" &&
-    parsed.pathname !== "/api/v3" &&
-    parsed.pathname !== "/api/v3/"
-  ) {
-    throw new DomainError(
-      "BAD_REQUEST",
-      "GitHub apiBaseUrl pathname must be '/' or '/api/v3'"
-    );
-  }
-
-  const normalizedPath = parsed.pathname.replace(/\/+$/, "");
-  return `${parsed.origin}${normalizedPath}`;
+  return validateVcsApiBaseUrl(rawUrl, {
+    providerLabel: "GitHub",
+    allowLocalHttp: options.allowLocalHttp,
+    mode: "github",
+  });
 }
 
 function toBase64Url(bytes: Uint8Array): string {

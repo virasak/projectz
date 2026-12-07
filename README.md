@@ -2,7 +2,7 @@
 
 Single-tenant project management and issue tracking control plane for autonomous coding agents, built in TypeScript on Cloudflare Workers.
 
-This system replaces GitHub Issues and GitHub Projects as the system of record for work items, dependency DAGs, task leases, checkpoints, and human approval gates. GitHub remains the source of truth for Git branches, Pull Requests, and CI check signals.
+This system replaces GitHub Issues and GitHub Projects as the system of record for work items, dependency DAGs, task leases, checkpoints, and human approval gates. Git providers (GitHub, GitLab, Gitea, and Forgejo) remain the source of truth for Git branches, Pull/Merge Requests, and CI check signals.
 
 ## Architecture
 
@@ -12,7 +12,7 @@ This system replaces GitHub Issues and GitHub Projects as the system of record f
 | Lease and DAG coordinator | SQLite Durable Object (`ProjectCoordinatorDO`) | `src/do/ProjectCoordinatorDO.ts` | One DO instance per `projectId` for atomic task claims, monotonic fencing tokens, cycle detection, alarm-based lease expiry, budget quarantine, and hibernatable WebSockets |
 | Relational database | Cloudflare D1 (`DB`) | `migrations/`, `src/services/work-items.ts`, `src/vcs/settings.ts` | Stores projects, repositories, encrypted per-project VCS settings, work items, dependencies, checkpoints, PR links, review findings, approval gates, webhook delivery IDs, and actors |
 | Artifact store | Cloudflare R2 (`ARTIFACTS_BUCKET`) | `src/services/artifacts.ts` | Stores immutable `VerificationPacket` and execution log blobs under `artifacts/<workItemId>/<prefix>-<ulid>.json` and streams reads through `GET /api/v1/artifacts/*` |
-| Async webhook pipeline | Queues (`VCS_EVENTS_QUEUE`) + Workflows (`PrReconciliationWorkflow`) | `src/vcs/webhook.ts`, `src/vcs/providers/github/`, `src/workflows/PrReconciliationWorkflow.ts`, `src/workflows/reconcile.ts` | Verifies per-project webhook signatures, deduplicates `(project_id, provider, delivery_id)`, and reconciles PR, review, and CI check events |
+| Async webhook pipeline | Queues (`VCS_EVENTS_QUEUE`) + Workflows (`PrReconciliationWorkflow`) | `src/vcs/webhook.ts`, `src/vcs/providers/` (`github`, `gitlab`, `gitea`), `src/workflows/PrReconciliationWorkflow.ts`, `src/workflows/reconcile.ts` | Verifies per-project webhook signatures, deduplicates `(project_id, provider, delivery_id)`, and reconciles PR/MR, review, and CI check events |
 | Human-on-the-loop UI | React 19 + Vite SPA | `web/src/` | Execution Board, Dependency DAG view, Approval Inbox, Telemetry & Budget dashboard, and Project Settings (VCS & repositories) |
 
 ## Local development
@@ -92,24 +92,22 @@ Link the `skills/projectz-*` folders into your agent harness skill directory (fo
 ## REST API and WebSockets
 
 - **Health and auth.** `GET /api/v1/health`, `GET /api/v1/config`, `GET /api/v1/me`, `GET/POST /api/v1/actors`, and dev-only `POST /api/v1/dev/seed` (returns `404` unless `DEV_BYPASS_AUTH=true`).
-- **Projects, VCS settings, and repositories.** `GET/POST /api/v1/projects`, `GET /api/v1/vcs/providers`, `GET/PUT /api/v1/projects/:projectId/vcs`, `GET/POST /api/v1/projects/:projectId/repositories`, `PATCH/DELETE /api/v1/projects/:projectId/repositories/:repoId`, and project-scoped webhook ingress `POST /webhooks/projects/:projectId/:provider`.
+- **Projects, VCS settings, and repositories.** `GET/POST /api/v1/projects`, `GET /api/v1/vcs/providers`, `GET/PUT /api/v1/projects/:projectId/vcs`, `POST /api/v1/projects/:projectId/vcs/test`, `GET/POST /api/v1/projects/:projectId/repositories`, `PATCH/DELETE /api/v1/projects/:projectId/repositories/:repoId`, and project-scoped webhook ingress `POST /webhooks/projects/:projectId/:provider`.
 - **Boards, DAG, inbox, and telemetry.** `GET /api/v1/projects/:projectId/board`, `ready-tasks`, `dag`, `inbox`, `telemetry`, and `GET/POST /api/v1/projects/:projectId/work-items`.
 - **Work item lifecycle.** `GET /api/v1/work-items/:id`, `PATCH /api/v1/work-items/:id`, `GET /api/v1/work-items/:id/context`, `POST/DELETE /api/v1/work-items/:id/dependencies`, and `POST` actions for `claim`, `renew`, `checkpoint`, `pause-external`, `resume-external`, `submit-review`, `review-findings`, `review-verdicts`, `media`, `request-approval`, `block`, and `reset-quarantine`.
 - **Search, coordination, artifacts, and live updates.** `GET /api/v1/projects/:projectId/search`, `boot-report`, `events`, `GET/POST /api/v1/projects/:projectId/role-messages`, `POST /api/v1/role-messages/:id/ack`, `POST /api/v1/approval-gates/:gateId/decide`, authenticated `GET /api/v1/artifacts/*`, public screenshot serving on `GET /media/*`, and WebSocket upgrades on `GET /ws/projects/:projectId?afterSeq=<n>&lane=<lane>`.
 
-## Per-project VCS and GitHub App integration
+## Per-project VCS provider integration
 
-VCS integrations and repository links are configured per project via the **Settings** tab in the Web UI or `GET/PUT /api/v1/projects/:projectId/vcs`. Sensitive credentials (`webhookSecret` and `privateKeyPem`) are encrypted at rest with AES-256-GCM inside `project_vcs_integrations.secrets_json` using `SETTINGS_ENCRYPTION_KEY`, and API responses expose only `secretsStatus` boolean presence flags (`hasPrivateKey`, `hasWebhookSecret`). Repositories are managed via `GET/POST /api/v1/projects/:projectId/repositories` and `PATCH/DELETE /api/v1/projects/:projectId/repositories/:repoId`.
+VCS integrations (`github`, `gitlab`, `gitea`, `forgejo`, or `none`) and repository links are configured per project via the **Settings** tab in the Web UI or `GET/PUT /api/v1/projects/:projectId/vcs`. Sensitive credentials (`webhookSecret`, `privateKeyPem`, and `accessToken`) are encrypted at rest with AES-256-GCM inside `project_vcs_integrations.secrets_json` using `SETTINGS_ENCRYPTION_KEY`, and API responses expose only `secretsStatus` boolean presence flags (`hasPrivateKey`, `hasAccessToken`, `hasWebhookSecret`). Pass `generateWebhookSecret: true` to `PUT /api/v1/projects/:projectId/vcs` to generate a random secret (returned once as `generatedWebhookSecret`), and call `POST /api/v1/projects/:projectId/vcs/test` (or click **Test Connection**) to verify outbound API credentials. Repositories are managed via `GET/POST /api/v1/projects/:projectId/repositories` and `PATCH/DELETE /api/v1/projects/:projectId/repositories/:repoId`.
 
-Create a GitHub App with these repository permissions:
+Provider adapters live under `src/vcs/providers/` (`github`, `gitlab`, `gitea`, where `gitea` serves both Gitea and Forgejo):
 
-- **Contents.** Read-only.
-- **Pull requests.** Read and write.
-- **Checks and Commit statuses.** Read-only.
-- **Metadata.** Read-only.
-- **Issues and Projects.** No access.
+- **GitHub (`github`).** Supports either a GitHub App (`appId`, `defaultInstallationId`, `privateKeyPem`) with `Contents` (read), `Pull requests` (read/write), `Checks` & `Commit statuses` (read), and `Metadata` (read) permissions, or a Personal Access Token (`accessToken`).
+- **GitLab (`gitlab`).** Supports GitLab Cloud and self-hosted instances (`apiBaseUrl`), nested subgroup paths (`owner: "org/group/subgroup"`), API token (`accessToken`), and `Merge request events`, `Pipeline events`, and `Comments` webhooks.
+- **Gitea & Forgejo (`gitea`, `forgejo`).** Support self-hosted or hosted instances (`apiBaseUrl`), API tokens (`accessToken`), and `Pull request`, `Pull request review`, `Issue comment`, and `Commit status` / `Status` webhooks.
 
-Point each project's GitHub App webhook URL at its project-scoped ingress route `/webhooks/projects/<PROJECT_ID>/github` (copied from the **Settings** tab or returned as `webhookUrl` from `GET/PUT /api/v1/projects/:projectId/vcs`) and subscribe to `pull_request`, `check_suite`, `check_run`, `pull_request_review`, and `issue_comment`. PRs link to work items via `Work-Item: <KEY>` in the PR body or a branch named `work/<KEY>-*`. When a linked PR merges, `PrReconciliationWorkflow` marks the work item `done` and unlocks downstream tasks in `ProjectCoordinatorDO`.
+Point each provider's webhook URL at the project-scoped ingress route `/webhooks/projects/<PROJECT_ID>/<provider>` (copied from the **Settings** tab or returned as `webhookUrl` from `GET/PUT /api/v1/projects/:projectId/vcs`). PRs (`PR #N`) and MRs (`MR !N`) link to work items via `Work-Item: <KEY>` in the description or a branch named `work/<KEY>-*`. When a linked PR or MR merges, `PrReconciliationWorkflow` marks the work item `done` and unlocks downstream tasks in `ProjectCoordinatorDO`.
 
 ## Configuration and secrets
 
@@ -298,7 +296,8 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 ├── migrations/
 │   ├── 0001_initial.sql
 │   ├── 0002_agent_skills_workflow.sql
-│   └── 0003_project_vcs_providers.sql
+│   ├── 0003_project_vcs_providers.sql
+│   └── 0004_multi_git_providers.sql
 ├── skills/
 │   ├── projectz-pm/
 │   ├── projectz-review-gate/
@@ -314,7 +313,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── lib/            AES-256-GCM secret box, structured JSON logger, URL helpers, and DomainError helpers
 │   ├── mcp/            Remote Streamable HTTP MCP server (18 tools)
 │   ├── services/       D1 queries, coordination/boot/events, R2 artifacts & media, webhooks, dev seed
-│   ├── vcs/            VCS provider registry, encrypted per-project settings, webhook ingress, and GitHub App adapter
+│   ├── vcs/            VCS provider registry, encrypted per-project settings, webhook ingress, and providers/ (github, gitlab, gitea)
 │   └── workflows/      PrReconciliationWorkflow and event reconciliation
 ├── test/               Vitest + workerd unit, integration, and concurrent soak suites
 ├── web/                React 19 + Vite human oversight SPA

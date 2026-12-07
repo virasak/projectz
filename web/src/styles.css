@@ -1032,6 +1032,35 @@ select:user-invalid,
   color: var(--status-approval-fg);
 }
 
+.pill-provider {
+  background: var(--bg-surface-muted);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+}
+
+.pill-provider[data-provider="github"] {
+  background: var(--status-muted-bg);
+  color: var(--text-primary);
+}
+
+.pill-provider[data-provider="gitlab"] {
+  background: var(--status-approval-bg);
+  color: var(--status-approval-fg);
+  border-color: transparent;
+}
+
+.pill-provider[data-provider="gitea"] {
+  background: var(--status-done-bg);
+  color: var(--status-done-fg);
+  border-color: transparent;
+}
+
+.pill-provider[data-provider="forgejo"] {
+  background: var(--status-ready-bg);
+  color: var(--status-ready-fg);
+  border-color: transparent;
+}
+
 .board-toolbar {
   display: flex;
   flex-wrap: wrap;

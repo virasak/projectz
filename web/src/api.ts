@@ -78,10 +78,24 @@ export const ProjectRecordSchema = z.object({
 });
 export type ProjectRecord = z.infer<typeof ProjectRecordSchema>;
 
-export const VcsProviderIdSchema = z.enum(["none", "github"]);
+export const VcsProviderIdSchema = z.enum(["none", "github", "gitlab", "gitea", "forgejo"]);
 export type VcsProviderId = z.infer<typeof VcsProviderIdSchema>;
 
-export const ActiveVcsProviderIdSchema = z.enum(["github"]);
+export const ActiveVcsProviderIdSchema = z.enum(["github", "gitlab", "gitea", "forgejo"]);
+export type ActiveVcsProviderId = z.infer<typeof ActiveVcsProviderIdSchema>;
+
+export const VcsMergeMethodSchema = z.enum(["MERGE", "SQUASH", "REBASE"]);
+export type VcsMergeMethod = z.infer<typeof VcsMergeMethodSchema>;
+
+export const VcsConnectionTestResultSchema = z.object({
+  ok: z.boolean(),
+  provider: ActiveVcsProviderIdSchema,
+  apiBaseUrl: z.string(),
+  account: z.string().nullable(),
+  message: z.string(),
+  statusCode: z.number().optional(),
+});
+export type VcsConnectionTestResult = z.infer<typeof VcsConnectionTestResultSchema>;
 
 export const VcsProviderMetadataSchema = z.object({
   id: VcsProviderIdSchema,
@@ -99,6 +113,23 @@ export const GitHubProjectConfigSchema = z.object({
   defaultInstallationId: z.number().nullable(),
 });
 export type GitHubProjectConfig = z.infer<typeof GitHubProjectConfigSchema>;
+
+export const GitLabProjectConfigSchema = z.object({
+  apiBaseUrl: z.string(),
+  mergeMethod: VcsMergeMethodSchema,
+});
+export type GitLabProjectConfig = z.infer<typeof GitLabProjectConfigSchema>;
+
+export const GiteaProjectConfigSchema = z.object({
+  apiBaseUrl: z.string(),
+  mergeMethod: VcsMergeMethodSchema,
+});
+export type GiteaProjectConfig = z.infer<typeof GiteaProjectConfigSchema>;
+
+const TokenProviderSecretsStatusSchema = z.object({
+  hasAccessToken: z.boolean(),
+  hasWebhookSecret: z.boolean(),
+});
 
 export const ProjectVcsSettingsSchema = z.discriminatedUnion("provider", [
   z.object({
@@ -118,8 +149,36 @@ export const ProjectVcsSettingsSchema = z.discriminatedUnion("provider", [
     config: GitHubProjectConfigSchema,
     secretsStatus: z.object({
       hasPrivateKey: z.boolean(),
+      hasAccessToken: z.boolean(),
       hasWebhookSecret: z.boolean(),
     }),
+    updatedAt: z.string().nullable(),
+  }),
+  z.object({
+    projectId: z.string(),
+    provider: z.literal("gitlab"),
+    enabled: z.boolean(),
+    webhookUrl: z.string(),
+    config: GitLabProjectConfigSchema,
+    secretsStatus: TokenProviderSecretsStatusSchema,
+    updatedAt: z.string().nullable(),
+  }),
+  z.object({
+    projectId: z.string(),
+    provider: z.literal("gitea"),
+    enabled: z.boolean(),
+    webhookUrl: z.string(),
+    config: GiteaProjectConfigSchema,
+    secretsStatus: TokenProviderSecretsStatusSchema,
+    updatedAt: z.string().nullable(),
+  }),
+  z.object({
+    projectId: z.string(),
+    provider: z.literal("forgejo"),
+    enabled: z.boolean(),
+    webhookUrl: z.string(),
+    config: GiteaProjectConfigSchema,
+    secretsStatus: TokenProviderSecretsStatusSchema,
     updatedAt: z.string().nullable(),
   }),
 ]);
@@ -139,8 +198,23 @@ export type UpdateProjectVcsSettingsPayload =
       };
       secrets?: {
         privateKeyPem?: string | null;
+        accessToken?: string | null;
         webhookSecret?: string | null;
       };
+      generateWebhookSecret?: boolean;
+    }
+  | {
+      provider: "gitlab" | "gitea" | "forgejo";
+      enabled: boolean;
+      config?: {
+        apiBaseUrl?: string;
+        mergeMethod?: VcsMergeMethod;
+      };
+      secrets?: {
+        accessToken?: string | null;
+        webhookSecret?: string | null;
+      };
+      generateWebhookSecret?: boolean;
     };
 
 export const ProjectRepositoryRecordSchema = z.object({
@@ -376,6 +450,11 @@ const RepositoriesResponseSchema = z.object({
 export const ProjectVcsResponseSchema = z.object({
   vcs: ProjectVcsSettingsSchema,
   providers: z.array(VcsProviderMetadataSchema),
+  generatedWebhookSecret: z.string().optional(),
+});
+
+const VcsConnectionTestResponseSchema = z.object({
+  result: VcsConnectionTestResultSchema,
 });
 
 export const RepositoryMutationResponseSchema = z.object({
@@ -624,7 +703,11 @@ export async function fetchProjectVcsSettings(
 export async function updateProjectVcsSettings(
   projectId: string,
   payload: UpdateProjectVcsSettingsPayload
-): Promise<{ vcs: ProjectVcsSettings; providers: VcsProviderMetadata[] }> {
+): Promise<{
+  vcs: ProjectVcsSettings;
+  providers: VcsProviderMetadata[];
+  generatedWebhookSecret?: string;
+}> {
   return requestJson(
     `/api/v1/projects/${encodeURIComponent(projectId)}/vcs`,
     ProjectVcsResponseSchema,
@@ -636,11 +719,25 @@ export async function updateProjectVcsSettings(
   );
 }
 
+/** Tests the currently saved VCS provider credentials and API connectivity for a project. */
+export async function testProjectVcsConnection(
+  projectId: string
+): Promise<VcsConnectionTestResult> {
+  const res = await requestJson(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/vcs/test`,
+    VcsConnectionTestResponseSchema,
+    {
+      method: "POST",
+    }
+  );
+  return res.result;
+}
+
 /** Registers a new connected repository on a project. */
 export async function createProjectRepository(
   projectId: string,
   payload: {
-    provider?: "github";
+    provider?: ActiveVcsProviderId;
     owner: string;
     repo: string;
     defaultBranch?: string;
@@ -961,4 +1058,28 @@ export function getTrustBoundaryMatches(
     }
   }
   return matched;
+}
+
+const PROVIDER_DISPLAY_NAMES: Record<ActiveVcsProviderId, string> = {
+  github: "GitHub",
+  gitlab: "GitLab",
+  gitea: "Gitea",
+  forgejo: "Forgejo",
+};
+
+/** Formats an active VCS provider identifier into its UI display name. */
+export function formatProviderDisplayName(provider: ActiveVcsProviderId): string {
+  return PROVIDER_DISPLAY_NAMES[provider];
+}
+
+/** Formats a pull request or merge request label based on provider or URL pattern. */
+export function formatPrLabel(
+  prNumber: number,
+  provider?: ActiveVcsProviderId | null,
+  prUrl?: string
+): string {
+  const isGitLabMr =
+    provider === "gitlab" ||
+    (provider == null && Boolean(prUrl?.includes("/-/merge_requests/")));
+  return isGitLabMr ? `MR !${prNumber}` : `PR #${prNumber}`;
 }

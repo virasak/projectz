@@ -18,6 +18,7 @@ import type {
 import { generateUlid } from "../domain/ulid";
 import { logInfo, logWarn } from "../lib/logger";
 import { getWorkItemById, mapActorRow, mapRepositoryRow, mapWorkItemRow } from "../services/work-items";
+import { isTrackingCommentBody } from "../vcs/comments";
 import { extractWorkItemKey } from "../vcs/parser";
 import { getVcsProviderAdapter } from "../vcs/registry";
 import { getResolvedProjectVcsConfig } from "../vcs/settings";
@@ -195,6 +196,7 @@ function createOptionalClient(params: {
   integration: ResolvedProjectVcsConfig;
   options?: ReconcileOptions;
   allowLocalHttp: boolean;
+  installationId?: number;
 }): VcsClient | null {
   if (!params.integration.enabled) {
     return null;
@@ -207,7 +209,18 @@ function createOptionalClient(params: {
     integration: params.integration,
     fetchImpl: params.options?.fetchImpl,
     allowLocalHttp: params.allowLocalHttp,
+    installationId: params.installationId,
   });
+}
+
+function isBotAuthor(
+  message: Extract<VcsQueueMessage, { kind: "pull_request_review_event" }>
+): boolean {
+  return (
+    message.authorIsBot === true ||
+    message.authorLogin.endsWith("[bot]") ||
+    /^(?:project|group)_\d+_bot/i.test(message.authorLogin)
+  );
 }
 
 async function maybeEnableAutoMerge(params: {
@@ -685,6 +698,8 @@ async function reconcilePullRequestReviewEvent(
     timestamp: nowIso,
   });
 
+  const prLabel = message.provider === "gitlab" ? `MR !${message.prNumber}` : `PR #${message.prNumber}`;
+
   if (
     reviewState === "changes_requested" &&
     (workItem.status === "in_review" || workItem.status === "awaiting_human_approval")
@@ -692,7 +707,7 @@ async function reconcilePullRequestReviewEvent(
     const transitioned = await stub.transitionFromWebhook({
       workItemId: workItem.id,
       toStatus: "changes_requested",
-      reason: `${providerLabel} PR #${message.prNumber} review requested changes by @${message.authorLogin}`,
+      reason: `${providerLabel} ${prLabel} review requested changes by @${message.authorLogin}`,
       incrementFixRound: true,
     });
     return {
@@ -704,9 +719,7 @@ async function reconcilePullRequestReviewEvent(
   }
 
   if (reviewState === "approved") {
-    const canApproveAsHuman = matchedActor
-      ? matchedActor.role === "human"
-      : !message.authorLogin.endsWith("[bot]");
+    const canApproveAsHuman = matchedActor ? matchedActor.role === "human" : !isBotAuthor(message);
     let currentStatus = workItem.status;
 
     if (canApproveAsHuman) {
@@ -723,7 +736,7 @@ async function reconcilePullRequestReviewEvent(
           actorId: matchedActor?.id ?? `${message.provider}:${message.authorLogin}`,
           actorRole: "human",
           decision: "approved",
-          decisionNote: `Approved via ${providerLabel} PR #${message.prNumber} review by @${message.authorLogin}`,
+          decisionNote: `Approved via ${providerLabel} ${prLabel} review by @${message.authorLogin}`,
         });
         currentStatus = decided.status;
       }
@@ -761,6 +774,14 @@ async function reconcileIssueCommentEvent(
   repo: ProjectRepositoryRecord,
   message: Extract<VcsQueueMessage, { kind: "issue_comment_event" }>
 ): Promise<ReconcileResult> {
+  if (isTrackingCommentBody(message.body)) {
+    return {
+      handled: false,
+      reason: "ignored_tracking_comment",
+      prNumber: message.prNumber,
+    };
+  }
+
   const link = await findPrLinkByNumber(env.DB, repo.id, message.prNumber);
   if (!link) {
     return {
@@ -826,7 +847,7 @@ export async function reconcileVcsEvent(
   options?: ReconcileOptions
 ): Promise<ReconcileResult> {
   const integration = await getResolvedProjectVcsConfig(env, message.projectId, {
-    decrypt: ["privateKeyPem"],
+    decrypt: ["privateKeyPem", "accessToken"],
   });
   if (!integration.enabled || integration.provider !== message.provider) {
     return {
@@ -864,20 +885,27 @@ export async function reconcileVcsEvent(
           ? (integration.config.defaultInstallationId ?? 0)
           : 0;
 
-  let client: VcsClient | null = null;
-  if (options?.vcsClient) {
-    client = options.vcsClient;
-  } else if (installationId <= 0) {
+  const client = options?.vcsClient
+    ? options.vcsClient
+    : createOptionalClient({
+        integration,
+        options,
+        allowLocalHttp: env.DEV_BYPASS_AUTH === "true",
+        installationId,
+      });
+
+  if (
+    !options?.vcsClient &&
+    !client &&
+    integration.provider === "github" &&
+    installationId <= 0 &&
+    !integration.secrets.accessToken &&
+    Boolean(integration.config.appId && integration.secrets.privateKeyPem)
+  ) {
     logWarn("vcs_reconcile_missing_installation_id", {
       projectId: message.projectId,
       provider: message.provider,
       repoId: repo.id,
-    });
-  } else {
-    client = createOptionalClient({
-      integration,
-      options,
-      allowLocalHttp: env.DEV_BYPASS_AUTH === "true",
     });
   }
 
