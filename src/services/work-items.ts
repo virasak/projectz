@@ -6,6 +6,7 @@ import { fenceUntrustedGitHubText, truncateToTokenBudget } from "../domain/fenci
 import {
   ActiveVcsProviderIdSchema,
   ActorRowSchema,
+  ActorScopeSchema,
   ApprovalGateRowSchema,
   CheckpointRowSchema,
   DEFAULT_WORK_ITEM_BUDGET,
@@ -25,6 +26,7 @@ import {
 import type {
   ActorRecord,
   ActorRole,
+  ActorScope,
   AgentCheckpoint,
   ApprovalGateRecord,
   ProjectEventRecord,
@@ -42,6 +44,7 @@ import type {
 } from "../domain/types";
 import { generateUlid } from "../domain/ulid";
 import { DomainError } from "../lib/errors";
+import { parseJsonWithSchema } from "../lib/json";
 import { buildWorkItemPermalink } from "../lib/urls";
 import { isActiveVcsProviderId } from "../vcs/registry";
 import type { ActiveVcsProviderId } from "../vcs/types";
@@ -87,20 +90,6 @@ export function createEmptyStatusCounts(): Record<WorkItemStatus, number> {
     quarantined: 0,
     canceled: 0,
   };
-}
-
-function parseJsonWithSchema<T>(raw: string, schema: z.ZodType<T>, label: string): T {
-  let decoded: unknown;
-  try {
-    decoded = JSON.parse(raw);
-  } catch {
-    throw new DomainError("BAD_REQUEST", `Invalid JSON stored in ${label}`);
-  }
-  const parsed = schema.safeParse(decoded);
-  if (!parsed.success) {
-    throw new DomainError("BAD_REQUEST", `Invalid schema stored in ${label}`);
-  }
-  return parsed.data;
 }
 
 export function mapProjectRow(rawRow: unknown): ProjectRecord {
@@ -195,7 +184,11 @@ export function mapActorRow(rawRow: unknown): ActorRecord {
     id: row.id,
     displayName: row.display_name,
     role: row.role,
-    scopes: parseJsonWithSchema(row.scopes_json, StringArraySchema, "actors.scopes_json"),
+    scopes: parseJsonWithSchema(
+      row.scopes_json,
+      z.array(ActorScopeSchema),
+      "actors.scopes_json"
+    ),
     isActive: row.is_active === 1,
     createdAt: row.created_at,
   };
@@ -586,7 +579,7 @@ export async function createActor(
     id?: string;
     displayName: string;
     role: ActorRole;
-    scopes: string[];
+    scopes: ActorScope[];
   }
 ): Promise<{ actor: ActorRecord; token: string }> {
   const id = input.id ?? generateUlid();

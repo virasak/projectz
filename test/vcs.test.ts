@@ -41,7 +41,7 @@ import {
   signGitHubAppJwt,
   validateGitHubApiBaseUrl,
 } from "../src/vcs/providers/github/auth";
-import { GitHubApiError, GitHubClient } from "../src/vcs/providers/github/client";
+import { type GitHubApiError, GitHubClient } from "../src/vcs/providers/github/client";
 import { verifyAndParseGitHubWebhook } from "../src/vcs/providers/github/webhook";
 import { GitLabApiError, GitLabClient } from "../src/vcs/providers/gitlab/client";
 import { verifyAndParseGitLabWebhook } from "../src/vcs/providers/gitlab/webhook";

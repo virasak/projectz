@@ -714,9 +714,8 @@ export function TicketDetailView({
                   {item.acceptanceCriteria.length === 0 ? (
                     <p className="field-hint">No acceptance criteria specified.</p>
                   ) : packet ? (
-                    <div
+                    <section
                       tabIndex={0}
-                      role="region"
                       aria-labelledby={criteriaCaptionId}
                       className="table-wrapper"
                     >
@@ -754,7 +753,7 @@ export function TicketDetailView({
                           })}
                         </tbody>
                       </table>
-                    </div>
+                    </section>
                   ) : (
                     <ul className="ticket-criteria-list">
                       {item.acceptanceCriteria.map((criterion, idx) => (
@@ -796,9 +795,8 @@ export function TicketDetailView({
                     ) : null}
                   </div>
 
-                  <div
+                  <section
                     tabIndex={0}
-                    role="region"
                     aria-labelledby={commandsCaptionId}
                     className="table-wrapper"
                   >
@@ -835,7 +833,7 @@ export function TicketDetailView({
                         })}
                       </tbody>
                     </table>
-                  </div>
+                  </section>
 
                   {packet.filesChanged.length > 0 ? (
                     <div>

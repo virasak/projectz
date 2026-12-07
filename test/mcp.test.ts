@@ -1,5 +1,5 @@
 import { createExecutionContext, env, SELF, waitOnExecutionContext } from "cloudflare:test";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createApp } from "../src/api/routes";
 import {
@@ -54,6 +54,10 @@ async function callMcpTool<T>(
 describe("Remote MCP server (/mcp)", () => {
   beforeEach(async () => {
     await applyTestMigrations();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it("initializes, lists all 18 tools, enforces Bearer auth scopes, and executes core tools", async () => {
@@ -593,6 +597,61 @@ describe("Remote MCP server (/mcp)", () => {
       .parse(relJsonPayload);
     const relTaskCtx = McpTaskContextOutputSchema.parse(relParsed.result.structuredContent);
     expect(relTaskCtx.workItem.permalink).toBe("/tickets/CORE-1");
+    await waitOnExecutionContext(execCtx);
+  });
+
+  it("redacts unexpected internal errors returned by MCP tools", async () => {
+    const project = await seedProject({ key: "REDACT", name: "MCP Redaction Test" });
+    vi.spyOn(env.DB, "prepare").mockImplementationOnce(() => {
+      throw new Error("secret database connection string leaked");
+    });
+
+    const app = createApp();
+    const execCtx = createExecutionContext();
+    const res = await app.fetch(
+      new Request("https://example.com/mcp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 901,
+          method: "tools/call",
+          params: {
+            name: "list_ready_tasks",
+            arguments: { projectId: project.id },
+          },
+        }),
+      }),
+      env,
+      execCtx
+    );
+    expect(res.status).toBe(200);
+    const contentType = res.headers.get("Content-Type") ?? "";
+    const rawText = await res.text();
+    let jsonPayload: unknown;
+    if (contentType.includes("text/event-stream")) {
+      const dataLines: string[] = [];
+      for (const line of rawText.split(/\r?\n/)) {
+        if (line.startsWith("data:")) {
+          dataLines.push(line.slice(5).trimStart());
+        } else if (line.trim() === "" && dataLines.length > 0) {
+          break;
+        }
+      }
+      jsonPayload = JSON.parse(dataLines.join("\n"));
+    } else {
+      jsonPayload = JSON.parse(rawText);
+    }
+
+    const parsed = z.object({ result: ToolCallResultSchema }).parse(jsonPayload);
+    expect(parsed.result.isError).toBe(true);
+    const errorText = parsed.result.content[0]?.text ?? "";
+    expect(errorText).toContain("INTERNAL_ERROR");
+    expect(errorText).toContain("Internal server error");
+    expect(errorText).not.toContain("secret database connection string leaked");
     await waitOnExecutionContext(execCtx);
   });
 });

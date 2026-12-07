@@ -6,7 +6,7 @@ import { clearCfAccessJwksCache } from "../src/auth/cf-access";
 import { VcsProviderMetadataSchema } from "../src/domain/schemas";
 import { generateUlid } from "../src/domain/ulid";
 import { buildWorkItemPermalink } from "../src/lib/urls";
-import { applyTestMigrations, parseJsonResponse } from "./helpers";
+import { applyTestMigrations, parseJsonResponse, seedActor } from "./helpers";
 
 function base64UrlEncode(data: Uint8Array): string {
   let binary = "";
@@ -1014,6 +1014,48 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
       })
     );
     expect(missingBody.error.code).toBe("NOT_FOUND");
+  });
+
+  it("rejects invalid actor scopes on creation and returns 401 when stored actor scopes are invalid", async () => {
+    const invalidCreateRes = await SELF.fetch("https://example.com/api/v1/actors", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        displayName: "Bad Scope Actor",
+        role: "builder_agent",
+        scopes: ["tasks:unknown"],
+      }),
+    });
+    expect(invalidCreateRes.status).toBe(400);
+    const invalidCreateBody = await parseJsonResponse(
+      invalidCreateRes,
+      z.object({ error: z.object({ code: z.literal("BAD_REQUEST") }) })
+    );
+    expect(invalidCreateBody.error.code).toBe("BAD_REQUEST");
+
+    const seeded = await seedActor({
+      displayName: "Corrupt Scope Actor",
+      role: "builder_agent",
+      scopes: ["tasks:read"],
+    });
+
+    await env.DB.prepare("UPDATE actors SET scopes_json = ? WHERE id = ?")
+      .bind("{not-valid-json", seeded.actor.id)
+      .run();
+
+    const corruptJsonRes = await SELF.fetch("https://example.com/api/v1/me", {
+      headers: { Authorization: `Bearer ${seeded.token}` },
+    });
+    expect(corruptJsonRes.status).toBe(401);
+
+    await env.DB.prepare("UPDATE actors SET scopes_json = ? WHERE id = ?")
+      .bind(JSON.stringify(["tasks:unknown"]), seeded.actor.id)
+      .run();
+
+    const unknownScopeRes = await SELF.fetch("https://example.com/api/v1/me", {
+      headers: { Authorization: `Bearer ${seeded.token}` },
+    });
+    expect(unknownScopeRes.status).toBe(401);
   });
 
   it("supports repository PATCH and DELETE (clearing work_items.target_repo_id)", async () => {

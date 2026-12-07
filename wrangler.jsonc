@@ -20,6 +20,7 @@
       "binding": "DB",
       "database_name": "agent-pm-db",
       "database_id": "c94aa889-7d59-4894-9fc0-15555a29bb37",
+      "preview_database_id": "61f87a72-5686-4b2e-a647-aaca6b2de3e3",
       "migrations_dir": "migrations"
     }
   ],
@@ -78,8 +79,8 @@
     "d1_databases": [
       {
         "binding": "DB",
-        "database_name": "agent-pm-db",
-        "database_id": "c94aa889-7d59-4894-9fc0-15555a29bb37",
+        "database_name": "agent-pm-db-preview",
+        "database_id": "61f87a72-5686-4b2e-a647-aaca6b2de3e3",
         "migrations_dir": "migrations"
       }
     ],
@@ -94,12 +95,12 @@
     "r2_buckets": [
       {
         "binding": "ARTIFACTS_BUCKET",
-        "bucket_name": "agent-pm-artifacts"
+        "bucket_name": "agent-pm-artifacts-preview"
       }
     ],
     "queues": {
       "producers": [
-        { "binding": "VCS_EVENTS_QUEUE", "queue": "github-events-q" }
+        { "binding": "VCS_EVENTS_QUEUE", "queue": "github-events-q-preview" }
       ]
     },
     "workflows": [
@@ -110,7 +111,7 @@
       }
     ],
     "vars": {
-      "APP_BASE_URL": "https://projectz.virasak.com"
+      "APP_BASE_URL": ""
     }
   }
 }

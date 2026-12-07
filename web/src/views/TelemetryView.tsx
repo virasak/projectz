@@ -95,9 +95,8 @@ export function TelemetryView({
       </div>
 
       <div className="telemetry-stack">
-        <div
+        <section
           tabIndex={0}
-          role="region"
           aria-labelledby={rolesCaptionId}
           className="table-wrapper"
         >
@@ -130,11 +129,10 @@ export function TelemetryView({
               ))}
             </tbody>
           </table>
-        </div>
+        </section>
 
-        <div
+        <section
           tabIndex={0}
-          role="region"
           aria-labelledby={budgetCaptionId}
           className="table-wrapper"
         >
@@ -193,7 +191,7 @@ export function TelemetryView({
               ))}
             </tbody>
           </table>
-        </div>
+        </section>
       </div>
     </section>
   );

@@ -45,6 +45,7 @@ import type {
 } from "../domain/types";
 import { generateUlid } from "../domain/ulid";
 import { DomainError } from "../lib/errors";
+import { parseJsonWithSchema } from "../lib/json";
 import { dispatchOptionalWebhook } from "../services/alerts";
 import {
   putImmutableJsonArtifact,
@@ -342,11 +343,15 @@ function clampTtlSeconds(ttlSeconds: number | undefined): number {
 }
 
 function parseBudget(budgetJson: string): WorkItemBudget {
-  return WorkItemBudgetSchema.parse(JSON.parse(budgetJson));
+  return parseJsonWithSchema(budgetJson, WorkItemBudgetSchema, "work_item_state.budget_json");
 }
 
 function parseGlobs(globsJson: string): string[] {
-  return StringArraySchema.parse(JSON.parse(globsJson));
+  return parseJsonWithSchema(
+    globsJson,
+    StringArraySchema,
+    "work_item_state.trust_boundary_globs_json"
+  );
 }
 
 function parseExternalWait(rawJson: string | null | undefined): ExternalWaitInfo | null {

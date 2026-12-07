@@ -1,220 +1,72 @@
-import type { ActiveVcsProviderId } from "../vcs/types";
+import type {
+  ActiveVcsProviderId,
+  ActorRole,
+  ActorScope,
+  AgentCheckpoint,
+  ApprovalGateRecord,
+  AuthenticatedActor,
+  ExternalWaitInfo,
+  GateStatus,
+  GateType,
+  GitHubProjectConfig,
+  ProjectEventRecord,
+  ProjectRecord,
+  ProjectRepositoryRecord,
+  ProjectVcsSettingsView,
+  PullRequestLinkRecord,
+  RequiredScope,
+  ReviewFinding,
+  ReviewGateVerdict,
+  ReviewSeverity,
+  ReviewVerdict,
+  ReviewVerdictRecord,
+  RoleMessageRecord,
+  RoleMessageStatus,
+  UpdateProjectVcsSettingsInput,
+  VcsProviderId,
+  VcsProviderMetadata,
+  VerificationPacket,
+  WorkItemBudget,
+  WorkItemMediaRecord,
+  WorkItemRecord,
+  WorkItemStatus,
+  WorkItemType,
+} from "./schemas";
 
-export type WorkItemStatus =
-  | "backlog"
-  | "ready"
-  | "leased"
-  | "in_progress"
-  | "awaiting_external"
-  | "in_review"
-  | "changes_requested"
-  | "awaiting_human_approval"
-  | "blocked"
-  | "done"
-  | "quarantined"
-  | "canceled";
-
-export type WorkItemType = "epic" | "feature" | "bug" | "chore" | "spike";
-
-export type ActorRole =
-  | "human"
-  | "builder_agent"
-  | "reviewer_agent"
-  | "triage_agent"
-  | "system";
-
-export type GateType =
-  | "trust_boundary"
-  | "budget_override"
-  | "production_action"
-  | "pr_merge";
-
-export type GateStatus = "pending" | "approved" | "rejected";
-
-export type ReviewVerdict = "approved" | "changes_requested" | "comment";
-
-export type ReviewSeverity = "info" | "warning" | "error" | "critical";
-
-export interface WorkItemBudget {
-  maxAttempts: number;
-  maxFixRounds: number;
-  maxAgentTurns: number;
-  maxCostUsd: number;
-}
-
-export interface AgentCheckpoint {
-  id: string;
-  workItemId: string;
-  fencingToken: number;
-  actorId: string;
-  summary: string;
-  decisions: string[];
-  filesTouched: string[];
-  gitBranch: string | null;
-  gitHeadSha: string | null;
-  nextStep: string;
-  turnsUsedDelta: number;
-  costUsdDelta: number;
-  artifactR2Key: string | null;
-  createdAt: string;
-}
-
-export interface VerificationPacket {
-  workItemId: string;
-  itemKey: string;
-  actorId: string;
-  fencingToken: number;
-  summary: string;
-  testsRun: Array<{
-    command: string;
-    passed: boolean;
-    outputSummary?: string;
-  }>;
-  filesChanged: string[];
-  diffSummary?: string;
-  artifacts?: Array<{
-    label: string;
-    r2Key: string;
-  }>;
-  createdAt: string;
-}
-
-export type ReviewGateVerdict = "pass" | "block" | "error";
-
-export type RoleMessageStatus = "unread" | "seen" | "archived";
-
-export interface ExternalWaitInfo {
-  externalRef: string;
-  checkCommand: string;
-  remainingWork: string;
-  gitHeadSha: string | null;
-  pausedAt: string;
-  actorId: string;
-}
-
-export interface ReviewVerdictRecord {
-  id: string;
-  workItemId: string;
-  actorId: string;
-  focus: string;
-  isAdvisory: boolean;
-  verdict: ReviewGateVerdict;
-  reviewedSha: string;
-  baseSha: string | null;
-  frozenDefaultSha: string | null;
-  provider: string | null;
-  model: string | null;
-  summary: string;
-  errorMessage: string | null;
-  createdAt: string;
-}
-
-export interface WorkItemMediaRecord {
-  id: string;
-  workItemId: string;
-  actorId: string;
-  label: string;
-  pairGroup: string | null;
-  pairRole: "before" | "after" | null;
-  r2Key: string;
-  url: string;
-  contentType: string;
-  byteSize: number;
-  sha256: string;
-  createdAt: string;
-}
-
-export interface ProjectEventRecord {
-  projectId: string;
-  seq: number;
-  lane: string | null;
-  source: string;
-  workItemId: string | null;
-  eventType: string;
-  eventLine: string;
-  payload: Record<string, unknown>;
-  createdAt: string;
-}
-
-export interface RoleMessageRecord {
-  id: string;
-  projectId: string;
-  fromRole: string;
-  toRole: string;
-  lane: string | null;
-  workItemId: string | null;
-  subject: string;
-  body: string;
-  status: RoleMessageStatus;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface ReviewFinding {
-  id: string;
-  workItemId: string;
-  actorId: string;
-  verdict: ReviewVerdict;
-  verdictId?: string | null;
-  ruleName?: string | null;
-  filePath: string | null;
-  lineNumber: number | null;
-  severity: ReviewSeverity;
-  body: string;
-  isResolved: boolean;
-  createdAt: string;
-}
-
-export interface ProjectRecord {
-  id: string;
-  key: string;
-  name: string;
-  description: string;
-  defaultBudget: WorkItemBudget;
-  trustBoundaryGlobs: string[];
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface ProjectRepositoryRecord {
-  id: string;
-  projectId: string;
-  provider: ActiveVcsProviderId;
-  owner: string;
-  repo: string;
-  defaultBranch: string;
-  installationId: number;
-  autoMergeEnabled: boolean;
-}
-
-export interface WorkItemRecord {
-  id: string;
-  projectId: string;
-  itemKey: string;
-  parentId: string | null;
-  type: WorkItemType;
-  title: string;
-  specMarkdown: string;
-  acceptanceCriteria: string[];
-  status: WorkItemStatus;
-  priority: number;
-  targetRepoId: string | null;
-  labels: string[];
-  lane: string | null;
-  isBrief: boolean;
-  externalWait: ExternalWaitInfo | null;
-  budget: WorkItemBudget;
-  attemptsUsed: number;
-  fixRoundsUsed: number;
-  turnsUsed: number;
-  costUsdUsed: number;
-  activeLeaseActorId: string | null;
-  activeFencingToken: number;
-  leaseExpiresAt: string | null;
-  createdBy: string;
-  createdAt: string;
-  updatedAt: string;
-}
+export type {
+  ActiveVcsProviderId,
+  ActorRole,
+  ActorScope,
+  AgentCheckpoint,
+  ApprovalGateRecord,
+  AuthenticatedActor,
+  ExternalWaitInfo,
+  GateStatus,
+  GateType,
+  GitHubProjectConfig,
+  ProjectEventRecord,
+  ProjectRecord,
+  ProjectRepositoryRecord,
+  ProjectVcsSettingsView,
+  PullRequestLinkRecord,
+  RequiredScope,
+  ReviewFinding,
+  ReviewGateVerdict,
+  ReviewSeverity,
+  ReviewVerdict,
+  ReviewVerdictRecord,
+  RoleMessageRecord,
+  RoleMessageStatus,
+  UpdateProjectVcsSettingsInput,
+  VcsProviderId,
+  VcsProviderMetadata,
+  VerificationPacket,
+  WorkItemBudget,
+  WorkItemMediaRecord,
+  WorkItemRecord,
+  WorkItemStatus,
+  WorkItemType,
+};
 
 export interface BootReport {
   projectId: string;
@@ -231,48 +83,13 @@ export interface BootReport {
   unreadMessages: RoleMessageRecord[];
 }
 
-export interface PullRequestLinkRecord {
-  id: string;
-  workItemId: string;
-  repoId: string;
-  prNumber: number;
-  prUrl: string;
-  branchName: string;
-  headSha: string;
-  prState: "open" | "closed" | "merged";
-  ciStatus: "pending" | "success" | "failure";
-  verificationR2Key: string | null;
-  lastSyncedAt: string;
-}
-
-export interface ApprovalGateRecord {
-  id: string;
-  workItemId: string;
-  gateType: GateType;
-  reason: string;
-  requestedBy: string;
-  status: GateStatus;
-  decidedBy: string | null;
-  decisionNote: string | null;
-  createdAt: string;
-  decidedAt: string | null;
-}
-
 export interface ActorRecord {
   id: string;
   displayName: string;
   role: ActorRole;
-  scopes: string[];
+  scopes: ActorScope[];
   isActive: boolean;
   createdAt: string;
-}
-
-export interface AuthenticatedActor {
-  id: string;
-  displayName: string;
-  role: ActorRole;
-  scopes: string[];
-  authSource: "bearer" | "cf_access" | "dev_bypass";
 }
 
 export type BoardEvent =

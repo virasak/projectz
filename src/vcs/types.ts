@@ -42,6 +42,46 @@ export interface GiteaProjectConfig {
   mergeMethod: VcsMergeMethod;
 }
 
+export interface GiteaResolvedProjectVcsConfig {
+  projectId: string;
+  provider: "gitea" | "forgejo";
+  enabled: boolean;
+  config: GiteaProjectConfig;
+  secrets: {
+    accessToken: string | null;
+    webhookSecret: string | null;
+  };
+  updatedAt: string | null;
+}
+
+export interface ResolvedProjectVcsConfigMap {
+  github: {
+    projectId: string;
+    provider: "github";
+    enabled: boolean;
+    config: GitHubProjectConfig;
+    secrets: {
+      privateKeyPem: string | null;
+      accessToken: string | null;
+      webhookSecret: string | null;
+    };
+    updatedAt: string | null;
+  };
+  gitlab: {
+    projectId: string;
+    provider: "gitlab";
+    enabled: boolean;
+    config: GitLabProjectConfig;
+    secrets: {
+      accessToken: string | null;
+      webhookSecret: string | null;
+    };
+    updatedAt: string | null;
+  };
+  gitea: GiteaResolvedProjectVcsConfig;
+  forgejo: GiteaResolvedProjectVcsConfig;
+}
+
 export type ResolvedProjectVcsConfig =
   | {
       projectId: string;
@@ -49,40 +89,9 @@ export type ResolvedProjectVcsConfig =
       enabled: false;
       updatedAt: string | null;
     }
-  | {
-      projectId: string;
-      provider: "github";
-      enabled: boolean;
-      config: GitHubProjectConfig;
-      secrets: {
-        privateKeyPem: string | null;
-        accessToken: string | null;
-        webhookSecret: string | null;
-      };
-      updatedAt: string | null;
-    }
-  | {
-      projectId: string;
-      provider: "gitlab";
-      enabled: boolean;
-      config: GitLabProjectConfig;
-      secrets: {
-        accessToken: string | null;
-        webhookSecret: string | null;
-      };
-      updatedAt: string | null;
-    }
-  | {
-      projectId: string;
-      provider: "gitea" | "forgejo";
-      enabled: boolean;
-      config: GiteaProjectConfig;
-      secrets: {
-        accessToken: string | null;
-        webhookSecret: string | null;
-      };
-      updatedAt: string | null;
-    };
+  | ResolvedProjectVcsConfigMap["github"]
+  | ResolvedProjectVcsConfigMap["gitlab"]
+  | GiteaResolvedProjectVcsConfig;
 
 export type ProjectVcsSettingsView =
   | {
@@ -220,10 +229,10 @@ export interface VcsProviderAdapter<
     request: Request;
     rawBody: ArrayBuffer;
     projectId: string;
-    integration: Extract<ResolvedProjectVcsConfig, { provider: TProvider }>;
+    integration: ResolvedProjectVcsConfigMap[TProvider];
   }): Promise<VcsWebhookVerifyResult>;
   createClient(opts: {
-    integration: Extract<ResolvedProjectVcsConfig, { provider: TProvider }>;
+    integration: ResolvedProjectVcsConfigMap[TProvider];
     fetchImpl?: typeof fetch;
     allowLocalHttp?: boolean;
     installationId?: number;

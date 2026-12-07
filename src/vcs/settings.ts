@@ -15,7 +15,7 @@ import {
   validateGitHubPrivateKeyPem,
 } from "./providers/github/auth";
 import { DEFAULT_GITLAB_API_BASE_URL, validateGitLabApiBaseUrl } from "./providers/gitlab/auth";
-import { getVcsProviderAdapter } from "./registry";
+import { createVcsClient } from "./registry";
 import type {
   ActiveVcsProviderId,
   GitHubProjectConfig,
@@ -478,11 +478,7 @@ export async function testProjectVcsConnection(
   if (integration.provider === "none") {
     throw new DomainError("BAD_REQUEST", "No active VCS provider is configured for this project");
   }
-  const adapter = getVcsProviderAdapter(integration.provider);
-  if (!adapter) {
-    throw new DomainError("BAD_REQUEST", `Unsupported VCS provider '${integration.provider}'`);
-  }
-  const client = adapter.createClient({
+  const client = createVcsClient({
     integration,
     fetchImpl: options?.fetchImpl,
     allowLocalHttp: env.DEV_BYPASS_AUTH === "true",

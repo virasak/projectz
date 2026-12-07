@@ -1,4 +1,4 @@
-import { WorkflowEntrypoint, WorkflowStep } from "cloudflare:workers";
+import { WorkflowEntrypoint, type WorkflowStep } from "cloudflare:workers";
 import type { WorkflowEvent } from "cloudflare:workers";
 import { VcsQueueMessageSchema } from "../domain/schemas";
 import type { VcsQueueMessage } from "../domain/types";

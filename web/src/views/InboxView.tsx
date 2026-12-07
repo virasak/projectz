@@ -60,7 +60,7 @@ export function InboxView({
   }, [inbox.pendingGates, inbox.quarantinedItems]);
 
   useEffect(() => {
-    if (uniqueItemIds.length === 0) {
+    if (refreshNonce < 0 || uniqueItemIds.length === 0) {
       setDetailsById({});
       setPacketsById({});
       return;
@@ -360,9 +360,8 @@ export function InboxView({
                     ) : null}
                   </div>
 
-                  <div
+                  <section
                     tabIndex={0}
-                    role="region"
                     aria-labelledby={commandsCaptionId}
                     className="table-wrapper"
                   >
@@ -399,14 +398,13 @@ export function InboxView({
                         })}
                       </tbody>
                     </table>
-                  </div>
+                  </section>
                 </>
               ) : null}
 
               {detail && detail.workItem.acceptanceCriteria.length > 0 ? (
-                <div
+                <section
                   tabIndex={0}
-                  role="region"
                   aria-labelledby={criteriaCaptionId}
                   className="table-wrapper"
                 >
@@ -452,7 +450,7 @@ export function InboxView({
                       })}
                     </tbody>
                   </table>
-                </div>
+                </section>
               ) : null}
 
               {detail && detail.reviewFindings.length > 0 ? (

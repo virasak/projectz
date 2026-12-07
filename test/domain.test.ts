@@ -5,6 +5,12 @@ import { computeDagMetrics, wouldCreateCycle } from "../src/domain/dag";
 import { fenceUntrustedGitHubText, truncateToTokenBudget } from "../src/domain/fencing";
 import { matchGlob, matchesTrustBoundary } from "../src/domain/glob";
 import {
+  AuthenticatedActorSchema,
+  BOARD_EVENT_KINDS,
+  BoardEventKindSchema,
+  WorkItemRecordSchema,
+} from "../src/domain/schemas";
+import {
   WORK_ITEM_STATUS_META,
   checkBudgetBreach,
   checkBudgetWarning,
@@ -25,7 +31,10 @@ import {
 } from "../src/domain/state-machine";
 import type { WorkItemBudget, WorkItemStatus } from "../src/domain/types";
 import { generateUlid } from "../src/domain/ulid";
+import { DomainError } from "../src/lib/errors";
+import { parseJsonWithSchema } from "../src/lib/json";
 import { buildWorkItemPermalink } from "../src/lib/urls";
+import { z } from "zod";
 
 const DEFAULT_BUDGET: WorkItemBudget = {
   maxAttempts: 3,
@@ -1401,5 +1410,136 @@ describe("workItemMachine @xstate/graph model-based properties", () => {
     // Orthogonal budgetHealth warning and breached states reachable
     expect(readyPaths.some((p) => getBudgetHealth(p.state) === "warning")).toBe(true);
     expect(readyPaths.some((p) => getBudgetHealth(p.state) === "breached")).toBe(true);
+  });
+
+  it("validates persisted snapshots and defaults legacy externalWait and lastBlockedReviewSha fields", () => {
+    const legacySnapshot = JSON.stringify({
+      value: { running: { lifecycle: "ready", budgetHealth: "within_budget" } },
+      context: {
+        workItemId: "wi-legacy",
+        projectId: "proj-1",
+        itemKey: "CORE-99",
+        type: "feature",
+        budget: DEFAULT_BUDGET,
+        attemptsUsed: 0,
+        fixRoundsUsed: 0,
+        turnsUsed: 0,
+        costUsdUsed: 0,
+        activeLeaseActorId: null,
+        activeFencingToken: 0,
+        leaseExpiresAt: null,
+        lastBuilderActorId: null,
+        trustBoundaryGlobs: [],
+        initialStatus: "ready",
+        lastTransitionReason: null,
+      },
+    });
+
+    const reconciled = reconcilePersistedSnapshot(legacySnapshot, {
+      leaseExpiresAt: 42_000,
+    });
+    expect(getWorkItemStatus(reconciled)).toBe("ready");
+    expect(reconciled.context.leaseExpiresAt).toBe(42_000);
+    expect(reconciled.context.externalWait).toBeNull();
+    expect(reconciled.context.lastBlockedReviewSha).toBeNull();
+
+    expect(() => reconcilePersistedSnapshot("{bad-json", { leaseExpiresAt: null })).toThrow(
+      "Invalid persisted work item snapshot"
+    );
+
+    const invalidContextSnapshot = JSON.stringify({
+      value: { running: { lifecycle: "ready", budgetHealth: "within_budget" } },
+      context: {
+        workItemId: "wi-bad",
+        type: "invalid_type",
+      },
+    });
+    expect(() =>
+      reconcilePersistedSnapshot(invalidContextSnapshot, { leaseExpiresAt: null })
+    ).toThrow("Invalid persisted work item snapshot");
+  });
+
+  it("parses JSON with schema validation and throws typed DomainErrors on malformed input", () => {
+    const schema = z.object({ count: z.number().int() });
+    expect(parseJsonWithSchema('{"count":3}', schema, "test.payload")).toEqual({ count: 3 });
+
+    try {
+      parseJsonWithSchema("{broken", schema, "test.payload");
+      expect.unreachable("Expected DomainError for invalid JSON");
+    } catch (error) {
+      expect(error).toBeInstanceOf(DomainError);
+      if (error instanceof DomainError) {
+        expect(error.code).toBe("BAD_REQUEST");
+        expect(error.detailMessage).toBe("Invalid JSON stored in test.payload");
+      }
+    }
+
+    try {
+      parseJsonWithSchema('{"count":"bad"}', schema, "actors.scopes_json", "UNAUTHORIZED");
+      expect.unreachable("Expected DomainError for invalid schema");
+    } catch (error) {
+      expect(error).toBeInstanceOf(DomainError);
+      if (error instanceof DomainError) {
+        expect(error.code).toBe("UNAUTHORIZED");
+        expect(error.detailMessage).toBe("Invalid schema stored in actors.scopes_json");
+      }
+    }
+  });
+
+  it("validates BOARD_EVENT_KINDS, AuthenticatedActorSchema scopes, and WorkItemRecordSchema defaults", () => {
+    expect(new Set(BOARD_EVENT_KINDS).size).toBe(20);
+    for (const kind of BOARD_EVENT_KINDS) {
+      expect(BoardEventKindSchema.safeParse(kind).success).toBe(true);
+    }
+    expect(BoardEventKindSchema.safeParse("pong").success).toBe(false);
+    expect(BoardEventKindSchema.safeParse("unknown_event").success).toBe(false);
+
+    expect(
+      AuthenticatedActorSchema.safeParse({
+        id: "actor-1",
+        displayName: "Builder",
+        role: "builder_agent",
+        scopes: ["tasks:read", "tasks:write"],
+        authSource: "bearer",
+      }).success
+    ).toBe(true);
+    expect(
+      AuthenticatedActorSchema.safeParse({
+        id: "actor-1",
+        displayName: "Builder",
+        role: "builder_agent",
+        scopes: ["tasks:unknown"],
+        authSource: "bearer",
+      }).success
+    ).toBe(false);
+
+    const parsedLegacyItem = WorkItemRecordSchema.parse({
+      id: "wi-1",
+      projectId: "proj-1",
+      itemKey: "CORE-1",
+      parentId: null,
+      type: "feature",
+      title: "Legacy fixture",
+      specMarkdown: "Spec",
+      acceptanceCriteria: [],
+      status: "ready",
+      priority: 1,
+      targetRepoId: null,
+      labels: [],
+      budget: DEFAULT_BUDGET,
+      attemptsUsed: 0,
+      fixRoundsUsed: 0,
+      turnsUsed: 0,
+      costUsdUsed: 0,
+      activeLeaseActorId: null,
+      activeFencingToken: 0,
+      leaseExpiresAt: null,
+      createdBy: "human-1",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    expect(parsedLegacyItem.lane).toBeNull();
+    expect(parsedLegacyItem.isBrief).toBe(false);
+    expect(parsedLegacyItem.externalWait).toBeNull();
   });
 });

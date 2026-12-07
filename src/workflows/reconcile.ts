@@ -20,7 +20,7 @@ import { logInfo, logWarn } from "../lib/logger";
 import { getWorkItemById, mapActorRow, mapRepositoryRow, mapWorkItemRow } from "../services/work-items";
 import { isTrackingCommentBody } from "../vcs/comments";
 import { extractWorkItemKey } from "../vcs/parser";
-import { getVcsProviderAdapter } from "../vcs/registry";
+import { createVcsClient, getVcsProviderAdapter } from "../vcs/registry";
 import { getResolvedProjectVcsConfig } from "../vcs/settings";
 import type {
   ActiveVcsProviderId,
@@ -201,11 +201,7 @@ function createOptionalClient(params: {
   if (!params.integration.enabled) {
     return null;
   }
-  const adapter = getVcsProviderAdapter(params.integration.provider);
-  if (!adapter) {
-    return null;
-  }
-  return adapter.createClient({
+  return createVcsClient({
     integration: params.integration,
     fetchImpl: params.options?.fetchImpl,
     allowLocalHttp: params.allowLocalHttp,
@@ -900,7 +896,8 @@ export async function reconcileVcsEvent(
     integration.provider === "github" &&
     installationId <= 0 &&
     !integration.secrets.accessToken &&
-    Boolean(integration.config.appId && integration.secrets.privateKeyPem)
+    integration.config.appId &&
+    integration.secrets.privateKeyPem
   ) {
     logWarn("vcs_reconcile_missing_installation_id", {
       projectId: message.projectId,

@@ -39,7 +39,7 @@ import {
   McpUpdateWorkItemInputSchema,
   McpUpdateWorkItemOutputSchema,
 } from "../domain/schemas";
-import type { AuthenticatedActor, WorkItemRecord } from "../domain/types";
+import type { AuthenticatedActor, RequiredScope, WorkItemRecord } from "../domain/types";
 import { DomainError, parseDomainError } from "../lib/errors";
 import { logError } from "../lib/logger";
 import { buildWorkItemPermalink } from "../lib/urls";
@@ -85,7 +85,7 @@ function toWorkItemSummary(item: WorkItemRecord, env: { APP_BASE_URL?: string })
 
 async function executeMcpTool<TOutput extends object>(
   actor: AuthenticatedActor,
-  requiredScope: string,
+  requiredScope: RequiredScope,
   handler: () => Promise<TOutput>
 ) {
   try {
@@ -127,7 +127,7 @@ async function executeMcpTool<TOutput extends object>(
           text: JSON.stringify({
             error: {
               code: "INTERNAL_ERROR",
-              message: error instanceof Error ? error.message : "Unknown error",
+              message: "Internal server error",
             },
           }),
         },

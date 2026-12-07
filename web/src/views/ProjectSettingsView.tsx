@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -566,47 +567,47 @@ export function ProjectSettingsView({
     repoId: string;
     target: "confirm" | "remove";
   } | null>(null);
-  const latestVcsSettingsRef = useRef(vcsSettings);
-  latestVcsSettingsRef.current = vcsSettings;
-  const isInitialSyncRef = useRef(true);
+  const prevSyncKeyRef = useRef(serverSyncKey);
+  const prevProjectIdRef = useRef(project.id);
 
-  const resetFormForProvider = (
-    nextProvider: VcsProviderId,
-    latestSettings: ProjectVcsSettings
-  ) => {
-    const nextFields = getInitialProviderFields(nextProvider, latestSettings);
-    setProviderEnabled(nextFields.enabled);
-    setAppId(nextFields.appId);
-    setApiBaseUrl(nextFields.apiBaseUrl);
-    setDefaultInstallationId(nextFields.defaultInstallationId);
-    setMergeMethod(nextFields.mergeMethod);
-    setWebhookSecretInput("");
-    setShowWebhookSecret(false);
-    setClearWebhookSecret(false);
-    setAccessTokenInput("");
-    setShowAccessToken(false);
-    setClearAccessToken(false);
-    setPrivateKeyInput("");
-    setClearPrivateKey(false);
-    setApiBaseUrlTouched(false);
-    setDefaultInstallTouched(false);
-    setVcsError(null);
-    setTestResult(null);
-  };
+  const resetFormForProvider = useCallback(
+    (nextProvider: VcsProviderId, latestSettings: ProjectVcsSettings) => {
+      const nextFields = getInitialProviderFields(nextProvider, latestSettings);
+      setProviderEnabled(nextFields.enabled);
+      setAppId(nextFields.appId);
+      setApiBaseUrl(nextFields.apiBaseUrl);
+      setDefaultInstallationId(nextFields.defaultInstallationId);
+      setMergeMethod(nextFields.mergeMethod);
+      setWebhookSecretInput("");
+      setShowWebhookSecret(false);
+      setClearWebhookSecret(false);
+      setAccessTokenInput("");
+      setShowAccessToken(false);
+      setClearAccessToken(false);
+      setPrivateKeyInput("");
+      setClearPrivateKey(false);
+      setApiBaseUrlTouched(false);
+      setDefaultInstallTouched(false);
+      setVcsError(null);
+      setTestResult(null);
+    },
+    []
+  );
 
   useEffect(() => {
-    const latest = latestVcsSettingsRef.current;
-    if (isInitialSyncRef.current) {
-      isInitialSyncRef.current = false;
-      if (initialSelectedProvider !== undefined && initialSelectedProvider !== latest.provider) {
-        return;
-      }
+    if (prevSyncKeyRef.current === serverSyncKey) {
+      return;
     }
-    setSelectedProvider(latest.provider);
-    resetFormForProvider(latest.provider, latest);
-  }, [serverSyncKey, initialSelectedProvider]);
+    prevSyncKeyRef.current = serverSyncKey;
+    setSelectedProvider(vcsSettings.provider);
+    resetFormForProvider(vcsSettings.provider, vcsSettings);
+  }, [serverSyncKey, vcsSettings, resetFormForProvider]);
 
   useEffect(() => {
+    if (prevProjectIdRef.current === project.id) {
+      return;
+    }
+    prevProjectIdRef.current = project.id;
     pendingRepoFocusRef.current = null;
     setConfirmRemoveRepoId(null);
     setRepoError(null);
@@ -615,8 +616,8 @@ export function ProjectSettingsView({
     setCopyState("idle");
     setGeneratedWebhookSecret(null);
     setRepoProviderTouched(false);
-    setRepoProvider(resolveDefaultRepoProvider(selectedProvider, latestVcsSettingsRef.current));
-  }, [project.id]);
+    setRepoProvider(resolveDefaultRepoProvider(vcsSettings.provider, vcsSettings));
+  }, [project.id, vcsSettings]);
 
   useEffect(() => {
     if (!repoProviderTouched) {
@@ -1467,9 +1468,8 @@ export function ProjectSettingsView({
               and work items.
             </p>
           ) : (
-            <div
+            <section
               tabIndex={0}
-              role="region"
               aria-labelledby={reposCaptionId}
               className="table-wrapper"
             >
@@ -1589,7 +1589,7 @@ export function ProjectSettingsView({
                   })}
                 </tbody>
               </table>
-            </div>
+            </section>
           )}
 
           <div className="settings-subsection">

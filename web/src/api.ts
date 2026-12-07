@@ -1,428 +1,160 @@
 import { z } from "zod";
+import {
+  ActiveVcsProviderIdSchema,
+  ActorRoleSchema,
+  ActorScopeSchema,
+  AgentCheckpointSchema,
+  ApprovalGateRecordSchema,
+  AuthenticatedActorSchema,
+  BOARD_EVENT_KINDS,
+  BoardEventKindSchema,
+  CreateWorkItemInputSchema,
+  ExternalWaitInfoSchema,
+  GateStatusSchema,
+  GateTypeSchema,
+  GiteaProjectConfigSchema,
+  GitHubProjectConfigSchema,
+  GitLabProjectConfigSchema,
+  ProjectEventRecordSchema,
+  ProjectRecordSchema,
+  ProjectRepositoryRecordSchema,
+  ProjectVcsSettingsViewSchema,
+  PullRequestLinkRecordSchema,
+  ReviewFindingSchema,
+  ReviewGateVerdictSchema,
+  ReviewSeveritySchema,
+  ReviewVerdictRecordSchema,
+  ReviewVerdictSchema,
+  RoleMessageRecordSchema,
+  RoleMessageStatusSchema,
+  UpdateWorkItemInputSchema,
+  VcsConnectionTestResultSchema,
+  VcsMergeMethodSchema,
+  VcsProviderIdSchema,
+  VcsProviderMetadataSchema,
+  VerificationPacketSchema,
+  WorkItemBudgetSchema,
+  WorkItemMediaRecordSchema,
+  WorkItemRecordSchema,
+  WorkItemStatusSchema,
+  WorkItemTypeSchema,
+  type ActiveVcsProviderId,
+  type ActorRole,
+  type ActorScope,
+  type AgentCheckpoint,
+  type ApprovalGateRecord,
+  type AuthenticatedActor,
+  type BoardEventKind,
+  type ExternalWaitInfo,
+  type GateStatus,
+  type GateType,
+  type GiteaProjectConfig,
+  type GitHubProjectConfig,
+  type GitLabProjectConfig,
+  type ProjectEventRecord,
+  type ProjectRecord,
+  type ProjectRepositoryRecord,
+  type ProjectVcsSettingsView as ProjectVcsSettings,
+  type PullRequestLinkRecord,
+  type ReviewFinding,
+  type ReviewGateVerdict,
+  type ReviewSeverity,
+  type ReviewVerdict,
+  type ReviewVerdictRecord,
+  type RoleMessageRecord,
+  type RoleMessageStatus,
+  type UpdateProjectVcsSettingsInput as UpdateProjectVcsSettingsPayload,
+  type VcsConnectionTestResult,
+  type VcsMergeMethod,
+  type VcsProviderId,
+  type VcsProviderMetadata,
+  type VerificationPacket,
+  type WorkItemBudget,
+  type WorkItemMediaRecord,
+  type WorkItemRecord,
+  type WorkItemStatus,
+  type WorkItemType,
+} from "../../src/domain/schemas";
 
-export const WorkItemStatusSchema = z.enum([
-  "backlog",
-  "ready",
-  "leased",
-  "in_progress",
-  "awaiting_external",
-  "in_review",
-  "changes_requested",
-  "awaiting_human_approval",
-  "blocked",
-  "done",
-  "quarantined",
-  "canceled",
-]);
-export type WorkItemStatus = z.infer<typeof WorkItemStatusSchema>;
-
-export const WorkItemTypeSchema = z.enum(["epic", "feature", "bug", "chore", "spike"]);
-export type WorkItemType = z.infer<typeof WorkItemTypeSchema>;
-
-export const ActorRoleSchema = z.enum([
-  "human",
-  "builder_agent",
-  "reviewer_agent",
-  "triage_agent",
-  "system",
-]);
-export type ActorRole = z.infer<typeof ActorRoleSchema>;
-
-export const GateTypeSchema = z.enum([
-  "trust_boundary",
-  "budget_override",
-  "production_action",
-  "pr_merge",
-]);
-export type GateType = z.infer<typeof GateTypeSchema>;
-
-export const GateStatusSchema = z.enum(["pending", "approved", "rejected"]);
-export type GateStatus = z.infer<typeof GateStatusSchema>;
-
-export const ReviewVerdictSchema = z.enum(["approved", "changes_requested", "comment"]);
-export type ReviewVerdict = z.infer<typeof ReviewVerdictSchema>;
-
-export const ReviewSeveritySchema = z.enum(["info", "warning", "error", "critical"]);
-export type ReviewSeverity = z.infer<typeof ReviewSeveritySchema>;
-
-export const ReviewGateVerdictSchema = z.enum(["pass", "block", "error"]);
-export type ReviewGateVerdict = z.infer<typeof ReviewGateVerdictSchema>;
-
-export const ExternalWaitInfoSchema = z.object({
-  externalRef: z.string(),
-  checkCommand: z.string(),
-  remainingWork: z.string(),
-  gitHeadSha: z.string().nullable(),
-  pausedAt: z.string(),
-  actorId: z.string(),
-});
-export type ExternalWaitInfo = z.infer<typeof ExternalWaitInfoSchema>;
-
-export const WorkItemBudgetSchema = z.object({
-  maxAttempts: z.number(),
-  maxFixRounds: z.number(),
-  maxAgentTurns: z.number(),
-  maxCostUsd: z.number(),
-});
-export type WorkItemBudget = z.infer<typeof WorkItemBudgetSchema>;
-
-export const ProjectRecordSchema = z.object({
-  id: z.string(),
-  key: z.string(),
-  name: z.string(),
-  description: z.string(),
-  defaultBudget: WorkItemBudgetSchema,
-  trustBoundaryGlobs: z.array(z.string()),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-});
-export type ProjectRecord = z.infer<typeof ProjectRecordSchema>;
-
-export const VcsProviderIdSchema = z.enum(["none", "github", "gitlab", "gitea", "forgejo"]);
-export type VcsProviderId = z.infer<typeof VcsProviderIdSchema>;
-
-export const ActiveVcsProviderIdSchema = z.enum(["github", "gitlab", "gitea", "forgejo"]);
-export type ActiveVcsProviderId = z.infer<typeof ActiveVcsProviderIdSchema>;
-
-export const VcsMergeMethodSchema = z.enum(["MERGE", "SQUASH", "REBASE"]);
-export type VcsMergeMethod = z.infer<typeof VcsMergeMethodSchema>;
-
-export const VcsConnectionTestResultSchema = z.object({
-  ok: z.boolean(),
-  provider: ActiveVcsProviderIdSchema,
-  apiBaseUrl: z.string(),
-  account: z.string().nullable(),
-  message: z.string(),
-  statusCode: z.number().optional(),
-});
-export type VcsConnectionTestResult = z.infer<typeof VcsConnectionTestResultSchema>;
-
-export const VcsProviderMetadataSchema = z.object({
-  id: VcsProviderIdSchema,
-  displayName: z.string(),
-  description: z.string(),
-  supportsWebhooks: z.boolean(),
-  supportsPrComments: z.boolean(),
-  supportsAutoMerge: z.boolean(),
-});
-export type VcsProviderMetadata = z.infer<typeof VcsProviderMetadataSchema>;
-
-export const GitHubProjectConfigSchema = z.object({
-  apiBaseUrl: z.string(),
-  appId: z.string().nullable(),
-  defaultInstallationId: z.number().nullable(),
-});
-export type GitHubProjectConfig = z.infer<typeof GitHubProjectConfigSchema>;
-
-export const GitLabProjectConfigSchema = z.object({
-  apiBaseUrl: z.string(),
-  mergeMethod: VcsMergeMethodSchema,
-});
-export type GitLabProjectConfig = z.infer<typeof GitLabProjectConfigSchema>;
-
-export const GiteaProjectConfigSchema = z.object({
-  apiBaseUrl: z.string(),
-  mergeMethod: VcsMergeMethodSchema,
-});
-export type GiteaProjectConfig = z.infer<typeof GiteaProjectConfigSchema>;
-
-const TokenProviderSecretsStatusSchema = z.object({
-  hasAccessToken: z.boolean(),
-  hasWebhookSecret: z.boolean(),
-});
-
-export const ProjectVcsSettingsSchema = z.discriminatedUnion("provider", [
-  z.object({
-    projectId: z.string(),
-    provider: z.literal("none"),
-    enabled: z.literal(false),
-    webhookUrl: z.null(),
-    config: z.record(z.string(), z.never()),
-    secretsStatus: z.record(z.string(), z.never()),
-    updatedAt: z.string().nullable(),
-  }),
-  z.object({
-    projectId: z.string(),
-    provider: z.literal("github"),
-    enabled: z.boolean(),
-    webhookUrl: z.string(),
-    config: GitHubProjectConfigSchema,
-    secretsStatus: z.object({
-      hasPrivateKey: z.boolean(),
-      hasAccessToken: z.boolean(),
-      hasWebhookSecret: z.boolean(),
-    }),
-    updatedAt: z.string().nullable(),
-  }),
-  z.object({
-    projectId: z.string(),
-    provider: z.literal("gitlab"),
-    enabled: z.boolean(),
-    webhookUrl: z.string(),
-    config: GitLabProjectConfigSchema,
-    secretsStatus: TokenProviderSecretsStatusSchema,
-    updatedAt: z.string().nullable(),
-  }),
-  z.object({
-    projectId: z.string(),
-    provider: z.literal("gitea"),
-    enabled: z.boolean(),
-    webhookUrl: z.string(),
-    config: GiteaProjectConfigSchema,
-    secretsStatus: TokenProviderSecretsStatusSchema,
-    updatedAt: z.string().nullable(),
-  }),
-  z.object({
-    projectId: z.string(),
-    provider: z.literal("forgejo"),
-    enabled: z.boolean(),
-    webhookUrl: z.string(),
-    config: GiteaProjectConfigSchema,
-    secretsStatus: TokenProviderSecretsStatusSchema,
-    updatedAt: z.string().nullable(),
-  }),
-]);
-export type ProjectVcsSettings = z.infer<typeof ProjectVcsSettingsSchema>;
-
-export type UpdateProjectVcsSettingsPayload =
-  | {
-      provider: "none";
-    }
-  | {
-      provider: "github";
-      enabled: boolean;
-      config?: {
-        apiBaseUrl?: string;
-        appId?: string | null;
-        defaultInstallationId?: number | null;
-      };
-      secrets?: {
-        privateKeyPem?: string | null;
-        accessToken?: string | null;
-        webhookSecret?: string | null;
-      };
-      generateWebhookSecret?: boolean;
-    }
-  | {
-      provider: "gitlab" | "gitea" | "forgejo";
-      enabled: boolean;
-      config?: {
-        apiBaseUrl?: string;
-        mergeMethod?: VcsMergeMethod;
-      };
-      secrets?: {
-        accessToken?: string | null;
-        webhookSecret?: string | null;
-      };
-      generateWebhookSecret?: boolean;
-    };
-
-export const ProjectRepositoryRecordSchema = z.object({
-  id: z.string(),
-  projectId: z.string(),
-  provider: ActiveVcsProviderIdSchema,
-  owner: z.string(),
-  repo: z.string(),
-  defaultBranch: z.string(),
-  installationId: z.number(),
-  autoMergeEnabled: z.boolean(),
-});
-export type ProjectRepositoryRecord = z.infer<typeof ProjectRepositoryRecordSchema>;
-
-export const WorkItemRecordSchema = z.object({
-  id: z.string(),
-  projectId: z.string(),
-  itemKey: z.string(),
-  parentId: z.string().nullable(),
-  type: WorkItemTypeSchema,
-  title: z.string(),
-  specMarkdown: z.string(),
-  acceptanceCriteria: z.array(z.string()),
-  status: WorkItemStatusSchema,
-  priority: z.number(),
-  targetRepoId: z.string().nullable(),
-  labels: z.array(z.string()),
-  lane: z.string().nullable().optional().default(null),
-  isBrief: z.boolean().optional().default(false),
-  externalWait: ExternalWaitInfoSchema.nullable().optional().default(null),
-  budget: WorkItemBudgetSchema,
-  attemptsUsed: z.number(),
-  fixRoundsUsed: z.number(),
-  turnsUsed: z.number(),
-  costUsdUsed: z.number(),
-  activeLeaseActorId: z.string().nullable(),
-  activeFencingToken: z.number(),
-  leaseExpiresAt: z.string().nullable(),
-  createdBy: z.string(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-});
-export type WorkItemRecord = z.infer<typeof WorkItemRecordSchema>;
-
-export const AgentCheckpointSchema = z.object({
-  id: z.string(),
-  workItemId: z.string(),
-  fencingToken: z.number(),
-  actorId: z.string(),
-  summary: z.string(),
-  decisions: z.array(z.string()),
-  filesTouched: z.array(z.string()),
-  gitBranch: z.string().nullable(),
-  gitHeadSha: z.string().nullable(),
-  nextStep: z.string(),
-  turnsUsedDelta: z.number(),
-  costUsdDelta: z.number(),
-  artifactR2Key: z.string().nullable(),
-  createdAt: z.string(),
-});
-export type AgentCheckpoint = z.infer<typeof AgentCheckpointSchema>;
-
-export const PullRequestLinkRecordSchema = z.object({
-  id: z.string(),
-  workItemId: z.string(),
-  repoId: z.string(),
-  prNumber: z.number(),
-  prUrl: z.string(),
-  branchName: z.string(),
-  headSha: z.string(),
-  prState: z.enum(["open", "closed", "merged"]),
-  ciStatus: z.enum(["pending", "success", "failure"]),
-  verificationR2Key: z.string().nullable(),
-  lastSyncedAt: z.string(),
-});
-export type PullRequestLinkRecord = z.infer<typeof PullRequestLinkRecordSchema>;
-
-export const ReviewFindingSchema = z.object({
-  id: z.string(),
-  workItemId: z.string(),
-  actorId: z.string(),
-  verdict: ReviewVerdictSchema,
-  verdictId: z.string().nullable().optional(),
-  ruleName: z.string().nullable().optional(),
-  filePath: z.string().nullable(),
-  lineNumber: z.number().nullable(),
-  severity: ReviewSeveritySchema,
-  body: z.string(),
-  isResolved: z.boolean(),
-  createdAt: z.string(),
-});
-export type ReviewFinding = z.infer<typeof ReviewFindingSchema>;
-
-export const ReviewVerdictRecordSchema = z.object({
-  id: z.string(),
-  workItemId: z.string(),
-  actorId: z.string(),
-  focus: z.string(),
-  isAdvisory: z.boolean(),
-  verdict: ReviewGateVerdictSchema,
-  reviewedSha: z.string(),
-  baseSha: z.string().nullable(),
-  frozenDefaultSha: z.string().nullable(),
-  provider: z.string().nullable(),
-  model: z.string().nullable(),
-  summary: z.string(),
-  errorMessage: z.string().nullable(),
-  createdAt: z.string(),
-});
-export type ReviewVerdictRecord = z.infer<typeof ReviewVerdictRecordSchema>;
-
-export const WorkItemMediaRecordSchema = z.object({
-  id: z.string(),
-  workItemId: z.string(),
-  actorId: z.string(),
-  label: z.string(),
-  pairGroup: z.string().nullable(),
-  pairRole: z.enum(["before", "after"]).nullable(),
-  r2Key: z.string(),
-  url: z.string(),
-  contentType: z.string(),
-  byteSize: z.number(),
-  sha256: z.string(),
-  createdAt: z.string(),
-});
-export type WorkItemMediaRecord = z.infer<typeof WorkItemMediaRecordSchema>;
-
-export const ApprovalGateRecordSchema = z.object({
-  id: z.string(),
-  workItemId: z.string(),
-  gateType: GateTypeSchema,
-  reason: z.string(),
-  requestedBy: z.string(),
-  status: GateStatusSchema,
-  decidedBy: z.string().nullable(),
-  decisionNote: z.string().nullable(),
-  createdAt: z.string(),
-  decidedAt: z.string().nullable(),
-});
-export type ApprovalGateRecord = z.infer<typeof ApprovalGateRecordSchema>;
-
-export const RoleMessageStatusSchema = z.enum(["unread", "seen", "archived"]);
-export type RoleMessageStatus = z.infer<typeof RoleMessageStatusSchema>;
-
-export const ProjectEventRecordSchema = z.object({
-  projectId: z.string(),
-  seq: z.number(),
-  lane: z.string().nullable(),
-  source: z.string(),
-  workItemId: z.string().nullable(),
-  eventType: z.string(),
-  eventLine: z.string(),
-  payload: z.record(z.string(), z.unknown()),
-  createdAt: z.string(),
-});
-export type ProjectEventRecord = z.infer<typeof ProjectEventRecordSchema>;
-
-export const RoleMessageRecordSchema = z.object({
-  id: z.string(),
-  projectId: z.string(),
-  fromRole: z.string(),
-  toRole: z.string(),
-  lane: z.string().nullable(),
-  workItemId: z.string().nullable(),
-  subject: z.string(),
-  body: z.string(),
-  status: RoleMessageStatusSchema,
-  createdAt: z.string(),
-  updatedAt: z.string(),
-});
-export type RoleMessageRecord = z.infer<typeof RoleMessageRecordSchema>;
-
-export const VerificationPacketSchema = z.object({
-  workItemId: z.string(),
-  itemKey: z.string(),
-  actorId: z.string(),
-  fencingToken: z.number(),
-  summary: z.string(),
-  testsRun: z.array(
-    z.object({
-      command: z.string(),
-      passed: z.boolean(),
-      outputSummary: z.string().optional(),
-      exitCode: z.number().optional(),
-    })
-  ),
-  filesChanged: z.array(z.string()),
-  diffSummary: z.string().optional(),
-  artifacts: z
-    .array(
-      z.object({
-        label: z.string(),
-        r2Key: z.string(),
-      })
-    )
-    .optional(),
-  createdAt: z.string(),
-});
-export type VerificationPacket = z.infer<typeof VerificationPacketSchema>;
-
-export const AuthenticatedActorSchema = z.object({
-  id: z.string(),
-  displayName: z.string(),
-  role: ActorRoleSchema,
-  scopes: z.array(z.string()),
-  authSource: z.enum(["bearer", "cf_access", "dev_bypass"]),
-});
-export type AuthenticatedActor = z.infer<typeof AuthenticatedActorSchema>;
+export { getTrustBoundaryMatches } from "../../src/domain/glob";
+export {
+  ActiveVcsProviderIdSchema,
+  ActorRoleSchema,
+  ActorScopeSchema,
+  AgentCheckpointSchema,
+  ApprovalGateRecordSchema,
+  AuthenticatedActorSchema,
+  BOARD_EVENT_KINDS,
+  BoardEventKindSchema,
+  CreateWorkItemInputSchema,
+  ExternalWaitInfoSchema,
+  GateStatusSchema,
+  GateTypeSchema,
+  GiteaProjectConfigSchema,
+  GitHubProjectConfigSchema,
+  GitLabProjectConfigSchema,
+  ProjectEventRecordSchema,
+  ProjectRecordSchema,
+  ProjectRepositoryRecordSchema,
+  ProjectVcsSettingsViewSchema as ProjectVcsSettingsSchema,
+  PullRequestLinkRecordSchema,
+  ReviewFindingSchema,
+  ReviewGateVerdictSchema,
+  ReviewSeveritySchema,
+  ReviewVerdictRecordSchema,
+  ReviewVerdictSchema,
+  RoleMessageRecordSchema,
+  RoleMessageStatusSchema,
+  UpdateWorkItemInputSchema,
+  VcsConnectionTestResultSchema,
+  VcsMergeMethodSchema,
+  VcsProviderIdSchema,
+  VcsProviderMetadataSchema,
+  VerificationPacketSchema,
+  WorkItemBudgetSchema,
+  WorkItemMediaRecordSchema,
+  WorkItemRecordSchema,
+  WorkItemStatusSchema,
+  WorkItemTypeSchema,
+};
+export type {
+  ActiveVcsProviderId,
+  ActorRole,
+  ActorScope,
+  AgentCheckpoint,
+  ApprovalGateRecord,
+  AuthenticatedActor,
+  BoardEventKind,
+  ExternalWaitInfo,
+  GateStatus,
+  GateType,
+  GiteaProjectConfig,
+  GitHubProjectConfig,
+  GitLabProjectConfig,
+  ProjectEventRecord,
+  ProjectRecord,
+  ProjectRepositoryRecord,
+  ProjectVcsSettings,
+  PullRequestLinkRecord,
+  ReviewFinding,
+  ReviewGateVerdict,
+  ReviewSeverity,
+  ReviewVerdict,
+  ReviewVerdictRecord,
+  RoleMessageRecord,
+  RoleMessageStatus,
+  UpdateProjectVcsSettingsPayload,
+  VcsConnectionTestResult,
+  VcsMergeMethod,
+  VcsProviderId,
+  VcsProviderMetadata,
+  VerificationPacket,
+  WorkItemBudget,
+  WorkItemMediaRecord,
+  WorkItemRecord,
+  WorkItemStatus,
+  WorkItemType,
+};
 
 const ConfigResponseSchema = z.object({
   devMode: z.boolean(),
@@ -448,7 +180,7 @@ const RepositoriesResponseSchema = z.object({
 });
 
 export const ProjectVcsResponseSchema = z.object({
-  vcs: ProjectVcsSettingsSchema,
+  vcs: ProjectVcsSettingsViewSchema,
   providers: z.array(VcsProviderMetadataSchema),
   generatedWebhookSecret: z.string().optional(),
 });
@@ -597,9 +329,9 @@ const ErrorEnvelopeSchema = z.object({
 });
 
 export const BoardEventSchema = z.object({
-  kind: z.string(),
+  kind: z.enum([...BoardEventKindSchema.options, "pong"]),
   projectId: z.string().optional(),
-  workItemId: z.string().optional(),
+  workItemId: z.string().nullable().optional(),
   timestamp: z.string(),
 });
 export type BoardEvent = z.infer<typeof BoardEventSchema>;
@@ -835,20 +567,7 @@ export async function fetchVerificationPacket(r2Key: string): Promise<Verificati
   );
 }
 
-export interface CreateWorkItemPayload {
-  type: WorkItemType;
-  title: string;
-  specMarkdown: string;
-  acceptanceCriteria: string[];
-  status: "ready" | "backlog";
-  priority: number;
-  targetRepoId: string | null;
-  labels: string[];
-  lane?: string | null;
-  isBrief?: boolean;
-  blockerIds: string[];
-  budget?: Partial<WorkItemBudget>;
-}
+export type CreateWorkItemPayload = z.input<typeof CreateWorkItemInputSchema>;
 
 const CreateWorkItemResponseSchema = z.object({
   workItem: WorkItemRecordSchema,
@@ -870,16 +589,7 @@ export async function createWorkItem(
   return res.workItem;
 }
 
-export interface UpdateWorkItemPayload {
-  title?: string;
-  specMarkdown?: string;
-  acceptanceCriteria?: string[];
-  priority?: number;
-  lane?: string | null;
-  labels?: string[];
-  isBrief?: boolean;
-  status?: WorkItemStatus;
-}
+export type UpdateWorkItemPayload = z.input<typeof UpdateWorkItemInputSchema>;
 
 export const UpdateWorkItemResponseSchema = z.object({
   workItem: WorkItemRecordSchema,
@@ -995,71 +705,6 @@ export async function resumeFromExternal(
 }
 
 export type SocketStatus = "connected" | "reconnecting" | "offline";
-
-function normalizeGlobPath(value: string): string {
-  let normalized = value.replace(/\\/g, "/");
-  while (normalized.startsWith("./")) {
-    normalized = normalized.slice(2);
-  }
-  while (normalized.startsWith("/")) {
-    normalized = normalized.slice(1);
-  }
-  return normalized;
-}
-
-function globToRegExp(pattern: string): RegExp {
-  const normalized = normalizeGlobPath(pattern);
-  let regexSource = "^";
-  let index = 0;
-  while (index < normalized.length) {
-    if (normalized.slice(index, index + 3) === "**/") {
-      regexSource += "(?:.+/)?";
-      index += 3;
-      continue;
-    }
-    if (normalized.slice(index, index + 2) === "**") {
-      regexSource += ".*";
-      index += 2;
-      continue;
-    }
-    const ch = normalized[index] ?? "";
-    if (ch === "*") {
-      regexSource += "[^/]*";
-      index += 1;
-      continue;
-    }
-    if (ch === "?") {
-      regexSource += "[^/]";
-      index += 1;
-      continue;
-    }
-    regexSource += /[.+^${}()|[\]\\]/.test(ch) ? `\\${ch}` : ch;
-    index += 1;
-  }
-  regexSource += "$";
-  return new RegExp(regexSource);
-}
-
-export function getTrustBoundaryMatches(
-  files: readonly string[],
-  globs: readonly string[]
-): string[] {
-  if (files.length === 0 || globs.length === 0) {
-    return [];
-  }
-  const compiled = globs.map((glob) => globToRegExp(glob));
-  const matched: string[] = [];
-  const seen = new Set<string>();
-  for (const file of files) {
-    const normalized = normalizeGlobPath(file);
-    if (!seen.has(normalized) && compiled.some((re) => re.test(normalized))) {
-      seen.add(normalized);
-      matched.push(normalized);
-    }
-  }
-  return matched;
-}
-
 const PROVIDER_DISPLAY_NAMES: Record<ActiveVcsProviderId, string> = {
   github: "GitHub",
   gitlab: "GitLab",

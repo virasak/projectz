@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { formatBoardEventLine } from "../domain/event-lines";
 import {
-  ApprovalGateRowSchema,
   RoleCursorRowSchema,
   RoleMessageRowSchema,
 } from "../domain/schemas";
@@ -219,8 +218,7 @@ export async function pollLaneEvents(
     return status !== "seen" && status !== "archived";
   });
 
-  const maxFetchedSeq =
-    rawEvents.length > 0 ? rawEvents[rawEvents.length - 1]!.seq : effectiveAfterSeq;
+  const maxFetchedSeq = rawEvents.at(-1)?.seq ?? effectiveAfterSeq;
 
   let nextCursor = currentCursor;
   if (shouldAdvance) {

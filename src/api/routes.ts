@@ -210,6 +210,7 @@ export function createApp(): Hono<AppBindings> {
     const actor = await authenticateRequest(c.req.raw, c.env);
     c.set("actor", actor);
     await next();
+    return;
   });
 
   app.use("/ws/*", async (c, next) => {

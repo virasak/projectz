@@ -9,8 +9,14 @@ import {
   stateIn,
   type SnapshotFrom,
 } from "xstate";
+import { z } from "zod";
 import type { DomainErrorCode } from "../lib/errors";
 import { matchesTrustBoundary } from "./glob";
+import {
+  ExternalWaitInfoSchema,
+  WorkItemBudgetSchema,
+  WorkItemTypeSchema,
+} from "./schemas";
 import type {
   ActorRole,
   ExternalWaitInfo,
@@ -158,6 +164,27 @@ export interface WorkItemMachineContext {
   initialStatus: "backlog" | "ready" | "blocked";
   lastTransitionReason: string | null;
 }
+
+export const WorkItemMachineContextSchema = z.object({
+  workItemId: z.string(),
+  projectId: z.string(),
+  itemKey: z.string(),
+  type: WorkItemTypeSchema,
+  budget: WorkItemBudgetSchema,
+  attemptsUsed: z.number(),
+  fixRoundsUsed: z.number(),
+  turnsUsed: z.number(),
+  costUsdUsed: z.number(),
+  activeLeaseActorId: z.string().nullable(),
+  activeFencingToken: z.number(),
+  leaseExpiresAt: z.number().nullable(),
+  lastBuilderActorId: z.string().nullable(),
+  lastBlockedReviewSha: z.string().nullable().default(null),
+  externalWait: ExternalWaitInfoSchema.nullable().default(null),
+  trustBoundaryGlobs: z.array(z.string()),
+  initialStatus: z.enum(["backlog", "ready", "blocked"]),
+  lastTransitionReason: z.string().nullable(),
+});
 
 export interface WorkItemMachineInput {
   workItemId: string;
@@ -1727,23 +1754,33 @@ export function reconcilePersistedSnapshot(
   rawJson: string,
   overrides: PersistedSnapshotOverrides
 ): WorkItemSnapshot {
-  const parsed: unknown = JSON.parse(rawJson);
-  if (!isRecord(parsed) || !("value" in parsed) || !isRecord(parsed.context)) {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    throw new Error("Invalid persisted work item snapshot");
+  }
+  if (!isRecord(parsed) || !("value" in parsed)) {
     throw new Error("Invalid persisted work item snapshot");
   }
 
-  const rawContext = parsed.context as unknown as WorkItemMachineContext;
+  const parsedContext = WorkItemMachineContextSchema.safeParse(parsed.context);
+  if (!parsedContext.success) {
+    throw new Error("Invalid persisted work item snapshot");
+  }
+
+  const rawContext: WorkItemMachineContext = parsedContext.data;
   const reconciledContext: WorkItemMachineContext = {
     ...rawContext,
     leaseExpiresAt: overrides.leaseExpiresAt,
     externalWait:
       overrides.externalWait !== undefined
         ? overrides.externalWait
-        : (rawContext.externalWait ?? null),
+        : rawContext.externalWait,
     lastBlockedReviewSha:
       overrides.lastBlockedReviewSha !== undefined
         ? overrides.lastBlockedReviewSha
-        : (rawContext.lastBlockedReviewSha ?? null),
+        : rawContext.lastBlockedReviewSha,
   };
 
   const rawValue = parsed.value as WorkItemSnapshot["value"];
