@@ -442,6 +442,14 @@ async function reconcilePullRequestEvent(
         installationId,
       });
     }
+
+    if (workItem.status === "in_review") {
+      await stub.notifyReviewersForWorkItem(
+        workItem.projectId,
+        workItem.id,
+        `pr_${message.action}`
+      );
+    }
   }
 
   return {

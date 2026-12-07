@@ -1122,6 +1122,22 @@ select:user-invalid,
   color: var(--status-muted-fg);
 }
 
+.pill-worker-role[data-worker-role="builder"] {
+  background: var(--status-ready-bg);
+  color: var(--status-ready-fg);
+}
+
+.pill-worker-role[data-worker-role="reviewer"] {
+  background: var(--status-review-bg);
+  color: var(--status-review-fg);
+}
+
+.pill-advisory {
+  background: var(--status-muted-bg);
+  color: var(--status-muted-fg);
+  border: 1px dashed var(--border-strong);
+}
+
 .board-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -1487,7 +1503,7 @@ select:user-invalid,
   --label-1: "Worker";
   --label-2: "Status";
   --label-3: "Actor";
-  --label-4: "Runtime / Lane";
+  --label-4: "Role / Runtime / Lane";
   --label-5: "Concurrency / Active Jobs";
   --label-6: "Completed / Failed";
   --label-7: "Last Heartbeat";

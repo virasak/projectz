@@ -1,4 +1,4 @@
-import type { WorkerAgentRuntime, WorkerClientStatus } from "./worker-protocol";
+import type { WorkerAgentRuntime, WorkerClientRole, WorkerClientStatus } from "./worker-protocol";
 import type {
   ActiveVcsProviderId,
   ActorRole,
@@ -297,6 +297,8 @@ export type BoardEvent =
       lane?: string | null;
       runtime: WorkerAgentRuntime;
       maxConcurrency: number;
+      role?: WorkerClientRole;
+      reviewFocus?: string | null;
       timestamp: string;
     }
   | {

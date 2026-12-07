@@ -3,16 +3,26 @@ import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { HttpUrlSchema } from "../../src/domain/schemas";
-import { WorkerAgentRuntimeSchema } from "../../src/domain/worker-protocol";
+import {
+  DEFAULT_REVIEW_FOCUS,
+  WorkerAgentRuntimeSchema,
+  type WorkerClientRole,
+  WorkerClientRoleSchema,
+} from "../../src/domain/worker-protocol";
 
 export const CLIENT_ID_REGEX = /^[a-zA-Z0-9._:-]{2,80}$/;
 
 export const WorkerClaimModeSchema = z.enum(["client", "agent"]);
 export type WorkerClaimMode = z.infer<typeof WorkerClaimModeSchema>;
 
-export function buildDefaultClientId(hostname: string, pid: number): string {
+export function buildDefaultClientId(
+  hostname: string,
+  pid: number,
+  role: WorkerClientRole = "builder"
+): string {
   const safeHost = hostname.replace(/[^a-zA-Z0-9._:-]+/g, "-").replace(/^-+|-+$/g, "") || "host";
-  const raw = `wrk-${safeHost}-${pid}`;
+  const prefix = role === "reviewer" ? "rev" : "wrk";
+  const raw = `${prefix}-${safeHost}-${pid}`;
   return raw.slice(0, 80);
 }
 
@@ -44,13 +54,17 @@ export const WorkerClientConfigSchema = z
     name: z.string().trim().min(1).max(120).optional(),
     hostname: z.string().trim().min(1).max(120).optional(),
     lane: z.string().trim().min(1).max(80).optional(),
+    role: WorkerClientRoleSchema.default("builder"),
+    reviewFocus: z.string().trim().min(1).max(60).default(DEFAULT_REVIEW_FOCUS),
+    isAdvisory: z.boolean().default(false),
+    baseBranch: z.string().trim().min(1).max(120).optional(),
     runtime: WorkerAgentRuntimeSchema.default("agy"),
     agentBin: z.string().trim().min(1).optional(),
     agentArgs: z.array(z.string()).default([]),
     customCmd: z.string().trim().min(1).optional(),
     model: z.string().trim().min(1).optional(),
     effort: z.string().trim().min(1).optional(),
-    skill: z.string().trim().min(1).default("projectz-worker"),
+    skill: z.string().trim().min(1).optional(),
     skillPath: z.string().trim().min(1).optional(),
     repoDir: z
       .string()
@@ -82,15 +96,19 @@ export const WorkerClientConfigSchema = z
     }
   })
   .transform((value) => {
+    const resolvedSkill =
+      value.skill ?? (value.role === "reviewer" ? "projectz-review-gate" : "projectz-worker");
     const resolvedHostname = value.hostname ?? (os.hostname().trim() || "localhost");
     const resolvedName = value.name ?? resolvedHostname;
-    const resolvedClientId = value.clientId ?? buildDefaultClientId(resolvedHostname, process.pid);
+    const resolvedClientId =
+      value.clientId ?? buildDefaultClientId(resolvedHostname, process.pid, value.role);
     const resolvedSkillPath = value.skillPath
       ? path.resolve(value.skillPath)
-      : detectSkillPath(value.repoDir, value.skill);
+      : detectSkillPath(value.repoDir, resolvedSkill);
 
     return {
       ...value,
+      skill: resolvedSkill,
       hostname: resolvedHostname,
       name: resolvedName,
       clientId: resolvedClientId,
@@ -107,6 +125,7 @@ export type ParsedWorkerCliResult =
 export function formatUsage(): string {
   return [
     "Usage: projectz-worker --url <url> --project <idOrKey> [options]",
+    "       projectz-reviewer --url <url> --project <idOrKey> [options]",
     "",
     "Options:",
     "  --url <url>                Control plane base URL (env: PROJECTZ_URL)",
@@ -117,13 +136,17 @@ export function formatUsage(): string {
     "  --name <name>              Worker display name (default: hostname)",
     "  --hostname <host>          Reported hostname (default: os.hostname())",
     "  --lane <lane>              Optional lane filter (env: PROJECTZ_LANE)",
+    "  --role <role>              Worker role: builder|reviewer (default: builder, env: PROJECTZ_ROLE)",
+    "  --focus <name>             Review focus filter (default: code, env: PROJECTZ_REVIEW_FOCUS)",
+    "  --advisory                 Mark reviewer verdicts as advisory (env: PROJECTZ_REVIEW_ADVISORY)",
+    "  --base-branch <name>       Default base branch for review diffs (env: PROJECTZ_BASE_BRANCH)",
     "  --runtime <name>           Agent runtime: agy|claude|codex|custom (default: agy)",
     "  --agent-bin <path>         Override agent binary path (env: PROJECTZ_AGENT_BIN)",
     "  --agent-arg <arg>          Extra agent CLI arg (repeatable)",
     "  --custom-cmd <cmd>         Custom command template for --runtime custom",
     "  --model <model>            Model name passed to agent runtime (env: PROJECTZ_MODEL)",
     "  --effort <effort>          Effort level passed to agy runtime (env: PROJECTZ_EFFORT)",
-    "  --skill <name>             Skill slash command (default: projectz-worker)",
+    "  --skill <name>             Skill slash command (default: projectz-worker or projectz-review-gate)",
     "  --skill-path <path>        Explicit path to SKILL.md",
     "  --repo-dir <path>          Target repository directory (default: cwd)",
     "  --worktree-dir <path>      Base directory for per-ticket git worktrees",
@@ -152,6 +175,17 @@ function parseStrictInt(raw: string, flagName: string): number {
   return Number.parseInt(raw.trim(), 10);
 }
 
+function parseBooleanFlag(raw: string, flagName: string): boolean {
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "true" || normalized === "1") {
+    return true;
+  }
+  if (normalized === "false" || normalized === "0") {
+    return false;
+  }
+  throw new Error(`Invalid boolean for ${flagName}: '${raw}'`);
+}
+
 export function parseWorkerCliArgs(
   argv: readonly string[],
   env: Record<string, string | undefined> = process.env
@@ -166,6 +200,9 @@ export function parseWorkerCliArgs(
     name: nonEmpty(env.PROJECTZ_WORKER_NAME) ?? nonEmpty(env.PROJECTZ_NAME),
     hostname: nonEmpty(env.PROJECTZ_HOSTNAME),
     lane: nonEmpty(env.PROJECTZ_LANE),
+    role: nonEmpty(env.PROJECTZ_ROLE) ?? nonEmpty(env.PROJECTZ_DEFAULT_ROLE),
+    reviewFocus: nonEmpty(env.PROJECTZ_REVIEW_FOCUS),
+    baseBranch: nonEmpty(env.PROJECTZ_BASE_BRANCH),
     runtime: nonEmpty(env.PROJECTZ_RUNTIME),
     agentBin: nonEmpty(env.PROJECTZ_AGENT_BIN),
     agentArgs,
@@ -182,6 +219,10 @@ export function parseWorkerCliArgs(
     help: false,
   };
 
+  const advisoryEnv = nonEmpty(env.PROJECTZ_REVIEW_ADVISORY);
+  if (advisoryEnv !== undefined) {
+    raw.isAdvisory = parseBooleanFlag(advisoryEnv, "PROJECTZ_REVIEW_ADVISORY");
+  }
   if (env.PROJECTZ_CONCURRENCY !== undefined && env.PROJECTZ_CONCURRENCY.trim() !== "") {
     raw.maxConcurrency = parseStrictInt(env.PROJECTZ_CONCURRENCY, "PROJECTZ_CONCURRENCY");
   }
@@ -253,6 +294,19 @@ export function parseWorkerCliArgs(
         break;
       case "--lane":
         raw.lane = readValue();
+        break;
+      case "--role":
+        raw.role = readValue();
+        break;
+      case "--focus":
+        raw.reviewFocus = readValue();
+        break;
+      case "--advisory":
+        raw.isAdvisory =
+          inlineValue !== undefined ? parseBooleanFlag(inlineValue, "--advisory") : true;
+        break;
+      case "--base-branch":
+        raw.baseBranch = readValue();
         break;
       case "--runtime":
         raw.runtime = readValue();

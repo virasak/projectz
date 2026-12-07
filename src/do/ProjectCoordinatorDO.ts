@@ -9,6 +9,7 @@ import {
   DEFAULT_WORK_ITEM_BUDGET,
   ExternalWaitInfoSchema,
   ProjectEventRowSchema,
+  ReviewGateVerdictSchema,
   StringArraySchema,
   WorkItemBudgetSchema,
   WorkItemStatusSchema,
@@ -44,17 +45,27 @@ import type {
   WorkItemType,
 } from "../domain/types";
 import {
+  DEFAULT_REVIEW_FOCUS,
+  DEFAULT_REVIEW_LEASE_TTL_SECONDS,
+  DEFAULT_REVIEW_MAX_ERROR_RETRIES,
   WORKER_HEARTBEAT_INTERVAL_MS,
   WORKER_HEARTBEAT_TIMEOUT_MS,
   WorkerActiveJobSchema,
   WorkerAgentRuntimeSchema,
+  WorkerClientRoleSchema,
   WorkerClientStatusSchema,
   WorkerClientToServerMessageSchema,
   WorkerHandshakeParamsSchema,
+  type ClaimReviewResponse,
+  type ReleaseReviewResponse,
+  type RenewReviewResponse,
+  type ReviewTasksResponse,
   type WorkerActiveJob,
   type WorkerClientRecord,
+  type WorkerClientRole,
   type WorkerClientsResponse,
   type WorkerReadyTicket,
+  type WorkerReviewTicket,
   type WorkerServerToClientMessage,
 } from "../domain/worker-protocol";
 import { generateUlid } from "../domain/ulid";
@@ -65,7 +76,7 @@ import {
   putImmutableJsonArtifact,
   putImmutableJsonStringArtifact,
 } from "../services/artifacts";
-import { listReadyTasks, mapWorkItemRow } from "../services/work-items";
+import { listCandidateReviewItems, listReadyTasks, mapWorkItemRow } from "../services/work-items";
 
 const DoWorkItemRowSchema = z.object({
   work_item_id: z.string(),
@@ -123,6 +134,9 @@ const DoWorkerClientRowSchema = z.object({
   lane: z.string().nullable(),
   runtime: WorkerAgentRuntimeSchema,
   max_concurrency: z.number().int(),
+  role: WorkerClientRoleSchema.default("builder"),
+  review_focus: z.string().nullable().default(null),
+  is_advisory: z.number().int().default(0),
   status: WorkerClientStatusSchema,
   active_jobs_json: z.string(),
   completed_count: z.number().int(),
@@ -142,6 +156,36 @@ const ProjectIdRowSchema = z.object({
   project_id: z.string(),
 });
 
+const PragmaColumnRowSchema = z.object({
+  name: z.string(),
+});
+
+const ReviewLeaseRowSchema = z.object({
+  work_item_id: z.string(),
+  focus: z.string(),
+  reviewed_sha: z.string(),
+  lease_id: z.string(),
+  project_id: z.string(),
+  actor_id: z.string(),
+  expires_at_ms: z.number(),
+  created_at: z.string(),
+  updated_at: z.string(),
+});
+
+const ActiveReviewLeaseKeyRowSchema = z.object({
+  work_item_id: z.string(),
+  reviewed_sha: z.string(),
+});
+
+const ExpiredReviewLeaseRowSchema = z.object({
+  work_item_id: z.string(),
+  project_id: z.string(),
+});
+
+const ReviewVerdictCheckRowSchema = z.object({
+  verdict: ReviewGateVerdictSchema,
+});
+
 const WsAttachmentSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("viewer"),
@@ -158,6 +202,9 @@ const WsAttachmentSchema = z.discriminatedUnion("kind", [
     runtime: WorkerAgentRuntimeSchema,
     maxConcurrency: z.number().int(),
     version: z.string().nullable(),
+    role: WorkerClientRoleSchema.default("builder"),
+    reviewFocus: z.string().nullable().default(null),
+    isAdvisory: z.boolean().default(false),
   }),
 ]);
 
@@ -555,13 +602,32 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         CREATE INDEX IF NOT EXISTS idx_do_worker_clients_heartbeat
           ON worker_clients(last_heartbeat_ms)
           WHERE status != 'disconnected';
+
+        CREATE TABLE IF NOT EXISTS review_leases (
+          work_item_id TEXT NOT NULL,
+          focus TEXT NOT NULL,
+          reviewed_sha TEXT NOT NULL,
+          lease_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          actor_id TEXT NOT NULL,
+          expires_at_ms INTEGER NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (work_item_id, focus, reviewed_sha)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_do_review_leases_expiry
+          ON review_leases(expires_at_ms);
+
+        CREATE INDEX IF NOT EXISTS idx_do_review_leases_lease_id
+          ON review_leases(lease_id);
       `);
 
       const tableCols = new Set(
         this.ctx.storage.sql
           .exec("PRAGMA table_info(work_item_state)")
           .toArray()
-          .map((col) => String((col as { name?: unknown }).name ?? ""))
+          .map((col) => PragmaColumnRowSchema.parse(col).name)
       );
       const migrations: Array<[string, string]> = [
         ["lane", "ALTER TABLE work_item_state ADD COLUMN lane TEXT"],
@@ -572,6 +638,23 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       ];
       for (const [colName, ddl] of migrations) {
         if (!tableCols.has(colName)) {
+          this.ctx.storage.sql.exec(ddl);
+        }
+      }
+
+      const workerCols = new Set(
+        this.ctx.storage.sql
+          .exec("PRAGMA table_info(worker_clients)")
+          .toArray()
+          .map((col) => PragmaColumnRowSchema.parse(col).name)
+      );
+      const workerMigrations: Array<[string, string]> = [
+        ["role", "ALTER TABLE worker_clients ADD COLUMN role TEXT NOT NULL DEFAULT 'builder'"],
+        ["review_focus", "ALTER TABLE worker_clients ADD COLUMN review_focus TEXT"],
+        ["is_advisory", "ALTER TABLE worker_clients ADD COLUMN is_advisory INTEGER NOT NULL DEFAULT 0"],
+      ];
+      for (const [colName, ddl] of workerMigrations) {
+        if (!workerCols.has(colName)) {
           this.ctx.storage.sql.exec(ddl);
         }
       }
@@ -830,12 +913,20 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         .one();
       const parsedWorker = MinHeartbeatRowSchema.parse(workerRow);
 
+      const reviewLeaseRow = this.ctx.storage.sql
+        .exec("SELECT MIN(expires_at_ms) AS next_expiry FROM review_leases")
+        .one();
+      const parsedReviewLease = MinExpiryRowSchema.parse(reviewLeaseRow);
+
       const candidates: number[] = [];
       if (parsedLease.next_expiry !== null) {
         candidates.push(parsedLease.next_expiry);
       }
       if (parsedWorker.next_heartbeat_ms !== null) {
         candidates.push(parsedWorker.next_heartbeat_ms + WORKER_HEARTBEAT_TIMEOUT_MS);
+      }
+      if (parsedReviewLease.next_expiry !== null) {
+        candidates.push(parsedReviewLease.next_expiry);
       }
 
       if (candidates.length > 0) {
@@ -1018,17 +1109,12 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     return parsed.success ? parsed.data : "builder_agent";
   }
 
-  private async notifyWorkersReady(
-    projectId: string,
-    workItemIds: string[],
-    reason: string
-  ): Promise<void> {
-    if (workItemIds.length === 0) {
-      return;
-    }
+  private getEligibleWorkerSockets(
+    role: WorkerClientRole
+  ): Array<{ socket: WebSocket; attachment: Extract<WsAttachment, { kind: "worker" }> }> {
     const workerSockets = this.ctx.getWebSockets("worker");
     if (workerSockets.length === 0) {
-      return;
+      return [];
     }
 
     const activeRows = this.ctx.storage.sql
@@ -1042,6 +1128,36 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       }
     }
     if (eligibleClientIds.size === 0) {
+      return [];
+    }
+
+    const matches: Array<{
+      socket: WebSocket;
+      attachment: Extract<WsAttachment, { kind: "worker" }>;
+    }> = [];
+    for (const socket of workerSockets) {
+      const attachment = parseWsAttachment(socket);
+      if (
+        attachment?.kind === "worker" &&
+        attachment.role === role &&
+        eligibleClientIds.has(attachment.clientId)
+      ) {
+        matches.push({ socket, attachment });
+      }
+    }
+    return matches;
+  }
+
+  private async notifyWorkersReady(
+    projectId: string,
+    workItemIds: string[],
+    reason: string
+  ): Promise<void> {
+    if (workItemIds.length === 0) {
+      return;
+    }
+    const builderSockets = this.getEligibleWorkerSockets("builder");
+    if (builderSockets.length === 0) {
       return;
     }
 
@@ -1060,14 +1176,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     }
 
     const timestamp = new Date().toISOString();
-    for (const socket of workerSockets) {
-      const attachment = parseWsAttachment(socket);
-      if (attachment?.kind !== "worker") {
-        continue;
-      }
-      if (!eligibleClientIds.has(attachment.clientId)) {
-        continue;
-      }
+    for (const { socket, attachment } of builderSockets) {
       for (const ticket of matchingTickets) {
         if (attachment.lane !== null && attachment.lane !== ticket.lane) {
           continue;
@@ -1086,6 +1195,71 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         }
       }
     }
+  }
+
+  private async notifyReviewersReady(
+    projectId: string,
+    workItemIds: string[],
+    reason: string
+  ): Promise<void> {
+    if (workItemIds.length === 0) {
+      return;
+    }
+    const reviewerSockets = this.getEligibleWorkerSockets("reviewer");
+    if (reviewerSockets.length === 0) {
+      return;
+    }
+
+    const socketsByFocus = new Map<
+      string,
+      Array<{ socket: WebSocket; attachment: Extract<WsAttachment, { kind: "worker" }> }>
+    >();
+    for (const entry of reviewerSockets) {
+      const focus = entry.attachment.reviewFocus ?? DEFAULT_REVIEW_FOCUS;
+      const list = socketsByFocus.get(focus) ?? [];
+      list.push(entry);
+      socketsByFocus.set(focus, list);
+    }
+
+    const timestamp = new Date().toISOString();
+    for (const [focus, entries] of socketsByFocus.entries()) {
+      const { items } = await this.listReviewTasks({
+        projectId,
+        focus,
+        workItemIds,
+        limit: workItemIds.length,
+      });
+      if (items.length === 0) {
+        continue;
+      }
+      for (const { socket, attachment } of entries) {
+        for (const ticket of items) {
+          if (attachment.lane !== null && attachment.lane !== ticket.lane) {
+            continue;
+          }
+          const message: WorkerServerToClientMessage = {
+            kind: "review_ready",
+            projectId,
+            ticket,
+            reason,
+            timestamp,
+          };
+          try {
+            socket.send(JSON.stringify(message));
+          } catch {
+            // Closed or broken socket will be cleaned up by runtime.
+          }
+        }
+      }
+    }
+  }
+
+  async notifyReviewersForWorkItem(
+    projectId: string,
+    workItemId: string,
+    reason: string
+  ): Promise<void> {
+    await this.notifyReviewersReady(projectId, [workItemId], reason);
   }
 
   private async handleWorkerWebSocketConnect(request: Request, url: URL): Promise<Response> {
@@ -1130,6 +1304,10 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     const runtime = params.runtime;
     const maxConcurrency = params.maxConcurrency;
     const version = params.version ?? null;
+    const role: WorkerClientRole = params.role;
+    const reviewFocus: string | null =
+      role === "reviewer" ? (params.reviewFocus ?? DEFAULT_REVIEW_FOCUS) : null;
+    const isAdvisory: boolean = role === "reviewer" ? params.isAdvisory : false;
 
     for (const existing of this.ctx.getWebSockets(`worker:${clientId}`)) {
       try {
@@ -1155,6 +1333,9 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       runtime,
       maxConcurrency,
       version,
+      role,
+      reviewFocus,
+      isAdvisory,
     });
 
     const nowMs = Date.now();
@@ -1162,10 +1343,11 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     this.ctx.storage.sql.exec(
       `INSERT INTO worker_clients (
         client_id, project_id, actor_id, actor_display_name, client_name, hostname,
-        lane, runtime, max_concurrency, status, active_jobs_json,
+        lane, runtime, max_concurrency, role, review_focus, is_advisory,
+        status, active_jobs_json,
         completed_count, failed_count, version, connected_at, last_heartbeat_at,
         last_heartbeat_ms, disconnected_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', '[]', 0, 0, ?, ?, ?, ?, NULL)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', '[]', 0, 0, ?, ?, ?, ?, NULL)
       ON CONFLICT(client_id) DO UPDATE SET
         project_id = excluded.project_id,
         actor_id = excluded.actor_id,
@@ -1175,6 +1357,9 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         lane = excluded.lane,
         runtime = excluded.runtime,
         max_concurrency = excluded.max_concurrency,
+        role = excluded.role,
+        review_focus = excluded.review_focus,
+        is_advisory = excluded.is_advisory,
         status = 'idle',
         active_jobs_json = '[]',
         version = excluded.version,
@@ -1191,6 +1376,9 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       lane,
       runtime,
       maxConcurrency,
+      role,
+      reviewFocus,
+      isAdvisory ? 1 : 0,
       version,
       nowIso,
       nowIso,
@@ -1198,25 +1386,50 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     );
 
     try {
-      const readyItems = await listReadyTasks(this.env.DB, {
-        projectId,
-        lane: lane ?? undefined,
-        limit: 50,
-      });
-      const readyTickets = readyItems
-        .filter((item) => item.status === "ready" || item.status === "changes_requested")
-        .map(toWorkerReadyTicket);
-
-      const registeredMsg: WorkerServerToClientMessage = {
-        kind: "worker_registered",
-        projectId,
-        clientId,
-        actorId,
-        serverTime: nowIso,
-        heartbeatIntervalMs: WORKER_HEARTBEAT_INTERVAL_MS,
-        heartbeatTimeoutMs: WORKER_HEARTBEAT_TIMEOUT_MS,
-        readyTickets,
-      };
+      let registeredMsg: WorkerServerToClientMessage;
+      if (role === "reviewer") {
+        const { items: reviewTickets } = await this.listReviewTasks({
+          projectId,
+          focus: reviewFocus ?? DEFAULT_REVIEW_FOCUS,
+          lane: lane ?? undefined,
+          limit: 50,
+        });
+        registeredMsg = {
+          kind: "worker_registered",
+          projectId,
+          clientId,
+          actorId,
+          serverTime: nowIso,
+          heartbeatIntervalMs: WORKER_HEARTBEAT_INTERVAL_MS,
+          heartbeatTimeoutMs: WORKER_HEARTBEAT_TIMEOUT_MS,
+          role,
+          reviewFocus,
+          readyTickets: [],
+          reviewTickets,
+        };
+      } else {
+        const readyItems = await listReadyTasks(this.env.DB, {
+          projectId,
+          lane: lane ?? undefined,
+          limit: 50,
+        });
+        const readyTickets = readyItems
+          .filter((item) => item.status === "ready" || item.status === "changes_requested")
+          .map(toWorkerReadyTicket);
+        registeredMsg = {
+          kind: "worker_registered",
+          projectId,
+          clientId,
+          actorId,
+          serverTime: nowIso,
+          heartbeatIntervalMs: WORKER_HEARTBEAT_INTERVAL_MS,
+          heartbeatTimeoutMs: WORKER_HEARTBEAT_TIMEOUT_MS,
+          role: "builder",
+          reviewFocus: null,
+          readyTickets,
+          reviewTickets: [],
+        };
+      }
       server.send(JSON.stringify(registeredMsg));
 
       await this.emitProjectEvent(
@@ -1230,6 +1443,8 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           lane,
           runtime,
           maxConcurrency,
+          role,
+          reviewFocus,
           timestamp: nowIso,
         },
         { lane, workItemId: null }
@@ -1395,6 +1610,23 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
     const payload = parsed.data;
     if (payload.kind === "sync_ready") {
+      if (attachment.role === "reviewer") {
+        const { items: reviewTickets } = await this.listReviewTasks({
+          projectId: attachment.projectId,
+          focus: attachment.reviewFocus ?? DEFAULT_REVIEW_FOCUS,
+          lane: attachment.lane ?? undefined,
+          limit: 50,
+        });
+        const snapshotMsg: WorkerServerToClientMessage = {
+          kind: "review_snapshot",
+          projectId: attachment.projectId,
+          reviewTickets,
+          timestamp: nowIso,
+        };
+        ws.send(JSON.stringify(snapshotMsg));
+        return;
+      }
+
       const readyItems = await listReadyTasks(this.env.DB, {
         projectId: attachment.projectId,
         lane: attachment.lane ?? undefined,
@@ -1427,10 +1659,11 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         this.ctx.storage.sql.exec(
           `INSERT INTO worker_clients (
             client_id, project_id, actor_id, actor_display_name, client_name, hostname,
-            lane, runtime, max_concurrency, status, active_jobs_json,
+            lane, runtime, max_concurrency, role, review_focus, is_advisory,
+            status, active_jobs_json,
             completed_count, failed_count, version, connected_at, last_heartbeat_at,
             last_heartbeat_ms, disconnected_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
           attachment.clientId,
           attachment.projectId,
           attachment.actorId,
@@ -1440,6 +1673,9 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           attachment.lane,
           attachment.runtime,
           attachment.maxConcurrency,
+          attachment.role,
+          attachment.reviewFocus,
+          attachment.isAdvisory ? 1 : 0,
           nextStatus,
           nextJobsJson,
           completedCount,
@@ -1683,6 +1919,9 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         lane: row.lane,
         runtime: row.runtime,
         maxConcurrency: row.max_concurrency,
+        role: row.role,
+        reviewFocus: row.review_focus,
+        isAdvisory: row.is_advisory !== 0,
         status: row.status,
         connected: isConnected,
         activeJobs: parseWorkerActiveJobs(row.active_jobs_json),
@@ -1722,6 +1961,272 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       drainingCount,
       workers,
     };
+  }
+
+  async listReviewTasks(options: {
+    projectId: string;
+    focus?: string;
+    lane?: string;
+    limit?: number;
+    workItemIds?: string[];
+  }): Promise<ReviewTasksResponse> {
+    const focus = options.focus?.trim() || DEFAULT_REVIEW_FOCUS;
+    const effectiveLimit = Math.min(100, Math.max(1, options.limit ?? 50));
+    const candidateLimit = options.workItemIds
+      ? options.workItemIds.length
+      : Math.min(100, effectiveLimit * 2);
+
+    const candidates = await listCandidateReviewItems(this.env.DB, {
+      projectId: options.projectId,
+      focus,
+      lane: options.lane,
+      limit: candidateLimit,
+      workItemIds: options.workItemIds,
+    });
+
+    if (candidates.length === 0) {
+      return { projectId: options.projectId, focus, items: [] };
+    }
+
+    const nowMs = Date.now();
+    const activeRows = this.ctx.storage.sql
+      .exec(
+        "SELECT work_item_id, reviewed_sha FROM review_leases WHERE focus = ? AND expires_at_ms > ?",
+        focus,
+        nowMs
+      )
+      .toArray();
+    const leasedKeys = new Set<string>();
+    for (const raw of activeRows) {
+      const parsed = ActiveReviewLeaseKeyRowSchema.parse(raw);
+      leasedKeys.add(`${parsed.work_item_id}:${parsed.reviewed_sha}`);
+    }
+
+    const items: WorkerReviewTicket[] = candidates
+      .filter((ticket) => !leasedKeys.has(`${ticket.workItemId}:${ticket.headSha}`))
+      .slice(0, effectiveLimit);
+
+    return {
+      projectId: options.projectId,
+      focus,
+      items,
+    };
+  }
+
+  async claimReview(input: {
+    workItemId: string;
+    actorId: string;
+    actorRole?: ActorRole;
+    focus?: string;
+    reviewedSha: string;
+    ttlSeconds?: number;
+  }): Promise<ClaimReviewResponse> {
+    const focus = input.focus?.trim() || DEFAULT_REVIEW_FOCUS;
+    const reviewedSha = input.reviewedSha.trim();
+    const ttlSeconds = input.ttlSeconds ?? DEFAULT_REVIEW_LEASE_TTL_SECONDS;
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const expiresMs = nowMs + ttlSeconds * 1000;
+    const expiresAt = new Date(expiresMs).toISOString();
+
+    const effectiveRole = await this.resolveActorRole(input.actorId, input.actorRole);
+
+    const verdictsRes = await this.env.DB.prepare(
+      "SELECT verdict FROM review_verdicts WHERE work_item_id = ? AND focus = ? AND reviewed_sha = ?"
+    )
+      .bind(input.workItemId, focus, reviewedSha)
+      .all();
+
+    let errorCount = 0;
+    for (const rawVerdict of verdictsRes.results) {
+      const { verdict } = ReviewVerdictCheckRowSchema.parse(rawVerdict);
+      if (verdict === "pass" || verdict === "block") {
+        throw new DomainError(
+          "CONFLICT",
+          `Review already finalized with '${verdict}' for focus '${focus}' at ${reviewedSha}`
+        );
+      }
+      if (verdict === "error") {
+        errorCount += 1;
+      }
+    }
+    if (errorCount >= DEFAULT_REVIEW_MAX_ERROR_RETRIES) {
+      throw new DomainError(
+        "CONFLICT",
+        `Review error retry limit (${DEFAULT_REVIEW_MAX_ERROR_RETRIES}) reached for focus '${focus}' at ${reviewedSha}`
+      );
+    }
+
+    const leaseId = this.ctx.storage.transactionSync(() => {
+      const row = this.getWorkItemRowSync(input.workItemId);
+      if (row.status !== "in_review") {
+        throw new DomainError(
+          "INVALID_TRANSITION",
+          `Cannot claim review when work item is '${row.status}'`
+        );
+      }
+      if (
+        effectiveRole !== "human" &&
+        (row.last_builder_actor_id === input.actorId ||
+          row.active_lease_actor_id === input.actorId)
+      ) {
+        throw new DomainError(
+          "ACTOR_SEPARATION_VIOLATION",
+          `Actor '${input.actorId}' cannot review its own work item`
+        );
+      }
+
+      const existingRows = this.ctx.storage.sql
+        .exec(
+          "SELECT * FROM review_leases WHERE work_item_id = ? AND focus = ? AND reviewed_sha = ? LIMIT 1",
+          input.workItemId,
+          focus,
+          reviewedSha
+        )
+        .toArray();
+      const existingRaw = existingRows[0];
+      if (existingRaw) {
+        const existing = ReviewLeaseRowSchema.parse(existingRaw);
+        if (existing.expires_at_ms > nowMs) {
+          throw new DomainError(
+            "CONFLICT",
+            `Review lease already active for ${row.item_key} (${focus}) at ${reviewedSha}`
+          );
+        }
+        this.ctx.storage.sql.exec(
+          "DELETE FROM review_leases WHERE work_item_id = ? AND focus = ? AND reviewed_sha = ?",
+          input.workItemId,
+          focus,
+          reviewedSha
+        );
+      }
+
+      const nextLeaseId = generateUlid(nowMs);
+      this.ctx.storage.sql.exec(
+        `INSERT INTO review_leases (
+          work_item_id, focus, reviewed_sha, lease_id, project_id, actor_id,
+          expires_at_ms, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        input.workItemId,
+        focus,
+        reviewedSha,
+        nextLeaseId,
+        row.project_id,
+        input.actorId,
+        expiresMs,
+        nowIso,
+        nowIso
+      );
+      return nextLeaseId;
+    });
+
+    await this.rescheduleAlarm();
+
+    return {
+      leaseId,
+      workItemId: input.workItemId,
+      focus,
+      reviewedSha,
+      actorId: input.actorId,
+      expiresAt,
+    };
+  }
+
+  async renewReview(input: {
+    workItemId: string;
+    actorId: string;
+    actorRole?: ActorRole;
+    leaseId: string;
+    ttlSeconds?: number;
+  }): Promise<RenewReviewResponse> {
+    const ttlSeconds = input.ttlSeconds ?? DEFAULT_REVIEW_LEASE_TTL_SECONDS;
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const expiresMs = nowMs + ttlSeconds * 1000;
+    const expiresAt = new Date(expiresMs).toISOString();
+
+    this.ctx.storage.transactionSync(() => {
+      const rows = this.ctx.storage.sql
+        .exec(
+          "SELECT * FROM review_leases WHERE lease_id = ? AND work_item_id = ? LIMIT 1",
+          input.leaseId,
+          input.workItemId
+        )
+        .toArray();
+      const first = rows[0];
+      if (!first) {
+        throw new DomainError("CONFLICT", "Review lease not found or expired");
+      }
+      const lease = ReviewLeaseRowSchema.parse(first);
+      if (lease.expires_at_ms <= nowMs) {
+        throw new DomainError("CONFLICT", "Review lease not found or expired");
+      }
+      if (lease.actor_id !== input.actorId) {
+        throw new DomainError("FORBIDDEN", "Review lease is held by a different actor");
+      }
+      this.ctx.storage.sql.exec(
+        `UPDATE review_leases
+         SET expires_at_ms = ?,
+             updated_at = ?
+         WHERE lease_id = ? AND work_item_id = ?`,
+        expiresMs,
+        nowIso,
+        input.leaseId,
+        input.workItemId
+      );
+    });
+
+    await this.rescheduleAlarm();
+
+    return {
+      leaseId: input.leaseId,
+      expiresAt,
+    };
+  }
+
+  async releaseReview(input: {
+    workItemId: string;
+    actorId: string;
+    actorRole?: ActorRole;
+    leaseId: string;
+    reason?: string;
+  }): Promise<ReleaseReviewResponse> {
+    const effectiveRole = await this.resolveActorRole(input.actorId, input.actorRole);
+
+    const txResult = this.ctx.storage.transactionSync(() => {
+      const rows = this.ctx.storage.sql
+        .exec(
+          "SELECT * FROM review_leases WHERE lease_id = ? AND work_item_id = ? LIMIT 1",
+          input.leaseId,
+          input.workItemId
+        )
+        .toArray();
+      const first = rows[0];
+      if (!first) {
+        return { released: false as const, projectId: null };
+      }
+      const lease = ReviewLeaseRowSchema.parse(first);
+      if (effectiveRole !== "human" && lease.actor_id !== input.actorId) {
+        throw new DomainError("FORBIDDEN", "Review lease is held by a different actor");
+      }
+      this.ctx.storage.sql.exec(
+        "DELETE FROM review_leases WHERE lease_id = ? AND work_item_id = ?",
+        input.leaseId,
+        input.workItemId
+      );
+      return { released: true as const, projectId: lease.project_id };
+    });
+
+    if (txResult.released && txResult.projectId) {
+      await this.rescheduleAlarm();
+      await this.notifyReviewersReady(
+        txResult.projectId,
+        [input.workItemId],
+        input.reason ?? "review_lease_released"
+      );
+    }
+
+    return { released: txResult.released };
   }
 
   async nextItemKey(projectKey: string): Promise<string> {
@@ -2067,6 +2572,10 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       await this.notifyWorkersReady(txResult.projectId, [input.workItemId], "work_item_updated");
     }
 
+    if (txResult.fromStatus !== "in_review" && txResult.nextStatus === "in_review") {
+      await this.notifyReviewersReady(txResult.projectId, [input.workItemId], "work_item_updated");
+    }
+
     return mapWorkItemRow(updatedRaw);
   }
 
@@ -2221,7 +2730,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
     const verdictId = generateUlid(nowMs);
-    const focus = input.focus ?? "code";
+    const focus = input.focus?.trim() || DEFAULT_REVIEW_FOCUS;
     const isAdvisory = input.isAdvisory ?? false;
     const summary = input.summary ?? "";
     const findings = input.findings ?? [];
@@ -2340,6 +2849,31 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
     await this.enqueueD1Sync(() => this.env.DB.batch(statements));
 
+    const deletedReviewLease = this.ctx.storage.transactionSync(() => {
+      const reviewedSha = input.reviewedSha.trim();
+      const existing = this.ctx.storage.sql
+        .exec(
+          "SELECT lease_id FROM review_leases WHERE work_item_id = ? AND focus = ? AND reviewed_sha = ? LIMIT 1",
+          input.workItemId,
+          focus,
+          reviewedSha
+        )
+        .toArray();
+      if (existing.length === 0) {
+        return false;
+      }
+      this.ctx.storage.sql.exec(
+        "DELETE FROM review_leases WHERE work_item_id = ? AND focus = ? AND reviewed_sha = ?",
+        input.workItemId,
+        focus,
+        reviewedSha
+      );
+      return true;
+    });
+    if (deletedReviewLease) {
+      await this.rescheduleAlarm();
+    }
+
     await this.emitProjectEvent(
       {
         kind: "review_verdict_recorded",
@@ -2374,6 +2908,10 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
     if (txResult.fromStatus !== "changes_requested" && txResult.nextStatus === "changes_requested") {
       await this.notifyWorkersReady(txResult.projectId, [input.workItemId], "changes_requested");
+    }
+
+    if (input.verdict === "error" && txResult.nextStatus === "in_review") {
+      await this.notifyReviewersReady(txResult.projectId, [input.workItemId], "review_error_retry");
     }
 
     return {
@@ -3208,6 +3746,12 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         verificationR2Key,
         timestamp: nowIso,
       });
+    } else if (txResult.nextStatus === "in_review") {
+      await this.notifyReviewersReady(
+        txResult.projectId,
+        [input.workItemId],
+        "submitted_for_review"
+      );
     }
 
     return {
@@ -3548,6 +4092,12 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           txResult.projectId,
           [gateRow.work_item_id],
           "approval_rejected"
+        );
+      } else if (txResult.changed && txResult.nextStatus === "in_review") {
+        await this.notifyReviewersReady(
+          txResult.projectId,
+          [gateRow.work_item_id],
+          "approval_approved"
         );
       }
 
@@ -3978,6 +4528,12 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
       if (txResult.targetStatus === "ready" || txResult.targetStatus === "changes_requested") {
         await this.notifyWorkersReady(txResult.projectId, [input.workItemId], "webhook_transition");
+      } else if (txResult.targetStatus === "in_review") {
+        await this.notifyReviewersReady(
+          txResult.projectId,
+          [input.workItemId],
+          "webhook_transition"
+        );
       }
     }
 
@@ -4189,6 +4745,32 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         },
         { lane: worker.lane, workItemId: null }
       );
+    }
+
+    const expiredReviewLeases = this.ctx.storage.transactionSync(() => {
+      const rows = this.ctx.storage.sql
+        .exec("SELECT work_item_id, project_id FROM review_leases WHERE expires_at_ms <= ?", nowMs)
+        .toArray();
+      if (rows.length > 0) {
+        this.ctx.storage.sql.exec("DELETE FROM review_leases WHERE expires_at_ms <= ?", nowMs);
+      }
+      return rows.map((raw) => ExpiredReviewLeaseRowSchema.parse(raw));
+    });
+
+    if (expiredReviewLeases.length > 0) {
+      const reviewByProject = new Map<string, Set<string>>();
+      for (const row of expiredReviewLeases) {
+        const set = reviewByProject.get(row.project_id) ?? new Set<string>();
+        set.add(row.work_item_id);
+        reviewByProject.set(row.project_id, set);
+      }
+      for (const [projectId, workItemIdSet] of reviewByProject.entries()) {
+        await this.notifyReviewersReady(
+          projectId,
+          Array.from(workItemIdSet),
+          "review_lease_expired"
+        );
+      }
     }
 
     await this.rescheduleAlarm();

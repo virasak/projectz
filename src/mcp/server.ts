@@ -16,6 +16,7 @@ import {
   McpListConnectedWorkersInputSchema,
   McpListReadyTasksInputSchema,
   McpListReadyTasksOutputSchema,
+  McpListReviewTasksInputSchema,
   McpPauseForExternalInputSchema,
   McpPauseForExternalOutputSchema,
   McpPollLaneEventsInputSchema,
@@ -39,6 +40,7 @@ import {
   McpTaskContextOutputSchema,
   McpUpdateWorkItemInputSchema,
   McpUpdateWorkItemOutputSchema,
+  ReviewTasksResponseSchema,
   WorkerClientsResponseSchema,
 } from "../domain/schemas";
 import type { AuthenticatedActor, RequiredScope, WorkItemRecord } from "../domain/types";
@@ -670,6 +672,27 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
         return stub.listWorkerClients({
           projectId: project.id,
           includeDisconnected: args.includeDisconnected ?? false,
+        });
+      })
+  );
+
+  server.registerTool(
+    "list_review_tasks",
+    {
+      description:
+        "List in_review work items eligible for review in a given focus, excluding items with active review leases or finalized verdicts",
+      inputSchema: McpListReviewTasksInputSchema,
+      outputSchema: ReviewTasksResponseSchema,
+    },
+    (args) =>
+      executeMcpTool(actor, "tasks:read", async () => {
+        const project = await getProjectById(env.DB, args.projectId);
+        const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+        return stub.listReviewTasks({
+          projectId: project.id,
+          focus: args.focus,
+          lane: args.lane,
+          limit: args.limit,
         });
       })
   );

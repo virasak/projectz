@@ -9,14 +9,22 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createApp } from "../src/api/routes";
+import type { ProjectCoordinatorDO } from "../src/do/ProjectCoordinatorDO";
 import type { AuthenticatedActor } from "../src/domain/types";
 import {
+  ClaimReviewResponseSchema,
+  ReleaseReviewResponseSchema,
+  RenewReviewResponseSchema,
+  ReviewTasksResponseSchema,
   WORKER_HEARTBEAT_TIMEOUT_MS,
   WorkerClientsResponseSchema,
   type WorkerServerToClientMessage,
   WorkerServerToClientMessageSchema,
 } from "../src/domain/worker-protocol";
 import { handleMcpRequest } from "../src/mcp/server";
+import { addProjectRepository } from "../src/services/work-items";
+import { upsertProjectVcsSettings } from "../src/vcs/settings";
+import { reconcileVcsEvent } from "../src/workflows/reconcile";
 import { applyTestMigrations, parseJsonResponse, seedActor, seedProject } from "./helpers";
 
 interface WaitForJsonFn {
@@ -24,13 +32,15 @@ interface WaitForJsonFn {
     schema: z.ZodType<T>,
     predicate: (value: T) => value is U,
     label: string,
-    timeoutMs?: number
+    timeoutMs?: number,
+    minIndex?: number
   ): Promise<U>;
   <T>(
     schema: z.ZodType<T>,
     predicate: (value: T) => boolean,
     label: string,
-    timeoutMs?: number
+    timeoutMs?: number,
+    minIndex?: number
   ): Promise<T>;
 }
 
@@ -79,6 +89,84 @@ const ViewerBoardEventSchema = z
     activeItemKeys: z.array(z.string()).optional(),
   })
   .passthrough();
+
+const ErrorEnvelopeSchema = z.object({
+  error: z.object({
+    code: z.string(),
+    message: z.string(),
+  }),
+});
+
+const ReviewLeaseCountRowSchema = z.object({
+  cnt: z.number(),
+});
+
+function parseWorkerMessages(socket: TrackedSocket): WorkerServerToClientMessage[] {
+  return socket.messages.map((raw) => WorkerServerToClientMessageSchema.parse(JSON.parse(raw)));
+}
+
+function countReviewReady(socket: TrackedSocket, workItemId: string, reason?: string): number {
+  return parseWorkerMessages(socket).filter(
+    (m) =>
+      m.kind === "review_ready" &&
+      m.ticket.workItemId === workItemId &&
+      (reason === undefined || m.reason === reason)
+  ).length;
+}
+
+function postJson(path: string, token: string, body: unknown): Promise<Response> {
+  return SELF.fetch(`https://example.com${path}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+async function assertReviewLeaseCount(
+  stub: DurableObjectStub<ProjectCoordinatorDO>,
+  workItemId: string,
+  expectedCount: number
+): Promise<void> {
+  await runInDurableObject(stub, async (_instance, state) => {
+    const row = state.storage.sql
+      .exec("SELECT COUNT(*) AS cnt FROM review_leases WHERE work_item_id = ?", workItemId)
+      .one();
+    expect(ReviewLeaseCountRowSchema.parse(row).cnt).toBe(expectedCount);
+  });
+}
+
+async function syncReviewSnapshot(
+  socket: TrackedSocket
+): Promise<Extract<WorkerServerToClientMessage, { kind: "review_snapshot" }>> {
+  const startIndex = socket.messages.length;
+  socket.ws.send(JSON.stringify({ kind: "sync_ready" }));
+  return socket.waitForJson(
+    WorkerServerToClientMessageSchema,
+    (msg): msg is Extract<WorkerServerToClientMessage, { kind: "review_snapshot" }> =>
+      msg.kind === "review_snapshot",
+    "review_snapshot",
+    3000,
+    startIndex
+  );
+}
+
+async function syncReadySnapshot(
+  socket: TrackedSocket
+): Promise<Extract<WorkerServerToClientMessage, { kind: "ready_snapshot" }>> {
+  const startIndex = socket.messages.length;
+  socket.ws.send(JSON.stringify({ kind: "sync_ready" }));
+  return socket.waitForJson(
+    WorkerServerToClientMessageSchema,
+    (msg): msg is Extract<WorkerServerToClientMessage, { kind: "ready_snapshot" }> =>
+      msg.kind === "ready_snapshot",
+    "ready_snapshot",
+    3000,
+    startIndex
+  );
+}
 
 function extractFirstSseFrame(rawText: string): unknown {
   const dataLines: string[] = [];
@@ -179,10 +267,15 @@ function trackWebSocket(ws: WebSocket, registry: TrackedSocket[]): TrackedSocket
     schema: z.ZodType<T>,
     predicate: (value: T) => boolean,
     label: string,
-    timeoutMs = 3000
+    timeoutMs = 3000,
+    minIndex = 0
   ): Promise<T> => {
     const findMatch = (): T | null => {
-      for (const raw of messages) {
+      for (let i = minIndex; i < messages.length; i += 1) {
+        const raw = messages[i];
+        if (raw === undefined) {
+          continue;
+        }
         try {
           const decoded: unknown = JSON.parse(raw);
           const parsed = schema.safeParse(decoded);
@@ -841,6 +934,1099 @@ describe("Worker client WebSocket tracking and real-time ticket push", () => {
       const workersBody = await parseJsonResponse(workersRes, WorkerClientsResponseSchema);
       expect(workersBody.connectedCount).toBe(0);
       expect(workersBody.workers[0]?.status).toBe("disconnected");
+    } finally {
+      for (const s of sockets) {
+        await s.closeAndWait(1000, "test_cleanup");
+      }
+      await stub.listWorkerClients({ projectId: project.id });
+    }
+  });
+});
+
+describe("Reviewer WebSocket tracking, review leases, and verdict deduplication", () => {
+  beforeEach(async () => {
+    await applyTestMigrations();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("enforces role, scope, and handshake parameter validation for reviewer and builder WS", async () => {
+    const project = await seedProject({ key: "REVAUTH" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+
+    const builderWithoutReviewScope = await seedActor({
+      id: "builder-no-review-scope",
+      displayName: "Builder Only",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim"],
+    });
+    const readOnlyActor = await seedActor({
+      id: "read-only-reviewer-check",
+      displayName: "Read Only",
+      role: "triage_agent",
+      scopes: ["tasks:read"],
+    });
+    const reviewerActor = await seedActor({
+      id: "valid-reviewer-actor",
+      displayName: "Valid Reviewer",
+      role: "reviewer_agent",
+      scopes: ["tasks:read", "reviews:write"],
+    });
+
+    const sockets: TrackedSocket[] = [];
+    try {
+      const invalidRoleRes = await SELF.fetch(
+        `https://example.com/ws/projects/${project.id}/worker?role=invalid`,
+        {
+          headers: {
+            Authorization: `Bearer ${reviewerActor.token}`,
+            Upgrade: "websocket",
+            Connection: "Upgrade",
+          },
+        }
+      );
+      expect(invalidRoleRes.status).toBe(400);
+
+      const builderAsReviewerRes = await SELF.fetch(
+        `https://example.com/ws/projects/${project.id}/worker?role=reviewer`,
+        {
+          headers: {
+            Authorization: `Bearer ${builderWithoutReviewScope.token}`,
+            Upgrade: "websocket",
+            Connection: "Upgrade",
+          },
+        }
+      );
+      expect(builderAsReviewerRes.status).toBe(403);
+
+      const readOnlyAsReviewerRes = await SELF.fetch(
+        `https://example.com/ws/projects/${project.id}/worker?role=reviewer`,
+        {
+          headers: {
+            Authorization: `Bearer ${readOnlyActor.token}`,
+            Upgrade: "websocket",
+            Connection: "Upgrade",
+          },
+        }
+      );
+      expect(readOnlyAsReviewerRes.status).toBe(403);
+
+      const reviewerAsBuilderRes = await SELF.fetch(
+        `https://example.com/ws/projects/${project.id}/worker?role=builder`,
+        {
+          headers: {
+            Authorization: `Bearer ${reviewerActor.token}`,
+            Upgrade: "websocket",
+            Connection: "Upgrade",
+          },
+        }
+      );
+      expect(reviewerAsBuilderRes.status).toBe(403);
+
+      const invalidAdvisoryRes = await SELF.fetch(
+        `https://example.com/ws/projects/${project.id}/worker?role=reviewer&isAdvisory=maybe`,
+        {
+          headers: {
+            Authorization: `Bearer ${reviewerActor.token}`,
+            Upgrade: "websocket",
+            Connection: "Upgrade",
+          },
+        }
+      );
+      expect(invalidAdvisoryRes.status).toBe(400);
+
+      const validReviewerWs = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-rev-auth&role=reviewer&reviewFocus=security&isAdvisory=true`,
+        { Authorization: `Bearer ${reviewerActor.token}` },
+        sockets
+      );
+      const registered = await validReviewerWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "worker_registered" }> =>
+          msg.kind === "worker_registered",
+        "reviewer worker_registered"
+      );
+      expect(registered.role).toBe("reviewer");
+      expect(registered.reviewFocus).toBe("security");
+      expect(registered.readyTickets).toEqual([]);
+      expect(registered.reviewTickets).toEqual([]);
+    } finally {
+      for (const s of sockets) {
+        await s.closeAndWait(1000, "test_cleanup");
+      }
+      await stub.listWorkerClients({ projectId: project.id });
+    }
+  });
+
+  it("registers reviewer snapshots, isolates builder/reviewer traffic, pushes live review_ready across all transitions, and exposes role metadata", async () => {
+    const project = await seedProject({
+      key: "REVPUSH",
+      trustBoundaryGlobs: ["src/auth/**"],
+    });
+    const repo = await addProjectRepository(env.DB, project.id, {
+      owner: "acme",
+      repo: "review-repo",
+      installationId: 101,
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+
+    const builderActor = await seedActor({
+      id: "revpush-builder",
+      displayName: "Builder One",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "tasks:write", "tasks:create"],
+    });
+    const reviewerActor = await seedActor({
+      id: "revpush-reviewer",
+      displayName: "Reviewer One",
+      role: "reviewer_agent",
+      scopes: ["tasks:read", "reviews:write"],
+    });
+    const humanActor = await seedActor({
+      id: "revpush-human",
+      displayName: "Human Operator",
+      role: "human",
+      scopes: ["*"],
+    });
+
+    const prInReview = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "PR in review snapshot",
+      specMarkdown: "Has PR headSha",
+      acceptanceCriteria: ["Passes"],
+      targetRepoId: repo.id,
+      lane: "backend",
+      priority: 1,
+      budget: project.defaultBudget,
+      trustBoundaryGlobs: project.trustBoundaryGlobs,
+      createdBy: humanActor.actor.id,
+    });
+    const prLease = await stub.claimTask({
+      workItemId: prInReview.id,
+      actorId: builderActor.actor.id,
+    });
+    await stub.submitForReview({
+      workItemId: prInReview.id,
+      actorId: builderActor.actor.id,
+      fencingToken: prLease.fencingToken,
+      summary: "PR ready",
+      filesChanged: ["src/index.ts"],
+      pullRequest: {
+        repoId: repo.id,
+        prNumber: 1,
+        prUrl: "https://github.com/acme/review-repo/pull/1",
+        branchName: "feat/rev-1",
+        headSha: "prsha1111",
+        ciStatus: "success",
+      },
+    });
+
+    const cpInReview = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Checkpoint fallback snapshot",
+      specMarkdown: "Has checkpoint gitHeadSha only",
+      acceptanceCriteria: ["Passes"],
+      lane: "backend",
+      priority: 2,
+      budget: project.defaultBudget,
+      trustBoundaryGlobs: project.trustBoundaryGlobs,
+      createdBy: humanActor.actor.id,
+    });
+    const cpLease = await stub.claimTask({
+      workItemId: cpInReview.id,
+      actorId: builderActor.actor.id,
+    });
+    await stub.saveCheckpoint({
+      workItemId: cpInReview.id,
+      actorId: builderActor.actor.id,
+      fencingToken: cpLease.fencingToken,
+      summary: "Checkpoint sha",
+      nextStep: "Submit for review",
+      gitBranch: "feat/rev-2",
+      gitHeadSha: "cpsha2222",
+    });
+    await stub.submitForReview({
+      workItemId: cpInReview.id,
+      actorId: builderActor.actor.id,
+      fencingToken: cpLease.fencingToken,
+      summary: "Checkpoint only review",
+      filesChanged: ["src/service.ts"],
+    });
+
+    const gateItem = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Trust boundary gated item",
+      specMarkdown: "Awaiting human approval initially",
+      acceptanceCriteria: ["Approved"],
+      targetRepoId: repo.id,
+      lane: "backend",
+      budget: project.defaultBudget,
+      trustBoundaryGlobs: project.trustBoundaryGlobs,
+      createdBy: humanActor.actor.id,
+    });
+    const gateLease = await stub.claimTask({
+      workItemId: gateItem.id,
+      actorId: builderActor.actor.id,
+    });
+    const gateSubmit = await stub.submitForReview({
+      workItemId: gateItem.id,
+      actorId: builderActor.actor.id,
+      fencingToken: gateLease.fencingToken,
+      summary: "Touches auth",
+      filesChanged: ["src/auth/session.ts"],
+      pullRequest: {
+        repoId: repo.id,
+        prNumber: 3,
+        prUrl: "https://github.com/acme/review-repo/pull/3",
+        branchName: "feat/rev-3",
+        headSha: "gatesha3333",
+        ciStatus: "success",
+      },
+    });
+    expect(gateSubmit.status).toBe("awaiting_human_approval");
+    expect(gateSubmit.approvalGateId).toBeTruthy();
+
+    const noShaInReview = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "chore",
+      title: "In review without headSha",
+      specMarkdown: "No PR and no checkpoint SHA",
+      acceptanceCriteria: ["Excluded"],
+      lane: "backend",
+      budget: project.defaultBudget,
+      trustBoundaryGlobs: project.trustBoundaryGlobs,
+      createdBy: humanActor.actor.id,
+    });
+    const noShaLease = await stub.claimTask({
+      workItemId: noShaInReview.id,
+      actorId: builderActor.actor.id,
+    });
+    await stub.submitForReview({
+      workItemId: noShaInReview.id,
+      actorId: builderActor.actor.id,
+      fencingToken: noShaLease.fencingToken,
+      summary: "No SHA",
+      filesChanged: ["README.md"],
+    });
+
+    const readyItem = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "bug",
+      title: "Ready task for builder only",
+      specMarkdown: "Should only notify builders",
+      acceptanceCriteria: ["Done"],
+      lane: "backend",
+      budget: project.defaultBudget,
+      trustBoundaryGlobs: project.trustBoundaryGlobs,
+      createdBy: humanActor.actor.id,
+    });
+
+    const sockets: TrackedSocket[] = [];
+    try {
+      const builderWs = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-bld-push&name=BuilderPush&role=builder&lane=backend&runtime=claude`,
+        { Authorization: `Bearer ${builderActor.token}` },
+        sockets
+      );
+      const codeReviewerWs = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-rev-code&name=CodeReviewer&role=reviewer&reviewFocus=code&runtime=claude`,
+        { Authorization: `Bearer ${reviewerActor.token}` },
+        sockets
+      );
+      const secReviewerWs = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-rev-sec&name=SecReviewer&role=reviewer&reviewFocus=security&isAdvisory=true&runtime=codex`,
+        { Authorization: `Bearer ${reviewerActor.token}` },
+        sockets
+      );
+
+      const builderReg = await builderWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "worker_registered" }> =>
+          msg.kind === "worker_registered",
+        "builder worker_registered"
+      );
+      expect(builderReg.role).toBe("builder");
+      expect(builderReg.reviewFocus).toBeNull();
+      expect(builderReg.readyTickets.map((t) => t.workItemId)).toEqual([readyItem.id]);
+      expect(builderReg.reviewTickets).toEqual([]);
+
+      const codeReg = await codeReviewerWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "worker_registered" }> =>
+          msg.kind === "worker_registered",
+        "code reviewer worker_registered"
+      );
+      expect(codeReg.role).toBe("reviewer");
+      expect(codeReg.reviewFocus).toBe("code");
+      expect(codeReg.readyTickets).toEqual([]);
+      expect(codeReg.reviewTickets.map((t) => [t.workItemId, t.headSha])).toEqual([
+        [prInReview.id, "prsha1111"],
+        [cpInReview.id, "cpsha2222"],
+      ]);
+      expect(codeReg.reviewTickets.some((t) => t.workItemId === gateItem.id)).toBe(false);
+      expect(codeReg.reviewTickets.some((t) => t.workItemId === noShaInReview.id)).toBe(false);
+
+      await secReviewerWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "worker_registered" }> =>
+          msg.kind === "worker_registered",
+        "sec reviewer worker_registered"
+      );
+
+      const workersRestRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/workers`,
+        { headers: { Authorization: `Bearer ${humanActor.token}` } }
+      );
+      expect(workersRestRes.status).toBe(200);
+      const workersRest = await parseJsonResponse(workersRestRes, WorkerClientsResponseSchema);
+      expect(workersRest.connectedCount).toBe(3);
+      const byClientId = new Map(workersRest.workers.map((w) => [w.clientId, w]));
+      expect(byClientId.get("wrk-bld-push")).toMatchObject({
+        role: "builder",
+        reviewFocus: null,
+        isAdvisory: false,
+      });
+      expect(byClientId.get("wrk-rev-code")).toMatchObject({
+        role: "reviewer",
+        reviewFocus: "code",
+        isAdvisory: false,
+      });
+      expect(byClientId.get("wrk-rev-sec")).toMatchObject({
+        role: "reviewer",
+        reviewFocus: "security",
+        isAdvisory: true,
+      });
+
+      const mcpWorkers = await callMcpDirect(
+        {
+          id: humanActor.actor.id,
+          displayName: humanActor.actor.displayName,
+          role: "human",
+          scopes: ["*"],
+          authSource: "bearer",
+        },
+        "list_connected_workers",
+        { projectId: project.id },
+        WorkerClientsResponseSchema
+      );
+      const mcpByClientId = new Map(mcpWorkers.workers.map((w) => [w.clientId, w]));
+      expect(mcpByClientId.get("wrk-bld-push")).toMatchObject({
+        role: "builder",
+        reviewFocus: null,
+        isAdvisory: false,
+      });
+      expect(mcpByClientId.get("wrk-rev-code")).toMatchObject({
+        role: "reviewer",
+        reviewFocus: "code",
+        isAdvisory: false,
+      });
+      expect(mcpByClientId.get("wrk-rev-sec")).toMatchObject({
+        role: "reviewer",
+        reviewFocus: "security",
+        isAdvisory: true,
+      });
+
+      const newReadyCreateRes = await postJson(
+        `/api/v1/projects/${project.id}/work-items`,
+        humanActor.token,
+        {
+          type: "chore",
+          title: "Builder-only live task",
+          specMarkdown: "Should push ticket_ready only to builder",
+          lane: "backend",
+        }
+      );
+      expect(newReadyCreateRes.status).toBe(201);
+      const { workItem: builderOnlyLive } = await parseJsonResponse(
+        newReadyCreateRes,
+        z.object({ workItem: z.object({ id: z.string() }) })
+      );
+      await builderWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "ticket_ready" }> =>
+          msg.kind === "ticket_ready" && msg.ticket.workItemId === builderOnlyLive.id,
+        "builder ticket_ready"
+      );
+
+      const submitTarget = await stub.registerWorkItem({
+        projectId: project.id,
+        projectKey: project.key,
+        type: "feature",
+        title: "Submit transition item",
+        specMarkdown: "Enters in_review via submitForReview",
+        acceptanceCriteria: ["OK"],
+        targetRepoId: repo.id,
+        lane: "backend",
+        budget: project.defaultBudget,
+        trustBoundaryGlobs: project.trustBoundaryGlobs,
+        createdBy: humanActor.actor.id,
+      });
+      const submitLease = await stub.claimTask({
+        workItemId: submitTarget.id,
+        actorId: builderActor.actor.id,
+      });
+      const submitRes = await postJson(
+        `/api/v1/work-items/${submitTarget.id}/submit-review`,
+        builderActor.token,
+        {
+          fencingToken: submitLease.fencingToken,
+          summary: "Submitted cleanly",
+          filesChanged: ["src/clean.ts"],
+          pullRequest: {
+            repoId: repo.id,
+            prNumber: 11,
+            prUrl: "https://github.com/acme/review-repo/pull/11",
+            branchName: "feat/rev-11",
+            headSha: "submitsha11",
+            ciStatus: "success",
+          },
+        }
+      );
+      expect(submitRes.status).toBe(200);
+
+      const submitPushCode = await codeReviewerWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "review_ready" }> =>
+          msg.kind === "review_ready" && msg.ticket.workItemId === submitTarget.id,
+        "review_ready submitted_for_review"
+      );
+      expect(submitPushCode.reason).toBe("submitted_for_review");
+      expect(submitPushCode.ticket.headSha).toBe("submitsha11");
+      expect(submitPushCode.ticket.focus).toBe("code");
+
+      const decideRes = await postJson(
+        `/api/v1/approval-gates/${gateSubmit.approvalGateId}/decide`,
+        humanActor.token,
+        {
+          decision: "approved",
+          decisionNote: "Trust boundary verified",
+        }
+      );
+      expect(decideRes.status).toBe(200);
+
+      const gatePush = await codeReviewerWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "review_ready" }> =>
+          msg.kind === "review_ready" && msg.ticket.workItemId === gateItem.id,
+        "review_ready approval_approved"
+      );
+      expect(gatePush.reason).toBe("approval_approved");
+      expect(gatePush.ticket.headSha).toBe("gatesha3333");
+
+      const updateTarget = await stub.registerWorkItem({
+        projectId: project.id,
+        projectKey: project.key,
+        type: "feature",
+        title: "Update status transition item",
+        specMarkdown: "Enters in_review via PATCH work-items",
+        acceptanceCriteria: ["OK"],
+        lane: "backend",
+        budget: project.defaultBudget,
+        trustBoundaryGlobs: project.trustBoundaryGlobs,
+        createdBy: humanActor.actor.id,
+      });
+      const updateLease = await stub.claimTask({
+        workItemId: updateTarget.id,
+        actorId: builderActor.actor.id,
+      });
+      await stub.saveCheckpoint({
+        workItemId: updateTarget.id,
+        actorId: builderActor.actor.id,
+        fencingToken: updateLease.fencingToken,
+        summary: "Saved sha before external pause",
+        nextStep: "Wait for CI",
+        gitBranch: "feat/rev-update",
+        gitHeadSha: "updatesha44",
+      });
+      await stub.pauseForExternal({
+        workItemId: updateTarget.id,
+        actorId: builderActor.actor.id,
+        fencingToken: updateLease.fencingToken,
+        externalRef: "ci-run-44",
+        checkCommand: "echo ok",
+        remainingWork: "Resume into review",
+        gitHeadSha: "updatesha44",
+      });
+      const patchRes = await SELF.fetch(`https://example.com/api/v1/work-items/${updateTarget.id}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${humanActor.token}`,
+        },
+        body: JSON.stringify({ status: "in_review" }),
+      });
+      expect(patchRes.status).toBe(200);
+
+      const updatePush = await codeReviewerWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "review_ready" }> =>
+          msg.kind === "review_ready" && msg.ticket.workItemId === updateTarget.id,
+        "review_ready work_item_updated"
+      );
+      expect(updatePush.reason).toBe("work_item_updated");
+      expect(updatePush.ticket.headSha).toBe("updatesha44");
+
+      await upsertProjectVcsSettings(env, project.id, {
+        provider: "github",
+        enabled: true,
+      });
+      const passOldRes = await postJson(
+        `/api/v1/work-items/${prInReview.id}/review-verdicts`,
+        reviewerActor.token,
+        {
+          focus: "code",
+          verdict: "pass",
+          reviewedSha: "prsha1111",
+          summary: "First commit approved",
+        }
+      );
+      expect(passOldRes.status).toBe(201);
+
+      const syncReconcile = await reconcileVcsEvent(env, {
+        kind: "pull_request_event",
+        projectId: project.id,
+        provider: "github",
+        deliveryId: "deliv-sync-pr-1",
+        installationId: 101,
+        owner: "acme",
+        repo: "review-repo",
+        prNumber: 1,
+        action: "synchronize",
+        merged: false,
+        headSha: "prsha9999",
+        branchName: "feat/rev-1",
+        prUrl: "https://github.com/acme/review-repo/pull/1",
+        prState: "open",
+        prBody: `Work-Item: ${prInReview.itemKey}`,
+      });
+      expect(syncReconcile.handled).toBe(true);
+
+      const syncPush = await codeReviewerWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "review_ready" }> =>
+          msg.kind === "review_ready" &&
+          msg.ticket.workItemId === prInReview.id &&
+          msg.ticket.headSha === "prsha9999",
+        "review_ready pr_synchronize"
+      );
+      expect(syncPush.reason).toBe("pr_synchronize");
+      expect(syncPush.ticket.lastReviewedSha).toBe("prsha1111");
+
+      // Sync barriers flush any queued server frames before asserting message isolation.
+      await Promise.all([
+        syncReadySnapshot(builderWs),
+        syncReviewSnapshot(codeReviewerWs),
+        syncReviewSnapshot(secReviewerWs),
+      ]);
+
+      const builderFrames = parseWorkerMessages(builderWs);
+      expect(
+        builderFrames.some((f) => f.kind === "review_ready" || f.kind === "review_snapshot")
+      ).toBe(false);
+
+      for (const revFrames of [parseWorkerMessages(codeReviewerWs), parseWorkerMessages(secReviewerWs)]) {
+        expect(
+          revFrames.some((f) => f.kind === "ticket_ready" || f.kind === "ready_snapshot")
+        ).toBe(false);
+      }
+    } finally {
+      for (const s of sockets) {
+        await s.closeAndWait(1000, "test_cleanup");
+      }
+      await stub.listWorkerClients({ projectId: project.id });
+    }
+  });
+
+  it("manages review lease lifecycle, multi-focus isolation, verdict deduplication, and error retry cap", async () => {
+    const project = await seedProject({
+      key: "REVLEASE",
+      defaultBudget: {
+        maxAttempts: 5,
+        maxFixRounds: 3,
+        maxAgentTurns: 50,
+        maxCostUsd: 10,
+      },
+    });
+    const repo = await addProjectRepository(env.DB, project.id, {
+      owner: "acme",
+      repo: "lease-repo",
+      installationId: 202,
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+
+    const builderActor = await seedActor({
+      id: "revlease-builder",
+      displayName: "Lease Builder",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "tasks:write", "reviews:write"],
+    });
+    const codeReviewerActor = await seedActor({
+      id: "revlease-code-reviewer",
+      displayName: "Code Reviewer",
+      role: "reviewer_agent",
+      scopes: ["tasks:read", "reviews:write"],
+    });
+    const secReviewerActor = await seedActor({
+      id: "revlease-sec-reviewer",
+      displayName: "Security Reviewer",
+      role: "reviewer_agent",
+      scopes: ["tasks:read", "reviews:write"],
+    });
+    const humanActor = await seedActor({
+      id: "revlease-human",
+      displayName: "Human Operator",
+      role: "human",
+      scopes: ["*"],
+    });
+
+    const createSubmittedItem = async (
+      title: string,
+      prNumber: number,
+      headSha: string
+    ) => {
+      const item = await stub.registerWorkItem({
+        projectId: project.id,
+        projectKey: project.key,
+        type: "feature",
+        title,
+        specMarkdown: `Review target for ${headSha}`,
+        acceptanceCriteria: ["Passes"],
+        targetRepoId: repo.id,
+        budget: project.defaultBudget,
+        trustBoundaryGlobs: [],
+        createdBy: humanActor.actor.id,
+      });
+      const lease = await stub.claimTask({
+        workItemId: item.id,
+        actorId: builderActor.actor.id,
+      });
+      await stub.submitForReview({
+        workItemId: item.id,
+        actorId: builderActor.actor.id,
+        fencingToken: lease.fencingToken,
+        summary: `Submitted ${headSha}`,
+        filesChanged: ["src/app.ts"],
+        pullRequest: {
+          repoId: repo.id,
+          prNumber,
+          prUrl: `https://github.com/acme/lease-repo/pull/${prNumber}`,
+          branchName: `feat/pr-${prNumber}`,
+          headSha,
+          ciStatus: "success",
+        },
+      });
+      return item;
+    };
+
+    const itemLease = await createSubmittedItem("Lease lifecycle item", 1, "sha-lease-1");
+    const itemMulti = await createSubmittedItem("Multi-focus item", 2, "sha-multi-1");
+    const itemPass = await createSubmittedItem("Pass dedup item", 3, "sha-pass-1");
+    const itemBlock = await createSubmittedItem("Block dedup item", 4, "sha-block-1");
+    const itemError = await createSubmittedItem("Error retry item", 5, "sha-err-1");
+
+    const sockets: TrackedSocket[] = [];
+    try {
+      const builderWs = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-lease-bld&role=builder`,
+        { Authorization: `Bearer ${builderActor.token}` },
+        sockets
+      );
+      const codeReviewerWs = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-lease-code&role=reviewer&reviewFocus=code`,
+        { Authorization: `Bearer ${codeReviewerActor.token}` },
+        sockets
+      );
+      const secReviewerWs = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-lease-sec&role=reviewer&reviewFocus=security&isAdvisory=true`,
+        { Authorization: `Bearer ${secReviewerActor.token}` },
+        sockets
+      );
+
+      await builderWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "worker_registered" }> =>
+          msg.kind === "worker_registered",
+        "builder registered"
+      );
+      const codeReg = await codeReviewerWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "worker_registered" }> =>
+          msg.kind === "worker_registered",
+        "code reviewer registered"
+      );
+      const secReg = await secReviewerWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "worker_registered" }> =>
+          msg.kind === "worker_registered",
+        "security reviewer registered"
+      );
+      expect(codeReg.reviewTickets.map((t) => t.workItemId)).toEqual([
+        itemLease.id,
+        itemMulti.id,
+        itemPass.id,
+        itemBlock.id,
+        itemError.id,
+      ]);
+      expect(secReg.reviewTickets.map((t) => [t.workItemId, t.focus])).toEqual([
+        [itemLease.id, "security"],
+        [itemMulti.id, "security"],
+        [itemPass.id, "security"],
+        [itemBlock.id, "security"],
+        [itemError.id, "security"],
+      ]);
+
+      const selfClaimRes = await postJson(
+        `/api/v1/work-items/${itemLease.id}/claim-review`,
+        builderActor.token,
+        { focus: "code", reviewedSha: "sha-lease-1" }
+      );
+      expect(selfClaimRes.status).toBe(403);
+      const selfClaimErr = await parseJsonResponse(selfClaimRes, ErrorEnvelopeSchema);
+      expect(selfClaimErr.error.code).toBe("ACTOR_SEPARATION_VIOLATION");
+
+      const claimRes = await postJson(
+        `/api/v1/work-items/${itemLease.id}/claim-review`,
+        codeReviewerActor.token,
+        { focus: "code", reviewedSha: "sha-lease-1", ttlSeconds: 60 }
+      );
+      expect(claimRes.status).toBe(200);
+      const claimed = await parseJsonResponse(claimRes, ClaimReviewResponseSchema);
+      expect(claimed.workItemId).toBe(itemLease.id);
+      expect(claimed.focus).toBe("code");
+      expect(claimed.reviewedSha).toBe("sha-lease-1");
+
+      const restAfterClaimRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/review-tasks?focus=code`,
+        { headers: { Authorization: `Bearer ${codeReviewerActor.token}` } }
+      );
+      expect(restAfterClaimRes.status).toBe(200);
+      const restAfterClaim = await parseJsonResponse(restAfterClaimRes, ReviewTasksResponseSchema);
+      expect(restAfterClaim.items.some((t) => t.workItemId === itemLease.id)).toBe(false);
+
+      const snapshotAfterClaim = await syncReviewSnapshot(codeReviewerWs);
+      expect(snapshotAfterClaim.reviewTickets.some((t) => t.workItemId === itemLease.id)).toBe(
+        false
+      );
+
+      const dupClaimRes = await postJson(
+        `/api/v1/work-items/${itemLease.id}/claim-review`,
+        secReviewerActor.token,
+        { focus: "code", reviewedSha: "sha-lease-1" }
+      );
+      expect(dupClaimRes.status).toBe(409);
+      const dupClaimErr = await parseJsonResponse(dupClaimRes, ErrorEnvelopeSchema);
+      expect(dupClaimErr.error.code).toBe("CONFLICT");
+
+      const renewRes = await postJson(
+        `/api/v1/work-items/${itemLease.id}/renew-review`,
+        codeReviewerActor.token,
+        { leaseId: claimed.leaseId, ttlSeconds: 1800 }
+      );
+      expect(renewRes.status).toBe(200);
+      const renewed = await parseJsonResponse(renewRes, RenewReviewResponseSchema);
+      expect(renewed.leaseId).toBe(claimed.leaseId);
+      expect(Date.parse(renewed.expiresAt)).toBeGreaterThan(Date.parse(claimed.expiresAt));
+
+      const releaseRes = await postJson(
+        `/api/v1/work-items/${itemLease.id}/release-review`,
+        codeReviewerActor.token,
+        { leaseId: claimed.leaseId, reason: "worker_draining" }
+      );
+      expect(releaseRes.status).toBe(200);
+      const released = await parseJsonResponse(releaseRes, ReleaseReviewResponseSchema);
+      expect(released.released).toBe(true);
+
+      const releasedPush = await codeReviewerWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "review_ready" }> =>
+          msg.kind === "review_ready" &&
+          msg.ticket.workItemId === itemLease.id &&
+          msg.reason === "worker_draining",
+        "review_ready after release-review"
+      );
+      expect(releasedPush.ticket.headSha).toBe("sha-lease-1");
+
+      const reclaimRes = await postJson(
+        `/api/v1/work-items/${itemLease.id}/claim-review`,
+        codeReviewerActor.token,
+        { focus: "code", reviewedSha: "sha-lease-1", ttlSeconds: 60 }
+      );
+      expect(reclaimRes.status).toBe(200);
+      const reclaimed = await parseJsonResponse(reclaimRes, ClaimReviewResponseSchema);
+
+      await runInDurableObject(stub, async (_instance, state) => {
+        state.storage.sql.exec(
+          "UPDATE review_leases SET expires_at_ms = ? WHERE lease_id = ?",
+          Date.now() - 1000,
+          reclaimed.leaseId
+        );
+      });
+      const alarmRan = await runDurableObjectAlarm(stub);
+      expect(alarmRan).toBe(true);
+
+      const expiredPush = await codeReviewerWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "review_ready" }> =>
+          msg.kind === "review_ready" &&
+          msg.ticket.workItemId === itemLease.id &&
+          msg.reason === "review_lease_expired",
+        "review_ready after alarm expiry"
+      );
+      expect(expiredPush.ticket.headSha).toBe("sha-lease-1");
+
+      const liveMulti = await createSubmittedItem("Live multi-focus item", 6, "sha-multi-live");
+      const [codeLiveMulti, secLiveMulti] = await Promise.all([
+        codeReviewerWs.waitForJson(
+          WorkerServerToClientMessageSchema,
+          (msg): msg is Extract<WorkerServerToClientMessage, { kind: "review_ready" }> =>
+            msg.kind === "review_ready" && msg.ticket.workItemId === liveMulti.id,
+          "code reviewer live multi-focus review_ready"
+        ),
+        secReviewerWs.waitForJson(
+          WorkerServerToClientMessageSchema,
+          (msg): msg is Extract<WorkerServerToClientMessage, { kind: "review_ready" }> =>
+            msg.kind === "review_ready" && msg.ticket.workItemId === liveMulti.id,
+          "sec reviewer live multi-focus review_ready"
+        ),
+      ]);
+      expect(codeLiveMulti.ticket.focus).toBe("code");
+      expect(secLiveMulti.ticket.focus).toBe("security");
+
+      const multiCodeClaimRes = await postJson(
+        `/api/v1/work-items/${itemMulti.id}/claim-review`,
+        codeReviewerActor.token,
+        { focus: "code", reviewedSha: "sha-multi-1" }
+      );
+      expect(multiCodeClaimRes.status).toBe(200);
+      const multiCodeLease = await parseJsonResponse(multiCodeClaimRes, ClaimReviewResponseSchema);
+
+      const secTasksWhileCodeLeasedRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/review-tasks?focus=security`,
+        { headers: { Authorization: `Bearer ${secReviewerActor.token}` } }
+      );
+      const secTasksWhileCodeLeased = await parseJsonResponse(
+        secTasksWhileCodeLeasedRes,
+        ReviewTasksResponseSchema
+      );
+      expect(secTasksWhileCodeLeased.items.some((t) => t.workItemId === itemMulti.id)).toBe(true);
+
+      const multiSecClaimRes = await postJson(
+        `/api/v1/work-items/${itemMulti.id}/claim-review`,
+        secReviewerActor.token,
+        { focus: "security", reviewedSha: "sha-multi-1" }
+      );
+      expect(multiSecClaimRes.status).toBe(200);
+      const multiSecLease = await parseJsonResponse(multiSecClaimRes, ClaimReviewResponseSchema);
+      expect(multiSecLease.leaseId).not.toBe(multiCodeLease.leaseId);
+
+      const passClaimRes = await postJson(
+        `/api/v1/work-items/${itemPass.id}/claim-review`,
+        codeReviewerActor.token,
+        { focus: "code", reviewedSha: "sha-pass-1" }
+      );
+      expect(passClaimRes.status).toBe(200);
+      const passLease = await parseJsonResponse(passClaimRes, ClaimReviewResponseSchema);
+
+      const passVerdictRes = await postJson(
+        `/api/v1/work-items/${itemPass.id}/review-verdicts`,
+        codeReviewerActor.token,
+        {
+          focus: "code",
+          verdict: "pass",
+          reviewedSha: "sha-pass-1",
+          summary: "Looks good",
+        }
+      );
+      expect(passVerdictRes.status).toBe(201);
+
+      await assertReviewLeaseCount(stub, itemPass.id, 0);
+      const renewPassAfterVerdict = await postJson(
+        `/api/v1/work-items/${itemPass.id}/renew-review`,
+        codeReviewerActor.token,
+        { leaseId: passLease.leaseId }
+      );
+      expect(renewPassAfterVerdict.status).toBe(409);
+
+      const restAfterPassRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/review-tasks?focus=code`,
+        { headers: { Authorization: `Bearer ${codeReviewerActor.token}` } }
+      );
+      const restAfterPass = await parseJsonResponse(restAfterPassRes, ReviewTasksResponseSchema);
+      expect(restAfterPass.items.some((t) => t.workItemId === itemPass.id)).toBe(false);
+
+      const passCountBeforeRepush = countReviewReady(codeReviewerWs, itemPass.id);
+      await stub.notifyReviewersForWorkItem(project.id, itemPass.id, "repush_after_pass");
+      const snapAfterPass = await syncReviewSnapshot(codeReviewerWs);
+      expect(snapAfterPass.reviewTickets.some((t) => t.workItemId === itemPass.id)).toBe(false);
+      expect(countReviewReady(codeReviewerWs, itemPass.id)).toBe(passCountBeforeRepush);
+
+      const claimAfterPassRes = await postJson(
+        `/api/v1/work-items/${itemPass.id}/claim-review`,
+        codeReviewerActor.token,
+        { focus: "code", reviewedSha: "sha-pass-1" }
+      );
+      expect(claimAfterPassRes.status).toBe(409);
+
+      const secBlockClaimRes = await postJson(
+        `/api/v1/work-items/${itemBlock.id}/claim-review`,
+        secReviewerActor.token,
+        { focus: "security", reviewedSha: "sha-block-1" }
+      );
+      expect(secBlockClaimRes.status).toBe(200);
+
+      const secBlockVerdictRes = await postJson(
+        `/api/v1/work-items/${itemBlock.id}/review-verdicts`,
+        secReviewerActor.token,
+        {
+          focus: "security",
+          isAdvisory: true,
+          verdict: "block",
+          reviewedSha: "sha-block-1",
+          summary: "Advisory security finding",
+        }
+      );
+      expect(secBlockVerdictRes.status).toBe(201);
+      const secBlockBody = await parseJsonResponse(
+        secBlockVerdictRes,
+        z.object({ status: z.string() })
+      );
+      expect(secBlockBody.status).toBe("in_review");
+
+      const secBlockCountBefore = countReviewReady(secReviewerWs, itemBlock.id);
+      await stub.notifyReviewersForWorkItem(project.id, itemBlock.id, "repush_after_advisory_block");
+      const secSnapAfterBlock = await syncReviewSnapshot(secReviewerWs);
+      expect(secSnapAfterBlock.reviewTickets.some((t) => t.workItemId === itemBlock.id)).toBe(false);
+      expect(countReviewReady(secReviewerWs, itemBlock.id)).toBe(secBlockCountBefore);
+
+      const secClaimAfterBlock = await postJson(
+        `/api/v1/work-items/${itemBlock.id}/claim-review`,
+        secReviewerActor.token,
+        { focus: "security", reviewedSha: "sha-block-1" }
+      );
+      expect(secClaimAfterBlock.status).toBe(409);
+
+      const codeBlockClaimRes = await postJson(
+        `/api/v1/work-items/${itemBlock.id}/claim-review`,
+        codeReviewerActor.token,
+        { focus: "code", reviewedSha: "sha-block-1" }
+      );
+      expect(codeBlockClaimRes.status).toBe(200);
+
+      const codeBlockVerdictRes = await postJson(
+        `/api/v1/work-items/${itemBlock.id}/review-verdicts`,
+        codeReviewerActor.token,
+        {
+          focus: "code",
+          verdict: "block",
+          reviewedSha: "sha-block-1",
+          summary: "Missing tests",
+        }
+      );
+      expect(codeBlockVerdictRes.status).toBe(201);
+      const codeBlockBody = await parseJsonResponse(
+        codeBlockVerdictRes,
+        z.object({ status: z.string() })
+      );
+      expect(codeBlockBody.status).toBe("changes_requested");
+
+      await builderWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "ticket_ready" }> =>
+          msg.kind === "ticket_ready" &&
+          msg.ticket.workItemId === itemBlock.id &&
+          msg.ticket.status === "changes_requested",
+        "builder ticket_ready after block verdict"
+      );
+
+      await assertReviewLeaseCount(stub, itemBlock.id, 0);
+
+      const codeClaimAfterBlock = await postJson(
+        `/api/v1/work-items/${itemBlock.id}/claim-review`,
+        codeReviewerActor.token,
+        { focus: "code", reviewedSha: "sha-block-1" }
+      );
+      expect(codeClaimAfterBlock.status).toBe(409);
+
+      const errClaim1Res = await postJson(
+        `/api/v1/work-items/${itemError.id}/claim-review`,
+        codeReviewerActor.token,
+        { focus: "code", reviewedSha: "sha-err-1" }
+      );
+      expect(errClaim1Res.status).toBe(200);
+
+      const errVerdict1Res = await postJson(
+        `/api/v1/work-items/${itemError.id}/review-verdicts`,
+        codeReviewerActor.token,
+        {
+          focus: "code",
+          verdict: "error",
+          reviewedSha: "sha-err-1",
+          errorMessage: "Transient runner crash 1",
+        }
+      );
+      expect(errVerdict1Res.status).toBe(201);
+
+      const errRetryPush = await codeReviewerWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "review_ready" }> =>
+          msg.kind === "review_ready" &&
+          msg.ticket.workItemId === itemError.id &&
+          msg.reason === "review_error_retry",
+        "review_ready after 1st error"
+      );
+      expect(errRetryPush.ticket.headSha).toBe("sha-err-1");
+
+      const errClaim2Res = await postJson(
+        `/api/v1/work-items/${itemError.id}/claim-review`,
+        codeReviewerActor.token,
+        { focus: "code", reviewedSha: "sha-err-1" }
+      );
+      expect(errClaim2Res.status).toBe(200);
+      expect(countReviewReady(codeReviewerWs, itemError.id, "review_error_retry")).toBe(1);
+
+      const errVerdict2Res = await postJson(
+        `/api/v1/work-items/${itemError.id}/review-verdicts`,
+        codeReviewerActor.token,
+        {
+          focus: "code",
+          verdict: "error",
+          reviewedSha: "sha-err-1",
+          errorMessage: "Transient runner crash 2",
+        }
+      );
+      expect(errVerdict2Res.status).toBe(201);
+
+      await assertReviewLeaseCount(stub, itemError.id, 0);
+
+      const restAfterCapRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/review-tasks?focus=code`,
+        { headers: { Authorization: `Bearer ${codeReviewerActor.token}` } }
+      );
+      const restAfterCap = await parseJsonResponse(restAfterCapRes, ReviewTasksResponseSchema);
+      expect(restAfterCap.items.some((t) => t.workItemId === itemError.id)).toBe(false);
+
+      const snapAfterCap = await syncReviewSnapshot(codeReviewerWs);
+      expect(snapAfterCap.reviewTickets.some((t) => t.workItemId === itemError.id)).toBe(false);
+      expect(countReviewReady(codeReviewerWs, itemError.id, "review_error_retry")).toBe(1);
+
+      const claimAfterCapRes = await postJson(
+        `/api/v1/work-items/${itemError.id}/claim-review`,
+        codeReviewerActor.token,
+        { focus: "code", reviewedSha: "sha-err-1" }
+      );
+      expect(claimAfterCapRes.status).toBe(409);
+      const claimAfterCapErr = await parseJsonResponse(claimAfterCapRes, ErrorEnvelopeSchema);
+      expect(claimAfterCapErr.error.code).toBe("CONFLICT");
     } finally {
       for (const s of sockets) {
         await s.closeAndWait(1000, "test_cleanup");

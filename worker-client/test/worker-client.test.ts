@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -10,16 +10,21 @@ import {
   type WorkerClientToServerMessage,
   WorkerClientToServerMessageSchema,
   type WorkerReadyTicket,
+  type WorkerReviewTicket,
   type WorkerServerToClientMessage,
 } from "../../src/domain/worker-protocol";
 import {
+  buildReviewerAgentPrompt,
   buildSpawnCommand,
   buildWorkerAgentPrompt,
   buildWorkerWebSocketUrl,
+  type ClaimReviewOutcome,
   type ClaimTaskOutcome,
+  type PreparedReviewWorktree,
   ProjectzApiClient,
   ProjectzApiError,
   parseWorkerCliArgs,
+  prepareReviewWorktree,
   prepareWorktreeIfConfigured,
   type RenewLeaseResult,
   type ResolvedProject,
@@ -129,7 +134,31 @@ function makeTicket(overrides: Partial<WorkerReadyTicket> = {}): WorkerReadyTick
   };
 }
 
-function makeConfig(overrides: Partial<WorkerClientConfig> = {}): WorkerClientConfig {
+function makeReviewTicket(overrides: Partial<WorkerReviewTicket> = {}): WorkerReviewTicket {
+  return {
+    workItemId: "wi_rev_1",
+    itemKey: "PROJ-101",
+    title: "Review feature implementation",
+    type: "feature",
+    status: "in_review",
+    priority: 1,
+    lane: null,
+    targetRepoId: null,
+    labels: [],
+    focus: "code",
+    headSha: "1111111111111111111111111111111111111111",
+    branchName: "feat/proj-101",
+    prNumber: 12,
+    prUrl: "https://github.com/org/repo/pull/12",
+    lastReviewedSha: null,
+    ...overrides,
+  };
+}
+
+function makeConfigWithArgs(
+  extraArgs: string[],
+  overrides: Partial<WorkerClientConfig> = {}
+): WorkerClientConfig {
   const parsed = parseWorkerCliArgs(
     [
       "--url",
@@ -146,6 +175,7 @@ function makeConfig(overrides: Partial<WorkerClientConfig> = {}): WorkerClientCo
       "test-host",
       "--poll-fallback-ms",
       "0",
+      ...extraArgs,
     ],
     {}
   );
@@ -156,6 +186,14 @@ function makeConfig(overrides: Partial<WorkerClientConfig> = {}): WorkerClientCo
     ...parsed.config,
     ...overrides,
   };
+}
+
+function makeConfig(overrides: Partial<WorkerClientConfig> = {}): WorkerClientConfig {
+  return makeConfigWithArgs([], overrides);
+}
+
+function makeReviewerConfig(overrides: Partial<WorkerClientConfig> = {}): WorkerClientConfig {
+  return makeConfigWithArgs(["--role", "reviewer", "--client-id", "rev-test-1"], overrides);
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -284,6 +322,101 @@ describe("worker-client config", () => {
       {}
     );
     expect(customDryRun.help).toBe(false);
+  });
+
+  it("parses reviewer defaults, PROJECTZ_DEFAULT_ROLE override, reviewer options, and rejects invalid advisory env", () => {
+    const repoRoot = path.resolve(import.meta.dirname, "../..");
+    const reviewerDefaults = parseWorkerCliArgs(
+      [
+        "--url",
+        "https://projectz.example.com",
+        "--project",
+        "PROJ",
+        "--role",
+        "reviewer",
+        "--repo-dir",
+        repoRoot,
+      ],
+      {}
+    );
+    expect(reviewerDefaults.help).toBe(false);
+    if (!reviewerDefaults.help) {
+      expect(reviewerDefaults.config.role).toBe("reviewer");
+      expect(reviewerDefaults.config.skill).toBe("projectz-review-gate");
+      expect(reviewerDefaults.config.skillPath).toBe(
+        path.join(repoRoot, "skills/projectz-review-gate/SKILL.md")
+      );
+      expect(reviewerDefaults.config.clientId).toMatch(/^rev-/);
+      expect(reviewerDefaults.config.reviewFocus).toBe("code");
+      expect(reviewerDefaults.config.isAdvisory).toBe(false);
+    }
+
+    const fromDefaultRoleEnv = parseWorkerCliArgs(
+      ["--url", "https://projectz.example.com", "--project", "PROJ"],
+      { PROJECTZ_DEFAULT_ROLE: "reviewer" }
+    );
+    expect(fromDefaultRoleEnv.help).toBe(false);
+    if (!fromDefaultRoleEnv.help) {
+      expect(fromDefaultRoleEnv.config.role).toBe("reviewer");
+      expect(fromDefaultRoleEnv.config.skill).toBe("projectz-review-gate");
+      expect(fromDefaultRoleEnv.config.clientId).toMatch(/^rev-/);
+    }
+
+    const overriddenByCli = parseWorkerCliArgs(
+      ["--url", "https://projectz.example.com", "--project", "PROJ", "--role", "builder"],
+      { PROJECTZ_DEFAULT_ROLE: "reviewer" }
+    );
+    expect(overriddenByCli.help).toBe(false);
+    if (!overriddenByCli.help) {
+      expect(overriddenByCli.config.role).toBe("builder");
+      expect(overriddenByCli.config.skill).toBe("projectz-worker");
+      expect(overriddenByCli.config.clientId).toMatch(/^wrk-/);
+    }
+
+    const fromCliFlags = parseWorkerCliArgs(
+      [
+        "--url",
+        "https://projectz.example.com",
+        "--project",
+        "PROJ",
+        "--role",
+        "reviewer",
+        "--focus",
+        "security",
+        "--advisory",
+        "--base-branch",
+        "develop",
+      ],
+      {}
+    );
+    expect(fromCliFlags.help).toBe(false);
+    if (!fromCliFlags.help) {
+      expect(fromCliFlags.config.reviewFocus).toBe("security");
+      expect(fromCliFlags.config.isAdvisory).toBe(true);
+      expect(fromCliFlags.config.baseBranch).toBe("develop");
+    }
+
+    const fromEnvVars = parseWorkerCliArgs(
+      ["--url", "https://projectz.example.com", "--project", "PROJ", "--role", "reviewer"],
+      {
+        PROJECTZ_REVIEW_FOCUS: "security",
+        PROJECTZ_REVIEW_ADVISORY: "true",
+        PROJECTZ_BASE_BRANCH: "develop",
+      }
+    );
+    expect(fromEnvVars.help).toBe(false);
+    if (!fromEnvVars.help) {
+      expect(fromEnvVars.config.reviewFocus).toBe("security");
+      expect(fromEnvVars.config.isAdvisory).toBe(true);
+      expect(fromEnvVars.config.baseBranch).toBe("develop");
+    }
+
+    expect(() =>
+      parseWorkerCliArgs(
+        ["--url", "https://projectz.example.com", "--project", "PROJ", "--role", "reviewer"],
+        { PROJECTZ_REVIEW_ADVISORY: "maybe" }
+      )
+    ).toThrow(/Invalid boolean for PROJECTZ_REVIEW_ADVISORY/);
   });
 });
 
@@ -450,6 +583,90 @@ describe("worker-client prompt and command builders", () => {
     });
 
     expect(() => tokenizeCommandTemplate('node "unterminated')).toThrow(/Unterminated quote/i);
+  });
+
+  it("builds reviewer prompts and substitutes reviewer placeholders in custom commands", () => {
+    const ticket = makeReviewTicket({
+      workItemId: "wi_rev_42",
+      itemKey: "PROJ-42",
+      title: "Harden auth middleware",
+      focus: "security",
+      headSha: "abcdef1234567890abcdef1234567890abcdef12",
+      branchName: "feat/proj-42",
+      prNumber: 77,
+      prUrl: "https://github.com/org/repo/pull/77",
+      lastReviewedSha: "0000111122223333444455556666777788889999",
+    });
+
+    const prompt = buildReviewerAgentPrompt({
+      skill: "projectz-review-gate",
+      skillPath: "/repo/skills/projectz-review-gate/SKILL.md",
+      url: "https://projectz.example.com",
+      mcpUrl: "https://projectz.example.com/mcp",
+      projectId: "proj_1",
+      projectKey: "PROJ",
+      ticket,
+      isAdvisory: true,
+      reviewedSha: ticket.headSha,
+      baseSha: "1234567890abcdef1234567890abcdef12345678",
+      frozenDefaultSha: "fedcba0987654321fedcba0987654321fedcba09",
+      reviewLeaseId: "rev_lease_42",
+    });
+
+    expect(prompt).toContain("/projectz-review-gate");
+    expect(prompt).toContain("focus: security");
+    expect(prompt).toContain("isAdvisory: true");
+    expect(prompt).toContain(`reviewedSha: ${ticket.headSha}`);
+    expect(prompt).toContain("baseSha: 1234567890abcdef1234567890abcdef12345678");
+    expect(prompt).toContain("frozenDefaultSha: fedcba0987654321fedcba0987654321fedcba09");
+    expect(prompt).toContain("lastReviewedSha: 0000111122223333444455556666777788889999");
+    expect(prompt).toContain("prNumber: 77");
+    expect(prompt).toContain("prUrl: https://github.com/org/repo/pull/77");
+    expect(prompt).toContain("branchName: feat/proj-42");
+    expect(prompt).toContain("reviewLeaseId: rev_lease_42");
+    expect(prompt).toContain("get_task_context");
+    expect(prompt).toContain("submit_review_verdict");
+
+    const customCmd = buildSpawnCommand(
+      {
+        runtime: "custom",
+        agentBin: undefined,
+        agentArgs: [],
+        customCmd:
+          "node ./rev.mjs --rev {reviewedSha} --base {baseSha} --frozen {frozenDefaultSha} --focus {reviewFocus}",
+        model: undefined,
+        effort: undefined,
+      },
+      {
+        prompt,
+        workItemId: ticket.workItemId,
+        itemKey: ticket.itemKey,
+        projectId: "proj_1",
+        projectKey: "PROJ",
+        branch: ticket.branchName ?? "",
+        repoDir: "/tmp/rev-wt",
+        fencingToken: null,
+        reviewedSha: ticket.headSha,
+        baseSha: "1234567890abcdef1234567890abcdef12345678",
+        frozenDefaultSha: "fedcba0987654321fedcba0987654321fedcba09",
+        reviewFocus: "security",
+      }
+    );
+
+    expect(customCmd).toEqual({
+      bin: "node",
+      args: [
+        "./rev.mjs",
+        "--rev",
+        ticket.headSha,
+        "--base",
+        "1234567890abcdef1234567890abcdef12345678",
+        "--frozen",
+        "fedcba0987654321fedcba0987654321fedcba09",
+        "--focus",
+        "security",
+      ],
+    });
   });
 });
 
@@ -636,7 +853,10 @@ describe("worker-client API and WebSocket clients", () => {
       serverTime: "2026-12-07T15:00:00.000Z",
       heartbeatIntervalMs: 500,
       heartbeatTimeoutMs: 1500,
+      role: "builder",
+      reviewFocus: null,
       readyTickets: [],
+      reviewTickets: [],
     });
 
     expect(receivedMessages).toHaveLength(1);
@@ -654,12 +874,224 @@ describe("worker-client API and WebSocket clients", () => {
     vi.advanceTimersByTime(1000);
     expect(sockets).toHaveLength(2);
   });
+
+  it("lists review tasks, handles claimReview 200/409/403/401, and renews or releases review leases", async () => {
+    const requests: Array<{ url: string; method: string; body: unknown }> = [];
+    const expectedTicket = makeReviewTicket({
+      workItemId: "wi_rev_1",
+      itemKey: "PROJ-101",
+      focus: "security",
+      lane: "backend",
+      headSha: "abcdef1234567",
+    });
+
+    const client = new ProjectzApiClient({
+      baseUrl: "https://projectz.example.com/",
+      token: "tok-rev",
+      devActorId: "actor-rev",
+      fetchImpl: async (input, init) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const method = init?.method ?? "GET";
+        const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+        requests.push({ url, method, body });
+
+        if (url.includes("/api/v1/projects/proj_1/review-tasks")) {
+          return jsonResponse({
+            projectId: "proj_1",
+            focus: "security",
+            items: [expectedTicket],
+          });
+        }
+        if (url.endsWith("/api/v1/work-items/wi_rev_1/claim-review")) {
+          return jsonResponse({
+            leaseId: "rev_lease_1",
+            workItemId: "wi_rev_1",
+            focus: "security",
+            reviewedSha: "abcdef1234567",
+            actorId: "actor-rev",
+            expiresAt: "2026-12-07T16:15:00.000Z",
+          });
+        }
+        if (url.endsWith("/api/v1/work-items/wi_conflict/claim-review")) {
+          return jsonResponse(
+            { error: { code: "CONFLICT", message: "Review already leased" } },
+            409
+          );
+        }
+        if (url.endsWith("/api/v1/work-items/wi_actor_sep/claim-review")) {
+          return jsonResponse(
+            {
+              error: {
+                code: "ACTOR_SEPARATION_VIOLATION",
+                message: "Cannot review work authored by the same actor",
+              },
+            },
+            403
+          );
+        }
+        if (url.endsWith("/api/v1/work-items/wi_unauth/claim-review")) {
+          return jsonResponse({ error: { code: "UNAUTHORIZED", message: "Invalid token" } }, 401);
+        }
+        if (url.endsWith("/api/v1/work-items/wi_rev_1/renew-review")) {
+          return jsonResponse({
+            leaseId: "rev_lease_1",
+            expiresAt: "2026-12-07T16:30:00.000Z",
+          });
+        }
+        if (url.endsWith("/api/v1/work-items/wi_rev_1/release-review")) {
+          return jsonResponse({ released: true });
+        }
+        return jsonResponse({ error: { code: "NOT_FOUND", message: "Missing" } }, 404);
+      },
+    });
+
+    const tickets = await client.listReviewTasks("proj_1", {
+      focus: "security",
+      lane: "backend",
+    });
+    expect(tickets).toEqual([expectedTicket]);
+    const listUrl = new URL(requests[0]?.url ?? "");
+    expect(listUrl.pathname).toBe("/api/v1/projects/proj_1/review-tasks");
+    expect(listUrl.searchParams.get("focus")).toBe("security");
+    expect(listUrl.searchParams.get("lane")).toBe("backend");
+
+    const claimed = await client.claimReview("wi_rev_1", {
+      focus: "security",
+      reviewedSha: "abcdef1234567",
+      ttlSeconds: 900,
+    });
+    expect(claimed).toEqual({
+      ok: true,
+      lease: {
+        leaseId: "rev_lease_1",
+        workItemId: "wi_rev_1",
+        focus: "security",
+        reviewedSha: "abcdef1234567",
+        actorId: "actor-rev",
+        expiresAt: "2026-12-07T16:15:00.000Z",
+      },
+    });
+    expect(requests[1]).toMatchObject({
+      method: "POST",
+      body: { focus: "security", reviewedSha: "abcdef1234567", ttlSeconds: 900 },
+    });
+
+    const conflict = await client.claimReview("wi_conflict", {
+      focus: "security",
+      reviewedSha: "abcdef1234567",
+    });
+    expect(conflict).toEqual({
+      ok: false,
+      conflict: true,
+      actorSeparation: false,
+      status: 409,
+      code: "CONFLICT",
+      message: "Review already leased",
+    });
+
+    const actorSep = await client.claimReview("wi_actor_sep", {
+      focus: "security",
+      reviewedSha: "abcdef1234567",
+    });
+    expect(actorSep).toEqual({
+      ok: false,
+      conflict: false,
+      actorSeparation: true,
+      status: 403,
+      code: "ACTOR_SEPARATION_VIOLATION",
+      message: "Cannot review work authored by the same actor",
+    });
+
+    await expect(
+      client.claimReview("wi_unauth", {
+        focus: "security",
+        reviewedSha: "abcdef1234567",
+      })
+    ).rejects.toBeInstanceOf(ProjectzApiError);
+
+    const renewed = await client.renewReview("wi_rev_1", "rev_lease_1", 900);
+    expect(renewed).toEqual({
+      leaseId: "rev_lease_1",
+      expiresAt: "2026-12-07T16:30:00.000Z",
+    });
+    expect(requests[5]).toMatchObject({
+      url: "https://projectz.example.com/api/v1/work-items/wi_rev_1/renew-review",
+      method: "POST",
+      body: { leaseId: "rev_lease_1", ttlSeconds: 900 },
+    });
+
+    const released = await client.releaseReview("wi_rev_1", "rev_lease_1", "agent_failed");
+    expect(released).toEqual({ released: true });
+    expect(requests[6]).toMatchObject({
+      url: "https://projectz.example.com/api/v1/work-items/wi_rev_1/release-review",
+      method: "POST",
+      body: { leaseId: "rev_lease_1", reason: "agent_failed" },
+    });
+  });
+
+  it("includes role, reviewFocus, and isAdvisory in buildWorkerWebSocketUrl for reviewers", () => {
+    const reviewerUrl = new URL(
+      buildWorkerWebSocketUrl({
+        baseUrl: "https://projectz.example.com",
+        projectId: "proj_1",
+        clientId: "rev-1",
+        name: "reviewer-one",
+        hostname: "host-one",
+        role: "reviewer",
+        reviewFocus: "security",
+        isAdvisory: true,
+        runtime: "agy",
+        maxConcurrency: 1,
+      })
+    );
+    expect(reviewerUrl.protocol).toBe("wss:");
+    expect(reviewerUrl.pathname).toBe("/ws/projects/proj_1/worker");
+    expect(reviewerUrl.searchParams.get("role")).toBe("reviewer");
+    expect(reviewerUrl.searchParams.get("reviewFocus")).toBe("security");
+    expect(reviewerUrl.searchParams.get("isAdvisory")).toBe("true");
+
+    const builderUrl = new URL(
+      buildWorkerWebSocketUrl({
+        baseUrl: "https://projectz.example.com",
+        projectId: "proj_1",
+        clientId: "wrk-1",
+        name: "builder-one",
+        hostname: "host-one",
+        role: "builder",
+        reviewFocus: "security",
+        isAdvisory: true,
+        runtime: "agy",
+        maxConcurrency: 1,
+      })
+    );
+    expect(builderUrl.searchParams.get("role")).toBe("builder");
+    expect(builderUrl.searchParams.get("reviewFocus")).toBeNull();
+    expect(builderUrl.searchParams.get("isAdvisory")).toBeNull();
+  });
 });
 
 describe("WorkerClientRunner", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
+
+  function createStubApi(overrides: Partial<WorkerApiClientLike> = {}): WorkerApiClientLike {
+    return {
+      async resolveProject() {
+        return { id: "proj_1", key: "PROJ", name: "Project Z" };
+      },
+      async listReadyTasks() {
+        return [];
+      },
+      async claimTask() {
+        throw new Error("Unexpected builder claimTask call");
+      },
+      async renewLease() {
+        throw new Error("Unexpected builder renewLease call");
+      },
+      ...overrides,
+    };
+  }
 
   function createDeferredSpawner() {
     const spawned: Array<{
@@ -782,12 +1214,15 @@ describe("WorkerClientRunner", () => {
       serverTime: "2026-12-07T15:00:00.000Z",
       heartbeatIntervalMs: 60_000,
       heartbeatTimeoutMs: 180_000,
+      role: "builder",
+      reviewFocus: null,
       readyTickets: [
         makeTicket({ workItemId: "wi_1", itemKey: "PROJ-1", priority: 1 }),
         makeTicket({ workItemId: "wi_conflict", itemKey: "PROJ-2", priority: 2 }),
         makeTicket({ workItemId: "wi_3", itemKey: "PROJ-3", priority: 3 }),
         makeTicket({ workItemId: "wi_4", itemKey: "PROJ-4", priority: 4 }),
       ],
+      reviewTickets: [],
     });
 
     await vi.advanceTimersByTimeAsync(10);
@@ -880,7 +1315,10 @@ describe("WorkerClientRunner", () => {
       serverTime: "2026-12-07T15:00:00.000Z",
       heartbeatIntervalMs: 30_000,
       heartbeatTimeoutMs: 90_000,
+      role: "builder",
+      reviewFocus: null,
       readyTickets: [],
+      reviewTickets: [],
     });
 
     const emptySummary = await emptyRun;
@@ -936,10 +1374,13 @@ describe("WorkerClientRunner", () => {
       serverTime: "2026-12-07T15:00:00.000Z",
       heartbeatIntervalMs: 30_000,
       heartbeatTimeoutMs: 90_000,
+      role: "builder",
+      reviewFocus: null,
       readyTickets: [
         makeTicket({ workItemId: "wi_first", itemKey: "PROJ-1", priority: 1 }),
         makeTicket({ workItemId: "wi_second", itemKey: "PROJ-2", priority: 2 }),
       ],
+      reviewTickets: [],
     });
     await flushMicrotasks();
 
@@ -995,7 +1436,10 @@ describe("WorkerClientRunner", () => {
       serverTime: "2026-12-07T15:00:00.000Z",
       heartbeatIntervalMs: 60_000,
       heartbeatTimeoutMs: 180_000,
+      role: "builder",
+      reviewFocus: null,
       readyTickets: [makeTicket({ workItemId: "wi_dry", itemKey: "PROJ-9" })],
+      reviewTickets: [],
     });
 
     const drySummary = await dryRunPromise;
@@ -1048,7 +1492,10 @@ describe("WorkerClientRunner", () => {
       serverTime: "2026-12-07T15:00:00.000Z",
       heartbeatIntervalMs: 60_000,
       heartbeatTimeoutMs: 180_000,
+      role: "builder",
+      reviewFocus: null,
       readyTickets: [],
+      reviewTickets: [],
     });
 
     await vi.advanceTimersByTimeAsync(1_000);
@@ -1130,7 +1577,10 @@ describe("WorkerClientRunner", () => {
       serverTime: "2026-12-07T15:00:00.000Z",
       heartbeatIntervalMs: 60_000,
       heartbeatTimeoutMs: 180_000,
+      role: "builder",
+      reviewFocus: null,
       readyTickets: [makeTicket()],
+      reviewTickets: [],
     });
     await vi.advanceTimersByTimeAsync(10);
 
@@ -1141,6 +1591,746 @@ describe("WorkerClientRunner", () => {
     const summary = await runPromise;
     expect(spawned[0]?.terminatedSignals).toEqual(["SIGTERM"]);
     expect(summary).toEqual({ completedCount: 0, failedCount: 1 });
+  });
+
+  it("runs reviewer mode with lane/focus filtering, (workItemId, focus, headSha) deduplication, lease renewal, and cleanup", async () => {
+    vi.useFakeTimers();
+
+    const sockets: FakeWebSocket[] = [];
+    const { spawned, spawnAgent } = createDeferredSpawner();
+    const { logger } = createSilentLogger();
+
+    const claimedCalls: Array<{ workItemId: string; focus?: string; reviewedSha: string }> = [];
+    const renewCalls: Array<{ workItemId: string; leaseId: string; ttlSeconds?: number }> = [];
+    const releaseCalls: Array<{ workItemId: string; leaseId: string; reason?: string }> = [];
+    const cleanedDirs: string[] = [];
+
+    const config = makeReviewerConfig({
+      lane: "backend",
+      reviewFocus: "security",
+      isAdvisory: true,
+      maxConcurrency: 2,
+      leaseTtlSeconds: 60,
+    });
+
+    const runner = new WorkerClientRunner(config, {
+      api: createStubApi({
+        async claimReview(workItemId, input): Promise<ClaimReviewOutcome> {
+          claimedCalls.push({
+            workItemId,
+            focus: input.focus,
+            reviewedSha: input.reviewedSha,
+          });
+          return {
+            ok: true,
+            lease: {
+              leaseId: `lease:${workItemId}:${input.reviewedSha.slice(0, 7)}`,
+              workItemId,
+              focus: input.focus ?? "code",
+              reviewedSha: input.reviewedSha,
+              actorId: "actor-rev-1",
+              expiresAt: "2026-12-07T16:00:00.000Z",
+            },
+          };
+        },
+        async renewReview(workItemId, leaseId, ttlSeconds) {
+          renewCalls.push({ workItemId, leaseId, ttlSeconds });
+          return { leaseId, expiresAt: "2026-12-07T16:30:00.000Z" };
+        },
+        async releaseReview(workItemId, leaseId, reason) {
+          releaseCalls.push({ workItemId, leaseId, reason });
+          return { released: true };
+        },
+      }),
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      spawner: {
+        async prepareReviewWorktree(_cfg, ticket): Promise<PreparedReviewWorktree> {
+          const cwd = `/tmp/rev-wt-${ticket.itemKey}-${ticket.headSha.slice(0, 6)}`;
+          return {
+            cwd,
+            reviewedSha: ticket.headSha,
+            baseSha: "base000000000000000000000000000000000000",
+            frozenDefaultSha: "main000000000000000000000000000000000000",
+            async cleanup() {
+              cleanedDirs.push(cwd);
+            },
+          };
+        },
+        spawnAgent,
+      },
+      logger,
+    });
+
+    const runPromise = runner.start();
+    await vi.advanceTimersByTimeAsync(10);
+
+    const ws = sockets[0];
+    expect(ws).toBeDefined();
+    ws?.emitOpen();
+
+    const sha1a = "aaaa111111111111111111111111111111111111";
+    const sha1b = "bbbb111111111111111111111111111111111111";
+    const sha2 = "2222222222222222222222222222222222222222";
+
+    ws?.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: config.clientId,
+      actorId: "actor-rev-1",
+      serverTime: "2026-12-07T15:00:00.000Z",
+      heartbeatIntervalMs: 60_000,
+      heartbeatTimeoutMs: 180_000,
+      role: "reviewer",
+      reviewFocus: "security",
+      readyTickets: [],
+      reviewTickets: [
+        makeReviewTicket({
+          workItemId: "wi_1",
+          itemKey: "PROJ-1",
+          lane: "backend",
+          focus: "security",
+          headSha: sha1a,
+          priority: 2,
+        }),
+        makeReviewTicket({
+          workItemId: "wi_1",
+          itemKey: "PROJ-1",
+          lane: "backend",
+          focus: "security",
+          headSha: sha1a,
+          priority: 2,
+        }),
+        makeReviewTicket({
+          workItemId: "wi_wrong_focus",
+          itemKey: "PROJ-2",
+          lane: "backend",
+          focus: "code",
+          headSha: sha2,
+          priority: 1,
+        }),
+        makeReviewTicket({
+          workItemId: "wi_wrong_lane",
+          itemKey: "PROJ-3",
+          lane: "frontend",
+          focus: "security",
+          headSha: sha2,
+          priority: 1,
+        }),
+        makeReviewTicket({
+          workItemId: "wi_4",
+          itemKey: "PROJ-4",
+          lane: "backend",
+          focus: "security",
+          headSha: sha2,
+          priority: 1,
+        }),
+      ],
+    });
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(claimedCalls).toEqual([
+      { workItemId: "wi_4", focus: "security", reviewedSha: sha2 },
+      { workItemId: "wi_1", focus: "security", reviewedSha: sha1a },
+    ]);
+    expect(spawned).toHaveLength(2);
+    expect(spawned[0]?.options.cwd).toBe(`/tmp/rev-wt-PROJ-4-${sha2.slice(0, 6)}`);
+    expect(spawned[0]?.options.reviewContext).toEqual({
+      role: "reviewer",
+      reviewFocus: "security",
+      isAdvisory: true,
+      reviewedSha: sha2,
+      baseSha: "base000000000000000000000000000000000000",
+      frozenDefaultSha: "main000000000000000000000000000000000000",
+      reviewLeaseId: `lease:wi_4:${sha2.slice(0, 7)}`,
+    });
+    expect(spawned[0]?.options.prompt).toContain("/projectz-review-gate");
+    expect(spawned[0]?.options.prompt).toContain(`reviewedSha: ${sha2}`);
+    expect(spawned[0]?.options.prompt).toContain("isAdvisory: true");
+
+    const busyStatuses =
+      ws
+        ?.parsedSentMessages()
+        .filter(
+          (m): m is Extract<WorkerClientToServerMessage, { kind: "worker_status" }> =>
+            m.kind === "worker_status" && m.status === "busy"
+        ) ?? [];
+    expect(
+      busyStatuses.some((s) =>
+        s.activeJobs.some(
+          (job) => job.workItemId === "wi_4" && job.focus === "security" && job.reviewedSha === sha2
+        )
+      )
+    ).toBe(true);
+
+    // Duplicate review_ready for an already-active (workItemId, focus, headSha) is ignored.
+    ws?.emitServerMessage({
+      kind: "review_ready",
+      projectId: "proj_1",
+      ticket: makeReviewTicket({
+        workItemId: "wi_1",
+        itemKey: "PROJ-1",
+        lane: "backend",
+        focus: "security",
+        headSha: sha1a,
+      }),
+      reason: "duplicate",
+      timestamp: "2026-12-07T15:00:05.000Z",
+    });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(spawned).toHaveLength(2);
+
+    // Renew interval for leaseTtlSeconds=60 is 30_000ms.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(renewCalls).toEqual([
+      { workItemId: "wi_4", leaseId: `lease:wi_4:${sha2.slice(0, 7)}`, ttlSeconds: 60 },
+      { workItemId: "wi_1", leaseId: `lease:wi_1:${sha1a.slice(0, 7)}`, ttlSeconds: 60 },
+    ]);
+
+    spawned[0]?.resolve({ exitCode: 0, signal: null });
+    spawned[1]?.resolve({ exitCode: 0, signal: null });
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(cleanedDirs).toEqual([
+      `/tmp/rev-wt-PROJ-4-${sha2.slice(0, 6)}`,
+      `/tmp/rev-wt-PROJ-1-${sha1a.slice(0, 6)}`,
+    ]);
+    expect(releaseCalls).toEqual([]);
+
+    // review_snapshot deduplicates identical (workItemId, focus, headSha) and filters lane/focus,
+    // while accepting a new headSha for wi_1.
+    ws?.emitServerMessage({
+      kind: "review_snapshot",
+      projectId: "proj_1",
+      reviewTickets: [
+        makeReviewTicket({
+          workItemId: "wi_1",
+          itemKey: "PROJ-1",
+          lane: "backend",
+          focus: "security",
+          headSha: sha1b,
+          priority: 1,
+        }),
+        makeReviewTicket({
+          workItemId: "wi_1",
+          itemKey: "PROJ-1",
+          lane: "backend",
+          focus: "security",
+          headSha: sha1b,
+          priority: 1,
+        }),
+        makeReviewTicket({
+          workItemId: "wi_other_focus",
+          itemKey: "PROJ-5",
+          lane: "backend",
+          focus: "code",
+          headSha: sha1b,
+        }),
+      ],
+      timestamp: "2026-12-07T15:00:35.000Z",
+    });
+    await vi.advanceTimersByTimeAsync(10);
+
+    // review_ready enqueues a distinct ticket while slot 2 is open.
+    ws?.emitServerMessage({
+      kind: "review_ready",
+      projectId: "proj_1",
+      ticket: makeReviewTicket({
+        workItemId: "wi_6",
+        itemKey: "PROJ-6",
+        lane: "backend",
+        focus: "security",
+        headSha: sha2,
+        priority: 3,
+      }),
+      reason: "submitted",
+      timestamp: "2026-12-07T15:00:36.000Z",
+    });
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(spawned).toHaveLength(4);
+    expect(claimedCalls.slice(2)).toEqual([
+      { workItemId: "wi_1", focus: "security", reviewedSha: sha1b },
+      { workItemId: "wi_6", focus: "security", reviewedSha: sha2 },
+    ]);
+
+    spawned[2]?.resolve({ exitCode: 0, signal: null });
+    spawned[3]?.resolve({ exitCode: 0, signal: null });
+    await vi.advanceTimersByTimeAsync(10);
+
+    await runner.stop("review_done");
+    const summary = await runPromise;
+    expect(summary).toEqual({ completedCount: 4, failedCount: 0 });
+  });
+
+  it("cleans up worktrees in finally, calls releaseReview best-effort on failure, and applies cooldown on failure and ACTOR_SEPARATION_VIOLATION", async () => {
+    vi.useFakeTimers();
+
+    const sockets: FakeWebSocket[] = [];
+    const { spawned, spawnAgent } = createDeferredSpawner();
+    const { entries, logger } = createSilentLogger();
+
+    const claimAttempts: string[] = [];
+    const releaseCalls: Array<{ workItemId: string; leaseId: string; reason?: string }> = [];
+    const cleanedDirs: string[] = [];
+    let allowActorSepClaim = false;
+
+    const runner = new WorkerClientRunner(makeReviewerConfig(), {
+      api: createStubApi({
+        async claimReview(workItemId, input): Promise<ClaimReviewOutcome> {
+          claimAttempts.push(workItemId);
+          if (workItemId === "wi_sep" && !allowActorSepClaim) {
+            return {
+              ok: false,
+              conflict: false,
+              actorSeparation: true,
+              status: 403,
+              code: "ACTOR_SEPARATION_VIOLATION",
+              message: "Cannot review own work",
+            };
+          }
+          return {
+            ok: true,
+            lease: {
+              leaseId: `lease:${workItemId}`,
+              workItemId,
+              focus: input.focus ?? "code",
+              reviewedSha: input.reviewedSha,
+              actorId: "actor-rev-1",
+              expiresAt: "2026-12-07T16:00:00.000Z",
+            },
+          };
+        },
+        async releaseReview(workItemId, leaseId, reason) {
+          releaseCalls.push({ workItemId, leaseId, reason });
+          throw new ProjectzApiError(409, "CONFLICT", "Lease already expired");
+        },
+      }),
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      spawner: {
+        async prepareReviewWorktree(_cfg, ticket): Promise<PreparedReviewWorktree> {
+          const cwd = `/tmp/rev-fail-${ticket.itemKey}`;
+          return {
+            cwd,
+            reviewedSha: ticket.headSha,
+            baseSha: "base000000000000000000000000000000000000",
+            frozenDefaultSha: "main000000000000000000000000000000000000",
+            async cleanup() {
+              cleanedDirs.push(cwd);
+            },
+          };
+        },
+        spawnAgent(options) {
+          if (options.ticket.workItemId === "wi_throw") {
+            throw new Error("spawn_failed_synchronously");
+          }
+          return spawnAgent(options);
+        },
+      },
+      logger,
+      cooldownMs: 5_000,
+    });
+
+    const runPromise = runner.start();
+    await vi.advanceTimersByTimeAsync(10);
+
+    const ws = sockets[0];
+    expect(ws).toBeDefined();
+    ws?.emitOpen();
+
+    const failTicket = makeReviewTicket({
+      workItemId: "wi_fail",
+      itemKey: "PROJ-201",
+      headSha: "cccc111111111111111111111111111111111111",
+      priority: 2,
+    });
+    const sepTicket = makeReviewTicket({
+      workItemId: "wi_sep",
+      itemKey: "PROJ-202",
+      headSha: "dddd111111111111111111111111111111111111",
+      priority: 1,
+    });
+
+    ws?.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: "rev-test-1",
+      actorId: "actor-rev-1",
+      serverTime: "2026-12-07T15:00:00.000Z",
+      heartbeatIntervalMs: 60_000,
+      heartbeatTimeoutMs: 180_000,
+      role: "reviewer",
+      reviewFocus: "code",
+      readyTickets: [],
+      reviewTickets: [failTicket, sepTicket],
+    });
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(claimAttempts).toEqual(["wi_sep", "wi_fail"]);
+    expect(entries.some((e) => e.event === "worker_review_actor_separation")).toBe(true);
+    expect(spawned).toHaveLength(1);
+
+    // Fail the active review job -> cleanup runs and releaseReview is called best-effort (even when rejecting).
+    spawned[0]?.resolve({ exitCode: 1, signal: null });
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(cleanedDirs).toEqual(["/tmp/rev-fail-PROJ-201"]);
+    expect(releaseCalls).toEqual([
+      { workItemId: "wi_fail", leaseId: "lease:wi_fail", reason: "agent_failed" },
+    ]);
+
+    // Re-emitting both tickets during cooldown must not claim or spawn either.
+    ws?.emitServerMessage({
+      kind: "review_snapshot",
+      projectId: "proj_1",
+      reviewTickets: [failTicket, sepTicket],
+      timestamp: "2026-12-07T15:00:02.000Z",
+    });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(claimAttempts).toEqual(["wi_sep", "wi_fail"]);
+    expect(spawned).toHaveLength(1);
+
+    // After cooldown expires, ACTOR_SEPARATION_VIOLATION ticket becomes eligible again.
+    allowActorSepClaim = true;
+    await vi.advanceTimersByTimeAsync(5_000);
+    ws?.emitServerMessage({
+      kind: "review_ready",
+      projectId: "proj_1",
+      ticket: sepTicket,
+      reason: "retry",
+      timestamp: "2026-12-07T15:00:08.000Z",
+    });
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(claimAttempts).toEqual(["wi_sep", "wi_fail", "wi_sep"]);
+    expect(spawned).toHaveLength(2);
+    spawned[1]?.resolve({ exitCode: 0, signal: null });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(cleanedDirs).toEqual(["/tmp/rev-fail-PROJ-201", "/tmp/rev-fail-PROJ-202"]);
+
+    // Synchronous spawn error still runs prepared.cleanup() and releaseReview in finally.
+    ws?.emitServerMessage({
+      kind: "review_ready",
+      projectId: "proj_1",
+      ticket: makeReviewTicket({
+        workItemId: "wi_throw",
+        itemKey: "PROJ-203",
+        headSha: "eeee111111111111111111111111111111111111",
+      }),
+      reason: "new",
+      timestamp: "2026-12-07T15:00:09.000Z",
+    });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(cleanedDirs).toEqual([
+      "/tmp/rev-fail-PROJ-201",
+      "/tmp/rev-fail-PROJ-202",
+      "/tmp/rev-fail-PROJ-203",
+    ]);
+    expect(releaseCalls).toEqual([
+      { workItemId: "wi_fail", leaseId: "lease:wi_fail", reason: "agent_failed" },
+      { workItemId: "wi_throw", leaseId: "lease:wi_throw", reason: "agent_failed" },
+    ]);
+
+    await runner.stop("done");
+    const summary = await runPromise;
+    expect(summary).toEqual({ completedCount: 1, failedCount: 2 });
+  });
+
+  it("supports --dry-run and --once in reviewer mode", async () => {
+    const drySockets: FakeWebSocket[] = [];
+    const { entries: dryEntries, logger: dryLogger } = createSilentLogger();
+
+    const dryRunner = new WorkerClientRunner(makeReviewerConfig({ dryRun: true, once: true }), {
+      api: createStubApi({
+        async claimReview() {
+          throw new Error("Should not claimReview in dry-run");
+        },
+      }),
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        drySockets.push(socket);
+        return socket;
+      },
+      spawner: {
+        async prepareReviewWorktree() {
+          throw new Error("Should not prepareReviewWorktree in dry-run");
+        },
+        spawnAgent() {
+          throw new Error("Should not spawnAgent in dry-run");
+        },
+      },
+      logger: dryLogger,
+    });
+
+    const dryPromise = dryRunner.start();
+    await flushMicrotasks();
+    drySockets[0]?.emitOpen();
+    drySockets[0]?.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: "rev-test-1",
+      actorId: "actor-rev-1",
+      serverTime: "2026-12-07T15:00:00.000Z",
+      heartbeatIntervalMs: 60_000,
+      heartbeatTimeoutMs: 180_000,
+      role: "reviewer",
+      reviewFocus: "code",
+      readyTickets: [],
+      reviewTickets: [makeReviewTicket()],
+    });
+    expect(await dryPromise).toEqual({ completedCount: 1, failedCount: 0 });
+    expect(dryEntries.some((e) => e.event === "worker_dry_run_review_ticket")).toBe(true);
+
+    const emptySockets: FakeWebSocket[] = [];
+    const { logger } = createSilentLogger();
+    const emptyRunner = new WorkerClientRunner(makeReviewerConfig({ once: true }), {
+      api: createStubApi({
+        async claimReview() {
+          throw new Error("Should not claimReview when queue is empty");
+        },
+      }),
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        emptySockets.push(socket);
+        return socket;
+      },
+      logger,
+    });
+
+    const emptyPromise = emptyRunner.start();
+    await flushMicrotasks();
+    emptySockets[0]?.emitOpen();
+    emptySockets[0]?.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: "rev-test-1",
+      actorId: "actor-rev-1",
+      serverTime: "2026-12-07T15:00:00.000Z",
+      heartbeatIntervalMs: 60_000,
+      heartbeatTimeoutMs: 180_000,
+      role: "reviewer",
+      reviewFocus: "code",
+      readyTickets: [],
+      reviewTickets: [],
+    });
+    expect(await emptyPromise).toEqual({ completedCount: 0, failedCount: 0 });
+
+    const onceSockets: FakeWebSocket[] = [];
+    const { spawned, spawnAgent } = createDeferredSpawner();
+    const claimedIds: string[] = [];
+    const cleanedDirs: string[] = [];
+    const onceRunner = new WorkerClientRunner(
+      makeReviewerConfig({ once: true, maxConcurrency: 2 }),
+      {
+        api: createStubApi({
+          async claimReview(workItemId, input) {
+            claimedIds.push(workItemId);
+            return {
+              ok: true,
+              lease: {
+                leaseId: `lease:${workItemId}`,
+                workItemId,
+                focus: input.focus ?? "code",
+                reviewedSha: input.reviewedSha,
+                actorId: "actor-rev-1",
+                expiresAt: "2026-12-07T16:00:00.000Z",
+              },
+            };
+          },
+        }),
+        wsFactory: () => {
+          const socket = new FakeWebSocket();
+          onceSockets.push(socket);
+          return socket;
+        },
+        spawner: {
+          async prepareReviewWorktree(_cfg, ticket) {
+            const cwd = `/tmp/rev-once-${ticket.itemKey}`;
+            return {
+              cwd,
+              reviewedSha: ticket.headSha,
+              baseSha: "base0000",
+              frozenDefaultSha: "main0000",
+              async cleanup() {
+                cleanedDirs.push(cwd);
+              },
+            };
+          },
+          spawnAgent,
+        },
+        logger,
+      }
+    );
+
+    const oncePromise = onceRunner.start();
+    await flushMicrotasks();
+    onceSockets[0]?.emitOpen();
+    onceSockets[0]?.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: "rev-test-1",
+      actorId: "actor-rev-1",
+      serverTime: "2026-12-07T15:00:00.000Z",
+      heartbeatIntervalMs: 60_000,
+      heartbeatTimeoutMs: 180_000,
+      role: "reviewer",
+      reviewFocus: "code",
+      readyTickets: [],
+      reviewTickets: [
+        makeReviewTicket({ workItemId: "wi_rev_first", itemKey: "PROJ-1", priority: 1 }),
+        makeReviewTicket({ workItemId: "wi_rev_second", itemKey: "PROJ-2", priority: 2 }),
+      ],
+    });
+    await flushMicrotasks();
+
+    expect(claimedIds).toEqual(["wi_rev_first"]);
+    expect(spawned).toHaveLength(1);
+    spawned[0]?.resolve({ exitCode: 0, signal: null });
+    expect(await oncePromise).toEqual({ completedCount: 1, failedCount: 0 });
+    expect(cleanedDirs).toEqual(["/tmp/rev-once-PROJ-1"]);
+  });
+
+  it("injects reviewer env vars and substitutes custom command placeholders via WorkerClientRunner", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const { entries, logger } = createSilentLogger();
+    const cleanedDirs: string[] = [];
+
+    const script = [
+      "const payload = {",
+      "  argv: process.argv.slice(1),",
+      "  role: process.env.PROJECTZ_ROLE,",
+      "  reviewFocus: process.env.PROJECTZ_REVIEW_FOCUS,",
+      "  reviewAdvisory: process.env.PROJECTZ_REVIEW_ADVISORY,",
+      "  reviewedSha: process.env.PROJECTZ_REVIEWED_SHA,",
+      "  baseSha: process.env.PROJECTZ_BASE_SHA,",
+      "  frozenDefaultSha: process.env.PROJECTZ_FROZEN_DEFAULT_SHA,",
+      "  reviewLeaseId: process.env.PROJECTZ_REVIEW_LEASE_ID,",
+      "  skill: process.env.PROJECTZ_SKILL,",
+      "  hasPrompt: Boolean(process.env.PROJECTZ_PROMPT && process.env.PROJECTZ_PROMPT.includes('/projectz-review-gate')),",
+      "};",
+      "console.log(JSON.stringify(payload));",
+    ].join(" ");
+
+    const reviewedSha = "aaaa111122223333444455556666777788889999";
+    const baseSha = "bbbb111122223333444455556666777788889999";
+    const frozenDefaultSha = "cccc111122223333444455556666777788889999";
+
+    const config = makeReviewerConfig({
+      once: true,
+      reviewFocus: "security",
+      isAdvisory: true,
+      runtime: "custom",
+      customCmd: `${process.execPath} -e ${JSON.stringify(script)} -- --reviewed={reviewedSha} --base={baseSha} --frozen={frozenDefaultSha} --focus={reviewFocus}`,
+    });
+
+    const runner = new WorkerClientRunner(config, {
+      api: createStubApi({
+        async claimReview(workItemId, input) {
+          return {
+            ok: true,
+            lease: {
+              leaseId: "rev_lease_real_1",
+              workItemId,
+              focus: input.focus ?? "security",
+              reviewedSha: input.reviewedSha,
+              actorId: "actor-rev-1",
+              expiresAt: "2026-12-07T16:00:00.000Z",
+            },
+          };
+        },
+      }),
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      spawner: {
+        async prepareReviewWorktree() {
+          return {
+            cwd: process.cwd(),
+            reviewedSha,
+            baseSha,
+            frozenDefaultSha,
+            async cleanup() {
+              cleanedDirs.push("cleaned");
+            },
+          };
+        },
+      },
+      logger,
+    });
+
+    const runPromise = runner.start();
+    await flushMicrotasks();
+    sockets[0]?.emitOpen();
+    sockets[0]?.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: config.clientId,
+      actorId: "actor-rev-1",
+      serverTime: "2026-12-07T15:00:00.000Z",
+      heartbeatIntervalMs: 60_000,
+      heartbeatTimeoutMs: 180_000,
+      role: "reviewer",
+      reviewFocus: "security",
+      readyTickets: [],
+      reviewTickets: [
+        makeReviewTicket({
+          workItemId: "wi_rev_real",
+          itemKey: "PROJ-301",
+          focus: "security",
+          headSha: reviewedSha,
+        }),
+      ],
+    });
+
+    const summary = await runPromise;
+    expect(summary).toEqual({ completedCount: 1, failedCount: 0 });
+    expect(cleanedDirs).toEqual(["cleaned"]);
+
+    const stdoutLine = entries.find((e) => e.event === "agent_stdout")?.fields?.line;
+    expect(typeof stdoutLine).toBe("string");
+    if (typeof stdoutLine === "string") {
+      const payload = z
+        .object({
+          argv: z.array(z.string()),
+          role: z.string(),
+          reviewFocus: z.string(),
+          reviewAdvisory: z.string(),
+          reviewedSha: z.string(),
+          baseSha: z.string(),
+          frozenDefaultSha: z.string(),
+          reviewLeaseId: z.string(),
+          skill: z.string(),
+          hasPrompt: z.boolean(),
+        })
+        .parse(JSON.parse(stdoutLine));
+
+      expect(payload).toEqual({
+        argv: [
+          `--reviewed=${reviewedSha}`,
+          `--base=${baseSha}`,
+          `--frozen=${frozenDefaultSha}`,
+          "--focus=security",
+        ],
+        role: "reviewer",
+        reviewFocus: "security",
+        reviewAdvisory: "true",
+        reviewedSha,
+        baseSha,
+        frozenDefaultSha,
+        reviewLeaseId: "rev_lease_real_1",
+        skill: "projectz-review-gate",
+        hasPrompt: true,
+      });
+    }
   });
 });
 
@@ -1257,5 +2447,95 @@ describe("real child process spawn and git worktree preparation", () => {
       "feat/proj-7"
     );
     expect(secondWorktree).toBe(firstWorktree);
+  });
+
+  it("prepares an isolated detached-HEAD review worktree and cleans it up", async () => {
+    const sandbox = await mkdtemp(path.join(os.tmpdir(), "projectz-review-wt-test-"));
+    tempDirs.push(sandbox);
+
+    const repoDir = path.join(sandbox, "repo");
+    const reviewWorktreeRoot = path.join(sandbox, "review-worktrees");
+
+    await execFileAsync("git", ["init", repoDir]);
+    await execFileAsync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir });
+    await execFileAsync("git", ["config", "user.name", "Test User"], { cwd: repoDir });
+
+    await writeFile(path.join(repoDir, "README.md"), "# base\n");
+    await execFileAsync("git", ["add", "README.md"], { cwd: repoDir });
+    await execFileAsync("git", ["commit", "-m", "base commit"], { cwd: repoDir });
+    await execFileAsync("git", ["branch", "-M", "main"], { cwd: repoDir });
+    const baseCommitSha = (
+      await execFileAsync("git", ["rev-parse", "main"], { cwd: repoDir })
+    ).stdout.trim();
+
+    await execFileAsync("git", ["checkout", "-b", "feat/proj-200"], { cwd: repoDir });
+    await writeFile(path.join(repoDir, "feature.txt"), "feature change\n");
+    await execFileAsync("git", ["add", "feature.txt"], { cwd: repoDir });
+    await execFileAsync("git", ["commit", "-m", "feature commit"], { cwd: repoDir });
+    const headSha = (
+      await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: repoDir })
+    ).stdout.trim();
+
+    await execFileAsync("git", ["checkout", "main"], { cwd: repoDir });
+    await writeFile(path.join(repoDir, "main-only.txt"), "main advance\n");
+    await execFileAsync("git", ["add", "main-only.txt"], { cwd: repoDir });
+    await execFileAsync("git", ["commit", "-m", "advance main"], { cwd: repoDir });
+    const mainSha = (
+      await execFileAsync("git", ["rev-parse", "main"], { cwd: repoDir })
+    ).stdout.trim();
+    const expectedMergeBase = (
+      await execFileAsync("git", ["merge-base", "main", headSha], { cwd: repoDir })
+    ).stdout.trim();
+    expect(expectedMergeBase).toBe(baseCommitSha);
+
+    const prepared = await prepareReviewWorktree(
+      { repoDir, worktreeDir: reviewWorktreeRoot, baseBranch: undefined },
+      {
+        itemKey: "PROJ-200",
+        focus: "code",
+        headSha,
+        branchName: "feat/proj-200",
+        prNumber: 42,
+      }
+    );
+
+    expect(existsSync(prepared.cwd)).toBe(true);
+    expect(prepared.reviewedSha).toBe(headSha);
+    expect(prepared.frozenDefaultSha).toBe(mainSha);
+    expect(prepared.baseSha).toBe(expectedMergeBase);
+
+    const worktreeHead = (
+      await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: prepared.cwd })
+    ).stdout.trim();
+    expect(worktreeHead).toBe(headSha);
+
+    const abbrevRef = (
+      await execFileAsync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: prepared.cwd })
+    ).stdout.trim();
+    expect(abbrevRef).toBe("HEAD");
+
+    const porcelainStatus = (
+      await execFileAsync("git", ["status", "--porcelain"], { cwd: prepared.cwd })
+    ).stdout.trim();
+    expect(porcelainStatus).toBe("");
+
+    const realWorktreePath = await realpath(prepared.cwd);
+    const listBeforeCleanup = (
+      await execFileAsync("git", ["worktree", "list", "--porcelain"], { cwd: repoDir })
+    ).stdout;
+    expect(listBeforeCleanup).toContain(`worktree ${realWorktreePath}`);
+
+    await prepared.cleanup();
+
+    expect(existsSync(prepared.cwd)).toBe(false);
+    const listAfterCleanup = (
+      await execFileAsync("git", ["worktree", "list", "--porcelain"], { cwd: repoDir })
+    ).stdout;
+    const worktreeEntries = listAfterCleanup
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith("worktree "));
+    expect(worktreeEntries).toHaveLength(1);
+    expect(listAfterCleanup).not.toContain(realWorktreePath);
+    expect(listAfterCleanup).not.toContain(path.basename(prepared.cwd));
   });
 });

@@ -273,14 +273,17 @@ export function formatBoardEventLine(
           detail: event.detail,
         }),
       };
-    case "worker_connected":
+    case "worker_connected": {
+      const reviewerSuffix =
+        event.role === "reviewer" ? ` role=reviewer focus=${event.reviewFocus ?? "code"}` : "";
       return {
         source: options?.source ?? "worker-client",
         lane: event.lane ?? fallbackLane,
         workItemId: null,
         eventType: event.kind,
-        eventLine: `worker-client:${event.clientName} connected runtime=${event.runtime} lane=${event.lane ?? "all"}`,
+        eventLine: `worker-client:${event.clientName} connected runtime=${event.runtime} lane=${event.lane ?? "all"}${reviewerSuffix}`,
       };
+    }
     case "worker_disconnected":
       return {
         source: options?.source ?? "worker-client",

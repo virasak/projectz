@@ -1,4 +1,4 @@
-import { chmodSync } from "node:fs";
+import { chmodSync, writeFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +12,18 @@ function executableCliPlugin(): Plugin {
     name: "worker-cli-executable",
     writeBundle() {
       chmodSync(path.resolve(__dirname, "dist", "cli.js"), 0o755);
+      const reviewerCliPath = path.resolve(__dirname, "dist", "reviewer-cli.js");
+      writeFileSync(
+        reviewerCliPath,
+        [
+          "#!/usr/bin/env node",
+          'process.env.PROJECTZ_DEFAULT_ROLE ??= "reviewer";',
+          'await import("./cli.js");',
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+      chmodSync(reviewerCliPath, 0o755);
     },
   };
 }

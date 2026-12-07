@@ -350,11 +350,23 @@ export function App() {
   const selectedProject = projects.find((p) => p.id === selectedProjectId) ?? null;
   const connectedWorkers = workerClients?.connectedCount ?? 0;
   const busyWorkers = workerClients?.busyCount ?? 0;
+  const connectedReviewers = (workerClients?.workers ?? []).filter(
+    (w) => w.connected && w.role === "reviewer"
+  ).length;
+  const connectedBuilders = connectedWorkers - connectedReviewers;
   const workersUnit = connectedWorkers === 1 ? "Worker" : "Workers";
   const workersLabel =
-    busyWorkers > 0
-      ? `${connectedWorkers} ${workersUnit} (${busyWorkers} busy)`
-      : `${connectedWorkers} ${workersUnit}`;
+    connectedReviewers > 0
+      ? busyWorkers > 0
+        ? `${connectedWorkers} ${workersUnit} (${connectedBuilders}B/${connectedReviewers}R · ${busyWorkers} busy)`
+        : `${connectedWorkers} ${workersUnit} (${connectedBuilders}B/${connectedReviewers}R)`
+      : busyWorkers > 0
+        ? `${connectedWorkers} ${workersUnit} (${busyWorkers} busy)`
+        : `${connectedWorkers} ${workersUnit}`;
+  const workersAriaLabel =
+    connectedReviewers > 0
+      ? `${connectedWorkers} ${workersUnit} (${connectedBuilders} builder, ${connectedReviewers} reviewer) — view in Telemetry`
+      : `${workersLabel} — view in Telemetry`;
   const backLabel = `Back to ${TAB_TITLES[activeTab]}`;
   const backHref = buildWorkspaceUrl({
     projectKey: selectedProject?.key ?? loadedTicket?.projectKey ?? null,
@@ -440,7 +452,7 @@ export function App() {
                 type="button"
                 className="workers-badge"
                 data-state={connectedWorkers > 0 ? "active" : "idle"}
-                aria-label={`${workersLabel} — view in Telemetry`}
+                aria-label={workersAriaLabel}
                 onClick={() => {
                   actorRef.send({ type: "SET_TAB", tab: "telemetry" });
                   if (route.kind === "ticket") {

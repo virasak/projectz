@@ -2,12 +2,29 @@ import { getShortestPaths } from "@xstate/graph";
 import { describe, expect, it } from "vitest";
 import { createActor, getNextTransitions } from "xstate";
 import { computeDagMetrics, wouldCreateCycle } from "../src/domain/dag";
+import { formatBoardEventLine } from "../src/domain/event-lines";
 import { fenceUntrustedGitHubText, truncateToTokenBudget } from "../src/domain/fencing";
 import { matchGlob, matchesTrustBoundary } from "../src/domain/glob";
 import {
   AuthenticatedActorSchema,
   BOARD_EVENT_KINDS,
   BoardEventKindSchema,
+  ClaimReviewInputSchema,
+  ClaimReviewResponseSchema,
+  DEFAULT_REVIEW_FOCUS,
+  DEFAULT_REVIEW_LEASE_TTL_SECONDS,
+  DEFAULT_REVIEW_MAX_ERROR_RETRIES,
+  ReleaseReviewInputSchema,
+  ReleaseReviewResponseSchema,
+  RenewReviewInputSchema,
+  RenewReviewResponseSchema,
+  ReviewTasksResponseSchema,
+  WorkerActiveJobSchema,
+  WorkerClientRecordSchema,
+  WorkerClientRoleSchema,
+  WorkerHandshakeParamsSchema,
+  WorkerReviewTicketSchema,
+  WorkerServerToClientMessageSchema,
   WorkItemRecordSchema,
 } from "../src/domain/schemas";
 import {
@@ -1541,5 +1558,225 @@ describe("workItemMachine @xstate/graph model-based properties", () => {
     expect(parsedLegacyItem.lane).toBeNull();
     expect(parsedLegacyItem.isBrief).toBe(false);
     expect(parsedLegacyItem.externalWait).toBeNull();
+  });
+
+  it("validates reviewer worker-protocol schemas, defaults, coercion, and worker_connected event lines", () => {
+    expect(DEFAULT_REVIEW_FOCUS).toBe("code");
+    expect(DEFAULT_REVIEW_LEASE_TTL_SECONDS).toBe(900);
+    expect(DEFAULT_REVIEW_MAX_ERROR_RETRIES).toBe(2);
+    expect(WorkerClientRoleSchema.parse("builder")).toBe("builder");
+    expect(WorkerClientRoleSchema.parse("reviewer")).toBe("reviewer");
+
+    const handshakeDefaults = WorkerHandshakeParamsSchema.parse({});
+    expect(handshakeDefaults.role).toBe("builder");
+    expect(handshakeDefaults.reviewFocus).toBeUndefined();
+    expect(handshakeDefaults.isAdvisory).toBe(false);
+
+    const handshakeReviewerFalse = WorkerHandshakeParamsSchema.parse({
+      role: "reviewer",
+      reviewFocus: " security ",
+      isAdvisory: "false",
+    });
+    expect(handshakeReviewerFalse.role).toBe("reviewer");
+    expect(handshakeReviewerFalse.reviewFocus).toBe("security");
+    expect(handshakeReviewerFalse.isAdvisory).toBe(false);
+
+    const handshakeReviewerTrue = WorkerHandshakeParamsSchema.parse({
+      role: "reviewer",
+      isAdvisory: "true",
+    });
+    expect(handshakeReviewerTrue.isAdvisory).toBe(true);
+    expect(
+      WorkerHandshakeParamsSchema.safeParse({ isAdvisory: "yes" }).success
+    ).toBe(false);
+
+    const legacyJob = WorkerActiveJobSchema.parse({
+      runId: "run-1",
+      workItemId: "wi-1",
+      itemKey: "CORE-1",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      fencingToken: 1,
+      pid: 123,
+      branch: "feat/x",
+    });
+    expect(legacyJob.focus).toBeUndefined();
+
+    const reviewJob = WorkerActiveJobSchema.parse({
+      ...legacyJob,
+      fencingToken: null,
+      focus: "security",
+      reviewedSha: "abc1234",
+    });
+    expect(reviewJob.focus).toBe("security");
+    expect(reviewJob.reviewedSha).toBe("abc1234");
+
+    const clientRecord = WorkerClientRecordSchema.parse({
+      clientId: "wrk-1",
+      projectId: "proj-1",
+      actorId: "actor-1",
+      actorDisplayName: "Reviewer",
+      clientName: "Rev-1",
+      hostname: "host",
+      lane: null,
+      runtime: "claude",
+      maxConcurrency: 1,
+      status: "idle",
+      connected: true,
+      activeJobs: [],
+      completedCount: 0,
+      failedCount: 0,
+      version: null,
+      connectedAt: "2026-01-01T00:00:00.000Z",
+      lastHeartbeatAt: "2026-01-01T00:00:00.000Z",
+      disconnectedAt: null,
+    });
+    expect(clientRecord.role).toBe("builder");
+    expect(clientRecord.reviewFocus).toBeNull();
+    expect(clientRecord.isAdvisory).toBe(false);
+
+    const ticket = WorkerReviewTicketSchema.parse({
+      workItemId: "wi-1",
+      itemKey: "CORE-1",
+      title: "Review PR",
+      type: "feature",
+      status: "in_review",
+      priority: 1,
+      lane: "backend",
+      targetRepoId: "repo-1",
+      labels: ["api"],
+      focus: "code",
+      headSha: "abcdef1234567",
+      branchName: "feat/core-1",
+      prNumber: 12,
+      prUrl: "https://github.com/acme/repo/pull/12",
+      lastReviewedSha: null,
+    });
+
+    const registeredMsg = WorkerServerToClientMessageSchema.parse({
+      kind: "worker_registered",
+      projectId: "proj-1",
+      clientId: "wrk-1",
+      actorId: "actor-1",
+      serverTime: "2026-01-01T00:00:00.000Z",
+      heartbeatIntervalMs: 30_000,
+      heartbeatTimeoutMs: 90_000,
+      readyTickets: [],
+    });
+    expect(registeredMsg.kind).toBe("worker_registered");
+    if (registeredMsg.kind === "worker_registered") {
+      expect(registeredMsg.role).toBe("builder");
+      expect(registeredMsg.reviewFocus).toBeNull();
+      expect(registeredMsg.reviewTickets).toEqual([]);
+    }
+
+    expect(
+      WorkerServerToClientMessageSchema.parse({
+        kind: "review_ready",
+        projectId: "proj-1",
+        ticket,
+        reason: "submitted_for_review",
+        timestamp: "2026-01-01T00:00:00.000Z",
+      }).kind
+    ).toBe("review_ready");
+
+    expect(
+      WorkerServerToClientMessageSchema.parse({
+        kind: "review_snapshot",
+        projectId: "proj-1",
+        reviewTickets: [ticket],
+        timestamp: "2026-01-01T00:00:00.000Z",
+      }).kind
+    ).toBe("review_snapshot");
+
+    expect(ClaimReviewInputSchema.parse({ reviewedSha: "abcdef1" })).toEqual({
+      focus: "code",
+      reviewedSha: "abcdef1",
+      ttlSeconds: 900,
+    });
+    expect(
+      ClaimReviewResponseSchema.parse({
+        leaseId: "lease-1",
+        workItemId: "wi-1",
+        focus: "code",
+        reviewedSha: "abcdef1",
+        actorId: "actor-1",
+        expiresAt: "2026-01-01T00:15:00.000Z",
+      }).leaseId
+    ).toBe("lease-1");
+    expect(RenewReviewInputSchema.parse({ leaseId: "lease-1" })).toEqual({
+      leaseId: "lease-1",
+      ttlSeconds: 900,
+    });
+    expect(
+      RenewReviewResponseSchema.parse({
+        leaseId: "lease-1",
+        expiresAt: "2026-01-01T00:30:00.000Z",
+      }).leaseId
+    ).toBe("lease-1");
+    expect(ReleaseReviewInputSchema.parse({ leaseId: "lease-1", reason: "done" })).toEqual({
+      leaseId: "lease-1",
+      reason: "done",
+    });
+    expect(ReleaseReviewResponseSchema.parse({ released: true })).toEqual({ released: true });
+    expect(
+      ReviewTasksResponseSchema.parse({
+        projectId: "proj-1",
+        focus: "code",
+        items: [ticket],
+      }).items
+    ).toHaveLength(1);
+
+    const builderConnected = formatBoardEventLine({
+      kind: "worker_connected",
+      projectId: "proj-1",
+      clientId: "wrk-b",
+      clientName: "Builder-1",
+      actorId: "actor-b",
+      hostname: "host-1",
+      lane: "backend",
+      runtime: "claude",
+      maxConcurrency: 2,
+      role: "builder",
+      timestamp: "2026-01-01T00:00:00.000Z",
+    });
+    expect(builderConnected.eventLine).toBe(
+      "worker-client:Builder-1 connected runtime=claude lane=backend"
+    );
+
+    const reviewerConnectedDefaultFocus = formatBoardEventLine({
+      kind: "worker_connected",
+      projectId: "proj-1",
+      clientId: "wrk-r1",
+      clientName: "Reviewer-1",
+      actorId: "actor-r",
+      hostname: "host-2",
+      lane: null,
+      runtime: "codex",
+      maxConcurrency: 1,
+      role: "reviewer",
+      reviewFocus: null,
+      timestamp: "2026-01-01T00:00:00.000Z",
+    });
+    expect(reviewerConnectedDefaultFocus.eventLine).toBe(
+      "worker-client:Reviewer-1 connected runtime=codex lane=all role=reviewer focus=code"
+    );
+
+    const reviewerConnectedCustomFocus = formatBoardEventLine({
+      kind: "worker_connected",
+      projectId: "proj-1",
+      clientId: "wrk-r2",
+      clientName: "Reviewer-2",
+      actorId: "actor-r",
+      hostname: "host-2",
+      lane: "security",
+      runtime: "agy",
+      maxConcurrency: 1,
+      role: "reviewer",
+      reviewFocus: "security",
+      timestamp: "2026-01-01T00:00:00.000Z",
+    });
+    expect(reviewerConnectedCustomFocus.eventLine).toBe(
+      "worker-client:Reviewer-2 connected runtime=agy lane=security role=reviewer focus=security"
+    );
   });
 });

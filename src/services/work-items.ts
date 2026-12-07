@@ -9,6 +9,8 @@ import {
   ActorScopeSchema,
   ApprovalGateRowSchema,
   CheckpointRowSchema,
+  DEFAULT_REVIEW_FOCUS,
+  DEFAULT_REVIEW_MAX_ERROR_RETRIES,
   DEFAULT_WORK_ITEM_BUDGET,
   ExternalWaitInfoSchema,
   ProjectRepositoryRowSchema,
@@ -22,6 +24,7 @@ import {
   WorkItemBudgetSchema,
   WorkItemMediaRowSchema,
   WorkItemRowSchema,
+  WorkerReviewTicketSchema,
 } from "../domain/schemas";
 import type {
   ActorRecord,
@@ -42,6 +45,7 @@ import type {
   WorkItemStatus,
   WorkItemType,
 } from "../domain/types";
+import type { WorkerReviewTicket } from "../domain/worker-protocol";
 import { generateUlid } from "../domain/ulid";
 import { DomainError } from "../lib/errors";
 import { parseJsonWithSchema } from "../lib/json";
@@ -754,6 +758,223 @@ export async function listReadyTasks(
     : items;
 
   return filtered.slice(0, effectiveLimit);
+}
+
+const SQL_IN_CHUNK_SIZE = 90;
+
+function chunkIds(values: readonly string[], size = SQL_IN_CHUNK_SIZE): string[][] {
+  const chunks: string[][] = [];
+  for (let i = 0; i < values.length; i += size) {
+    chunks.push(values.slice(i, i + size));
+  }
+  return chunks;
+}
+
+export async function listCandidateReviewItems(
+  db: D1Database,
+  options: {
+    projectId: string;
+    focus?: string;
+    lane?: string;
+    limit?: number;
+    maxErrorRetries?: number;
+    workItemIds?: string[];
+  }
+): Promise<WorkerReviewTicket[]> {
+  await getProjectById(db, options.projectId);
+  const focus = options.focus?.trim() || DEFAULT_REVIEW_FOCUS;
+  const effectiveLimit = Math.min(100, Math.max(1, options.limit ?? 50));
+  const maxErrorRetries = options.maxErrorRetries ?? DEFAULT_REVIEW_MAX_ERROR_RETRIES;
+
+  if (options.workItemIds !== undefined && options.workItemIds.length === 0) {
+    return [];
+  }
+
+  let candidateItems: WorkItemRecord[];
+  if (options.workItemIds !== undefined) {
+    const requestedIds = Array.from(new Set(options.workItemIds));
+    const chunks = chunkIds(requestedIds);
+    const chunkResults = await Promise.all(
+      chunks.map(async (chunk) => {
+        const placeholders = chunk.map(() => "?").join(", ");
+        const clauses = ["project_id = ?", "status = 'in_review'", `id IN (${placeholders})`];
+        const params: string[] = [options.projectId, ...chunk];
+        if (options.lane) {
+          clauses.push("lane = ?");
+          params.push(options.lane);
+        }
+        const sql = `SELECT * FROM work_items WHERE ${clauses.join(" AND ")} ORDER BY priority ASC, created_at ASC`;
+        const res = await db.prepare(sql).bind(...params).all();
+        return res.results.map((row) => mapWorkItemRow(row));
+      })
+    );
+    candidateItems = chunkResults.flat();
+    if (chunks.length > 1) {
+      candidateItems.sort(
+        (a, b) =>
+          a.priority - b.priority ||
+          (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0)
+      );
+    }
+  } else {
+    const clauses = ["project_id = ?", "status = 'in_review'"];
+    const params: string[] = [options.projectId];
+    if (options.lane) {
+      clauses.push("lane = ?");
+      params.push(options.lane);
+    }
+    const sql = `SELECT * FROM work_items WHERE ${clauses.join(" AND ")} ORDER BY priority ASC, created_at ASC`;
+    const res = await db.prepare(sql).bind(...params).all();
+    candidateItems = res.results.map((row) => mapWorkItemRow(row));
+  }
+
+  if (candidateItems.length === 0) {
+    return [];
+  }
+
+  const candidateIdChunks = chunkIds(candidateItems.map((item) => item.id));
+  const [openPrBatches, checkpointBatches, verdictBatches] = await Promise.all([
+    Promise.all(
+      candidateIdChunks.map(async (chunk) => {
+        const placeholders = chunk.map(() => "?").join(", ");
+        const res = await db
+          .prepare(
+            `SELECT * FROM pull_request_links
+             WHERE work_item_id IN (${placeholders}) AND pr_state = 'open'
+             ORDER BY last_synced_at DESC, id DESC`
+          )
+          .bind(...chunk)
+          .all();
+        return res.results.map((raw) => PullRequestLinkRowSchema.parse(raw));
+      })
+    ),
+    Promise.all(
+      candidateIdChunks.map(async (chunk) => {
+        const placeholders = chunk.map(() => "?").join(", ");
+        const res = await db
+          .prepare(
+            `SELECT * FROM agent_checkpoints
+             WHERE work_item_id IN (${placeholders})
+               AND git_head_sha IS NOT NULL AND git_head_sha != ''
+             ORDER BY created_at DESC, id DESC`
+          )
+          .bind(...chunk)
+          .all();
+        return res.results.map((raw) => CheckpointRowSchema.parse(raw));
+      })
+    ),
+    Promise.all(
+      candidateIdChunks.map(async (chunk) => {
+        const placeholders = chunk.map(() => "?").join(", ");
+        const res = await db
+          .prepare(
+            `SELECT * FROM review_verdicts
+             WHERE work_item_id IN (${placeholders}) AND focus = ?
+             ORDER BY created_at DESC, id DESC`
+          )
+          .bind(...chunk, focus)
+          .all();
+        return res.results.map((raw) => ReviewVerdictRowSchema.parse(raw));
+      })
+    ),
+  ]);
+
+  const latestOpenPrByItem = new Map<string, z.infer<typeof PullRequestLinkRowSchema>>();
+  for (const rows of openPrBatches) {
+    for (const row of rows) {
+      if (row.head_sha.trim().length === 0 || latestOpenPrByItem.has(row.work_item_id)) {
+        continue;
+      }
+      latestOpenPrByItem.set(row.work_item_id, row);
+    }
+  }
+
+  const latestCheckpointByItem = new Map<string, z.infer<typeof CheckpointRowSchema>>();
+  for (const rows of checkpointBatches) {
+    for (const row of rows) {
+      if (
+        !row.git_head_sha ||
+        row.git_head_sha.trim().length === 0 ||
+        latestCheckpointByItem.has(row.work_item_id)
+      ) {
+        continue;
+      }
+      latestCheckpointByItem.set(row.work_item_id, row);
+    }
+  }
+
+  const verdictsByItem = new Map<string, Array<z.infer<typeof ReviewVerdictRowSchema>>>();
+  for (const rows of verdictBatches) {
+    for (const row of rows) {
+      const list = verdictsByItem.get(row.work_item_id) ?? [];
+      list.push(row);
+      verdictsByItem.set(row.work_item_id, list);
+    }
+  }
+
+  const tickets: WorkerReviewTicket[] = [];
+  for (const item of candidateItems) {
+    if (item.status !== "in_review") {
+      continue;
+    }
+
+    const openPr = latestOpenPrByItem.get(item.id);
+    const checkpoint = latestCheckpointByItem.get(item.id);
+    const headSha = openPr?.head_sha.trim() || checkpoint?.git_head_sha?.trim() || "";
+    if (!headSha) {
+      continue;
+    }
+
+    const itemVerdicts = verdictsByItem.get(item.id) ?? [];
+    let hasTerminalVerdict = false;
+    let errorCountForSha = 0;
+    let lastReviewedSha: string | null = null;
+
+    for (const v of itemVerdicts) {
+      if (lastReviewedSha === null && v.verdict !== "error") {
+        lastReviewedSha = v.reviewed_sha;
+      }
+      if (v.reviewed_sha.trim() === headSha) {
+        if (v.verdict === "pass" || v.verdict === "block") {
+          hasTerminalVerdict = true;
+          break;
+        }
+        if (v.verdict === "error") {
+          errorCountForSha += 1;
+        }
+      }
+    }
+
+    if (hasTerminalVerdict || errorCountForSha >= maxErrorRetries) {
+      continue;
+    }
+
+    tickets.push(
+      WorkerReviewTicketSchema.parse({
+        workItemId: item.id,
+        itemKey: item.itemKey,
+        title: item.title,
+        type: item.type,
+        status: item.status,
+        priority: item.priority,
+        lane: item.lane,
+        targetRepoId: item.targetRepoId,
+        labels: item.labels,
+        focus,
+        headSha,
+        branchName: openPr?.branch_name ?? checkpoint?.git_branch ?? null,
+        prNumber: openPr?.pr_number ?? null,
+        prUrl: openPr?.pr_url ?? null,
+        lastReviewedSha,
+      })
+    );
+
+    if (tickets.length >= effectiveLimit) {
+      break;
+    }
+  }
+
+  return tickets;
 }
 
 export interface SearchWorkItemResult extends WorkItemRecord {

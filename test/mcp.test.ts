@@ -13,6 +13,7 @@ import {
   McpTaskContextOutputSchema,
   McpUpdateWorkItemOutputSchema,
 } from "../src/domain/schemas";
+import { ReviewTasksResponseSchema } from "../src/domain/worker-protocol";
 import { buildWorkItemPermalink } from "../src/lib/urls";
 import { addProjectRepository } from "../src/services/work-items";
 import { applyTestMigrations, callMcp, seedActor, seedProject } from "./helpers";
@@ -60,7 +61,7 @@ describe("Remote MCP server (/mcp)", () => {
     vi.restoreAllMocks();
   });
 
-  it("initializes, lists all 19 tools, enforces Bearer auth scopes, and executes core tools", async () => {
+  it("initializes, lists all 20 tools, enforces Bearer auth scopes, and executes core tools", async () => {
     const project = await seedProject({
       key: "MCP",
       trustBoundaryGlobs: ["src/auth/**"],
@@ -145,6 +146,7 @@ describe("Remote MCP server (/mcp)", () => {
       "get_task_context",
       "list_connected_workers",
       "list_ready_tasks",
+      "list_review_tasks",
       "pause_for_external",
       "poll_lane_events",
       "record_review_finding",
@@ -309,6 +311,25 @@ describe("Remote MCP server (/mcp)", () => {
     expect(submitData.status).toBe("in_review");
     expect(submitData.verificationR2Key).toContain(`artifacts/${parentTask.id}/verification-`);
 
+    const reviewTasks = await callMcpTool(
+      "list_review_tasks",
+      { projectId: project.id, focus: "security" },
+      ReviewTasksResponseSchema,
+      reviewer.token,
+      11
+    );
+    expect(reviewTasks.projectId).toBe(project.id);
+    expect(reviewTasks.focus).toBe("security");
+    expect(reviewTasks.items).toHaveLength(1);
+    expect(reviewTasks.items[0]).toMatchObject({
+      workItemId: parentTask.id,
+      itemKey: parentTask.itemKey,
+      status: "in_review",
+      focus: "security",
+      headSha: "1234567",
+      prNumber: 12,
+    });
+
     const forbiddenReview = await callMcp(
       "tools/call",
       {
@@ -320,7 +341,7 @@ describe("Remote MCP server (/mcp)", () => {
           body: "Should fail scope check",
         },
       },
-      { token: builder.token, id: 11 }
+      { token: builder.token, id: 12 }
     );
     expect(ToolCallResultSchema.parse(forbiddenReview.body.result).isError).toBe(true);
     expect(ToolCallResultSchema.parse(forbiddenReview.body.result).content[0]?.text).toContain(
@@ -338,7 +359,7 @@ describe("Remote MCP server (/mcp)", () => {
           body: "Looks clean and well tested",
         },
       },
-      { token: reviewer.token, id: 12 }
+      { token: reviewer.token, id: 13 }
     );
     const reviewData = z
       .object({ findingId: z.string(), status: z.string(), fixRoundsUsed: z.number() })
@@ -356,7 +377,7 @@ describe("Remote MCP server (/mcp)", () => {
           reason: "Ready for merge sign-off",
         },
       },
-      { token: builder.token, id: 13 }
+      { token: builder.token, id: 14 }
     );
     const approvalData = z
       .object({ gateId: z.string(), status: z.string() })

@@ -2,6 +2,12 @@ import { z } from "zod";
 
 export const WORKER_HEARTBEAT_INTERVAL_MS = 30_000;
 export const WORKER_HEARTBEAT_TIMEOUT_MS = 90_000;
+export const DEFAULT_REVIEW_FOCUS = "code";
+export const DEFAULT_REVIEW_LEASE_TTL_SECONDS = 900;
+export const DEFAULT_REVIEW_MAX_ERROR_RETRIES = 2;
+
+export const WorkerClientRoleSchema = z.enum(["builder", "reviewer"]);
+export type WorkerClientRole = z.infer<typeof WorkerClientRoleSchema>;
 
 export const WorkerClientStatusSchema = z.enum(["idle", "busy", "draining", "disconnected"]);
 export type WorkerClientStatus = z.infer<typeof WorkerClientStatusSchema>;
@@ -17,6 +23,8 @@ export const WorkerActiveJobSchema = z.object({
   fencingToken: z.number().int().nullable(),
   pid: z.number().int().nullable(),
   branch: z.string().nullable(),
+  focus: z.string().nullable().optional(),
+  reviewedSha: z.string().nullable().optional(),
 });
 export type WorkerActiveJob = z.infer<typeof WorkerActiveJobSchema>;
 
@@ -30,6 +38,9 @@ export const WorkerClientRecordSchema = z.object({
   lane: z.string().nullable(),
   runtime: WorkerAgentRuntimeSchema,
   maxConcurrency: z.number().int().min(1),
+  role: WorkerClientRoleSchema.default("builder"),
+  reviewFocus: z.string().nullable().default(null),
+  isAdvisory: z.boolean().default(false),
   status: WorkerClientStatusSchema,
   connected: z.boolean(),
   activeJobs: z.array(WorkerActiveJobSchema),
@@ -65,6 +76,72 @@ export const WorkerReadyTicketSchema = z.object({
 });
 export type WorkerReadyTicket = z.infer<typeof WorkerReadyTicketSchema>;
 
+export const WorkerReviewTicketSchema = z.object({
+  workItemId: z.string(),
+  itemKey: z.string(),
+  title: z.string(),
+  type: z.enum(["epic", "feature", "bug", "chore", "spike"]),
+  status: z.literal("in_review"),
+  priority: z.number().int(),
+  lane: z.string().nullable(),
+  targetRepoId: z.string().nullable(),
+  labels: z.array(z.string()),
+  focus: z.string(),
+  headSha: z.string(),
+  branchName: z.string().nullable(),
+  prNumber: z.number().int().positive().nullable(),
+  prUrl: z.string().nullable(),
+  lastReviewedSha: z.string().nullable(),
+});
+export type WorkerReviewTicket = z.infer<typeof WorkerReviewTicketSchema>;
+
+export const ClaimReviewInputSchema = z.object({
+  focus: z.string().trim().min(1).max(60).default(DEFAULT_REVIEW_FOCUS),
+  reviewedSha: z.string().trim().min(7).max(64),
+  ttlSeconds: z.number().int().min(60).max(3600).default(DEFAULT_REVIEW_LEASE_TTL_SECONDS),
+});
+export type ClaimReviewInput = z.infer<typeof ClaimReviewInputSchema>;
+
+export const ClaimReviewResponseSchema = z.object({
+  leaseId: z.string(),
+  workItemId: z.string(),
+  focus: z.string(),
+  reviewedSha: z.string(),
+  actorId: z.string(),
+  expiresAt: z.string(),
+});
+export type ClaimReviewResponse = z.infer<typeof ClaimReviewResponseSchema>;
+
+export const RenewReviewInputSchema = z.object({
+  leaseId: z.string().trim().min(1),
+  ttlSeconds: z.number().int().min(60).max(3600).default(DEFAULT_REVIEW_LEASE_TTL_SECONDS),
+});
+export type RenewReviewInput = z.infer<typeof RenewReviewInputSchema>;
+
+export const RenewReviewResponseSchema = z.object({
+  leaseId: z.string(),
+  expiresAt: z.string(),
+});
+export type RenewReviewResponse = z.infer<typeof RenewReviewResponseSchema>;
+
+export const ReleaseReviewInputSchema = z.object({
+  leaseId: z.string().trim().min(1),
+  reason: z.string().trim().min(1).max(200).optional(),
+});
+export type ReleaseReviewInput = z.infer<typeof ReleaseReviewInputSchema>;
+
+export const ReleaseReviewResponseSchema = z.object({
+  released: z.boolean(),
+});
+export type ReleaseReviewResponse = z.infer<typeof ReleaseReviewResponseSchema>;
+
+export const ReviewTasksResponseSchema = z.object({
+  projectId: z.string(),
+  focus: z.string(),
+  items: z.array(WorkerReviewTicketSchema),
+});
+export type ReviewTasksResponse = z.infer<typeof ReviewTasksResponseSchema>;
+
 export const WorkerHandshakeParamsSchema = z.object({
   clientId: z
     .string()
@@ -77,6 +154,11 @@ export const WorkerHandshakeParamsSchema = z.object({
   runtime: WorkerAgentRuntimeSchema.default("agy"),
   maxConcurrency: z.coerce.number().int().min(1).max(16).default(1),
   version: z.string().trim().min(1).max(40).optional(),
+  role: WorkerClientRoleSchema.default("builder"),
+  reviewFocus: z.string().trim().min(1).max(60).optional(),
+  isAdvisory: z
+    .union([z.boolean(), z.enum(["true", "false"]).transform((v) => v === "true")])
+    .default(false),
 });
 export type WorkerHandshakeParams = z.infer<typeof WorkerHandshakeParamsSchema>;
 
@@ -112,7 +194,10 @@ export const WorkerServerToClientMessageSchema = z.discriminatedUnion("kind", [
     serverTime: z.string(),
     heartbeatIntervalMs: z.number().int().positive(),
     heartbeatTimeoutMs: z.number().int().positive(),
+    role: WorkerClientRoleSchema.default("builder"),
+    reviewFocus: z.string().nullable().default(null),
     readyTickets: z.array(WorkerReadyTicketSchema),
+    reviewTickets: z.array(WorkerReviewTicketSchema).default([]),
   }),
   z.object({
     kind: z.literal("ticket_ready"),
@@ -125,6 +210,19 @@ export const WorkerServerToClientMessageSchema = z.discriminatedUnion("kind", [
     kind: z.literal("ready_snapshot"),
     projectId: z.string(),
     readyTickets: z.array(WorkerReadyTicketSchema),
+    timestamp: z.string(),
+  }),
+  z.object({
+    kind: z.literal("review_ready"),
+    projectId: z.string(),
+    ticket: WorkerReviewTicketSchema,
+    reason: z.string(),
+    timestamp: z.string(),
+  }),
+  z.object({
+    kind: z.literal("review_snapshot"),
+    projectId: z.string(),
+    reviewTickets: z.array(WorkerReviewTicketSchema),
     timestamp: z.string(),
   }),
   z.object({
