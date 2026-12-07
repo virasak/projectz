@@ -194,7 +194,7 @@ cmd = [
     "--infer-origin-from-routes", "false",
     "--var", "DEV_BYPASS_AUTH:true",
     "--var", f"APP_BASE_URL:{base_url}",
-    "--var", "GITHUB_WEBHOOK_SECRET:verify-webhook-secret",
+    "--var", "SETTINGS_ENCRYPTION_KEY:verify-only-local-encryption-key",
 ]
 with open(log_file, "ab") as log:
     proc = subprocess.Popen(

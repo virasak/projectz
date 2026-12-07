@@ -5,9 +5,10 @@ The Remote Streamable HTTP MCP server at `/mcp` authenticates scoped Bearer toke
 ## Sub-features
 
 - `mcp-auth` rejects invalid Bearer tokens with HTTP `401` and resolves valid actor tokens from `actors.token_hash`.
-- `mcp-handshake` handles JSON-RPC `initialize` and `tools/list`, returning all 9 registered tools.
-- `mcp-work-loop` executes `list_ready_tasks`, `claim_task`, `get_task_context`, `save_checkpoint`, and `submit_for_review` with a valid `fencingToken`.
-- `mcp-actor-separation` rejects self-review via `record_review_finding` with `ACTOR_SEPARATION_VIOLATION` and accepts review from a distinct `reviewer_agent` actor.
+- `mcp-handshake` handles JSON-RPC `initialize` and `tools/list`, returning all 20 registered tools.
+- `mcp-work-loop` executes `list_ready_tasks`, `claim_task`, `get_task_context`, `save_checkpoint`, `pause_for_external`, and `submit_for_review` with a valid `fencingToken`.
+- `mcp-review-and-workers` verifies `list_review_tasks`, `list_connected_workers`, and `submit_review_verdict` for post-submit review.
+- `mcp-actor-separation` rejects self-review via `record_review_finding` and `submit_review_verdict` with `ACTOR_SEPARATION_VIOLATION` and accepts review from a distinct `reviewer_agent` actor.
 
 ## How to get to it (user POV)
 
@@ -47,7 +48,7 @@ Preconditions:
     -d '{"jsonrpc":"2.0","id":0,"method":"tools/list","params":{}}')
   test "$STATUS" = "401"
   ```
-- **Initialize and list the 9 tools.** Parse either JSON or SSE `data:` frames when calling `/mcp`.
+- **Initialize and list all 20 tools.** Parse either JSON or SSE `data:` frames when calling `/mcp`.
   ```bash
   curl -fsS -X POST "$BASE_URL/mcp" \
     -H "Content-Type: application/json" \
@@ -63,11 +64,11 @@ Preconditions:
     -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
     | tee "$EVIDENCE_DIR/mcp-tools.txt"
   ```
-  Confirm all 9 tools appear: `claim_task`, `create_subtask`, `get_task_context`, `list_ready_tasks`, `record_review_finding`, `renew_lease`, `request_human_approval`, `save_checkpoint`, `submit_for_review`.
-- **Drive claim, checkpoint, and submit for review.**
-  Call `tools/call` for `list_ready_tasks` (`{"projectId":"$PROJECT_ID"}`), `claim_task` (`{"workItemId":"$WORK_ITEM_ID"}`) to capture `fencingToken`, `get_task_context` (`{"workItemId":"$WORK_ITEM_ID"}`), `save_checkpoint` (with `fencingToken`, `summary`, `nextStep`, `filesTouched: ["src/api/routes.ts"]`), and `submit_for_review` (with `fencingToken`, `summary`, `filesChanged: ["src/api/routes.ts"]`, and `verificationPacket`). Save outputs to `$EVIDENCE_DIR/mcp-lifecycle.txt`.
+  Confirm all 20 tools appear: `list_ready_tasks`, `search_work_items`, `get_task_context`, `create_work_item`, `update_work_item`, `claim_task`, `renew_lease`, `save_checkpoint`, `pause_for_external`, `submit_for_review`, `record_review_finding`, `submit_review_verdict`, `request_human_approval`, `create_subtask`, `get_boot_report`, `poll_lane_events`, `send_role_message`, `ack_role_message`, `list_connected_workers`, and `list_review_tasks`.
+- **Drive claim, checkpoint, external wait, and submit for review.**
+  Call `tools/call` for `list_ready_tasks` (`{"projectId":"$PROJECT_ID"}`), `claim_task` (`{"workItemId":"$WORK_ITEM_ID"}`) to capture `fencingToken`, `get_task_context` (`{"workItemId":"$WORK_ITEM_ID"}`), `save_checkpoint` (with `fencingToken`, `summary`, `nextStep`, `filesTouched: ["src/api/routes.ts"]`), and `submit_for_review` (with `fencingToken`, `summary`, `filesChanged: ["src/api/routes.ts"]`, and `verificationPacket`). Optionally test `pause_for_external` on a second leased item or `list_connected_workers` (`{"projectId":"$PROJECT_ID"}`). Save outputs to `$EVIDENCE_DIR/mcp-lifecycle.txt`.
 - **Verify actor separation and independent review.**
-  Call `record_review_finding` with `$BUILDER_TOKEN` (expect `isError: true` or `FORBIDDEN` due to missing `reviews:write`, or test a builder with `reviews:write` to observe `ACTOR_SEPARATION_VIOLATION`), then call `record_review_finding` with `$REVIEWER_TOKEN` (`verdict: "approved"`, `severity: "info"`, `body: "Verified via MCP."`).
+  Call `record_review_finding` and `submit_review_verdict` with `$BUILDER_TOKEN` (expect `isError: true` or `FORBIDDEN` due to missing `reviews:write`, or test a builder with `reviews:write` to observe `ACTOR_SEPARATION_VIOLATION`). Next call `list_review_tasks` (`{"projectId":"$PROJECT_ID","focus":"code"}`) with `$REVIEWER_TOKEN` to confirm `$WORK_ITEM_ID` is listed, then call `submit_review_verdict` (`focus: "code"`, `isAdvisory: false`, `verdict: "pass"`, `reviewedSha: "abc1234"`, `summary: "Verified via MCP."`) and `record_review_finding` (`verdict: "approved"`, `severity: "info"`, `body: "Verified via MCP."`).
 - **Verify UI and REST side effects.**
   Query `GET $BASE_URL/api/v1/work-items/$WORK_ITEM_ID` into `$EVIDENCE_DIR/mcp-work-item.json`, confirm `status == "in_review"`, `checkpoints` has 1 entry, `reviewFindings` has 1 entry, and `artifactUris` includes the R2 `verification-` key. Open `$BASE_URL` with `browser_subagent`, click `MCP lifecycle smoke task` in `In Review`, and confirm the checkpoint, review finding, and `in_review` badge render.
 

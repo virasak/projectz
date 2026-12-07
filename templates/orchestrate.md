@@ -8,7 +8,7 @@ Copy this template to `.agent/orchestrate.md` in your target repository and fill
 - Projectz project key: `<KEY>`
 - Remote: `<origin URL>`
 - Default branch: `<main>`
-- Delivery: `<GitHub PR | commit and push>`
+- Delivery: `<GitHub PR | GitLab MR | Gitea/Forgejo PR | commit and push>`
 - Draft first: `<yes | no>`
 - Package tool and lockfile: `<npm | bun | pnpm>`
 
@@ -20,7 +20,7 @@ Copy this template to `.agent/orchestrate.md` in your target repository and fill
 
 - Keep the primary checkout clean. Workers run inside isolated git worktrees.
 - Branch naming: `feat/<slug>`, `fix/<slug>`, or `chore/<slug>`.
-- PR body linking: always include `Work-Item: <ITEM_KEY>` in every PR description so `projectz` links the PR and reconciles CI and merge webhooks.
+- PR/MR body linking: always include `Work-Item: <ITEM_KEY>` in every PR or MR description so `projectz` links it and reconciles CI and merge webhooks.
 
 ## Read before work
 
@@ -33,8 +33,8 @@ Read these files in order from `origin/<default>`:
 ## Agents and actor separation
 
 - PM sessions use `triage_agent` credentials and the `projectz-pm` skill (`get_boot_report`, `search_work_items`, `create_work_item`, `update_work_item`, `poll_lane_events`, `send_role_message`).
-- Workers use `builder_agent` credentials and the `projectz-worker` skill (`claim_task`, `get_task_context`, `save_checkpoint`, `pause_for_external`, `submit_for_review`).
-- Reviewers use a separate `reviewer_agent` credential and the `projectz-review-gate` skill (`submit_review_verdict`). Never share the builder token with the reviewer.
+- Workers use `builder_agent` credentials (`projectz-worker` daemon or manual MCP) and the `projectz-worker` skill (`claim_task`, `get_task_context`, `save_checkpoint`, `pause_for_external`, `submit_for_review`).
+- Reviewers use a separate `reviewer_agent` credential (`projectz-reviewer` daemon or manual MCP) and the `projectz-review-gate` skill (`list_review_tasks`, `submit_review_verdict`). Never share the builder token with the reviewer.
 - At most `<N>` concurrent workers per lane.
 
 ## Checks
