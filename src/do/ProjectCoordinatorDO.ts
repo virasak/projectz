@@ -43,6 +43,20 @@ import type {
   WorkItemStatus,
   WorkItemType,
 } from "../domain/types";
+import {
+  WORKER_HEARTBEAT_INTERVAL_MS,
+  WORKER_HEARTBEAT_TIMEOUT_MS,
+  WorkerActiveJobSchema,
+  WorkerAgentRuntimeSchema,
+  WorkerClientStatusSchema,
+  WorkerClientToServerMessageSchema,
+  WorkerHandshakeParamsSchema,
+  type WorkerActiveJob,
+  type WorkerClientRecord,
+  type WorkerClientsResponse,
+  type WorkerReadyTicket,
+  type WorkerServerToClientMessage,
+} from "../domain/worker-protocol";
 import { generateUlid } from "../domain/ulid";
 import { DomainError } from "../lib/errors";
 import { parseJsonWithSchema } from "../lib/json";
@@ -51,7 +65,7 @@ import {
   putImmutableJsonArtifact,
   putImmutableJsonStringArtifact,
 } from "../services/artifacts";
-import { mapWorkItemRow } from "../services/work-items";
+import { listReadyTasks, mapWorkItemRow } from "../services/work-items";
 
 const DoWorkItemRowSchema = z.object({
   work_item_id: z.string(),
@@ -94,6 +108,108 @@ const CounterRowSchema = z.object({
 const MinExpiryRowSchema = z.object({
   next_expiry: z.number().nullable(),
 });
+
+const MinHeartbeatRowSchema = z.object({
+  next_heartbeat_ms: z.number().nullable(),
+});
+
+const DoWorkerClientRowSchema = z.object({
+  client_id: z.string(),
+  project_id: z.string(),
+  actor_id: z.string(),
+  actor_display_name: z.string(),
+  client_name: z.string(),
+  hostname: z.string(),
+  lane: z.string().nullable(),
+  runtime: WorkerAgentRuntimeSchema,
+  max_concurrency: z.number().int(),
+  status: WorkerClientStatusSchema,
+  active_jobs_json: z.string(),
+  completed_count: z.number().int(),
+  failed_count: z.number().int(),
+  version: z.string().nullable(),
+  connected_at: z.string(),
+  last_heartbeat_at: z.string(),
+  last_heartbeat_ms: z.number(),
+  disconnected_at: z.string().nullable(),
+});
+
+const WorkerClientIdRowSchema = z.object({
+  client_id: z.string(),
+});
+
+const ProjectIdRowSchema = z.object({
+  project_id: z.string(),
+});
+
+const WsAttachmentSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("viewer"),
+  }),
+  z.object({
+    kind: z.literal("worker"),
+    clientId: z.string(),
+    projectId: z.string(),
+    actorId: z.string(),
+    actorDisplayName: z.string(),
+    clientName: z.string(),
+    hostname: z.string(),
+    lane: z.string().nullable(),
+    runtime: WorkerAgentRuntimeSchema,
+    maxConcurrency: z.number().int(),
+    version: z.string().nullable(),
+  }),
+]);
+
+type WsAttachment = z.infer<typeof WsAttachmentSchema>;
+
+const WorkerActiveJobsArraySchema = z.array(WorkerActiveJobSchema);
+
+function parseWsAttachment(ws: WebSocket): WsAttachment | null {
+  try {
+    const raw: unknown = ws.deserializeAttachment();
+    const parsed = WsAttachmentSchema.safeParse(raw);
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseWorkerActiveJobs(rawJson: string): WorkerActiveJob[] {
+  try {
+    const decoded: unknown = JSON.parse(rawJson);
+    const parsed = WorkerActiveJobsArraySchema.safeParse(decoded);
+    return parsed.success ? parsed.data : [];
+  } catch {
+    return [];
+  }
+}
+
+function toWorkerReadyTicket(item: WorkItemRecord): WorkerReadyTicket {
+  return {
+    workItemId: item.id,
+    itemKey: item.itemKey,
+    title: item.title,
+    type: item.type,
+    status: item.status === "changes_requested" ? "changes_requested" : "ready",
+    priority: Math.trunc(item.priority),
+    lane: item.lane,
+    targetRepoId: item.targetRepoId,
+    labels: item.labels,
+  };
+}
+
+function compareIsoDesc(a: string | null, b: string | null): number {
+  const left = a ?? "";
+  const right = b ?? "";
+  if (right > left) {
+    return 1;
+  }
+  if (right < left) {
+    return -1;
+  }
+  return 0;
+}
 
 const BlockedIdRowSchema = z.object({
   blocked_id: z.string(),
@@ -411,6 +527,34 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           name TEXT PRIMARY KEY,
           value INTEGER NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS worker_clients (
+          client_id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          actor_id TEXT NOT NULL,
+          actor_display_name TEXT NOT NULL,
+          client_name TEXT NOT NULL,
+          hostname TEXT NOT NULL,
+          lane TEXT,
+          runtime TEXT NOT NULL,
+          max_concurrency INTEGER NOT NULL DEFAULT 1,
+          status TEXT NOT NULL,
+          active_jobs_json TEXT NOT NULL DEFAULT '[]',
+          completed_count INTEGER NOT NULL DEFAULT 0,
+          failed_count INTEGER NOT NULL DEFAULT 0,
+          version TEXT,
+          connected_at TEXT NOT NULL,
+          last_heartbeat_at TEXT NOT NULL,
+          last_heartbeat_ms INTEGER NOT NULL,
+          disconnected_at TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_do_worker_clients_project_status
+          ON worker_clients(project_id, status);
+
+        CREATE INDEX IF NOT EXISTS idx_do_worker_clients_heartbeat
+          ON worker_clients(last_heartbeat_ms)
+          WHERE status != 'disconnected';
       `);
 
       const tableCols = new Set(
@@ -672,14 +816,31 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
   private rescheduleAlarm(): Promise<void> {
     const run = this.alarmQueue.then(async () => {
-      const row = this.ctx.storage.sql
+      const leaseRow = this.ctx.storage.sql
         .exec(
           "SELECT MIN(lease_expires_at) AS next_expiry FROM work_item_state WHERE lease_expires_at IS NOT NULL AND status IN ('leased', 'in_progress')"
         )
         .one();
-      const parsed = MinExpiryRowSchema.parse(row);
-      if (parsed.next_expiry !== null) {
-        await this.ctx.storage.setAlarm(parsed.next_expiry);
+      const parsedLease = MinExpiryRowSchema.parse(leaseRow);
+
+      const workerRow = this.ctx.storage.sql
+        .exec(
+          "SELECT MIN(last_heartbeat_ms) AS next_heartbeat_ms FROM worker_clients WHERE status != 'disconnected'"
+        )
+        .one();
+      const parsedWorker = MinHeartbeatRowSchema.parse(workerRow);
+
+      const candidates: number[] = [];
+      if (parsedLease.next_expiry !== null) {
+        candidates.push(parsedLease.next_expiry);
+      }
+      if (parsedWorker.next_heartbeat_ms !== null) {
+        candidates.push(parsedWorker.next_heartbeat_ms + WORKER_HEARTBEAT_TIMEOUT_MS);
+      }
+
+      if (candidates.length > 0) {
+        const earliest = Math.max(Date.now() + 100, Math.min(...candidates));
+        await this.ctx.storage.setAlarm(earliest);
       } else {
         await this.ctx.storage.deleteAlarm();
       }
@@ -693,7 +854,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
   private broadcast(payload: Record<string, unknown>): void {
     const serialized = JSON.stringify(payload);
-    for (const socket of this.ctx.getWebSockets()) {
+    for (const socket of this.ctx.getWebSockets("viewer")) {
       try {
         socket.send(serialized);
       } catch {
@@ -857,12 +1018,246 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     return parsed.success ? parsed.data : "builder_agent";
   }
 
+  private async notifyWorkersReady(
+    projectId: string,
+    workItemIds: string[],
+    reason: string
+  ): Promise<void> {
+    if (workItemIds.length === 0) {
+      return;
+    }
+    const workerSockets = this.ctx.getWebSockets("worker");
+    if (workerSockets.length === 0) {
+      return;
+    }
+
+    const activeRows = this.ctx.storage.sql
+      .exec("SELECT client_id FROM worker_clients WHERE status IN ('idle', 'busy')")
+      .toArray();
+    const eligibleClientIds = new Set<string>();
+    for (const raw of activeRows) {
+      const parsed = WorkerClientIdRowSchema.safeParse(raw);
+      if (parsed.success) {
+        eligibleClientIds.add(parsed.data.client_id);
+      }
+    }
+    if (eligibleClientIds.size === 0) {
+      return;
+    }
+
+    const readyItems = await listReadyTasks(this.env.DB, { projectId, limit: 100 });
+    const targetIds = new Set(workItemIds);
+    const matchingTickets = readyItems
+      .filter(
+        (item) =>
+          targetIds.has(item.id) &&
+          (item.status === "ready" || item.status === "changes_requested")
+      )
+      .map(toWorkerReadyTicket);
+
+    if (matchingTickets.length === 0) {
+      return;
+    }
+
+    const timestamp = new Date().toISOString();
+    for (const socket of workerSockets) {
+      const attachment = parseWsAttachment(socket);
+      if (attachment?.kind !== "worker") {
+        continue;
+      }
+      if (!eligibleClientIds.has(attachment.clientId)) {
+        continue;
+      }
+      for (const ticket of matchingTickets) {
+        if (attachment.lane !== null && attachment.lane !== ticket.lane) {
+          continue;
+        }
+        const message: WorkerServerToClientMessage = {
+          kind: "ticket_ready",
+          projectId,
+          ticket,
+          reason,
+          timestamp,
+        };
+        try {
+          socket.send(JSON.stringify(message));
+        } catch {
+          // Closed or broken socket will be cleaned up by runtime.
+        }
+      }
+    }
+  }
+
+  private async handleWorkerWebSocketConnect(request: Request, url: URL): Promise<Response> {
+    const actorId = request.headers.get("X-Projectz-Actor-Id")?.trim();
+    const actorDisplayName = request.headers.get("X-Projectz-Actor-Name")?.trim();
+    if (!actorId || !actorDisplayName) {
+      return Response.json(
+        { error: { code: "UNAUTHORIZED", message: "Missing actor identity headers" } },
+        { status: 401 }
+      );
+    }
+
+    const projectId = request.headers.get("X-Projectz-Project-Id")?.trim();
+    if (!projectId) {
+      return Response.json(
+        { error: { code: "BAD_REQUEST", message: "Missing project identity header" } },
+        { status: 400 }
+      );
+    }
+
+    const parsedParams = WorkerHandshakeParamsSchema.safeParse(
+      Object.fromEntries(url.searchParams.entries())
+    );
+    if (!parsedParams.success) {
+      return Response.json(
+        {
+          error: {
+            code: "BAD_REQUEST",
+            message: "Invalid worker handshake parameters",
+            issues: parsedParams.error.issues,
+          },
+        },
+        { status: 400 }
+      );
+    }
+
+    const params = parsedParams.data;
+    const clientId = params.clientId ?? `wrk_${generateUlid()}`;
+    const hostname = params.hostname ?? "unknown";
+    const clientName = params.name ?? clientId;
+    const lane = params.lane ?? null;
+    const runtime = params.runtime;
+    const maxConcurrency = params.maxConcurrency;
+    const version = params.version ?? null;
+
+    for (const existing of this.ctx.getWebSockets(`worker:${clientId}`)) {
+      try {
+        existing.close(1000, "replaced");
+      } catch {
+        // Ignore already-closed sockets.
+      }
+    }
+
+    const pair = new WebSocketPair();
+    const client = pair[0];
+    const server = pair[1];
+    this.ctx.acceptWebSocket(server, ["worker", `worker:${clientId}`]);
+    server.serializeAttachment({
+      kind: "worker",
+      clientId,
+      projectId,
+      actorId,
+      actorDisplayName,
+      clientName,
+      hostname,
+      lane,
+      runtime,
+      maxConcurrency,
+      version,
+    });
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    this.ctx.storage.sql.exec(
+      `INSERT INTO worker_clients (
+        client_id, project_id, actor_id, actor_display_name, client_name, hostname,
+        lane, runtime, max_concurrency, status, active_jobs_json,
+        completed_count, failed_count, version, connected_at, last_heartbeat_at,
+        last_heartbeat_ms, disconnected_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', '[]', 0, 0, ?, ?, ?, ?, NULL)
+      ON CONFLICT(client_id) DO UPDATE SET
+        project_id = excluded.project_id,
+        actor_id = excluded.actor_id,
+        actor_display_name = excluded.actor_display_name,
+        client_name = excluded.client_name,
+        hostname = excluded.hostname,
+        lane = excluded.lane,
+        runtime = excluded.runtime,
+        max_concurrency = excluded.max_concurrency,
+        status = 'idle',
+        active_jobs_json = '[]',
+        version = excluded.version,
+        connected_at = excluded.connected_at,
+        last_heartbeat_at = excluded.last_heartbeat_at,
+        last_heartbeat_ms = excluded.last_heartbeat_ms,
+        disconnected_at = NULL`,
+      clientId,
+      projectId,
+      actorId,
+      actorDisplayName,
+      clientName,
+      hostname,
+      lane,
+      runtime,
+      maxConcurrency,
+      version,
+      nowIso,
+      nowIso,
+      nowMs
+    );
+
+    try {
+      const readyItems = await listReadyTasks(this.env.DB, {
+        projectId,
+        lane: lane ?? undefined,
+        limit: 50,
+      });
+      const readyTickets = readyItems
+        .filter((item) => item.status === "ready" || item.status === "changes_requested")
+        .map(toWorkerReadyTicket);
+
+      const registeredMsg: WorkerServerToClientMessage = {
+        kind: "worker_registered",
+        projectId,
+        clientId,
+        actorId,
+        serverTime: nowIso,
+        heartbeatIntervalMs: WORKER_HEARTBEAT_INTERVAL_MS,
+        heartbeatTimeoutMs: WORKER_HEARTBEAT_TIMEOUT_MS,
+        readyTickets,
+      };
+      server.send(JSON.stringify(registeredMsg));
+
+      await this.emitProjectEvent(
+        {
+          kind: "worker_connected",
+          projectId,
+          clientId,
+          clientName,
+          actorId,
+          hostname,
+          lane,
+          runtime,
+          maxConcurrency,
+          timestamp: nowIso,
+        },
+        { lane, workItemId: null }
+      );
+
+      await this.rescheduleAlarm();
+    } catch (error) {
+      try {
+        server.close(1011, "registration_failed");
+      } catch {
+        // Ignore already-closed sockets.
+      }
+      throw error;
+    }
+
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
   override async fetch(request: Request): Promise<Response> {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return new Response("Expected WebSocket upgrade", { status: 426 });
     }
 
     const url = new URL(request.url);
+    if (/\/ws\/projects\/[^/]+\/worker\/?$/.test(url.pathname)) {
+      return this.handleWorkerWebSocketConnect(request, url);
+    }
+
     const afterSeqParam = url.searchParams.get("afterSeq");
     const laneParam = url.searchParams.get("lane");
     let replayRows: Array<z.infer<typeof ProjectEventRowSchema>> = [];
@@ -906,7 +1301,8 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
-    this.ctx.acceptWebSocket(server);
+    this.ctx.acceptWebSocket(server, ["viewer"]);
+    server.serializeAttachment({ kind: "viewer" });
 
     for (const row of replayRows) {
       let parsedPayload: Record<string, unknown> = {};
@@ -930,23 +1326,402 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  override webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): void {
-    if (message === "ping") {
-      ws.send(JSON.stringify({ kind: "pong", timestamp: new Date().toISOString() }));
+  private sendWorkerError(ws: WebSocket, code: string, message: string): void {
+    const errorMsg: WorkerServerToClientMessage = {
+      kind: "error",
+      code,
+      message,
+    };
+    try {
+      ws.send(JSON.stringify(errorMsg));
+    } catch {
+      // Ignore already-closed sockets.
     }
   }
 
-  override webSocketClose(
+  override async webSocketMessage(
+    ws: WebSocket,
+    message: string | ArrayBuffer
+  ): Promise<void> {
+    const attachment = parseWsAttachment(ws);
+    if (!attachment || attachment.kind === "viewer") {
+      if (message === "ping") {
+        ws.send(JSON.stringify({ kind: "pong", timestamp: new Date().toISOString() }));
+      }
+      return;
+    }
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    if (message === "ping") {
+      this.ctx.storage.sql.exec(
+        `UPDATE worker_clients
+         SET last_heartbeat_at = ?,
+             last_heartbeat_ms = ?
+         WHERE client_id = ?`,
+        nowIso,
+        nowMs,
+        attachment.clientId
+      );
+      const pongMsg: WorkerServerToClientMessage = {
+        kind: "pong",
+        serverTime: nowIso,
+        clientId: attachment.clientId,
+      };
+      ws.send(JSON.stringify(pongMsg));
+      await this.rescheduleAlarm();
+      return;
+    }
+
+    if (typeof message !== "string") {
+      this.sendWorkerError(ws, "BAD_REQUEST", "Worker messages must be JSON text frames");
+      return;
+    }
+
+    let decoded: unknown;
+    try {
+      decoded = JSON.parse(message);
+    } catch {
+      this.sendWorkerError(ws, "BAD_REQUEST", "Invalid JSON message");
+      return;
+    }
+
+    const parsed = WorkerClientToServerMessageSchema.safeParse(decoded);
+    if (!parsed.success) {
+      this.sendWorkerError(ws, "BAD_REQUEST", "Invalid worker message schema");
+      return;
+    }
+
+    const payload = parsed.data;
+    if (payload.kind === "sync_ready") {
+      const readyItems = await listReadyTasks(this.env.DB, {
+        projectId: attachment.projectId,
+        lane: attachment.lane ?? undefined,
+        limit: 50,
+      });
+      const readyTickets = readyItems
+        .filter((item) => item.status === "ready" || item.status === "changes_requested")
+        .map(toWorkerReadyTicket);
+      const snapshotMsg: WorkerServerToClientMessage = {
+        kind: "ready_snapshot",
+        projectId: attachment.projectId,
+        readyTickets,
+        timestamp: nowIso,
+      };
+      ws.send(JSON.stringify(snapshotMsg));
+      return;
+    }
+
+    const updateResult = this.ctx.storage.transactionSync(() => {
+      const rows = this.ctx.storage.sql
+        .exec("SELECT * FROM worker_clients WHERE client_id = ? LIMIT 1", attachment.clientId)
+        .toArray();
+      const first = rows[0];
+      if (!first) {
+        const nextStatus = payload.status ?? "idle";
+        const nextJobs = payload.activeJobs ?? [];
+        const nextJobsJson = JSON.stringify(nextJobs);
+        const completedCount = payload.completedCount ?? 0;
+        const failedCount = payload.failedCount ?? 0;
+        this.ctx.storage.sql.exec(
+          `INSERT INTO worker_clients (
+            client_id, project_id, actor_id, actor_display_name, client_name, hostname,
+            lane, runtime, max_concurrency, status, active_jobs_json,
+            completed_count, failed_count, version, connected_at, last_heartbeat_at,
+            last_heartbeat_ms, disconnected_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+          attachment.clientId,
+          attachment.projectId,
+          attachment.actorId,
+          attachment.actorDisplayName,
+          attachment.clientName,
+          attachment.hostname,
+          attachment.lane,
+          attachment.runtime,
+          attachment.maxConcurrency,
+          nextStatus,
+          nextJobsJson,
+          completedCount,
+          failedCount,
+          attachment.version,
+          nowIso,
+          nowIso,
+          nowMs
+        );
+        return {
+          statusChanged: true,
+          nextStatus,
+          nextJobs,
+        };
+      }
+
+      const existing = DoWorkerClientRowSchema.parse(first);
+      const existingJobs = parseWorkerActiveJobs(existing.active_jobs_json);
+      const existingJobsJson = JSON.stringify(existingJobs);
+      const fallbackStatus = existing.status === "disconnected" ? "idle" : existing.status;
+      const nextStatus = payload.status ?? fallbackStatus;
+      const nextJobs = payload.activeJobs ?? existingJobs;
+      const nextJobsJson = JSON.stringify(nextJobs);
+      const nextCompleted = payload.completedCount ?? existing.completed_count;
+      const nextFailed = payload.failedCount ?? existing.failed_count;
+
+      this.ctx.storage.sql.exec(
+        `UPDATE worker_clients
+         SET status = ?,
+             active_jobs_json = ?,
+             completed_count = ?,
+             failed_count = ?,
+             last_heartbeat_at = ?,
+             last_heartbeat_ms = ?,
+             disconnected_at = NULL
+         WHERE client_id = ?`,
+        nextStatus,
+        nextJobsJson,
+        nextCompleted,
+        nextFailed,
+        nowIso,
+        nowMs,
+        attachment.clientId
+      );
+
+      return {
+        statusChanged: nextStatus !== existing.status || nextJobsJson !== existingJobsJson,
+        nextStatus,
+        nextJobs,
+      };
+    });
+
+    if (updateResult.statusChanged) {
+      await this.emitProjectEvent(
+        {
+          kind: "worker_status_updated",
+          projectId: attachment.projectId,
+          clientId: attachment.clientId,
+          clientName: attachment.clientName,
+          status: updateResult.nextStatus,
+          activeJobCount: updateResult.nextJobs.length,
+          activeItemKeys: updateResult.nextJobs.map((job) => job.itemKey),
+          timestamp: nowIso,
+        },
+        { lane: attachment.lane, workItemId: null }
+      );
+    }
+
+    if (payload.kind === "heartbeat") {
+      const pongMsg: WorkerServerToClientMessage = {
+        kind: "pong",
+        serverTime: nowIso,
+        clientId: attachment.clientId,
+      };
+      ws.send(JSON.stringify(pongMsg));
+    }
+
+    await this.rescheduleAlarm();
+  }
+
+  private async handleWebSocketClosed(ws: WebSocket, reason: string): Promise<void> {
+    const attachment = parseWsAttachment(ws);
+    if (attachment?.kind !== "worker") {
+      return;
+    }
+
+    const remaining = this.ctx
+      .getWebSockets(`worker:${attachment.clientId}`)
+      .filter((s) => s !== ws);
+    if (remaining.length > 0) {
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const disconnectedRow = this.ctx.storage.transactionSync(() => {
+      const rows = this.ctx.storage.sql
+        .exec("SELECT * FROM worker_clients WHERE client_id = ? LIMIT 1", attachment.clientId)
+        .toArray();
+      const first = rows[0];
+      if (!first) {
+        return null;
+      }
+      const row = DoWorkerClientRowSchema.parse(first);
+      if (row.status === "disconnected") {
+        return null;
+      }
+      this.ctx.storage.sql.exec(
+        `UPDATE worker_clients
+         SET status = 'disconnected',
+             active_jobs_json = '[]',
+             disconnected_at = ?
+         WHERE client_id = ? AND status != 'disconnected'`,
+        nowIso,
+        attachment.clientId
+      );
+      return row;
+    });
+
+    if (disconnectedRow) {
+      await this.emitProjectEvent(
+        {
+          kind: "worker_disconnected",
+          projectId: disconnectedRow.project_id,
+          clientId: disconnectedRow.client_id,
+          clientName: disconnectedRow.client_name,
+          actorId: disconnectedRow.actor_id,
+          reason,
+          timestamp: nowIso,
+        },
+        { lane: disconnectedRow.lane, workItemId: null }
+      );
+      await this.rescheduleAlarm();
+    }
+  }
+
+  override async webSocketClose(
     ws: WebSocket,
     code: number,
     reason: string,
     _wasClean: boolean
-  ): void {
+  ): Promise<void> {
+    const normalizedReason = reason.trim().length > 0 ? reason.trim() : "closed";
+    await this.handleWebSocketClosed(ws, normalizedReason);
     try {
       ws.close(code, reason);
     } catch {
       // Ignore already-closed sockets.
     }
+  }
+
+  override async webSocketError(ws: WebSocket, error: unknown): Promise<void> {
+    const reason = error instanceof Error ? `error:${error.message}` : "socket_error";
+    await this.handleWebSocketClosed(ws, reason);
+    try {
+      ws.close(1011, "WebSocket error");
+    } catch {
+      // Ignore already-closed sockets.
+    }
+  }
+
+  async listWorkerClients(options?: {
+    projectId?: string;
+    includeDisconnected?: boolean;
+  }): Promise<WorkerClientsResponse> {
+    const liveClientIds = new Set<string>();
+    for (const socket of this.ctx.getWebSockets("worker")) {
+      const attachment = parseWsAttachment(socket);
+      if (attachment && attachment.kind === "worker") {
+        liveClientIds.add(attachment.clientId);
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const { rows, reconciledCount, inferredProjectId } = this.ctx.storage.transactionSync(() => {
+      const rawRows = this.ctx.storage.sql
+        .exec("SELECT * FROM worker_clients")
+        .toArray();
+      const parsedRows = rawRows.map((raw) => DoWorkerClientRowSchema.parse(raw));
+      let reconciled = 0;
+
+      for (const row of parsedRows) {
+        if (row.status !== "disconnected" && !liveClientIds.has(row.client_id)) {
+          this.ctx.storage.sql.exec(
+            `UPDATE worker_clients
+             SET status = 'disconnected',
+                 active_jobs_json = '[]',
+                 disconnected_at = ?
+             WHERE client_id = ? AND status != 'disconnected'`,
+            nowIso,
+            row.client_id
+          );
+          row.status = "disconnected";
+          row.active_jobs_json = "[]";
+          row.disconnected_at = nowIso;
+          reconciled += 1;
+        }
+      }
+
+      let projectIdFromState = parsedRows[0]?.project_id ?? null;
+      if (!projectIdFromState) {
+        const stateRow = this.ctx.storage.sql
+          .exec("SELECT project_id FROM work_item_state LIMIT 1")
+          .toArray()[0];
+        if (stateRow) {
+          const parsedProject = ProjectIdRowSchema.safeParse(stateRow);
+          if (parsedProject.success) {
+            projectIdFromState = parsedProject.data.project_id;
+          }
+        }
+      }
+
+      return {
+        rows: parsedRows,
+        reconciledCount: reconciled,
+        inferredProjectId: projectIdFromState,
+      };
+    });
+
+    if (reconciledCount > 0) {
+      await this.rescheduleAlarm();
+    }
+
+    const resolvedProjectId =
+      options?.projectId ?? inferredProjectId ?? this.ctx.id.name ?? "";
+
+    const connectedWorkers: WorkerClientRecord[] = [];
+    const disconnectedWorkers: WorkerClientRecord[] = [];
+    let idleCount = 0;
+    let busyCount = 0;
+    let drainingCount = 0;
+
+    for (const row of rows) {
+      const isConnected = row.status !== "disconnected" && liveClientIds.has(row.client_id);
+      const record: WorkerClientRecord = {
+        clientId: row.client_id,
+        projectId: row.project_id,
+        actorId: row.actor_id,
+        actorDisplayName: row.actor_display_name,
+        clientName: row.client_name,
+        hostname: row.hostname,
+        lane: row.lane,
+        runtime: row.runtime,
+        maxConcurrency: row.max_concurrency,
+        status: row.status,
+        connected: isConnected,
+        activeJobs: parseWorkerActiveJobs(row.active_jobs_json),
+        completedCount: row.completed_count,
+        failedCount: row.failed_count,
+        version: row.version,
+        connectedAt: row.connected_at,
+        lastHeartbeatAt: row.last_heartbeat_at,
+        disconnectedAt: row.disconnected_at,
+      };
+      if (isConnected) {
+        connectedWorkers.push(record);
+        if (record.status === "idle") {
+          idleCount += 1;
+        } else if (record.status === "busy") {
+          busyCount += 1;
+        } else if (record.status === "draining") {
+          drainingCount += 1;
+        }
+      } else {
+        disconnectedWorkers.push(record);
+      }
+    }
+
+    connectedWorkers.sort((a, b) => compareIsoDesc(a.connectedAt, b.connectedAt));
+    disconnectedWorkers.sort((a, b) => compareIsoDesc(a.disconnectedAt, b.disconnectedAt));
+
+    const workers = options?.includeDisconnected
+      ? [...connectedWorkers, ...disconnectedWorkers.slice(0, 50)]
+      : connectedWorkers;
+
+    return {
+      projectId: resolvedProjectId,
+      connectedCount: connectedWorkers.length,
+      idleCount,
+      busyCount,
+      drainingCount,
+      workers,
+    };
   }
 
   async nextItemKey(projectKey: string): Promise<string> {
@@ -1122,6 +1897,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         itemKey: txResult.itemKey,
         timestamp: nowIso,
       });
+      await this.notifyWorkersReady(input.projectId, [id], "work_item_created");
     }
 
     return {
@@ -1284,6 +2060,13 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       });
     }
 
+    if (
+      txResult.fromStatus !== txResult.nextStatus &&
+      (txResult.nextStatus === "ready" || txResult.nextStatus === "changes_requested")
+    ) {
+      await this.notifyWorkersReady(txResult.projectId, [input.workItemId], "work_item_updated");
+    }
+
     return mapWorkItemRow(updatedRaw);
   }
 
@@ -1420,6 +2203,10 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       reason: input.reason ?? `External wait '${txResult.externalRef}' resolved (${outcome})`,
       timestamp: nowIso,
     });
+
+    if (txResult.status === "ready") {
+      await this.notifyWorkersReady(txResult.projectId, [input.workItemId], "external_wait_resumed");
+    }
 
     return { status: txResult.status };
   }
@@ -1583,6 +2370,10 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           `fix_rounds_used (${txResult.nextFixRounds}) reached max_fix_rounds`,
         timestamp: nowIso,
       });
+    }
+
+    if (txResult.fromStatus !== "changes_requested" && txResult.nextStatus === "changes_requested") {
+      await this.notifyWorkersReady(txResult.projectId, [input.workItemId], "changes_requested");
     }
 
     return {
@@ -1822,6 +2613,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         workItemIds: [blockedId],
         timestamp: nowIso,
       });
+      await this.notifyWorkersReady(txResult.projectId, [blockedId], "dependency_removed");
     }
 
     return {
@@ -2533,6 +3325,10 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       });
     }
 
+    if (txResult.fromStatus !== "changes_requested" && txResult.nextStatus === "changes_requested") {
+      await this.notifyWorkersReady(txResult.projectId, [input.workItemId], "changes_requested");
+    }
+
     return {
       finding: {
         id: findingId,
@@ -2747,6 +3543,14 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         timestamp: nowIso,
       });
 
+      if (txResult.changed && txResult.nextStatus === "changes_requested") {
+        await this.notifyWorkersReady(
+          txResult.projectId,
+          [gateRow.work_item_id],
+          "approval_rejected"
+        );
+      }
+
       return {
         gate: {
           id: gateRow.id,
@@ -2907,6 +3711,8 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       timestamp: nowIso,
     });
 
+    await this.notifyWorkersReady(txResult.projectId, [input.workItemId], "quarantine_reset");
+
     return {
       status: txResult.status,
       budget: txResult.nextBudget,
@@ -3061,6 +3867,11 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         workItemIds: txResult.unlockedWorkItemIds,
         timestamp: input.mergedAt,
       });
+      await this.notifyWorkersReady(
+        txResult.projectId,
+        txResult.unlockedWorkItemIds,
+        "dependency_unlocked"
+      );
     }
 
     return {
@@ -3163,6 +3974,10 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           reason: input.reason,
           timestamp: nowIso,
         });
+      }
+
+      if (txResult.targetStatus === "ready" || txResult.targetStatus === "changes_requested") {
+        await this.notifyWorkersReady(txResult.projectId, [input.workItemId], "webhook_transition");
       }
     }
 
@@ -3300,6 +4115,80 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           });
         }
       }
+
+      const readyByProject = new Map<string, string[]>();
+      for (const item of expiredUpdates) {
+        if (item.nextStatus === "ready") {
+          const list = readyByProject.get(item.projectId) ?? [];
+          list.push(item.workItemId);
+          readyByProject.set(item.projectId, list);
+        }
+      }
+      for (const [projectId, workItemIds] of readyByProject.entries()) {
+        await this.notifyWorkersReady(projectId, workItemIds, "lease_expired");
+      }
+    }
+
+    const timedOutWorkers = this.ctx.storage.transactionSync(() => {
+      const cutoffMs = nowMs - WORKER_HEARTBEAT_TIMEOUT_MS;
+      const rows = this.ctx.storage.sql
+        .exec(
+          "SELECT * FROM worker_clients WHERE status != 'disconnected' AND last_heartbeat_ms <= ?",
+          cutoffMs
+        )
+        .toArray();
+
+      const expired: Array<{
+        clientId: string;
+        projectId: string;
+        clientName: string;
+        actorId: string;
+        lane: string | null;
+      }> = [];
+
+      for (const raw of rows) {
+        const row = DoWorkerClientRowSchema.parse(raw);
+        this.ctx.storage.sql.exec(
+          `UPDATE worker_clients
+           SET status = 'disconnected',
+               active_jobs_json = '[]',
+               disconnected_at = ?
+           WHERE client_id = ? AND status != 'disconnected'`,
+          nowIso,
+          row.client_id
+        );
+        expired.push({
+          clientId: row.client_id,
+          projectId: row.project_id,
+          clientName: row.client_name,
+          actorId: row.actor_id,
+          lane: row.lane,
+        });
+      }
+
+      return expired;
+    });
+
+    for (const worker of timedOutWorkers) {
+      for (const socket of this.ctx.getWebSockets(`worker:${worker.clientId}`)) {
+        try {
+          socket.close(1001, "heartbeat_timeout");
+        } catch {
+          // Ignore already-closed sockets.
+        }
+      }
+      await this.emitProjectEvent(
+        {
+          kind: "worker_disconnected",
+          projectId: worker.projectId,
+          clientId: worker.clientId,
+          clientName: worker.clientName,
+          actorId: worker.actorId,
+          reason: "heartbeat_timeout",
+          timestamp: nowIso,
+        },
+        { lane: worker.lane, workItemId: null }
+      );
     }
 
     await this.rescheduleAlarm();

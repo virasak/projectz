@@ -273,6 +273,30 @@ export function formatBoardEventLine(
           detail: event.detail,
         }),
       };
+    case "worker_connected":
+      return {
+        source: options?.source ?? "worker-client",
+        lane: event.lane ?? fallbackLane,
+        workItemId: null,
+        eventType: event.kind,
+        eventLine: `worker-client:${event.clientName} connected runtime=${event.runtime} lane=${event.lane ?? "all"}`,
+      };
+    case "worker_disconnected":
+      return {
+        source: options?.source ?? "worker-client",
+        lane: fallbackLane,
+        workItemId: null,
+        eventType: event.kind,
+        eventLine: `worker-client:${event.clientName} disconnected${event.reason ? ` reason=${quoteEventText(event.reason)}` : ""}`,
+      };
+    case "worker_status_updated":
+      return {
+        source: options?.source ?? "worker-client",
+        lane: fallbackLane,
+        workItemId: null,
+        eventType: event.kind,
+        eventLine: `worker-client:${event.clientName} ${event.status} active=${event.activeJobCount}${event.activeItemKeys.length > 0 ? ` items=${event.activeItemKeys.join(",")}` : ""}`,
+      };
     default: {
       const _exhaustive: never = event;
       return _exhaustive;

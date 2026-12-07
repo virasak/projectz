@@ -1,3 +1,4 @@
+import type { WorkerAgentRuntime, WorkerClientStatus } from "./worker-protocol";
 import type {
   ActiveVcsProviderId,
   ActorRole,
@@ -284,6 +285,37 @@ export type BoardEvent =
       authorLogin?: string | null;
       detail?: string | null;
       lane?: string | null;
+      timestamp: string;
+    }
+  | {
+      kind: "worker_connected";
+      projectId: string;
+      clientId: string;
+      clientName: string;
+      actorId: string;
+      hostname: string;
+      lane?: string | null;
+      runtime: WorkerAgentRuntime;
+      maxConcurrency: number;
+      timestamp: string;
+    }
+  | {
+      kind: "worker_disconnected";
+      projectId: string;
+      clientId: string;
+      clientName: string;
+      actorId: string;
+      reason?: string | null;
+      timestamp: string;
+    }
+  | {
+      kind: "worker_status_updated";
+      projectId: string;
+      clientId: string;
+      clientName: string;
+      status: WorkerClientStatus;
+      activeJobCount: number;
+      activeItemKeys: string[];
       timestamp: string;
     };
 

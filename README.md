@@ -77,6 +77,7 @@ Coding agents connect over Streamable HTTP at `/mcp` with an `Authorization: Bea
 | `poll_lane_events` | `tasks:read` | Polls compact `EVENTS.md`-style event lines and structured events since the role's persisted cursor |
 | `send_role_message` | `tasks:write` | Sends a handoff message to another role on the project role bus |
 | `ack_role_message` | `tasks:write` | Marks a role message as `seen` or `archived` |
+| `list_connected_workers` | `tasks:read` | Lists worker daemon clients connected to a project over WebSocket, including status counts and active jobs |
 
 ## Portable skills
 
@@ -93,9 +94,9 @@ Link the `skills/projectz-*` folders into your agent harness skill directory (fo
 
 - **Health and auth.** `GET /api/v1/health`, `GET /api/v1/config`, `GET /api/v1/me`, `GET/POST /api/v1/actors`, and dev-only `POST /api/v1/dev/seed` (returns `404` unless `DEV_BYPASS_AUTH=true`).
 - **Projects, VCS settings, and repositories.** `GET/POST /api/v1/projects`, `GET /api/v1/vcs/providers`, `GET/PUT /api/v1/projects/:projectId/vcs`, `POST /api/v1/projects/:projectId/vcs/test`, `GET/POST /api/v1/projects/:projectId/repositories`, `PATCH/DELETE /api/v1/projects/:projectId/repositories/:repoId`, and project-scoped webhook ingress `POST /webhooks/projects/:projectId/:provider`.
-- **Boards, DAG, inbox, and telemetry.** `GET /api/v1/projects/:projectId/board`, `ready-tasks`, `dag`, `inbox`, `telemetry`, and `GET/POST /api/v1/projects/:projectId/work-items`.
+- **Boards, DAG, inbox, and telemetry.** `GET /api/v1/projects/:projectId/board`, `ready-tasks`, `dag`, `inbox`, `telemetry`, `workers`, and `GET/POST /api/v1/projects/:projectId/work-items`.
 - **Work item lifecycle.** `GET /api/v1/work-items/:id`, `PATCH /api/v1/work-items/:id`, `GET /api/v1/work-items/:id/context`, `POST/DELETE /api/v1/work-items/:id/dependencies`, and `POST` actions for `claim`, `renew`, `checkpoint`, `pause-external`, `resume-external`, `submit-review`, `review-findings`, `review-verdicts`, `media`, `request-approval`, `block`, and `reset-quarantine`.
-- **Search, coordination, artifacts, and live updates.** `GET /api/v1/projects/:projectId/search`, `boot-report`, `events`, `GET/POST /api/v1/projects/:projectId/role-messages`, `POST /api/v1/role-messages/:id/ack`, `POST /api/v1/approval-gates/:gateId/decide`, authenticated `GET /api/v1/artifacts/*`, public screenshot serving on `GET /media/*`, and WebSocket upgrades on `GET /ws/projects/:projectId?afterSeq=<n>&lane=<lane>`.
+- **Search, coordination, artifacts, and live updates.** `GET /api/v1/projects/:projectId/search`, `boot-report`, `events`, `GET/POST /api/v1/projects/:projectId/role-messages`, `POST /api/v1/role-messages/:id/ack`, `POST /api/v1/approval-gates/:gateId/decide`, authenticated `GET /api/v1/artifacts/*`, public screenshot serving on `GET /media/*`, and WebSocket upgrades on `GET /ws/projects/:projectId?afterSeq=<n>&lane=<lane>` (board stream) and `GET /ws/projects/:projectId/worker` (worker daemon stream).
 
 ## Per-project VCS provider integration
 
@@ -311,7 +312,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── do/             ProjectCoordinatorDO (leases, fencing, DAG, alarms, WS)
 │   ├── domain/         Types, Zod schemas, state machine, event lines, DAG, glob, fencing, ULID
 │   ├── lib/            AES-256-GCM secret box, structured JSON logger, URL helpers, and DomainError helpers
-│   ├── mcp/            Remote Streamable HTTP MCP server (18 tools)
+│   ├── mcp/            Remote Streamable HTTP MCP server (19 tools)
 │   ├── services/       D1 queries, coordination/boot/events, R2 artifacts & media, webhooks, dev seed
 │   ├── vcs/            VCS provider registry, encrypted per-project settings, webhook ingress, and providers/ (github, gitlab, gitea)
 │   └── workflows/      PrReconciliationWorkflow and event reconciliation

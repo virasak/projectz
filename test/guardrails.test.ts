@@ -163,7 +163,7 @@ describe("hardening guardrails", () => {
 
   it("keeps registered MCP tools in sync with README.md and skills/*/SKILL.md", () => {
     const registeredTools = extractRegisteredMcpTools(mcpServerSource);
-    expect(registeredTools).toHaveLength(18);
+    expect(registeredTools).toHaveLength(19);
     const registeredToolSet = new Set(registeredTools);
     expect(registeredToolSet.size).toBe(registeredTools.length);
 

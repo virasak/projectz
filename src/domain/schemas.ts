@@ -364,6 +364,9 @@ export const BOARD_EVENT_KINDS = [
   "media_uploaded",
   "role_message_created",
   "pr_event",
+  "worker_connected",
+  "worker_disconnected",
+  "worker_status_updated",
 ] as const satisfies readonly BoardEvent["kind"][];
 
 export const BoardEventKindSchema = z.enum(BOARD_EVENT_KINDS);
@@ -744,6 +747,11 @@ export const McpListReadyTasksInputSchema = z.object({
   type: WorkItemTypeSchema.optional(),
   label: z.string().min(1).optional(),
   lane: z.string().trim().min(1).max(100).optional(),
+});
+
+export const McpListConnectedWorkersInputSchema = z.object({
+  projectId: z.string().min(1),
+  includeDisconnected: z.boolean().optional(),
 });
 
 export const WorkItemSummaryOutputSchema = z.object({
@@ -1562,3 +1570,5 @@ export const VcsQueueMessageSchema: z.ZodType<VcsQueueMessage> = z.discriminated
     IssueCommentQueueMessageSchema,
   ]
 );
+
+export * from "./worker-protocol";
