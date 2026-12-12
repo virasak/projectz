@@ -6,6 +6,7 @@ Copy this template to `.agent/orchestrate.md` in your target repository and fill
 
 - Projectz URL: `<https://projectz.example.com>`
 - Projectz project key: `<KEY>`
+- Projectz project ID: `<PROJECT_ID>`
 - Remote: `<origin URL>`
 - Default branch: `<main>`
 - Delivery: `<GitHub PR | GitLab MR | Gitea/Forgejo PR | commit and push>`
@@ -33,6 +34,7 @@ Read these files in order from `origin/<default>`:
 ## Agents and actor separation
 
 - PM sessions use `triage_agent` credentials and the `projectz-pm` skill (`get_boot_report`, `search_work_items`, `create_work_item`, `update_work_item`, `poll_lane_events`, `send_role_message`).
+- Default PM roleId: `<pm-product>` (use lane-specific IDs such as `pm-platform` only when running concurrent PM sessions).
 - Workers use `builder_agent` credentials (`projectz-worker` daemon or manual MCP) and the `projectz-worker` skill (`claim_task`, `get_task_context`, `save_checkpoint`, `pause_for_external`, `submit_for_review`).
 - Reviewers use a separate `reviewer_agent` credential (`projectz-reviewer` daemon or manual MCP) and the `projectz-review-gate` skill (`list_review_tasks`, `submit_review_verdict`). Never share the builder token with the reviewer.
 - At most `<N>` concurrent workers per lane.

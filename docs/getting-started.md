@@ -250,7 +250,7 @@ Instead of polling `/mcp` manually, you can run the standalone builder and revie
 
 ## Install portable skills
 
-To run the four `projectz` workflow skills in Antigravity, Claude Code, Codex, or Pi, symlink `skills/projectz-pm`, `skills/projectz-worker`, `skills/projectz-review-gate`, and `skills/projectz-upload-screenshot` into your harness skills directory and copy [templates/orchestrate.md](../templates/orchestrate.md) to `.agent/orchestrate.md` in your target repository.
+To run the five `projectz` workflow skills (`projectz-onboard`, `projectz-pm`, `projectz-worker`, `projectz-review-gate`, and `projectz-upload-screenshot`) in Antigravity, Claude Code, Codex, or Pi, run `bash skills/projectz-onboard/onboard-helper.sh link-skills --harness all` (or symlink `skills/projectz-*` into your harness skills directory) and use `/projectz-onboard` (or copy [templates/orchestrate.md](../templates/orchestrate.md) to `.agent/orchestrate.md`) in your target repository.
 
 ## Connect a VCS provider and deploy to Cloudflare Workers
 

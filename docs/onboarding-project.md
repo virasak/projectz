@@ -2,6 +2,8 @@
 
 This runbook shows how to register a repository (GitHub, GitLab, Gitea, or Forgejo) on a live Agent PM Control Plane deployment (for example `https://projectz.virasak.com`), provision isolated actor tokens for coding and review agents, seed initial work items through `ProjectCoordinatorDO`, and verify both REST API and Remote MCP (`/mcp`) access.
 
+> **Automated onboarding skill:** For an interactive, idempotent agent workflow covering repo inspection, secret-safe actor/token wiring (`~/.config/projectz/<slug>-tokens.json` at `0600`), tailored `.agent/` rules generation, harness setup, and `/mcp` verification, invoke `/projectz-onboard` ([skills/projectz-onboard/SKILL.md](../skills/projectz-onboard/SKILL.md)) backed by [`skills/projectz-onboard/onboard-helper.sh`](../skills/projectz-onboard/onboard-helper.sh). The steps below remain the manual REST/curl reference.
+
 For initial local setup and production deployment, see [Getting started](getting-started.md). For annotated Web UI walkthroughs and error recovery tables, open the [Visual user manual](manual/index.html). For shared terminology and error recovery rules, see [Glossary of terms](glossary.md).
 
 ## Prerequisites
@@ -258,7 +260,7 @@ Always create work items through `POST /api/v1/projects/${PROJECT_ID}/work-items
 
 ## Step 6. Connect coding agents over Remote MCP or worker daemons
 
-Point your coding agent's MCP client at `${PM_BASE_URL}/mcp` with the builder Bearer token stored in `~/.config/projectz/${PROJECT_SLUG}-tokens.json`.
+Point your coding agent's MCP client at `${PM_BASE_URL}/mcp` with the builder Bearer token stored in `~/.config/projectz/${PROJECT_SLUG}-tokens.json`, and link the five `skills/projectz-*` skills via `bash skills/projectz-onboard/onboard-helper.sh link-skills --harness all` (supports Antigravity, Claude Code, and Codex; see [skills/projectz-onboard/SKILL.md](../skills/projectz-onboard/SKILL.md) for harness-specific MCP config snippets).
 
 ```json
 {
@@ -287,7 +289,7 @@ npx projectz-reviewer --url "${PM_BASE_URL}" --project "${PROJECT_ID}" --token "
 
 ## Step 7. Verify board, DAG, and live Remote MCP
 
-Confirm the REST board columns, DAG edges, Remote MCP `list_ready_tasks` tool, and worker/review endpoints return matching state (with blocked items excluded from the ready queue).
+Confirm the REST board columns, DAG edges, Remote MCP `list_ready_tasks` tool, and worker/review endpoints return matching state (with blocked items excluded from the ready queue). You can also run the automated `/mcp` smoke test via `bash skills/projectz-onboard/onboard-helper.sh smoke-mcp --slug "${PROJECT_SLUG}" --project-id "${PROJECT_ID}"`.
 
 ```bash
 curl -fsS -H "Authorization: Bearer ${PM_ADMIN_TOKEN}" \
