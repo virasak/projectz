@@ -6,6 +6,87 @@ import { parseJsonWithSchema } from "../lib/json";
 import { verifyCfAccessJwt } from "./cf-access";
 import { sha256Hex, timingSafeEqualHex } from "./crypto";
 
+const CF_ACCESS_COOKIE_NAME = "CF_Authorization";
+const SAFE_HTTP_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+function parseCookieValue(cookieHeader: string | null, targetName: string): string | null {
+  if (!cookieHeader) {
+    return null;
+  }
+  for (const segment of cookieHeader.split(";")) {
+    const separatorIndex = segment.indexOf("=");
+    if (separatorIndex === -1) {
+      continue;
+    }
+    const name = segment.slice(0, separatorIndex).trim();
+    if (name !== targetName) {
+      continue;
+    }
+    const value = segment.slice(separatorIndex + 1).trim();
+    if (value.length > 0) {
+      return value;
+    }
+  }
+  return null;
+}
+
+function isWebSocketUpgrade(request: Request): boolean {
+  return request.headers.get("Upgrade")?.trim().toLowerCase() === "websocket";
+}
+
+function getExpectedHttpOrigin(requestUrl: string): string | null {
+  try {
+    const origin = new URL(requestUrl).origin;
+    if (origin === "null") {
+      return null;
+    }
+    return origin.replace(/^ws(s?):/i, "http$1:");
+  } catch {
+    return null;
+  }
+}
+
+function assertSameOriginForCookieAuth(request: Request): void {
+  const method = request.method.toUpperCase();
+  const requiresSameOrigin = !SAFE_HTTP_METHODS.has(method) || isWebSocketUpgrade(request);
+  if (!requiresSameOrigin) {
+    return;
+  }
+  const originHeader = request.headers.get("Origin")?.trim() ?? "";
+  const expectedOrigin = getExpectedHttpOrigin(request.url);
+  if (!originHeader || !expectedOrigin || originHeader !== expectedOrigin) {
+    throw new DomainError(
+      "FORBIDDEN",
+      "Cross-origin cookie-authenticated requests are not allowed"
+    );
+  }
+}
+
+async function authenticateCfAccessJwt(token: string, env: Env): Promise<AuthenticatedActor> {
+  if (!env.CF_ACCESS_TEAM_DOMAIN || !env.CF_ACCESS_AUD) {
+    throw new DomainError("UNAUTHORIZED", "Cloudflare Access configuration is missing");
+  }
+  const claims = await verifyCfAccessJwt(token, env.CF_ACCESS_TEAM_DOMAIN, env.CF_ACCESS_AUD);
+  const candidateId = claims.email ?? claims.sub;
+  if (candidateId) {
+    const existing = await env.DB.prepare(
+      "SELECT id, display_name, role, token_hash, scopes_json, is_active, created_at FROM actors WHERE id = ? LIMIT 1"
+    )
+      .bind(candidateId)
+      .first();
+    if (existing) {
+      return rowToActor(existing, "cf_access");
+    }
+  }
+  return {
+    id: candidateId ?? "cf-access-user",
+    displayName: claims.name ?? claims.email ?? "Access User",
+    role: "human",
+    scopes: ["*"],
+    authSource: "cf_access",
+  };
+}
+
 function parseScopes(scopesJson: string): ActorScope[] {
   return parseJsonWithSchema(
     scopesJson,
@@ -65,34 +146,16 @@ export async function authenticateRequest(
     return rowToActor(parsed.data, "bearer");
   }
 
-  const cfAssertion = request.headers.get("Cf-Access-Jwt-Assertion");
+  const cfAssertion = request.headers.get("Cf-Access-Jwt-Assertion")?.trim();
   if (cfAssertion) {
-    if (!env.CF_ACCESS_TEAM_DOMAIN || !env.CF_ACCESS_AUD) {
-      throw new DomainError("UNAUTHORIZED", "Cloudflare Access configuration is missing");
-    }
-    const claims = await verifyCfAccessJwt(
-      cfAssertion,
-      env.CF_ACCESS_TEAM_DOMAIN,
-      env.CF_ACCESS_AUD
-    );
-    const candidateId = claims.email ?? claims.sub;
-    if (candidateId) {
-      const existing = await env.DB.prepare(
-        "SELECT id, display_name, role, token_hash, scopes_json, is_active, created_at FROM actors WHERE id = ? LIMIT 1"
-      )
-        .bind(candidateId)
-        .first();
-      if (existing) {
-        return rowToActor(existing, "cf_access");
-      }
-    }
-    return {
-      id: candidateId ?? "cf-access-user",
-      displayName: claims.name ?? claims.email ?? "Access User",
-      role: "human",
-      scopes: ["*"],
-      authSource: "cf_access",
-    };
+    return authenticateCfAccessJwt(cfAssertion, env);
+  }
+
+  const cfCookie = parseCookieValue(request.headers.get("Cookie"), CF_ACCESS_COOKIE_NAME);
+  if (cfCookie) {
+    const actor = await authenticateCfAccessJwt(cfCookie, env);
+    assertSameOriginForCookieAuth(request);
+    return actor;
   }
 
   if (env.DEV_BYPASS_AUTH === "true") {
