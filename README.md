@@ -83,14 +83,15 @@ Coding agents connect over Streamable HTTP at `/mcp` with an `Authorization: Bea
 
 ## Portable skills
 
-This repository ships four portable skills under `skills/` plus a target repository rules template at [templates/orchestrate.md](templates/orchestrate.md).
+This repository ships five portable skills under `skills/` plus a target repository rules template at [templates/orchestrate.md](templates/orchestrate.md).
 
+- `skills/projectz-onboard` (guided repository onboarding, secret-safe actor/token wiring via `onboard-helper.sh`, `.agent/` rule generation, harness linking, and live `/mcp` smoke testing)
 - `skills/projectz-pm` (`get_boot_report`, `search_work_items`, `create_work_item`, `update_work_item`, `poll_lane_events`, `send_role_message`)
 - `skills/projectz-worker` (`claim_task`, `get_task_context`, `save_checkpoint`, `pause_for_external`, `submit_for_review`)
 - `skills/projectz-review-gate` (`list_review_tasks`, `get_task_context`, SHA-bound delta review, `submit_review_verdict`)
 - `skills/projectz-upload-screenshot` (uploads synthetic single or before/after UI images to `POST /api/v1/work-items/:id/media`, served publicly under `/media/*` with permanent retention)
 
-Link the `skills/projectz-*` folders into your agent harness skill directory (for example `~/.claude/skills/`, `~/.codex/skills/`, or `~/.gemini/config/skills/`).
+Link the `skills/projectz-*` folders into your agent harness skill directory (for example `~/.claude/skills/`, `~/.codex/skills/`, or `~/.gemini/config/skills/`), or run `bash skills/projectz-onboard/onboard-helper.sh link-skills --harness all`.
 
 ## Worker client
 
@@ -370,6 +371,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── 0003_project_vcs_providers.sql
 │   └── 0004_multi_git_providers.sql
 ├── skills/
+│   ├── projectz-onboard/
 │   ├── projectz-pm/
 │   ├── projectz-review-gate/
 │   ├── projectz-upload-screenshot/
