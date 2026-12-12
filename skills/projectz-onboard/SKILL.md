@@ -67,7 +67,7 @@ Wait for the user to confirm the proposed project metadata, lanes, and `trustBou
 
 **Security rule:** Never write plaintext tokens, `upload-screenshot.env`, or `mcp_config.json` secrets inside any git repository, and never print tokens to stdout/stderr. All secrets live under `~/.config/projectz/` (`0700` dir, `0600` files).
 
-- **Option A: Provision new scoped actors** (idempotent: existing actors in `~/.config/projectz/<slug>-tokens.json` are preserved unless `--force` is passed):
+- **Option A: Provision new scoped actors** (idempotent: existing actors in `~/.config/projectz/<slug>-tokens.json` are preserved; passing `--force` only re-provisions when those actor IDs do not already exist on the server, such as after a DB reset, or to overwrite `upload-screenshot.env`, because `POST /api/v1/actors` rejects existing actor IDs with HTTP `409` rather than rotating tokens):
 
   ```sh
   export PM_ADMIN_TOKEN="<admin-token>"

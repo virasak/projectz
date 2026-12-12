@@ -34,7 +34,7 @@ Subcommands:
     --repo-id <repo-id>          Optional repository ID
     --admin-token-env <VAR>      Admin token env var (default: PM_ADMIN_TOKEN)
     --admin-token-file <path>    Read admin token from file
-    --force                      Re-provision existing actors / overwrite upload env
+    --force                      Retry provisioning locally cached IDs (only succeeds if absent on server) / overwrite upload env
     --no-upload-env              Skip writing upload-screenshot.env
 
   wire-tokens
@@ -340,11 +340,12 @@ write_upload_env_if_needed() {
       console.error("Error: invalid baseUrl for upload-screenshot.env");
       process.exit(1);
     }
-    if (typeof token !== "string" || /[\r\n\0]/.test(token)) {
+    if (typeof token !== "string" || /[\r\n\0"\\]/.test(token)) {
       console.error("Error: invalid token for upload-screenshot.env");
       process.exit(1);
     }
-    const content = `PROJECTZ_URL=${baseUrl}\nPROJECTZ_TOKEN=${token}\n`;
+    const shellSingleQuote = (val) => "\x27" + val.replace(/\x27/g, "\x27\\\x27\x27") + "\x27";
+    const content = `PROJECTZ_URL=${shellSingleQuote(baseUrl)}\nPROJECTZ_TOKEN=${shellSingleQuote(token)}\n`;
     fs.writeFileSync(process.env.PZ_STAGE, content, { mode: 0o600 });
   '
 
@@ -419,6 +420,63 @@ cmd_check() {
   dev_mode=$(fetch_config_dev_mode "$base_url")
 
   printf 'health=ok service=%s devMode=%s\n' "$service" "$dev_mode"
+}
+
+persist_tokens_file() {
+  local tokens_file="$1"
+  local base_url="$2"
+  local project_id="$3"
+  local repo_id="$4"
+  local actor_resp_file="${5:-}"
+
+  local stage
+  stage=$(mktemp "${tokens_file}.XXXXXX")
+  STAGE_FILE="$stage"
+
+  PZ_TOKENS_JSON="$tokens_file" \
+  PZ_ACTOR_RESP_FILE="$actor_resp_file" \
+  PZ_STAGE="$stage" \
+  PZ_BASE_URL="$base_url" \
+  PZ_PROJECT_ID="$project_id" \
+  PZ_REPO_ID="$repo_id" \
+  node -e '
+    const fs = require("fs");
+    let existing = {};
+    if (fs.existsSync(process.env.PZ_TOKENS_JSON)) {
+      existing = JSON.parse(fs.readFileSync(process.env.PZ_TOKENS_JSON, "utf8"));
+    }
+    const actors = (existing.actors && typeof existing.actors === "object" && !Array.isArray(existing.actors))
+      ? { ...existing.actors }
+      : {};
+
+    const respFile = process.env.PZ_ACTOR_RESP_FILE;
+    if (respFile) {
+      const data = JSON.parse(fs.readFileSync(respFile, "utf8"));
+      actors[data.actor.id] = {
+        id: data.actor.id,
+        displayName: data.actor.displayName,
+        role: data.actor.role,
+        scopes: data.actor.scopes,
+        token: data.token,
+      };
+    }
+
+    const baseUrl = process.env.PZ_BASE_URL;
+    const out = {
+      baseUrl,
+      mcpEndpoint: `${baseUrl}/mcp`,
+      projectId: process.env.PZ_PROJECT_ID,
+    };
+    const repoId = process.env.PZ_REPO_ID || (typeof existing.repoId === "string" ? existing.repoId : "");
+    if (repoId) {
+      out.repoId = repoId;
+    }
+    out.actors = actors;
+
+    fs.writeFileSync(process.env.PZ_STAGE, JSON.stringify(out, null, 2) + "\n", { mode: 0o600 });
+  '
+
+  atomic_move_secret_stage "$stage" "$tokens_file"
 }
 
 cmd_provision_actors() {
@@ -569,9 +627,7 @@ cmd_provision_actors() {
   )
 
   local -a actor_statuses=()
-  local provisioned_dir="${TMP_DIR}/provisioned"
-  mkdir -p "$provisioned_dir"
-  chmod 700 "$provisioned_dir"
+  local wrote_tokens_file="false"
 
   local i
   for i in 0 1 2; do
@@ -608,7 +664,7 @@ cmd_provision_actors() {
       fs.writeFileSync(process.env.PZ_REQ_FILE, JSON.stringify(payload), { mode: 0o600 });
     '
 
-    local resp_body="${provisioned_dir}/${i}.json"
+    local resp_body="${TMP_DIR}/resp_body_${i}.json"
     local resp_headers="${TMP_DIR}/resp_headers_${i}.txt"
     local status
     status=$(http_request "POST" "${base_url}/api/v1/actors" "$resp_body" "$resp_headers" "$req_file" "$auth_mode" "$auth_ref" "" "Content-Type: application/json")
@@ -644,60 +700,21 @@ cmd_provision_actors() {
         console.error("Error: POST /api/v1/actors response missing actor or token");
         process.exit(1);
       }
+      if (/[\r\n\0"\\]/.test(data.token)) {
+        console.error("Error: minted actor token contains invalid control, quote, or backslash characters");
+        process.exit(1);
+      }
     '
 
+    persist_tokens_file "$tokens_file" "$base_url" "$project_id" "$repo_id" "$resp_body"
+    rm -f "$resp_body"
+    wrote_tokens_file="true"
     actor_statuses+=("created")
   done
 
-  local stage
-  stage=$(mktemp "${tokens_file}.XXXXXX")
-  STAGE_FILE="$stage"
-
-  PZ_TOKENS_JSON="$tokens_file" \
-  PZ_PROVISIONED_DIR="$provisioned_dir" \
-  PZ_STAGE="$stage" \
-  PZ_BASE_URL="$base_url" \
-  PZ_PROJECT_ID="$project_id" \
-  PZ_REPO_ID="$repo_id" \
-  node -e '
-    const fs = require("fs");
-    const path = require("path");
-    let existing = {};
-    if (fs.existsSync(process.env.PZ_TOKENS_JSON)) {
-      existing = JSON.parse(fs.readFileSync(process.env.PZ_TOKENS_JSON, "utf8"));
-    }
-    const actors = (existing.actors && typeof existing.actors === "object" && !Array.isArray(existing.actors))
-      ? { ...existing.actors }
-      : {};
-
-    for (const entry of fs.readdirSync(process.env.PZ_PROVISIONED_DIR).sort()) {
-      const fullPath = path.join(process.env.PZ_PROVISIONED_DIR, entry);
-      const data = JSON.parse(fs.readFileSync(fullPath, "utf8"));
-      actors[data.actor.id] = {
-        id: data.actor.id,
-        displayName: data.actor.displayName,
-        role: data.actor.role,
-        scopes: data.actor.scopes,
-        token: data.token,
-      };
-    }
-
-    const baseUrl = process.env.PZ_BASE_URL;
-    const out = {
-      baseUrl,
-      mcpEndpoint: `${baseUrl}/mcp`,
-      projectId: process.env.PZ_PROJECT_ID,
-    };
-    const repoId = process.env.PZ_REPO_ID || (typeof existing.repoId === "string" ? existing.repoId : "");
-    if (repoId) {
-      out.repoId = repoId;
-    }
-    out.actors = actors;
-
-    fs.writeFileSync(process.env.PZ_STAGE, JSON.stringify(out, null, 2) + "\n", { mode: 0o600 });
-  '
-
-  atomic_move_secret_stage "$stage" "$tokens_file"
+  if [[ "$wrote_tokens_file" != "true" ]]; then
+    persist_tokens_file "$tokens_file" "$base_url" "$project_id" "$repo_id"
+  fi
 
   local upload_status
   upload_status=$(write_upload_env_if_needed "$tokens_file" "$builder_id" "$force" "$no_upload_env")
@@ -855,8 +872,8 @@ cmd_wire_tokens() {
 
       for (const def of defs) {
         const val = process.env[def.envVar] || "";
-        if (val && /[\r\n\0]/.test(val)) {
-          console.error(`Error: ${def.envVar} contains invalid newline or null characters`);
+        if (val && /[\r\n\0"\\]/.test(val)) {
+          console.error(`Error: ${def.envVar} contains invalid control, quote, or backslash characters`);
           process.exit(1);
         }
       }
@@ -1228,11 +1245,15 @@ cmd_smoke_mcp() {
             process.exit(1);
           }
         }
-        process.stdout.write(`${baseUrl}\t${projectId}\t${selectedActor}\n`);
+        if (/[\x1f\r\n]/.test(baseUrl) || /[\x1f\r\n]/.test(projectId) || /[\x1f\r\n]/.test(selectedActor)) {
+          console.error("Error: token file metadata contains invalid control characters");
+          process.exit(1);
+        }
+        process.stdout.write(`${baseUrl}\x1f${projectId}\x1f${selectedActor}\x1fEND\n`);
       '
     )
-    local file_base_url file_project_id file_actor
-    IFS=$'\t' read -r file_base_url file_project_id file_actor <<< "$file_meta"
+    local file_base_url file_project_id file_actor _sentinel
+    IFS=$'\x1f' read -r file_base_url file_project_id file_actor _sentinel <<< "$file_meta"
     base_url="${base_url:-$file_base_url}"
     project_id="${project_id:-$file_project_id}"
     actor_id="${actor_id:-$file_actor}"
