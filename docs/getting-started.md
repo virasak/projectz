@@ -270,7 +270,7 @@ To run the four `projectz` workflow skills in Antigravity, Claude Code, Codex, o
    npx wrangler queues create github-events-dlq
    ```
 
-4. Apply the D1 schema remotely and upload production secrets. Set `SETTINGS_ENCRYPTION_KEY` so the Worker can encrypt per-project VCS credentials in D1, and leave `DEV_BYPASS_AUTH` unset in production so all requests enforce Bearer tokens or Cloudflare Access JWTs (`Cf-Access-Jwt-Assertion`).
+4. Apply the D1 schema remotely and upload production secrets. Set `SETTINGS_ENCRYPTION_KEY` so the Worker can encrypt per-project VCS credentials in D1, and leave `DEV_BYPASS_AUTH` unset in production so all requests enforce Bearer tokens or Cloudflare Access JWTs (`Cf-Access-Jwt-Assertion` header or `CF_Authorization` cookie fallback).
 
    ```bash
    npx wrangler d1 migrations apply agent-pm-db --remote
@@ -278,6 +278,10 @@ To run the four `projectz` workflow skills in Antigravity, Claude Code, Codex, o
    npx wrangler secret put CF_ACCESS_TEAM_DOMAIN
    npx wrangler secret put CF_ACCESS_AUD
    ```
+
+   Configure Cloudflare Access with a path split on your Worker hostname:
+   - **Protect `/` (Web UI)** with your Cloudflare Access policy so human operators sign in through Access and receive the `CF_Authorization` session cookie.
+   - **Add Bypass policies for `/api/v1/*`, `/ws/*`, `/mcp`, `/webhooks/*`, and `/media/*`** so Bearer-token daemons (`projectz-worker`, `projectz-reviewer`), CLI tools (`upload-screenshot.sh`, `curl`), Remote MCP clients, VCS webhooks, and public `/media/*` assets reach the Worker directly without `302` Access login redirects. Browser Web UI sessions automatically send the `CF_Authorization` cookie on same-origin `/api/v1/*` and `/ws/*` calls, and the Worker verifies its RS256 JWKS signature and enforces same-origin `Origin` checks on mutating HTTP methods and WebSocket upgrades.
 
    Then configure each project's VCS provider (`github`, `gitlab`, `gitea`, or `forgejo`), credentials, and webhook secret in the Web UI **Settings** tab or via `PUT /api/v1/projects/<PROJECT_ID>/vcs`, and click **Test Connection** (or call `POST /api/v1/projects/<PROJECT_ID>/vcs/test`) to verify outbound API access.
 
@@ -303,7 +307,8 @@ npm run check
 | Symptom or error | Cause | Resolution |
 | :--- | :--- | :--- |
 | `404` on `POST /api/v1/dev/seed` | `DEV_BYPASS_AUTH` is not set to `"true"` | Set `DEV_BYPASS_AUTH=true` in local `.dev.vars` and restart `npm run dev` |
-| `401 UNAUTHORIZED` | Missing, malformed, or inactive Bearer token or missing Cloudflare Access JWT | Verify `Authorization: Bearer <token>` or configure `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` |
+| `401 UNAUTHORIZED` | Missing, malformed, or inactive Bearer token or invalid/missing Cloudflare Access JWT (`Cf-Access-Jwt-Assertion` or `CF_Authorization`) | Verify `Authorization: Bearer <token>` or configure `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` |
+| `403 FORBIDDEN` (cookie auth) | Mutating HTTP request (`POST`, `PUT`, `PATCH`, `DELETE`) or WebSocket upgrade authenticated via `CF_Authorization` cookie without a matching same-origin `Origin` header | Send requests from the same origin as the Worker, or authenticate CLI/daemon calls with `Authorization: Bearer <token>` |
 | `409 STALE_FENCING_TOKEN` | Active lease expired or another actor claimed the work item | Stop modifying the task, call `get_task_context`, and re-claim only if the item returned to `ready` |
 | `403 ACTOR_SEPARATION_VIOLATION` | Same non-human actor tried to claim or review a task it built or previously leased | Switch to a distinct `reviewer_agent` token with `reviews:write` scope |
 | `SETTINGS_ENCRYPTION_KEY` error or failed VCS test | Missing encryption key secret or invalid provider credentials | Set `SETTINGS_ENCRYPTION_KEY` in `.dev.vars` or Wrangler secrets and run **Test Connection** in **Settings** |

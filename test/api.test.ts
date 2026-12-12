@@ -539,6 +539,275 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
       ctx
     );
     expect(prodSeedAuthRes.status).toBe(404);
+
+    const errorSchema = z.object({
+      error: z.object({
+        code: z.string(),
+        message: z.string(),
+      }),
+    });
+
+    const cookieMeRes = await app.fetch(
+      new Request("https://example.com/api/v1/me", {
+        headers: {
+          Cookie: `theme=dark; OTHER_CF_Authorization=ignored; CF_Authorization=${jwt}; extra=a=b`,
+        },
+      }),
+      testEnv,
+      ctx
+    );
+    expect(cookieMeRes.status).toBe(200);
+    const cookieMe = await parseJsonResponse(
+      cookieMeRes,
+      z.object({
+        actor: z.object({
+          id: z.string(),
+          authSource: z.literal("cf_access"),
+        }),
+      })
+    );
+    expect(cookieMe.actor.id).toBe("alice@example.com");
+
+    const cookieProjectsRes = await app.fetch(
+      new Request("https://example.com/api/v1/projects", {
+        headers: {
+          Cookie: `theme=dark; OTHER_CF_Authorization=ignored; CF_Authorization=${jwt}; extra=a=b`,
+        },
+      }),
+      testEnv,
+      ctx
+    );
+    expect(cookieProjectsRes.status).toBe(200);
+
+    const expiredCookieRes = await app.fetch(
+      new Request("https://example.com/api/v1/me", {
+        headers: { Cookie: `CF_Authorization=${expiredJwt}` },
+      }),
+      testEnv,
+      ctx
+    );
+    expect(expiredCookieRes.status).toBe(401);
+    expect((await parseJsonResponse(expiredCookieRes, errorSchema)).error.code).toBe(
+      "UNAUTHORIZED"
+    );
+
+    const jwtParts = jwt.split(".");
+    const sig = jwtParts[2] ?? "";
+    const firstSigChar = sig.slice(0, 1);
+    const tamperedJwt = `${jwtParts[0]}.${jwtParts[1]}.${firstSigChar === "a" ? "b" : "a"}${sig.slice(1)}`;
+    const tamperedCookieRes = await app.fetch(
+      new Request("https://example.com/api/v1/me", {
+        headers: { Cookie: `CF_Authorization=${tamperedJwt}` },
+      }),
+      testEnv,
+      ctx
+    );
+    expect(tamperedCookieRes.status).toBe(401);
+    expect((await parseJsonResponse(tamperedCookieRes, errorSchema)).error.code).toBe(
+      "UNAUTHORIZED"
+    );
+
+    const emptyCookieRes = await app.fetch(
+      new Request("https://example.com/api/v1/me", {
+        headers: { Cookie: "CF_Authorization=" },
+      }),
+      testEnv,
+      ctx
+    );
+    expect(emptyCookieRes.status).toBe(401);
+
+    const similarNameCookieRes = await app.fetch(
+      new Request("https://example.com/api/v1/me", {
+        headers: {
+          Cookie: `OTHER_CF_Authorization=${jwt}; CF_Authorization_EXTRA=${jwt}`,
+        },
+      }),
+      testEnv,
+      ctx
+    );
+    expect(similarNameCookieRes.status).toBe(401);
+
+    const seeded = await seedActor({
+      displayName: "Bearer Override Actor",
+      role: "human",
+      scopes: ["*"],
+    });
+
+    const bearerPrecedenceRes = await app.fetch(
+      new Request("https://example.com/api/v1/me", {
+        headers: {
+          Authorization: `Bearer ${seeded.token}`,
+          Cookie: `CF_Authorization=${jwt}`,
+        },
+      }),
+      testEnv,
+      ctx
+    );
+    expect(bearerPrecedenceRes.status).toBe(200);
+    const bearerPrecedence = await parseJsonResponse(
+      bearerPrecedenceRes,
+      z.object({
+        actor: z.object({
+          id: z.string(),
+          authSource: z.literal("bearer"),
+        }),
+      })
+    );
+    expect(bearerPrecedence.actor.id).toBe(seeded.actor.id);
+
+    const bearerCrossOriginRes = await app.fetch(
+      new Request("https://example.com/api/v1/projects", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${seeded.token}`,
+          Cookie: `CF_Authorization=${jwt}`,
+          Origin: "https://evil.example",
+        },
+        body: JSON.stringify({
+          key: "BR1",
+          name: "Bearer Precedence Project",
+        }),
+      }),
+      testEnv,
+      ctx
+    );
+    expect(bearerCrossOriginRes.status).toBe(201);
+
+    const cookieCrossOriginRes = await app.fetch(
+      new Request("https://example.com/api/v1/projects", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: `CF_Authorization=${jwt}`,
+          Origin: "https://evil.example",
+        },
+        body: JSON.stringify({
+          key: "CFBAD1",
+          name: "Cross Origin Blocked",
+        }),
+      }),
+      testEnv,
+      ctx
+    );
+    expect(cookieCrossOriginRes.status).toBe(403);
+    expect((await parseJsonResponse(cookieCrossOriginRes, errorSchema)).error.code).toBe(
+      "FORBIDDEN"
+    );
+
+    const cookieMissingOriginRes = await app.fetch(
+      new Request("https://example.com/api/v1/projects", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: `CF_Authorization=${jwt}`,
+        },
+        body: JSON.stringify({
+          key: "CFBAD2",
+          name: "Missing Origin Blocked",
+        }),
+      }),
+      testEnv,
+      ctx
+    );
+    expect(cookieMissingOriginRes.status).toBe(403);
+    expect((await parseJsonResponse(cookieMissingOriginRes, errorSchema)).error.code).toBe(
+      "FORBIDDEN"
+    );
+
+    const cookieSameOriginRes = await app.fetch(
+      new Request("https://example.com/api/v1/projects", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: `CF_Authorization=${jwt}`,
+          Origin: "https://example.com",
+        },
+        body: JSON.stringify({
+          key: "CF1",
+          name: "Same Origin Cookie Project",
+        }),
+      }),
+      testEnv,
+      ctx
+    );
+    expect(cookieSameOriginRes.status).toBe(201);
+    const { project: createdProject } = await parseJsonResponse(
+      cookieSameOriginRes,
+      z.object({ project: z.object({ id: z.string() }) })
+    );
+
+    const assertionCrossOriginRes = await app.fetch(
+      new Request("https://example.com/api/v1/projects", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Cf-Access-Jwt-Assertion": jwt,
+          Origin: "https://evil.example",
+        },
+        body: JSON.stringify({
+          key: "CF2",
+          name: "Assertion Header Project",
+        }),
+      }),
+      testEnv,
+      ctx
+    );
+    expect(assertionCrossOriginRes.status).toBe(201);
+
+    const wsCrossOriginRes = await app.fetch(
+      new Request(`https://example.com/ws/projects/${createdProject.id}`, {
+        headers: {
+          Upgrade: "websocket",
+          Connection: "Upgrade",
+          Cookie: `CF_Authorization=${jwt}`,
+          Origin: "https://evil.example",
+        },
+      }),
+      testEnv,
+      ctx
+    );
+    expect(wsCrossOriginRes.status).toBe(403);
+    expect((await parseJsonResponse(wsCrossOriginRes, errorSchema)).error.code).toBe("FORBIDDEN");
+
+    const wsMissingOriginRes = await app.fetch(
+      new Request(`https://example.com/ws/projects/${createdProject.id}`, {
+        headers: {
+          Upgrade: "websocket",
+          Connection: "Upgrade",
+          Cookie: `CF_Authorization=${jwt}`,
+        },
+      }),
+      testEnv,
+      ctx
+    );
+    expect(wsMissingOriginRes.status).toBe(403);
+    expect((await parseJsonResponse(wsMissingOriginRes, errorSchema)).error.code).toBe(
+      "FORBIDDEN"
+    );
+
+    const wsSameOriginRes = await app.fetch(
+      new Request(`https://example.com/ws/projects/${createdProject.id}`, {
+        headers: {
+          Upgrade: "websocket",
+          Connection: "Upgrade",
+          Cookie: `CF_Authorization=${jwt}`,
+          Origin: "https://example.com",
+        },
+      }),
+      testEnv,
+      ctx
+    );
+    expect(wsSameOriginRes.status).toBe(101);
+    const ws = wsSameOriginRes.webSocket;
+    expect(ws).toBeDefined();
+    if (!ws) {
+      throw new Error("Expected WebSocket in 101 response");
+    }
+    ws.accept();
+    ws.close(1000, "done");
+
+    await waitOnExecutionContext(ctx);
   });
 
   it("seeds demo project idempotently when DEV_BYPASS_AUTH is true and returns rich detail", async () => {
