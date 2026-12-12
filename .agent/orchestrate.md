@@ -1,0 +1,68 @@
+# ProjectZ agent rules (projectz)
+
+This repository dogfoods `projectz` on itself.
+
+## Control plane and repo
+
+- Projectz URL: `https://projectz.virasak.com`
+- Projectz project key: `PROJECTZ`
+- Projectz project ID: `01M98QBSESQPNKF2XVP5A3RWE5`
+- Remote: `git@github.com:virasak/projectz.git`
+- Default branch: `main`
+- Delivery: `GitHub PR`
+- Draft first: `no`
+- Package tool and lockfile: `npm` (`package-lock.json`)
+
+## Lanes and work areas
+
+- `src/`, `migrations/`, `wrangler.jsonc`: lane `platform`, labels `worker,api,do,mcp,vcs,db`
+- `web/`: lane `product`, labels `web,ui`
+- `worker-client/`: lane `worker-client`, labels `worker-client,cli`
+- `skills/`, `templates/`, `.agent/`, `.agents/`, `docs/`, `README.md`: lane `docs-skills`, labels `docs,skills`
+
+## Worktree settings
+
+- Keep the primary checkout clean. Workers run inside isolated git worktrees.
+- Branch naming: `feat/<slug>`, `fix/<slug>`, or `chore/<slug>`.
+- PR/MR body linking: always include `Work-Item: <ITEM_KEY>` in every PR description so `projectz` links it and reconciles CI and merge webhooks.
+
+## Read before work
+
+Read these files in order from `origin/main`:
+
+1. `AGENTS.md`
+2. `README.md`
+3. `docs/glossary.md`
+
+## Agents and actor separation
+
+- PM sessions use `projectz-triage` (`triage_agent` role) credentials and the `projectz-pm` skill (`get_boot_report`, `search_work_items`, `create_work_item`, `update_work_item`, `poll_lane_events`, `send_role_message`).
+- Default PM roleId: `pm-product` (use lane-specific IDs such as `pm-platform` only when running concurrent PM sessions).
+- Workers use `projectz-builder` (`builder_agent` role) credentials (`projectz-worker` daemon or manual MCP) and the `projectz-worker` skill (`claim_task`, `get_task_context`, `save_checkpoint`, `pause_for_external`, `submit_for_review`).
+- Reviewers use a separate `projectz-reviewer` (`reviewer_agent` role) credential (`projectz-reviewer` daemon or manual MCP) and the `projectz-review-gate` skill (`list_review_tasks`, `submit_review_verdict`). Never share the builder token with the reviewer.
+- At most `2` concurrent workers per lane.
+
+## Checks
+
+Run the full verification gate before review:
+
+```sh
+npm run check
+```
+
+`npm run check` runs `npm run lint`, `npm run typecheck`, `npm test`, `npm run test:worker`, `npm run build:worker`, and `npm run dry-run` in sequence.
+
+For live Worker, React SPA, REST API, or Streamable HTTP MCP behavior changes, also follow `.agents/skills/verify-projectz/SKILL.md` using isolated local Wrangler state.
+
+## Review
+
+- Checklist: `.agent/review-checklist.md`
+- Mechanical scan: `npm run check`
+- Required focuses: `code`, `security`
+- Advisory focuses: `docs`
+- Blocking findings: `error`, `critical`, `AGENTS.md` architecture invariant violations, or `.agent/review-checklist.md` violations
+
+## Artifacts and PRs
+
+- UI changes require synthetic screenshots uploaded with `projectz-upload-screenshot` (`bash skills/projectz-upload-screenshot/upload-screenshot.sh <workItemId> ...`).
+- Keep PRs scoped to one work item with `Work-Item: <ITEM_KEY>` and a concise summary in the body.
