@@ -67,6 +67,16 @@ import {
   type WorkspaceMachineEmittedEvent,
 } from "../web/src/machines/workspaceMachine";
 import {
+  ALL_LANES_VALUE,
+  ALL_STATUSES_VALUE,
+  buildStatusFilterOptions,
+  DEFAULT_BOARD_LIST_SORT,
+  filterBoardItems,
+  OPEN_STATUSES_VALUE,
+  sortBoardListItems,
+  toggleBoardListSort,
+} from "../web/src/lib/boardItems";
+import {
   buildTicketPath,
   buildTicketPermalink,
   buildWorkspaceUrl,
@@ -1138,6 +1148,144 @@ describe("workItemDialogMachine", () => {
   });
 });
 
+describe("boardItems", () => {
+  const sampleItems = [
+    makeWorkItem({
+      id: "wi-10",
+      itemKey: "CORE-10",
+      title: "Zebra task",
+      status: "done",
+      priority: 1,
+      lane: "product",
+      type: "feature",
+      labels: ["web"],
+    }),
+    makeWorkItem({
+      id: "wi-2",
+      itemKey: "CORE-2",
+      title: "Alpha bug",
+      status: "in_progress",
+      priority: 0,
+      lane: "platform",
+      type: "bug",
+      activeLeaseActorId: "builder-1",
+      labels: ["api"],
+    }),
+    makeWorkItem({
+      id: "wi-3",
+      itemKey: "CORE-3",
+      title: "Beta chore",
+      status: "ready",
+      priority: 2,
+      lane: null,
+      type: "chore",
+      labels: ["docs"],
+    }),
+    makeWorkItem({
+      id: "wi-4",
+      itemKey: "CORE-4",
+      title: "Canceled experiment",
+      status: "canceled",
+      priority: 3,
+      lane: "product",
+      type: "spike",
+      labels: [],
+    }),
+  ];
+
+  it("filters items by search query, lane, and status", () => {
+    expect(
+      filterBoardItems(sampleItems, {
+        query: "",
+        lane: ALL_LANES_VALUE,
+        statusFilter: ALL_STATUSES_VALUE,
+      }).map((i) => i.itemKey)
+    ).toEqual(["CORE-10", "CORE-2", "CORE-3", "CORE-4"]);
+
+    expect(
+      filterBoardItems(sampleItems, {
+        query: "",
+        lane: ALL_LANES_VALUE,
+        statusFilter: OPEN_STATUSES_VALUE,
+      }).map((i) => i.itemKey)
+    ).toEqual(["CORE-2", "CORE-3"]);
+
+    expect(
+      filterBoardItems(sampleItems, {
+        query: "",
+        lane: "product",
+        statusFilter: "done",
+      }).map((i) => i.itemKey)
+    ).toEqual(["CORE-10"]);
+
+    expect(
+      filterBoardItems(sampleItems, {
+        query: "builder-1",
+        lane: ALL_LANES_VALUE,
+        statusFilter: ALL_STATUSES_VALUE,
+      }).map((i) => i.itemKey)
+    ).toEqual(["CORE-2"]);
+
+    expect(
+      filterBoardItems(sampleItems, {
+        query: "in progress",
+        lane: ALL_LANES_VALUE,
+        statusFilter: ALL_STATUSES_VALUE,
+      }).map((i) => i.itemKey)
+    ).toEqual(["CORE-2"]);
+  });
+
+  it("sorts items across columns and toggles sort direction", () => {
+    expect(
+      sortBoardListItems(sampleItems, DEFAULT_BOARD_LIST_SORT).map((i) => i.itemKey)
+    ).toEqual(["CORE-3", "CORE-2", "CORE-10", "CORE-4"]);
+
+    expect(
+      sortBoardListItems(sampleItems, { column: "itemKey", direction: "asc" }).map(
+        (i) => i.itemKey
+      )
+    ).toEqual(["CORE-2", "CORE-3", "CORE-4", "CORE-10"]);
+
+    expect(
+      sortBoardListItems(sampleItems, { column: "priority", direction: "desc" }).map(
+        (i) => i.itemKey
+      )
+    ).toEqual(["CORE-4", "CORE-3", "CORE-10", "CORE-2"]);
+
+    expect(
+      sortBoardListItems(sampleItems, { column: "lane", direction: "asc" }).map(
+        (i) => i.itemKey
+      )
+    ).toEqual(["CORE-2", "CORE-10", "CORE-4", "CORE-3"]);
+
+    const flipped = toggleBoardListSort(DEFAULT_BOARD_LIST_SORT, "status");
+    expect(flipped).toEqual({ column: "status", direction: "desc" });
+    expect(toggleBoardListSort(flipped, "priority")).toEqual({
+      column: "priority",
+      direction: "asc",
+    });
+  });
+
+  it("builds status filter options with open and per-status counts", () => {
+    const options = buildStatusFilterOptions(
+      emptyStatusCounts({ ready: 2, in_progress: 1, done: 4, canceled: 1 })
+    );
+    expect(options[0]).toEqual({ value: ALL_STATUSES_VALUE, label: "All statuses" });
+    expect(options[1]).toEqual({
+      value: OPEN_STATUSES_VALUE,
+      label: "Open only (3)",
+    });
+    expect(options.find((o) => o.value === "done")).toEqual({
+      value: "done",
+      label: "Done (4)",
+    });
+    expect(options.find((o) => o.value === "backlog")).toEqual({
+      value: "backlog",
+      label: "Backlog",
+    });
+  });
+});
+
 describe("router", () => {
   it("parses ticket and workspace routes and builds canonical URLs", () => {
     expect(parseLocation("/tickets/CORE-42", "")).toEqual({
@@ -1156,16 +1304,25 @@ describe("router", () => {
       kind: "workspace",
       projectKey: "CORE",
       tab: "dag",
+      view: null,
     });
     expect(parseLocation("/", "?project=CORE&tab=settings")).toEqual({
       kind: "workspace",
       projectKey: "CORE",
       tab: "settings",
+      view: null,
     });
-    expect(parseLocation("/", "?project=&tab=invalid")).toEqual({
+    expect(parseLocation("/", "?project=CORE&tab=board&view=list")).toEqual({
+      kind: "workspace",
+      projectKey: "CORE",
+      tab: "board",
+      view: "list",
+    });
+    expect(parseLocation("/", "?project=&tab=invalid&view=invalid")).toEqual({
       kind: "workspace",
       projectKey: null,
       tab: null,
+      view: null,
     });
 
     expect(buildTicketPath("CORE 1")).toBe("/tickets/CORE%201");
@@ -1179,6 +1336,15 @@ describe("router", () => {
     expect(buildWorkspaceUrl({ projectKey: "CORE", tab: "settings" })).toBe(
       "/?project=CORE&tab=settings"
     );
+    expect(
+      buildWorkspaceUrl({ projectKey: "CORE", tab: "board", view: "list" })
+    ).toBe("/?project=CORE&tab=board&view=list");
+    expect(
+      buildWorkspaceUrl({ projectKey: "CORE", tab: "board", view: "board" })
+    ).toBe("/?project=CORE&tab=board");
+    expect(
+      buildWorkspaceUrl({ projectKey: "CORE", tab: "dag", view: "list" })
+    ).toBe("/?project=CORE&tab=dag");
     expect(buildWorkspaceUrl({ projectKey: "  ", tab: null })).toBe("/");
 
     expect(

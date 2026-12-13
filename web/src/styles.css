@@ -1172,6 +1172,129 @@ select:user-invalid,
   min-inline-size: 9.5rem;
 }
 
+.status-filter-select {
+  min-inline-size: 10.5rem;
+}
+
+.page-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.board-list-wrapper {
+  max-block-size: min(720px, 78vh);
+}
+
+.board-list-table {
+  --label-1: "Key";
+  --label-2: "Title";
+  --label-3: "Status";
+  --label-4: "Priority";
+  --label-5: "Lane";
+  --label-6: "Type";
+  --label-7: "Lease / Agent";
+  --label-8: "Budget";
+}
+
+.board-list-table tbody tr:hover td,
+.board-list-table tbody tr:hover th {
+  background: var(--bg-surface-muted);
+}
+
+.table-sort-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+
+.table-sort-button:hover {
+  color: var(--text-primary);
+}
+
+.table-sort-button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.table-sort-indicator {
+  font-size: 0.72rem;
+  opacity: 0.5;
+}
+
+.table-sort-button[data-sorted="true"] {
+  color: var(--text-primary);
+}
+
+.table-sort-button[data-sorted="true"] .table-sort-indicator {
+  opacity: 1;
+}
+
+.board-list-key-cell {
+  white-space: nowrap;
+}
+
+.board-list-key-trigger {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.board-list-key-trigger:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: 999px;
+}
+
+.board-list-title-cell {
+  min-inline-size: 14rem;
+}
+
+.board-list-title-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.board-list-title-trigger {
+  text-align: start;
+}
+
+.board-list-lease-cell {
+  min-inline-size: 10rem;
+}
+
+.board-list-budget-cell {
+  min-inline-size: 11.5rem;
+}
+
+.board-list-budget-meters {
+  gap: 0.3rem;
+  margin-block-start: 0;
+}
+
+.board-list-muted {
+  color: var(--text-secondary);
+}
+
+.board-list-empty-row td {
+  text-align: center;
+  padding: 2rem 1rem;
+  color: var(--text-secondary);
+}
+
 .kanban-grid {
   display: grid;
   grid-template-columns: repeat(6, minmax(230px, 1fr));
@@ -1297,6 +1420,10 @@ select:user-invalid,
   flex-direction: column;
   gap: 0.3rem;
   margin-block-start: 0.15rem;
+}
+
+.budget-meters .meter-row {
+  flex: 0 0 auto;
 }
 
 .meter-row {
