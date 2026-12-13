@@ -40,12 +40,22 @@ import {
   type WorkItemDetail,
   type WorkItemRecord,
 } from "../web/src/api";
+import { ALL_WORK_ITEM_STATUSES } from "../src/domain/state-machine";
 import type { WorkItemStatus } from "../src/domain/types";
 import { MarkdownView } from "../web/src/components/MarkdownView";
 import {
   NewProjectDialog,
   validateAndBuildCreateProjectPayload,
 } from "../web/src/components/NewProjectDialog";
+import {
+  canDragWorkItem,
+  getCardAllowedTargets,
+  getColumnDropTargets,
+  isTerminalWorkItemStatus,
+  KANBAN_COLUMNS,
+  resolveColumnDropMode,
+} from "../web/src/lib/boardDnd";
+import { BoardView } from "../web/src/views/BoardView";
 import { ProjectSettingsView, buildVcsSyncKey } from "../web/src/views/ProjectSettingsView";
 import { TelemetryView } from "../web/src/views/TelemetryView";
 import { copyTextToClipboard } from "../web/src/lib/clipboard";
@@ -2199,5 +2209,293 @@ describe("ticketPageMachine", () => {
       title: "Update failed",
       description: "Invalid transition",
     });
+  });
+});
+
+describe("BoardView drag-and-drop transition rules", () => {
+  const fixedNowMs = Date.parse("2026-01-01T12:00:00.000Z");
+  const unexpiredLeaseIso = "2026-01-01T12:15:00.000Z";
+  const expiredLeaseIso = "2026-01-01T11:45:00.000Z";
+  const trustBoundaryGlobs = ["src/auth/**"];
+
+  it("derives allowed non-self UPDATE_STATUS targets and drag eligibility from the state machine", () => {
+    const cases: Array<{
+      status: WorkItemStatus;
+      leaseExpiresAt?: string | null;
+      activeLeaseActorId?: string | null;
+      expectedTargets: WorkItemStatus[];
+      expectedDraggable: boolean;
+    }> = [
+      {
+        status: "backlog",
+        expectedTargets: ["ready", "blocked", "canceled"],
+        expectedDraggable: true,
+      },
+      {
+        status: "blocked",
+        expectedTargets: ["ready", "backlog", "canceled"],
+        expectedDraggable: true,
+      },
+      {
+        status: "ready",
+        expectedTargets: ["blocked", "quarantined", "backlog", "leased", "canceled"],
+        expectedDraggable: true,
+      },
+      {
+        status: "changes_requested",
+        expectedTargets: ["ready", "blocked", "quarantined", "canceled"],
+        expectedDraggable: true,
+      },
+      {
+        status: "awaiting_external",
+        expectedTargets: ["ready", "leased", "in_review", "blocked", "quarantined", "canceled"],
+        expectedDraggable: true,
+      },
+      {
+        status: "in_review",
+        expectedTargets: [
+          "done",
+          "changes_requested",
+          "awaiting_human_approval",
+          "quarantined",
+          "canceled",
+        ],
+        expectedDraggable: true,
+      },
+      {
+        status: "awaiting_human_approval",
+        expectedTargets: ["in_review", "changes_requested", "ready", "done", "quarantined", "canceled"],
+        expectedDraggable: true,
+      },
+      {
+        status: "quarantined",
+        expectedTargets: ["ready", "backlog", "canceled"],
+        expectedDraggable: true,
+      },
+      {
+        status: "leased",
+        activeLeaseActorId: "builder-alpha",
+        leaseExpiresAt: unexpiredLeaseIso,
+        expectedTargets: [],
+        expectedDraggable: false,
+      },
+      {
+        status: "leased",
+        activeLeaseActorId: "builder-alpha",
+        leaseExpiresAt: expiredLeaseIso,
+        expectedTargets: [
+          "in_progress",
+          "awaiting_external",
+          "in_review",
+          "awaiting_human_approval",
+          "blocked",
+          "ready",
+          "quarantined",
+          "canceled",
+        ],
+        expectedDraggable: true,
+      },
+      {
+        status: "in_progress",
+        activeLeaseActorId: "builder-alpha",
+        leaseExpiresAt: unexpiredLeaseIso,
+        expectedTargets: [],
+        expectedDraggable: false,
+      },
+      {
+        status: "in_progress",
+        activeLeaseActorId: "builder-alpha",
+        leaseExpiresAt: expiredLeaseIso,
+        expectedTargets: [
+          "awaiting_external",
+          "in_review",
+          "awaiting_human_approval",
+          "blocked",
+          "ready",
+          "quarantined",
+          "canceled",
+        ],
+        expectedDraggable: true,
+      },
+      {
+        status: "done",
+        expectedTargets: [],
+        expectedDraggable: false,
+      },
+      {
+        status: "canceled",
+        expectedTargets: [],
+        expectedDraggable: false,
+      },
+    ];
+
+    for (const testCase of cases) {
+      const item = makeWorkItem({
+        status: testCase.status,
+        activeLeaseActorId: testCase.activeLeaseActorId ?? null,
+        leaseExpiresAt: testCase.leaseExpiresAt ?? null,
+      });
+      const targets = getCardAllowedTargets(item, trustBoundaryGlobs, fixedNowMs);
+      expect(new Set(targets)).toEqual(new Set(testCase.expectedTargets));
+      expect(targets).not.toContain(testCase.status);
+      expect(canDragWorkItem(item, true, trustBoundaryGlobs, fixedNowMs)).toBe(
+        testCase.expectedDraggable
+      );
+      expect(canDragWorkItem(item, false, trustBoundaryGlobs, fixedNowMs)).toBe(false);
+    }
+  });
+
+  it("maps column drop targets cleanly without losing or duplicating allowed transitions", () => {
+    for (const status of ALL_WORK_ITEM_STATUSES) {
+      const item = makeWorkItem({
+        status,
+        activeLeaseActorId: status === "leased" || status === "in_progress" ? "builder-alpha" : null,
+        leaseExpiresAt: status === "leased" || status === "in_progress" ? expiredLeaseIso : null,
+      });
+      const allowed = getCardAllowedTargets(item, trustBoundaryGlobs, fixedNowMs);
+      const columnTargets = KANBAN_COLUMNS.flatMap((col) =>
+        getColumnDropTargets(col, allowed)
+      );
+      expect(columnTargets).toHaveLength(allowed.length);
+      expect(new Set(columnTargets)).toEqual(new Set(allowed));
+    }
+
+    const colById = new Map(KANBAN_COLUMNS.map((col) => [col.id, col]));
+    const requireColumn = (id: string) => {
+      const col = colById.get(id);
+      if (!col) {
+        throw new Error(`Missing column ${id}`);
+      }
+      return col;
+    };
+
+    const readyTargets = getCardAllowedTargets(
+      makeWorkItem({ status: "ready" }),
+      trustBoundaryGlobs,
+      fixedNowMs
+    );
+    expect(getColumnDropTargets(requireColumn("backlog-blocked"), readyTargets)).toEqual([
+      "backlog",
+      "blocked",
+    ]);
+    expect(
+      resolveColumnDropMode(
+        true,
+        getColumnDropTargets(requireColumn("backlog-blocked"), readyTargets)
+      )
+    ).toBe("multi");
+    expect(getColumnDropTargets(requireColumn("review"), readyTargets)).toEqual([]);
+    expect(
+      resolveColumnDropMode(
+        true,
+        getColumnDropTargets(requireColumn("review"), readyTargets)
+      )
+    ).toBe("invalid");
+
+    const inReviewTargets = getCardAllowedTargets(
+      makeWorkItem({ status: "in_review" }),
+      trustBoundaryGlobs,
+      fixedNowMs
+    );
+    expect(getColumnDropTargets(requireColumn("terminal"), inReviewTargets)).toEqual([
+      "quarantined",
+      "done",
+      "canceled",
+    ]);
+
+    const backlogTargets = getCardAllowedTargets(
+      makeWorkItem({ status: "backlog" }),
+      trustBoundaryGlobs,
+      fixedNowMs
+    );
+    expect(getColumnDropTargets(requireColumn("backlog-blocked"), backlogTargets)).toEqual([
+      "blocked",
+    ]);
+    expect(
+      resolveColumnDropMode(
+        true,
+        getColumnDropTargets(requireColumn("backlog-blocked"), backlogTargets)
+      )
+    ).toBe("single");
+    expect(resolveColumnDropMode(false, ["blocked"])).toBe("idle");
+
+    const changesRequestedTargets = getCardAllowedTargets(
+      makeWorkItem({ status: "changes_requested" }),
+      trustBoundaryGlobs,
+      fixedNowMs
+    );
+    expect(getColumnDropTargets(requireColumn("ready"), changesRequestedTargets)).toEqual([
+      "ready",
+    ]);
+
+    const quarantinedTargets = getCardAllowedTargets(
+      makeWorkItem({ status: "quarantined" }),
+      trustBoundaryGlobs,
+      fixedNowMs
+    );
+    expect(getColumnDropTargets(requireColumn("terminal"), quarantinedTargets)).toEqual([
+      "canceled",
+    ]);
+
+    expect(isTerminalWorkItemStatus("done")).toBe(true);
+    expect(isTerminalWorkItemStatus("canceled")).toBe(true);
+    expect(isTerminalWorkItemStatus("ready")).toBe(false);
+    expect(isTerminalWorkItemStatus("quarantined")).toBe(false);
+  });
+
+  it("renders draggable attributes according to transition eligibility and tasks:write permission", () => {
+    const futureLeaseIso = new Date(Date.now() + 15 * 60_000).toISOString();
+    const project = makeProject();
+    const items: WorkItemRecord[] = [
+      makeWorkItem({
+        id: "wi-ready",
+        itemKey: "CORE-1",
+        status: "ready",
+      }),
+      makeWorkItem({
+        id: "wi-leased",
+        itemKey: "CORE-2",
+        status: "leased",
+        activeLeaseActorId: "builder-alpha",
+        activeFencingToken: 1,
+        leaseExpiresAt: futureLeaseIso,
+      }),
+      makeWorkItem({
+        id: "wi-done",
+        itemKey: "CORE-3",
+        status: "done",
+      }),
+    ];
+    const board: ProjectBoard = {
+      project,
+      items,
+      countsByStatus: emptyStatusCounts({ ready: 1, leased: 1, done: 1 }),
+    };
+
+    const writableHtml = renderToStaticMarkup(
+      createElement(BoardView, {
+        board,
+        canWriteTasks: true,
+        onSelectWorkItem: () => {},
+        onOpenNewItem: () => {},
+        onMutated: () => {},
+      })
+    );
+    expect(writableHtml).toContain('data-item-key="CORE-1" data-status="ready" data-draggable="true"');
+    expect(writableHtml).toContain('data-item-key="CORE-2" data-status="leased" data-draggable="false"');
+    expect(writableHtml).toContain('data-item-key="CORE-3" data-status="done" data-draggable="false"');
+
+    const readOnlyHtml = renderToStaticMarkup(
+      createElement(BoardView, {
+        board,
+        canWriteTasks: false,
+        onSelectWorkItem: () => {},
+        onOpenNewItem: () => {},
+        onMutated: () => {},
+      })
+    );
+    expect(readOnlyHtml).toContain('data-item-key="CORE-1" data-status="ready" data-draggable="false"');
+    expect(readOnlyHtml).toContain('data-item-key="CORE-2" data-status="leased" data-draggable="false"');
+    expect(readOnlyHtml).toContain('data-item-key="CORE-3" data-status="done" data-draggable="false"');
   });
 });

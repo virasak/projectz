@@ -351,6 +351,7 @@ export function App() {
 
   const selectedProject = projects.find((p) => p.id === selectedProjectId) ?? null;
   const canCreateProject = actor !== null && hasScope(actor, "projects:write");
+  const canWriteTasks = actor !== null && hasScope(actor, "tasks:write");
   const connectedWorkers = workerClients?.connectedCount ?? 0;
   const busyWorkers = workerClients?.busyCount ?? 0;
   const connectedReviewers = (workerClients?.workers ?? []).filter(
@@ -583,12 +584,14 @@ export function App() {
                   {board ? (
                     <BoardView
                       board={board}
+                      canWriteTasks={canWriteTasks}
                       onSelectWorkItem={(id) =>
                         actorRef.send({ type: "OPEN_WORK_ITEM", workItemId: id })
                       }
                       onOpenNewItem={() =>
                         actorRef.send({ type: "SET_NEW_ITEM_DIALOG", open: true })
                       }
+                      onMutated={handleMutationSuccess}
                     />
                   ) : (
                     renderLoadingPanel("board")
