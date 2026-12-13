@@ -1,0 +1,92 @@
+name: Release CLI
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0); defaults to v<package.json version>"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build, Verify, and Publish CLI Release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run full verification gate
+        run: npm run check
+
+      - name: Resolve release tag
+        id: resolve_tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ]; then
+            tag="$REF_NAME"
+          elif [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+          else
+            pkg_version="$(node -p 'JSON.parse(require("fs").readFileSync("package.json", "utf8")).version')"
+            case "$pkg_version" in
+              v*) tag="$pkg_version" ;;
+              *) tag="v${pkg_version}" ;;
+            esac
+          fi
+
+          if ! printf '%s' "$tag" | grep -Eq '^v[A-Za-z0-9][A-Za-z0-9._+-]*$' || printf '%s' "$tag" | grep -q '\.\.'; then
+            echo "Error: invalid release tag '$tag'" >&2
+            exit 1
+          fi
+
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Package CLI release tarball and checksums
+        env:
+          RELEASE_TAG: ${{ steps.resolve_tag.outputs.tag }}
+        run: bash scripts/package-cli.sh --version "$RELEASE_TAG" --out-dir dist
+
+      - name: Publish or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.resolve_tag.outputs.tag }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          tarball="dist/projectz-cli-${RELEASE_TAG}.tar.gz"
+          checksums="dist/SHA256SUMS.txt"
+          installer="scripts/install.sh"
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$tarball" "$checksums" "$installer" --clobber
+          else
+            gh release create "$RELEASE_TAG" "$tarball" "$checksums" "$installer" \
+              --target "$TARGET_SHA" \
+              --title "projectz CLI ${RELEASE_TAG}" \
+              --generate-notes
+          fi
+
+      - name: Release Summary
+        env:
+          RELEASE_TAG: ${{ steps.resolve_tag.outputs.tag }}
+        run: |
+          echo "### 📦 projectz CLI Release Published" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Tag:** \`${RELEASE_TAG}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Assets:** \`projectz-cli-${RELEASE_TAG}.tar.gz\`, \`SHA256SUMS.txt\`, \`install.sh\`" >> "$GITHUB_STEP_SUMMARY"

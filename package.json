@@ -11,6 +11,7 @@
     "dev": "wrangler dev",
     "build:web": "vite build --config web/vite.config.ts",
     "build:worker": "vite build --config worker-client/vite.config.ts",
+    "package:cli": "bash scripts/package-cli.sh",
     "cf-typegen": "wrangler types --strict-vars=false",
     "lint": "biome lint .",
     "typecheck": "wrangler types --strict-vars=false && tsc --noEmit && tsc -p web/tsconfig.json --noEmit && tsc -p worker-client/tsconfig.json --noEmit",

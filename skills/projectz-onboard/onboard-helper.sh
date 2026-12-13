@@ -81,6 +81,7 @@ Subcommands:
     --dev-bypass                 Omit Bearer auth for local DEV_BYPASS_AUTH=true
 
 Options:
+  -v, --version                  Show CLI version
   -h, --help                     Show this help message and exit
 
 Environment:
@@ -2608,6 +2609,35 @@ cmd_smoke_mcp() {
   done <<< "$actor_rows"
 }
 
+print_version() {
+  PZ_SCRIPT_PATH="${BASH_SOURCE[0]}" node -e '
+    const fs = require("fs");
+    const path = require("path");
+    const real = fs.realpathSync(process.env.PZ_SCRIPT_PATH);
+    const rootDir = path.dirname(path.dirname(path.dirname(real)));
+    const versionFile = path.join(rootDir, "VERSION");
+    if (fs.existsSync(versionFile)) {
+      const raw = fs.readFileSync(versionFile, "utf8").trim();
+      if (raw) {
+        process.stdout.write(raw + "\n");
+        process.exit(0);
+      }
+    }
+    const pkgFile = path.join(rootDir, "package.json");
+    if (fs.existsSync(pkgFile)) {
+      try {
+        const pkg = JSON.parse(fs.readFileSync(pkgFile, "utf8"));
+        if (pkg && typeof pkg.version === "string" && pkg.version.trim()) {
+          const v = pkg.version.trim();
+          process.stdout.write((v.startsWith("v") ? v : `v${v}`) + "\n");
+          process.exit(0);
+        }
+      } catch {}
+    }
+    process.stdout.write("unknown\n");
+  '
+}
+
 main() {
   if [[ $# -eq 0 ]]; then
     usage
@@ -2617,6 +2647,11 @@ main() {
   case "$1" in
     -h|--help)
       usage
+      exit 0
+      ;;
+    -v|--version)
+      require_cmd node
+      print_version
       exit 0
       ;;
   esac

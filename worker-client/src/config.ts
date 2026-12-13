@@ -1,6 +1,7 @@
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { HttpUrlSchema } from "../../src/domain/schemas";
 import {
@@ -26,17 +27,46 @@ export function buildDefaultClientId(
   return raw.slice(0, 80);
 }
 
-function detectSkillPath(repoDir: string, skill: string): string | undefined {
+export interface DetectSkillPathOptions {
+  env?: Record<string, string | undefined>;
+  entryPath?: string;
+}
+
+export function detectSkillPath(
+  repoDir: string,
+  skill: string,
+  options?: DetectSkillPathOptions
+): string | undefined {
   const bySkill = path.join(repoDir, "skills", skill, "SKILL.md");
   if (existsSync(bySkill)) {
     return bySkill;
   }
-  if (skill === "projectz-worker") {
-    const defaultSkill = path.join(repoDir, "skills/projectz-worker/SKILL.md");
-    if (existsSync(defaultSkill)) {
-      return defaultSkill;
+
+  const candidateEntry = options?.entryPath ?? fileURLToPath(import.meta.url);
+  let cliDir: string;
+  try {
+    cliDir = path.dirname(realpathSync(candidateEntry));
+  } catch {
+    cliDir = path.dirname(path.resolve(candidateEntry));
+  }
+  const siblingSkill = path.resolve(cliDir, "..", "skills", skill, "SKILL.md");
+  if (existsSync(siblingSkill)) {
+    return siblingSkill;
+  }
+
+  const activeEnv = options?.env ?? process.env;
+  const envInstallDir = nonEmpty(activeEnv.PROJECTZ_INSTALL_DIR);
+  const homeDir =
+    nonEmpty(activeEnv.HOME) ?? (options?.env === undefined ? os.homedir() : undefined);
+  const installDir =
+    envInstallDir ?? (homeDir ? path.join(homeDir, ".local", "share", "projectz") : undefined);
+  if (installDir) {
+    const installedSkill = path.join(path.resolve(installDir), "skills", skill, "SKILL.md");
+    if (existsSync(installedSkill)) {
+      return installedSkill;
     }
   }
+
   return undefined;
 }
 
@@ -161,6 +191,7 @@ export function formatUsage(): string {
     "  --poll-fallback-ms <ms>    Fallback sync_ready interval, 0 disables (default: 30000)",
     "  --once                     Run at most one ticket (or exit if none ready) then stop",
     "  --dry-run                  Preview ready tickets and commands without claiming or spawning",
+    "  -v, --version              Show CLI version",
     "  -h, --help                 Show this help text",
   ].join("\n");
 }
@@ -372,5 +403,13 @@ export function parseWorkerCliArgs(
     throw new Error(`Invalid worker client configuration: ${details}`);
   }
 
-  return { help: false, config: parsed.data };
+  const config: WorkerClientConfig =
+    raw.skillPath === undefined
+      ? {
+          ...parsed.data,
+          skillPath: detectSkillPath(parsed.data.repoDir, parsed.data.skill, { env }),
+        }
+      : parsed.data;
+
+  return { help: false, config };
 }
