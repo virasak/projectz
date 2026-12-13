@@ -52,7 +52,7 @@ For shared vocabulary and state-machine rules, see the [Glossary of terms](gloss
 
 Open `http://localhost:8787` in your browser to switch across the five workspace tabs and open full-page ticket links.
 
-- **Execution Board.** Displays Kanban columns synchronized over `/ws/projects/:projectId`, work-item inspection drawers with checkpoints and verification packets, **Open full page** links to `/tickets/:itemKey`, and the **+ New Work Item** dialog.
+- **Execution Board.** Displays Kanban columns synchronized over `/ws/projects/:projectId`, transition-driven card drag-and-drop backed by `getAllowedUpdateStatuses` (with per-status drop zones in grouped columns, active-lease locking, and confirmation for terminal moves), work-item inspection drawers with checkpoints and verification packets, **Open full page** links to `/tickets/:itemKey`, and the **+ New Work Item** dialog.
 - **Dependency DAG.** Visualizes upstream and downstream blocking edges, highlights the critical path, displays `Unlocks N` impact badges, and lets operators add or remove edges.
 - **Approval Inbox.** Lists pending `trust_boundary`, `budget_override`, `production_action`, and `pr_merge` gates alongside `quarantined` items waiting for a human budget reset.
 - **Telemetry & Budget.** Tracks per-project and per-actor turn consumption, USD spend against each item's `WorkItemBudget` limits, and live **Connected Worker Clients** (linked from the header's connected-worker badge).
