@@ -1,7 +1,14 @@
 import type { ActiveTab } from "./machines/workspaceMachine";
 
+export type BoardViewMode = "board" | "list";
+
 export type AppRoute =
-  | { kind: "workspace"; projectKey: string | null; tab: ActiveTab | null }
+  | {
+      kind: "workspace";
+      projectKey: string | null;
+      tab: ActiveTab | null;
+      view: BoardViewMode | null;
+    }
   | { kind: "ticket"; idOrKey: string };
 
 const TICKET_PATH_RE = /^\/tickets\/([^/]+)\/?$/;
@@ -13,6 +20,16 @@ function parseTab(value: string | null): ActiveTab | null {
     case "inbox":
     case "telemetry":
     case "settings":
+      return value;
+    default:
+      return null;
+  }
+}
+
+function parseBoardView(value: string | null): BoardViewMode | null {
+  switch (value) {
+    case "board":
+    case "list":
       return value;
     default:
       return null;
@@ -36,7 +53,8 @@ export function parseLocation(pathname: string, search: string): AppRoute {
   const rawProject = params.get("project")?.trim() ?? "";
   const projectKey = rawProject.length > 0 ? rawProject : null;
   const tab = parseTab(params.get("tab"));
-  return { kind: "workspace", projectKey, tab };
+  const view = parseBoardView(params.get("view"));
+  return { kind: "workspace", projectKey, tab, view };
 }
 
 export function buildTicketPath(itemKey: string): string {
@@ -56,6 +74,7 @@ export function buildTicketPermalink(itemKey: string, origin?: string): string {
 export function buildWorkspaceUrl(options: {
   projectKey?: string | null;
   tab?: ActiveTab | null;
+  view?: BoardViewMode | null;
 }): string {
   const params = new URLSearchParams();
   const projectKey = options.projectKey?.trim();
@@ -64,6 +83,9 @@ export function buildWorkspaceUrl(options: {
   }
   if (options.tab) {
     params.set("tab", options.tab);
+  }
+  if (options.view === "list" && (!options.tab || options.tab === "board")) {
+    params.set("view", "list");
   }
   const query = params.toString();
   return query.length > 0 ? `/?${query}` : "/";

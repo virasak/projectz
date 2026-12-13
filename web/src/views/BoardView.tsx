@@ -23,6 +23,10 @@ import {
 import { Button } from "../components/ui/Button";
 import { Dialog, DialogClose } from "../components/ui/Dialog";
 import { Label, TextInput } from "../components/ui/Field";
+import {
+  SegmentedControl,
+  type SegmentedOption,
+} from "../components/ui/SegmentedControl";
 import { Select, type SelectOption } from "../components/ui/Select";
 import { toast } from "../components/ui/Toast";
 import {
@@ -32,14 +36,45 @@ import {
   KANBAN_COLUMNS,
   resolveColumnDropMode,
 } from "../lib/boardDnd";
+import {
+  ALL_LANES_VALUE,
+  ALL_STATUSES_VALUE,
+  type BoardListSort,
+  type BoardListSortColumn,
+  buildStatusFilterOptions,
+  DEFAULT_BOARD_LIST_SORT,
+  filterBoardItems,
+  sortBoardListItems,
+  toggleBoardListSort,
+} from "../lib/boardItems";
+import type { BoardViewMode } from "../router";
 
 interface BoardViewProps {
   board: ProjectBoard;
+  viewMode: BoardViewMode;
+  onViewModeChange: (mode: BoardViewMode) => void;
   canWriteTasks: boolean;
   onSelectWorkItem: (id: string) => void;
   onOpenNewItem: () => void;
   onMutated: (message: string) => void;
 }
+
+const VIEW_MODE_OPTIONS: readonly SegmentedOption<BoardViewMode>[] = [
+  { value: "board", label: "Board" },
+  { value: "list", label: "List" },
+];
+
+const SORTABLE_COLUMNS: readonly {
+  id: BoardListSortColumn;
+  label: string;
+}[] = [
+  { id: "itemKey", label: "Key" },
+  { id: "title", label: "Title" },
+  { id: "status", label: "Status" },
+  { id: "priority", label: "Priority" },
+  { id: "lane", label: "Lane" },
+  { id: "type", label: "Type" },
+];
 
 interface PendingPointerDrag {
   itemId: string;
@@ -61,7 +96,6 @@ interface DropTargetHit {
 }
 
 const DRAG_THRESHOLD_PX = 6;
-const ALL_LANES_VALUE = "__all__";
 
 function sortColumnItems(colId: string, items: WorkItemRecord[]): WorkItemRecord[] {
   return [...items].sort((a, b) => {
@@ -127,6 +161,8 @@ function GripIcon() {
 
 export function BoardView({
   board,
+  viewMode,
+  onViewModeChange,
   canWriteTasks,
   onSelectWorkItem,
   onOpenNewItem,
@@ -134,8 +170,11 @@ export function BoardView({
 }: BoardViewProps) {
   const searchInputId = useId();
   const laneFilterId = useId();
+  const statusFilterId = useId();
   const [query, setQuery] = useState("");
   const [selectedLane, setSelectedLane] = useState(ALL_LANES_VALUE);
+  const [selectedStatus, setSelectedStatus] = useState(ALL_STATUSES_VALUE);
+  const [listSort, setListSort] = useState<BoardListSort>(DEFAULT_BOARD_LIST_SORT);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [dragState, setDragState] = useState<ActiveDragState | null>(null);
   const [activeDropTarget, setActiveDropTarget] = useState<DropTargetHit | null>(null);
@@ -214,26 +253,25 @@ export function BoardView({
       : ALL_LANES_VALUE;
   }, [laneOptions, selectedLane]);
 
-  const filteredItems = useMemo(() => {
-    const trimmed = query.trim().toLowerCase();
-    return board.items.filter((item) => {
-      if (effectiveLane !== ALL_LANES_VALUE && item.lane?.trim() !== effectiveLane) {
-        return false;
-      }
-      if (!trimmed) {
-        return true;
-      }
-      return (
-        item.itemKey.toLowerCase().includes(trimmed) ||
-        item.title.toLowerCase().includes(trimmed) ||
-        item.type.toLowerCase().includes(trimmed) ||
-        item.status.toLowerCase().includes(trimmed) ||
-        (item.lane?.toLowerCase().includes(trimmed) ?? false) ||
-        (item.activeLeaseActorId?.toLowerCase().includes(trimmed) ?? false) ||
-        item.labels.some((label) => label.toLowerCase().includes(trimmed))
-      );
-    });
-  }, [board.items, effectiveLane, query]);
+  const statusOptions = useMemo<SelectOption[]>(
+    () => buildStatusFilterOptions(board.countsByStatus),
+    [board.countsByStatus]
+  );
+
+  const filteredItems = useMemo(
+    () =>
+      filterBoardItems(board.items, {
+        query,
+        lane: effectiveLane,
+        statusFilter: selectedStatus,
+      }),
+    [board.items, effectiveLane, query, selectedStatus]
+  );
+
+  const sortedListItems = useMemo(
+    () => sortBoardListItems(filteredItems, listSort),
+    [filteredItems, listSort]
+  );
 
   const draggedItem = useMemo(
     () =>
@@ -459,9 +497,18 @@ export function BoardView({
             {board.project.key} · {board.project.name} ({board.items.length} work items)
           </p>
         </div>
-        <Button variant="primary" onClick={onOpenNewItem}>
-          New Work Item
-        </Button>
+        <div className="page-header-actions">
+          <SegmentedControl
+            ariaLabel="Board display mode"
+            value={viewMode}
+            onValueChange={onViewModeChange}
+            options={VIEW_MODE_OPTIONS}
+            className="board-view-toggle"
+          />
+          <Button variant="primary" onClick={onOpenNewItem}>
+            New Work Item
+          </Button>
+        </div>
       </div>
 
       <div className="board-toolbar">
@@ -494,6 +541,19 @@ export function BoardView({
               options={laneOptions}
             />
           </div>
+          <div className="field-inline">
+            <Label htmlFor={statusFilterId} className="visually-hidden">
+              Filter by status
+            </Label>
+            <Select
+              id={statusFilterId}
+              ariaLabel="Filter by status"
+              className="status-filter-select"
+              value={selectedStatus}
+              onValueChange={setSelectedStatus}
+              options={statusOptions}
+            />
+          </div>
         </div>
         <div className="inbox-meta">
           <span className="pill pill-neutral tabular">
@@ -516,154 +576,276 @@ export function BoardView({
         </div>
       </div>
 
-      {draggedItem ? (
-        <div className="board-drag-hint" role="status" aria-live="polite">
-          <span>
-            Moving <strong className="mono">{draggedItem.itemKey}</strong> from{" "}
-            <strong>{formatStatusLabel(draggedItem.status)}</strong> — drop on a highlighted
-            status target.
-          </span>
-        </div>
-      ) : null}
-
-      <div className="kanban-grid">
-        {KANBAN_COLUMNS.map((column) => {
-          const columnItems = sortColumnItems(
-            column.id,
-            filteredItems.filter((item) => column.statuses.includes(item.status))
-          );
-          const columnTargets = draggedItem
-            ? getColumnDropTargets(column, draggedAllowedTargets)
-            : [];
-          const dropMode = resolveColumnDropMode(draggedItem !== null, columnTargets);
-          const singleTarget = dropMode === "single" ? columnTargets[0] : undefined;
-          const isSingleDropOver =
-            singleTarget !== undefined &&
-            activeDropTarget?.columnId === column.id &&
-            activeDropTarget.status === singleTarget;
-
-          return (
-            <section
-              key={column.id}
-              className="kanban-column"
-              aria-labelledby={`col-${column.id}`}
-              data-column-id={column.id}
-              data-drop-state={dropMode}
-              data-drop-over={singleTarget ? String(isSingleDropOver) : undefined}
-              data-drop-column-id={singleTarget ? column.id : undefined}
-              data-drop-target-status={singleTarget}
-            >
-              <header className="kanban-column-header">
-                <h2 id={`col-${column.id}`}>{column.title}</h2>
-                <span className="pill pill-neutral tabular">{columnItems.length}</span>
-              </header>
-
-              {singleTarget ? (
-                <div className="kanban-drop-zones">
-                  <div
-                    className="kanban-drop-zone"
-                    data-target-status={singleTarget}
-                    data-terminal={String(isTerminalWorkItemStatus(singleTarget))}
-                    data-drop-over={String(isSingleDropOver)}
-                  >
-                    <span className="kanban-drop-zone-label">Drop to move to</span>
-                    <StatusBadge status={singleTarget} />
-                    {isTerminalWorkItemStatus(singleTarget) ? (
-                      <span className="kanban-drop-zone-note">Confirm</span>
-                    ) : null}
-                  </div>
-                </div>
-              ) : null}
-
-              {dropMode === "multi" ? (
-                <fieldset
-                  className="kanban-drop-zones"
-                  aria-label={`Drop targets in ${column.title}`}
-                >
-                  {columnTargets.map((targetStatus) => {
-                    const isZoneOver =
-                      activeDropTarget?.columnId === column.id &&
-                      activeDropTarget.status === targetStatus;
-                    const isTerminal = isTerminalWorkItemStatus(targetStatus);
-                    return (
-                      <section
-                        key={targetStatus}
-                        className="kanban-drop-zone"
-                        aria-label={`Drop to move to ${formatStatusLabel(targetStatus)}`}
-                        data-target-status={targetStatus}
-                        data-drop-column-id={column.id}
-                        data-drop-target-status={targetStatus}
-                        data-terminal={String(isTerminal)}
-                        data-drop-over={String(isZoneOver)}
-                      >
-                        <StatusBadge status={targetStatus} />
-                        {isTerminal ? (
-                          <span className="kanban-drop-zone-note">Confirm</span>
-                        ) : null}
-                      </section>
-                    );
-                  })}
-                </fieldset>
-              ) : null}
-
-              <ul className="kanban-list">
-                {columnItems.map((item) => {
-                  const itemAllowedTargets = getCardAllowedTargets(
-                    item,
-                    board.project.trustBoundaryGlobs,
-                    nowMs
-                  );
-                  const showGrip = canWriteTasks && itemAllowedTargets.length > 0;
-                  const isDraggable = showGrip && movingItemId === null;
-                  const isDragging = dragState?.itemId === item.id;
-                  const isMoving = movingItemId === item.id;
-
+      {viewMode === "list" ? (
+        <div className="table-wrapper board-list-wrapper">
+          <table className="board-list-table">
+            <caption className="visually-hidden">
+              Work items list ({sortedListItems.length} of {board.items.length})
+            </caption>
+            <thead>
+              <tr>
+                {SORTABLE_COLUMNS.map((col) => {
+                  const isSorted = listSort.column === col.id;
+                  const ariaSort = isSorted
+                    ? listSort.direction === "asc"
+                      ? "ascending"
+                      : "descending"
+                    : "none";
                   return (
-                    <li
-                      key={item.id}
-                      className="work-card"
-                      data-item-id={item.id}
-                      data-item-key={item.itemKey}
-                      data-status={item.status}
-                      data-draggable={String(isDraggable)}
-                      data-dragging={String(isDragging)}
-                      data-moving={String(isMoving)}
-                      aria-busy={isMoving ? true : undefined}
-                      onPointerDown={(event) =>
-                        handleCardPointerDown(event, item.id, isDraggable)
-                      }
-                    >
-                      <div className="work-card-top">
-                        <div className="work-card-key-group">
-                          {showGrip ? <GripIcon /> : null}
-                          <span className="pill pill-neutral mono">{item.itemKey}</span>
-                        </div>
-                        <div className="work-card-badges">
-                          {item.lane ? <span className="pill pill-lane">{item.lane}</span> : null}
-                          {item.isBrief ? <span className="pill pill-brief">Brief</span> : null}
-                          <PriorityBadge priority={item.priority} />
-                          <span className="pill pill-neutral">{item.type}</span>
-                        </div>
-                      </div>
-
+                    <th key={col.id} scope="col" aria-sort={ariaSort}>
                       <button
                         type="button"
-                        className="card-trigger"
-                        onClick={() => {
-                          if (suppressClickRef.current) {
-                            suppressClickRef.current = false;
-                            return;
-                          }
-                          onSelectWorkItem(item.id);
-                        }}
+                        className="table-sort-button"
+                        data-sorted={String(isSorted)}
+                        onClick={() =>
+                          setListSort((current) => toggleBoardListSort(current, col.id))
+                        }
                       >
-                        {item.title}
+                        <span>{col.label}</span>
+                        <span className="table-sort-indicator" aria-hidden="true">
+                          {isSorted ? (listSort.direction === "asc" ? "↑" : "↓") : "↕"}
+                        </span>
                       </button>
-
-                      <div>
-                        <StatusBadge status={item.status} />
+                    </th>
+                  );
+                })}
+                <th scope="col">Lease / Agent</th>
+                <th scope="col">Budget</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sortedListItems.length === 0 ? (
+                <tr className="board-list-empty-row">
+                  <td colSpan={8}>No work items match the current filters.</td>
+                </tr>
+              ) : (
+                sortedListItems.map((item) => (
+                  <tr
+                    key={item.id}
+                    className="board-list-row"
+                    data-status={item.status}
+                  >
+                    <th scope="row" className="board-list-key-cell">
+                      <button
+                        type="button"
+                        className="board-list-key-trigger"
+                        onClick={() => onSelectWorkItem(item.id)}
+                      >
+                        <span className="pill pill-neutral mono">{item.itemKey}</span>
+                      </button>
+                    </th>
+                    <td className="board-list-title-cell">
+                      <div className="board-list-title-wrap">
+                        <button
+                          type="button"
+                          className="card-trigger board-list-title-trigger"
+                          onClick={() => onSelectWorkItem(item.id)}
+                        >
+                          {item.title}
+                        </button>
+                        {item.isBrief ? (
+                          <span className="pill pill-brief">Brief</span>
+                        ) : null}
                       </div>
+                    </td>
+                    <td>
+                      <StatusBadge status={item.status} />
+                    </td>
+                    <td>
+                      <PriorityBadge priority={item.priority} />
+                    </td>
+                    <td>
+                      {item.lane ? (
+                        <span className="pill pill-lane">{item.lane}</span>
+                      ) : (
+                        <span className="board-list-muted">—</span>
+                      )}
+                    </td>
+                    <td>
+                      <span className="pill pill-neutral">{item.type}</span>
+                    </td>
+                    <td className="board-list-lease-cell">
+                      {item.activeLeaseActorId && item.leaseExpiresAt ? (
+                        <LeaseCountdown
+                          actorId={item.activeLeaseActorId}
+                          expiresAt={item.leaseExpiresAt}
+                          nowMs={nowMs}
+                        />
+                      ) : (
+                        <span className="board-list-muted">—</span>
+                      )}
+                    </td>
+                    <td className="board-list-budget-cell">
+                      <div className="budget-meters board-list-budget-meters">
+                        <BudgetMeter
+                          label="Turns"
+                          used={item.turnsUsed}
+                          max={item.budget.maxAgentTurns}
+                          formatValue={(v) => String(v)}
+                        />
+                        <BudgetMeter
+                          label="Spend"
+                          used={item.costUsdUsed}
+                          max={item.budget.maxCostUsd}
+                          formatValue={(v) => `$${v.toFixed(2)}`}
+                        />
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <>
+          {draggedItem ? (
+            <div className="board-drag-hint" role="status" aria-live="polite">
+              <span>
+                Moving <strong className="mono">{draggedItem.itemKey}</strong> from{" "}
+                <strong>{formatStatusLabel(draggedItem.status)}</strong> — drop on a highlighted
+                status target.
+              </span>
+            </div>
+          ) : null}
 
+          <div className="kanban-grid">
+            {KANBAN_COLUMNS.map((column) => {
+              const columnItems = sortColumnItems(
+                column.id,
+                filteredItems.filter((item) => column.statuses.includes(item.status))
+              );
+              const columnTargets = draggedItem
+                ? getColumnDropTargets(column, draggedAllowedTargets)
+                : [];
+              const dropMode = resolveColumnDropMode(draggedItem !== null, columnTargets);
+              const singleTarget = dropMode === "single" ? columnTargets[0] : undefined;
+              const isSingleDropOver =
+                singleTarget !== undefined &&
+                activeDropTarget?.columnId === column.id &&
+                activeDropTarget.status === singleTarget;
+
+              return (
+                <section
+                  key={column.id}
+                  className="kanban-column"
+                  aria-labelledby={`col-${column.id}`}
+                  data-column-id={column.id}
+                  data-drop-state={dropMode}
+                  data-drop-over={singleTarget ? String(isSingleDropOver) : undefined}
+                  data-drop-column-id={singleTarget ? column.id : undefined}
+                  data-drop-target-status={singleTarget}
+                >
+                  <header className="kanban-column-header">
+                    <h2 id={`col-${column.id}`}>{column.title}</h2>
+                    <span className="pill pill-neutral tabular">{columnItems.length}</span>
+                  </header>
+
+                  {singleTarget ? (
+                    <div className="kanban-drop-zones">
+                      <div
+                        className="kanban-drop-zone"
+                        data-target-status={singleTarget}
+                        data-terminal={String(isTerminalWorkItemStatus(singleTarget))}
+                        data-drop-over={String(isSingleDropOver)}
+                      >
+                        <span className="kanban-drop-zone-label">Drop to move to</span>
+                        <StatusBadge status={singleTarget} />
+                        {isTerminalWorkItemStatus(singleTarget) ? (
+                          <span className="kanban-drop-zone-note">Confirm</span>
+                        ) : null}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {dropMode === "multi" ? (
+                    <fieldset
+                      className="kanban-drop-zones"
+                      aria-label={`Drop targets in ${column.title}`}
+                    >
+                      {columnTargets.map((targetStatus) => {
+                        const isZoneOver =
+                          activeDropTarget?.columnId === column.id &&
+                          activeDropTarget.status === targetStatus;
+                        const isTerminal = isTerminalWorkItemStatus(targetStatus);
+                        return (
+                          <section
+                            key={targetStatus}
+                            className="kanban-drop-zone"
+                            aria-label={`Drop to move to ${formatStatusLabel(targetStatus)}`}
+                            data-target-status={targetStatus}
+                            data-drop-column-id={column.id}
+                            data-drop-target-status={targetStatus}
+                            data-terminal={String(isTerminal)}
+                            data-drop-over={String(isZoneOver)}
+                          >
+                            <StatusBadge status={targetStatus} />
+                            {isTerminal ? (
+                              <span className="kanban-drop-zone-note">Confirm</span>
+                            ) : null}
+                          </section>
+                        );
+                      })}
+                    </fieldset>
+                  ) : null}
+
+                  <ul className="kanban-list">
+                    {columnItems.map((item) => {
+                      const itemAllowedTargets = getCardAllowedTargets(
+                        item,
+                        board.project.trustBoundaryGlobs,
+                        nowMs
+                      );
+                      const showGrip = canWriteTasks && itemAllowedTargets.length > 0;
+                      const isDraggable = showGrip && movingItemId === null;
+                      const isDragging = dragState?.itemId === item.id;
+                      const isMoving = movingItemId === item.id;
+
+                      return (
+                        <li
+                          key={item.id}
+                          className="work-card"
+                          data-item-id={item.id}
+                          data-item-key={item.itemKey}
+                          data-status={item.status}
+                          data-draggable={String(isDraggable)}
+                          data-dragging={String(isDragging)}
+                          data-moving={String(isMoving)}
+                          aria-busy={isMoving ? true : undefined}
+                          onPointerDown={(event) =>
+                            handleCardPointerDown(event, item.id, isDraggable)
+                          }
+                        >
+                          <div className="work-card-top">
+                            <div className="work-card-key-group">
+                              {showGrip ? <GripIcon /> : null}
+                              <span className="pill pill-neutral mono">{item.itemKey}</span>
+                            </div>
+                            <div className="work-card-badges">
+                              {item.lane ? <span className="pill pill-lane">{item.lane}</span> : null}
+                              {item.isBrief ? <span className="pill pill-brief">Brief</span> : null}
+                              <PriorityBadge priority={item.priority} />
+                              <span className="pill pill-neutral">{item.type}</span>
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            className="card-trigger"
+                            onClick={() => {
+                              if (suppressClickRef.current) {
+                                suppressClickRef.current = false;
+                                return;
+                              }
+                              onSelectWorkItem(item.id);
+                            }}
+                          >
+                            {item.title}
+                          </button>
+
+                          <div>
+                            <StatusBadge status={item.status} />
+                          </div>
                       <LeaseCountdown
                         actorId={item.activeLeaseActorId}
                         expiresAt={item.leaseExpiresAt}
@@ -685,13 +867,15 @@ export function BoardView({
                         />
                       </div>
                     </li>
-                  );
-                })}
-              </ul>
-            </section>
-          );
-        })}
-      </div>
+                      );
+                    })}
+                  </ul>
+                </section>
+              );
+            })}
+          </div>
+        </>
+      )}
 
       {draggedItem && dragState ? (
         <div

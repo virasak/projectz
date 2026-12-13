@@ -23,6 +23,7 @@ import {
   buildWorkspaceUrl,
   parseLocation,
   type AppRoute,
+  type BoardViewMode,
 } from "./router";
 import { BoardView } from "./views/BoardView";
 import { DagView } from "./views/DagView";
@@ -42,6 +43,27 @@ interface LoadedTicketMeta {
 }
 
 const THEME_STORAGE_KEY = "agent-pm-theme";
+const BOARD_VIEW_STORAGE_KEY = "agent-pm-board-view";
+
+function readStoredBoardView(): BoardViewMode {
+  try {
+    const val = window.localStorage.getItem(BOARD_VIEW_STORAGE_KEY);
+    if (val === "list" || val === "board") {
+      return val;
+    }
+  } catch {
+    // Ignore storage read blocks
+  }
+  return "board";
+}
+
+function writeStoredBoardView(view: BoardViewMode): void {
+  try {
+    window.localStorage.setItem(BOARD_VIEW_STORAGE_KEY, view);
+  } catch {
+    // Ignore storage write blocks
+  }
+}
 
 function readStoredTheme(): ThemePreference {
   try {
@@ -103,6 +125,11 @@ export function App() {
     parseLocation(window.location.pathname, window.location.search)
   );
   const [initialRoute] = useState<AppRoute>(() => route);
+  const [boardView, setBoardView] = useState<BoardViewMode>(() =>
+    initialRoute.kind === "workspace" && initialRoute.view
+      ? initialRoute.view
+      : readStoredBoardView()
+  );
   const [loadedTicket, setLoadedTicket] = useState<LoadedTicketMeta | null>(null);
 
   const actorRef = useActorRef(workspaceMachine, {
@@ -191,6 +218,11 @@ export function App() {
       if (nextTab !== activeTabRef.current) {
         actorRef.send({ type: "SET_TAB", tab: nextTab });
       }
+      if (nextRoute.view) {
+        setBoardView(nextRoute.view);
+      } else if (nextTab === "board") {
+        setBoardView("board");
+      }
       if (nextRoute.projectKey) {
         const lower = nextRoute.projectKey.toLowerCase();
         const matched = projectsRef.current.find(
@@ -216,12 +248,13 @@ export function App() {
     const targetUrl = buildWorkspaceUrl({
       projectKey: selectedProject.key,
       tab: activeTab,
+      view: activeTab === "board" ? boardView : null,
     });
     const currentUrl = `${window.location.pathname}${window.location.search}`;
     if (targetUrl !== currentUrl) {
       window.history.replaceState(null, "", targetUrl);
     }
-  }, [route.kind, projects, selectedProjectId, activeTab]);
+  }, [route.kind, projects, selectedProjectId, activeTab, boardView]);
 
   useEffect(() => {
     if (
@@ -280,9 +313,11 @@ export function App() {
       options?.projectKey !== undefined
         ? options.projectKey
         : (selectedProject?.key ?? loadedTicket?.projectKey ?? null);
+    const nextView = nextTab === "board" ? boardView : null;
     const targetUrl = buildWorkspaceUrl({
       projectKey: nextProjectKey,
       tab: nextTab,
+      view: nextView,
     });
     const currentUrl = `${window.location.pathname}${window.location.search}`;
     if (targetUrl !== currentUrl) {
@@ -296,6 +331,7 @@ export function App() {
       kind: "workspace",
       projectKey: nextProjectKey,
       tab: nextTab,
+      view: nextView,
     });
     if (!options?.replace) {
       window.scrollTo(0, 0);
@@ -375,6 +411,7 @@ export function App() {
   const backHref = buildWorkspaceUrl({
     projectKey: selectedProject?.key ?? loadedTicket?.projectKey ?? null,
     tab: activeTab,
+    view: activeTab === "board" ? boardView : null,
   });
 
   return (
@@ -584,6 +621,11 @@ export function App() {
                   {board ? (
                     <BoardView
                       board={board}
+                      viewMode={boardView}
+                      onViewModeChange={(nextView) => {
+                        setBoardView(nextView);
+                        writeStoredBoardView(nextView);
+                      }}
                       canWriteTasks={canWriteTasks}
                       onSelectWorkItem={(id) =>
                         actorRef.send({ type: "OPEN_WORK_ITEM", workItemId: id })
