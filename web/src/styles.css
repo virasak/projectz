@@ -1295,6 +1295,46 @@ select:user-invalid,
   color: var(--text-secondary);
 }
 
+.board-drag-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-block-end: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  background: var(--accent-soft);
+  color: var(--text-primary);
+  font-size: 0.8125rem;
+}
+
+.board-dragging {
+  user-select: none;
+  cursor: grabbing;
+}
+
+.work-card-drag-preview {
+  position: fixed;
+  z-index: 60;
+  pointer-events: none;
+  max-inline-size: 240px;
+  padding: 0.5rem 0.65rem;
+  border-radius: 7px;
+  border: 1.5px solid var(--accent);
+  background: var(--bg-elevated);
+  box-shadow: 0 10px 25px rgba(15, 23, 42, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.8125rem;
+}
+
+.work-card-drag-preview-title {
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text-primary);
+}
 .kanban-grid {
   display: grid;
   grid-template-columns: repeat(6, minmax(230px, 1fr));
@@ -1310,6 +1350,26 @@ select:user-invalid,
   display: flex;
   flex-direction: column;
   min-block-size: 320px;
+  transition:
+    opacity 140ms ease,
+    border-color 140ms ease,
+    background-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.kanban-column[data-drop-state="invalid"] {
+  opacity: 0.42;
+}
+
+.kanban-column[data-drop-state="single"],
+.kanban-column[data-drop-state="multi"] {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-subtle));
+}
+
+.kanban-column[data-drop-over="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--bg-surface-muted));
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 
 .kanban-column-header {
@@ -1324,6 +1384,59 @@ select:user-invalid,
   margin: 0;
   font-size: 0.875rem;
   font-weight: 700;
+}
+
+.kanban-drop-zones {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  border: 0;
+  margin: 0;
+  min-inline-size: 0;
+  padding: 0.6rem 0.6rem 0;
+}
+
+.kanban-drop-zone {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  padding: 0.5rem 0.6rem;
+  border: 1.5px dashed var(--accent);
+  border-radius: 7px;
+  background: var(--bg-surface);
+  font-size: 0.75rem;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+.kanban-drop-zone[data-terminal="true"] {
+  border-color: var(--status-approval-fg);
+}
+
+.kanban-drop-zone[data-drop-over="true"] {
+  border-style: solid;
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.kanban-drop-zone[data-terminal="true"][data-drop-over="true"] {
+  background: var(--status-approval-bg);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--status-approval-fg) 28%, transparent);
+}
+
+.kanban-drop-zone-label {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.kanban-drop-zone-note {
+  color: var(--text-muted);
+  font-size: 0.6875rem;
+  font-weight: 600;
 }
 
 .kanban-list {
@@ -1343,6 +1456,30 @@ select:user-invalid,
   display: flex;
   flex-direction: column;
   gap: 0.45rem;
+  transition:
+    border-color 140ms ease,
+    box-shadow 140ms ease,
+    opacity 140ms ease;
+}
+
+.work-card[data-draggable="true"] {
+  cursor: grab;
+}
+
+.work-card[data-draggable="true"]:hover {
+  border-color: var(--border-strong);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+}
+
+.work-card[data-dragging="true"] {
+  cursor: grabbing;
+  opacity: 0.45;
+  border-style: dashed;
+}
+
+.work-card[data-moving="true"] {
+  opacity: 0.65;
+  pointer-events: none;
 }
 
 .work-card[data-status="quarantined"] {
@@ -1366,11 +1503,41 @@ select:user-invalid,
   gap: 0.35rem;
 }
 
+.work-card-key-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.work-card-grip {
+  color: var(--text-muted);
+  flex-shrink: 0;
+  touch-action: none;
+  transition: color 120ms ease;
+}
+
+.work-card[data-draggable="true"]:hover .work-card-grip {
+  color: var(--text-primary);
+}
+
 .work-card-badges {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.3rem;
+}
+
+.terminal-confirm-dialog {
+  max-inline-size: 30rem;
+}
+
+.terminal-transition-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 600;
+  color: var(--text-secondary);
 }
 
 .card-trigger {

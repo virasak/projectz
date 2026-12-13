@@ -538,7 +538,7 @@
             <h2>Execution Board &amp; Lanes</h2>
           </header>
           <p>
-            The <code>Board</code> tab arranges all 12 work item statuses into six actionable columns. Cards display live lease countdowns, lane tags, priority pills, and turn or USD budget meters.
+            The <code>Board</code> tab arranges all 12 work item statuses into six actionable columns. Cards display live lease countdowns, lane tags, priority pills, and turn or USD budget meters. Operators with <code>tasks:write</code> scope can drag unleased, non-terminal cards to valid target statuses derived from <code>getAllowedUpdateStatuses</code>: invalid columns dim, single-target columns accept drops directly, grouped columns with multiple valid targets reveal per-status drop zones, and terminal drops (<code>done</code> or <code>canceled</code>) prompt for confirmation.
           </p>
 
           <figure class="annotated-figure" data-figure="fig-3-1">
