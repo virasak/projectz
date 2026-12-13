@@ -3,6 +3,7 @@ import { ZodError, z } from "zod";
 import { authenticateRequest, requireScope } from "../auth/middleware";
 import {
   AckRoleMessageInputSchema,
+  ActorRoleSchema,
   AddDependencyInputSchema,
   ClaimReviewInputSchema,
   ClaimTaskInputSchema,
@@ -25,6 +26,7 @@ import {
   SendRoleMessageInputSchema,
   SubmitForReviewInputSchema,
   SubmitReviewVerdictInputSchema,
+  UpdateActorInputSchema,
   UpdateProjectVcsSettingsInputSchema,
   UpdateRepoInputSchema,
   UpdateWorkItemInputSchema,
@@ -68,7 +70,10 @@ import {
   listReadyTasks,
   listWorkItems,
   recordWorkItemMedia,
+  revokeActorToken,
+  rotateActorToken,
   searchWorkItems,
+  updateActor,
   updateProjectRepository,
 } from "../services/work-items";
 import { listVcsProviderMetadata } from "../vcs/registry";
@@ -354,7 +359,9 @@ export function createApp(): Hono<AppBindings> {
 
   app.get("/api/v1/actors", async (c) => {
     requireScope(c.get("actor"), "actors:read");
-    const actors = await listActors(c.env.DB);
+    const roleParam = c.req.query("role")?.trim();
+    const role = roleParam ? ActorRoleSchema.parse(roleParam) : undefined;
+    const actors = await listActors(c.env.DB, role ? { role } : undefined);
     return c.json({ actors });
   });
 
@@ -362,7 +369,33 @@ export function createApp(): Hono<AppBindings> {
     requireScope(c.get("actor"), "actors:write");
     const input = await parseJsonBody(c.req.raw, CreateActorInputSchema);
     const created = await createActor(c.env.DB, input);
+    c.header("Cache-Control", "no-store");
     return c.json(created, 201);
+  });
+
+  app.patch("/api/v1/actors/:actorId", async (c) => {
+    const actingActor = c.get("actor");
+    requireScope(actingActor, "actors:write");
+    const actorId = c.req.param("actorId");
+    const input = await parseJsonBody(c.req.raw, UpdateActorInputSchema);
+    const actor = await updateActor(c.env.DB, actorId, input, actingActor);
+    return c.json({ actor });
+  });
+
+  app.post("/api/v1/actors/:actorId/rotate-token", async (c) => {
+    requireScope(c.get("actor"), "actors:write");
+    const actorId = c.req.param("actorId");
+    const rotated = await rotateActorToken(c.env.DB, actorId);
+    c.header("Cache-Control", "no-store");
+    return c.json(rotated);
+  });
+
+  app.post("/api/v1/actors/:actorId/revoke-token", async (c) => {
+    const actingActor = c.get("actor");
+    requireScope(actingActor, "actors:write");
+    const actorId = c.req.param("actorId");
+    const actor = await revokeActorToken(c.env.DB, actorId, actingActor);
+    return c.json({ actor });
   });
 
   app.get("/api/v1/projects/:projectId/work-items", async (c) => {

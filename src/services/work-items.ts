@@ -25,6 +25,7 @@ import {
   WorkItemMediaRowSchema,
   WorkItemRowSchema,
   WorkerReviewTicketSchema,
+  hasScope,
 } from "../domain/schemas";
 import type {
   ActorRecord,
@@ -32,6 +33,7 @@ import type {
   ActorScope,
   AgentCheckpoint,
   ApprovalGateRecord,
+  AuthenticatedActor,
   ProjectEventRecord,
   ProjectRecord,
   ProjectRepositoryRecord,
@@ -39,6 +41,7 @@ import type {
   ReviewFinding,
   ReviewVerdictRecord,
   RoleMessageRecord,
+  UpdateActorInput,
   WorkItemBudget,
   WorkItemMediaRecord,
   WorkItemRecord,
@@ -182,6 +185,22 @@ export function mapWorkItemRow(rawRow: unknown): WorkItemRecord {
   };
 }
 
+function extractTokenPrefix(rawToken: string): string {
+  return rawToken.slice(0, 8);
+}
+
+function dedupeScopes(scopes: readonly ActorScope[]): ActorScope[] {
+  const seen = new Set<ActorScope>();
+  const deduped: ActorScope[] = [];
+  for (const scope of scopes) {
+    if (!seen.has(scope)) {
+      seen.add(scope);
+      deduped.push(scope);
+    }
+  }
+  return deduped;
+}
+
 export function mapActorRow(rawRow: unknown): ActorRecord {
   const row = ActorRowSchema.parse(rawRow);
   return {
@@ -194,7 +213,11 @@ export function mapActorRow(rawRow: unknown): ActorRecord {
       "actors.scopes_json"
     ),
     isActive: row.is_active === 1,
+    hasToken: row.token_hash !== null && row.token_hash.length > 0,
+    tokenPrefix: row.token_prefix ?? null,
+    tokenRotatedAt: row.token_rotated_at ?? null,
     createdAt: row.created_at,
+    updatedAt: row.updated_at ?? null,
   };
 }
 
@@ -577,6 +600,9 @@ export async function listProjectRepositories(
   return result.results.map((row) => mapRepositoryRow(row));
 }
 
+const ACTOR_SELECT_COLUMNS =
+  "id, display_name, role, token_hash, token_prefix, token_rotated_at, scopes_json, is_active, created_at, updated_at";
+
 export async function createActor(
   db: D1Database,
   input: {
@@ -587,24 +613,29 @@ export async function createActor(
   }
 ): Promise<{ actor: ActorRecord; token: string }> {
   const id = input.id ?? generateUlid();
+  const scopes = dedupeScopes(input.scopes);
   const rawToken = generateApiToken();
   const tokenHash = await sha256Hex(rawToken);
-  const createdAt = new Date().toISOString();
+  const tokenPrefix = extractTokenPrefix(rawToken);
+  const now = new Date().toISOString();
 
   try {
     await db
       .prepare(
         `INSERT INTO actors (
-          id, display_name, role, token_hash, scopes_json, is_active, created_at
-        ) VALUES (?, ?, ?, ?, ?, 1, ?)`
+          id, display_name, role, token_hash, token_prefix, token_rotated_at, scopes_json, is_active, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
       )
       .bind(
         id,
         input.displayName,
         input.role,
         tokenHash,
-        JSON.stringify(input.scopes),
-        createdAt
+        tokenPrefix,
+        now,
+        JSON.stringify(scopes),
+        now,
+        now
       )
       .run();
   } catch (error) {
@@ -619,21 +650,157 @@ export async function createActor(
       id,
       displayName: input.displayName,
       role: input.role,
-      scopes: input.scopes,
+      scopes,
       isActive: true,
-      createdAt,
+      hasToken: true,
+      tokenPrefix,
+      tokenRotatedAt: now,
+      createdAt: now,
+      updatedAt: now,
     },
     token: rawToken,
   };
 }
 
-export async function listActors(db: D1Database): Promise<ActorRecord[]> {
-  const result = await db
-    .prepare(
-      "SELECT id, display_name, role, token_hash, scopes_json, is_active, created_at FROM actors ORDER BY created_at DESC"
-    )
-    .all();
+export async function listActors(
+  db: D1Database,
+  filter?: { role?: ActorRole }
+): Promise<ActorRecord[]> {
+  const result = filter?.role
+    ? await db
+        .prepare(
+          `SELECT ${ACTOR_SELECT_COLUMNS} FROM actors WHERE role = ? ORDER BY created_at DESC, id ASC`
+        )
+        .bind(filter.role)
+        .all()
+    : await db
+        .prepare(
+          `SELECT ${ACTOR_SELECT_COLUMNS} FROM actors ORDER BY created_at DESC, id ASC`
+        )
+        .all();
   return result.results.map((row) => mapActorRow(row));
+}
+
+export async function getActorById(
+  db: D1Database,
+  actorId: string
+): Promise<ActorRecord> {
+  const row = await db
+    .prepare(`SELECT ${ACTOR_SELECT_COLUMNS} FROM actors WHERE id = ? LIMIT 1`)
+    .bind(actorId)
+    .first();
+  if (!row) {
+    throw new DomainError("NOT_FOUND", `Actor '${actorId}' not found`);
+  }
+  return mapActorRow(row);
+}
+
+export async function updateActor(
+  db: D1Database,
+  actorId: string,
+  input: UpdateActorInput,
+  actingActor: AuthenticatedActor
+): Promise<ActorRecord> {
+  const existing = await getActorById(db, actorId);
+
+  if (actingActor.id === actorId) {
+    if (input.isActive === false) {
+      throw new DomainError("CONFLICT", "Cannot deactivate your own authenticated actor");
+    }
+    if (input.scopes !== undefined && !hasScope({ scopes: input.scopes }, "actors:write")) {
+      throw new DomainError(
+        "CONFLICT",
+        "Cannot remove actors:write scope from your own authenticated actor"
+      );
+    }
+  }
+
+  const displayName = input.displayName ?? existing.displayName;
+  const role = input.role ?? existing.role;
+  const scopes = input.scopes !== undefined ? dedupeScopes(input.scopes) : existing.scopes;
+  const isActive = input.isActive ?? existing.isActive;
+  const updatedAt = new Date().toISOString();
+
+  await db
+    .prepare(
+      `UPDATE actors
+       SET display_name = ?, role = ?, scopes_json = ?, is_active = ?, updated_at = ?
+       WHERE id = ?`
+    )
+    .bind(displayName, role, JSON.stringify(scopes), isActive ? 1 : 0, updatedAt, actorId)
+    .run();
+
+  return {
+    ...existing,
+    displayName,
+    role,
+    scopes,
+    isActive,
+    updatedAt,
+  };
+}
+
+export async function rotateActorToken(
+  db: D1Database,
+  actorId: string
+): Promise<{ actor: ActorRecord; token: string }> {
+  const existing = await getActorById(db, actorId);
+  const rawToken = generateApiToken();
+  const tokenHash = await sha256Hex(rawToken);
+  const tokenPrefix = extractTokenPrefix(rawToken);
+  const now = new Date().toISOString();
+
+  await db
+    .prepare(
+      `UPDATE actors
+       SET token_hash = ?, token_prefix = ?, token_rotated_at = ?, updated_at = ?
+       WHERE id = ?`
+    )
+    .bind(tokenHash, tokenPrefix, now, now, actorId)
+    .run();
+
+  return {
+    actor: {
+      ...existing,
+      hasToken: true,
+      tokenPrefix,
+      tokenRotatedAt: now,
+      updatedAt: now,
+    },
+    token: rawToken,
+  };
+}
+
+export async function revokeActorToken(
+  db: D1Database,
+  actorId: string,
+  actingActor: AuthenticatedActor
+): Promise<ActorRecord> {
+  const existing = await getActorById(db, actorId);
+  if (actingActor.id === actorId && actingActor.authSource === "bearer") {
+    throw new DomainError(
+      "CONFLICT",
+      "Cannot revoke the bearer token of your own active bearer session"
+    );
+  }
+
+  const updatedAt = new Date().toISOString();
+  await db
+    .prepare(
+      `UPDATE actors
+       SET token_hash = NULL, token_prefix = NULL, token_rotated_at = NULL, updated_at = ?
+       WHERE id = ?`
+    )
+    .bind(updatedAt, actorId)
+    .run();
+
+  return {
+    ...existing,
+    hasToken: false,
+    tokenPrefix: null,
+    tokenRotatedAt: null,
+    updatedAt,
+  };
 }
 
 export async function getWorkItemById(

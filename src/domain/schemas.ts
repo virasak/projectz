@@ -29,13 +29,15 @@ export type WorkItemStatus = z.infer<typeof WorkItemStatusSchema>;
 export const WorkItemTypeSchema = z.enum(["epic", "feature", "bug", "chore", "spike"]);
 export type WorkItemType = z.infer<typeof WorkItemTypeSchema>;
 
-export const ActorRoleSchema = z.enum([
+export const ACTOR_ROLES = [
   "human",
   "builder_agent",
   "reviewer_agent",
   "triage_agent",
   "system",
-]);
+] as const;
+
+export const ActorRoleSchema = z.enum(ACTOR_ROLES);
 export type ActorRole = z.infer<typeof ActorRoleSchema>;
 
 export const REQUIRED_SCOPES = [
@@ -97,6 +99,164 @@ export function hasScope(
   }
   return actor.scopes.includes(WILDCARD_FOR_SCOPE[requiredScope]);
 }
+
+export const ROLE_DEFAULT_SCOPES: Record<ActorRole, readonly ActorScope[]> = {
+  human: ["*"],
+  builder_agent: [
+    "projects:read",
+    "tasks:read",
+    "tasks:create",
+    "tasks:claim",
+    "tasks:write",
+    "artifacts:read",
+    "approvals:request",
+  ],
+  reviewer_agent: [
+    "projects:read",
+    "tasks:read",
+    "reviews:write",
+    "artifacts:read",
+  ],
+  triage_agent: [
+    "projects:read",
+    "tasks:read",
+    "tasks:create",
+    "tasks:write",
+    "artifacts:read",
+  ],
+  system: [
+    "projects:read",
+    "tasks:read",
+    "tasks:write",
+    "artifacts:read",
+  ],
+};
+
+export interface ActorRoleMetadata {
+  readonly role: ActorRole;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly description: string;
+  readonly defaultScopes: readonly ActorScope[];
+}
+
+export const ACTOR_ROLE_METADATA: readonly ActorRoleMetadata[] = [
+  {
+    role: "human",
+    label: "Human Operator",
+    shortLabel: "Human",
+    description:
+      "Full control-plane operator with approval gate decisions, quarantine resets, and token admin.",
+    defaultScopes: ROLE_DEFAULT_SCOPES.human,
+  },
+  {
+    role: "builder_agent",
+    label: "Builder Agent",
+    shortLabel: "Builder",
+    description:
+      "Claims ready tasks, saves checkpoints, opens pull requests, and requests approval gates.",
+    defaultScopes: ROLE_DEFAULT_SCOPES.builder_agent,
+  },
+  {
+    role: "reviewer_agent",
+    label: "Reviewer Agent",
+    shortLabel: "Reviewer",
+    description:
+      "Claims independent reviews and submits review findings/verdicts (actor-separated from builders).",
+    defaultScopes: ROLE_DEFAULT_SCOPES.reviewer_agent,
+  },
+  {
+    role: "triage_agent",
+    label: "Triage / PM Agent",
+    shortLabel: "Triage",
+    description:
+      "Plans work items, manages dependencies and lanes, and coordinates role handoffs.",
+    defaultScopes: ROLE_DEFAULT_SCOPES.triage_agent,
+  },
+  {
+    role: "system",
+    label: "System Automation",
+    shortLabel: "System",
+    description:
+      "Service integration token for automated status sync, ingestion, and background workflows.",
+    defaultScopes: ROLE_DEFAULT_SCOPES.system,
+  },
+];
+
+export interface ScopeOptionMetadata {
+  readonly scope: ActorScope;
+  readonly description: string;
+}
+
+export interface ScopeGroupMetadata {
+  readonly id: string;
+  readonly label: string;
+  readonly scopes: readonly ScopeOptionMetadata[];
+}
+
+export const SCOPE_GROUPS: readonly ScopeGroupMetadata[] = [
+  {
+    id: "wildcard",
+    label: "Wildcard",
+    scopes: [
+      { scope: "*", description: "Full access across all control-plane endpoints and MCP tools" },
+    ],
+  },
+  {
+    id: "projects",
+    label: "Projects",
+    scopes: [
+      { scope: "projects:read", description: "List projects, repositories, and VCS settings" },
+      { scope: "projects:write", description: "Create projects, manage repositories, and update VCS settings" },
+      { scope: "projects:*", description: "All project read and write scopes" },
+    ],
+  },
+  {
+    id: "actors",
+    label: "Actors & Tokens",
+    scopes: [
+      { scope: "actors:read", description: "List actors and inspect role token metadata" },
+      { scope: "actors:write", description: "Create actors and update, rotate, or revoke tokens" },
+      { scope: "actors:*", description: "All actor and token management scopes" },
+    ],
+  },
+  {
+    id: "tasks",
+    label: "Tasks / Work Items",
+    scopes: [
+      { scope: "tasks:read", description: "Read boards, DAGs, telemetry, work items, and events" },
+      { scope: "tasks:create", description: "Create work items and subtasks" },
+      { scope: "tasks:claim", description: "Claim and renew worker task leases" },
+      { scope: "tasks:write", description: "Save checkpoints, update items, and submit for review" },
+      { scope: "tasks:*", description: "All task read, create, claim, and write scopes" },
+    ],
+  },
+  {
+    id: "reviews",
+    label: "Reviews",
+    scopes: [
+      { scope: "reviews:write", description: "Claim reviews and submit review findings or verdicts" },
+      { scope: "reviews:*", description: "All review scopes" },
+    ],
+  },
+  {
+    id: "approvals",
+    label: "Approvals",
+    scopes: [
+      { scope: "approvals:request", description: "Request human approval gates" },
+      { scope: "approvals:decide", description: "Approve/reject gates and reset quarantined items" },
+      { scope: "approvals:*", description: "All approval request and decision scopes" },
+    ],
+  },
+  {
+    id: "artifacts",
+    label: "Artifacts",
+    scopes: [
+      { scope: "artifacts:read", description: "Download R2 verification packets and checkpoint artifacts" },
+      { scope: "artifacts:*", description: "All artifact scopes" },
+    ],
+  },
+];
 
 export const GateTypeSchema = z.enum([
   "trust_boundary",
@@ -578,12 +738,50 @@ export const UpdateRepoInputSchema = z
     "At least one repository field must be provided"
   );
 
+export const ActorRecordSchema = z.object({
+  id: z.string(),
+  displayName: z.string(),
+  role: ActorRoleSchema,
+  scopes: z.array(ActorScopeSchema),
+  isActive: z.boolean(),
+  hasToken: z.boolean(),
+  tokenPrefix: z.string().nullable(),
+  tokenRotatedAt: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string().nullable(),
+});
+export type ActorRecord = z.infer<typeof ActorRecordSchema>;
+
 export const CreateActorInputSchema = z.object({
-  id: z.string().trim().min(1).max(100).optional(),
+  id: z
+    .string()
+    .trim()
+    .min(1)
+    .max(100)
+    .refine((value) => !value.includes("/"), "Actor ID must not contain '/'")
+    .optional(),
   displayName: z.string().trim().min(1).max(120),
   role: ActorRoleSchema,
   scopes: z.array(ActorScopeSchema).min(1),
 });
+export type CreateActorInput = z.input<typeof CreateActorInputSchema>;
+
+export const UpdateActorInputSchema = z
+  .object({
+    displayName: z.string().trim().min(1).max(120).optional(),
+    role: ActorRoleSchema.optional(),
+    scopes: z.array(ActorScopeSchema).min(1).optional(),
+    isActive: z.boolean().optional(),
+  })
+  .refine(
+    (v) =>
+      v.displayName !== undefined ||
+      v.role !== undefined ||
+      v.scopes !== undefined ||
+      v.isActive !== undefined,
+    "At least one actor field must be provided"
+  );
+export type UpdateActorInput = z.infer<typeof UpdateActorInputSchema>;
 
 export const CreateWorkItemInputSchema = z.object({
   parentId: z.string().min(1).nullable().optional(),
@@ -1508,9 +1706,12 @@ export const ActorRowSchema = z.object({
   display_name: z.string(),
   role: ActorRoleSchema,
   token_hash: z.string().nullable(),
+  token_prefix: z.string().nullable().optional(),
+  token_rotated_at: z.string().nullable().optional(),
   scopes_json: z.string(),
   is_active: z.number(),
   created_at: z.string(),
+  updated_at: z.string().nullable().optional(),
 });
 
 export const PullRequestQueueMessageSchema = z.object({

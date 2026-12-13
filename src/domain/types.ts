@@ -1,6 +1,7 @@
 import type { WorkerAgentRuntime, WorkerClientRole, WorkerClientStatus } from "./worker-protocol";
 import type {
   ActiveVcsProviderId,
+  ActorRecord,
   ActorRole,
   ActorScope,
   AgentCheckpoint,
@@ -23,6 +24,7 @@ import type {
   ReviewVerdictRecord,
   RoleMessageRecord,
   RoleMessageStatus,
+  UpdateActorInput,
   UpdateProjectVcsSettingsInput,
   VcsProviderId,
   VcsProviderMetadata,
@@ -36,6 +38,7 @@ import type {
 
 export type {
   ActiveVcsProviderId,
+  ActorRecord,
   ActorRole,
   ActorScope,
   AgentCheckpoint,
@@ -58,6 +61,7 @@ export type {
   ReviewVerdictRecord,
   RoleMessageRecord,
   RoleMessageStatus,
+  UpdateActorInput,
   UpdateProjectVcsSettingsInput,
   VcsProviderId,
   VcsProviderMetadata,
@@ -82,15 +86,6 @@ export interface BootReport {
   pendingGates: Array<ApprovalGateRecord & { itemKey: string; workItemTitle: string }>;
   quarantinedItems: WorkItemRecord[];
   unreadMessages: RoleMessageRecord[];
-}
-
-export interface ActorRecord {
-  id: string;
-  displayName: string;
-  role: ActorRole;
-  scopes: ActorScope[];
-  isActive: boolean;
-  createdAt: string;
 }
 
 export type BoardEvent =
