@@ -356,6 +356,43 @@ select {
   letter-spacing: -0.01em;
 }
 
+.brand-link {
+  color: inherit;
+  text-decoration: none;
+  border-radius: 6px;
+}
+
+.brand-link:hover {
+  color: var(--accent);
+}
+
+.global-nav-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  padding: 0.32rem 0.7rem;
+  min-block-size: 32px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-muted);
+  color: var(--text-primary);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.global-nav-link:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-surface);
+}
+
+.global-nav-link[aria-current="page"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .brand-dot {
   inline-size: 0.625rem;
   block-size: 0.625rem;
@@ -935,6 +972,12 @@ select:user-invalid,
   background: var(--status-approval-bg);
   border-color: var(--status-approval-fg);
   color: var(--status-approval-fg);
+}
+
+.status-banner[data-tone="info"] {
+  background: var(--status-ready-bg);
+  border-color: var(--status-ready-fg);
+  color: var(--status-ready-fg);
 }
 
 .empty-state {
@@ -1829,6 +1872,15 @@ select:user-invalid,
   --label-6: "Actions";
 }
 
+.tokens-table {
+  --label-1: "Actor";
+  --label-2: "Role";
+  --label-3: "Status";
+  --label-4: "Token";
+  --label-5: "Scopes";
+  --label-6: "Actions";
+}
+
 @container (width < 600px) {
   .table-wrapper table,
   .table-wrapper thead,
@@ -2351,6 +2403,225 @@ select:user-invalid,
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  gap: 0.4rem;
+}
+
+.admin-tokens-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.admin-back-row {
+  display: flex;
+  align-items: center;
+}
+
+.admin-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.role-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 0.85rem;
+}
+
+.role-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-canvas);
+  min-inline-size: 0;
+}
+
+.role-card[data-selected="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.role-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.role-card-header h3 {
+  margin: 0 0 0.25rem;
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+
+.role-card-description {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.role-card-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.9rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.role-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  margin-block-start: auto;
+  padding-block-start: 0.35rem;
+}
+
+.pill-role {
+  background: var(--status-muted-bg);
+  color: var(--status-muted-fg);
+}
+
+.pill-role[data-role="human"] {
+  background: var(--status-approval-bg);
+  color: var(--status-approval-fg);
+}
+
+.pill-role[data-role="builder_agent"] {
+  background: var(--status-ready-bg);
+  color: var(--status-ready-fg);
+}
+
+.pill-role[data-role="reviewer_agent"] {
+  background: var(--status-review-bg);
+  color: var(--status-review-fg);
+}
+
+.pill-role[data-role="triage_agent"] {
+  background: var(--status-done-bg);
+  color: var(--status-done-fg);
+}
+
+.pill-role[data-role="system"] {
+  background: var(--status-active-bg);
+  color: var(--status-active-fg);
+}
+
+.tokens-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.tokens-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-inline-size: 0;
+}
+
+.tokens-toolbar-inputs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  flex: 1 1 280px;
+  justify-content: flex-end;
+}
+
+.tokens-search-input {
+  min-inline-size: min(260px, 100%);
+  flex: 1 1 240px;
+  max-inline-size: 380px;
+}
+
+.scope-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.scope-groups-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 0.75rem;
+}
+
+.scope-group-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-canvas);
+}
+
+.scope-group-title {
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.scope-group-options {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.scope-option-label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-inline-size: 0;
+}
+
+.token-reveal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.token-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-canvas);
+}
+
+.token-meta-grid dt {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.token-meta-grid dd {
+  margin: 0.2rem 0 0;
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.token-snippet-box {
+  display: flex;
+  flex-direction: column;
   gap: 0.4rem;
 }
 
@@ -3322,11 +3593,18 @@ select:user-invalid,
     text-decoration: underline;
   }
 
+  .global-nav-link[aria-current="page"] {
+    border-color: Highlight;
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
   .ticket-link-pill {
     border-color: ButtonBorder;
   }
 
-  .provider-radio-card[data-selected="true"] {
+  .provider-radio-card[data-selected="true"],
+  .role-card[data-selected="true"] {
     border-color: Highlight;
     outline: 2px solid Highlight;
     outline-offset: -2px;
@@ -3342,6 +3620,7 @@ select:user-invalid,
   .btn,
   .ui-btn,
   .nav-tab,
+  .global-nav-link,
   .workers-badge,
   .worker-job-chip,
   .ui-select-trigger,

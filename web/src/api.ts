@@ -1,6 +1,9 @@
 import { z } from "zod";
 import {
+  ACTOR_ROLES,
+  ACTOR_ROLE_METADATA,
   ActiveVcsProviderIdSchema,
+  ActorRecordSchema,
   ActorRoleSchema,
   ActorScopeSchema,
   AgentCheckpointSchema,
@@ -8,6 +11,7 @@ import {
   AuthenticatedActorSchema,
   BOARD_EVENT_KINDS,
   BoardEventKindSchema,
+  CreateActorInputSchema,
   CreateProjectInputSchema,
   CreateWorkItemInputSchema,
   DEFAULT_WORK_ITEM_BUDGET,
@@ -22,6 +26,8 @@ import {
   ProjectRepositoryRecordSchema,
   ProjectVcsSettingsViewSchema,
   PullRequestLinkRecordSchema,
+  REQUIRED_SCOPES,
+  ROLE_DEFAULT_SCOPES,
   ReviewFindingSchema,
   ReviewGateVerdictSchema,
   ReviewSeveritySchema,
@@ -29,12 +35,15 @@ import {
   ReviewVerdictSchema,
   RoleMessageRecordSchema,
   RoleMessageStatusSchema,
+  SCOPE_GROUPS,
+  UpdateActorInputSchema,
   UpdateWorkItemInputSchema,
   VcsConnectionTestResultSchema,
   VcsMergeMethodSchema,
   VcsProviderIdSchema,
   VcsProviderMetadataSchema,
   VerificationPacketSchema,
+  WILDCARD_SCOPES,
   WorkerActiveJobSchema,
   WorkerAgentRuntimeSchema,
   WorkerClientRecordSchema,
@@ -49,12 +58,15 @@ import {
   WorkItemTypeSchema,
   hasScope,
   type ActiveVcsProviderId,
+  type ActorRecord,
   type ActorRole,
+  type ActorRoleMetadata,
   type ActorScope,
   type AgentCheckpoint,
   type ApprovalGateRecord,
   type AuthenticatedActor,
   type BoardEventKind,
+  type CreateActorInput,
   type ExternalWaitInfo,
   type GateStatus,
   type GateType,
@@ -73,6 +85,9 @@ import {
   type ReviewVerdictRecord,
   type RoleMessageRecord,
   type RoleMessageStatus,
+  type ScopeGroupMetadata,
+  type ScopeOptionMetadata,
+  type UpdateActorInput,
   type UpdateProjectVcsSettingsInput as UpdateProjectVcsSettingsPayload,
   type VcsConnectionTestResult,
   type VcsMergeMethod,
@@ -95,7 +110,10 @@ import {
 
 export { getTrustBoundaryMatches } from "../../src/domain/glob";
 export {
+  ACTOR_ROLES,
+  ACTOR_ROLE_METADATA,
   ActiveVcsProviderIdSchema,
+  ActorRecordSchema,
   ActorRoleSchema,
   ActorScopeSchema,
   AgentCheckpointSchema,
@@ -103,6 +121,7 @@ export {
   AuthenticatedActorSchema,
   BOARD_EVENT_KINDS,
   BoardEventKindSchema,
+  CreateActorInputSchema,
   CreateProjectInputSchema,
   CreateWorkItemInputSchema,
   DEFAULT_WORK_ITEM_BUDGET,
@@ -117,6 +136,8 @@ export {
   ProjectRepositoryRecordSchema,
   ProjectVcsSettingsViewSchema as ProjectVcsSettingsSchema,
   PullRequestLinkRecordSchema,
+  REQUIRED_SCOPES,
+  ROLE_DEFAULT_SCOPES,
   ReviewFindingSchema,
   ReviewGateVerdictSchema,
   ReviewSeveritySchema,
@@ -124,12 +145,15 @@ export {
   ReviewVerdictSchema,
   RoleMessageRecordSchema,
   RoleMessageStatusSchema,
+  SCOPE_GROUPS,
+  UpdateActorInputSchema,
   UpdateWorkItemInputSchema,
   VcsConnectionTestResultSchema,
   VcsMergeMethodSchema,
   VcsProviderIdSchema,
   VcsProviderMetadataSchema,
   VerificationPacketSchema,
+  WILDCARD_SCOPES,
   WorkerActiveJobSchema,
   WorkerAgentRuntimeSchema,
   WorkerClientRecordSchema,
@@ -146,12 +170,15 @@ export {
 };
 export type {
   ActiveVcsProviderId,
+  ActorRecord,
   ActorRole,
+  ActorRoleMetadata,
   ActorScope,
   AgentCheckpoint,
   ApprovalGateRecord,
   AuthenticatedActor,
   BoardEventKind,
+  CreateActorInput as CreateActorPayload,
   ExternalWaitInfo,
   GateStatus,
   GateType,
@@ -170,6 +197,9 @@ export type {
   ReviewVerdictRecord,
   RoleMessageRecord,
   RoleMessageStatus,
+  ScopeGroupMetadata,
+  ScopeOptionMetadata,
+  UpdateActorInput as UpdateActorPayload,
   UpdateProjectVcsSettingsPayload,
   VcsConnectionTestResult,
   VcsMergeMethod,
@@ -764,6 +794,81 @@ export async function resumeFromExternal(
       body: JSON.stringify(input ?? {}),
     }
   );
+}
+
+export const ActorsListResponseSchema = z.object({
+  actors: z.array(ActorRecordSchema),
+});
+
+export const ActorTokenMutationResponseSchema = z.object({
+  actor: ActorRecordSchema,
+  token: z.string(),
+});
+
+export const ActorMutationResponseSchema = z.object({
+  actor: ActorRecordSchema,
+});
+
+/** Lists control-plane actors, optionally filtered by role. */
+export async function fetchActors(role?: ActorRole): Promise<ActorRecord[]> {
+  const path = role
+    ? `/api/v1/actors?role=${encodeURIComponent(role)}`
+    : "/api/v1/actors";
+  const res = await requestJson(path, ActorsListResponseSchema);
+  return res.actors;
+}
+
+/** Provisions a new actor and returns its one-time plaintext bearer token. */
+export async function createActorToken(
+  payload: CreateActorInput
+): Promise<{ actor: ActorRecord; token: string }> {
+  return requestJson("/api/v1/actors", ActorTokenMutationResponseSchema, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+/** Updates an actor's display name, role, scopes, or active status. */
+export async function updateActorRecord(
+  actorId: string,
+  payload: UpdateActorInput
+): Promise<ActorRecord> {
+  const res = await requestJson(
+    `/api/v1/actors/${encodeURIComponent(actorId)}`,
+    ActorMutationResponseSchema,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return res.actor;
+}
+
+/** Rotates (or issues) a new bearer token for an existing actor. */
+export async function rotateActorToken(
+  actorId: string
+): Promise<{ actor: ActorRecord; token: string }> {
+  return requestJson(
+    `/api/v1/actors/${encodeURIComponent(actorId)}/rotate-token`,
+    ActorTokenMutationResponseSchema,
+    {
+      method: "POST",
+    }
+  );
+}
+
+/** Revokes an actor's active bearer token without deleting the actor record. */
+export async function revokeActorToken(actorId: string): Promise<ActorRecord> {
+  const res = await requestJson(
+    `/api/v1/actors/${encodeURIComponent(actorId)}/revoke-token`,
+    ActorMutationResponseSchema,
+    {
+      method: "POST",
+    }
+  );
+  return res.actor;
 }
 
 export type SocketStatus = "connected" | "reconnecting" | "offline";

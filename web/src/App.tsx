@@ -19,12 +19,15 @@ import {
   type ActiveTab,
 } from "./machines/workspaceMachine";
 import {
+  buildAdminPath,
   buildTicketPath,
   buildWorkspaceUrl,
+  isPlainLeftClick,
   parseLocation,
   type AppRoute,
   type BoardViewMode,
 } from "./router";
+import { AdminTokensView } from "./views/AdminTokensView";
 import { BoardView } from "./views/BoardView";
 import { DagView } from "./views/DagView";
 import { InboxView } from "./views/InboxView";
@@ -210,7 +213,7 @@ export function App() {
     const handlePopState = () => {
       const nextRoute = parseLocation(window.location.pathname, window.location.search);
       setRoute(nextRoute);
-      if (nextRoute.kind === "ticket") {
+      if (nextRoute.kind === "ticket" || nextRoute.kind === "admin") {
         actorRef.send({ type: "CLOSE_WORK_ITEM" });
         return;
       }
@@ -273,6 +276,10 @@ export function App() {
   useEffect(() => {
     if (route.kind === "workspace") {
       document.title = `${TAB_TITLES[activeTab]} | Agent PM Control Plane`;
+      return;
+    }
+    if (route.kind === "admin") {
+      document.title = "Admin — Role Token Management | Agent PM Control Plane";
       return;
     }
     if (
@@ -338,6 +345,23 @@ export function App() {
     }
   };
 
+  const navigateToAdmin = (options?: { replace?: boolean }) => {
+    const targetUrl = buildAdminPath();
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (targetUrl !== currentUrl) {
+      if (options?.replace) {
+        window.history.replaceState(null, "", targetUrl);
+      } else {
+        window.history.pushState(null, "", targetUrl);
+      }
+    }
+    actorRef.send({ type: "CLOSE_WORK_ITEM" });
+    setRoute({ kind: "admin" });
+    if (!options?.replace) {
+      window.scrollTo(0, 0);
+    }
+  };
+
   const handleTicketLoaded = (detail: WorkItemDetail) => {
     document.title = `${detail.workItem.itemKey}: ${detail.workItem.title} | Agent PM Control Plane`;
     setLoadedTicket({
@@ -365,6 +389,7 @@ export function App() {
     label: `${project.key} — ${project.name}`,
   }));
 
+  const canReadActors = actor === null || hasScope(actor, "actors:read");
   const navTabs: readonly TabNavItem<ActiveTab>[] = [
     { value: "board", label: "Board" },
     { value: "dag", label: "Dependency DAG" },
@@ -416,10 +441,10 @@ export function App() {
 
   return (
     <Tabs
-      value={route.kind === "ticket" ? null : activeTab}
+      value={route.kind === "workspace" ? activeTab : null}
       onValueChange={(tab) => {
         actorRef.send({ type: "SET_TAB", tab });
-        if (route.kind === "ticket") {
+        if (route.kind !== "workspace") {
           navigateToWorkspace({ tab });
         }
       }}
@@ -432,10 +457,23 @@ export function App() {
       <header className="top-header">
         <div className="header-row">
           <div className="brand-group">
-            <div className="brand-mark">
+            <a
+              href={backHref}
+              className="brand-mark brand-link"
+              onClick={(event) => {
+                if (route.kind === "workspace" || !isPlainLeftClick(event)) {
+                  if (route.kind === "workspace" && isPlainLeftClick(event)) {
+                    event.preventDefault();
+                  }
+                  return;
+                }
+                event.preventDefault();
+                navigateToWorkspace();
+              }}
+            >
               <span className="brand-dot" aria-hidden="true" />
               <span>Agent PM Control Plane</span>
-            </div>
+            </a>
 
             {projects.length > 0 ? (
               <>
@@ -450,7 +488,7 @@ export function App() {
                     onValueChange={(next) => {
                       const nextId = next || null;
                       actorRef.send({ type: "SELECT_PROJECT", projectId: nextId });
-                      if (route.kind === "ticket") {
+                      if (route.kind !== "workspace") {
                         const nextProj = projects.find((p) => p.id === nextId);
                         navigateToWorkspace({
                           projectKey: nextProj?.key ?? nextId,
@@ -476,6 +514,23 @@ export function App() {
           </div>
 
           <div className="header-controls">
+            {canReadActors ? (
+              <a
+                href={buildAdminPath()}
+                className="global-nav-link"
+                aria-current={route.kind === "admin" ? "page" : undefined}
+                onClick={(event) => {
+                  if (!isPlainLeftClick(event)) {
+                    return;
+                  }
+                  event.preventDefault();
+                  navigateToAdmin();
+                }}
+              >
+                Admin
+              </a>
+            ) : null}
+
             {devMode ? (
               <Button
                 variant="primary"
@@ -506,7 +561,7 @@ export function App() {
                 aria-label={workersAriaLabel}
                 onClick={() => {
                   actorRef.send({ type: "SET_TAB", tab: "telemetry" });
-                  if (route.kind === "ticket") {
+                  if (route.kind !== "workspace") {
                     navigateToWorkspace({ tab: "telemetry" });
                   }
                 }}
@@ -532,13 +587,15 @@ export function App() {
           </div>
         </div>
 
-        <nav aria-label="Primary" className="primary-nav">
-          <TabsNavList
-            ariaLabel="Control plane sections"
-            items={navTabs}
-            className="primary-nav-list"
-          />
-        </nav>
+        {route.kind !== "admin" ? (
+          <nav aria-label="Primary" className="primary-nav">
+            <TabsNavList
+              ariaLabel="Control plane sections"
+              items={navTabs}
+              className="primary-nav-list"
+            />
+          </nav>
+        ) : null}
       </header>
 
       <main id="main-content" className="main-container" tabIndex={-1}>
@@ -567,6 +624,25 @@ export function App() {
             onTicketLoaded={handleTicketLoaded}
             onMutated={handleMutationSuccess}
           />
+        ) : route.kind === "admin" ? (
+          bootLoading ? (
+            <section>
+              <h1>Admin — Role Token Management</h1>
+              <p>Connecting to control plane…</p>
+            </section>
+          ) : (
+            <AdminTokensView
+              currentActor={actor}
+              projectKey={selectedProject?.key ?? null}
+              refreshNonce={refreshNonce}
+              backHref={backHref}
+              backLabel={
+                selectedProject ? `Back to ${selectedProject.key} Workspace` : "Back to Workspace"
+              }
+              onNavigateWorkspace={() => navigateToWorkspace()}
+              onMutated={handleMutationSuccess}
+            />
+          )
         ) : (
           <>
             {bootLoading ? (
@@ -735,7 +811,7 @@ export function App() {
           onClose={() => actorRef.send({ type: "SET_NEW_PROJECT_DIALOG", open: false })}
           onCreated={(project) => {
             actorRef.send({ type: "PROJECT_CREATED", project });
-            if (route.kind === "ticket") {
+            if (route.kind !== "workspace") {
               navigateToWorkspace({ projectKey: project.key, tab: "board" });
             }
           }}

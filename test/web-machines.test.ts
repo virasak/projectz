@@ -7,13 +7,18 @@ import {
   AuthenticatedActorSchema,
   BOARD_EVENT_KINDS,
   BoardEventSchema,
+  createActorToken,
   createProject,
   createProjectRepository,
   deleteProjectRepository,
+  fetchActors,
   fetchProjectVcsSettings,
   fetchProjectWorkers,
   getTrustBoundaryMatches,
   hasScope,
+  revokeActorToken,
+  rotateActorToken,
+  updateActorRecord,
   updateProjectRepository,
   updateProjectVcsSettings,
   updateWorkItem,
@@ -24,6 +29,7 @@ import {
   WorkerClientStatusSchema,
   WorkItemDetailSchema,
   WorkItemRecordSchema,
+  type ActorRecord,
   type AuthenticatedActor,
   type ProjectBoard,
   type ProjectDag,
@@ -48,6 +54,10 @@ import {
   validateAndBuildCreateProjectPayload,
 } from "../web/src/components/NewProjectDialog";
 import {
+  validateAndBuildCreateActorPayload,
+  validateAndBuildUpdateActorPayload,
+} from "../web/src/components/ActorTokenDialog";
+import {
   canDragWorkItem,
   getCardAllowedTargets,
   getColumnDropTargets,
@@ -55,6 +65,7 @@ import {
   KANBAN_COLUMNS,
   resolveColumnDropMode,
 } from "../web/src/lib/boardDnd";
+import { AdminTokensView } from "../web/src/views/AdminTokensView";
 import { BoardView } from "../web/src/views/BoardView";
 import { ProjectSettingsView, buildVcsSyncKey } from "../web/src/views/ProjectSettingsView";
 import { TelemetryView } from "../web/src/views/TelemetryView";
@@ -87,6 +98,7 @@ import {
   toggleBoardListSort,
 } from "../web/src/lib/boardItems";
 import {
+  buildAdminPath,
   buildTicketPath,
   buildTicketPermalink,
   buildWorkspaceUrl,
@@ -2667,5 +2679,256 @@ describe("BoardView drag-and-drop transition rules", () => {
     expect(readOnlyHtml).toContain('data-item-key="CORE-1" data-status="ready" data-draggable="false"');
     expect(readOnlyHtml).toContain('data-item-key="CORE-2" data-status="leased" data-draggable="false"');
     expect(readOnlyHtml).toContain('data-item-key="CORE-3" data-status="done" data-draggable="false"');
+  });
+});
+
+describe("Admin Role Token Management UI, routing, and API helpers", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("parses /admin, /admin/tokens, and ?tab=admin routes as global admin routes", () => {
+    expect(parseLocation("/admin", "")).toEqual({
+      kind: "admin",
+    });
+    expect(parseLocation("/admin/tokens/", "?project=CORE")).toEqual({
+      kind: "admin",
+    });
+    expect(parseLocation("/", "?project=CORE&tab=admin")).toEqual({
+      kind: "admin",
+    });
+    expect(buildAdminPath()).toBe("/admin");
+  });
+
+  it("validates create and update actor token payloads", () => {
+    const emptyErr = validateAndBuildCreateActorPayload({
+      id: "bad/id",
+      displayName: "   ",
+      role: "builder_agent",
+      scopes: [],
+    });
+    expect(emptyErr.payload).toBeNull();
+    expect(emptyErr.fieldErrors.displayName).toBeDefined();
+    expect(emptyErr.fieldErrors.id).toContain("'/'");
+    expect(emptyErr.fieldErrors.scopes).toBeDefined();
+
+    const validCreate = validateAndBuildCreateActorPayload({
+      id: "core-reviewer",
+      displayName: "Core Reviewer",
+      role: "reviewer_agent",
+      scopes: ["projects:read", "tasks:read", "reviews:write"],
+    });
+    expect(validCreate.fieldErrors).toEqual({});
+    expect(validCreate.payload).toEqual({
+      id: "core-reviewer",
+      displayName: "Core Reviewer",
+      role: "reviewer_agent",
+      scopes: ["projects:read", "tasks:read", "reviews:write"],
+    });
+
+    const invalidUpdate = validateAndBuildUpdateActorPayload({
+      displayName: "",
+      role: "system",
+      scopes: [],
+      isActive: true,
+    });
+    expect(invalidUpdate.payload).toBeNull();
+    expect(invalidUpdate.fieldErrors.displayName).toBeDefined();
+    expect(invalidUpdate.fieldErrors.scopes).toBeDefined();
+
+    const validUpdate = validateAndBuildUpdateActorPayload({
+      displayName: "System Sync",
+      role: "system",
+      scopes: ["projects:read", "tasks:read"],
+      isActive: false,
+    });
+    expect(validUpdate.payload).toEqual({
+      displayName: "System Sync",
+      role: "system",
+      scopes: ["projects:read", "tasks:read"],
+      isActive: false,
+    });
+  });
+
+  it("calls actor token REST endpoints with URL-encoded actor IDs", async () => {
+    const sampleActor: ActorRecord = {
+      id: "alice@example.com",
+      displayName: "Alice Reviewer",
+      role: "reviewer_agent",
+      scopes: ["projects:read", "tasks:read", "reviews:write"],
+      isActive: true,
+      hasToken: true,
+      tokenPrefix: "apm_abc1",
+      tokenRotatedAt: "2026-01-01T00:00:00.000Z",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ actors: [sampleActor] }), { status: 200 })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ actor: sampleActor, token: "apm_secret_1" }), {
+          status: 201,
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ actor: { ...sampleActor, isActive: false } }), {
+          status: 200,
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ actor: sampleActor, token: "apm_secret_2" }), {
+          status: 200,
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            actor: { ...sampleActor, hasToken: false, tokenPrefix: null, tokenRotatedAt: null },
+          }),
+          { status: 200 }
+        )
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const list = await fetchActors("reviewer_agent");
+    expect(list).toEqual([sampleActor]);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "/api/v1/actors?role=reviewer_agent",
+      expect.objectContaining({ credentials: "same-origin" })
+    );
+
+    const created = await createActorToken({
+      id: "alice@example.com",
+      displayName: "Alice Reviewer",
+      role: "reviewer_agent",
+      scopes: ["projects:read", "tasks:read", "reviews:write"],
+    });
+    expect(created.token).toBe("apm_secret_1");
+
+    const updated = await updateActorRecord("alice@example.com", { isActive: false });
+    expect(updated.isActive).toBe(false);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      3,
+      "/api/v1/actors/alice%40example.com",
+      expect.objectContaining({ method: "PATCH" })
+    );
+
+    const rotated = await rotateActorToken("alice@example.com");
+    expect(rotated.token).toBe("apm_secret_2");
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      4,
+      "/api/v1/actors/alice%40example.com/rotate-token",
+      expect.objectContaining({ method: "POST" })
+    );
+
+    const revoked = await revokeActorToken("alice@example.com");
+    expect(revoked.hasToken).toBe(false);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      5,
+      "/api/v1/actors/alice%40example.com/revoke-token",
+      expect.objectContaining({ method: "POST" })
+    );
+  });
+
+  it("renders AdminTokensView across role cards, token states, read-only, and access-denied modes", () => {
+    const actors: ActorRecord[] = [
+      {
+        id: "human-1",
+        displayName: "Operator",
+        role: "human",
+        scopes: ["*"],
+        isActive: true,
+        hasToken: true,
+        tokenPrefix: "apm_hum1",
+        tokenRotatedAt: "2026-01-01T00:00:00.000Z",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "builder-legacy",
+        displayName: "Legacy Builder",
+        role: "builder_agent",
+        scopes: ["projects:read", "tasks:read", "tasks:claim", "tasks:write"],
+        isActive: true,
+        hasToken: true,
+        tokenPrefix: null,
+        tokenRotatedAt: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: null,
+      },
+      {
+        id: "rev-revoked",
+        displayName: "Revoked Reviewer",
+        role: "reviewer_agent",
+        scopes: ["projects:read", "tasks:read", "reviews:write"],
+        isActive: false,
+        hasToken: false,
+        tokenPrefix: null,
+        tokenRotatedAt: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-02T00:00:00.000Z",
+      },
+    ];
+
+    const adminHtml = renderToStaticMarkup(
+      createElement(AdminTokensView, {
+        currentActor: makeActorUser(),
+        projectKey: "CORE",
+        backHref: "/?project=CORE&tab=board",
+        backLabel: "Back to CORE Workspace",
+        initialActors: actors,
+      })
+    );
+    expect(adminHtml).toContain("Admin — Role Token Management");
+    expect(adminHtml).toContain("Global");
+    expect(adminHtml).toContain("Back to CORE Workspace");
+    expect(adminHtml).toContain("/?project=CORE&amp;tab=board");
+    expect(adminHtml).toContain("Human Operator");
+    expect(adminHtml).toContain("Builder Agent");
+    expect(adminHtml).toContain("Reviewer Agent");
+    expect(adminHtml).toContain("Triage / PM Agent");
+    expect(adminHtml).toContain("System Automation");
+    expect(adminHtml).toContain("apm_hum1…");
+    expect(adminHtml).toContain("Configured (legacy)");
+    expect(adminHtml).toContain("No token");
+    expect(adminHtml).toContain("New Role Token");
+    expect(adminHtml).toContain("Rotate Token");
+    expect(adminHtml).toContain("Revoke Token");
+
+    const readOnlyHtml = renderToStaticMarkup(
+      createElement(AdminTokensView, {
+        currentActor: {
+          id: "auditor-1",
+          displayName: "Auditor",
+          role: "triage_agent",
+          scopes: ["actors:read"],
+          authSource: "bearer",
+        },
+        initialActors: actors,
+      })
+    );
+    expect(readOnlyHtml).toContain("Read-only mode");
+    expect(readOnlyHtml).not.toContain("New Role Token");
+    expect(readOnlyHtml).not.toContain("Rotate Token");
+
+    const deniedHtml = renderToStaticMarkup(
+      createElement(AdminTokensView, {
+        currentActor: {
+          id: "builder-1",
+          displayName: "Builder",
+          role: "builder_agent",
+          scopes: ["tasks:read"],
+          authSource: "bearer",
+        },
+      })
+    );
+    expect(deniedHtml).toContain("Access denied");
+    expect(deniedHtml).toContain("actors:read");
   });
 });

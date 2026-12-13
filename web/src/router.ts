@@ -9,9 +9,11 @@ export type AppRoute =
       tab: ActiveTab | null;
       view: BoardViewMode | null;
     }
-  | { kind: "ticket"; idOrKey: string };
+  | { kind: "ticket"; idOrKey: string }
+  | { kind: "admin" };
 
 const TICKET_PATH_RE = /^\/tickets\/([^/]+)\/?$/;
+const ADMIN_PATH_RE = /^\/admin(?:\/tokens)?\/?$/;
 
 function parseTab(value: string | null): ActiveTab | null {
   switch (value) {
@@ -50,11 +52,18 @@ export function parseLocation(pathname: string, search: string): AppRoute {
   }
 
   const params = new URLSearchParams(search);
+  if (ADMIN_PATH_RE.test(pathname) || params.get("tab") === "admin") {
+    return { kind: "admin" };
+  }
   const rawProject = params.get("project")?.trim() ?? "";
   const projectKey = rawProject.length > 0 ? rawProject : null;
   const tab = parseTab(params.get("tab"));
   const view = parseBoardView(params.get("view"));
   return { kind: "workspace", projectKey, tab, view };
+}
+
+export function buildAdminPath(): string {
+  return "/admin";
 }
 
 export function buildTicketPath(itemKey: string): string {
