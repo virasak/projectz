@@ -10,9 +10,17 @@ description: >
 
 # Projectz Onboard
 
-Onboard any target git repository onto a live or local `projectz` control plane with a repeatable, idempotent workflow. Use [`onboard-helper.sh`](onboard-helper.sh) for mechanical, secret-sensitive steps and keep repository judgment, proposal confirmation, and `.agent/` file generation inside this procedure.
+Onboard any target git repository onto a live or local `projectz` control plane with a repeatable, idempotent workflow. Use `projectz-onboard` (or [`onboard-helper.sh`](onboard-helper.sh)) for mechanical, secret-sensitive steps and keep repository judgment, proposal confirmation, and `.agent/` file generation inside this procedure.
 
-Set `skill_dir` to the directory containing this skill before running helper commands.
+### Install CLI and skills (if not already installed)
+
+Install `projectz-worker`, `projectz-reviewer`, `projectz-onboard`, and all five portable `projectz-*` skills from GitHub Releases without cloning `projectz`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash
+```
+
+Once installed on `PATH`, you can run `projectz-onboard <subcommand>` directly in place of `bash "$skill_dir/onboard-helper.sh" <subcommand>`. When working from a local `projectz` checkout without the release installer, set `skill_dir` to the directory containing this skill before running helper commands:
 
 ```sh
 skill_dir="$(cd "$(dirname "<path-to-this-skill>/SKILL.md")" && pwd)"

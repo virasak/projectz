@@ -2,7 +2,13 @@
 
 This runbook shows how to register a repository (GitHub, GitLab, Gitea, or Forgejo) on a live Agent PM Control Plane deployment (for example `https://projectz.virasak.com`), provision isolated actor tokens for coding and review agents, seed initial work items through `ProjectCoordinatorDO`, and verify both REST API and Remote MCP (`/mcp`) access.
 
-> **Automated onboarding skill:** For an interactive, idempotent agent workflow covering repo inspection, secret-safe actor/token wiring (`~/.config/projectz/<slug>-tokens.json` at `0600`), tailored `.agent/` rules generation, harness setup, and `/mcp` verification, invoke `/projectz-onboard` ([skills/projectz-onboard/SKILL.md](../skills/projectz-onboard/SKILL.md)) backed by [`skills/projectz-onboard/onboard-helper.sh`](../skills/projectz-onboard/onboard-helper.sh). The steps below remain the manual REST/curl reference.
+> **Quick install & automated onboarding skill:** Install `projectz-onboard`, `projectz-worker`, `projectz-reviewer`, and all five portable `projectz-*` skills without cloning this repo:
+>
+> ```bash
+> curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash
+> ```
+>
+> Then invoke `/projectz-onboard` ([skills/projectz-onboard/SKILL.md](../skills/projectz-onboard/SKILL.md)) backed by `projectz-onboard` (or [`skills/projectz-onboard/onboard-helper.sh`](../skills/projectz-onboard/onboard-helper.sh) in a local checkout) for an interactive, idempotent workflow covering repo inspection, secret-safe actor/token wiring (`~/.config/projectz/<slug>-tokens.json` at `0600`), tailored `.agent/` rules generation, harness setup, and `/mcp` verification. The steps below remain the manual REST/curl reference.
 
 For initial local setup and production deployment, see [Getting started](getting-started.md). For annotated Web UI walkthroughs and error recovery tables, open the [Visual user manual](manual/index.html). For shared terminology and error recovery rules, see [Glossary of terms](glossary.md).
 
@@ -265,8 +271,13 @@ Always create work items through `POST /api/v1/projects/${PROJECT_ID}/work-items
 Configure three separate MCP server entries (`projectz-triage`, `projectz-builder`, and `projectz-reviewer`) pointing to the same `${PM_BASE_URL}/mcp` URL, each with its own role Bearer token stored in `~/.config/projectz/${PROJECT_SLUG}-tokens.json`, and link the five `skills/projectz-*` skills:
 
 ```bash
-bash skills/projectz-onboard/onboard-helper.sh link-skills --harness all
-bash skills/projectz-onboard/onboard-helper.sh configure-mcp --harness all --slug "${PROJECT_SLUG}"
+# Installed via GitHub Releases (install.sh already links skills for --harness all)
+projectz-onboard link-skills --harness all
+projectz-onboard configure-mcp --harness all --slug "${PROJECT_SLUG}"
+
+# Contributor fallback from a local projectz repo checkout:
+# bash skills/projectz-onboard/onboard-helper.sh link-skills --harness all
+# bash skills/projectz-onboard/onboard-helper.sh configure-mcp --harness all --slug "${PROJECT_SLUG}"
 ```
 
 `configure-mcp` writes three per-role entries into `~/.gemini/config/mcp_config.json`, `~/.claude.json`, and `~/.codex/config.toml` (plus a `0600` `~/.config/projectz/${PROJECT_SLUG}-mcp.env` file for Codex `bearer_token_env_var` values). See [skills/projectz-onboard/SKILL.md](../skills/projectz-onboard/SKILL.md) for `--server-prefix` and per-harness options.
@@ -301,23 +312,27 @@ bash skills/projectz-onboard/onboard-helper.sh configure-mcp --harness all --slu
 
 When opening pull requests or merge requests against the onboarded repository, agents should use the `recommendedBranch` returned by `claim_task` (`feat/<item-key>` or `fix/<item-key>`, or a branch matching `work/<ITEM_KEY>-*`) and include `Work-Item: <ITEM_KEY>` in the PR/MR description so webhook events reconcile back to the work item.
 
-To run automated builder and reviewer daemons instead of manual MCP sessions, build `worker-client/` (`npm run build:worker`) and connect both tokens over `/ws/projects/:projectId/worker`:
+To run automated builder and reviewer daemons instead of manual MCP sessions, run the installed `projectz-worker` and `projectz-reviewer` binaries over `/ws/projects/:projectId/worker`:
 
 ```bash
-npx projectz-worker --url "${PM_BASE_URL}" --project "${PROJECT_ID}" --token "${BUILDER_TOKEN}" --worktree-dir ../worktrees
-npx projectz-reviewer --url "${PM_BASE_URL}" --project "${PROJECT_ID}" --token "${REVIEWER_TOKEN}" --focus code
+projectz-worker --url "${PM_BASE_URL}" --project "${PROJECT_ID}" --token "${BUILDER_TOKEN}" --worktree-dir ../worktrees
+projectz-reviewer --url "${PM_BASE_URL}" --project "${PROJECT_ID}" --token "${REVIEWER_TOKEN}" --focus code
 ```
+
+From a local `projectz` repository checkout, build first with `npm run build:worker` and run `npx projectz-worker ...` / `npx projectz-reviewer ...` (or `npm run worker -- ...` / `npm run reviewer -- ...`).
 
 ## Step 7. Verify board, DAG, and live Remote MCP
 
 Confirm the REST board columns, DAG edges, Remote MCP per-role connections (`projectz-triage`, `projectz-builder`, `projectz-reviewer`), and worker/review endpoints return matching state (with blocked items excluded from the ready queue). Run the automated multi-role `/mcp` smoke test across all configured harnesses:
 
 ```bash
-bash skills/projectz-onboard/onboard-helper.sh smoke-mcp \
+projectz-onboard smoke-mcp \
   --slug "${PROJECT_SLUG}" \
   --project-id "${PROJECT_ID}" \
   --harness all
 ```
+
+(Or `bash skills/projectz-onboard/onboard-helper.sh smoke-mcp ...` from a local checkout.)
 
 Or check each role and REST endpoint manually:
 

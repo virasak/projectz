@@ -252,37 +252,41 @@ A standard agent execution loop uses these MCP tools in order.
 
 ## Run worker and reviewer daemons
 
-Instead of polling `/mcp` manually, you can run the standalone builder and reviewer daemons (`worker-client/`) against a project WebSocket stream (`/ws/projects/:projectId/worker`).
+Instead of polling `/mcp` manually, you can run the standalone builder and reviewer daemons against a project WebSocket stream (`/ws/projects/:projectId/worker`).
 
-1. Build both CLI bundles into `worker-client/dist/`.
+1. Install the prebuilt CLI daemons (`projectz-worker`, `projectz-reviewer`, `projectz-onboard`) and all five portable skills from GitHub Releases (requires Node.js 22+, `curl`, `tar`, and `sha256sum` or `shasum`):
 
    ```bash
-   npm run build:worker
+   curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash
    ```
 
-2. Start a builder daemon and a separate reviewer daemon against your local server (`DEV_BYPASS_AUTH=true` accepts `--dev-actor-id`; production requires `--token`).
+   Pass `--version <vX.Y.Z>`, `--harness <antigravity|claude|codex|all|none>`, `--bin-dir <dir>`, `--install-dir <dir>`, or `--uninstall` after `bash -s --` to customize installation.
+
+2. Start a builder daemon and a separate reviewer daemon against your server (`DEV_BYPASS_AUTH=true` accepts `--dev-actor-id`; production requires `--token`):
 
    ```bash
    # Builder daemon using isolated per-ticket git worktrees
-   npm run worker -- \
+   projectz-worker \
      --url http://localhost:8787 \
      --project CORE \
      --dev-actor-id builder-alpha \
      --worktree-dir ../projectz-worktrees
 
    # Separate post-submit reviewer daemon watching code focus
-   npm run reviewer -- \
+   projectz-reviewer \
      --url http://localhost:8787 \
      --project CORE \
      --dev-actor-id reviewer-omega \
      --focus code
    ```
 
-3. Use `--advisory` on a reviewer daemon for non-blocking checks (such as `security` or `docs` advisory runs), `--dry-run` to preview eligible items without claiming leases, and `--once` to execute a single task and exit. Live builder and reviewer status appears in the workspace header badge and **Telemetry** tab.
+   > **Contributor fallback (local repo checkout):** Run `npm run build:worker`, then launch via `npm run worker -- ...` and `npm run reviewer -- ...`.
+
+3. Use `--advisory` on a reviewer daemon for non-blocking checks (such as `security` or `docs` advisory runs), `--dry-run` to preview eligible items without claiming leases, `--once` to execute a single task and exit, and `--version` to print the installed release version. Live builder and reviewer status appears in the workspace header badge and **Telemetry** tab.
 
 ## Install portable skills
 
-To run the five `projectz` workflow skills (`projectz-onboard`, `projectz-pm`, `projectz-worker`, `projectz-review-gate`, and `projectz-upload-screenshot`) in Antigravity, Claude Code, Codex, or Pi, run `bash skills/projectz-onboard/onboard-helper.sh link-skills --harness all` (or symlink `skills/projectz-*` into your harness skills directory) and use `/projectz-onboard` (or copy [templates/orchestrate.md](../templates/orchestrate.md) to `.agent/orchestrate.md`) in your target repository.
+The one-line GitHub Release installer above extracts all five `projectz` workflow skills (`projectz-onboard`, `projectz-pm`, `projectz-worker`, `projectz-review-gate`, and `projectz-upload-screenshot`) into `~/.local/share/projectz/skills/` and links them into Antigravity, Claude Code, and Codex automatically. You can re-link skills anytime with `projectz-onboard link-skills --harness all` (or, from a local `projectz` repo checkout, `bash skills/projectz-onboard/onboard-helper.sh link-skills --harness all`), then run `/projectz-onboard` (or copy [templates/orchestrate.md](../templates/orchestrate.md) to `.agent/orchestrate.md`) in your target repository.
 
 ## Connect a VCS provider and deploy to Cloudflare Workers
 

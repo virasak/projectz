@@ -4,6 +4,7 @@
     "ignoreUnknown": true,
     "includes": [
       "**",
+      "!dist",
       "!web/dist",
       "!worker-client/dist",
       "!docs/manual",

@@ -10,6 +10,8 @@ export {
 export {
   buildDefaultClientId,
   CLIENT_ID_REGEX,
+  type DetectSkillPathOptions,
+  detectSkillPath,
   formatUsage,
   type ParsedWorkerCliResult,
   parseWorkerCliArgs,

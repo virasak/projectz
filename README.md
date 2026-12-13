@@ -85,35 +85,65 @@ Coding agents connect over Streamable HTTP at `/mcp` with an `Authorization: Bea
 
 This repository ships five portable skills under `skills/` plus a target repository rules template at [templates/orchestrate.md](templates/orchestrate.md).
 
-- `skills/projectz-onboard` (guided repository onboarding, secret-safe actor/token wiring, per-role MCP server configuration via `onboard-helper.sh configure-mcp`, `.agent/` rule generation, harness linking, and multi-role `/mcp` smoke testing via `smoke-mcp`)
+- `skills/projectz-onboard` (guided repository onboarding, secret-safe actor/token wiring, per-role MCP server configuration via `projectz-onboard configure-mcp` / `onboard-helper.sh`, `.agent/` rule generation, harness linking, and multi-role `/mcp` smoke testing via `smoke-mcp`)
 - `skills/projectz-pm` (`get_boot_report`, `search_work_items`, `create_work_item`, `update_work_item`, `poll_lane_events`, `send_role_message`)
 - `skills/projectz-worker` (`claim_task`, `get_task_context`, `save_checkpoint`, `pause_for_external`, `submit_for_review`)
 - `skills/projectz-review-gate` (`list_review_tasks`, `get_task_context`, SHA-bound delta review, `submit_review_verdict`)
 - `skills/projectz-upload-screenshot` (uploads synthetic single or before/after UI images to `POST /api/v1/work-items/:id/media`, served publicly under `/media/*` with permanent retention)
 
-Link the `skills/projectz-*` folders into your agent harness skill directory (for example `~/.claude/skills/`, `~/.codex/skills/`, or `~/.gemini/config/skills/`), or run `bash skills/projectz-onboard/onboard-helper.sh link-skills --harness all`.
+### Quick install (GitHub Releases)
+
+Install `projectz-worker`, `projectz-reviewer`, `projectz-onboard`, and all five portable `projectz-*` skills without cloning this repository (requires Node.js 22+, `curl`, `tar`, and `sha256sum` or `shasum`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash
+```
+
+The installer verifies `SHA256SUMS.txt`, extracts atomically into `~/.local/share/projectz`, symlinks `projectz-worker`, `projectz-reviewer`, and `projectz-onboard` into `~/.local/bin`, and links all five skills into Antigravity, Claude Code, and Codex. Pass flags after `bash -s --` to customize (`--version <vX.Y.Z>`, `--harness <antigravity|claude|codex|all|none>`, `--bin-dir <dir>`, `--install-dir <dir>`, or `--uninstall`).
+
+For local-repo contributors, you can instead link directly from a checkout: `bash skills/projectz-onboard/onboard-helper.sh link-skills --harness all`.
 
 ## Worker client
 
 The standalone CLI worker daemon (`worker-client/`) connects to a project over WebSocket for instant push delivery of ready builder tickets or `in_review` review tasks, manages atomic task or review leases, and spawns headless coding agents inside isolated git worktrees.
 
-### Building and running
+### Installing and running
+
+Install the prebuilt CLI daemons and skills from GitHub Releases:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash
+
+# Verify installed CLI versions
+projectz-worker --version
+projectz-reviewer --version
+projectz-onboard --version
+
+# Connect a builder daemon to a project with a builder actor token
+projectz-worker --url https://projectz.virasak.com --project CORE --token <BUILDER_TOKEN>
+
+# Connect a reviewer daemon (defaults to --role reviewer --focus code)
+projectz-reviewer --url https://projectz.virasak.com --project CORE --token <REVIEWER_TOKEN> --focus code
+```
+
+To remove installed binaries and managed skill symlinks later (without touching `~/.config/projectz/` tokens), run:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash -s -- --uninstall
+```
+
+#### Local repository build (contributors)
 
 ```bash
 # Build the worker and reviewer CLI bundles into worker-client/dist/
 npm run build:worker
 
-# Connect a builder daemon to a project with a builder actor token
+# Package a release tarball + SHA256SUMS.txt into dist/
+npm run package:cli
+
+# Run directly from a local checkout
 npm run worker -- --url https://projectz.virasak.com --project CORE --token <BUILDER_TOKEN>
-
-# Or run the linked builder binary directly
-npx projectz-worker --url https://projectz.virasak.com --project CORE --token <BUILDER_TOKEN>
-
-# Connect a reviewer daemon (defaults to --role reviewer --focus code)
 npm run reviewer -- --url https://projectz.virasak.com --project CORE --token <REVIEWER_TOKEN> --focus code
-
-# Or run the linked reviewer binary directly
-npx projectz-reviewer --url https://projectz.virasak.com --project CORE --token <REVIEWER_TOKEN> --focus code
 ```
 
 For local `DEV_BYPASS_AUTH=true` development, pass `--dev-actor-id <actorId>` instead of `--token`. Every connection option can also be supplied via `PROJECTZ_*` environment variables (`PROJECTZ_URL`, `PROJECTZ_PROJECT`, `PROJECTZ_TOKEN`, `PROJECTZ_LANE`, `PROJECTZ_RUNTIME`, `PROJECTZ_CONCURRENCY`, `PROJECTZ_ROLE`, `PROJECTZ_REVIEW_FOCUS`, `PROJECTZ_REVIEW_ADVISORY`, and `PROJECTZ_BASE_BRANCH`).
@@ -344,6 +374,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 | `npm run dev` | Runs `wrangler dev` locally |
 | `npm run build:web` | Builds the React SPA into `web/dist` |
 | `npm run build:worker` | Builds both CLI bundles (`worker-client/dist/cli.js` and `worker-client/dist/reviewer-cli.js`) |
+| `npm run package:cli` | Packages `dist/projectz-cli-<version>.tar.gz` and `dist/SHA256SUMS.txt` |
 | `npm run worker` | Runs the compiled `projectz-worker` CLI (`npm run worker -- ...`) |
 | `npm run reviewer` | Runs the compiled `projectz-reviewer` CLI (`npm run reviewer -- ...`) |
 | `npm run cf-typegen` | Regenerates `worker-configuration.d.ts` from `wrangler.jsonc` |
@@ -357,7 +388,9 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 
 ```text
 .
-├── .github/workflows/ci.yml
+├── .github/workflows/
+│   ├── ci.yml
+│   └── release-cli.yml
 ├── AGENTS.md                   Project verification gate and architecture invariants
 ├── biome.json                  Biome formatter and lint configuration
 ├── docs/
@@ -371,6 +404,9 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── 0002_agent_skills_workflow.sql
 │   ├── 0003_project_vcs_providers.sql
 │   └── 0004_multi_git_providers.sql
+├── scripts/
+│   ├── install.sh              GitHub Release installer and uninstaller for CLI daemons and skills
+│   └── package-cli.sh          Builds release tarball and SHA256SUMS.txt
 ├── skills/
 │   ├── projectz-onboard/
 │   ├── projectz-pm/
