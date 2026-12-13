@@ -257,7 +257,35 @@ describe("worker-client config", () => {
       expect(result.config.agentArgs).toEqual(["--verbose", "--max-turns=10"]);
       expect(result.config.once).toBe(true);
       expect(result.config.dryRun).toBe(true);
+      expect(result.config.mcpServer).toBe("projectz-builder");
       expect(result.config.clientId).toMatch(/^[a-zA-Z0-9._:-]{2,80}$/);
+    }
+  });
+
+  it("sets role-specific default mcpServer and allows --mcp-server / PROJECTZ_MCP_SERVER overrides", () => {
+    const cliOverride = parseWorkerCliArgs(
+      [
+        "--url",
+        "https://projectz.example.com",
+        "--project",
+        "PROJ",
+        "--mcp-server",
+        "custom-builder-mcp",
+      ],
+      { PROJECTZ_MCP_SERVER: "env-ignored-mcp" }
+    );
+    expect(cliOverride.help).toBe(false);
+    if (!cliOverride.help) {
+      expect(cliOverride.config.mcpServer).toBe("custom-builder-mcp");
+    }
+
+    const envOverride = parseWorkerCliArgs(
+      ["--url", "https://projectz.example.com", "--project", "PROJ", "--role", "reviewer"],
+      { PROJECTZ_MCP_SERVER: "custom-reviewer-mcp" }
+    );
+    expect(envOverride.help).toBe(false);
+    if (!envOverride.help) {
+      expect(envOverride.config.mcpServer).toBe("custom-reviewer-mcp");
     }
   });
 
@@ -343,6 +371,7 @@ describe("worker-client config", () => {
     if (!reviewerDefaults.help) {
       expect(reviewerDefaults.config.role).toBe("reviewer");
       expect(reviewerDefaults.config.skill).toBe("projectz-review-gate");
+      expect(reviewerDefaults.config.mcpServer).toBe("projectz-reviewer");
       expect(reviewerDefaults.config.skillPath).toBe(
         path.join(repoRoot, "skills/projectz-review-gate/SKILL.md")
       );
@@ -446,6 +475,8 @@ describe("worker-client prompt and command builders", () => {
     });
 
     expect(preClaimed).toContain("/projectz-worker");
+    expect(preClaimed).toContain("MCP server: projectz-builder");
+    expect(preClaimed).toContain('using the "projectz-builder" MCP server');
     expect(preClaimed).toContain("fencingToken: 7");
     expect(preClaimed).toContain("recommendedBranch: fix/proj-42");
     expect(preClaimed).toContain("Do NOT call claim_task again");
@@ -601,6 +632,7 @@ describe("worker-client prompt and command builders", () => {
     const prompt = buildReviewerAgentPrompt({
       skill: "projectz-review-gate",
       skillPath: "/repo/skills/projectz-review-gate/SKILL.md",
+      mcpServer: "acme-reviewer",
       url: "https://projectz.example.com",
       mcpUrl: "https://projectz.example.com/mcp",
       projectId: "proj_1",
@@ -614,6 +646,8 @@ describe("worker-client prompt and command builders", () => {
     });
 
     expect(prompt).toContain("/projectz-review-gate");
+    expect(prompt).toContain("MCP server: acme-reviewer");
+    expect(prompt).toContain('using the "acme-reviewer" MCP server');
     expect(prompt).toContain("focus: security");
     expect(prompt).toContain("isAdvisory: true");
     expect(prompt).toContain(`reviewedSha: ${ticket.headSha}`);
@@ -633,7 +667,7 @@ describe("worker-client prompt and command builders", () => {
         agentBin: undefined,
         agentArgs: [],
         customCmd:
-          "node ./rev.mjs --rev {reviewedSha} --base {baseSha} --frozen {frozenDefaultSha} --focus {reviewFocus}",
+          "node ./rev.mjs --rev {reviewedSha} --base {baseSha} --frozen {frozenDefaultSha} --focus {reviewFocus} --mcp {mcpServer}",
         model: undefined,
         effort: undefined,
       },
@@ -645,6 +679,7 @@ describe("worker-client prompt and command builders", () => {
         projectKey: "PROJ",
         branch: ticket.branchName ?? "",
         repoDir: "/tmp/rev-wt",
+        mcpServer: "acme-reviewer",
         fencingToken: null,
         reviewedSha: ticket.headSha,
         baseSha: "1234567890abcdef1234567890abcdef12345678",
@@ -665,6 +700,8 @@ describe("worker-client prompt and command builders", () => {
         "fedcba0987654321fedcba0987654321fedcba09",
         "--focus",
         "security",
+        "--mcp",
+        "acme-reviewer",
       ],
     });
   });
@@ -2349,6 +2386,7 @@ describe("real child process spawn and git worktree preparation", () => {
       "const payload = {",
       "  url: process.env.PROJECTZ_URL,",
       "  mcpUrl: process.env.PROJECTZ_MCP_URL,",
+      "  mcpServer: process.env.PROJECTZ_MCP_SERVER,",
       "  projectId: process.env.PROJECTZ_PROJECT_ID,",
       "  projectKey: process.env.PROJECTZ_PROJECT_KEY,",
       "  workItemId: process.env.PROJECTZ_WORK_ITEM_ID,",
@@ -2411,6 +2449,7 @@ describe("real child process spawn and git worktree preparation", () => {
       const envPayload = z.record(z.string(), z.string()).parse(JSON.parse(stdoutLine));
       expect(envPayload.url).toBe("https://projectz.example.com");
       expect(envPayload.mcpUrl).toBe("https://projectz.example.com/mcp");
+      expect(envPayload.mcpServer).toBe("projectz-builder");
       expect(envPayload.projectId).toBe("proj_real");
       expect(envPayload.projectKey).toBe("PROJ");
       expect(envPayload.workItemId).toBe("wi_real_1");

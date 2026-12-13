@@ -66,6 +66,7 @@ export const WorkerClientConfigSchema = z
     effort: z.string().trim().min(1).optional(),
     skill: z.string().trim().min(1).optional(),
     skillPath: z.string().trim().min(1).optional(),
+    mcpServer: z.string().trim().min(1).max(120).optional(),
     repoDir: z
       .string()
       .trim()
@@ -98,6 +99,8 @@ export const WorkerClientConfigSchema = z
   .transform((value) => {
     const resolvedSkill =
       value.skill ?? (value.role === "reviewer" ? "projectz-review-gate" : "projectz-worker");
+    const resolvedMcpServer =
+      value.mcpServer ?? (value.role === "reviewer" ? "projectz-reviewer" : "projectz-builder");
     const resolvedHostname = value.hostname ?? (os.hostname().trim() || "localhost");
     const resolvedName = value.name ?? resolvedHostname;
     const resolvedClientId =
@@ -109,6 +112,7 @@ export const WorkerClientConfigSchema = z
     return {
       ...value,
       skill: resolvedSkill,
+      mcpServer: resolvedMcpServer,
       hostname: resolvedHostname,
       name: resolvedName,
       clientId: resolvedClientId,
@@ -148,6 +152,7 @@ export function formatUsage(): string {
     "  --effort <effort>          Effort level passed to agy runtime (env: PROJECTZ_EFFORT)",
     "  --skill <name>             Skill slash command (default: projectz-worker or projectz-review-gate)",
     "  --skill-path <path>        Explicit path to SKILL.md",
+    "  --mcp-server <name>        Role MCP server name (default: projectz-builder or projectz-reviewer, env: PROJECTZ_MCP_SERVER)",
     "  --repo-dir <path>          Target repository directory (default: cwd)",
     "  --worktree-dir <path>      Base directory for per-ticket git worktrees",
     "  --concurrency <1..16>      Max concurrent agent runs (default: 1)",
@@ -211,6 +216,7 @@ export function parseWorkerCliArgs(
     effort: nonEmpty(env.PROJECTZ_EFFORT),
     skill: nonEmpty(env.PROJECTZ_SKILL),
     skillPath: nonEmpty(env.PROJECTZ_SKILL_PATH),
+    mcpServer: nonEmpty(env.PROJECTZ_MCP_SERVER),
     repoDir: nonEmpty(env.PROJECTZ_REPO_DIR),
     worktreeDir: nonEmpty(env.PROJECTZ_WORKTREE_DIR),
     claimMode: nonEmpty(env.PROJECTZ_CLAIM_MODE),
@@ -331,6 +337,9 @@ export function parseWorkerCliArgs(
         break;
       case "--skill-path":
         raw.skillPath = readValue();
+        break;
+      case "--mcp-server":
+        raw.mcpServer = readValue();
         break;
       case "--repo-dir":
         raw.repoDir = readValue();

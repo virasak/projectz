@@ -9,7 +9,7 @@ description: >
 
 # Projectz PM
 
-Read the target repo's `.agent/orchestrate.md` (or contributor guide) first. This skill defines how a PM session operates against `projectz` over Streamable HTTP MCP (`/mcp`).
+Read the target repo's `.agent/orchestrate.md` (or contributor guide) first. This skill defines how a PM session operates against `projectz` over Streamable HTTP MCP (`/mcp`) using the `projectz-triage` MCP server (or the triage MCP server named in `.agent/orchestrate.md`, authenticated with a `triage_agent` token). Never use `projectz-builder` or `projectz-reviewer` for PM triage operations.
 
 ```
 boot (get_boot_report) -> settle with user -> search -> create/update work item -> dispatch worker -> monitor poll_lane_events

@@ -41,6 +41,7 @@ Wait for the user to confirm the proposed project metadata, lanes, and `trustBou
    ```
 
 2. **Attach or create the project:**
+   - When `devMode=false`, pass `Authorization: Bearer <admin-token>` (from `PM_ADMIN_TOKEN` or `~/.config/projectz/admin-token.json`, never printed to stdout/stderr) on `GET`/`POST`/`PATCH`/`PUT` setup calls below.
    - **Attach to an existing project:** List projects via `GET ${PM_BASE_URL}/api/v1/projects` and record `PROJECT_ID` and `PROJECT_KEY`.
    - **Create a new project:** Call `POST ${PM_BASE_URL}/api/v1/projects` with `key`, `name`, `description`, confirmed `trustBoundaryGlobs`, and `defaultBudget` (`maxAttempts: 3`, `maxFixRounds: 3`, `maxAgentTurns: 100`, `maxCostUsd: 5.0`), and record `project.id`.
    - If the instance is brand new with `devMode=false` and has no human admin token yet, follow Step 1 of `docs/onboarding-project.md` to bootstrap `human-admin` in D1 once.
@@ -99,7 +100,7 @@ Create or update both files in the target repository based on the confirmed Phas
    - Confirmed lanes, directory mappings, and labels.
    - Worktree isolation rules, branch naming (`feat/<slug>`, `fix/<slug>`, `chore/<slug>`), and PR/MR body linking (`Work-Item: <ITEM_KEY>`).
    - Ordered `Read before work` docs from `origin/<default>`.
-   - Actor separation summary (`triage_agent` with `projectz-pm`, `builder_agent` with `projectz-worker`, `reviewer_agent` with `projectz-review-gate`), default PM `roleId` (e.g. `pm-product`), and max concurrent workers per lane.
+   - Actor separation summary (`triage_agent` with `projectz-pm` on MCP server `<prefix>-triage`, `builder_agent` with `projectz-worker` on `<prefix>-builder`, `reviewer_agent` with `projectz-review-gate` on `<prefix>-reviewer`, defaulting to `projectz-triage`, `projectz-builder`, `projectz-reviewer`), default PM `roleId` (e.g. `pm-product`), and max concurrent workers per lane.
    - Exact verification commands for the target repo (`lint`, `typecheck`, `test`, `build`, etc.).
    - Review config pointing to `.agent/review-checklist.md`, required/advisory focuses, and `projectz-upload-screenshot` instructions for UI work.
 
@@ -113,47 +114,75 @@ Create or update both files in the target repository based on the confirmed Phas
    bash "$skill_dir/onboard-helper.sh" link-skills --harness all
    ```
 
-2. **Configure Streamable HTTP `/mcp`** in the user's harness using the builder (or triage/reviewer) token from `~/.config/projectz/<slug>-tokens.json` (never commit tokens into repo config):
+2. **Configure per-role Streamable HTTP `/mcp` servers** so each role uses its own MCP server entry pointing to the same `${PM_BASE_URL}/mcp` URL with its distinct scoped Bearer token from `~/.config/projectz/<slug>-tokens.json` (never commit tokens into repo config, and never share one token across roles):
+
+   ```sh
+   bash "$skill_dir/onboard-helper.sh" configure-mcp --harness all --slug "$PROJECT_SLUG"
+   ```
+
+   Pass `--harness antigravity`, `claude`, or `codex` to target a single harness, and optionally `--server-prefix "$PROJECT_SLUG"` when onboarding multiple separate control-plane instances on one machine (defaults to `projectz-triage`, `projectz-builder`, and `projectz-reviewer`, and removes any stale single-token `projectz` entry pointing at the same URL unless `--keep-legacy` is set).
+
+   Manual reference layout per harness:
 
    - **Antigravity** (skills in `~/.gemini/config/skills/` or workspace `.agents/skills.json`):
-     Add a Streamable HTTP server entry in `~/.gemini/config/mcp_config.json`:
+     Three entries in `~/.gemini/config/mcp_config.json` (`0600`):
      ```json
      {
        "mcpServers": {
-         "projectz": {
+         "projectz-triage": {
            "url": "<PM_BASE_URL>/mcp",
            "headers": {
-             "Authorization": "Bearer <TOKEN>"
+             "Authorization": "Bearer <TRIAGE_TOKEN>"
+           }
+         },
+         "projectz-builder": {
+           "url": "<PM_BASE_URL>/mcp",
+           "headers": {
+             "Authorization": "Bearer <BUILDER_TOKEN>"
+           }
+         },
+         "projectz-reviewer": {
+           "url": "<PM_BASE_URL>/mcp",
+           "headers": {
+             "Authorization": "Bearer <REVIEWER_TOKEN>"
            }
          }
        }
      }
      ```
    - **Claude Code** (skills in `~/.claude/skills/`):
-     Register via CLI or `~/.claude.json` (`"type": "http"`):
+     Register all three role servers in `~/.claude.json` (`"type": "http"`) or via CLI:
      ```sh
-     claude mcp add --transport http projectz "<PM_BASE_URL>/mcp" \
-       --header "Authorization: Bearer <TOKEN>"
+     claude mcp add --transport http projectz-triage "<PM_BASE_URL>/mcp" --header "Authorization: Bearer <TRIAGE_TOKEN>"
+     claude mcp add --transport http projectz-builder "<PM_BASE_URL>/mcp" --header "Authorization: Bearer <BUILDER_TOKEN>"
+     claude mcp add --transport http projectz-reviewer "<PM_BASE_URL>/mcp" --header "Authorization: Bearer <REVIEWER_TOKEN>"
      ```
    - **Codex** (skills in `~/.codex/skills/`):
-     Register via CLI or `~/.codex/config.toml` (`[mcp_servers.projectz]`):
+     `configure-mcp` writes three `[mcp_servers.projectz-*]` sections in `~/.codex/config.toml` and exports `PROJECTZ_TRIAGE_TOKEN`, `PROJECTZ_BUILDER_TOKEN`, and `PROJECTZ_REVIEWER_TOKEN` into `~/.config/projectz/<slug>-mcp.env` (`0600`). Source that file in your shell before running Codex:
      ```sh
-     codex mcp add projectz --url "<PM_BASE_URL>/mcp" \
-       --bearer-token-env-var PROJECTZ_TOKEN
+     source ~/.config/projectz/<slug>-mcp.env
      ```
      ```toml
-     [mcp_servers.projectz]
+     [mcp_servers.projectz-triage]
      url = "<PM_BASE_URL>/mcp"
-     bearer_token_env_var = "PROJECTZ_TOKEN"
-     ```
-   - **Pi and other MCP clients:** Point the client at `<PM_BASE_URL>/mcp` using Streamable HTTP transport (`Accept: application/json, text/event-stream`, `MCP-Protocol-Version: 2025-03-26`, and `Authorization: Bearer <TOKEN>` loaded from `~/.config/projectz/<slug>-tokens.json`), and load the `skills/projectz-*` skill directories.
+     bearer_token_env_var = "PROJECTZ_TRIAGE_TOKEN"
 
-3. **Run the live `/mcp` smoke test** (`initialize` + `list_ready_tasks`, reading the token directly from the `0600` token file without printing secrets):
+     [mcp_servers.projectz-builder]
+     url = "<PM_BASE_URL>/mcp"
+     bearer_token_env_var = "PROJECTZ_BUILDER_TOKEN"
+
+     [mcp_servers.projectz-reviewer]
+     url = "<PM_BASE_URL>/mcp"
+     bearer_token_env_var = "PROJECTZ_REVIEWER_TOKEN"
+     ```
+   - **Pi and other MCP clients:** Configure three separate MCP server entries (`projectz-triage`, `projectz-builder`, `projectz-reviewer`) pointing at `<PM_BASE_URL>/mcp` using Streamable HTTP transport (`Accept: application/json, text/event-stream`, `MCP-Protocol-Version: 2025-03-26`) with each role's distinct `Authorization: Bearer <TOKEN>` from `~/.config/projectz/<slug>-tokens.json`, and load the `skills/projectz-*` skill directories.
+
+3. **Run the live multi-role `/mcp` smoke test** (verifies `/api/v1/me` role & scopes, distinct actor IDs, `initialize`, and role-appropriate `tools/call` across all configured role servers without printing secrets):
 
    ```sh
-   bash "$skill_dir/onboard-helper.sh" smoke-mcp --slug "$PROJECT_SLUG" --project-id "$PROJECT_ID"
+   bash "$skill_dir/onboard-helper.sh" smoke-mcp --slug "$PROJECT_SLUG" --project-id "$PROJECT_ID" --harness all
    ```
 
-   For local `DEV_BYPASS_AUTH=true` instances without token files, pass `--url "$PM_BASE_URL" --project-id "$PROJECT_ID" --dev-bypass`.
+   Omit `--harness` to verify the tokens in `~/.config/projectz/<slug>-tokens.json` directly, or pass `--harness antigravity|claude|codex` for a single harness. For local `DEV_BYPASS_AUTH=true` instances without token files, pass `--url "$PM_BASE_URL" --project-id "$PROJECT_ID" --dev-bypass`.
 
-   Once `/mcp` is connected in the harness session, verify `list_ready_tasks` (and `get_boot_report` for PM sessions) responds cleanly before handing off to `projectz-pm`, `projectz-worker`, or `projectz-review-gate`.
+   Once `/mcp` is connected in the harness session, verify `list_ready_tasks` (via `projectz-builder` or `projectz-triage`), `get_boot_report` (via `projectz-triage` for PM sessions), and `list_review_tasks` (via `projectz-reviewer` for review sessions) respond cleanly before handing off to `projectz-pm`, `projectz-worker`, or `projectz-review-gate`.

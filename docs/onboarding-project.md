@@ -207,6 +207,8 @@ jq -n \
 chmod 600 ~/.config/projectz/${PROJECT_SLUG}-tokens.json
 
 export BUILDER_TOKEN=$(jq -er ".actors[\"${PROJECT_SLUG}-builder\"].token" ~/.config/projectz/${PROJECT_SLUG}-tokens.json)
+export REVIEWER_TOKEN=$(jq -er ".actors[\"${PROJECT_SLUG}-reviewer\"].token" ~/.config/projectz/${PROJECT_SLUG}-tokens.json)
+export TRIAGE_TOKEN=$(jq -er ".actors[\"${PROJECT_SLUG}-triage\"].token" ~/.config/projectz/${PROJECT_SLUG}-tokens.json)
 ```
 
 ## Step 5. Seed initial work items via the REST API
@@ -260,16 +262,37 @@ Always create work items through `POST /api/v1/projects/${PROJECT_ID}/work-items
 
 ## Step 6. Connect coding agents over Remote MCP or worker daemons
 
-Point your coding agent's MCP client at `${PM_BASE_URL}/mcp` with the builder Bearer token stored in `~/.config/projectz/${PROJECT_SLUG}-tokens.json`, and link the five `skills/projectz-*` skills via `bash skills/projectz-onboard/onboard-helper.sh link-skills --harness all` (supports Antigravity, Claude Code, and Codex; see [skills/projectz-onboard/SKILL.md](../skills/projectz-onboard/SKILL.md) for harness-specific MCP config snippets).
+Configure three separate MCP server entries (`projectz-triage`, `projectz-builder`, and `projectz-reviewer`) pointing to the same `${PM_BASE_URL}/mcp` URL, each with its own role Bearer token stored in `~/.config/projectz/${PROJECT_SLUG}-tokens.json`, and link the five `skills/projectz-*` skills:
+
+```bash
+bash skills/projectz-onboard/onboard-helper.sh link-skills --harness all
+bash skills/projectz-onboard/onboard-helper.sh configure-mcp --harness all --slug "${PROJECT_SLUG}"
+```
+
+`configure-mcp` writes three per-role entries into `~/.gemini/config/mcp_config.json`, `~/.claude.json`, and `~/.codex/config.toml` (plus a `0600` `~/.config/projectz/${PROJECT_SLUG}-mcp.env` file for Codex `bearer_token_env_var` values). See [skills/projectz-onboard/SKILL.md](../skills/projectz-onboard/SKILL.md) for `--server-prefix` and per-harness options.
 
 ```json
 {
   "mcpServers": {
-    "projectz": {
+    "projectz-triage": {
+      "type": "http",
+      "url": "https://projectz.virasak.com/mcp",
+      "headers": {
+        "Authorization": "Bearer <TRIAGE_TOKEN>"
+      }
+    },
+    "projectz-builder": {
       "type": "http",
       "url": "https://projectz.virasak.com/mcp",
       "headers": {
         "Authorization": "Bearer <BUILDER_TOKEN>"
+      }
+    },
+    "projectz-reviewer": {
+      "type": "http",
+      "url": "https://projectz.virasak.com/mcp",
+      "headers": {
+        "Authorization": "Bearer <REVIEWER_TOKEN>"
       }
     }
   }
@@ -281,15 +304,22 @@ When opening pull requests or merge requests against the onboarded repository, a
 To run automated builder and reviewer daemons instead of manual MCP sessions, build `worker-client/` (`npm run build:worker`) and connect both tokens over `/ws/projects/:projectId/worker`:
 
 ```bash
-export REVIEWER_TOKEN=$(jq -er ".actors[\"${PROJECT_SLUG}-reviewer\"].token" ~/.config/projectz/${PROJECT_SLUG}-tokens.json)
-
 npx projectz-worker --url "${PM_BASE_URL}" --project "${PROJECT_ID}" --token "${BUILDER_TOKEN}" --worktree-dir ../worktrees
 npx projectz-reviewer --url "${PM_BASE_URL}" --project "${PROJECT_ID}" --token "${REVIEWER_TOKEN}" --focus code
 ```
 
 ## Step 7. Verify board, DAG, and live Remote MCP
 
-Confirm the REST board columns, DAG edges, Remote MCP `list_ready_tasks` tool, and worker/review endpoints return matching state (with blocked items excluded from the ready queue). You can also run the automated `/mcp` smoke test via `bash skills/projectz-onboard/onboard-helper.sh smoke-mcp --slug "${PROJECT_SLUG}" --project-id "${PROJECT_ID}"`.
+Confirm the REST board columns, DAG edges, Remote MCP per-role connections (`projectz-triage`, `projectz-builder`, `projectz-reviewer`), and worker/review endpoints return matching state (with blocked items excluded from the ready queue). Run the automated multi-role `/mcp` smoke test across all configured harnesses:
+
+```bash
+bash skills/projectz-onboard/onboard-helper.sh smoke-mcp \
+  --slug "${PROJECT_SLUG}" \
+  --project-id "${PROJECT_ID}" \
+  --harness all
+```
+
+Or check each role and REST endpoint manually:
 
 ```bash
 curl -fsS -H "Authorization: Bearer ${PM_ADMIN_TOKEN}" \
@@ -305,27 +335,36 @@ curl -fsS -H "Authorization: Bearer ${PM_ADMIN_TOKEN}" \
   | jq '{counts: .counts, workerCount: (.workers | length)}'
 
 curl -fsS -X POST "${PM_BASE_URL}/mcp" \
-  -H "Authorization: Bearer ${BUILDER_TOKEN}" \
+  -H "Authorization: Bearer ${TRIAGE_TOKEN}" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"onboard-verify","version":"0.1.0"}}}' \
   > /dev/null
 
 curl -fsS -X POST "${PM_BASE_URL}/mcp" \
-  -H "Authorization: Bearer ${BUILDER_TOKEN}" \
+  -H "Authorization: Bearer ${TRIAGE_TOKEN}" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
   -H "MCP-Protocol-Version: 2025-03-26" \
-  -d "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"list_ready_tasks\",\"arguments\":{\"projectId\":\"${PROJECT_ID}\"}}}" \
+  -d "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"get_boot_report\",\"arguments\":{\"projectId\":\"${PROJECT_ID}\",\"roleId\":\"pm-product\"}}}" \
   | sed -n 's/^data: //p' \
-  | jq '.result.structuredContent.items | map({id, itemKey, status, priority})'
+  | jq '.result.structuredContent.countsByStatus'
 
 curl -fsS -X POST "${PM_BASE_URL}/mcp" \
   -H "Authorization: Bearer ${BUILDER_TOKEN}" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
   -H "MCP-Protocol-Version: 2025-03-26" \
-  -d "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"list_review_tasks\",\"arguments\":{\"projectId\":\"${PROJECT_ID}\"}}}" \
+  -d "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"list_ready_tasks\",\"arguments\":{\"projectId\":\"${PROJECT_ID}\"}}}" \
+  | sed -n 's/^data: //p' \
+  | jq '.result.structuredContent.items | map({id, itemKey, status, priority})'
+
+curl -fsS -X POST "${PM_BASE_URL}/mcp" \
+  -H "Authorization: Bearer ${REVIEWER_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "MCP-Protocol-Version: 2025-03-26" \
+  -d "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"list_review_tasks\",\"arguments\":{\"projectId\":\"${PROJECT_ID}\"}}}" \
   | sed -n 's/^data: //p' \
   | jq '.result.structuredContent.items | length'
 ```
