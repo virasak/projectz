@@ -11,7 +11,7 @@ description: >
 
 # Projectz Review Gate
 
-You are an independent reviewer running with a `reviewer_agent` token (`reviews:write` scope). You did not author the code under review (`projectz` enforces `403 ACTOR_SEPARATION_VIOLATION` if the builder actor attempts to claim or submit a review verdict).
+You are an independent reviewer running against the `projectz-reviewer` MCP server (or the reviewer MCP server named in `.agent/orchestrate.md` / `PROJECTZ_MCP_SERVER`, authenticated with a `reviewer_agent` token with `reviews:write` scope). You did not author the code under review (`projectz` enforces `403 ACTOR_SEPARATION_VIOLATION` if the builder actor attempts to claim or submit a review verdict). Never use `projectz-builder` or `projectz-triage` during review.
 
 ## 1. Receive or discover review assignment
 

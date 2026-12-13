@@ -1,0 +1,884 @@
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { lstat, mkdtemp, readFile, readlink, rm, stat, writeFile } from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { afterEach, describe, expect, it } from "vitest";
+
+const execFileAsync = promisify(execFile);
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
+const HELPER_PATH = path.join(REPO_ROOT, "skills/projectz-onboard/onboard-helper.sh");
+
+interface MockActorRecord {
+  id: string;
+  displayName: string;
+  role: string;
+  scopes: string[];
+  token: string;
+}
+
+interface MockServerHandle {
+  baseUrl: string;
+  actorsByToken: Map<string, MockActorRecord>;
+  actorsById: Map<string, MockActorRecord>;
+  mcpCalls: Array<{
+    actorId: string | null;
+    method: string;
+    toolName?: string;
+    args?: Record<string, unknown>;
+  }>;
+  close: () => Promise<void>;
+}
+
+function readRequestBody(req: http.IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
+}
+
+async function startMockControlPlane(options?: {
+  devMode?: boolean;
+  sseMcp?: boolean;
+}): Promise<MockServerHandle> {
+  const devMode = options?.devMode ?? false;
+  const sseMcp = options?.sseMcp ?? true;
+  const actorsByToken = new Map<string, MockActorRecord>();
+  const actorsById = new Map<string, MockActorRecord>();
+  const mcpCalls: MockServerHandle["mcpCalls"] = [];
+  let tokenCounter = 0;
+
+  const adminToken = "apm_admin_secret_token_001";
+  const adminActor: MockActorRecord = {
+    id: "human-admin",
+    displayName: "Admin",
+    role: "human",
+    scopes: ["*"],
+    token: adminToken,
+  };
+  actorsByToken.set(adminToken, adminActor);
+  actorsById.set(adminActor.id, adminActor);
+
+  const server = http.createServer(async (req, res) => {
+    const url = req.url ?? "/";
+    const method = req.method ?? "GET";
+    const authHeader = req.headers.authorization;
+    const bearerMatch = typeof authHeader === "string" ? /^Bearer\s+(.+)$/i.exec(authHeader) : null;
+    const bearerToken = bearerMatch?.[1]?.trim() ?? null;
+    const actor = bearerToken ? (actorsByToken.get(bearerToken) ?? null) : null;
+
+    if (method === "GET" && url === "/api/v1/health") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, service: "agent-pm-control-plane" }));
+      return;
+    }
+
+    if (method === "GET" && url === "/api/v1/config") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ devMode }));
+      return;
+    }
+
+    if (method === "GET" && url === "/api/v1/me") {
+      if (!devMode && !actor) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: { code: "UNAUTHORIZED", message: "Invalid token" } }));
+        return;
+      }
+      const resolved = actor ?? {
+        id: "dev-human",
+        displayName: "Local Developer",
+        role: "human",
+        scopes: ["*"],
+      };
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ actor: resolved }));
+      return;
+    }
+
+    if (method === "POST" && url === "/api/v1/actors") {
+      if (!devMode && (!actor || actor.role !== "human")) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: { code: "UNAUTHORIZED", message: "Admin required" } }));
+        return;
+      }
+      const rawBody = await readRequestBody(req);
+      const parsed = JSON.parse(rawBody) as {
+        id: string;
+        displayName: string;
+        role: string;
+        scopes: string[];
+      };
+      if (actorsById.has(parsed.id)) {
+        res.writeHead(409, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: { code: "CONFLICT", message: "Actor exists" } }));
+        return;
+      }
+      tokenCounter += 1;
+      const mintedToken = `apm_minted_${parsed.role}_${tokenCounter}_secret`;
+      const created: MockActorRecord = {
+        id: parsed.id,
+        displayName: parsed.displayName,
+        role: parsed.role,
+        scopes: parsed.scopes,
+        token: mintedToken,
+      };
+      actorsById.set(created.id, created);
+      actorsByToken.set(mintedToken, created);
+      res.writeHead(201, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          actor: {
+            id: created.id,
+            displayName: created.displayName,
+            role: created.role,
+            scopes: created.scopes,
+          },
+          token: mintedToken,
+        })
+      );
+      return;
+    }
+
+    if (method === "POST" && url === "/mcp") {
+      if (!devMode && !actor) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: { code: "UNAUTHORIZED", message: "Invalid token" } }));
+        return;
+      }
+      const rawBody = await readRequestBody(req);
+      const rpc = JSON.parse(rawBody) as {
+        id: number;
+        method: string;
+        params?: { name?: string; arguments?: Record<string, unknown> };
+      };
+      mcpCalls.push({
+        actorId: actor?.id ?? null,
+        method: rpc.method,
+        toolName: rpc.params?.name,
+        args: rpc.params?.arguments,
+      });
+
+      let payload: Record<string, unknown>;
+      if (rpc.method === "initialize") {
+        payload = {
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result: {
+            protocolVersion: "2025-03-26",
+            capabilities: {},
+            serverInfo: { name: "agent-pm-control-plane", version: "0.1.0" },
+          },
+        };
+      } else if (rpc.method === "tools/call") {
+        const toolName = rpc.params?.name ?? "";
+        const scopes = new Set(actor?.scopes ?? ["*"]);
+        const allowed = scopes.has("*") || scopes.has("tasks:read");
+        if (!allowed) {
+          payload = {
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: {
+              isError: true,
+              content: [{ type: "text", text: "Forbidden: missing tasks:read" }],
+            },
+          };
+        } else if (toolName === "list_ready_tasks" || toolName === "list_review_tasks") {
+          const resultObj = { items: [] };
+          payload = {
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: {
+              content: [{ type: "text", text: JSON.stringify(resultObj) }],
+              structuredContent: resultObj,
+            },
+          };
+        } else {
+          payload = {
+            jsonrpc: "2.0",
+            id: rpc.id,
+            error: { code: -32601, message: `Unknown tool: ${toolName}` },
+          };
+        }
+      } else {
+        payload = {
+          jsonrpc: "2.0",
+          id: rpc.id,
+          error: { code: -32601, message: `Unknown method: ${rpc.method}` },
+        };
+      }
+
+      if (sseMcp) {
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream",
+          "Mcp-Session-Id": "sess-test-1",
+        });
+        res.end(`event: message\ndata: ${JSON.stringify(payload)}\n\n`);
+      } else {
+        res.writeHead(200, {
+          "Content-Type": "application/json",
+          "Mcp-Session-Id": "sess-test-1",
+        });
+        res.end(JSON.stringify(payload));
+      }
+      return;
+    }
+
+    res.writeHead(404, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: { code: "NOT_FOUND", message: "Not found" } }));
+  });
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const addr = server.address();
+  if (!addr || typeof addr === "string") {
+    throw new Error("Unexpected server address");
+  }
+
+  return {
+    baseUrl: `http://127.0.0.1:${addr.port}`,
+    actorsByToken,
+    actorsById,
+    mcpCalls,
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+      }),
+  };
+}
+
+async function runHelper(
+  args: string[],
+  envOverrides: Record<string, string | undefined>
+): Promise<{ stdout: string; stderr: string }> {
+  const cleanEnv: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v !== undefined && !k.startsWith("PROJECTZ_") && k !== "PM_ADMIN_TOKEN") {
+      cleanEnv[k] = v;
+    }
+  }
+  for (const [k, v] of Object.entries(envOverrides)) {
+    if (v === undefined) {
+      delete cleanEnv[k];
+    } else {
+      cleanEnv[k] = v;
+    }
+  }
+  return execFileAsync("bash", [HELPER_PATH, ...args], { env: cleanEnv });
+}
+
+async function runHelperExpectFail(
+  args: string[],
+  envOverrides: Record<string, string | undefined>
+): Promise<{ stderr: string; stdout: string }> {
+  try {
+    const res = await runHelper(args, envOverrides);
+    throw new Error(`Expected command to fail, succeeded with: ${res.stdout}`);
+  } catch (err) {
+    const execErr = err as { stdout?: string; stderr?: string; code?: number };
+    if (typeof execErr.code !== "number" || execErr.code === 0) {
+      throw err;
+    }
+    return {
+      stdout: execErr.stdout ?? "",
+      stderr: execErr.stderr ?? "",
+    };
+  }
+}
+
+describe("onboard-helper.sh", () => {
+  const cleanups: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      const fn = cleanups.pop();
+      if (fn) {
+        await fn();
+      }
+    }
+  });
+
+  async function createSandbox(): Promise<{
+    homeDir: string;
+    configDir: string;
+    env: Record<string, string>;
+  }> {
+    const root = await mkdtemp(path.join(os.tmpdir(), "projectz-onboard-test-"));
+    const homeDir = path.join(root, "home");
+    const configDir = path.join(root, "config");
+    cleanups.push(async () => {
+      await rm(root, { recursive: true, force: true });
+    });
+    return {
+      homeDir,
+      configDir,
+      env: {
+        HOME: homeDir,
+        PROJECTZ_CONFIG_DIR: configDir,
+      },
+    };
+  }
+
+  it("checks health/config, provisions 3 scoped actors without leaking secrets, and links skills across all harnesses", async () => {
+    const server = await startMockControlPlane();
+    cleanups.push(() => server.close());
+    const sandbox = await createSandbox();
+
+    const checkRes = await runHelper(["check", "--url", `${server.baseUrl}/`], sandbox.env);
+    expect(checkRes.stdout.trim()).toBe("health=ok service=agent-pm-control-plane devMode=false");
+
+    const provRes = await runHelper(
+      [
+        "provision-actors",
+        "--url",
+        server.baseUrl,
+        "--slug",
+        "demo-app",
+        "--project-id",
+        "proj_1",
+        "--repo-id",
+        "repo_1",
+      ],
+      {
+        ...sandbox.env,
+        PM_ADMIN_TOKEN: "apm_admin_secret_token_001",
+      }
+    );
+
+    expect(provRes.stdout).toContain("actor=demo-app-triage role=triage_agent status=created");
+    expect(provRes.stdout).toContain("actor=demo-app-builder role=builder_agent status=created");
+    expect(provRes.stdout).toContain("actor=demo-app-reviewer role=reviewer_agent status=created");
+    expect(provRes.stdout).not.toContain("apm_minted_");
+    expect(provRes.stderr).not.toContain("apm_minted_");
+
+    const tokensFile = path.join(sandbox.configDir, "demo-app-tokens.json");
+    const tokensStat = await stat(tokensFile);
+    expect(tokensStat.mode & 0o777).toBe(0o600);
+
+    const tokensJson = JSON.parse(await readFile(tokensFile, "utf8")) as {
+      baseUrl: string;
+      mcpEndpoint: string;
+      projectId: string;
+      repoId: string;
+      actors: Record<string, { role: string; token: string }>;
+    };
+    expect(tokensJson.baseUrl).toBe(server.baseUrl);
+    expect(tokensJson.mcpEndpoint).toBe(`${server.baseUrl}/mcp`);
+    expect(tokensJson.projectId).toBe("proj_1");
+    expect(tokensJson.repoId).toBe("repo_1");
+    expect(Object.keys(tokensJson.actors).sort()).toEqual([
+      "demo-app-builder",
+      "demo-app-reviewer",
+      "demo-app-triage",
+    ]);
+
+    const uniqueTokens = new Set(Object.values(tokensJson.actors).map((a) => a.token));
+    expect(uniqueTokens.size).toBe(3);
+
+    const uploadEnvFile = path.join(sandbox.configDir, "upload-screenshot.env");
+    const uploadEnvStat = await stat(uploadEnvFile);
+    expect(uploadEnvStat.mode & 0o777).toBe(0o600);
+    const uploadEnvContent = await readFile(uploadEnvFile, "utf8");
+    expect(uploadEnvContent).toContain(`PROJECTZ_URL='${server.baseUrl}'`);
+    expect(uploadEnvContent).toContain(
+      `PROJECTZ_TOKEN='${tokensJson.actors["demo-app-builder"]?.token}'`
+    );
+
+    const rerunProv = await runHelper(
+      [
+        "provision-actors",
+        "--url",
+        server.baseUrl,
+        "--slug",
+        "demo-app",
+        "--project-id",
+        "proj_1",
+      ],
+      {
+        ...sandbox.env,
+        PM_ADMIN_TOKEN: "apm_admin_secret_token_001",
+      }
+    );
+    expect(rerunProv.stdout).toContain("actor=demo-app-triage role=triage_agent status=preserved");
+    expect(rerunProv.stdout).toContain("actor=demo-app-builder role=builder_agent status=preserved");
+    expect(rerunProv.stdout).toContain("actor=demo-app-reviewer role=reviewer_agent status=preserved");
+
+    const linkRes = await runHelper(["link-skills", "--harness", "all"], sandbox.env);
+    expect(linkRes.stdout).toContain("status=created");
+
+    for (const dir of [
+      path.join(sandbox.homeDir, ".gemini/config/skills"),
+      path.join(sandbox.homeDir, ".claude/skills"),
+      path.join(sandbox.homeDir, ".codex/skills"),
+    ]) {
+      for (const skillName of [
+        "projectz-onboard",
+        "projectz-pm",
+        "projectz-worker",
+        "projectz-review-gate",
+        "projectz-upload-screenshot",
+      ]) {
+        const dest = path.join(dir, skillName);
+        const linkStat = await lstat(dest);
+        expect(linkStat.isSymbolicLink()).toBe(true);
+        expect(await readlink(dest)).toBe(path.join(REPO_ROOT, "skills", skillName));
+      }
+    }
+  });
+
+  it("configures distinct per-role MCP servers across all harnesses, cleans matching legacy entry, and passes multi-role smoke-mcp", async () => {
+    const server = await startMockControlPlane({ sseMcp: true });
+    cleanups.push(() => server.close());
+    const sandbox = await createSandbox();
+
+    await runHelper(
+      [
+        "provision-actors",
+        "--url",
+        server.baseUrl,
+        "--slug",
+        "demo-app",
+        "--project-id",
+        "proj_1",
+        "--repo-id",
+        "repo_1",
+      ],
+      {
+        ...sandbox.env,
+        PM_ADMIN_TOKEN: "apm_admin_secret_token_001",
+      }
+    );
+
+    const agyConfigPath = path.join(sandbox.homeDir, ".gemini/config/mcp_config.json");
+    const claudeConfigPath = path.join(sandbox.homeDir, ".claude.json");
+    const codexConfigPath = path.join(sandbox.homeDir, ".codex/config.toml");
+
+    await runHelper(["link-skills", "--harness", "all"], sandbox.env);
+
+    // Seed pre-existing unrelated entries + matching-URL legacy "projectz" entries
+    await writeFile(
+      agyConfigPath,
+      JSON.stringify(
+        {
+          mcpServers: {
+            unrelated: { url: "https://other.example/mcp" },
+            projectz: {
+              url: `${server.baseUrl}/mcp`,
+              headers: { Authorization: "Bearer stale-legacy-token" },
+            },
+          },
+        },
+        null,
+        2
+      ),
+      { mode: 0o600 }
+    );
+    await writeFile(
+      claudeConfigPath,
+      JSON.stringify(
+        {
+          numStartups: 5,
+          mcpServers: {
+            other: { type: "http", url: "https://other.example/mcp" },
+            projectz: {
+              type: "http",
+              url: `${server.baseUrl}/mcp`,
+              headers: { Authorization: "Bearer stale-legacy-token" },
+            },
+          },
+        },
+        null,
+        2
+      ),
+      { mode: 0o600 }
+    );
+    const codexDir = path.join(sandbox.homeDir, ".codex");
+    await writeFile(
+      codexConfigPath,
+      [
+        "# Existing Codex config",
+        'model = "gpt-5"',
+        "",
+        "[mcp_servers.other]",
+        'url = "https://other.example/mcp"',
+        "",
+        "[mcp_servers.projectz]",
+        `url = "${server.baseUrl}/mcp"`,
+        'bearer_token_env_var = "PROJECTZ_TOKEN"',
+        "",
+        "[[custom_profiles]]",
+        'name = "default"',
+        'url = "https://profile.example/unused"',
+        "",
+      ].join("\n")
+    );
+    expect(existsSync(codexDir)).toBe(true);
+
+    const cfgRes = await runHelper(
+      ["configure-mcp", "--harness", "all", "--slug", "demo-app"],
+      sandbox.env
+    );
+
+    expect(cfgRes.stdout).toContain("harness=antigravity");
+    expect(cfgRes.stdout).toContain("harness=claude");
+    expect(cfgRes.stdout).toContain("harness=codex");
+    expect(cfgRes.stdout).toContain("legacy_removed=projectz");
+    expect(cfgRes.stdout).not.toContain("apm_minted_");
+    expect(cfgRes.stderr).not.toContain("apm_minted_");
+
+    const tokensJson = JSON.parse(
+      await readFile(path.join(sandbox.configDir, "demo-app-tokens.json"), "utf8")
+    ) as {
+      actors: Record<string, { token: string }>;
+    };
+    const triageToken = tokensJson.actors["demo-app-triage"]?.token ?? "";
+    const builderToken = tokensJson.actors["demo-app-builder"]?.token ?? "";
+    const reviewerToken = tokensJson.actors["demo-app-reviewer"]?.token ?? "";
+
+    // Verify Antigravity config
+    expect((await stat(agyConfigPath)).mode & 0o777).toBe(0o600);
+    const agyCfg = JSON.parse(await readFile(agyConfigPath, "utf8")) as {
+      mcpServers: Record<string, { url: string; headers: { Authorization: string } }>;
+    };
+    expect(agyCfg.mcpServers.unrelated).toEqual({ url: "https://other.example/mcp" });
+    expect(agyCfg.mcpServers.projectz).toBeUndefined();
+    expect(agyCfg.mcpServers["projectz-triage"]).toEqual({
+      url: `${server.baseUrl}/mcp`,
+      headers: { Authorization: `Bearer ${triageToken}` },
+    });
+    expect(agyCfg.mcpServers["projectz-builder"]).toEqual({
+      url: `${server.baseUrl}/mcp`,
+      headers: { Authorization: `Bearer ${builderToken}` },
+    });
+    expect(agyCfg.mcpServers["projectz-reviewer"]).toEqual({
+      url: `${server.baseUrl}/mcp`,
+      headers: { Authorization: `Bearer ${reviewerToken}` },
+    });
+
+    // Verify Claude config
+    expect((await stat(claudeConfigPath)).mode & 0o777).toBe(0o600);
+    const claudeCfg = JSON.parse(await readFile(claudeConfigPath, "utf8")) as {
+      numStartups: number;
+      mcpServers: Record<string, { type: string; url: string; headers: { Authorization: string } }>;
+    };
+    expect(claudeCfg.numStartups).toBe(5);
+    expect(claudeCfg.mcpServers.other).toBeDefined();
+    expect(claudeCfg.mcpServers.projectz).toBeUndefined();
+    expect(claudeCfg.mcpServers["projectz-triage"]?.type).toBe("http");
+    expect(claudeCfg.mcpServers["projectz-builder"]?.headers.Authorization).toBe(
+      `Bearer ${builderToken}`
+    );
+    expect(claudeCfg.mcpServers["projectz-reviewer"]?.headers.Authorization).toBe(
+      `Bearer ${reviewerToken}`
+    );
+
+    // Verify Codex config + env file
+    const codexToml = await readFile(codexConfigPath, "utf8");
+    expect(codexToml).toContain("# Existing Codex config");
+    expect(codexToml).toContain("[mcp_servers.other]");
+    expect(codexToml).not.toContain("[mcp_servers.projectz]");
+    expect(codexToml).toContain("[[custom_profiles]]");
+    expect(codexToml).toContain('name = "default"');
+    expect(codexToml).toContain("[mcp_servers.projectz-triage]");
+    expect(codexToml).toContain('bearer_token_env_var = "PROJECTZ_TRIAGE_TOKEN"');
+    expect(codexToml).toContain("[mcp_servers.projectz-builder]");
+    expect(codexToml).toContain('bearer_token_env_var = "PROJECTZ_BUILDER_TOKEN"');
+    expect(codexToml).toContain("[mcp_servers.projectz-reviewer]");
+    expect(codexToml).toContain('bearer_token_env_var = "PROJECTZ_REVIEWER_TOKEN"');
+
+    const codexEnvPath = path.join(sandbox.configDir, "demo-app-mcp.env");
+    expect((await stat(codexEnvPath)).mode & 0o777).toBe(0o600);
+    const codexEnvRaw = await readFile(codexEnvPath, "utf8");
+    expect(codexEnvRaw).toContain(`export PROJECTZ_TRIAGE_TOKEN='${triageToken}'`);
+    expect(codexEnvRaw).toContain(`export PROJECTZ_BUILDER_TOKEN='${builderToken}'`);
+    expect(codexEnvRaw).toContain(`export PROJECTZ_REVIEWER_TOKEN='${reviewerToken}'`);
+
+    // Run smoke-mcp against token file (verifies all 3 roles)
+    const tokenSmoke = await runHelper(
+      ["smoke-mcp", "--slug", "demo-app", "--project-id", "proj_1"],
+      sandbox.env
+    );
+    expect(tokenSmoke.stdout).toContain("actor=demo-app-triage role=triage_agent tool=list_ready_tasks");
+    expect(tokenSmoke.stdout).toContain(
+      "actor=demo-app-builder role=builder_agent tool=list_ready_tasks"
+    );
+    expect(tokenSmoke.stdout).toContain(
+      "actor=demo-app-reviewer role=reviewer_agent tool=list_review_tasks"
+    );
+    expect(tokenSmoke.stdout).not.toContain("apm_minted_");
+
+    // Run smoke-mcp across all 3 configured harnesses
+    const harnessSmoke = await runHelper(
+      ["smoke-mcp", "--slug", "demo-app", "--project-id", "proj_1", "--harness", "all"],
+      sandbox.env
+    );
+    expect(harnessSmoke.stdout).toContain(
+      "harness=antigravity server=projectz-triage"
+    );
+    expect(harnessSmoke.stdout).toContain(
+      "harness=claude server=projectz-builder"
+    );
+    expect(harnessSmoke.stdout).toContain(
+      "harness=codex server=projectz-reviewer"
+    );
+    expect(harnessSmoke.stdout).toContain("role=reviewer_agent tool=list_review_tasks");
+    expect(harnessSmoke.stdout).not.toContain("apm_minted_");
+
+    // Backwards-compatible single-actor smoke test
+    const singleActorSmoke = await runHelper(
+      ["smoke-mcp", "--slug", "demo-app", "--actor", "demo-app-reviewer"],
+      sandbox.env
+    );
+    expect(singleActorSmoke.stdout.trim()).toBe(
+      `mcp=ok url=${server.baseUrl}/mcp project_id=proj_1 actor=demo-app-reviewer role=reviewer_agent tool=list_review_tasks count=0`
+    );
+  }, 15_000);
+
+  it("supports custom dotted --server-prefix, --keep-legacy, and wire-tokens", async () => {
+    const server = await startMockControlPlane({ sseMcp: false });
+    cleanups.push(() => server.close());
+    const sandbox = await createSandbox();
+
+    // Register 3 pre-existing actors via mock API
+    const roles: Array<{ id: string; role: string; scopes: string[] }> = [
+      {
+        id: "my-triage",
+        role: "triage_agent",
+        scopes: ["projects:read", "tasks:read", "tasks:create", "tasks:write"],
+      },
+      {
+        id: "my-builder",
+        role: "builder_agent",
+        scopes: ["projects:read", "tasks:read", "tasks:claim", "tasks:write"],
+      },
+      {
+        id: "my-reviewer",
+        role: "reviewer_agent",
+        scopes: ["projects:read", "tasks:read", "reviews:write"],
+      },
+    ];
+    for (const r of roles) {
+      const tok = `apm_wire_${r.id}_tok`;
+      server.actorsById.set(r.id, { ...r, displayName: r.id, token: tok });
+      server.actorsByToken.set(tok, { ...r, displayName: r.id, token: tok });
+    }
+
+    const wireRes = await runHelper(
+      [
+        "wire-tokens",
+        "--url",
+        server.baseUrl,
+        "--slug",
+        "my.app",
+        "--project-id",
+        "proj_2",
+        "--repo-id",
+        "repo_2",
+        "--triage-actor",
+        "my-triage",
+        "--builder-actor",
+        "my-builder",
+        "--reviewer-actor",
+        "my-reviewer",
+      ],
+      {
+        ...sandbox.env,
+        PROJECTZ_TRIAGE_TOKEN: "apm_wire_my-triage_tok",
+        PROJECTZ_BUILDER_TOKEN: "apm_wire_my-builder_tok",
+        PROJECTZ_REVIEWER_TOKEN: "apm_wire_my-reviewer_tok",
+      }
+    );
+    expect(wireRes.stdout).toContain("repo_id=repo_2");
+    expect(wireRes.stdout).not.toContain("apm_wire_");
+
+    await runHelper(
+      [
+        "configure-mcp",
+        "--harness",
+        "codex",
+        "--slug",
+        "my.app",
+        "--server-prefix",
+        "my.app",
+        "--triage-actor",
+        "my-triage",
+        "--builder-actor",
+        "my-builder",
+        "--reviewer-actor",
+        "my-reviewer",
+      ],
+      sandbox.env
+    );
+
+    const codexToml = await readFile(path.join(sandbox.homeDir, ".codex/config.toml"), "utf8");
+    expect(codexToml).toContain('[mcp_servers."my.app-triage"]');
+    expect(codexToml).toContain('bearer_token_env_var = "MY_APP_TRIAGE_TOKEN"');
+    expect(codexToml).toContain('[mcp_servers."my.app-builder"]');
+    expect(codexToml).toContain('bearer_token_env_var = "MY_APP_BUILDER_TOKEN"');
+    expect(codexToml).toContain('[mcp_servers."my.app-reviewer"]');
+    expect(codexToml).toContain('bearer_token_env_var = "MY_APP_REVIEWER_TOKEN"');
+
+    const smokeRes = await runHelper(
+      [
+        "smoke-mcp",
+        "--slug",
+        "my.app",
+        "--harness",
+        "codex",
+        "--server-prefix",
+        "my.app",
+      ],
+      sandbox.env
+    );
+    expect(smokeRes.stdout).toContain('harness=codex server=my.app-triage');
+    expect(smokeRes.stdout).toContain('harness=codex server=my.app-reviewer');
+
+    // Verify --keep-legacy preserves existing "projectz" entry
+    await runHelper(["link-skills", "--harness", "antigravity"], sandbox.env);
+    const agyPath = path.join(sandbox.homeDir, ".gemini/config/mcp_config.json");
+    await writeFile(
+      agyPath,
+      JSON.stringify({
+        mcpServers: {
+          projectz: {
+            url: `${server.baseUrl}/mcp`,
+            headers: { Authorization: "Bearer legacy-keep-me" },
+          },
+        },
+      }),
+      { mode: 0o600 }
+    );
+
+    await runHelper(
+      [
+        "configure-mcp",
+        "--harness",
+        "antigravity",
+        "--slug",
+        "my.app",
+        "--keep-legacy",
+        "--triage-actor",
+        "my-triage",
+        "--builder-actor",
+        "my-builder",
+        "--reviewer-actor",
+        "my-reviewer",
+      ],
+      sandbox.env
+    );
+    const agyCfg = JSON.parse(await readFile(agyPath, "utf8")) as {
+      mcpServers: Record<string, unknown>;
+    };
+    expect(agyCfg.mcpServers.projectz).toBeDefined();
+    expect(agyCfg.mcpServers["projectz-triage"]).toBeDefined();
+  });
+
+  it("rejects duplicate tokens across roles in configure-mcp and smoke-mcp, and detects wrong-role tokens", async () => {
+    const server = await startMockControlPlane();
+    cleanups.push(() => server.close());
+    const sandbox = await createSandbox();
+
+    await runHelper(
+      [
+        "provision-actors",
+        "--url",
+        server.baseUrl,
+        "--slug",
+        "dup-app",
+        "--project-id",
+        "proj_3",
+      ],
+      {
+        ...sandbox.env,
+        PM_ADMIN_TOKEN: "apm_admin_secret_token_001",
+      }
+    );
+
+    // Duplicate token across roles in wire-tokens -> configure-mcp rejects
+    const wireSharedRes = await runHelper(
+      [
+        "wire-tokens",
+        "--url",
+        server.baseUrl,
+        "--slug",
+        "shared-app",
+        "--project-id",
+        "proj_3",
+      ],
+      {
+        ...sandbox.env,
+        PROJECTZ_TRIAGE_TOKEN: "apm_same_token",
+        PROJECTZ_BUILDER_TOKEN: "apm_same_token",
+        PROJECTZ_REVIEWER_TOKEN: "apm_other_token",
+      }
+    );
+    expect(wireSharedRes.stdout).toContain("actor=shared-app-triage role=triage_agent status=wired");
+
+    const cfgDupFail = await runHelperExpectFail(
+      ["configure-mcp", "--harness", "antigravity", "--slug", "shared-app"],
+      sandbox.env
+    );
+    expect(cfgDupFail.stderr).toContain("share the same Bearer token");
+
+    // Configure valid harness, then swap builder and reviewer tokens to verify smoke-mcp catches role mismatch
+    await runHelper(["configure-mcp", "--harness", "antigravity", "--slug", "dup-app"], sandbox.env);
+    const agyPath = path.join(sandbox.homeDir, ".gemini/config/mcp_config.json");
+    const agyCfg = JSON.parse(await readFile(agyPath, "utf8")) as {
+      mcpServers: Record<string, { url: string; headers: { Authorization: string } }>;
+    };
+    const builderHeader = agyCfg.mcpServers["projectz-builder"]?.headers.Authorization ?? "";
+    const reviewerHeader = agyCfg.mcpServers["projectz-reviewer"]?.headers.Authorization ?? "";
+    agyCfg.mcpServers["projectz-builder"] = {
+      url: `${server.baseUrl}/mcp`,
+      headers: { Authorization: reviewerHeader },
+    };
+    agyCfg.mcpServers["projectz-reviewer"] = {
+      url: `${server.baseUrl}/mcp`,
+      headers: { Authorization: builderHeader },
+    };
+    await writeFile(agyPath, JSON.stringify(agyCfg, null, 2));
+
+    const roleMismatchFail = await runHelperExpectFail(
+      ["smoke-mcp", "--slug", "dup-app", "--project-id", "proj_3", "--harness", "antigravity"],
+      sandbox.env
+    );
+    expect(roleMismatchFail.stderr).toContain('expected "builder_agent"');
+
+    // Duplicate token inside harness config fails smoke-mcp
+    agyCfg.mcpServers["projectz-builder"] = {
+      url: `${server.baseUrl}/mcp`,
+      headers: { Authorization: builderHeader },
+    };
+    agyCfg.mcpServers["projectz-reviewer"] = {
+      url: `${server.baseUrl}/mcp`,
+      headers: { Authorization: builderHeader },
+    };
+    await writeFile(agyPath, JSON.stringify(agyCfg, null, 2));
+
+    const harnessDupFail = await runHelperExpectFail(
+      ["smoke-mcp", "--slug", "dup-app", "--project-id", "proj_3", "--harness", "antigravity"],
+      sandbox.env
+    );
+    expect(harnessDupFail.stderr).toContain("share the same Bearer token");
+  });
+
+  it("supports --dev-bypass in smoke-mcp against DEV_BYPASS_AUTH=true server", async () => {
+    const server = await startMockControlPlane({ devMode: true });
+    cleanups.push(() => server.close());
+    const sandbox = await createSandbox();
+
+    const res = await runHelper(
+      ["smoke-mcp", "--url", server.baseUrl, "--project-id", "proj_dev", "--dev-bypass"],
+      sandbox.env
+    );
+    expect(res.stdout.trim()).toBe(
+      `mcp=ok url=${server.baseUrl}/mcp project_id=proj_dev actor=dev-bypass role=dev_bypass tool=list_ready_tasks count=0`
+    );
+  });
+});

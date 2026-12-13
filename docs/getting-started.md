@@ -184,6 +184,24 @@ Builder and reviewer agents must run under separate actor identities. If the sam
      }'
    ```
 
+3. Create a separate `triage_agent` actor for PM sessions.
+
+   ```bash
+   curl -X POST http://localhost:8787/api/v1/actors \
+     -H "Content-Type: application/json" \
+     -d '{
+       "displayName": "Triage Agent",
+       "role": "triage_agent",
+       "scopes": [
+         "projects:read",
+         "tasks:read",
+         "tasks:create",
+         "tasks:write",
+         "artifacts:read"
+       ]
+     }'
+   ```
+
 Store each returned `token` immediately. The server hashes bearer tokens with SHA-256 into `actors.token_hash` and never returns the raw token again.
 
 During local development with `DEV_BYPASS_AUTH=true`, HTTP callers without an `Authorization` header default to `dev-human` or can pass `X-Dev-Actor-Id: builder-alpha` to test role behavior. Bearer tokens take precedence whenever an `Authorization` header is present.
@@ -192,16 +210,30 @@ During local development with `DEV_BYPASS_AUTH=true`, HTTP callers without an `A
 
 Coding agents connect over Streamable HTTP at `http://localhost:8787/mcp` locally or `https://<worker-domain>/mcp` in production.
 
-Configure your MCP client with the builder bearer token.
+Configure three role-specific MCP server entries pointing to the same `/mcp` URL, each with its own scoped Bearer token (`projectz-triage`, `projectz-builder`, and `projectz-reviewer`), or generate them automatically with `bash skills/projectz-onboard/onboard-helper.sh configure-mcp --harness all --slug <slug>`.
 
 ```json
 {
   "mcpServers": {
-    "agent-pm": {
+    "projectz-triage": {
+      "type": "http",
+      "url": "http://localhost:8787/mcp",
+      "headers": {
+        "Authorization": "Bearer <TRIAGE_TOKEN>"
+      }
+    },
+    "projectz-builder": {
       "type": "http",
       "url": "http://localhost:8787/mcp",
       "headers": {
         "Authorization": "Bearer <BUILDER_TOKEN>"
+      }
+    },
+    "projectz-reviewer": {
+      "type": "http",
+      "url": "http://localhost:8787/mcp",
+      "headers": {
+        "Authorization": "Bearer <REVIEWER_TOKEN>"
       }
     }
   }

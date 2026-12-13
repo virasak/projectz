@@ -36,10 +36,11 @@ Read these files in order from `origin/main`:
 
 ## Agents and actor separation
 
-- PM sessions use `projectz-triage` (`triage_agent` role) credentials and the `projectz-pm` skill (`get_boot_report`, `search_work_items`, `create_work_item`, `update_work_item`, `poll_lane_events`, `send_role_message`).
+- Configure three separate MCP server entries pointing to `https://projectz.virasak.com/mcp` with distinct role tokens:
+  - `projectz-triage` (`projectz-triage` actor, `triage_agent` role) -> `projectz-pm` skill (`get_boot_report`, `search_work_items`, `create_work_item`, `update_work_item`, `poll_lane_events`, `send_role_message`).
+  - `projectz-builder` (`projectz-builder` actor, `builder_agent` role) -> `projectz-worker` skill / `projectz-worker` daemon (`claim_task`, `get_task_context`, `save_checkpoint`, `pause_for_external`, `submit_for_review`).
+  - `projectz-reviewer` (`projectz-reviewer` actor, `reviewer_agent` role) -> `projectz-review-gate` skill / `projectz-reviewer` daemon (`list_review_tasks`, `submit_review_verdict`). Never share the builder token with the reviewer.
 - Default PM roleId: `pm-product` (use lane-specific IDs such as `pm-platform` only when running concurrent PM sessions).
-- Workers use `projectz-builder` (`builder_agent` role) credentials (`projectz-worker` daemon or manual MCP) and the `projectz-worker` skill (`claim_task`, `get_task_context`, `save_checkpoint`, `pause_for_external`, `submit_for_review`).
-- Reviewers use a separate `projectz-reviewer` (`reviewer_agent` role) credential (`projectz-reviewer` daemon or manual MCP) and the `projectz-review-gate` skill (`list_review_tasks`, `submit_review_verdict`). Never share the builder token with the reviewer.
 - At most `2` concurrent workers per lane.
 
 ## Checks

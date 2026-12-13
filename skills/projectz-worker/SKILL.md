@@ -9,7 +9,7 @@ description: >
 
 # Projectz Worker
 
-You own one `projectz` work item from claim through checks, push, PR submission, and post-submit review handoff. Run inside an isolated git worktree and connect to `projectz` `/mcp` using a `builder_agent` token.
+You own one `projectz` work item from claim through checks, push, PR submission, and post-submit review handoff. Run inside an isolated git worktree and call tools on the `projectz-builder` MCP server (or the builder MCP server named in `.agent/orchestrate.md` / `PROJECTZ_MCP_SERVER`, authenticated with a `builder_agent` token). Never use `projectz-triage` or `projectz-reviewer` during implementation.
 
 ## Claim and load context
 

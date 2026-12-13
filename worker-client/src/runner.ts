@@ -784,6 +784,7 @@ export class WorkerClientRunner {
     const prompt = buildReviewerAgentPrompt({
       skill: this.config.skill,
       skillPath: this.config.skillPath,
+      mcpServer: this.config.mcpServer,
       url: this.config.url,
       mcpUrl: `${this.config.url}/mcp`,
       projectId: project.id,
@@ -806,6 +807,7 @@ export class WorkerClientRunner {
             projectKey: project.key,
             branch,
             repoDir: this.config.repoDir,
+            mcpServer: this.config.mcpServer,
             fencingToken: null,
             reviewedSha: ticket.headSha,
             baseSha: "",
@@ -928,6 +930,7 @@ export class WorkerClientRunner {
       const prompt = buildReviewerAgentPrompt({
         skill: this.config.skill,
         skillPath: this.config.skillPath,
+        mcpServer: this.config.mcpServer,
         url: this.config.url,
         mcpUrl: `${this.config.url}/mcp`,
         projectId: project.id,
@@ -1039,6 +1042,7 @@ export class WorkerClientRunner {
     const prompt = buildWorkerAgentPrompt({
       skill: this.config.skill,
       skillPath: this.config.skillPath,
+      mcpServer: this.config.mcpServer,
       url: this.config.url,
       mcpUrl: `${this.config.url}/mcp`,
       projectId: project.id,
@@ -1058,6 +1062,7 @@ export class WorkerClientRunner {
             projectKey: project.key,
             branch,
             repoDir: this.config.repoDir,
+            mcpServer: this.config.mcpServer,
             fencingToken: null,
           });
 
@@ -1154,6 +1159,7 @@ export class WorkerClientRunner {
       const prompt = buildWorkerAgentPrompt({
         skill: this.config.skill,
         skillPath: this.config.skillPath,
+        mcpServer: this.config.mcpServer,
         url: this.config.url,
         mcpUrl: `${this.config.url}/mcp`,
         projectId: project.id,

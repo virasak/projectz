@@ -25,6 +25,7 @@ export interface PreClaimResult {
 export interface BuildWorkerAgentPromptInput {
   skill: string;
   skillPath?: string;
+  mcpServer?: string;
   url: string;
   mcpUrl: string;
   projectId: string;
@@ -55,6 +56,7 @@ export interface ReviewAgentEnvContext {
 export interface BuildReviewerAgentPromptInput {
   skill: string;
   skillPath?: string;
+  mcpServer?: string;
   url: string;
   mcpUrl: string;
   projectId: string;
@@ -75,6 +77,7 @@ export interface SpawnCommandContext {
   projectKey: string;
   branch: string;
   repoDir: string;
+  mcpServer?: string | null;
   fencingToken: number | null;
   reviewedSha?: string | null;
   baseSha?: string | null;
@@ -124,11 +127,13 @@ export function buildDefaultBranchName(
 }
 
 export function buildWorkerAgentPrompt(input: BuildWorkerAgentPromptInput): string {
+  const mcpServer = input.mcpServer ?? "projectz-builder";
   const lines: string[] = [
     `Execute /${input.skill} for the assigned projectz work item.`,
     "",
     `Control plane URL: ${input.url}`,
     `MCP endpoint: ${input.mcpUrl}`,
+    `MCP server: ${mcpServer}`,
     `projectId: ${input.projectId}`,
     `projectKey: ${input.projectKey}`,
     `workItemId: ${input.ticket.workItemId}`,
@@ -155,6 +160,7 @@ export function buildWorkerAgentPrompt(input: BuildWorkerAgentPromptInput): stri
       `leaseExpiresAt: ${input.claimResult.expiresAt}`,
       "",
       "Instructions:",
+      `- Call projectz tools using the "${mcpServer}" MCP server (never use a triage or reviewer MCP server).`,
       "- Do NOT call claim_task again.",
       `- Start immediately by calling get_task_context with workItemId "${input.ticket.workItemId}".`,
       `- Use branch "${input.claimResult.recommendedBranch}" (or the current worktree branch if already prepared).`,
@@ -165,6 +171,7 @@ export function buildWorkerAgentPrompt(input: BuildWorkerAgentPromptInput): stri
       `Claim mode is "${input.claimMode}".`,
       "",
       "Instructions:",
+      `- Call projectz tools using the "${mcpServer}" MCP server (never use a triage or reviewer MCP server).`,
       `- Call get_task_context with workItemId "${input.ticket.workItemId}".`,
       `- Call claim_task for workItemId "${input.ticket.workItemId}" per /${input.skill} before making edits.`,
       "- Pass the returned fencingToken to save_checkpoint, renew_lease, pause_for_external, and submit_for_review."
@@ -175,11 +182,13 @@ export function buildWorkerAgentPrompt(input: BuildWorkerAgentPromptInput): stri
 }
 
 export function buildReviewerAgentPrompt(input: BuildReviewerAgentPromptInput): string {
+  const mcpServer = input.mcpServer ?? "projectz-reviewer";
   const lines: string[] = [
     `Execute /${input.skill} for the assigned projectz review.`,
     "",
     `Control plane URL: ${input.url}`,
     `MCP endpoint: ${input.mcpUrl}`,
+    `MCP server: ${mcpServer}`,
     `projectId: ${input.projectId}`,
     `projectKey: ${input.projectKey}`,
     `workItemId: ${input.ticket.workItemId}`,
@@ -219,6 +228,7 @@ export function buildReviewerAgentPrompt(input: BuildReviewerAgentPromptInput): 
   lines.push(
     "",
     "Instructions:",
+    `- Call projectz tools using the "${mcpServer}" MCP server (never use the builder MCP server).`,
     `- Confirm a clean detached-HEAD tip: verify \`git rev-parse HEAD\` equals "${input.reviewedSha}" and \`git status --porcelain\` is empty without fetching or mutating refs.`,
     `- Call get_task_context with workItemId "${input.ticket.workItemId}".`,
     `- Review the committed delta (${deltaHint}).`,
@@ -312,7 +322,7 @@ export function tokenizeCommandTemplate(template: string): string[] {
 }
 
 const PLACEHOLDER_REGEX =
-  /\{(prompt|workItemId|itemKey|projectId|projectKey|branch|repoDir|fencingToken|reviewedSha|baseSha|frozenDefaultSha|reviewFocus)\}/g;
+  /\{(prompt|workItemId|itemKey|projectId|projectKey|branch|repoDir|mcpServer|fencingToken|reviewedSha|baseSha|frozenDefaultSha|reviewFocus)\}/g;
 
 function substituteCommandPlaceholders(token: string, context: SpawnCommandContext): string {
   return token.replace(PLACEHOLDER_REGEX, (_full, key: string) => {
@@ -331,6 +341,8 @@ function substituteCommandPlaceholders(token: string, context: SpawnCommandConte
         return context.branch;
       case "repoDir":
         return context.repoDir;
+      case "mcpServer":
+        return context.mcpServer ?? "";
       case "fencingToken":
         return context.fencingToken !== null ? String(context.fencingToken) : "";
       case "reviewedSha":
@@ -677,6 +689,7 @@ export function spawnAgentProcess(options: SpawnAgentProcessOptions): SpawnedAge
     projectKey: options.project.key,
     branch: options.branch,
     repoDir: options.cwd,
+    mcpServer: options.config.mcpServer,
     fencingToken: claimResult?.fencingToken ?? null,
     reviewedSha: options.reviewContext?.reviewedSha ?? null,
     baseSha: options.reviewContext?.baseSha ?? null,
@@ -688,6 +701,7 @@ export function spawnAgentProcess(options: SpawnAgentProcessOptions): SpawnedAge
     ...process.env,
     PROJECTZ_URL: options.config.url,
     PROJECTZ_MCP_URL: `${options.config.url}/mcp`,
+    PROJECTZ_MCP_SERVER: options.config.mcpServer,
     PROJECTZ_PROJECT_ID: options.project.id,
     PROJECTZ_PROJECT_KEY: options.project.key,
     PROJECTZ_WORK_ITEM_ID: options.ticket.workItemId,

@@ -85,7 +85,7 @@ Coding agents connect over Streamable HTTP at `/mcp` with an `Authorization: Bea
 
 This repository ships five portable skills under `skills/` plus a target repository rules template at [templates/orchestrate.md](templates/orchestrate.md).
 
-- `skills/projectz-onboard` (guided repository onboarding, secret-safe actor/token wiring via `onboard-helper.sh`, `.agent/` rule generation, harness linking, and live `/mcp` smoke testing)
+- `skills/projectz-onboard` (guided repository onboarding, secret-safe actor/token wiring, per-role MCP server configuration via `onboard-helper.sh configure-mcp`, `.agent/` rule generation, harness linking, and multi-role `/mcp` smoke testing via `smoke-mcp`)
 - `skills/projectz-pm` (`get_boot_report`, `search_work_items`, `create_work_item`, `update_work_item`, `poll_lane_events`, `send_role_message`)
 - `skills/projectz-worker` (`claim_task`, `get_task_context`, `save_checkpoint`, `pause_for_external`, `submit_for_review`)
 - `skills/projectz-review-gate` (`list_review_tasks`, `get_task_context`, SHA-bound delta review, `submit_review_verdict`)
@@ -129,6 +129,7 @@ For local `DEV_BYPASS_AUTH=true` development, pass `--dev-actor-id <actorId>` in
 - **`--concurrency <1..16>`**: Runs up to `N` work items in parallel (default: `1`).
 - **`--claim-mode <client|agent>`**: `client` (default) pre-claims the work item (or review lease) atomically and renews it in the background; `agent` defers claiming to the spawned agent.
 - **`--skill <name>`**: Overrides the skill slash command (defaults to `projectz-worker` for builders and `projectz-review-gate` for reviewers).
+- **`--mcp-server <name>`**: Overrides the role MCP server name passed to the spawned agent (defaults to `projectz-builder` for builders and `projectz-reviewer` for reviewers, env: `PROJECTZ_MCP_SERVER`).
 - **`--worktree-dir <path>`**: Creates and reuses per-ticket git worktrees under `<path>` rather than running directly inside `--repo-dir`.
 - **`--once`**: Claims and executes at most one ready ticket or review task (or exits immediately if none are eligible), then shuts down cleanly.
 - **`--dry-run`**: Lists ready tickets or review tasks and prints the resolved spawn commands without claiming tasks or launching agent processes.
