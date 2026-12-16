@@ -11,10 +11,26 @@ import { copyTextToClipboard } from "../lib/clipboard";
 import { workItemDialogMachine } from "../machines/workItemDialogMachine";
 import { buildTicketPath, buildTicketPermalink, isPlainLeftClick, isSafeHttpUrl } from "../router";
 import { StatechartInspector } from "./StatechartInspector";
-import { BudgetMeter, LeaseCountdown, PriorityBadge, StatusBadge } from "./StatusBadge";
+import {
+  BANNER_TONE_CLASSES,
+  BudgetMeter,
+  getProviderPillClass,
+  getVerdictPillClass,
+  LeaseCountdown,
+  PILL_BASE,
+  PILL_BOUNDARY,
+  PILL_BRIEF,
+  PILL_LANE,
+  PILL_NEUTRAL,
+  PriorityBadge,
+  STATUS_PILL_CLASSES,
+  StatusBadge,
+} from "./StatusBadge";
 import { Button } from "./ui/Button";
+import { cx } from "./ui/classes";
 import { Dialog, DialogClose } from "./ui/Dialog";
 import { Field, FieldLabel, TextInput } from "./ui/Field";
+import { AlertCircle, ExternalLink, Link2 } from "./ui/icons";
 import { toast } from "./ui/Toast";
 
 interface WorkItemDialogProps {
@@ -140,18 +156,19 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
           props.onClose();
         }
       }}
+      variant="drawer"
       title={item()?.title ?? "Work Item Details"}
       headerMeta={
         <Show when={item()}>
           {(it) => (
-            <div class="work-card-badges">
-              <span class="pill pill-neutral mono">{it().itemKey}</span>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class={cx(PILL_NEUTRAL, "font-mono")}>{it().itemKey}</span>
               <PriorityBadge priority={it().priority} />
               <StatusBadge status={it().status} />
-              <span class="pill pill-neutral">{it().type}</span>
-              <Show when={it().lane}>{(lane) => <span class="pill pill-lane">{lane()}</span>}</Show>
+              <span class={PILL_NEUTRAL}>{it().type}</span>
+              <Show when={it().lane}>{(lane) => <span class={PILL_LANE}>{lane()}</span>}</Show>
               <Show when={it().isBrief}>
-                <span class="pill pill-brief">Brief</span>
+                <span class={PILL_BRIEF}>Brief</span>
               </Show>
             </div>
           )}
@@ -162,10 +179,12 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
           <Show when={item()}>
             {(it) => (
               <>
-                <Button type="button" onClick={() => void handleCopyLink()}>
-                  Copy link
+                <Button type="button" size="sm" onClick={() => void handleCopyLink()}>
+                  <Link2 class="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Copy link</span>
                 </Button>
                 <Button
+                  size="sm"
                   render={(renderProps) => (
                     <a
                       {...renderProps}
@@ -178,7 +197,8 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                         }
                       }}
                     >
-                      Open full page
+                      <ExternalLink class="size-3.5 shrink-0" aria-hidden="true" />
+                      <span>Open full page</span>
                     </a>
                   )}
                 >
@@ -187,16 +207,24 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
               </>
             )}
           </Show>
-          <DialogClose>Close</DialogClose>
+          <DialogClose size="sm">Close</DialogClose>
         </>
       }
     >
       <Show when={loading() && !detail()}>
-        <p>Loading work item context…</p>
+        <p class="m-0 text-sm text-text-secondary">Loading work item context…</p>
       </Show>
       <Show when={error()}>
         {(err) => (
-          <div class="status-banner" data-tone="error" role="alert">
+          <div
+            class={cx(
+              "flex items-center gap-2 rounded-lg border px-3 py-2.5 text-sm font-medium",
+              BANNER_TONE_CLASSES.error
+            )}
+            data-tone="error"
+            role="alert"
+          >
+            <AlertCircle class="size-4 shrink-0" aria-hidden="true" />
             <span>{err()}</span>
           </div>
         )}
@@ -208,15 +236,17 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
             {(it) => (
               <>
                 <Show when={it().activeLeaseActorId && it().leaseExpiresAt}>
-                  <section class="dialog-section">
-                    <h2>Active Lease</h2>
-                    <div class="inbox-meta">
+                  <section class="flex flex-col gap-2.5 rounded-lg border border-border-subtle bg-canvas p-3.5">
+                    <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
+                      Active Lease
+                    </h2>
+                    <div class="flex flex-wrap items-center gap-2">
                       <LeaseCountdown
                         actorId={it().activeLeaseActorId}
                         expiresAt={it().leaseExpiresAt}
                         nowMs={nowMs()}
                       />
-                      <span class="pill pill-neutral mono">
+                      <span class={cx(PILL_NEUTRAL, "font-mono")}>
                         Fencing token #{it().activeFencingToken}
                       </span>
                     </div>
@@ -225,27 +255,39 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
 
                 <Show when={it().status === "awaiting_external" && it().externalWait}>
                   {(wait) => (
-                    <section class="dialog-section">
-                      <h2>External Wait</h2>
-                      <div class="finding-item">
-                        <div class="inbox-meta">
-                          <span class="pill pill-neutral mono">Ref: {wait().externalRef}</span>
+                    <section class="flex flex-col gap-2.5 rounded-lg border border-border-subtle bg-canvas p-3.5">
+                      <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
+                        External Wait
+                      </h2>
+                      <div class="flex flex-col gap-2.5 rounded-md border border-border-subtle bg-surface p-3 text-sm">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                            Ref: {wait().externalRef}
+                          </span>
                           <Show when={wait().gitHeadSha}>
                             {(sha) => (
-                              <span class="pill pill-neutral mono">SHA: {sha().slice(0, 9)}</span>
+                              <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                                SHA: {sha().slice(0, 9)}
+                              </span>
                             )}
                           </Show>
-                          <span class="pill pill-neutral mono">Paused by {wait().actorId}</span>
+                          <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                            Paused by {wait().actorId}
+                          </span>
                         </div>
-                        <div class="field-hint">
-                          Check command: <code class="mono">{wait().checkCommand}</code>
+                        <div class="text-xs text-text-muted">
+                          Check command:{" "}
+                          <code class="rounded bg-surface-muted px-1 py-0.5 font-mono text-text-primary">
+                            {wait().checkCommand}
+                          </code>
                         </div>
-                        <div>
+                        <div class="text-sm text-text-primary">
                           <strong>Remaining work:</strong> {wait().remainingWork}
                         </div>
-                        <div class="inbox-actions">
+                        <div class="flex flex-wrap gap-2">
                           <Button
                             variant="primary"
+                            size="sm"
                             disabled={actionBusy()}
                             onClick={() => send({ type: "RESUME_EXTERNAL" })}
                           >
@@ -257,15 +299,21 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                   )}
                 </Show>
 
-                <section class="dialog-section">
-                  <h2>Specification</h2>
-                  <pre class="spec-block">{it().specMarkdown}</pre>
+                <section class="flex flex-col gap-2">
+                  <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
+                    Specification
+                  </h2>
+                  <pre class="m-0 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border-subtle bg-canvas p-3.5 font-mono text-xs leading-relaxed text-text-primary">
+                    {it().specMarkdown}
+                  </pre>
                 </section>
 
                 <Show when={it().acceptanceCriteria.length > 0}>
-                  <section class="dialog-section">
-                    <h2>Acceptance Criteria</h2>
-                    <ul>
+                  <section class="flex flex-col gap-2">
+                    <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
+                      Acceptance Criteria
+                    </h2>
+                    <ul class="m-0 list-disc space-y-1 pl-5 text-sm text-text-primary">
                       <For each={it().acceptanceCriteria}>
                         {(criterion) => <li>{criterion}</li>}
                       </For>
@@ -273,9 +321,11 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                   </section>
                 </Show>
 
-                <section class="dialog-section">
-                  <h2>Budget Utilization</h2>
-                  <div class="form-grid">
+                <section class="flex flex-col gap-2.5 rounded-lg border border-border-subtle bg-canvas p-3.5">
+                  <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
+                    Budget Utilization
+                  </h2>
+                  <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <BudgetMeter
                       label="Attempts"
                       used={it().attemptsUsed}
@@ -310,16 +360,18 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                     currentDetail().blockers.length > 0 || currentDetail().blockedItems.length > 0
                   }
                 >
-                  <section class="dialog-section">
-                    <h2>Dependencies</h2>
-                    <div class="form-grid">
-                      <div>
-                        <div class="field-hint">Blocked By</div>
+                  <section class="flex flex-col gap-2.5 rounded-lg border border-border-subtle bg-canvas p-3.5">
+                    <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
+                      Dependencies
+                    </h2>
+                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div class="flex flex-col gap-1.5">
+                        <div class="text-xs font-medium text-text-muted">Blocked By</div>
                         <Show
                           when={currentDetail().blockers.length > 0}
-                          fallback={<p class="field-hint">No blockers</p>}
+                          fallback={<p class="m-0 text-xs text-text-muted">No blockers</p>}
                         >
-                          <ul class="inline-list">
+                          <ul class="m-0 flex list-none flex-wrap gap-1.5 p-0">
                             <For each={currentDetail().blockers}>
                               {(blocker) => (
                                 <li>
@@ -327,8 +379,8 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                                     size="sm"
                                     onClick={() => props.onSelectWorkItem(blocker.id)}
                                   >
-                                    <span class="mono">{blocker.itemKey}</span>
-                                    <span>({blocker.status})</span>
+                                    <span class="font-mono">{blocker.itemKey}</span>
+                                    <span class="text-text-muted">({blocker.status})</span>
                                   </Button>
                                 </li>
                               )}
@@ -336,19 +388,19 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                           </ul>
                         </Show>
                       </div>
-                      <div>
-                        <div class="field-hint">Unlocks</div>
+                      <div class="flex flex-col gap-1.5">
+                        <div class="text-xs font-medium text-text-muted">Unlocks</div>
                         <Show
                           when={currentDetail().blockedItems.length > 0}
-                          fallback={<p class="field-hint">No downstream items</p>}
+                          fallback={<p class="m-0 text-xs text-text-muted">No downstream items</p>}
                         >
-                          <ul class="inline-list">
+                          <ul class="m-0 flex list-none flex-wrap gap-1.5 p-0">
                             <For each={currentDetail().blockedItems}>
                               {(dep) => (
                                 <li>
                                   <Button size="sm" onClick={() => props.onSelectWorkItem(dep.id)}>
-                                    <span class="mono">{dep.itemKey}</span>
-                                    <span>({dep.status})</span>
+                                    <span class="font-mono">{dep.itemKey}</span>
+                                    <span class="text-text-muted">({dep.status})</span>
                                   </Button>
                                 </li>
                               )}
@@ -362,25 +414,32 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
 
                 <Show when={currentDetail().targetRepo}>
                   {(repo) => (
-                    <section class="dialog-section">
-                      <h2>Target Repository</h2>
-                      <div class="inbox-meta">
-                        <span class="pill pill-provider" data-provider={repo().provider}>
+                    <section class="flex flex-col gap-2 rounded-lg border border-border-subtle bg-canvas p-3.5">
+                      <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
+                        Target Repository
+                      </h2>
+                      <div class="flex flex-wrap items-center gap-2 text-xs">
+                        <span
+                          class={cx(PILL_BASE, getProviderPillClass(repo().provider))}
+                          data-provider={repo().provider}
+                        >
                           {formatProviderDisplayName(repo().provider)}
                         </span>
-                        <span class="mono">
+                        <span class="font-mono text-text-primary">
                           {repo().owner}/{repo().repo}
                         </span>
-                        <span class="pill pill-neutral mono">{repo().defaultBranch}</span>
+                        <span class={cx(PILL_NEUTRAL, "font-mono")}>{repo().defaultBranch}</span>
                       </div>
                     </section>
                   )}
                 </Show>
 
                 <Show when={currentDetail().pullRequests.length > 0}>
-                  <section class="dialog-section">
-                    <h2>Pull Requests</h2>
-                    <ul class="findings-list">
+                  <section class="flex flex-col gap-2.5">
+                    <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
+                      Pull Requests
+                    </h2>
+                    <ul class="m-0 flex list-none flex-col gap-2 p-0">
                       <For each={currentDetail().pullRequests}>
                         {(pr) => {
                           const prProvider =
@@ -390,37 +449,41 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                             props.repositories?.find((r) => r.id === pr.repoId)?.provider ??
                             null;
                           const prLabel = formatPrLabel(pr.prNumber, prProvider, pr.prUrl);
+                          const ciStatusKey =
+                            pr.ciStatus === "success"
+                              ? "done"
+                              : pr.ciStatus === "failure"
+                                ? "quarantined"
+                                : "in_progress";
                           return (
-                            <li class="finding-item">
-                              <div class="inbox-meta">
+                            <li class="flex flex-col gap-1.5 rounded-lg border border-border-subtle bg-canvas p-3 text-sm">
+                              <div class="flex flex-wrap items-center gap-1.5">
                                 <Show
                                   when={isSafeHttpUrl(pr.prUrl)}
-                                  fallback={<span class="mono">{prLabel}</span>}
+                                  fallback={
+                                    <span class="font-mono text-xs font-semibold">{prLabel}</span>
+                                  }
                                 >
                                   <a
                                     href={pr.prUrl}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    class="mono"
+                                    class="font-mono text-xs font-semibold text-accent underline underline-offset-2"
                                   >
                                     {prLabel}
                                   </a>
                                 </Show>
-                                <span class="pill pill-neutral">{pr.prState}</span>
+                                <span class={PILL_NEUTRAL}>{pr.prState}</span>
                                 <span
-                                  class="pill pill-status"
-                                  data-status={
-                                    pr.ciStatus === "success"
-                                      ? "done"
-                                      : pr.ciStatus === "failure"
-                                        ? "quarantined"
-                                        : "in_progress"
-                                  }
+                                  class={cx(PILL_BASE, STATUS_PILL_CLASSES[ciStatusKey])}
+                                  data-status={ciStatusKey}
                                 >
                                   CI: {pr.ciStatus}
                                 </span>
-                                <span class="pill pill-neutral mono">{pr.branchName}</span>
-                                <span class="pill pill-neutral mono">{pr.headSha.slice(0, 8)}</span>
+                                <span class={cx(PILL_NEUTRAL, "font-mono")}>{pr.branchName}</span>
+                                <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                                  {pr.headSha.slice(0, 8)}
+                                </span>
                               </div>
                             </li>
                           );
@@ -431,51 +494,58 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                 </Show>
 
                 <Show when={currentDetail().reviewVerdicts.length > 0}>
-                  <section class="dialog-section">
-                    <h2>Review Verdicts ({currentDetail().reviewVerdicts.length})</h2>
-                    <ul class="findings-list">
+                  <section class="flex flex-col gap-2.5">
+                    <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
+                      Review Verdicts ({currentDetail().reviewVerdicts.length})
+                    </h2>
+                    <ul class="m-0 flex list-none flex-col gap-2.5 p-0">
                       <For each={currentDetail().reviewVerdicts}>
                         {(v) => {
                           const groupedFindings = () =>
                             groupedReviewFindings().findingsByVerdictId.get(v.id) ?? [];
                           const providerModel = [v.provider, v.model].filter(Boolean).join(" / ");
                           return (
-                            <li class="finding-item">
-                              <div class="inbox-meta">
-                                <span class="pill pill-verdict" data-verdict={v.verdict}>
+                            <li class="flex flex-col gap-2 rounded-lg border border-border-subtle bg-canvas p-3 text-sm">
+                              <div class="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  class={cx(PILL_BASE, getVerdictPillClass(v.verdict))}
+                                  data-verdict={v.verdict}
+                                >
                                   {v.verdict.toUpperCase()}
                                 </span>
-                                <span class="pill pill-neutral">{v.focus}</span>
+                                <span class={PILL_NEUTRAL}>{v.focus}</span>
                                 <Show when={v.isAdvisory}>
-                                  <span class="pill pill-neutral">Advisory</span>
+                                  <span class={PILL_NEUTRAL}>Advisory</span>
                                 </Show>
-                                <span class="pill pill-neutral mono">
+                                <span class={cx(PILL_NEUTRAL, "font-mono")}>
                                   {v.reviewedSha.slice(0, 9)}
                                 </span>
                                 <Show when={providerModel}>
-                                  <span class="pill pill-neutral mono">{providerModel}</span>
+                                  <span class={cx(PILL_NEUTRAL, "font-mono")}>{providerModel}</span>
                                 </Show>
                               </div>
                               <Show when={v.summary}>
-                                <div>{v.summary}</div>
+                                <div class="text-sm text-text-primary">{v.summary}</div>
                               </Show>
                               <Show when={v.errorMessage}>
-                                <div class="field-error">{v.errorMessage}</div>
+                                <div class="text-xs font-medium text-status-quarantine-fg">
+                                  {v.errorMessage}
+                                </div>
                               </Show>
                               <Show when={groupedFindings().length > 0}>
-                                <ul class="findings-list">
+                                <ul class="m-0 flex list-none flex-col gap-2 border-t border-border-subtle p-0 pt-2">
                                   <For each={groupedFindings()}>
                                     {(finding) => (
-                                      <li class="finding-item">
-                                        <div class="inbox-meta">
-                                          <span class="pill pill-neutral">{finding.severity}</span>
+                                      <li class="flex flex-col gap-1.5 rounded-md border border-border-subtle bg-surface p-2.5 text-xs">
+                                        <div class="flex flex-wrap items-center gap-1.5">
+                                          <span class={PILL_NEUTRAL}>{finding.severity}</span>
                                           <Show when={finding.ruleName}>
-                                            <span class="pill pill-neutral mono">
+                                            <span class={cx(PILL_NEUTRAL, "font-mono")}>
                                               {finding.ruleName}
                                             </span>
                                           </Show>
                                           <Show when={finding.filePath}>
-                                            <span class="pill pill-boundary mono">
+                                            <span class={cx(PILL_BOUNDARY, "font-mono")}>
                                               {finding.filePath}
                                               {finding.lineNumber !== null
                                                 ? `:${finding.lineNumber}`
@@ -483,10 +553,10 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                                             </span>
                                           </Show>
                                           <Show when={finding.isResolved}>
-                                            <span class="pill pill-neutral">Resolved</span>
+                                            <span class={PILL_NEUTRAL}>Resolved</span>
                                           </Show>
                                         </div>
-                                        <div>{finding.body}</div>
+                                        <div class="text-sm text-text-primary">{finding.body}</div>
                                       </li>
                                     )}
                                   </For>
@@ -501,27 +571,31 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                 </Show>
 
                 <Show when={groupedReviewFindings().ungroupedFindings.length > 0}>
-                  <section class="dialog-section">
-                    <h2>Review Findings</h2>
-                    <ul class="findings-list">
+                  <section class="flex flex-col gap-2.5">
+                    <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
+                      Review Findings
+                    </h2>
+                    <ul class="m-0 flex list-none flex-col gap-2 p-0">
                       <For each={groupedReviewFindings().ungroupedFindings}>
                         {(finding) => (
-                          <li class="finding-item">
-                            <div class="inbox-meta">
-                              <span class="pill pill-neutral mono">{finding.actorId}</span>
-                              <span class="pill pill-neutral">{finding.verdict}</span>
-                              <span class="pill pill-neutral">{finding.severity}</span>
+                          <li class="flex flex-col gap-1.5 rounded-lg border border-border-subtle bg-canvas p-3 text-sm">
+                            <div class="flex flex-wrap items-center gap-1.5">
+                              <span class={cx(PILL_NEUTRAL, "font-mono")}>{finding.actorId}</span>
+                              <span class={PILL_NEUTRAL}>{finding.verdict}</span>
+                              <span class={PILL_NEUTRAL}>{finding.severity}</span>
                               <Show when={finding.ruleName}>
-                                <span class="pill pill-neutral mono">{finding.ruleName}</span>
+                                <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                                  {finding.ruleName}
+                                </span>
                               </Show>
                               <Show when={finding.filePath}>
-                                <span class="pill pill-boundary mono">
+                                <span class={cx(PILL_BOUNDARY, "font-mono")}>
                                   {finding.filePath}
                                   {finding.lineNumber !== null ? `:${finding.lineNumber}` : ""}
                                 </span>
                               </Show>
                             </div>
-                            <div>{finding.body}</div>
+                            <div class="text-sm text-text-primary">{finding.body}</div>
                           </li>
                         )}
                       </For>
@@ -530,33 +604,40 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                 </Show>
 
                 <Show when={currentDetail().media.length > 0}>
-                  <section class="dialog-section">
-                    <h2>Screenshots &amp; Media ({currentDetail().media.length})</h2>
-                    <div class="media-grid">
+                  <section class="flex flex-col gap-2.5">
+                    <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
+                      Screenshots &amp; Media ({currentDetail().media.length})
+                    </h2>
+                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <For each={currentDetail().media}>
                         {(m) => {
                           const pairBadge = [m.pairGroup, m.pairRole].filter(Boolean).join(" · ");
                           return (
-                            <figure class="media-card">
+                            <figure class="m-0 flex flex-col overflow-hidden rounded-lg border border-border-subtle bg-canvas">
                               <a
                                 href={m.url}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                class="media-thumb-link"
+                                class="block aspect-video overflow-hidden bg-surface-muted"
                               >
-                                <img src={m.url} alt={m.label} loading="lazy" class="media-thumb" />
+                                <img
+                                  src={m.url}
+                                  alt={m.label}
+                                  loading="lazy"
+                                  class="h-full w-full object-cover"
+                                />
                               </a>
-                              <figcaption class="media-caption">
-                                <div class="media-label">{m.label}</div>
-                                <div class="inbox-meta">
+                              <figcaption class="flex flex-col gap-1.5 p-2.5">
+                                <div class="text-xs font-medium text-text-primary">{m.label}</div>
+                                <div class="flex flex-wrap items-center justify-between gap-1.5">
                                   <Show when={pairBadge}>
-                                    <span class="pill pill-neutral mono">{pairBadge}</span>
+                                    <span class={cx(PILL_NEUTRAL, "font-mono")}>{pairBadge}</span>
                                   </Show>
                                   <a
                                     href={m.url}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    class="media-open-link"
+                                    class="text-xs font-medium text-accent underline underline-offset-2"
                                   >
                                     Open in new tab
                                   </a>
@@ -570,13 +651,17 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                   </section>
                 </Show>
 
-                <section class="dialog-section">
-                  <h2>Checkpoint Timeline ({currentDetail().checkpoints.length})</h2>
+                <section class="flex flex-col gap-2.5">
+                  <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
+                    Checkpoint Timeline ({currentDetail().checkpoints.length})
+                  </h2>
                   <Show
                     when={currentDetail().checkpoints.length > 0}
-                    fallback={<p class="field-hint">No checkpoints recorded yet.</p>}
+                    fallback={
+                      <p class="m-0 text-xs text-text-muted">No checkpoints recorded yet.</p>
+                    }
                   >
-                    <ol class="checkpoint-list">
+                    <ol class="m-0 flex list-none flex-col gap-2.5 p-0">
                       <For each={currentDetail().checkpoints}>
                         {(cp) => {
                           const boundaryMatches = getTrustBoundaryMatches(
@@ -585,39 +670,44 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                           );
                           const boundarySet = new Set(boundaryMatches);
                           return (
-                            <li class="checkpoint-item">
-                              <div class="inbox-meta">
-                                <span class="pill pill-neutral mono">{cp.actorId}</span>
-                                <span class="pill pill-neutral mono">token #{cp.fencingToken}</span>
-                                <span class="pill pill-neutral mono tabular">
+                            <li class="flex flex-col gap-2 rounded-lg border border-border-subtle bg-canvas p-3 text-sm">
+                              <div class="flex flex-wrap items-center gap-1.5">
+                                <span class={cx(PILL_NEUTRAL, "font-mono")}>{cp.actorId}</span>
+                                <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                                  token #{cp.fencingToken}
+                                </span>
+                                <span class={cx(PILL_NEUTRAL, "font-mono tabular-nums")}>
                                   +{cp.turnsUsedDelta} turns · +${cp.costUsdDelta.toFixed(2)}
                                 </span>
                                 <Show when={cp.gitBranch}>
-                                  <span class="pill pill-neutral mono">{cp.gitBranch}</span>
+                                  <span class={cx(PILL_NEUTRAL, "font-mono")}>{cp.gitBranch}</span>
                                 </Show>
                                 <Show when={cp.gitHeadSha}>
                                   {(sha) => (
-                                    <span class="pill pill-neutral mono">{sha().slice(0, 8)}</span>
+                                    <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                                      {sha().slice(0, 8)}
+                                    </span>
                                   )}
                                 </Show>
                               </div>
-                              <strong>{cp.summary}</strong>
+                              <strong class="font-semibold text-text-primary">{cp.summary}</strong>
                               <Show when={cp.decisions.length > 0}>
-                                <ul>
+                                <ul class="m-0 list-disc space-y-0.5 pl-5 text-xs text-text-secondary">
                                   <For each={cp.decisions}>{(decision) => <li>{decision}</li>}</For>
                                 </ul>
                               </Show>
                               <Show when={cp.filesTouched.length > 0}>
-                                <ul class="inline-list">
+                                <ul class="m-0 flex list-none flex-wrap gap-1.5 p-0">
                                   <For each={cp.filesTouched}>
                                     {(file) => (
                                       <li>
                                         <span
-                                          class={`pill mono ${
+                                          class={cx(
+                                            "font-mono",
                                             boundarySet.has(file.replace(/^\.\//, ""))
-                                              ? "pill-boundary"
-                                              : "pill-neutral"
-                                          }`}
+                                              ? PILL_BOUNDARY
+                                              : PILL_NEUTRAL
+                                          )}
                                         >
                                           {file}
                                         </span>
@@ -626,7 +716,7 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                                   </For>
                                 </ul>
                               </Show>
-                              <div class="field-hint">Next: {cp.nextStep}</div>
+                              <div class="text-xs text-text-muted">Next: {cp.nextStep}</div>
                             </li>
                           );
                         }}
@@ -636,18 +726,20 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                 </section>
 
                 <Show when={pendingGates().length > 0}>
-                  <section class="dialog-section">
-                    <h2>Pending Approval Gate</h2>
+                  <section class="flex flex-col gap-2.5 rounded-lg border border-status-approval-fg/30 bg-status-approval-bg/30 p-3.5">
+                    <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-status-approval-fg">
+                      Pending Approval Gate
+                    </h2>
                     <For each={pendingGates()}>
                       {(gate) => (
-                        <div class="finding-item">
-                          <div class="inbox-meta">
-                            <span class="pill pill-boundary">{gate.gateType}</span>
-                            <span class="pill pill-neutral mono">
+                        <div class="flex flex-col gap-3 rounded-md border border-border-subtle bg-surface p-3.5">
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <span class={PILL_BOUNDARY}>{gate.gateType}</span>
+                            <span class={cx(PILL_NEUTRAL, "font-mono")}>
                               Requested by {gate.requestedBy}
                             </span>
                           </div>
-                          <p>{gate.reason}</p>
+                          <p class="m-0 text-sm text-text-primary">{gate.reason}</p>
                           <Field>
                             <FieldLabel>Decision note (optional)</FieldLabel>
                             <TextInput
@@ -657,9 +749,10 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                               placeholder="Rationale for approval or requested changes"
                             />
                           </Field>
-                          <div class="inbox-actions">
+                          <div class="flex flex-wrap gap-2">
                             <Button
                               variant="approve"
+                              size="sm"
                               disabled={actionBusy()}
                               onClick={() =>
                                 send({
@@ -673,6 +766,7 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                             </Button>
                             <Button
                               variant="danger"
+                              size="sm"
                               disabled={actionBusy()}
                               onClick={() =>
                                 send({
@@ -692,9 +786,11 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                 </Show>
 
                 <Show when={it().status === "quarantined"}>
-                  <section class="dialog-section">
-                    <h2>Reset Quarantine Budget</h2>
-                    <div class="form-grid">
+                  <section class="flex flex-col gap-3 rounded-lg border border-status-quarantine-fg/30 bg-status-quarantine-bg/25 p-3.5">
+                    <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-status-quarantine-fg">
+                      Reset Quarantine Budget
+                    </h2>
+                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <Field>
                         <FieldLabel>New Max Agent Turns</FieldLabel>
                         <TextInput
@@ -716,9 +812,10 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                         />
                       </Field>
                     </div>
-                    <div class="inbox-actions">
+                    <div class="flex flex-wrap gap-2">
                       <Button
                         variant="primary"
+                        size="sm"
                         disabled={actionBusy()}
                         onClick={() => send({ type: "RESET_QUARANTINE" })}
                       >

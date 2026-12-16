@@ -29,7 +29,9 @@ import {
   validateAndBuildCreateActorPayload,
   validateAndBuildUpdateActorPayload,
 } from "../lib/actorTokenValidation";
+import { BANNER_TONE_CLASSES } from "./StatusBadge";
 import { Button } from "./ui/Button";
+import { cx } from "./ui/classes";
 import { Dialog, DialogClose } from "./ui/Dialog";
 import {
   CheckboxRow,
@@ -41,6 +43,7 @@ import {
   FieldSet,
   TextInput,
 } from "./ui/Field";
+import { AlertCircle, Info } from "./ui/icons";
 import { Select, type SelectOption } from "./ui/Select";
 
 export {
@@ -255,16 +258,24 @@ export function ActorTokenDialog(props: ActorTokenDialogProps) {
         </>
       }
     >
-      <form id={formId} class="dialog-form" onSubmit={handleSubmit} novalidate>
+      <form id={formId} class="flex flex-col gap-4" onSubmit={handleSubmit} novalidate>
         <Show when={submitError()}>
           {(err) => (
-            <div class="status-banner" data-tone="error" role="alert">
+            <div
+              class={cx(
+                "flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium",
+                BANNER_TONE_CLASSES.error
+              )}
+              data-tone="error"
+              role="alert"
+            >
+              <AlertCircle class="size-4 shrink-0" aria-hidden="true" />
               <span>{err()}</span>
             </div>
           )}
         </Show>
 
-        <div class="form-grid">
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field name="role">
             <FieldLabel>Role</FieldLabel>
             <Select
@@ -315,7 +326,7 @@ export function ActorTokenDialog(props: ActorTokenDialogProps) {
             spellcheck={false}
             placeholder="Auto-generated ULID if blank (e.g. my-app-reviewer)"
             value={actorId()}
-            class="mono"
+            class="font-mono"
             onBlur={() => markTouched("id")}
             onValueChange={(val) => {
               setActorId(val);
@@ -331,7 +342,7 @@ export function ActorTokenDialog(props: ActorTokenDialogProps) {
         </Field>
 
         <FieldSet>
-          <div class="field-label-row">
+          <div class="flex flex-wrap items-center justify-between gap-2">
             <FieldLegend>Permission Scopes ({scopes().length} selected)</FieldLegend>
             <Button type="button" size="sm" onClick={handleApplyDefaults}>
               Apply {roleMeta().shortLabel} Defaults
@@ -339,30 +350,46 @@ export function ActorTokenDialog(props: ActorTokenDialogProps) {
           </div>
 
           <Show when={hasBuilderAndReviewerOverlap()}>
-            <div class="status-banner" data-tone="info" role="status">
+            <div
+              class={cx(
+                "flex items-start gap-2 rounded-lg border px-3 py-2 text-xs leading-relaxed",
+                BANNER_TONE_CLASSES.info
+              )}
+              data-tone="info"
+              role="status"
+            >
+              <Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
               <span>
-                Advisory: non-human actors with both <span class="mono">tasks:claim</span> and{" "}
-                <span class="mono">reviews:write</span> are still blocked from reviewing their own
-                builds by actor separation.
+                Advisory: non-human actors with both <span class="font-mono">tasks:claim</span> and{" "}
+                <span class="font-mono">reviews:write</span> are still blocked from reviewing their
+                own builds by actor separation.
               </span>
             </div>
           </Show>
 
           <Show when={selfLacksActorsWrite()}>
-            <div class="status-banner" data-tone="error" role="alert">
+            <div
+              class={cx(
+                "flex items-start gap-2 rounded-lg border px-3 py-2 text-xs leading-relaxed",
+                BANNER_TONE_CLASSES.error
+              )}
+              data-tone="error"
+              role="alert"
+            >
+              <AlertCircle class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
               <span>
-                Your own active actor must keep <span class="mono">actors:write</span> (or{" "}
-                <span class="mono">*</span>) to avoid locking out admin access.
+                Your own active actor must keep <span class="font-mono">actors:write</span> (or{" "}
+                <span class="font-mono">*</span>) to avoid locking out admin access.
               </span>
             </div>
           </Show>
 
-          <div class="scope-groups-grid">
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <For each={SCOPE_GROUPS}>
               {(group) => (
-                <div class="scope-group-card">
-                  <div class="scope-group-title">{group.label}</div>
-                  <div class="scope-group-options">
+                <div class="flex flex-col gap-2 rounded-lg border border-border-subtle bg-canvas p-3">
+                  <div class="text-xs font-semibold text-text-primary">{group.label}</div>
+                  <div class="flex flex-col gap-2">
                     <For each={group.scopes}>
                       {(opt) => (
                         <CheckboxRow
@@ -370,9 +397,11 @@ export function ActorTokenDialog(props: ActorTokenDialogProps) {
                           checked={scopes().includes(opt.scope)}
                           onCheckedChange={(checked) => handleToggleScope(opt.scope, checked)}
                         >
-                          <span class="scope-option-label">
-                            <span class="mono">{opt.scope}</span>
-                            <span class="field-hint">{opt.description}</span>
+                          <span class="flex flex-col gap-0.5">
+                            <span class="font-mono text-xs font-semibold text-text-primary">
+                              {opt.scope}
+                            </span>
+                            <span class="text-xs text-text-muted">{opt.description}</span>
                           </span>
                         </CheckboxRow>
                       )}

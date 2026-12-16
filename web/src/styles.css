@@ -1,0 +1,394 @@
+@import "tailwindcss";
+
+@custom-variant dark {
+  &:where([data-theme="dark"], [data-theme="dark"] *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:where(:root:not([data-theme="light"]), :root:not([data-theme="light"]) *) {
+      @slot;
+    }
+  }
+}
+
+@layer ui-sdk {
+  :where([data-slot][hidden]:not([hidden="until-found"])) {
+    display: none !important;
+  }
+}
+
+:root {
+  color-scheme: light dark;
+
+  --font-sans:
+    ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+
+  --bg-canvas-light: #fafafa;
+  --bg-canvas-dark: #09090b;
+  --bg-surface-light: #ffffff;
+  --bg-surface-dark: #111114;
+  --bg-surface-muted-light: #f4f4f5;
+  --bg-surface-muted-dark: #18181b;
+  --bg-elevated-light: #ffffff;
+  --bg-elevated-dark: #1c1c21;
+
+  --border-subtle-light: #e4e4e7;
+  --border-subtle-dark: #27272a;
+  --border-strong-light: #d4d4d8;
+  --border-strong-dark: #3f3f46;
+
+  --text-primary-light: #09090b;
+  --text-primary-dark: #fafafa;
+  --text-secondary-light: #3f3f46;
+  --text-secondary-dark: #a1a1aa;
+  --text-muted-light: #71717a;
+  --text-muted-dark: #71717a;
+
+  --accent-light: #4f46e5;
+  --accent-dark: #818cf8;
+  --accent-solid-light: #4f46e5;
+  --accent-solid-dark: #6366f1;
+  --accent-solid-hover-light: #4338ca;
+  --accent-solid-hover-dark: #4f46e5;
+  --accent-soft-light: #eef2ff;
+  --accent-soft-dark: #1e1b4b;
+  --accent-contrast-light: #ffffff;
+  --accent-contrast-dark: #ffffff;
+  --focus-ring-light: #6366f1;
+  --focus-ring-dark: #818cf8;
+
+  --status-done-bg-light: #ecfdf5;
+  --status-done-bg-dark: #052e16;
+  --status-done-fg-light: #047857;
+  --status-done-fg-dark: #34d399;
+
+  --status-ready-bg-light: #eff6ff;
+  --status-ready-bg-dark: #172554;
+  --status-ready-fg-light: #1d4ed8;
+  --status-ready-fg-dark: #60a5fa;
+
+  --status-active-bg-light: #fffbeb;
+  --status-active-bg-dark: #451a03;
+  --status-active-fg-light: #b45309;
+  --status-active-fg-dark: #fbbf24;
+
+  --status-review-bg-light: #f5f3ff;
+  --status-review-bg-dark: #2e1065;
+  --status-review-fg-light: #6d28d9;
+  --status-review-fg-dark: #a78bfa;
+
+  --status-approval-bg-light: #fff7ed;
+  --status-approval-bg-dark: #431407;
+  --status-approval-fg-light: #c2410c;
+  --status-approval-fg-dark: #fb923c;
+
+  --status-quarantine-bg-light: #fef2f2;
+  --status-quarantine-bg-dark: #450a0a;
+  --status-quarantine-fg-light: #b91c1c;
+  --status-quarantine-fg-dark: #f87171;
+
+  --status-muted-bg-light: #f4f4f5;
+  --status-muted-bg-dark: #27272a;
+  --status-muted-fg-light: #52525b;
+  --status-muted-fg-dark: #a1a1aa;
+
+  --bg-canvas: var(--bg-canvas-light);
+  --bg-surface: var(--bg-surface-light);
+  --bg-surface-muted: var(--bg-surface-muted-light);
+  --bg-elevated: var(--bg-elevated-light);
+  --border-subtle: var(--border-subtle-light);
+  --border-strong: var(--border-strong-light);
+  --text-primary: var(--text-primary-light);
+  --text-secondary: var(--text-secondary-light);
+  --text-muted: var(--text-muted-light);
+  --accent: var(--accent-light);
+  --accent-solid: var(--accent-solid-light);
+  --accent-solid-hover: var(--accent-solid-hover-light);
+  --accent-soft: var(--accent-soft-light);
+  --accent-contrast: var(--accent-contrast-light);
+  --focus-ring: var(--focus-ring-light);
+
+  --status-done-bg: var(--status-done-bg-light);
+  --status-done-fg: var(--status-done-fg-light);
+  --status-ready-bg: var(--status-ready-bg-light);
+  --status-ready-fg: var(--status-ready-fg-light);
+  --status-active-bg: var(--status-active-bg-light);
+  --status-active-fg: var(--status-active-fg-light);
+  --status-review-bg: var(--status-review-bg-light);
+  --status-review-fg: var(--status-review-fg-light);
+  --status-approval-bg: var(--status-approval-bg-light);
+  --status-approval-fg: var(--status-approval-fg-light);
+  --status-quarantine-bg: var(--status-quarantine-bg-light);
+  --status-quarantine-fg: var(--status-quarantine-fg-light);
+  --status-muted-bg: var(--status-muted-bg-light);
+  --status-muted-fg: var(--status-muted-fg-light);
+
+  --scrollbar-track: #f4f4f5;
+  --scrollbar-thumb: #a1a1aa;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg-canvas: var(--bg-canvas-dark);
+    --bg-surface: var(--bg-surface-dark);
+    --bg-surface-muted: var(--bg-surface-muted-dark);
+    --bg-elevated: var(--bg-elevated-dark);
+    --border-subtle: var(--border-subtle-dark);
+    --border-strong: var(--border-strong-dark);
+    --text-primary: var(--text-primary-dark);
+    --text-secondary: var(--text-secondary-dark);
+    --text-muted: var(--text-muted-dark);
+    --accent: var(--accent-dark);
+    --accent-solid: var(--accent-solid-dark);
+    --accent-solid-hover: var(--accent-solid-hover-dark);
+    --accent-soft: var(--accent-soft-dark);
+    --accent-contrast: var(--accent-contrast-dark);
+    --focus-ring: var(--focus-ring-dark);
+
+    --status-done-bg: var(--status-done-bg-dark);
+    --status-done-fg: var(--status-done-fg-dark);
+    --status-ready-bg: var(--status-ready-bg-dark);
+    --status-ready-fg: var(--status-ready-fg-dark);
+    --status-active-bg: var(--status-active-bg-dark);
+    --status-active-fg: var(--status-active-fg-dark);
+    --status-review-bg: var(--status-review-bg-dark);
+    --status-review-fg: var(--status-review-fg-dark);
+    --status-approval-bg: var(--status-approval-bg-dark);
+    --status-approval-fg: var(--status-approval-fg-dark);
+    --status-quarantine-bg: var(--status-quarantine-bg-dark);
+    --status-quarantine-fg: var(--status-quarantine-fg-dark);
+    --status-muted-bg: var(--status-muted-bg-dark);
+    --status-muted-fg: var(--status-muted-fg-dark);
+
+    --scrollbar-track: #18181b;
+    --scrollbar-thumb: #52525b;
+  }
+}
+
+@supports (color: light-dark(white, black)) {
+  :root {
+    --bg-canvas: light-dark(var(--bg-canvas-light), var(--bg-canvas-dark));
+    --bg-surface: light-dark(var(--bg-surface-light), var(--bg-surface-dark));
+    --bg-surface-muted: light-dark(var(--bg-surface-muted-light), var(--bg-surface-muted-dark));
+    --bg-elevated: light-dark(var(--bg-elevated-light), var(--bg-elevated-dark));
+    --border-subtle: light-dark(var(--border-subtle-light), var(--border-subtle-dark));
+    --border-strong: light-dark(var(--border-strong-light), var(--border-strong-dark));
+    --text-primary: light-dark(var(--text-primary-light), var(--text-primary-dark));
+    --text-secondary: light-dark(var(--text-secondary-light), var(--text-secondary-dark));
+    --text-muted: light-dark(var(--text-muted-light), var(--text-muted-dark));
+    --accent: light-dark(var(--accent-light), var(--accent-dark));
+    --accent-solid: light-dark(var(--accent-solid-light), var(--accent-solid-dark));
+    --accent-solid-hover: light-dark(
+      var(--accent-solid-hover-light),
+      var(--accent-solid-hover-dark)
+    );
+    --accent-soft: light-dark(var(--accent-soft-light), var(--accent-soft-dark));
+    --accent-contrast: light-dark(var(--accent-contrast-light), var(--accent-contrast-dark));
+    --focus-ring: light-dark(var(--focus-ring-light), var(--focus-ring-dark));
+
+    --status-done-bg: light-dark(var(--status-done-bg-light), var(--status-done-bg-dark));
+    --status-done-fg: light-dark(var(--status-done-fg-light), var(--status-done-fg-dark));
+    --status-ready-bg: light-dark(var(--status-ready-bg-light), var(--status-ready-bg-dark));
+    --status-ready-fg: light-dark(var(--status-ready-fg-light), var(--status-ready-fg-dark));
+    --status-active-bg: light-dark(var(--status-active-bg-light), var(--status-active-bg-dark));
+    --status-active-fg: light-dark(var(--status-active-fg-light), var(--status-active-fg-dark));
+    --status-review-bg: light-dark(var(--status-review-bg-light), var(--status-review-bg-dark));
+    --status-review-fg: light-dark(var(--status-review-fg-light), var(--status-review-fg-dark));
+    --status-approval-bg: light-dark(
+      var(--status-approval-bg-light),
+      var(--status-approval-bg-dark)
+    );
+    --status-approval-fg: light-dark(
+      var(--status-approval-fg-light),
+      var(--status-approval-fg-dark)
+    );
+    --status-quarantine-bg: light-dark(
+      var(--status-quarantine-bg-light),
+      var(--status-quarantine-bg-dark)
+    );
+    --status-quarantine-fg: light-dark(
+      var(--status-quarantine-fg-light),
+      var(--status-quarantine-fg-dark)
+    );
+    --status-muted-bg: light-dark(var(--status-muted-bg-light), var(--status-muted-bg-dark));
+    --status-muted-fg: light-dark(var(--status-muted-fg-light), var(--status-muted-fg-dark));
+
+    --scrollbar-track: light-dark(#f4f4f5, #18181b);
+    --scrollbar-thumb: light-dark(#a1a1aa, #52525b);
+  }
+}
+
+:root[data-theme="light"],
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
+  --bg-canvas: var(--bg-canvas-light);
+  --bg-surface: var(--bg-surface-light);
+  --bg-surface-muted: var(--bg-surface-muted-light);
+  --bg-elevated: var(--bg-elevated-light);
+  --border-subtle: var(--border-subtle-light);
+  --border-strong: var(--border-strong-light);
+  --text-primary: var(--text-primary-light);
+  --text-secondary: var(--text-secondary-light);
+  --text-muted: var(--text-muted-light);
+  --accent: var(--accent-light);
+  --accent-solid: var(--accent-solid-light);
+  --accent-solid-hover: var(--accent-solid-hover-light);
+  --accent-soft: var(--accent-soft-light);
+  --accent-contrast: var(--accent-contrast-light);
+  --focus-ring: var(--focus-ring-light);
+  --status-done-bg: var(--status-done-bg-light);
+  --status-done-fg: var(--status-done-fg-light);
+  --status-ready-bg: var(--status-ready-bg-light);
+  --status-ready-fg: var(--status-ready-fg-light);
+  --status-active-bg: var(--status-active-bg-light);
+  --status-active-fg: var(--status-active-fg-light);
+  --status-review-bg: var(--status-review-bg-light);
+  --status-review-fg: var(--status-review-fg-light);
+  --status-approval-bg: var(--status-approval-bg-light);
+  --status-approval-fg: var(--status-approval-fg-light);
+  --status-quarantine-bg: var(--status-quarantine-bg-light);
+  --status-quarantine-fg: var(--status-quarantine-fg-light);
+  --status-muted-bg: var(--status-muted-bg-light);
+  --status-muted-fg: var(--status-muted-fg-light);
+  --scrollbar-track: #f4f4f5;
+  --scrollbar-thumb: #a1a1aa;
+}
+
+:root[data-theme="dark"],
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
+  --bg-canvas: var(--bg-canvas-dark);
+  --bg-surface: var(--bg-surface-dark);
+  --bg-surface-muted: var(--bg-surface-muted-dark);
+  --bg-elevated: var(--bg-elevated-dark);
+  --border-subtle: var(--border-subtle-dark);
+  --border-strong: var(--border-strong-dark);
+  --text-primary: var(--text-primary-dark);
+  --text-secondary: var(--text-secondary-dark);
+  --text-muted: var(--text-muted-dark);
+  --accent: var(--accent-dark);
+  --accent-solid: var(--accent-solid-dark);
+  --accent-solid-hover: var(--accent-solid-hover-dark);
+  --accent-soft: var(--accent-soft-dark);
+  --accent-contrast: var(--accent-contrast-dark);
+  --focus-ring: var(--focus-ring-dark);
+  --status-done-bg: var(--status-done-bg-dark);
+  --status-done-fg: var(--status-done-fg-dark);
+  --status-ready-bg: var(--status-ready-bg-dark);
+  --status-ready-fg: var(--status-ready-fg-dark);
+  --status-active-bg: var(--status-active-bg-dark);
+  --status-active-fg: var(--status-active-fg-dark);
+  --status-review-bg: var(--status-review-bg-dark);
+  --status-review-fg: var(--status-review-fg-dark);
+  --status-approval-bg: var(--status-approval-bg-dark);
+  --status-approval-fg: var(--status-approval-fg-dark);
+  --status-quarantine-bg: var(--status-quarantine-bg-dark);
+  --status-quarantine-fg: var(--status-quarantine-fg-dark);
+  --status-muted-bg: var(--status-muted-bg-dark);
+  --status-muted-fg: var(--status-muted-fg-dark);
+  --scrollbar-track: #18181b;
+  --scrollbar-thumb: #52525b;
+}
+
+@theme inline {
+  --color-canvas: var(--bg-canvas);
+  --color-surface: var(--bg-surface);
+  --color-surface-muted: var(--bg-surface-muted);
+  --color-elevated: var(--bg-elevated);
+
+  --color-border-subtle: var(--border-subtle);
+  --color-border-strong: var(--border-strong);
+
+  --color-text-primary: var(--text-primary);
+  --color-text-secondary: var(--text-secondary);
+  --color-text-muted: var(--text-muted);
+
+  --color-accent: var(--accent);
+  --color-accent-solid: var(--accent-solid);
+  --color-accent-solid-hover: var(--accent-solid-hover);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-contrast: var(--accent-contrast);
+  --color-focus-ring: var(--focus-ring);
+
+  --color-status-done-bg: var(--status-done-bg);
+  --color-status-done-fg: var(--status-done-fg);
+  --color-status-ready-bg: var(--status-ready-bg);
+  --color-status-ready-fg: var(--status-ready-fg);
+  --color-status-active-bg: var(--status-active-bg);
+  --color-status-active-fg: var(--status-active-fg);
+  --color-status-review-bg: var(--status-review-bg);
+  --color-status-review-fg: var(--status-review-fg);
+  --color-status-approval-bg: var(--status-approval-bg);
+  --color-status-approval-fg: var(--status-approval-fg);
+  --color-status-quarantine-bg: var(--status-quarantine-bg);
+  --color-status-quarantine-fg: var(--status-quarantine-fg);
+  --color-status-muted-bg: var(--status-muted-bg);
+  --color-status-muted-fg: var(--status-muted-fg);
+
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+}
+
+@layer base {
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    accent-color: var(--accent);
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  a[href] {
+    cursor: pointer;
+  }
+}
+
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 999px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}
+
+@media (pointer: coarse) {
+  button,
+  input,
+  select,
+  [role="tab"],
+  [role="option"],
+  [role="radio"],
+  [role="combobox"],
+  a[data-touch-target="true"] {
+    min-block-size: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    scroll-behavior: auto !important;
+    transition: none !important;
+    animation: none !important;
+  }
+}

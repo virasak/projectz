@@ -8,7 +8,9 @@ import {
   getWorkItemStateMeta,
 } from "../../../src/domain/state-machine";
 import type { WorkItemDetail } from "../api";
-import { StatusBadge } from "./StatusBadge";
+import { PILL_BASE, PILL_LANE, PILL_NEUTRAL, StatusBadge } from "./StatusBadge";
+import { cx } from "./ui/classes";
+import { CheckCircle2, Lock } from "./ui/icons";
 
 interface StatechartInspectorProps {
   detail: WorkItemDetail;
@@ -19,6 +21,13 @@ const BUDGET_HEALTH_LABELS: Record<BudgetHealthStatus, string> = {
   warning: "Budget Warning",
   breached: "Budget Breached",
   final: "Terminal",
+};
+
+const BUDGET_HEALTH_CLASSES: Record<BudgetHealthStatus, string> = {
+  within_budget: "bg-status-done-bg text-status-done-fg",
+  warning: "bg-status-approval-bg text-status-approval-fg",
+  breached: "bg-status-quarantine-bg text-status-quarantine-fg",
+  final: "bg-status-muted-bg text-status-muted-fg",
 };
 
 export function StatechartInspector(props: StatechartInspectorProps) {
@@ -60,59 +69,97 @@ export function StatechartInspector(props: StatechartInspectorProps) {
   });
 
   return (
-    <section class="dialog-section statechart-inspector">
-      <h2>Statechart Inspector</h2>
+    <section class="flex flex-col gap-3 rounded-lg border border-border-subtle bg-surface p-4">
+      <h2 class="m-0 text-sm font-semibold text-text-primary">Statechart Inspector</h2>
 
-      <div class="statechart-grid">
-        <div class="statechart-card">
-          <div class="field-hint">Active State Path</div>
-          <div class="inbox-meta">
-            <code class="pill pill-neutral mono">{derived().lifecyclePath}</code>
-            <span class="pill statechart-health" data-health={derived().budgetHealth}>
+      <div class="grid grid-cols-1 gap-3">
+        <div class="flex min-w-0 flex-col gap-2 rounded-md border border-border-subtle bg-canvas p-3">
+          <div class="text-xs font-medium text-text-muted">Active State Path</div>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <code class={cx(PILL_NEUTRAL, "max-w-full break-all font-mono")}>
+              {derived().lifecyclePath}
+            </code>
+            <span
+              class={cx(PILL_BASE, BUDGET_HEALTH_CLASSES[derived().budgetHealth])}
+              data-health={derived().budgetHealth}
+            >
               {BUDGET_HEALTH_LABELS[derived().budgetHealth]}
             </span>
           </div>
-          <p class="statechart-description">{derived().meta.description}</p>
+          <p class="m-0 text-xs leading-relaxed text-text-secondary">
+            {derived().meta.description}
+          </p>
         </div>
 
-        <div class="statechart-card">
-          <div class="field-hint">Active Tags</div>
+        <div class="flex min-w-0 flex-col gap-2 rounded-md border border-border-subtle bg-canvas p-3">
+          <div class="text-xs font-medium text-text-muted">Active Tags</div>
           <Show
             when={derived().tags.length > 0}
-            fallback={<p class="field-hint">No active tags</p>}
+            fallback={<p class="m-0 text-xs text-text-muted">No active tags</p>}
           >
-            <div class="work-card-badges">
+            <div class="flex flex-wrap gap-1.5">
               <For each={derived().tags}>
-                {(tag) => <span class="pill pill-lane mono">{tag}</span>}
+                {(tag) => <span class={cx(PILL_LANE, "font-mono")}>{tag}</span>}
               </For>
             </div>
           </Show>
         </div>
       </div>
 
-      <div class="statechart-transitions-wrap">
-        <div class="field-hint">Next Transitions ({derived().summaries.length})</div>
+      <div class="flex flex-col gap-2">
+        <div class="text-xs font-medium text-text-muted">
+          Next Transitions ({derived().summaries.length})
+        </div>
         <Show
           when={derived().summaries.length > 0}
-          fallback={<p class="field-hint">Terminal state — no further transitions available.</p>}
+          fallback={
+            <p class="m-0 text-xs text-text-muted">
+              Terminal state — no further transitions available.
+            </p>
+          }
         >
-          <ul class="statechart-transitions">
+          <ul class="m-0 flex list-none flex-col gap-2 p-0">
             <For each={derived().summaries}>
               {(summary) => (
-                <li class="statechart-transition-item" data-enabled={String(summary.enabled)}>
-                  <div class="statechart-transition-head">
-                    <div class="work-card-badges">
-                      <strong>{summary.label}</strong>
-                      <code class="pill pill-neutral mono">{summary.eventType}</code>
+                <li
+                  class={cx(
+                    "flex flex-col gap-1.5 rounded-md border p-2.5 text-xs transition-colors",
+                    summary.enabled
+                      ? "border-border-subtle bg-canvas"
+                      : "border-border-subtle/70 bg-surface-muted/40 opacity-85"
+                  )}
+                  data-enabled={String(summary.enabled)}
+                >
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <strong class="font-semibold text-text-primary">{summary.label}</strong>
+                      <code class={cx(PILL_NEUTRAL, "font-mono text-[11px]")}>
+                        {summary.eventType}
+                      </code>
                     </div>
-                    <span class="pill statechart-gate" data-enabled={String(summary.enabled)}>
+                    <span
+                      class={cx(
+                        PILL_BASE,
+                        "text-[11px]",
+                        summary.enabled
+                          ? "bg-status-done-bg text-status-done-fg"
+                          : "bg-status-muted-bg text-status-muted-fg"
+                      )}
+                      data-enabled={String(summary.enabled)}
+                    >
+                      <Show
+                        when={summary.enabled}
+                        fallback={<Lock class="size-3" aria-hidden="true" />}
+                      >
+                        <CheckCircle2 class="size-3" aria-hidden="true" />
+                      </Show>
                       {summary.enabled ? "Enabled" : "Guarded"}
                     </span>
                   </div>
 
                   <Show when={summary.targetStatuses.length > 0}>
-                    <div class="statechart-targets">
-                      <span class="field-hint">Targets:</span>
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span class="text-[11px] text-text-muted">Targets:</span>
                       <For each={summary.targetStatuses}>
                         {(target) => <StatusBadge status={target} />}
                       </For>
@@ -120,7 +167,7 @@ export function StatechartInspector(props: StatechartInspectorProps) {
                   </Show>
 
                   <Show when={!summary.enabled && summary.reason}>
-                    {(reason) => <div class="statechart-reason">{reason()}</div>}
+                    {(reason) => <div class="text-xs text-text-secondary">{reason()}</div>}
                   </Show>
                 </li>
               )}

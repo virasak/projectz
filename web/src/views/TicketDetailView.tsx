@@ -28,8 +28,23 @@ import {
 } from "../api";
 import { MarkdownView } from "../components/MarkdownView";
 import { StatechartInspector } from "../components/StatechartInspector";
-import { BudgetMeter, LeaseCountdown, PriorityBadge, StatusBadge } from "../components/StatusBadge";
+import {
+  BANNER_TONE_CLASSES,
+  BudgetMeter,
+  getProviderPillClass,
+  getVerdictPillClass,
+  LeaseCountdown,
+  PILL_BASE,
+  PILL_BOUNDARY,
+  PILL_BRIEF,
+  PILL_LANE,
+  PILL_NEUTRAL,
+  PriorityBadge,
+  STATUS_PILL_CLASSES,
+  StatusBadge,
+} from "../components/StatusBadge";
 import { Button } from "../components/ui/Button";
+import { cx } from "../components/ui/classes";
 import {
   CheckboxRow,
   Field,
@@ -39,6 +54,15 @@ import {
   TextArea,
   TextInput,
 } from "../components/ui/Field";
+import {
+  AlertCircle,
+  ArrowLeft,
+  CheckCircle2,
+  Copy,
+  Link2,
+  Pencil,
+  X,
+} from "../components/ui/icons";
 import { SegmentedControl, type SegmentedOption } from "../components/ui/SegmentedControl";
 import { Select, type SelectOption } from "../components/ui/Select";
 import { toast } from "../components/ui/Toast";
@@ -432,15 +456,21 @@ export function TicketDetailView(props: TicketDetailViewProps) {
   return (
     <Switch>
       <Match when={loading() && !detail()}>
-        <div class="ticket-page">
-          <div class="ticket-header-top">
-            <a href={props.backHref} onClick={handleWorkspaceLinkClick} class="ticket-back-link">
-              ← {props.backLabel}
+        <div class="flex flex-col gap-4">
+          <div>
+            <a
+              href={props.backHref}
+              onClick={handleWorkspaceLinkClick}
+              data-touch-target="true"
+              class="inline-flex items-center gap-1.5 rounded-md border border-border-subtle bg-surface px-3 py-1.5 text-xs font-medium text-text-secondary no-underline transition-colors hover:bg-surface-muted hover:text-text-primary"
+            >
+              <ArrowLeft class="size-3.5 shrink-0" aria-hidden="true" />
+              <span>{props.backLabel}</span>
             </a>
           </div>
-          <section class="ticket-card" aria-busy="true">
-            <h1>Loading {props.idOrKey}…</h1>
-            <p class="field-hint">
+          <section class="rounded-xl border border-border-subtle bg-surface p-6" aria-busy="true">
+            <h1 class="m-0 text-lg font-semibold text-text-primary">Loading {props.idOrKey}…</h1>
+            <p class="mt-1.5 mb-0 text-sm text-text-muted">
               Fetching work item specification, verification packets, checkpoints, and statechart…
             </p>
           </section>
@@ -448,11 +478,15 @@ export function TicketDetailView(props: TicketDetailViewProps) {
       </Match>
 
       <Match when={notFound()}>
-        <div class="ticket-page">
-          <section class="empty-state">
-            <h1>Ticket Not Found</h1>
-            <p>
-              No work item matching <code class="mono">{props.idOrKey}</code> was found.
+        <div class="flex flex-col gap-4">
+          <section class="mx-auto my-8 flex w-full max-w-lg flex-col items-start gap-3 rounded-xl border border-border-subtle bg-surface p-6">
+            <h1 class="m-0 text-lg font-semibold text-text-primary">Ticket Not Found</h1>
+            <p class="m-0 text-sm text-text-secondary">
+              No work item matching{" "}
+              <code class="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-xs">
+                {props.idOrKey}
+              </code>{" "}
+              was found.
             </p>
             <Button
               variant="primary"
@@ -461,26 +495,38 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                   Return to Workspace
                 </a>
               )}
-            >
-              Return to Workspace
-            </Button>
+            />
           </section>
         </div>
       </Match>
 
       <Match when={(loadError() || Boolean(error())) && !detail()}>
-        <div class="ticket-page">
-          <div class="ticket-header-top">
-            <a href={props.backHref} onClick={handleWorkspaceLinkClick} class="ticket-back-link">
-              ← {props.backLabel}
+        <div class="flex flex-col gap-4">
+          <div>
+            <a
+              href={props.backHref}
+              onClick={handleWorkspaceLinkClick}
+              data-touch-target="true"
+              class="inline-flex items-center gap-1.5 rounded-md border border-border-subtle bg-surface px-3 py-1.5 text-xs font-medium text-text-secondary no-underline transition-colors hover:bg-surface-muted hover:text-text-primary"
+            >
+              <ArrowLeft class="size-3.5 shrink-0" aria-hidden="true" />
+              <span>{props.backLabel}</span>
             </a>
           </div>
-          <section class="ticket-card">
-            <h1>Unable to Load Ticket</h1>
-            <div class="status-banner" data-tone="error" role="alert">
+          <section class="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-6">
+            <h1 class="m-0 text-lg font-semibold text-text-primary">Unable to Load Ticket</h1>
+            <div
+              class={cx(
+                "flex items-center gap-2 rounded-lg border px-3.5 py-2.5 text-sm font-medium",
+                BANNER_TONE_CLASSES.error
+              )}
+              data-tone="error"
+              role="alert"
+            >
+              <AlertCircle class="size-4 shrink-0" aria-hidden="true" />
               <span>{error() ?? "Failed to load work item details"}</span>
             </div>
-            <div class="ticket-header-actions">
+            <div class="flex flex-wrap gap-2">
               <Button
                 variant="primary"
                 onClick={() => send({ type: "REFRESH", idOrKey: props.idOrKey })}
@@ -493,9 +539,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                     Return to Workspace
                   </a>
                 )}
-              >
-                Return to Workspace
-              </Button>
+              />
             </div>
           </section>
         </div>
@@ -507,45 +551,50 @@ export function TicketDetailView(props: TicketDetailViewProps) {
           const parentItem = () => d().parentItem;
           const packet = () => d().packet;
           return (
-            <div class="ticket-page">
-              <header class="ticket-header">
-                <div class="ticket-header-top">
-                  <div class="ticket-header-nav">
+            <div class="flex flex-col gap-5">
+              <header class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-5 shadow-2xs">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                  <div class="flex flex-wrap items-center gap-3">
                     <a
                       href={props.backHref}
                       onClick={handleWorkspaceLinkClick}
-                      class="ticket-back-link"
+                      data-touch-target="true"
+                      class="inline-flex items-center gap-1.5 rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs font-medium text-text-secondary no-underline transition-colors hover:bg-surface-muted hover:text-text-primary"
                     >
-                      ← {props.backLabel}
+                      <ArrowLeft class="size-3.5 shrink-0" aria-hidden="true" />
+                      <span>{props.backLabel}</span>
                     </a>
 
-                    <nav aria-label="Breadcrumbs" class="ticket-breadcrumb">
-                      <ol>
-                        <li>
+                    <nav aria-label="Breadcrumbs">
+                      <ol class="m-0 flex list-none flex-wrap items-center gap-1.5 p-0 text-xs text-text-muted">
+                        <li class="inline-flex items-center gap-1.5">
                           <a
                             href={buildWorkspaceUrl({ projectKey: d().detail.project.key })}
                             onClick={handleWorkspaceLinkClick}
+                            class="font-mono font-medium text-text-secondary no-underline hover:text-accent hover:underline"
                           >
                             {d().detail.project.key}
                           </a>
                         </li>
                         <Show when={parentItem()}>
                           {(parent) => (
-                            <li>
+                            <li class="inline-flex items-center gap-1.5 before:text-text-muted before:content-['/']">
                               <a
                                 href={buildTicketPath(parent().itemKey)}
                                 onClick={(e) => handleTicketLinkClick(e, parent().itemKey)}
+                                class="font-mono font-medium text-text-secondary no-underline hover:text-accent hover:underline"
                               >
                                 {parent().itemKey}
                               </a>
                             </li>
                           )}
                         </Show>
-                        <li>
+                        <li class="inline-flex items-center gap-1.5 before:text-text-muted before:content-['/']">
                           <a
                             href={buildTicketPath(item().itemKey)}
                             aria-current="page"
                             onClick={(e) => handleTicketLinkClick(e, item().itemKey)}
+                            class="font-mono font-semibold text-text-primary no-underline hover:text-accent forced-colors:aria-[current=page]:underline"
                           >
                             {item().itemKey}
                           </a>
@@ -554,13 +603,14 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                     </nav>
                   </div>
 
-                  <div class="ticket-header-actions">
+                  <div class="flex flex-wrap items-center gap-2">
                     <Button
                       type="button"
                       size="sm"
                       onClick={() => void handleCopyPermalink(d().detail)}
                     >
-                      Copy Link
+                      <Link2 class="size-3.5 shrink-0" aria-hidden="true" />
+                      <span>Copy Link</span>
                     </Button>
                     <Button
                       type="button"
@@ -570,47 +620,65 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                         isEditingContent() ? setIsEditingContent(false) : enterEditMode()
                       }
                     >
-                      {isEditingContent() ? "Cancel Edit" : "Edit Content"}
+                      <Show
+                        when={isEditingContent()}
+                        fallback={<Pencil class="size-3.5 shrink-0" aria-hidden="true" />}
+                      >
+                        <X class="size-3.5 shrink-0" aria-hidden="true" />
+                      </Show>
+                      <span>{isEditingContent() ? "Cancel Edit" : "Edit Content"}</span>
                     </Button>
                   </div>
                 </div>
 
-                <div class="work-card-badges">
-                  <span class="pill pill-neutral mono">{item().itemKey}</span>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class={cx(PILL_NEUTRAL, "font-mono")}>{item().itemKey}</span>
                   <StatusBadge status={item().status} />
                   <PriorityBadge priority={item().priority} />
-                  <span class="pill pill-neutral">{item().type}</span>
+                  <span class={PILL_NEUTRAL}>{item().type}</span>
                   <Show when={item().lane}>
-                    {(lane) => <span class="pill pill-lane">{lane()}</span>}
+                    {(lane) => <span class={PILL_LANE}>{lane()}</span>}
                   </Show>
                   <Show when={item().isBrief}>
-                    <span class="pill pill-brief">Brief</span>
+                    <span class={PILL_BRIEF}>Brief</span>
                   </Show>
                 </div>
 
-                <h1>{item().title}</h1>
+                <h1 class="m-0 text-xl font-semibold tracking-tight text-text-primary">
+                  {item().title}
+                </h1>
               </header>
 
               <Show when={error()}>
                 {(err) => (
-                  <div class="status-banner" data-tone="error" role="alert">
+                  <div
+                    class={cx(
+                      "flex items-center gap-2 rounded-lg border px-3.5 py-2.5 text-sm font-medium",
+                      BANNER_TONE_CLASSES.error
+                    )}
+                    data-tone="error"
+                    role="alert"
+                  >
+                    <AlertCircle class="size-4 shrink-0" aria-hidden="true" />
                     <span>{err()}</span>
                   </div>
                 )}
               </Show>
 
-              <div class="ticket-layout">
-                <div class="ticket-main">
+              <div class="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
+                <div class="flex min-w-0 flex-col gap-5">
                   <Show when={item().activeLeaseActorId && item().leaseExpiresAt}>
-                    <section class="ticket-card ticket-lease-banner">
-                      <h2>Active Lease</h2>
-                      <div class="inbox-meta">
+                    <section class="flex flex-col gap-2.5 rounded-xl border border-status-active-fg/30 bg-status-active-bg/30 p-4">
+                      <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-status-active-fg">
+                        Active Lease
+                      </h2>
+                      <div class="flex flex-wrap items-center gap-2">
                         <LeaseCountdown
                           actorId={item().activeLeaseActorId}
                           expiresAt={item().leaseExpiresAt}
                           nowMs={nowMs()}
                         />
-                        <span class="pill pill-neutral mono">
+                        <span class={cx(PILL_NEUTRAL, "font-mono")}>
                           Fencing token #{item().activeFencingToken}
                         </span>
                       </div>
@@ -619,31 +687,41 @@ export function TicketDetailView(props: TicketDetailViewProps) {
 
                   <Show when={item().status === "awaiting_external" && item().externalWait}>
                     {(wait) => (
-                      <section class="ticket-card">
-                        <h2>External Wait</h2>
-                        <div class="finding-item">
-                          <div class="inbox-meta">
-                            <span class="pill pill-neutral mono">Ref: {wait().externalRef}</span>
+                      <section class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-5">
+                        <h2 class="m-0 text-base font-semibold text-text-primary">External Wait</h2>
+                        <div class="flex flex-col gap-2.5 rounded-lg border border-border-subtle bg-canvas p-3.5 text-sm">
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                              Ref: {wait().externalRef}
+                            </span>
                             <Show when={wait().gitHeadSha}>
                               {(sha) => (
-                                <span class="pill pill-neutral mono">SHA: {sha().slice(0, 9)}</span>
+                                <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                                  SHA: {sha().slice(0, 9)}
+                                </span>
                               )}
                             </Show>
-                            <span class="pill pill-neutral mono">Paused by {wait().actorId}</span>
-                            <span class="field-hint">
+                            <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                              Paused by {wait().actorId}
+                            </span>
+                            <span class="text-xs text-text-muted">
                               <Timestamp iso={wait().pausedAt} />
                             </span>
                           </div>
-                          <div class="field-hint">
-                            Check command: <code class="mono">{wait().checkCommand}</code>
+                          <div class="text-xs text-text-muted">
+                            Check command:{" "}
+                            <code class="rounded bg-surface-muted px-1 py-0.5 font-mono text-text-primary">
+                              {wait().checkCommand}
+                            </code>
                           </div>
-                          <div>
+                          <div class="text-text-primary">
                             <strong>Remaining work:</strong> {wait().remainingWork}
                           </div>
-                          <div class="inbox-actions">
+                          <div class="flex flex-wrap gap-2">
                             <Button
                               type="button"
                               variant="primary"
+                              size="sm"
                               disabled={actionBusy()}
                               onClick={() => send({ type: "RESUME_EXTERNAL" })}
                             >
@@ -655,9 +733,11 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                     )}
                   </Show>
 
-                  <section class="ticket-card">
-                    <div class="ticket-card-header">
-                      <h2>Specification &amp; Acceptance Criteria</h2>
+                  <section class="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-5">
+                    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-3">
+                      <h2 class="m-0 text-base font-semibold text-text-primary">
+                        Specification &amp; Acceptance Criteria
+                      </h2>
                       <Show when={!isEditingContent()}>
                         <SegmentedControl
                           ariaLabel="Specification view mode"
@@ -674,26 +754,40 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                         <>
                           <Show
                             when={item().specMarkdown.trim().length > 0}
-                            fallback={<p class="field-hint">No specification markdown provided.</p>}
+                            fallback={
+                              <p class="m-0 text-xs text-text-muted">
+                                No specification markdown provided.
+                              </p>
+                            }
                           >
                             <Show
                               when={specMode() === "rendered"}
-                              fallback={<pre class="spec-block">{item().specMarkdown}</pre>}
+                              fallback={
+                                <pre class="m-0 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border-subtle bg-canvas p-3.5 font-mono text-xs leading-relaxed text-text-primary">
+                                  {item().specMarkdown}
+                                </pre>
+                              }
                             >
-                              <MarkdownView markdown={item().specMarkdown} class="markdown-body" />
+                              <MarkdownView markdown={item().specMarkdown} />
                             </Show>
                           </Show>
 
-                          <div class="ticket-subsection">
-                            <h3>Acceptance Criteria ({item().acceptanceCriteria.length})</h3>
+                          <div class="flex flex-col gap-2 border-t border-border-subtle pt-4">
+                            <h3 class="m-0 text-sm font-semibold text-text-primary">
+                              Acceptance Criteria ({item().acceptanceCriteria.length})
+                            </h3>
                             <Show
                               when={item().acceptanceCriteria.length > 0}
-                              fallback={<p class="field-hint">No acceptance criteria specified.</p>}
+                              fallback={
+                                <p class="m-0 text-xs text-text-muted">
+                                  No acceptance criteria specified.
+                                </p>
+                              }
                             >
                               <Show
                                 when={packet()}
                                 fallback={
-                                  <ul class="ticket-criteria-list">
+                                  <ul class="m-0 list-disc space-y-1 pl-5 text-sm text-text-primary">
                                     <For each={item().acceptanceCriteria}>
                                       {(criterion) => <li>{criterion}</li>}
                                     </For>
@@ -704,21 +798,30 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                                   <section
                                     tabindex={0}
                                     aria-labelledby={criteriaCaptionId}
-                                    class="table-wrapper"
+                                    class="overflow-x-auto rounded-lg border border-border-subtle"
                                   >
-                                    <table class="criteria-table">
-                                      <caption id={criteriaCaptionId}>
+                                    <table class="w-full border-collapse text-left text-xs">
+                                      <caption
+                                        id={criteriaCaptionId}
+                                        class="border-b border-border-subtle bg-surface-muted/40 px-3 py-2 text-left text-xs font-semibold text-text-secondary"
+                                      >
                                         Acceptance Criteria Verification (
                                         {item().acceptanceCriteria.length})
                                       </caption>
                                       <thead>
-                                        <tr>
-                                          <th scope="col">Acceptance Criterion</th>
-                                          <th scope="col">Status</th>
-                                          <th scope="col">Evidence</th>
+                                        <tr class="border-b border-border-subtle bg-surface-muted/60 text-xs font-semibold text-text-secondary">
+                                          <th scope="col" class="px-3 py-2">
+                                            Acceptance Criterion
+                                          </th>
+                                          <th scope="col" class="px-3 py-2">
+                                            Status
+                                          </th>
+                                          <th scope="col" class="px-3 py-2">
+                                            Evidence
+                                          </th>
                                         </tr>
                                       </thead>
-                                      <tbody>
+                                      <tbody class="divide-y divide-border-subtle">
                                         <For each={item().acceptanceCriteria}>
                                           {(criterion) => {
                                             const status = () =>
@@ -735,16 +838,26 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                                                 : `${p().testsRun.filter((t) => t.passed).length}/${p().testsRun.length} test commands passed`;
                                             return (
                                               <tr>
-                                                <th scope="row">{criterion}</th>
-                                                <td>
+                                                <th
+                                                  scope="row"
+                                                  class="px-3 py-2 font-medium text-text-primary"
+                                                >
+                                                  {criterion}
+                                                </th>
+                                                <td class="px-3 py-2 whitespace-nowrap">
                                                   <span
-                                                    class="pill pill-status"
+                                                    class={cx(
+                                                      PILL_BASE,
+                                                      STATUS_PILL_CLASSES[status()]
+                                                    )}
                                                     data-status={status()}
                                                   >
                                                     {label()}
                                                   </span>
                                                 </td>
-                                                <td>{evidence()}</td>
+                                                <td class="px-3 py-2 text-text-secondary">
+                                                  {evidence()}
+                                                </td>
                                               </tr>
                                             );
                                           }}
@@ -759,7 +872,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                         </>
                       }
                     >
-                      <form class="dialog-form" onSubmit={handleSaveContent} novalidate>
+                      <form class="flex flex-col gap-4" onSubmit={handleSaveContent} novalidate>
                         <Field name="title" invalid={titleInvalid() ? true : undefined}>
                           <FieldLabel>
                             Title <span aria-hidden="true">*</span>
@@ -809,7 +922,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                           />
                         </Field>
 
-                        <div class="ticket-edit-actions">
+                        <div class="flex flex-wrap items-center gap-2">
                           <Button type="submit" variant="primary" disabled={actionBusy()}>
                             {savingContent() ? "Saving…" : "Save Changes"}
                           </Button>
@@ -826,12 +939,22 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                   </section>
 
                   <Show when={packetEntry() !== null || d().detail.artifactUris.length > 0}>
-                    <section class="ticket-card">
-                      <h2>Verification Packet &amp; Artifacts</h2>
+                    <section class="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-5">
+                      <h2 class="m-0 text-base font-semibold text-text-primary">
+                        Verification Packet &amp; Artifacts
+                      </h2>
 
                       <Show when={packetEntry()?.error}>
                         {(err) => (
-                          <div class="status-banner" data-tone="error" role="alert">
+                          <div
+                            class={cx(
+                              "flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium",
+                              BANNER_TONE_CLASSES.error
+                            )}
+                            data-tone="error"
+                            role="alert"
+                          >
+                            <AlertCircle class="size-4 shrink-0" aria-hidden="true" />
                             <span>Failed to load R2 verification packet: {err()}</span>
                           </div>
                         )}
@@ -839,56 +962,79 @@ export function TicketDetailView(props: TicketDetailViewProps) {
 
                       <Show when={packet()}>
                         {(p) => (
-                          <div class="ticket-subsection-stack">
-                            <div class="inbox-meta">
-                              <span class="pill pill-neutral mono">{p().actorId}</span>
-                              <span class="pill pill-neutral mono">token #{p().fencingToken}</span>
-                              <span class="field-hint">
+                          <div class="flex flex-col gap-3">
+                            <div class="flex flex-wrap items-center gap-1.5">
+                              <span class={cx(PILL_NEUTRAL, "font-mono")}>{p().actorId}</span>
+                              <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                                token #{p().fencingToken}
+                              </span>
+                              <span class="text-xs text-text-muted">
                                 <Timestamp iso={p().createdAt} />
                               </span>
                             </div>
 
-                            <div>
+                            <div class="text-sm text-text-primary">
                               <strong>Summary:</strong> {p().summary}
                               <Show when={p().diffSummary}>
-                                {(diff) => <div class="field-hint">{diff()}</div>}
+                                {(diff) => (
+                                  <div class="mt-0.5 text-xs text-text-muted">{diff()}</div>
+                                )}
                               </Show>
                             </div>
 
                             <section
                               tabindex={0}
                               aria-labelledby={commandsCaptionId}
-                              class="table-wrapper"
+                              class="overflow-x-auto rounded-lg border border-border-subtle"
                             >
-                              <table class="commands-table">
-                                <caption id={commandsCaptionId}>
+                              <table class="w-full border-collapse text-left text-xs">
+                                <caption
+                                  id={commandsCaptionId}
+                                  class="border-b border-border-subtle bg-surface-muted/40 px-3 py-2 text-left text-xs font-semibold text-text-secondary"
+                                >
                                   Commands Executed ({p().testsRun.length})
                                 </caption>
                                 <thead>
-                                  <tr>
-                                    <th scope="col">Command</th>
-                                    <th scope="col">Exit Code</th>
-                                    <th scope="col">Summary</th>
+                                  <tr class="border-b border-border-subtle bg-surface-muted/60 text-xs font-semibold text-text-secondary">
+                                    <th scope="col" class="px-3 py-2">
+                                      Command
+                                    </th>
+                                    <th scope="col" class="px-3 py-2">
+                                      Exit Code
+                                    </th>
+                                    <th scope="col" class="px-3 py-2">
+                                      Summary
+                                    </th>
                                   </tr>
                                 </thead>
-                                <tbody>
+                                <tbody class="divide-y divide-border-subtle">
                                   <For each={p().testsRun}>
                                     {(run) => {
                                       const exitCode = run.exitCode ?? (run.passed ? 0 : 1);
+                                      const statusKey = run.passed ? "done" : "quarantined";
                                       return (
                                         <tr>
-                                          <th scope="row" class="mono">
+                                          <th
+                                            scope="row"
+                                            class="px-3 py-2 font-mono font-medium text-text-primary"
+                                          >
                                             {run.command}
                                           </th>
-                                          <td>
+                                          <td class="px-3 py-2 whitespace-nowrap">
                                             <span
-                                              class="pill pill-status mono"
-                                              data-status={run.passed ? "done" : "quarantined"}
+                                              class={cx(
+                                                PILL_BASE,
+                                                STATUS_PILL_CLASSES[statusKey],
+                                                "font-mono tabular-nums"
+                                              )}
+                                              data-status={statusKey}
                                             >
                                               {run.passed ? "PASS" : "FAIL"} (exit {exitCode})
                                             </span>
                                           </td>
-                                          <td>{run.outputSummary ?? "—"}</td>
+                                          <td class="px-3 py-2 text-text-secondary">
+                                            {run.outputSummary ?? "—"}
+                                          </td>
                                         </tr>
                                       );
                                     }}
@@ -898,20 +1044,21 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                             </section>
 
                             <Show when={p().filesChanged.length > 0}>
-                              <div>
-                                <div class="field-hint">
+                              <div class="flex flex-col gap-1.5">
+                                <div class="text-xs font-medium text-text-muted">
                                   Files Changed ({p().filesChanged.length})
                                 </div>
-                                <ul class="inline-list">
+                                <ul class="m-0 flex list-none flex-wrap gap-1.5 p-0">
                                   <For each={p().filesChanged}>
                                     {(file) => (
                                       <li>
                                         <span
-                                          class={`pill mono ${
+                                          class={cx(
+                                            "font-mono",
                                             d().packetBoundarySet.has(file.replace(/^\.\//, ""))
-                                              ? "pill-boundary"
-                                              : "pill-neutral"
-                                          }`}
+                                              ? PILL_BOUNDARY
+                                              : PILL_NEUTRAL
+                                          )}
                                         >
                                           {file}
                                         </span>
@@ -926,17 +1073,19 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                       </Show>
 
                       <Show when={d().detail.artifactUris.length > 0}>
-                        <div class="ticket-subsection">
-                          <h3>Artifact URIs ({d().detail.artifactUris.length})</h3>
-                          <ul class="activity-list">
+                        <div class="flex flex-col gap-2 border-t border-border-subtle pt-4">
+                          <h3 class="m-0 text-sm font-semibold text-text-primary">
+                            Artifact URIs ({d().detail.artifactUris.length})
+                          </h3>
+                          <ul class="m-0 flex list-none flex-col gap-1.5 p-0">
                             <For each={d().detail.artifactUris}>
                               {(artifact) => (
-                                <li class="activity-item">
+                                <li class="rounded-md border border-border-subtle bg-canvas px-3 py-2">
                                   <a
                                     href={artifact.uri || toArtifactHref(artifact.r2Key)}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    class="mono"
+                                    class="font-mono text-xs text-accent underline underline-offset-2"
                                   >
                                     {artifact.r2Key}
                                   </a>
@@ -950,9 +1099,11 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                   </Show>
 
                   <Show when={d().detail.pullRequests.length > 0}>
-                    <section class="ticket-card">
-                      <h2>Pull Requests ({d().detail.pullRequests.length})</h2>
-                      <ul class="findings-list">
+                    <section class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-5">
+                      <h2 class="m-0 text-base font-semibold text-text-primary">
+                        Pull Requests ({d().detail.pullRequests.length})
+                      </h2>
+                      <ul class="m-0 flex list-none flex-col gap-2 p-0">
                         <For each={d().detail.pullRequests}>
                           {(pr) => {
                             const prProvider =
@@ -960,40 +1111,42 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                                 ? (d().detail.targetRepo?.provider ?? null)
                                 : null;
                             const prLabel = formatPrLabel(pr.prNumber, prProvider, pr.prUrl);
+                            const ciStatusKey =
+                              pr.ciStatus === "success"
+                                ? "done"
+                                : pr.ciStatus === "failure"
+                                  ? "quarantined"
+                                  : "in_progress";
                             return (
-                              <li class="finding-item">
-                                <div class="inbox-meta">
+                              <li class="rounded-lg border border-border-subtle bg-canvas p-3 text-sm">
+                                <div class="flex flex-wrap items-center gap-1.5">
                                   <Show
                                     when={isSafeHttpUrl(pr.prUrl)}
-                                    fallback={<span class="mono">{prLabel}</span>}
+                                    fallback={
+                                      <span class="font-mono text-xs font-semibold">{prLabel}</span>
+                                    }
                                   >
                                     <a
                                       href={pr.prUrl}
                                       target="_blank"
                                       rel="noopener noreferrer"
-                                      class="mono"
+                                      class="font-mono text-xs font-semibold text-accent underline underline-offset-2"
                                     >
                                       {prLabel}
                                     </a>
                                   </Show>
-                                  <span class="pill pill-neutral">{pr.prState}</span>
+                                  <span class={PILL_NEUTRAL}>{pr.prState}</span>
                                   <span
-                                    class="pill pill-status"
-                                    data-status={
-                                      pr.ciStatus === "success"
-                                        ? "done"
-                                        : pr.ciStatus === "failure"
-                                          ? "quarantined"
-                                          : "in_progress"
-                                    }
+                                    class={cx(PILL_BASE, STATUS_PILL_CLASSES[ciStatusKey])}
+                                    data-status={ciStatusKey}
                                   >
                                     CI: {pr.ciStatus}
                                   </span>
-                                  <span class="pill pill-neutral mono">{pr.branchName}</span>
-                                  <span class="pill pill-neutral mono">
+                                  <span class={cx(PILL_NEUTRAL, "font-mono")}>{pr.branchName}</span>
+                                  <span class={cx(PILL_NEUTRAL, "font-mono")}>
                                     {pr.headSha.slice(0, 8)}
                                   </span>
-                                  <span class="field-hint">
+                                  <span class="text-xs text-text-muted">
                                     Synced <Timestamp iso={pr.lastSyncedAt} />
                                   </span>
                                 </div>
@@ -1010,9 +1163,9 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                       d().detail.reviewVerdicts.length > 0 || d().detail.reviewFindings.length > 0
                     }
                   >
-                    <section class="ticket-card">
-                      <div class="ticket-card-header">
-                        <h2>
+                    <section class="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-5">
+                      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-3">
+                        <h2 class="m-0 text-base font-semibold text-text-primary">
                           Review Verdicts &amp; Findings ({d().detail.reviewVerdicts.length} verdict
                           {d().detail.reviewVerdicts.length === 1 ? "" : "s"} ·{" "}
                           {d().detail.reviewFindings.length} finding
@@ -1020,7 +1173,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                         </h2>
                         <Show when={d().detail.lastReviewedSha}>
                           {(sha) => (
-                            <span class="pill pill-neutral mono">
+                            <span class={cx(PILL_NEUTRAL, "font-mono")}>
                               Last reviewed SHA: {sha().slice(0, 9)}
                             </span>
                           )}
@@ -1028,7 +1181,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                       </div>
 
                       <Show when={d().detail.reviewVerdicts.length > 0}>
-                        <ul class="findings-list">
+                        <ul class="m-0 flex list-none flex-col gap-3 p-0">
                           <For each={d().detail.reviewVerdicts}>
                             {(v) => {
                               const groupedFindings = () => d().findingsByVerdictId.get(v.id) ?? [];
@@ -1036,47 +1189,52 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                                 .filter(Boolean)
                                 .join(" / ");
                               return (
-                                <li class="finding-item">
-                                  <div class="inbox-meta">
-                                    <span class="pill pill-verdict" data-verdict={v.verdict}>
+                                <li class="flex flex-col gap-2 rounded-lg border border-border-subtle bg-canvas p-3.5 text-sm">
+                                  <div class="flex flex-wrap items-center gap-1.5">
+                                    <span
+                                      class={cx(PILL_BASE, getVerdictPillClass(v.verdict))}
+                                      data-verdict={v.verdict}
+                                    >
                                       {v.verdict.toUpperCase()}
                                     </span>
-                                    <span class="pill pill-neutral">{v.focus}</span>
+                                    <span class={PILL_NEUTRAL}>{v.focus}</span>
                                     <Show when={v.isAdvisory}>
-                                      <span class="pill pill-neutral">Advisory</span>
+                                      <span class={PILL_NEUTRAL}>Advisory</span>
                                     </Show>
-                                    <span class="pill pill-neutral mono">
+                                    <span class={cx(PILL_NEUTRAL, "font-mono")}>
                                       {v.reviewedSha.slice(0, 9)}
                                     </span>
                                     <Show when={providerModel}>
-                                      <span class="pill pill-neutral mono">{providerModel}</span>
+                                      <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                                        {providerModel}
+                                      </span>
                                     </Show>
-                                    <span class="field-hint">
+                                    <span class="text-xs text-text-muted">
                                       <Timestamp iso={v.createdAt} />
                                     </span>
                                   </div>
                                   <Show when={v.summary}>
-                                    <div>{v.summary}</div>
+                                    <div class="text-text-primary">{v.summary}</div>
                                   </Show>
                                   <Show when={v.errorMessage}>
-                                    <div class="field-error">{v.errorMessage}</div>
+                                    <div class="text-xs font-medium text-status-quarantine-fg">
+                                      {v.errorMessage}
+                                    </div>
                                   </Show>
                                   <Show when={groupedFindings().length > 0}>
-                                    <ul class="findings-list">
+                                    <ul class="m-0 flex list-none flex-col gap-2 border-t border-border-subtle p-0 pt-2">
                                       <For each={groupedFindings()}>
                                         {(finding) => (
-                                          <li class="finding-item">
-                                            <div class="inbox-meta">
-                                              <span class="pill pill-neutral">
-                                                {finding.severity}
-                                              </span>
+                                          <li class="flex flex-col gap-1.5 rounded-md border border-border-subtle bg-surface p-2.5 text-xs">
+                                            <div class="flex flex-wrap items-center gap-1.5">
+                                              <span class={PILL_NEUTRAL}>{finding.severity}</span>
                                               <Show when={finding.ruleName}>
-                                                <span class="pill pill-neutral mono">
+                                                <span class={cx(PILL_NEUTRAL, "font-mono")}>
                                                   {finding.ruleName}
                                                 </span>
                                               </Show>
                                               <Show when={finding.filePath}>
-                                                <span class="pill pill-boundary mono">
+                                                <span class={cx(PILL_BOUNDARY, "font-mono")}>
                                                   {finding.filePath}
                                                   {finding.lineNumber !== null
                                                     ? `:${finding.lineNumber}`
@@ -1084,10 +1242,12 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                                                 </span>
                                               </Show>
                                               <Show when={finding.isResolved}>
-                                                <span class="pill pill-neutral">Resolved</span>
+                                                <span class={PILL_NEUTRAL}>Resolved</span>
                                               </Show>
                                             </div>
-                                            <div>{finding.body}</div>
+                                            <div class="text-sm text-text-primary">
+                                              {finding.body}
+                                            </div>
                                           </li>
                                         )}
                                       </For>
@@ -1101,25 +1261,29 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                       </Show>
 
                       <Show when={d().ungroupedFindings.length > 0}>
-                        <div class="ticket-subsection">
-                          <h3>
+                        <div class="flex flex-col gap-2 border-t border-border-subtle pt-4">
+                          <h3 class="m-0 text-sm font-semibold text-text-primary">
                             {d().detail.reviewVerdicts.length > 0
                               ? "Additional Review Findings"
                               : "Review Findings"}
                           </h3>
-                          <ul class="findings-list">
+                          <ul class="m-0 flex list-none flex-col gap-2 p-0">
                             <For each={d().ungroupedFindings}>
                               {(finding) => (
-                                <li class="finding-item">
-                                  <div class="inbox-meta">
-                                    <span class="pill pill-neutral mono">{finding.actorId}</span>
-                                    <span class="pill pill-neutral">{finding.verdict}</span>
-                                    <span class="pill pill-neutral">{finding.severity}</span>
+                                <li class="flex flex-col gap-1.5 rounded-lg border border-border-subtle bg-canvas p-3 text-sm">
+                                  <div class="flex flex-wrap items-center gap-1.5">
+                                    <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                                      {finding.actorId}
+                                    </span>
+                                    <span class={PILL_NEUTRAL}>{finding.verdict}</span>
+                                    <span class={PILL_NEUTRAL}>{finding.severity}</span>
                                     <Show when={finding.ruleName}>
-                                      <span class="pill pill-neutral mono">{finding.ruleName}</span>
+                                      <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                                        {finding.ruleName}
+                                      </span>
                                     </Show>
                                     <Show when={finding.filePath}>
-                                      <span class="pill pill-boundary mono">
+                                      <span class={cx(PILL_BOUNDARY, "font-mono")}>
                                         {finding.filePath}
                                         {finding.lineNumber !== null
                                           ? `:${finding.lineNumber}`
@@ -1127,10 +1291,10 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                                       </span>
                                     </Show>
                                     <Show when={finding.isResolved}>
-                                      <span class="pill pill-neutral">Resolved</span>
+                                      <span class={PILL_NEUTRAL}>Resolved</span>
                                     </Show>
                                   </div>
-                                  <div>{finding.body}</div>
+                                  <div class="text-text-primary">{finding.body}</div>
                                 </li>
                               )}
                             </For>
@@ -1141,38 +1305,40 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                   </Show>
 
                   <Show when={d().detail.media.length > 0}>
-                    <section class="ticket-card">
-                      <h2>Screenshots &amp; Media ({d().detail.media.length})</h2>
-                      <div class="media-grid">
+                    <section class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-5">
+                      <h2 class="m-0 text-base font-semibold text-text-primary">
+                        Screenshots &amp; Media ({d().detail.media.length})
+                      </h2>
+                      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <For each={d().detail.media}>
                           {(m) => {
                             const pairBadge = [m.pairGroup, m.pairRole].filter(Boolean).join(" · ");
                             return (
-                              <figure class="media-card">
+                              <figure class="m-0 flex flex-col overflow-hidden rounded-lg border border-border-subtle bg-canvas">
                                 <a
                                   href={m.url}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  class="media-thumb-link"
+                                  class="block aspect-video overflow-hidden bg-surface-muted"
                                 >
                                   <img
                                     src={m.url}
                                     alt={m.label}
                                     loading="lazy"
-                                    class="media-thumb"
+                                    class="h-full w-full object-cover"
                                   />
                                 </a>
-                                <figcaption class="media-caption">
-                                  <div class="media-label">{m.label}</div>
-                                  <div class="inbox-meta">
+                                <figcaption class="flex flex-col gap-1.5 p-2.5">
+                                  <div class="text-xs font-medium text-text-primary">{m.label}</div>
+                                  <div class="flex flex-wrap items-center justify-between gap-1.5">
                                     <Show when={pairBadge}>
-                                      <span class="pill pill-neutral mono">{pairBadge}</span>
+                                      <span class={cx(PILL_NEUTRAL, "font-mono")}>{pairBadge}</span>
                                     </Show>
                                     <a
                                       href={m.url}
                                       target="_blank"
                                       rel="noopener noreferrer"
-                                      class="media-open-link"
+                                      class="text-xs font-medium text-accent underline underline-offset-2"
                                     >
                                       Open in new tab
                                     </a>
@@ -1186,13 +1352,17 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                     </section>
                   </Show>
 
-                  <section class="ticket-card">
-                    <h2>Checkpoint Timeline ({d().detail.checkpoints.length})</h2>
+                  <section class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-5">
+                    <h2 class="m-0 text-base font-semibold text-text-primary">
+                      Checkpoint Timeline ({d().detail.checkpoints.length})
+                    </h2>
                     <Show
                       when={d().detail.checkpoints.length > 0}
-                      fallback={<p class="field-hint">No checkpoints recorded yet.</p>}
+                      fallback={
+                        <p class="m-0 text-xs text-text-muted">No checkpoints recorded yet.</p>
+                      }
                     >
-                      <ol class="checkpoint-list">
+                      <ol class="m-0 flex list-none flex-col gap-2.5 p-0">
                         <For each={d().detail.checkpoints}>
                           {(cp) => {
                             const boundarySet = () =>
@@ -1208,48 +1378,53 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                                   toArtifactHref(cp.artifactR2Key))
                                 : null;
                             return (
-                              <li class="checkpoint-item">
-                                <div class="inbox-meta">
-                                  <span class="field-hint">
+                              <li class="flex flex-col gap-2 rounded-lg border border-border-subtle bg-canvas p-3.5 text-sm">
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                  <span class="text-xs text-text-muted">
                                     <Timestamp iso={cp.createdAt} />
                                   </span>
-                                  <span class="pill pill-neutral mono">{cp.actorId}</span>
-                                  <span class="pill pill-neutral mono">
+                                  <span class={cx(PILL_NEUTRAL, "font-mono")}>{cp.actorId}</span>
+                                  <span class={cx(PILL_NEUTRAL, "font-mono")}>
                                     token #{cp.fencingToken}
                                   </span>
-                                  <span class="pill pill-neutral mono tabular">
+                                  <span class={cx(PILL_NEUTRAL, "font-mono tabular-nums")}>
                                     +{cp.turnsUsedDelta} turns · +${cp.costUsdDelta.toFixed(2)}
                                   </span>
                                   <Show when={cp.gitBranch}>
-                                    <span class="pill pill-neutral mono">{cp.gitBranch}</span>
+                                    <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                                      {cp.gitBranch}
+                                    </span>
                                   </Show>
                                   <Show when={cp.gitHeadSha}>
                                     {(sha) => (
-                                      <span class="pill pill-neutral mono">
+                                      <span class={cx(PILL_NEUTRAL, "font-mono")}>
                                         {sha().slice(0, 8)}
                                       </span>
                                     )}
                                   </Show>
                                 </div>
-                                <strong>{cp.summary}</strong>
+                                <strong class="font-semibold text-text-primary">
+                                  {cp.summary}
+                                </strong>
                                 <Show when={cp.decisions.length > 0}>
-                                  <ul>
+                                  <ul class="m-0 list-disc space-y-0.5 pl-5 text-xs text-text-secondary">
                                     <For each={cp.decisions}>
                                       {(decision) => <li>{decision}</li>}
                                     </For>
                                   </ul>
                                 </Show>
                                 <Show when={cp.filesTouched.length > 0}>
-                                  <ul class="inline-list">
+                                  <ul class="m-0 flex list-none flex-wrap gap-1.5 p-0">
                                     <For each={cp.filesTouched}>
                                       {(file) => (
                                         <li>
                                           <span
-                                            class={`pill mono ${
+                                            class={cx(
+                                              "font-mono",
                                               boundarySet().has(file.replace(/^\.\//, ""))
-                                                ? "pill-boundary"
-                                                : "pill-neutral"
-                                            }`}
+                                                ? PILL_BOUNDARY
+                                                : PILL_NEUTRAL
+                                            )}
                                           >
                                             {file}
                                           </span>
@@ -1258,16 +1433,16 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                                     </For>
                                   </ul>
                                 </Show>
-                                <div class="field-hint">Next: {cp.nextStep}</div>
+                                <div class="text-xs text-text-muted">Next: {cp.nextStep}</div>
                                 <Show when={cp.artifactR2Key && cpArtifactHref()}>
                                   {(href) => (
-                                    <div class="field-hint">
+                                    <div class="text-xs text-text-muted">
                                       Artifact:{" "}
                                       <a
                                         href={href()}
                                         target="_blank"
                                         rel="noopener noreferrer"
-                                        class="mono"
+                                        class="font-mono text-accent underline underline-offset-2"
                                       >
                                         {cp.artifactR2Key}
                                       </a>
@@ -1283,31 +1458,38 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                   </section>
 
                   <Show when={d().detail.approvalGates.length > 0}>
-                    <section class="ticket-card">
-                      <h2>Approval Gate History ({d().detail.approvalGates.length})</h2>
+                    <section class="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-5">
+                      <h2 class="m-0 text-base font-semibold text-text-primary">
+                        Approval Gate History ({d().detail.approvalGates.length})
+                      </h2>
 
                       <Show when={d().pendingGates.length > 0}>
-                        <div class="ticket-subsection-stack">
-                          <h3>Pending Approval Gates ({d().pendingGates.length})</h3>
+                        <div class="flex flex-col gap-2.5">
+                          <h3 class="m-0 text-sm font-semibold text-text-primary">
+                            Pending Approval Gates ({d().pendingGates.length})
+                          </h3>
                           <For each={d().pendingGates}>
                             {(gate) => (
-                              <div class="finding-item">
-                                <div class="inbox-meta">
+                              <div class="flex flex-col gap-3 rounded-lg border border-status-approval-fg/30 bg-status-approval-bg/20 p-3.5 text-sm">
+                                <div class="flex flex-wrap items-center gap-1.5">
                                   <span
-                                    class="pill pill-status"
+                                    class={cx(
+                                      PILL_BASE,
+                                      STATUS_PILL_CLASSES.awaiting_human_approval
+                                    )}
                                     data-status="awaiting_human_approval"
                                   >
                                     Pending
                                   </span>
-                                  <span class="pill pill-boundary">{gate.gateType}</span>
-                                  <span class="pill pill-neutral mono">
+                                  <span class={PILL_BOUNDARY}>{gate.gateType}</span>
+                                  <span class={cx(PILL_NEUTRAL, "font-mono")}>
                                     Requested by {gate.requestedBy}
                                   </span>
-                                  <span class="field-hint">
+                                  <span class="text-xs text-text-muted">
                                     <Timestamp iso={gate.createdAt} />
                                   </span>
                                 </div>
-                                <p>{gate.reason}</p>
+                                <p class="m-0 text-text-primary">{gate.reason}</p>
                                 <Field>
                                   <FieldLabel>Decision Note</FieldLabel>
                                   <TextInput
@@ -1319,7 +1501,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                                     placeholder="Rationale for approval or requested changes"
                                   />
                                 </Field>
-                                <div class="inbox-actions">
+                                <div class="flex flex-wrap gap-2">
                                   <Button
                                     type="button"
                                     variant="approve"
@@ -1332,7 +1514,8 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                                       })
                                     }
                                   >
-                                    Approve Gate
+                                    <CheckCircle2 class="size-4 shrink-0" aria-hidden="true" />
+                                    <span>Approve Gate</span>
                                   </Button>
                                   <Button
                                     type="button"
@@ -1356,49 +1539,56 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                       </Show>
 
                       <Show when={d().decidedGates.length > 0}>
-                        <div class="ticket-subsection">
-                          <h3>Decided Gates ({d().decidedGates.length})</h3>
-                          <ul class="gate-history-list">
+                        <div class="flex flex-col gap-2 border-t border-border-subtle pt-4">
+                          <h3 class="m-0 text-sm font-semibold text-text-primary">
+                            Decided Gates ({d().decidedGates.length})
+                          </h3>
+                          <ul class="m-0 flex list-none flex-col gap-2 p-0">
                             <For each={d().decidedGates}>
-                              {(gate) => (
-                                <li class="finding-item">
-                                  <div class="inbox-meta">
-                                    <span
-                                      class="pill pill-status"
-                                      data-status={GATE_STATUS_STYLE[gate.status]}
-                                    >
-                                      {gate.status}
-                                    </span>
-                                    <span class="pill pill-boundary">{gate.gateType}</span>
-                                    <span class="pill pill-neutral mono">
-                                      Requested by {gate.requestedBy}
-                                    </span>
-                                    <Show when={gate.decidedBy}>
-                                      {(decidedBy) => (
-                                        <span class="pill pill-neutral mono">
-                                          Decided by {decidedBy()}
-                                        </span>
+                              {(gate) => {
+                                const gateStyle = GATE_STATUS_STYLE[gate.status];
+                                return (
+                                  <li class="flex flex-col gap-1.5 rounded-lg border border-border-subtle bg-canvas p-3 text-sm">
+                                    <div class="flex flex-wrap items-center gap-1.5">
+                                      <span
+                                        class={cx(PILL_BASE, STATUS_PILL_CLASSES[gateStyle])}
+                                        data-status={gateStyle}
+                                      >
+                                        {gate.status}
+                                      </span>
+                                      <span class={PILL_BOUNDARY}>{gate.gateType}</span>
+                                      <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                                        Requested by {gate.requestedBy}
+                                      </span>
+                                      <Show when={gate.decidedBy}>
+                                        {(decidedBy) => (
+                                          <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                                            Decided by {decidedBy()}
+                                          </span>
+                                        )}
+                                      </Show>
+                                    </div>
+                                    <div class="text-text-primary">{gate.reason}</div>
+                                    <Show when={gate.decisionNote}>
+                                      {(note) => (
+                                        <div class="text-xs text-text-muted">Note: {note()}</div>
                                       )}
                                     </Show>
-                                  </div>
-                                  <div>{gate.reason}</div>
-                                  <Show when={gate.decisionNote}>
-                                    {(note) => <div class="field-hint">Note: {note()}</div>}
-                                  </Show>
-                                  <div class="inbox-meta field-hint">
-                                    <span>
-                                      Created <Timestamp iso={gate.createdAt} />
-                                    </span>
-                                    <Show when={gate.decidedAt}>
-                                      {(decidedAt) => (
-                                        <span>
-                                          · Decided <Timestamp iso={decidedAt()} />
-                                        </span>
-                                      )}
-                                    </Show>
-                                  </div>
-                                </li>
-                              )}
+                                    <div class="flex flex-wrap gap-2 text-xs text-text-muted">
+                                      <span>
+                                        Created <Timestamp iso={gate.createdAt} />
+                                      </span>
+                                      <Show when={gate.decidedAt}>
+                                        {(decidedAt) => (
+                                          <span>
+                                            · Decided <Timestamp iso={decidedAt()} />
+                                          </span>
+                                        )}
+                                      </Show>
+                                    </div>
+                                  </li>
+                                );
+                              }}
                             </For>
                           </ul>
                         </div>
@@ -1406,30 +1596,36 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                     </section>
                   </Show>
 
-                  <section class="ticket-card">
-                    <h2>Activity &amp; Role Messages</h2>
+                  <section class="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-5">
+                    <h2 class="m-0 text-base font-semibold text-text-primary">
+                      Activity &amp; Role Messages
+                    </h2>
 
-                    <div class="ticket-subsection">
-                      <h3>Project Events ({d().detail.events.length})</h3>
+                    <div class="flex flex-col gap-2">
+                      <h3 class="m-0 text-sm font-semibold text-text-primary">
+                        Project Events ({d().detail.events.length})
+                      </h3>
                       <Show
                         when={d().detail.events.length > 0}
                         fallback={
-                          <p class="field-hint">No project events recorded for this ticket.</p>
+                          <p class="m-0 text-xs text-text-muted">
+                            No project events recorded for this ticket.
+                          </p>
                         }
                       >
-                        <ul class="activity-list">
+                        <ul class="m-0 flex list-none flex-col gap-2 p-0">
                           <For each={d().detail.events}>
                             {(ev) => (
-                              <li class="activity-item">
-                                <div class="inbox-meta">
-                                  <span class="pill pill-neutral mono">#{ev.seq}</span>
-                                  <span class="pill pill-neutral">{ev.source}</span>
-                                  <span class="pill pill-lane mono">{ev.eventType}</span>
-                                  <span class="field-hint">
+                              <li class="flex flex-col gap-1 rounded-lg border border-border-subtle bg-canvas p-3 text-sm">
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                  <span class={cx(PILL_NEUTRAL, "font-mono")}>#{ev.seq}</span>
+                                  <span class={PILL_NEUTRAL}>{ev.source}</span>
+                                  <span class={cx(PILL_LANE, "font-mono")}>{ev.eventType}</span>
+                                  <span class="text-xs text-text-muted">
                                     <Timestamp iso={ev.createdAt} />
                                   </span>
                                 </div>
-                                <div>{ev.eventLine}</div>
+                                <div class="text-text-primary">{ev.eventLine}</div>
                               </li>
                             )}
                           </For>
@@ -1437,27 +1633,33 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                       </Show>
                     </div>
 
-                    <div class="ticket-subsection">
-                      <h3>Linked Role Messages ({d().detail.roleMessages.length})</h3>
+                    <div class="flex flex-col gap-2 border-t border-border-subtle pt-4">
+                      <h3 class="m-0 text-sm font-semibold text-text-primary">
+                        Linked Role Messages ({d().detail.roleMessages.length})
+                      </h3>
                       <Show
                         when={d().detail.roleMessages.length > 0}
-                        fallback={<p class="field-hint">No linked role messages.</p>}
+                        fallback={
+                          <p class="m-0 text-xs text-text-muted">No linked role messages.</p>
+                        }
                       >
-                        <ul class="activity-list">
+                        <ul class="m-0 flex list-none flex-col gap-2 p-0">
                           <For each={d().detail.roleMessages}>
                             {(msg) => (
-                              <li class="activity-item">
-                                <div class="inbox-meta">
-                                  <span class="pill pill-neutral mono">
+                              <li class="flex flex-col gap-1 rounded-lg border border-border-subtle bg-canvas p-3 text-sm">
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                  <span class={cx(PILL_NEUTRAL, "font-mono")}>
                                     {msg.fromRole} → {msg.toRole}
                                   </span>
-                                  <span class="pill pill-neutral">{msg.status}</span>
-                                  <span class="field-hint">
+                                  <span class={PILL_NEUTRAL}>{msg.status}</span>
+                                  <span class="text-xs text-text-muted">
                                     <Timestamp iso={msg.createdAt} />
                                   </span>
                                 </div>
-                                <strong>{msg.subject}</strong>
-                                <div>{msg.body}</div>
+                                <strong class="font-semibold text-text-primary">
+                                  {msg.subject}
+                                </strong>
+                                <div class="text-text-secondary">{msg.body}</div>
                               </li>
                             )}
                           </For>
@@ -1467,11 +1669,16 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                   </section>
                 </div>
 
-                <aside class="ticket-sidebar" aria-label="Ticket details and triage controls">
+                <aside
+                  class="flex flex-col gap-4 lg:sticky lg:top-28"
+                  aria-label="Ticket details and triage controls"
+                >
                   <Show when={item().status === "quarantined"}>
-                    <section class="ticket-card">
-                      <h2>Operational Actions</h2>
-                      <div class="ticket-triage-stack">
+                    <section class="flex flex-col gap-3 rounded-xl border border-status-quarantine-fg/30 bg-surface p-4">
+                      <h2 class="m-0 text-sm font-semibold text-status-quarantine-fg">
+                        Operational Actions
+                      </h2>
+                      <div class="flex flex-col gap-3">
                         <Field>
                           <FieldLabel>New Max Agent Turns</FieldLabel>
                           <TextInput
@@ -1504,9 +1711,9 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                     </section>
                   </Show>
 
-                  <section class="ticket-card">
-                    <h2>Triage Controls</h2>
-                    <div class="ticket-triage-stack">
+                  <section class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4">
+                    <h2 class="m-0 text-sm font-semibold text-text-primary">Triage Controls</h2>
+                    <div class="flex flex-col gap-3">
                       <Field>
                         <FieldLabel for={statusSelectId}>Status</FieldLabel>
                         <Select
@@ -1567,7 +1774,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
 
                       <Field>
                         <FieldLabel for={laneInputId}>Lane</FieldLabel>
-                        <div class="ticket-inline-apply">
+                        <div class="flex items-center gap-2">
                           <TextInput
                             id={laneInputId}
                             type="text"
@@ -1582,7 +1789,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                             disabled={actionBusy()}
                             onClick={handleApplyLane}
                           >
-                            Apply <span class="visually-hidden">lane</span>
+                            Apply <span class="sr-only">lane</span>
                           </Button>
                         </div>
                       </Field>
@@ -1591,19 +1798,19 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                         <FieldLabel for={labelsInputId}>Labels</FieldLabel>
                         <Show
                           when={item().labels.length > 0}
-                          fallback={<p class="field-hint">No labels</p>}
+                          fallback={<p class="m-0 text-xs text-text-muted">No labels</p>}
                         >
-                          <ul class="inline-list">
+                          <ul class="m-0 flex list-none flex-wrap gap-1.5 p-0">
                             <For each={item().labels}>
                               {(label) => (
                                 <li>
-                                  <span class="pill pill-neutral">{label}</span>
+                                  <span class={PILL_NEUTRAL}>{label}</span>
                                 </li>
                               )}
                             </For>
                           </ul>
                         </Show>
-                        <div class="ticket-inline-apply">
+                        <div class="flex items-center gap-2">
                           <TextInput
                             id={labelsInputId}
                             type="text"
@@ -1618,23 +1825,26 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                             disabled={actionBusy()}
                             onClick={handleApplyLabels}
                           >
-                            Apply <span class="visually-hidden">labels</span>
+                            Apply <span class="sr-only">labels</span>
                           </Button>
                         </div>
                       </Field>
                     </div>
                   </section>
 
-                  <section class="ticket-card">
-                    <h2>Details &amp; Hierarchy</h2>
-                    <dl class="ticket-meta-list">
-                      <div class="ticket-meta-item">
-                        <dt>Permanent Link</dt>
-                        <dd class="ticket-inline-apply">
+                  <section class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4">
+                    <h2 class="m-0 text-sm font-semibold text-text-primary">
+                      Details &amp; Hierarchy
+                    </h2>
+                    <dl class="m-0 flex flex-col gap-3 text-xs">
+                      <div class="flex flex-col gap-1">
+                        <dt class="font-medium text-text-muted">Permanent Link</dt>
+                        <dd class="m-0 flex items-center gap-2">
                           <a
                             href={buildTicketPath(item().itemKey)}
                             onClick={(e) => handleTicketLinkClick(e, item().itemKey)}
-                            class="ticket-link-pill mono"
+                            data-touch-target="true"
+                            class="inline-flex min-w-0 flex-1 items-center truncate rounded-md border border-border-subtle bg-canvas px-2.5 py-1 font-mono text-xs text-accent no-underline hover:border-border-strong forced-colors:border-[ButtonBorder]"
                           >
                             {buildTicketPath(item().itemKey)}
                           </a>
@@ -1643,23 +1853,31 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                             size="sm"
                             onClick={() => void handleCopyPermalink(d().detail)}
                           >
-                            Copy <span class="visually-hidden">permanent link</span>
+                            <Copy class="size-3.5 shrink-0" aria-hidden="true" />
+                            <span>
+                              Copy <span class="sr-only">permanent link</span>
+                            </span>
                           </Button>
                         </dd>
                       </div>
 
                       <Show when={d().detail.targetRepo}>
                         {(repo) => (
-                          <div class="ticket-meta-item">
-                            <dt>Target Repo</dt>
-                            <dd class="inbox-meta">
-                              <span class="pill pill-provider" data-provider={repo().provider}>
+                          <div class="flex flex-col gap-1">
+                            <dt class="font-medium text-text-muted">Target Repo</dt>
+                            <dd class="m-0 flex flex-wrap items-center gap-1.5">
+                              <span
+                                class={cx(PILL_BASE, getProviderPillClass(repo().provider))}
+                                data-provider={repo().provider}
+                              >
                                 {formatProviderDisplayName(repo().provider)}
                               </span>
-                              <span class="mono">
+                              <span class="font-mono text-text-primary">
                                 {repo().owner}/{repo().repo}
                               </span>
-                              <span class="pill pill-neutral mono">{repo().defaultBranch}</span>
+                              <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                                {repo().defaultBranch}
+                              </span>
                             </dd>
                           </div>
                         )}
@@ -1667,16 +1885,17 @@ export function TicketDetailView(props: TicketDetailViewProps) {
 
                       <Show when={parentItem()}>
                         {(parent) => (
-                          <div class="ticket-meta-item">
-                            <dt>Parent Ticket</dt>
-                            <dd>
+                          <div class="flex flex-col gap-1">
+                            <dt class="font-medium text-text-muted">Parent Ticket</dt>
+                            <dd class="m-0">
                               <a
                                 href={buildTicketPath(parent().itemKey)}
                                 onClick={(e) => handleTicketLinkClick(e, parent().itemKey)}
-                                class="ticket-link-pill"
+                                data-touch-target="true"
+                                class="flex flex-wrap items-center gap-1.5 rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-text-primary no-underline hover:border-border-strong forced-colors:border-[ButtonBorder]"
                               >
-                                <span class="mono">{parent().itemKey}</span>
-                                <span>{parent().title}</span>
+                                <span class="font-mono font-semibold">{parent().itemKey}</span>
+                                <span class="min-w-0 flex-1 truncate">{parent().title}</span>
                                 <StatusBadge status={parent().status} />
                               </a>
                             </dd>
@@ -1684,24 +1903,27 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                         )}
                       </Show>
 
-                      <div class="ticket-meta-item">
-                        <dt>Sub-items ({d().detail.children.length})</dt>
-                        <dd>
+                      <div class="flex flex-col gap-1">
+                        <dt class="font-medium text-text-muted">
+                          Sub-items ({d().detail.children.length})
+                        </dt>
+                        <dd class="m-0">
                           <Show
                             when={d().detail.children.length > 0}
-                            fallback={<span class="field-hint">No sub-items</span>}
+                            fallback={<span class="text-text-muted">No sub-items</span>}
                           >
-                            <ul class="ticket-rel-list">
+                            <ul class="m-0 flex list-none flex-col gap-1.5 p-0">
                               <For each={d().detail.children}>
                                 {(child) => (
                                   <li>
                                     <a
                                       href={buildTicketPath(child.itemKey)}
                                       onClick={(e) => handleTicketLinkClick(e, child.itemKey)}
-                                      class="ticket-link-pill"
+                                      data-touch-target="true"
+                                      class="flex flex-wrap items-center gap-1.5 rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-text-primary no-underline hover:border-border-strong forced-colors:border-[ButtonBorder]"
                                     >
-                                      <span class="mono">{child.itemKey}</span>
-                                      <span>{child.title}</span>
+                                      <span class="font-mono font-semibold">{child.itemKey}</span>
+                                      <span class="min-w-0 flex-1 truncate">{child.title}</span>
                                       <StatusBadge status={child.status} />
                                     </a>
                                   </li>
@@ -1712,35 +1934,35 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                         </dd>
                       </div>
 
-                      <div class="ticket-meta-item">
-                        <dt>Creator</dt>
-                        <dd class="mono">{item().createdBy}</dd>
+                      <div class="flex flex-col gap-0.5">
+                        <dt class="font-medium text-text-muted">Creator</dt>
+                        <dd class="m-0 font-mono text-text-primary">{item().createdBy}</dd>
                       </div>
 
-                      <div class="ticket-meta-item">
-                        <dt>Created</dt>
-                        <dd>
+                      <div class="flex flex-col gap-0.5">
+                        <dt class="font-medium text-text-muted">Created</dt>
+                        <dd class="m-0 text-text-secondary">
                           <Timestamp iso={item().createdAt} />
                         </dd>
                       </div>
 
-                      <div class="ticket-meta-item">
-                        <dt>Updated</dt>
-                        <dd>
+                      <div class="flex flex-col gap-0.5">
+                        <dt class="font-medium text-text-muted">Updated</dt>
+                        <dd class="m-0 text-text-secondary">
                           <Timestamp iso={item().updatedAt} />
                         </dd>
                       </div>
 
-                      <div class="ticket-meta-item">
-                        <dt>Internal ID</dt>
-                        <dd class="mono">{item().id}</dd>
+                      <div class="flex flex-col gap-0.5">
+                        <dt class="font-medium text-text-muted">Internal ID</dt>
+                        <dd class="m-0 break-all font-mono text-text-secondary">{item().id}</dd>
                       </div>
                     </dl>
                   </section>
 
-                  <section class="ticket-card">
-                    <h2>Budget Utilization</h2>
-                    <div class="ticket-triage-stack">
+                  <section class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4">
+                    <h2 class="m-0 text-sm font-semibold text-text-primary">Budget Utilization</h2>
+                    <div class="flex flex-col gap-3">
                       <BudgetMeter
                         label="Attempts"
                         used={item().attemptsUsed}
@@ -1768,26 +1990,27 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                     </div>
                   </section>
 
-                  <section class="ticket-card">
-                    <h2>Dependencies</h2>
-                    <div class="ticket-triage-stack">
-                      <div>
-                        <div class="field-hint">Blocked By</div>
+                  <section class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4">
+                    <h2 class="m-0 text-sm font-semibold text-text-primary">Dependencies</h2>
+                    <div class="flex flex-col gap-3">
+                      <div class="flex flex-col gap-1.5">
+                        <div class="text-xs font-medium text-text-muted">Blocked By</div>
                         <Show
                           when={d().detail.blockers.length > 0}
-                          fallback={<p class="field-hint">No blockers</p>}
+                          fallback={<p class="m-0 text-xs text-text-muted">No blockers</p>}
                         >
-                          <ul class="ticket-rel-list">
+                          <ul class="m-0 flex list-none flex-col gap-1.5 p-0">
                             <For each={d().detail.blockers}>
                               {(blocker) => (
                                 <li>
                                   <a
                                     href={buildTicketPath(blocker.itemKey)}
                                     onClick={(e) => handleTicketLinkClick(e, blocker.itemKey)}
-                                    class="ticket-link-pill"
+                                    data-touch-target="true"
+                                    class="flex flex-wrap items-center gap-1.5 rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary no-underline hover:border-border-strong forced-colors:border-[ButtonBorder]"
                                   >
-                                    <span class="mono">{blocker.itemKey}</span>
-                                    <span>{blocker.title}</span>
+                                    <span class="font-mono font-semibold">{blocker.itemKey}</span>
+                                    <span class="min-w-0 flex-1 truncate">{blocker.title}</span>
                                     <StatusBadge status={blocker.status} />
                                   </a>
                                 </li>
@@ -1797,23 +2020,24 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                         </Show>
                       </div>
 
-                      <div>
-                        <div class="field-hint">Unlocks</div>
+                      <div class="flex flex-col gap-1.5">
+                        <div class="text-xs font-medium text-text-muted">Unlocks</div>
                         <Show
                           when={d().detail.blockedItems.length > 0}
-                          fallback={<p class="field-hint">No downstream items</p>}
+                          fallback={<p class="m-0 text-xs text-text-muted">No downstream items</p>}
                         >
-                          <ul class="ticket-rel-list">
+                          <ul class="m-0 flex list-none flex-col gap-1.5 p-0">
                             <For each={d().detail.blockedItems}>
                               {(dep) => (
                                 <li>
                                   <a
                                     href={buildTicketPath(dep.itemKey)}
                                     onClick={(e) => handleTicketLinkClick(e, dep.itemKey)}
-                                    class="ticket-link-pill"
+                                    data-touch-target="true"
+                                    class="flex flex-wrap items-center gap-1.5 rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary no-underline hover:border-border-strong forced-colors:border-[ButtonBorder]"
                                   >
-                                    <span class="mono">{dep.itemKey}</span>
-                                    <span>{dep.title}</span>
+                                    <span class="font-mono font-semibold">{dep.itemKey}</span>
+                                    <span class="min-w-0 flex-1 truncate">{dep.title}</span>
                                     <StatusBadge status={dep.status} />
                                   </a>
                                 </li>
@@ -1825,9 +2049,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                     </div>
                   </section>
 
-                  <div class="ticket-card">
-                    <StatechartInspector detail={d().detail} />
-                  </div>
+                  <StatechartInspector detail={d().detail} />
                 </aside>
               </div>
             </div>

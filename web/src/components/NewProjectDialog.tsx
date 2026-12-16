@@ -6,7 +6,9 @@ import {
   type NewProjectValidationResult,
   validateAndBuildCreateProjectPayload,
 } from "../lib/projectValidation";
+import { BANNER_TONE_CLASSES } from "./StatusBadge";
 import { Button } from "./ui/Button";
+import { cx } from "./ui/classes";
 import { Dialog, DialogClose } from "./ui/Dialog";
 import {
   Field,
@@ -18,6 +20,7 @@ import {
   TextArea,
   TextInput,
 } from "./ui/Field";
+import { AlertCircle } from "./ui/icons";
 
 export {
   type NewProjectFieldName,
@@ -171,10 +174,18 @@ export function NewProjectDialog(props: NewProjectDialogProps) {
         </>
       }
     >
-      <form id={formId} class="dialog-form" onSubmit={handleSubmit} novalidate>
+      <form id={formId} class="flex flex-col gap-4" onSubmit={handleSubmit} novalidate>
         <Show when={submitError()}>
           {(err) => (
-            <div class="status-banner" data-tone="error" role="alert">
+            <div
+              class={cx(
+                "flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium",
+                BANNER_TONE_CLASSES.error
+              )}
+              data-tone="error"
+              role="alert"
+            >
+              <AlertCircle class="size-4 shrink-0" aria-hidden="true" />
               <span>{err()}</span>
             </div>
           )}
@@ -268,14 +279,14 @@ export function NewProjectDialog(props: NewProjectDialogProps) {
             }}
           />
           <FieldDescription>
-            One glob per line (for example, <span class="mono">src/auth/**</span>) requiring human
-            approval when modified.
+            One glob per line (for example, <span class="font-mono">src/auth/**</span>) requiring
+            human approval when modified.
           </FieldDescription>
         </Field>
 
         <FieldSet>
           <FieldLegend>Default Work-Item Budget (optional)</FieldLegend>
-          <div class="form-grid">
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field name="maxAttempts" invalid={maxAttemptsError() ? true : undefined}>
               <FieldLabel>Max Attempts</FieldLabel>
               <TextInput

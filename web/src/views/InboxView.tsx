@@ -11,9 +11,20 @@ import {
   type VerificationPacket,
   type WorkItemDetail,
 } from "../api";
-import { BudgetMeter, PriorityBadge, StatusBadge } from "../components/StatusBadge";
+import {
+  BANNER_TONE_CLASSES,
+  BudgetMeter,
+  PILL_BASE,
+  PILL_BOUNDARY,
+  PILL_NEUTRAL,
+  PriorityBadge,
+  STATUS_PILL_CLASSES,
+  StatusBadge,
+} from "../components/StatusBadge";
 import { Button } from "../components/ui/Button";
+import { cx } from "../components/ui/classes";
 import { Field, FieldLabel, TextInput } from "../components/ui/Field";
+import { AlertCircle, CheckCircle2, ExternalLink, Inbox } from "../components/ui/icons";
 import { toast } from "../components/ui/Toast";
 
 interface InboxViewProps {
@@ -181,39 +192,55 @@ export function InboxView(props: InboxViewProps) {
   const totalCount = () => props.inbox.pendingGates.length + props.inbox.quarantinedItems.length;
 
   return (
-    <section aria-labelledby={headingId}>
-      <div class="page-header">
+    <section aria-labelledby={headingId} class="flex flex-col gap-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 id={headingId}>Human Review &amp; Approval Inbox</h1>
-          <p class="page-subtitle">
-            {props.inbox.pendingGates.length} pending approval gate(s) ·{" "}
-            {props.inbox.quarantinedItems.length} quarantined item(s)
+          <h1 id={headingId} class="m-0 text-xl font-semibold tracking-tight text-text-primary">
+            Human Review &amp; Approval Inbox
+          </h1>
+          <p class="mt-0.5 mb-0 text-xs text-text-secondary">
+            <span class="tabular-nums">{props.inbox.pendingGates.length}</span> pending approval
+            gate(s) · <span class="tabular-nums">{props.inbox.quarantinedItems.length}</span>{" "}
+            quarantined item(s)
           </p>
         </div>
       </div>
 
       <Show when={actionError()}>
         {(err) => (
-          <div class="status-banner" data-tone="error" role="alert">
+          <div
+            class={cx(
+              "flex items-center gap-2 rounded-lg border px-3.5 py-2.5 text-sm font-medium",
+              BANNER_TONE_CLASSES.error
+            )}
+            data-tone="error"
+            role="alert"
+          >
+            <AlertCircle class="size-4 shrink-0" aria-hidden="true" />
             <span>{err()}</span>
           </div>
         )}
       </Show>
 
       <Show when={totalCount() === 0}>
-        <div class="empty-state">
-          <h2>Inbox Clear</h2>
-          <p>
+        <div class="flex flex-col items-start gap-2 rounded-xl border border-border-subtle bg-surface p-6">
+          <div class="inline-flex size-9 items-center justify-center rounded-lg bg-surface-muted text-text-secondary">
+            <Inbox class="size-4" aria-hidden="true" />
+          </div>
+          <h2 class="m-0 text-base font-semibold text-text-primary">Inbox Clear</h2>
+          <p class="m-0 text-sm text-text-secondary">
             No work items are currently awaiting human approval or quarantined for budget breaches.
           </p>
         </div>
       </Show>
 
       <Show when={loading() && Object.keys(detailsById()).length === 0}>
-        <p>Loading verification packets and review findings…</p>
+        <p class="m-0 text-sm text-text-secondary">
+          Loading verification packets and review findings…
+        </p>
       </Show>
 
-      <div class="inbox-grid">
+      <div class="flex flex-col gap-4">
         <For each={props.inbox.pendingGates}>
           {(gate) => {
             const detail = () => detailsById()[gate.workItemId];
@@ -248,44 +275,51 @@ export function InboxView(props: InboxViewProps) {
 
             return (
               <article
-                class="inbox-card"
+                class="flex flex-col gap-4 rounded-xl border border-border-subtle border-l-4 border-l-status-approval-fg bg-surface p-5 shadow-2xs"
                 data-kind="approval"
                 aria-labelledby={`gate-title-${gate.id}`}
               >
-                <div class="inbox-card-header">
-                  <div>
-                    <div class="inbox-meta">
-                      <span class="pill pill-neutral mono">{gate.itemKey}</span>
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                  <div class="flex min-w-0 flex-col gap-1.5">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span class={cx(PILL_NEUTRAL, "font-mono")}>{gate.itemKey}</span>
                       <Show when={detail()}>
                         {(d) => <PriorityBadge priority={d().workItem.priority} />}
                       </Show>
                       <StatusBadge status="awaiting_human_approval" />
-                      <span class="pill pill-boundary">{gate.gateType}</span>
-                      <span class="pill pill-neutral mono">
+                      <span class={PILL_BOUNDARY}>{gate.gateType}</span>
+                      <span class={cx(PILL_NEUTRAL, "font-mono tabular-nums")}>
                         Blast radius: {uniqueFiles().length} file(s) · {boundaryMatches().length}{" "}
                         trust-boundary
                       </span>
                     </div>
-                    <h2 id={`gate-title-${gate.id}`}>{gate.workItemTitle}</h2>
+                    <h2
+                      id={`gate-title-${gate.id}`}
+                      class="m-0 text-base font-semibold tracking-tight text-text-primary"
+                    >
+                      {gate.workItemTitle}
+                    </h2>
                   </div>
                   <Button size="sm" onClick={() => props.onSelectWorkItem(gate.workItemId)}>
                     Inspect Full Context
                   </Button>
                 </div>
 
-                <div>
+                <div class="text-sm text-text-primary">
                   <strong>Gate Reason:</strong> {gate.reason}{" "}
-                  <span class="field-hint">(Requested by {gate.requestedBy})</span>
+                  <span class="text-xs text-text-muted">(Requested by {gate.requestedBy})</span>
                 </div>
 
                 <Show when={boundaryMatches().length > 0}>
-                  <div>
-                    <div class="field-hint">Trust-Boundary Matched Files</div>
-                    <ul class="inline-list">
+                  <div class="flex flex-col gap-1.5">
+                    <div class="text-xs font-medium text-text-muted">
+                      Trust-Boundary Matched Files
+                    </div>
+                    <ul class="m-0 flex list-none flex-wrap gap-1.5 p-0">
                       <For each={boundaryMatches()}>
                         {(file) => (
                           <li>
-                            <span class="pill pill-boundary mono">{file}</span>
+                            <span class={cx(PILL_BOUNDARY, "font-mono")}>{file}</span>
                           </li>
                         )}
                       </For>
@@ -294,104 +328,139 @@ export function InboxView(props: InboxViewProps) {
                 </Show>
 
                 <Show when={primaryPr()}>
-                  {(pr) => (
-                    <div class="inbox-meta">
-                      <Button
-                        size="sm"
-                        render={(renderProps) => (
-                          <a
-                            {...renderProps}
-                            href={pr().prUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                          >
-                            Open{" "}
-                            {formatPrLabel(
-                              pr().prNumber,
-                              props.repositories?.find((r) => r.id === pr().repoId)?.provider ??
-                                (detail()?.targetRepo?.id === pr().repoId
-                                  ? (detail()?.targetRepo?.provider ?? null)
-                                  : null),
-                              pr().prUrl
-                            )}{" "}
-                            Diff
-                          </a>
-                        )}
-                      />
-                      <span class="pill pill-neutral mono">{pr().branchName}</span>
-                      <span class="pill pill-neutral mono">{pr().headSha.slice(0, 8)}</span>
-                      <span
-                        class="pill pill-status"
-                        data-status={
-                          pr().ciStatus === "success"
-                            ? "done"
-                            : pr().ciStatus === "failure"
-                              ? "quarantined"
-                              : "in_progress"
-                        }
-                      >
-                        CI: {pr().ciStatus}
-                      </span>
-                    </div>
-                  )}
+                  {(pr) => {
+                    const ciStatusKey = () =>
+                      pr().ciStatus === "success"
+                        ? "done"
+                        : pr().ciStatus === "failure"
+                          ? "quarantined"
+                          : "in_progress";
+                    return (
+                      <div class="flex flex-wrap items-center gap-2">
+                        <Button
+                          size="sm"
+                          render={(renderProps) => (
+                            <a
+                              {...renderProps}
+                              href={pr().prUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              <ExternalLink class="size-3.5 shrink-0" aria-hidden="true" />
+                              <span>
+                                Open{" "}
+                                {formatPrLabel(
+                                  pr().prNumber,
+                                  props.repositories?.find((r) => r.id === pr().repoId)?.provider ??
+                                    (detail()?.targetRepo?.id === pr().repoId
+                                      ? (detail()?.targetRepo?.provider ?? null)
+                                      : null),
+                                  pr().prUrl
+                                )}{" "}
+                                Diff
+                              </span>
+                            </a>
+                          )}
+                        />
+                        <span class={cx(PILL_NEUTRAL, "font-mono")}>{pr().branchName}</span>
+                        <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                          {pr().headSha.slice(0, 8)}
+                        </span>
+                        <span
+                          class={cx(PILL_BASE, STATUS_PILL_CLASSES[ciStatusKey()])}
+                          data-status={ciStatusKey()}
+                        >
+                          CI: {pr().ciStatus}
+                        </span>
+                      </div>
+                    );
+                  }}
                 </Show>
 
                 <Show when={packetEntry()?.error}>
                   {(err) => (
-                    <div class="status-banner" data-tone="error">
+                    <div
+                      class={cx(
+                        "flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium",
+                        BANNER_TONE_CLASSES.error
+                      )}
+                      data-tone="error"
+                    >
+                      <AlertCircle class="size-4 shrink-0" aria-hidden="true" />
                       <span>Failed to load R2 verification packet: {err()}</span>
                     </div>
                   )}
                 </Show>
 
                 <Show when={!packetEntry()}>
-                  <p class="field-hint">No R2 verification packet attached to this gate.</p>
+                  <p class="m-0 text-xs text-text-muted">
+                    No R2 verification packet attached to this gate.
+                  </p>
                 </Show>
 
                 <Show when={packet()}>
                   {(p) => (
                     <>
-                      <div>
+                      <div class="text-sm text-text-primary">
                         <strong>Verification Packet Summary:</strong> {p().summary}
                         <Show when={p().diffSummary}>
-                          {(diff) => <span class="field-hint"> ({diff()})</span>}
+                          {(diff) => <span class="text-xs text-text-muted"> ({diff()})</span>}
                         </Show>
                       </div>
 
                       <section
                         tabindex={0}
                         aria-labelledby={commandsCaptionId}
-                        class="table-wrapper"
+                        class="overflow-x-auto rounded-lg border border-border-subtle"
                       >
-                        <table class="commands-table">
-                          <caption id={commandsCaptionId}>
+                        <table class="w-full border-collapse text-left text-xs">
+                          <caption
+                            id={commandsCaptionId}
+                            class="border-b border-border-subtle bg-surface-muted/40 px-3 py-2 text-left text-xs font-semibold text-text-secondary"
+                          >
                             Commands Executed ({p().testsRun.length})
                           </caption>
                           <thead>
-                            <tr>
-                              <th scope="col">Command</th>
-                              <th scope="col">Exit Code</th>
-                              <th scope="col">Summary</th>
+                            <tr class="border-b border-border-subtle bg-surface-muted/60 text-xs font-semibold text-text-secondary">
+                              <th scope="col" class="px-3 py-2">
+                                Command
+                              </th>
+                              <th scope="col" class="px-3 py-2">
+                                Exit Code
+                              </th>
+                              <th scope="col" class="px-3 py-2">
+                                Summary
+                              </th>
                             </tr>
                           </thead>
-                          <tbody>
+                          <tbody class="divide-y divide-border-subtle">
                             <For each={p().testsRun}>
                               {(run) => {
                                 const exitCode = run.exitCode ?? (run.passed ? 0 : 1);
+                                const statusKey = run.passed ? "done" : "quarantined";
                                 return (
                                   <tr>
-                                    <th scope="row" class="mono">
+                                    <th
+                                      scope="row"
+                                      class="px-3 py-2 font-mono font-medium text-text-primary"
+                                    >
                                       {run.command}
                                     </th>
-                                    <td>
+                                    <td class="px-3 py-2 whitespace-nowrap">
                                       <span
-                                        class="pill pill-status mono"
-                                        data-status={run.passed ? "done" : "quarantined"}
+                                        class={cx(
+                                          PILL_BASE,
+                                          STATUS_PILL_CLASSES[statusKey],
+                                          "font-mono tabular-nums"
+                                        )}
+                                        data-status={statusKey}
                                       >
                                         {run.passed ? "PASS" : "FAIL"} (exit {exitCode})
                                       </span>
                                     </td>
-                                    <td>{run.outputSummary ?? "—"}</td>
+                                    <td class="px-3 py-2 text-text-secondary">
+                                      {run.outputSummary ?? "—"}
+                                    </td>
                                   </tr>
                                 );
                               }}
@@ -410,20 +479,33 @@ export function InboxView(props: InboxViewProps) {
                   })()}
                 >
                   {(d) => (
-                    <section tabindex={0} aria-labelledby={criteriaCaptionId} class="table-wrapper">
-                      <table class="criteria-table">
-                        <caption id={criteriaCaptionId}>
+                    <section
+                      tabindex={0}
+                      aria-labelledby={criteriaCaptionId}
+                      class="overflow-x-auto rounded-lg border border-border-subtle"
+                    >
+                      <table class="w-full border-collapse text-left text-xs">
+                        <caption
+                          id={criteriaCaptionId}
+                          class="border-b border-border-subtle bg-surface-muted/40 px-3 py-2 text-left text-xs font-semibold text-text-secondary"
+                        >
                           Acceptance Criteria Verification ({d().workItem.acceptanceCriteria.length}
                           )
                         </caption>
                         <thead>
-                          <tr>
-                            <th scope="col">Acceptance Criterion</th>
-                            <th scope="col">Status</th>
-                            <th scope="col">Evidence</th>
+                          <tr class="border-b border-border-subtle bg-surface-muted/60 text-xs font-semibold text-text-secondary">
+                            <th scope="col" class="px-3 py-2">
+                              Acceptance Criterion
+                            </th>
+                            <th scope="col" class="px-3 py-2">
+                              Status
+                            </th>
+                            <th scope="col" class="px-3 py-2">
+                              Evidence
+                            </th>
                           </tr>
                         </thead>
-                        <tbody>
+                        <tbody class="divide-y divide-border-subtle">
                           <For each={d().workItem.acceptanceCriteria}>
                             {(criterion) => {
                               const p = packet();
@@ -444,13 +526,18 @@ export function InboxView(props: InboxViewProps) {
                                   : `${p.testsRun.filter((t) => t.passed).length}/${p.testsRun.length} test commands passed`;
                               return (
                                 <tr>
-                                  <th scope="row">{criterion}</th>
-                                  <td>
-                                    <span class="pill pill-status" data-status={status}>
+                                  <th scope="row" class="px-3 py-2 font-medium text-text-primary">
+                                    {criterion}
+                                  </th>
+                                  <td class="px-3 py-2 whitespace-nowrap">
+                                    <span
+                                      class={cx(PILL_BASE, STATUS_PILL_CLASSES[status])}
+                                      data-status={status}
+                                    >
                                       {label}
                                     </span>
                                   </td>
-                                  <td>{evidence}</td>
+                                  <td class="px-3 py-2 text-text-secondary">{evidence}</td>
                                 </tr>
                               );
                             }}
@@ -468,24 +555,26 @@ export function InboxView(props: InboxViewProps) {
                   })()}
                 >
                   {(d) => (
-                    <div>
-                      <strong>Review Findings ({d().reviewFindings.length})</strong>
-                      <ul class="findings-list">
+                    <div class="flex flex-col gap-2">
+                      <strong class="text-xs font-semibold uppercase tracking-wider text-text-muted">
+                        Review Findings ({d().reviewFindings.length})
+                      </strong>
+                      <ul class="m-0 flex list-none flex-col gap-2 p-0">
                         <For each={d().reviewFindings}>
                           {(finding) => (
-                            <li class="finding-item">
-                              <div class="inbox-meta">
-                                <span class="pill pill-neutral mono">{finding.actorId}</span>
-                                <span class="pill pill-neutral">{finding.verdict}</span>
-                                <span class="pill pill-neutral">{finding.severity}</span>
+                            <li class="flex flex-col gap-1.5 rounded-lg border border-border-subtle bg-canvas p-3 text-sm">
+                              <div class="flex flex-wrap items-center gap-1.5">
+                                <span class={cx(PILL_NEUTRAL, "font-mono")}>{finding.actorId}</span>
+                                <span class={PILL_NEUTRAL}>{finding.verdict}</span>
+                                <span class={PILL_NEUTRAL}>{finding.severity}</span>
                                 <Show when={finding.filePath}>
-                                  <span class="pill pill-boundary mono">
+                                  <span class={cx(PILL_BOUNDARY, "font-mono")}>
                                     {finding.filePath}
                                     {finding.lineNumber !== null ? `:${finding.lineNumber}` : ""}
                                   </span>
                                 </Show>
                               </div>
-                              <div>{finding.body}</div>
+                              <div class="text-text-primary">{finding.body}</div>
                             </li>
                           )}
                         </For>
@@ -494,8 +583,8 @@ export function InboxView(props: InboxViewProps) {
                   )}
                 </Show>
 
-                <div class="inbox-actions">
-                  <Field class="field-stack" style={{ flex: "1 1 260px" }}>
+                <div class="flex flex-wrap items-end gap-3 border-t border-border-subtle pt-3">
+                  <Field class="min-w-64 flex-1">
                     <FieldLabel>Decision Note</FieldLabel>
                     <TextInput
                       type="text"
@@ -514,7 +603,8 @@ export function InboxView(props: InboxViewProps) {
                     disabled={busyId() === gate.id}
                     onClick={() => handleGateDecision(gate.id, gate.itemKey, "approved")}
                   >
-                    Approve Gate
+                    <CheckCircle2 class="size-4 shrink-0" aria-hidden="true" />
+                    <span>Approve Gate</span>
                   </Button>
                   <Button
                     variant="danger"
@@ -546,26 +636,31 @@ export function InboxView(props: InboxViewProps) {
 
             return (
               <article
-                class="inbox-card"
+                class="flex flex-col gap-4 rounded-xl border border-border-subtle border-l-4 border-l-status-quarantine-fg bg-surface p-5 shadow-2xs"
                 data-kind="quarantine"
                 aria-labelledby={`quarantine-title-${item.id}`}
               >
-                <div class="inbox-card-header">
-                  <div>
-                    <div class="inbox-meta">
-                      <span class="pill pill-neutral mono">{item.itemKey}</span>
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                  <div class="flex min-w-0 flex-col gap-1.5">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span class={cx(PILL_NEUTRAL, "font-mono")}>{item.itemKey}</span>
                       <PriorityBadge priority={item.priority} />
                       <StatusBadge status="quarantined" />
-                      <span class="pill pill-neutral">{item.type}</span>
+                      <span class={PILL_NEUTRAL}>{item.type}</span>
                     </div>
-                    <h2 id={`quarantine-title-${item.id}`}>{item.title}</h2>
+                    <h2
+                      id={`quarantine-title-${item.id}`}
+                      class="m-0 text-base font-semibold tracking-tight text-text-primary"
+                    >
+                      {item.title}
+                    </h2>
                   </div>
                   <Button size="sm" onClick={() => props.onSelectWorkItem(item.id)}>
                     Inspect Full Context
                   </Button>
                 </div>
 
-                <div class="form-grid">
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                   <BudgetMeter
                     label="Attempts"
                     used={item.attemptsUsed}
@@ -599,23 +694,25 @@ export function InboxView(props: InboxViewProps) {
                   })()}
                 >
                   {(d) => (
-                    <div>
-                      <strong>Checkpoint Runaway History ({d().checkpoints.length})</strong>
-                      <ol class="checkpoint-list">
+                    <div class="flex flex-col gap-2">
+                      <strong class="text-xs font-semibold uppercase tracking-wider text-text-muted">
+                        Checkpoint Runaway History ({d().checkpoints.length})
+                      </strong>
+                      <ol class="m-0 flex list-none flex-col gap-2 p-0">
                         <For each={d().checkpoints}>
                           {(cp) => (
-                            <li class="checkpoint-item">
-                              <div class="inbox-meta">
-                                <span class="pill pill-neutral mono">{cp.actorId}</span>
-                                <span class="pill pill-boundary mono tabular">
+                            <li class="flex flex-col gap-1.5 rounded-lg border border-border-subtle bg-canvas p-3 text-sm">
+                              <div class="flex flex-wrap items-center gap-1.5">
+                                <span class={cx(PILL_NEUTRAL, "font-mono")}>{cp.actorId}</span>
+                                <span class={cx(PILL_BOUNDARY, "font-mono tabular-nums")}>
                                   +{cp.turnsUsedDelta} turns · +${cp.costUsdDelta.toFixed(2)}
                                 </span>
                                 <Show when={cp.gitBranch}>
-                                  <span class="pill pill-neutral mono">{cp.gitBranch}</span>
+                                  <span class={cx(PILL_NEUTRAL, "font-mono")}>{cp.gitBranch}</span>
                                 </Show>
                               </div>
-                              <strong>{cp.summary}</strong>
-                              <div class="field-hint">Next: {cp.nextStep}</div>
+                              <strong class="text-text-primary">{cp.summary}</strong>
+                              <div class="text-xs text-text-muted">Next: {cp.nextStep}</div>
                             </li>
                           )}
                         </For>
@@ -624,8 +721,8 @@ export function InboxView(props: InboxViewProps) {
                   )}
                 </Show>
 
-                <div class="inbox-actions">
-                  <Field class="field-stack">
+                <div class="flex flex-wrap items-end gap-3 border-t border-border-subtle pt-3">
+                  <Field class="min-w-44 flex-1">
                     <FieldLabel>New Max Agent Turns</FieldLabel>
                     <TextInput
                       type="number"
@@ -643,7 +740,7 @@ export function InboxView(props: InboxViewProps) {
                       }
                     />
                   </Field>
-                  <Field class="field-stack">
+                  <Field class="min-w-44 flex-1">
                     <FieldLabel>New Max Cost USD</FieldLabel>
                     <TextInput
                       type="number"

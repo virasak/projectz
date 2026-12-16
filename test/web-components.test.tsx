@@ -476,7 +476,7 @@ describe("ProjectSettingsView", () => {
     const webhookInput = host.querySelector('input[name="webhookUrl"]') as HTMLInputElement | null;
     expect(webhookInput?.value).toBe("https://control.example/webhooks/projects/proj-1/github");
 
-    const copyStatusEl = host.querySelector('.copy-feedback-status[role="status"]');
+    const copyStatusEl = host.querySelector('[role="status"]');
     expect(copyStatusEl).not.toBeNull();
 
     const showSecretBtn = host.querySelector('button[aria-label="Show webhook secret"]');
@@ -506,7 +506,7 @@ describe("ProjectSettingsView", () => {
     expect(noneHost.textContent).toContain(
       "permanently clears stored configuration and encrypted secrets"
     );
-    expect(noneHost.querySelector('.status-banner[data-tone="warning"]')).not.toBeNull();
+    expect(noneHost.querySelector('[data-tone="warning"][role="status"]')).not.toBeNull();
   });
 });
 

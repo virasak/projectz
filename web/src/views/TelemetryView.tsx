@@ -6,7 +6,22 @@ import type {
   WorkerClientsResponse,
   WorkItemRecord,
 } from "../api";
-import { BudgetMeter, StatusBadge } from "../components/StatusBadge";
+import {
+  BudgetMeter,
+  PILL_BASE,
+  PILL_LANE,
+  PILL_NEUTRAL,
+  StatusBadge,
+} from "../components/StatusBadge";
+import { cx } from "../components/ui/classes";
+import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  Coins,
+  Cpu,
+  RefreshCw,
+} from "../components/ui/icons";
 
 interface TelemetryViewProps {
   telemetry: ProjectTelemetry;
@@ -30,6 +45,19 @@ const WORKER_STATUS_LABELS: Record<WorkerClientStatus, string> = {
   draining: "Draining",
   disconnected: "Disconnected",
 };
+
+const WORKER_STATUS_PILL_CLASSES: Record<WorkerClientStatus, string> = {
+  idle: "bg-status-ready-bg text-status-ready-fg",
+  busy: "bg-status-done-bg text-status-done-fg",
+  draining: "bg-status-approval-bg text-status-approval-fg",
+  disconnected: "bg-status-muted-bg text-status-muted-fg",
+};
+
+function getWorkerRolePillClass(role: string): string {
+  return role === "reviewer"
+    ? "bg-status-review-bg text-status-review-fg"
+    : "bg-status-ready-bg text-status-ready-fg";
+}
 
 function formatTimestamp(iso: string): string {
   const ms = Date.parse(iso);
@@ -99,66 +127,102 @@ export function TelemetryView(props: TelemetryViewProps) {
   });
 
   return (
-    <section aria-labelledby={headingId}>
-      <div class="page-header">
+    <section aria-labelledby={headingId} class="flex flex-col gap-5">
+      <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 id={headingId}>Agent Telemetry &amp; Budget Dashboard</h1>
-          <p class="page-subtitle">
-            {props.telemetry.totalWorkItems} total work items · {props.telemetry.activeLeases}{" "}
-            active lease(s) · {props.telemetry.pendingApprovals} pending gate(s) ·{" "}
-            {props.telemetry.openPullRequests} open PR(s)
+          <h1 id={headingId} class="m-0 text-xl font-semibold tracking-tight text-text-primary">
+            Agent Telemetry &amp; Budget Dashboard
+          </h1>
+          <p class="mt-0.5 mb-0 text-xs text-text-secondary">
+            <span class="tabular-nums">{props.telemetry.totalWorkItems}</span> total work items ·{" "}
+            <span class="tabular-nums">{props.telemetry.activeLeases}</span> active lease(s) ·{" "}
+            <span class="tabular-nums">{props.telemetry.pendingApprovals}</span> pending gate(s) ·{" "}
+            <span class="tabular-nums">{props.telemetry.openPullRequests}</span> open PR(s)
           </p>
         </div>
       </div>
 
-      <div class="kpi-grid">
-        <div class="kpi-card">
-          <div class="kpi-label">Pass Rate</div>
-          <div class="kpi-value tabular">{stats().passRate}</div>
-          <div class="kpi-sub">
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <div class="flex flex-col gap-1.5 rounded-xl border border-border-subtle bg-surface p-4 shadow-2xs">
+          <div class="flex items-center justify-between gap-2 text-xs font-medium text-text-muted">
+            <span>Pass Rate</span>
+            <CheckCircle2 class="size-4 text-status-done-fg" aria-hidden="true" />
+          </div>
+          <div class="text-2xl font-semibold tracking-tight tabular-nums text-text-primary">
+            {stats().passRate}
+          </div>
+          <div class="text-xs text-text-secondary tabular-nums">
             {stats().doneCount} done · {stats().quarantinedCount} quarantined
           </div>
         </div>
 
-        <div class="kpi-card">
-          <div class="kpi-label">Avg Fix Rounds</div>
-          <div class="kpi-value tabular">{stats().avgFixRounds}</div>
-          <div class="kpi-sub">{props.telemetry.totals.fixRoundsUsed} total fix round(s)</div>
+        <div class="flex flex-col gap-1.5 rounded-xl border border-border-subtle bg-surface p-4 shadow-2xs">
+          <div class="flex items-center justify-between gap-2 text-xs font-medium text-text-muted">
+            <span>Avg Fix Rounds</span>
+            <RefreshCw class="size-4 text-accent" aria-hidden="true" />
+          </div>
+          <div class="text-2xl font-semibold tracking-tight tabular-nums text-text-primary">
+            {stats().avgFixRounds}
+          </div>
+          <div class="text-xs text-text-secondary tabular-nums">
+            {props.telemetry.totals.fixRoundsUsed} total fix round(s)
+          </div>
         </div>
 
-        <div class="kpi-card">
-          <div class="kpi-label">Quarantine Rate</div>
-          <div class="kpi-value tabular">{stats().quarantineRate}</div>
-          <div class="kpi-sub">
+        <div class="flex flex-col gap-1.5 rounded-xl border border-border-subtle bg-surface p-4 shadow-2xs">
+          <div class="flex items-center justify-between gap-2 text-xs font-medium text-text-muted">
+            <span>Quarantine Rate</span>
+            <AlertTriangle class="size-4 text-status-quarantine-fg" aria-hidden="true" />
+          </div>
+          <div class="text-2xl font-semibold tracking-tight tabular-nums text-text-primary">
+            {stats().quarantineRate}
+          </div>
+          <div class="text-xs text-text-secondary tabular-nums">
             {stats().quarantinedCount} of {props.telemetry.totalWorkItems} work item(s)
           </div>
         </div>
 
-        <div class="kpi-card">
-          <div class="kpi-label">Total Spend &amp; Turns</div>
-          <div class="kpi-value tabular">${props.telemetry.totals.costUsdUsed.toFixed(2)}</div>
-          <div class="kpi-sub tabular">
+        <div class="flex flex-col gap-1.5 rounded-xl border border-border-subtle bg-surface p-4 shadow-2xs">
+          <div class="flex items-center justify-between gap-2 text-xs font-medium text-text-muted">
+            <span>Total Spend &amp; Turns</span>
+            <Coins class="size-4 text-status-active-fg" aria-hidden="true" />
+          </div>
+          <div class="text-2xl font-semibold tracking-tight tabular-nums text-text-primary">
+            ${props.telemetry.totals.costUsdUsed.toFixed(2)}
+          </div>
+          <div class="text-xs text-text-secondary tabular-nums">
             {props.telemetry.totals.turnsUsed} turns · {props.telemetry.totals.attemptsUsed} lease
             attempt(s)
           </div>
         </div>
 
-        <div class="kpi-card">
-          <div class="kpi-label">Connected Workers</div>
-          <div class="kpi-value tabular">{stats().connectedCount}</div>
-          <div class="kpi-sub tabular">
+        <div class="flex flex-col gap-1.5 rounded-xl border border-border-subtle bg-surface p-4 shadow-2xs">
+          <div class="flex items-center justify-between gap-2 text-xs font-medium text-text-muted">
+            <span>Connected Workers</span>
+            <Cpu class="size-4 text-accent" aria-hidden="true" />
+          </div>
+          <div class="text-2xl font-semibold tracking-tight tabular-nums text-text-primary">
+            {stats().connectedCount}
+          </div>
+          <div class="text-xs text-text-secondary tabular-nums">
             {stats().idleCount} idle · {stats().busyCount} busy · {stats().drainingCount} draining ·{" "}
             {stats().builderCount} builder · {stats().reviewerCount} reviewer
           </div>
         </div>
       </div>
 
-      <div class="telemetry-stack">
-        <div class="section-card workers-section">
-          <div class="workers-section-header">
+      <div class="flex flex-col gap-4">
+        <div class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 id={workersHeadingId}>Connected Worker Clients</h2>
-              <p class="page-subtitle tabular">
+              <h2
+                id={workersHeadingId}
+                class="m-0 flex items-center gap-2 text-sm font-semibold text-text-primary"
+              >
+                <Activity class="size-4 text-accent" aria-hidden="true" />
+                <span>Connected Worker Clients</span>
+              </h2>
+              <p class="mt-0.5 mb-0 text-xs text-text-secondary tabular-nums">
                 {stats().connectedCount} connected ({stats().idleCount} idle · {stats().busyCount}{" "}
                 busy · {stats().drainingCount} draining) · {stats().builderCount} builder ·{" "}
                 {stats().reviewerCount} reviewer
@@ -169,92 +233,124 @@ export function TelemetryView(props: TelemetryViewProps) {
           <Show
             when={stats().workers.length > 0}
             fallback={
-              <div class="workers-empty-hint">
-                <p class="workers-empty-title">
+              <div class="flex flex-col gap-2 rounded-lg border border-dashed border-border-strong bg-canvas p-4">
+                <p class="m-0 text-sm font-semibold text-text-primary">
                   No worker clients are registered for this project yet.
                 </p>
-                <p class="field-hint">
+                <p class="m-0 text-xs text-text-muted">
                   Connect a local or remote builder daemon to execute ready tickets:
                 </p>
-                <pre class="workers-cli-command mono">
+                <pre class="m-0 overflow-x-auto rounded-md border border-border-subtle bg-surface p-2.5 font-mono text-xs text-text-primary">
                   <code>{stats().connectCommand}</code>
                 </pre>
-                <p class="field-hint">
+                <p class="mt-1 mb-0 text-xs text-text-muted">
                   Connect a reviewer daemon to evaluate submitted work items:
                 </p>
-                <pre class="workers-cli-command mono">
+                <pre class="m-0 overflow-x-auto rounded-md border border-border-subtle bg-surface p-2.5 font-mono text-xs text-text-primary">
                   <code>{stats().reviewerConnectCommand}</code>
                 </pre>
               </div>
             }
           >
-            <section tabindex={0} aria-labelledby={workersHeadingId} class="table-wrapper">
-              <table class="workers-table">
-                <caption class="visually-hidden">
+            <section
+              tabindex={0}
+              aria-labelledby={workersHeadingId}
+              class="overflow-x-auto rounded-lg border border-border-subtle"
+            >
+              <table class="w-full border-collapse text-left text-sm">
+                <caption class="sr-only">
                   Connected Worker Clients ({stats().workers.length})
                 </caption>
                 <thead>
-                  <tr>
-                    <th scope="col">Worker</th>
-                    <th scope="col">Status</th>
-                    <th scope="col">Actor</th>
-                    <th scope="col">Role / Runtime / Lane</th>
-                    <th scope="col">Concurrency / Active Jobs</th>
-                    <th scope="col">Completed / Failed</th>
-                    <th scope="col">Last Heartbeat</th>
+                  <tr class="border-b border-border-subtle bg-surface-muted/60 text-xs font-semibold text-text-secondary">
+                    <th scope="col" class="px-3.5 py-2.5">
+                      Worker
+                    </th>
+                    <th scope="col" class="px-3.5 py-2.5">
+                      Status
+                    </th>
+                    <th scope="col" class="px-3.5 py-2.5">
+                      Actor
+                    </th>
+                    <th scope="col" class="px-3.5 py-2.5">
+                      Role / Runtime / Lane
+                    </th>
+                    <th scope="col" class="px-3.5 py-2.5">
+                      Concurrency / Active Jobs
+                    </th>
+                    <th scope="col" class="px-3.5 py-2.5">
+                      Completed / Failed
+                    </th>
+                    <th scope="col" class="px-3.5 py-2.5">
+                      Last Heartbeat
+                    </th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody class="divide-y divide-border-subtle">
                   <For each={stats().workers}>
                     {(worker) => (
-                      <tr>
-                        <th scope="row">
-                          <div class="worker-identity">
-                            <span class="worker-name">{worker.clientName}</span>
-                            <span class="worker-meta mono">
+                      <tr class="transition-colors hover:bg-surface-muted/40">
+                        <th scope="row" class="px-3.5 py-2.5 font-normal">
+                          <div class="flex flex-col gap-0.5">
+                            <span class="font-medium text-text-primary">{worker.clientName}</span>
+                            <span class="font-mono text-xs text-text-muted">
                               {worker.hostname}
                               {worker.version ? ` · v${worker.version}` : ""}
                             </span>
                           </div>
                         </th>
-                        <td>
-                          <span class="pill pill-worker-status" data-worker-status={worker.status}>
+                        <td class="px-3.5 py-2.5 whitespace-nowrap">
+                          <span
+                            class={cx(PILL_BASE, WORKER_STATUS_PILL_CLASSES[worker.status])}
+                            data-worker-status={worker.status}
+                          >
                             {WORKER_STATUS_LABELS[worker.status]}
                           </span>
                         </td>
-                        <td>
-                          <div class="worker-actor">
-                            <span>{worker.actorDisplayName}</span>
-                            <span class="worker-meta mono">{worker.actorId}</span>
+                        <td class="px-3.5 py-2.5">
+                          <div class="flex flex-col gap-0.5">
+                            <span class="text-sm text-text-primary">{worker.actorDisplayName}</span>
+                            <span class="font-mono text-xs text-text-muted">{worker.actorId}</span>
                           </div>
                         </td>
-                        <td>
-                          <div class="worker-runtime">
-                            <span class="pill pill-worker-role mono" data-worker-role={worker.role}>
+                        <td class="px-3.5 py-2.5">
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <span
+                              class={cx(
+                                PILL_BASE,
+                                getWorkerRolePillClass(worker.role),
+                                "font-mono"
+                              )}
+                              data-worker-role={worker.role}
+                            >
                               {worker.role}
                             </span>
                             <Show when={worker.role === "reviewer"}>
-                              <span class="pill pill-neutral mono">
+                              <span class={cx(PILL_NEUTRAL, "font-mono")}>
                                 {worker.reviewFocus ?? "code"}
                               </span>
                             </Show>
                             <Show when={worker.isAdvisory}>
-                              <span class="pill pill-advisory">advisory</span>
+                              <span
+                                class={cx(PILL_BASE, "bg-status-active-bg text-status-active-fg")}
+                              >
+                                advisory
+                              </span>
                             </Show>
-                            <span class="pill pill-neutral mono">{worker.runtime}</span>
-                            <span class="pill pill-lane">{worker.lane ?? "all lanes"}</span>
+                            <span class={cx(PILL_NEUTRAL, "font-mono")}>{worker.runtime}</span>
+                            <span class={PILL_LANE}>{worker.lane ?? "all lanes"}</span>
                           </div>
                         </td>
-                        <td>
-                          <div class="worker-jobs-cell">
-                            <span class="mono tabular">
+                        <td class="px-3.5 py-2.5">
+                          <div class="flex flex-col gap-1.5">
+                            <span class="font-mono text-xs tabular-nums text-text-primary">
                               {worker.activeJobs.length} / {worker.maxConcurrency}
                             </span>
                             <Show
                               when={worker.activeJobs.length > 0}
-                              fallback={<span class="worker-meta">No active jobs</span>}
+                              fallback={<span class="text-xs text-text-muted">No active jobs</span>}
                             >
-                              <div class="worker-job-chips">
+                              <div class="flex flex-wrap gap-1">
                                 <For each={worker.activeJobs}>
                                   {(job) => {
                                     const jobLabel = job.focus
@@ -263,7 +359,7 @@ export function TelemetryView(props: TelemetryViewProps) {
                                     return (
                                       <button
                                         type="button"
-                                        class="worker-job-chip mono"
+                                        class="cursor-pointer rounded border border-accent/40 bg-accent-soft px-2 py-0.5 font-mono text-xs font-medium text-accent transition-colors hover:border-accent forced-colors:border-[Highlight]"
                                         aria-label={`${jobLabel} — inspect work item`}
                                         onClick={() => props.onSelectWorkItem(job.workItemId)}
                                       >
@@ -276,10 +372,10 @@ export function TelemetryView(props: TelemetryViewProps) {
                             </Show>
                           </div>
                         </td>
-                        <td class="mono tabular">
+                        <td class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-primary">
                           {worker.completedCount} / {worker.failedCount}
                         </td>
-                        <td class="tabular">
+                        <td class="px-3.5 py-2.5 text-xs tabular-nums text-text-secondary whitespace-nowrap">
                           <time datetime={worker.lastHeartbeatAt} title={worker.lastHeartbeatAt}>
                             {formatTimestamp(worker.lastHeartbeatAt)}
                           </time>
@@ -293,33 +389,74 @@ export function TelemetryView(props: TelemetryViewProps) {
           </Show>
         </div>
 
-        <section tabindex={0} aria-labelledby={rolesCaptionId} class="table-wrapper">
-          <table class="roles-table">
-            <caption id={rolesCaptionId}>Actor Role Breakdown</caption>
+        <section
+          tabindex={0}
+          aria-labelledby={rolesCaptionId}
+          class="overflow-x-auto rounded-xl border border-border-subtle bg-surface"
+        >
+          <table class="w-full border-collapse text-left text-sm">
+            <caption
+              id={rolesCaptionId}
+              class="border-b border-border-subtle bg-surface-muted/40 px-4 py-2.5 text-left text-xs font-semibold text-text-secondary"
+            >
+              Actor Role Breakdown
+            </caption>
             <thead>
-              <tr>
-                <th scope="col">Role</th>
-                <th scope="col">Actors</th>
-                <th scope="col">Active Leases</th>
-                <th scope="col">Checkpoints</th>
-                <th scope="col">Turns Used</th>
-                <th scope="col">Spend USD</th>
-                <th scope="col">Review Findings</th>
-                <th scope="col">Approvals Decided</th>
+              <tr class="border-b border-border-subtle bg-surface-muted/60 text-xs font-semibold text-text-secondary">
+                <th scope="col" class="px-3.5 py-2.5">
+                  Role
+                </th>
+                <th scope="col" class="px-3.5 py-2.5">
+                  Actors
+                </th>
+                <th scope="col" class="px-3.5 py-2.5">
+                  Active Leases
+                </th>
+                <th scope="col" class="px-3.5 py-2.5">
+                  Checkpoints
+                </th>
+                <th scope="col" class="px-3.5 py-2.5">
+                  Turns Used
+                </th>
+                <th scope="col" class="px-3.5 py-2.5">
+                  Spend USD
+                </th>
+                <th scope="col" class="px-3.5 py-2.5">
+                  Review Findings
+                </th>
+                <th scope="col" class="px-3.5 py-2.5">
+                  Approvals Decided
+                </th>
               </tr>
             </thead>
-            <tbody>
+            <tbody class="divide-y divide-border-subtle">
               <For each={stats().roleRows}>
                 {(row) => (
-                  <tr>
-                    <th scope="row">{ROLE_LABELS[row.role]}</th>
-                    <td class="mono tabular">{row.actorCount}</td>
-                    <td class="mono tabular">{row.activeLeases}</td>
-                    <td class="mono tabular">{row.checkpointsCount}</td>
-                    <td class="mono tabular">{row.turnsUsed}</td>
-                    <td class="mono tabular">${row.costUsdUsed.toFixed(2)}</td>
-                    <td class="mono tabular">{row.reviewFindingsCount}</td>
-                    <td class="mono tabular">{row.approvalsDecidedCount}</td>
+                  <tr class="transition-colors hover:bg-surface-muted/40">
+                    <th scope="row" class="px-3.5 py-2.5 text-xs font-semibold text-text-primary">
+                      {ROLE_LABELS[row.role]}
+                    </th>
+                    <td class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                      {row.actorCount}
+                    </td>
+                    <td class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                      {row.activeLeases}
+                    </td>
+                    <td class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                      {row.checkpointsCount}
+                    </td>
+                    <td class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                      {row.turnsUsed}
+                    </td>
+                    <td class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-primary">
+                      ${row.costUsdUsed.toFixed(2)}
+                    </td>
+                    <td class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                      {row.reviewFindingsCount}
+                    </td>
+                    <td class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                      {row.approvalsDecidedCount}
+                    </td>
                   </tr>
                 )}
               </For>
@@ -327,44 +464,64 @@ export function TelemetryView(props: TelemetryViewProps) {
           </table>
         </section>
 
-        <section tabindex={0} aria-labelledby={budgetCaptionId} class="table-wrapper">
-          <table class="budget-table">
-            <caption id={budgetCaptionId}>
+        <section
+          tabindex={0}
+          aria-labelledby={budgetCaptionId}
+          class="overflow-x-auto rounded-xl border border-border-subtle bg-surface"
+        >
+          <table class="w-full border-collapse text-left text-sm">
+            <caption
+              id={budgetCaptionId}
+              class="border-b border-border-subtle bg-surface-muted/40 px-4 py-2.5 text-left text-xs font-semibold text-text-secondary"
+            >
               Per-Item Budget Utilization ({stats().items.length})
             </caption>
             <thead>
-              <tr>
-                <th scope="col">Work Item</th>
-                <th scope="col">Status</th>
-                <th scope="col">Attempts</th>
-                <th scope="col">Fix Rounds</th>
-                <th scope="col">Agent Turns</th>
-                <th scope="col">Spend USD</th>
+              <tr class="border-b border-border-subtle bg-surface-muted/60 text-xs font-semibold text-text-secondary">
+                <th scope="col" class="px-3.5 py-2.5">
+                  Work Item
+                </th>
+                <th scope="col" class="px-3.5 py-2.5">
+                  Status
+                </th>
+                <th scope="col" class="px-3.5 py-2.5">
+                  Attempts
+                </th>
+                <th scope="col" class="px-3.5 py-2.5">
+                  Fix Rounds
+                </th>
+                <th scope="col" class="px-3.5 py-2.5">
+                  Agent Turns
+                </th>
+                <th scope="col" class="px-3.5 py-2.5">
+                  Spend USD
+                </th>
               </tr>
             </thead>
-            <tbody>
+            <tbody class="divide-y divide-border-subtle">
               <For each={stats().items}>
                 {(item) => (
-                  <tr>
-                    <th scope="row">
+                  <tr class="transition-colors hover:bg-surface-muted/40">
+                    <th scope="row" class="px-3.5 py-2.5 font-normal">
                       <button
                         type="button"
-                        class="card-trigger"
+                        class="cursor-pointer border-0 bg-transparent p-0 text-left text-sm font-medium text-text-primary hover:text-accent hover:underline"
                         onClick={() => props.onSelectWorkItem(item.id)}
                       >
-                        <span class="mono">{item.itemKey}</span> — {item.title}
+                        <span class="font-mono text-xs text-text-secondary">{item.itemKey}</span> —{" "}
+                        {item.title}
                       </button>
                     </th>
-                    <td>
+                    <td class="px-3.5 py-2.5 whitespace-nowrap">
                       <StatusBadge status={item.status} />
                     </td>
-                    <td class="mono tabular">
+                    <td class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
                       {item.attemptsUsed} / {item.budget.maxAttempts}
                     </td>
-                    <td class="mono tabular">
+                    <td class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
                       {item.fixRoundsUsed} / {item.budget.maxFixRounds}
                     </td>
-                    <td class="meter-cell">
+                    <td class="min-w-40 px-3.5 py-2.5">
                       <BudgetMeter
                         label="Turns"
                         used={item.turnsUsed}
@@ -372,7 +529,7 @@ export function TelemetryView(props: TelemetryViewProps) {
                         formatValue={(v) => String(v)}
                       />
                     </td>
-                    <td class="meter-cell">
+                    <td class="min-w-40 px-3.5 py-2.5">
                       <BudgetMeter
                         label="USD"
                         used={item.costUsdUsed}

@@ -6,7 +6,9 @@ import {
   type WorkItemRecord,
   type WorkItemType,
 } from "../api";
+import { BANNER_TONE_CLASSES } from "./StatusBadge";
 import { Button } from "./ui/Button";
+import { cx } from "./ui/classes";
 import { Dialog, DialogClose } from "./ui/Dialog";
 import {
   CheckboxRow,
@@ -18,6 +20,7 @@ import {
   TextArea,
   TextInput,
 } from "./ui/Field";
+import { AlertCircle } from "./ui/icons";
 import { Select, type SelectOption } from "./ui/Select";
 import { toast } from "./ui/Toast";
 
@@ -199,10 +202,18 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
         </>
       }
     >
-      <form id={formId} class="dialog-form" onSubmit={handleSubmit} novalidate>
+      <form id={formId} class="flex flex-col gap-4" onSubmit={handleSubmit} novalidate>
         <Show when={submitError()}>
           {(err) => (
-            <div class="status-banner" data-tone="error" role="alert">
+            <div
+              class={cx(
+                "flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium",
+                BANNER_TONE_CLASSES.error
+              )}
+              data-tone="error"
+              role="alert"
+            >
+              <AlertCircle class="size-4 shrink-0" aria-hidden="true" />
               <span>{err()}</span>
             </div>
           )}
@@ -225,7 +236,7 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
           </Show>
         </Field>
 
-        <div class="form-grid">
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field name="type">
             <FieldLabel>Type</FieldLabel>
             <Select
@@ -298,7 +309,7 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
           <TextArea value={criteriaText()} onValueChange={setCriteriaText} />
         </Field>
 
-        <div class="form-grid">
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field name="lane">
             <FieldLabel>Lane (optional)</FieldLabel>
             <TextInput
@@ -346,14 +357,15 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
         <Show when={props.existingItems.length > 0}>
           <FieldSet>
             <FieldLegend>Blocked By (optional)</FieldLegend>
-            <div class="checkbox-grid">
+            <div class="grid max-h-44 grid-cols-1 gap-2 overflow-y-auto rounded-lg border border-border-subtle bg-canvas p-3 sm:grid-cols-2">
               <For each={props.existingItems}>
                 {(item) => (
                   <CheckboxRow
                     checked={selectedBlockers().includes(item.id)}
                     onCheckedChange={() => toggleBlocker(item.id)}
                   >
-                    <span class="mono">{item.itemKey}</span> {item.title}
+                    <span class="font-mono text-xs text-text-secondary">{item.itemKey}</span>{" "}
+                    <span>{item.title}</span>
                   </CheckboxRow>
                 )}
               </For>

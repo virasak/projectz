@@ -17,12 +17,27 @@ import {
   BudgetMeter,
   formatStatusLabel,
   LeaseCountdown,
+  PILL_BASE,
+  PILL_BRIEF,
+  PILL_LANE,
+  PILL_NEUTRAL,
   PriorityBadge,
+  STATUS_PILL_CLASSES,
   StatusBadge,
 } from "../components/StatusBadge";
 import { Button } from "../components/ui/Button";
+import { cx } from "../components/ui/classes";
 import { Dialog, DialogClose } from "../components/ui/Dialog";
 import { Label, TextInput } from "../components/ui/Field";
+import {
+  ArrowDown,
+  ArrowRight,
+  ArrowUp,
+  ArrowUpDown,
+  GripVertical,
+  Plus,
+  Search,
+} from "../components/ui/icons";
 import { SegmentedControl, type SegmentedOption } from "../components/ui/SegmentedControl";
 import { Select, type SelectOption } from "../components/ui/Select";
 import { toast } from "../components/ui/Toast";
@@ -138,21 +153,9 @@ function resolveHitDropTarget(
 
 function GripIcon() {
   return (
-    <svg
-      class="work-card-grip"
-      width="12"
-      height="16"
-      viewBox="0 0 12 16"
-      fill="currentColor"
-      aria-hidden="true"
-    >
-      <circle cx="3.5" cy="3" r="1.25" />
-      <circle cx="8.5" cy="3" r="1.25" />
-      <circle cx="3.5" cy="8" r="1.25" />
-      <circle cx="8.5" cy="8" r="1.25" />
-      <circle cx="3.5" cy="13" r="1.25" />
-      <circle cx="8.5" cy="13" r="1.25" />
-    </svg>
+    <span class="inline-flex shrink-0 text-text-muted" aria-hidden="true">
+      <GripVertical class="size-3.5" />
+    </span>
   );
 }
 
@@ -433,35 +436,44 @@ export function BoardView(props: BoardViewProps) {
   };
 
   return (
-    <section aria-labelledby="board-heading" class={draggedItem() ? "board-dragging" : undefined}>
-      <div class="page-header">
+    <section
+      aria-labelledby="board-heading"
+      class={cx("flex flex-col gap-4", draggedItem() && "select-none")}
+    >
+      <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 id="board-heading">Execution Board</h1>
-          <p class="page-subtitle">
-            {props.board.project.key} · {props.board.project.name} ({props.board.items.length} work
-            items)
+          <h1 id="board-heading" class="m-0 text-xl font-semibold tracking-tight text-text-primary">
+            Execution Board
+          </h1>
+          <p class="mt-0.5 mb-0 text-xs text-text-secondary">
+            <span class="font-mono">{props.board.project.key}</span> · {props.board.project.name} (
+            <span class="tabular-nums">{props.board.items.length}</span> work items)
           </p>
         </div>
-        <div class="page-header-actions">
+        <div class="flex flex-wrap items-center gap-2">
           <SegmentedControl
             ariaLabel="Board display mode"
             value={props.viewMode}
             onValueChange={(mode) => props.onViewModeChange(mode)}
             options={VIEW_MODE_OPTIONS}
-            class="board-view-toggle"
           />
           <Button variant="primary" onClick={() => props.onOpenNewItem()}>
-            New Work Item
+            <Plus class="size-4 shrink-0" aria-hidden="true" />
+            <span>New Work Item</span>
           </Button>
         </div>
       </div>
 
-      <div class="board-toolbar">
-        <div class="board-toolbar-filters">
-          <search>
-            <Label for={searchInputId} class="visually-hidden">
+      <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border-subtle bg-surface px-3 py-2.5">
+        <div class="flex flex-wrap items-center gap-2">
+          <search class="relative flex items-center">
+            <Label for={searchInputId} class="sr-only">
               Filter work items
             </Label>
+            <Search
+              class="pointer-events-none absolute left-2.5 size-3.5 text-text-muted"
+              aria-hidden="true"
+            />
             <TextInput
               id={searchInputId}
               type="search"
@@ -471,49 +483,57 @@ export function BoardView(props: BoardViewProps) {
               autocorrect="off"
               autocapitalize="none"
               spellcheck={false}
+              class="w-64 pl-8 sm:w-72"
             />
           </search>
-          <div class="field-inline">
-            <Label for={laneFilterId} class="visually-hidden">
+          <div class="flex items-center">
+            <Label for={laneFilterId} class="sr-only">
               Filter by lane
             </Label>
             <Select
               id={laneFilterId}
               ariaLabel="Filter by lane"
-              class="lane-filter-select"
+              class="w-40"
               value={effectiveLane()}
               onValueChange={setSelectedLane}
               options={laneOptions()}
             />
           </div>
-          <div class="field-inline">
-            <Label for={statusFilterId} class="visually-hidden">
+          <div class="flex items-center">
+            <Label for={statusFilterId} class="sr-only">
               Filter by status
             </Label>
             <Select
               id={statusFilterId}
               ariaLabel="Filter by status"
-              class="status-filter-select"
+              class="w-44"
               value={selectedStatus()}
               onValueChange={setSelectedStatus}
               options={statusOptions()}
             />
           </div>
         </div>
-        <div class="inbox-meta">
-          <span class="pill pill-neutral tabular">Ready: {props.board.countsByStatus.ready}</span>
-          <span class="pill pill-neutral tabular">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class={cx(PILL_NEUTRAL, "tabular-nums")}>
+            Ready: {props.board.countsByStatus.ready}
+          </span>
+          <span class={cx(PILL_NEUTRAL, "tabular-nums")}>
             Active: {props.board.countsByStatus.leased + props.board.countsByStatus.in_progress}
           </span>
           <Show when={props.board.countsByStatus.awaiting_external > 0}>
-            <span class="pill pill-status tabular" data-status="awaiting_external">
+            <span
+              class={cx(PILL_BASE, STATUS_PILL_CLASSES.awaiting_external, "tabular-nums")}
+              data-status="awaiting_external"
+            >
               Awaiting External: {props.board.countsByStatus.awaiting_external}
             </span>
           </Show>
-          <span class="pill pill-neutral tabular">
+          <span class={cx(PILL_NEUTRAL, "tabular-nums")}>
             Blocked: {props.board.countsByStatus.blocked}
           </span>
-          <span class="pill pill-neutral tabular">Done: {props.board.countsByStatus.done}</span>
+          <span class={cx(PILL_NEUTRAL, "tabular-nums")}>
+            Done: {props.board.countsByStatus.done}
+          </span>
         </div>
       </div>
 
@@ -523,9 +543,13 @@ export function BoardView(props: BoardViewProps) {
           <>
             <Show when={draggedItem()}>
               {(dragged) => (
-                <div class="board-drag-hint" role="status" aria-live="polite">
+                <div
+                  class="flex items-center gap-2 rounded-lg border border-accent/35 bg-accent-soft px-3.5 py-2 text-xs text-text-primary"
+                  role="status"
+                  aria-live="polite"
+                >
                   <span>
-                    Moving <strong class="mono">{dragged().itemKey}</strong> from{" "}
+                    Moving <strong class="font-mono">{dragged().itemKey}</strong> from{" "}
                     <strong>{formatStatusLabel(dragged().status)}</strong> — drop on a highlighted
                     status target.
                   </span>
@@ -533,7 +557,7 @@ export function BoardView(props: BoardViewProps) {
               )}
             </Show>
 
-            <div class="kanban-grid">
+            <div class="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
               <For each={KANBAN_COLUMNS}>
                 {(column) => {
                   const columnItems = createMemo(() =>
@@ -560,7 +584,16 @@ export function BoardView(props: BoardViewProps) {
 
                   return (
                     <section
-                      class="kanban-column"
+                      class={cx(
+                        "flex min-h-64 flex-col gap-2.5 rounded-xl border p-2.5 transition-colors",
+                        dropMode() === "invalid"
+                          ? "border-border-subtle/50 bg-surface-muted/35 opacity-60"
+                          : isSingleDropOver()
+                            ? "border-accent bg-accent-soft/45 ring-2 ring-accent/50"
+                            : dropMode() === "single" || dropMode() === "multi"
+                              ? "border-accent/45 bg-surface-muted/70"
+                              : "border-border-subtle bg-surface-muted/55"
+                      )}
                       aria-labelledby={`col-${column.id}`}
                       data-column-id={column.id}
                       data-drop-state={dropMode()}
@@ -568,24 +601,34 @@ export function BoardView(props: BoardViewProps) {
                       data-drop-column-id={singleTarget() ? column.id : undefined}
                       data-drop-target-status={singleTarget()}
                     >
-                      <header class="kanban-column-header">
-                        <h2 id={`col-${column.id}`}>{column.title}</h2>
-                        <span class="pill pill-neutral tabular">{columnItems().length}</span>
+                      <header class="flex items-center justify-between gap-2 px-1 pt-0.5">
+                        <h2
+                          id={`col-${column.id}`}
+                          class="m-0 text-xs font-semibold uppercase tracking-wider text-text-secondary"
+                        >
+                          {column.title}
+                        </h2>
+                        <span class={cx(PILL_NEUTRAL, "tabular-nums")}>{columnItems().length}</span>
                       </header>
 
                       <Show when={singleTarget()}>
                         {(target) => (
-                          <div class="kanban-drop-zones">
+                          <div class="flex flex-col gap-1.5">
                             <div
-                              class="kanban-drop-zone"
+                              class={cx(
+                                "flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-dashed px-2.5 py-2 text-xs transition-colors",
+                                isSingleDropOver()
+                                  ? "border-accent bg-accent-soft text-accent"
+                                  : "border-border-strong bg-surface/80 text-text-secondary"
+                              )}
                               data-target-status={target()}
                               data-terminal={String(isTerminalWorkItemStatus(target()))}
                               data-drop-over={String(isSingleDropOver())}
                             >
-                              <span class="kanban-drop-zone-label">Drop to move to</span>
+                              <span class="font-medium">Drop to move to</span>
                               <StatusBadge status={target()} />
                               <Show when={isTerminalWorkItemStatus(target())}>
-                                <span class="kanban-drop-zone-note">Confirm</span>
+                                <span class="text-[11px] font-medium text-text-muted">Confirm</span>
                               </Show>
                             </div>
                           </div>
@@ -594,7 +637,7 @@ export function BoardView(props: BoardViewProps) {
 
                       <Show when={dropMode() === "multi"}>
                         <fieldset
-                          class="kanban-drop-zones"
+                          class="m-0 flex flex-col gap-1.5 border-0 p-0"
                           aria-label={`Drop targets in ${column.title}`}
                         >
                           <For each={columnTargets()}>
@@ -606,7 +649,12 @@ export function BoardView(props: BoardViewProps) {
                               const isTerminal = isTerminalWorkItemStatus(targetStatus);
                               return (
                                 <section
-                                  class="kanban-drop-zone"
+                                  class={cx(
+                                    "flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-dashed px-2.5 py-2 text-xs transition-colors",
+                                    isZoneOver()
+                                      ? "border-accent bg-accent-soft text-accent"
+                                      : "border-border-strong bg-surface/80 text-text-secondary"
+                                  )}
                                   aria-label={`Drop to move to ${formatStatusLabel(targetStatus)}`}
                                   data-target-status={targetStatus}
                                   data-drop-column-id={column.id}
@@ -616,7 +664,9 @@ export function BoardView(props: BoardViewProps) {
                                 >
                                   <StatusBadge status={targetStatus} />
                                   <Show when={isTerminal}>
-                                    <span class="kanban-drop-zone-note">Confirm</span>
+                                    <span class="text-[11px] font-medium text-text-muted">
+                                      Confirm
+                                    </span>
                                   </Show>
                                 </section>
                               );
@@ -625,7 +675,7 @@ export function BoardView(props: BoardViewProps) {
                         </fieldset>
                       </Show>
 
-                      <ul class="kanban-list">
+                      <ul class="m-0 flex list-none flex-col gap-2 p-0">
                         <For each={columnItems()}>
                           {(item) => {
                             const itemAllowedTargets = createMemo(() =>
@@ -643,7 +693,12 @@ export function BoardView(props: BoardViewProps) {
 
                             return (
                               <li
-                                class="work-card"
+                                class={cx(
+                                  "flex flex-col gap-2 rounded-lg border border-border-subtle bg-surface p-3 shadow-2xs transition-[border-color,box-shadow,opacity]",
+                                  isDraggable() && "cursor-grab hover:border-border-strong",
+                                  isDragging() && "opacity-45 ring-2 ring-accent/40",
+                                  isMoving() && "opacity-60"
+                                )}
                                 data-item-id={item.id}
                                 data-item-key={item.itemKey}
                                 data-status={item.status}
@@ -655,28 +710,30 @@ export function BoardView(props: BoardViewProps) {
                                   handleCardPointerDown(event, item.id, isDraggable())
                                 }
                               >
-                                <div class="work-card-top">
-                                  <div class="work-card-key-group">
+                                <div class="flex flex-wrap items-center justify-between gap-1.5">
+                                  <div class="flex items-center gap-1">
                                     <Show when={showGrip()}>
                                       <GripIcon />
                                     </Show>
-                                    <span class="pill pill-neutral mono">{item.itemKey}</span>
+                                    <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                                      {item.itemKey}
+                                    </span>
                                   </div>
-                                  <div class="work-card-badges">
+                                  <div class="flex flex-wrap items-center gap-1">
                                     <Show when={item.lane}>
-                                      {(lane) => <span class="pill pill-lane">{lane()}</span>}
+                                      {(lane) => <span class={PILL_LANE}>{lane()}</span>}
                                     </Show>
                                     <Show when={item.isBrief}>
-                                      <span class="pill pill-brief">Brief</span>
+                                      <span class={PILL_BRIEF}>Brief</span>
                                     </Show>
                                     <PriorityBadge priority={item.priority} />
-                                    <span class="pill pill-neutral">{item.type}</span>
+                                    <span class={PILL_NEUTRAL}>{item.type}</span>
                                   </div>
                                 </div>
 
                                 <button
                                   type="button"
-                                  class="card-trigger"
+                                  class="cursor-pointer border-0 bg-transparent p-0 text-left text-sm font-medium leading-snug text-text-primary hover:text-accent hover:underline"
                                   onClick={() => {
                                     if (suppressClick) {
                                       suppressClick = false;
@@ -697,7 +754,7 @@ export function BoardView(props: BoardViewProps) {
                                   nowMs={nowMs()}
                                 />
 
-                                <div class="budget-meters">
+                                <div class="mt-0.5 flex flex-col gap-1.5">
                                   <BudgetMeter
                                     label="Turns"
                                     used={item.turnsUsed}
@@ -724,13 +781,13 @@ export function BoardView(props: BoardViewProps) {
           </>
         }
       >
-        <div class="table-wrapper board-list-wrapper">
-          <table class="board-list-table">
-            <caption class="visually-hidden">
+        <div class="overflow-x-auto rounded-xl border border-border-subtle bg-surface">
+          <table class="w-full border-collapse text-left text-sm">
+            <caption class="sr-only">
               Work items list ({sortedListItems().length} of {props.board.items.length})
             </caption>
             <thead>
-              <tr>
+              <tr class="border-b border-border-subtle bg-surface-muted/60 text-xs font-semibold text-text-secondary">
                 <For each={SORTABLE_COLUMNS}>
                   {(col) => {
                     const isSorted = () => listSort().column === col.id;
@@ -741,81 +798,103 @@ export function BoardView(props: BoardViewProps) {
                           : "descending"
                         : "none";
                     return (
-                      <th scope="col" aria-sort={ariaSort()}>
+                      <th scope="col" aria-sort={ariaSort()} class="px-3 py-2.5">
                         <button
                           type="button"
-                          class="table-sort-button"
+                          class={cx(
+                            "inline-flex items-center gap-1 bg-transparent p-0 text-xs font-semibold transition-colors hover:text-text-primary",
+                            isSorted() ? "text-accent" : "text-text-secondary"
+                          )}
                           data-sorted={String(isSorted())}
                           onClick={() =>
                             setListSort((current) => toggleBoardListSort(current, col.id))
                           }
                         >
                           <span>{col.label}</span>
-                          <span class="table-sort-indicator" aria-hidden="true">
-                            {isSorted() ? (listSort().direction === "asc" ? "↑" : "↓") : "↕"}
+                          <span class="inline-flex items-center" aria-hidden="true">
+                            <Show
+                              when={isSorted()}
+                              fallback={<ArrowUpDown class="size-3 opacity-60" />}
+                            >
+                              <Show
+                                when={listSort().direction === "asc"}
+                                fallback={<ArrowDown class="size-3.5" />}
+                              >
+                                <ArrowUp class="size-3.5" />
+                              </Show>
+                            </Show>
                           </span>
                         </button>
                       </th>
                     );
                   }}
                 </For>
-                <th scope="col">Lease / Agent</th>
-                <th scope="col">Budget</th>
+                <th scope="col" class="px-3 py-2.5">
+                  Lease / Agent
+                </th>
+                <th scope="col" class="px-3 py-2.5">
+                  Budget
+                </th>
               </tr>
             </thead>
-            <tbody>
+            <tbody class="divide-y divide-border-subtle">
               <Show
                 when={sortedListItems().length > 0}
                 fallback={
-                  <tr class="board-list-empty-row">
-                    <td colspan={8}>No work items match the current filters.</td>
+                  <tr>
+                    <td colspan={8} class="px-4 py-8 text-center text-sm text-text-muted">
+                      No work items match the current filters.
+                    </td>
                   </tr>
                 }
               >
                 <For each={sortedListItems()}>
                   {(item) => (
-                    <tr class="board-list-row" data-status={item.status}>
-                      <th scope="row" class="board-list-key-cell">
+                    <tr
+                      class="transition-colors hover:bg-surface-muted/40"
+                      data-status={item.status}
+                    >
+                      <th scope="row" class="px-3 py-2.5 font-normal whitespace-nowrap">
                         <button
                           type="button"
-                          class="board-list-key-trigger"
+                          class="cursor-pointer border-0 bg-transparent p-0 text-left hover:opacity-85"
                           onClick={() => props.onSelectWorkItem(item.id)}
                         >
-                          <span class="pill pill-neutral mono">{item.itemKey}</span>
+                          <span class={cx(PILL_NEUTRAL, "font-mono")}>{item.itemKey}</span>
                         </button>
                       </th>
-                      <td class="board-list-title-cell">
-                        <div class="board-list-title-wrap">
+                      <td class="min-w-56 px-3 py-2.5">
+                        <div class="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
-                            class="card-trigger board-list-title-trigger"
+                            class="cursor-pointer border-0 bg-transparent p-0 text-left text-sm font-medium text-text-primary hover:text-accent hover:underline"
                             onClick={() => props.onSelectWorkItem(item.id)}
                           >
                             {item.title}
                           </button>
                           <Show when={item.isBrief}>
-                            <span class="pill pill-brief">Brief</span>
+                            <span class={PILL_BRIEF}>Brief</span>
                           </Show>
                         </div>
                       </td>
-                      <td>
+                      <td class="px-3 py-2.5 whitespace-nowrap">
                         <StatusBadge status={item.status} />
                       </td>
-                      <td>
+                      <td class="px-3 py-2.5 whitespace-nowrap">
                         <PriorityBadge priority={item.priority} />
                       </td>
-                      <td>
-                        <Show when={item.lane} fallback={<span class="board-list-muted">—</span>}>
-                          {(lane) => <span class="pill pill-lane">{lane()}</span>}
+                      <td class="px-3 py-2.5 whitespace-nowrap">
+                        <Show when={item.lane} fallback={<span class="text-text-muted">—</span>}>
+                          {(lane) => <span class={PILL_LANE}>{lane()}</span>}
                         </Show>
                       </td>
-                      <td>
-                        <span class="pill pill-neutral">{item.type}</span>
+                      <td class="px-3 py-2.5 whitespace-nowrap">
+                        <span class={PILL_NEUTRAL}>{item.type}</span>
                       </td>
-                      <td class="board-list-lease-cell">
+                      <td class="px-3 py-2.5 whitespace-nowrap">
                         <Show
                           when={item.activeLeaseActorId && item.leaseExpiresAt}
-                          fallback={<span class="board-list-muted">—</span>}
+                          fallback={<span class="text-text-muted">—</span>}
                         >
                           <LeaseCountdown
                             actorId={item.activeLeaseActorId}
@@ -824,8 +903,8 @@ export function BoardView(props: BoardViewProps) {
                           />
                         </Show>
                       </td>
-                      <td class="board-list-budget-cell">
-                        <div class="budget-meters board-list-budget-meters">
+                      <td class="min-w-56 px-3 py-2.5">
+                        <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                           <BudgetMeter
                             label="Turns"
                             used={item.turnsUsed}
@@ -858,18 +937,18 @@ export function BoardView(props: BoardViewProps) {
       >
         {(preview) => (
           <div
-            class="work-card-drag-preview"
+            class="pointer-events-none fixed z-110 flex w-68 flex-col gap-1.5 rounded-lg border border-accent bg-elevated p-3 shadow-2xl"
             style={{
               left: `${preview().ds.x + 14}px`,
               top: `${preview().ds.y + 14}px`,
             }}
             aria-hidden="true"
           >
-            <div class="work-card-top">
-              <span class="pill pill-neutral mono">{preview().item.itemKey}</span>
+            <div class="flex items-center justify-between gap-2">
+              <span class={cx(PILL_NEUTRAL, "font-mono")}>{preview().item.itemKey}</span>
               <StatusBadge status={preview().item.status} />
             </div>
-            <div class="work-card-drag-preview-title">{preview().item.title}</div>
+            <div class="truncate text-sm font-medium text-text-primary">{preview().item.title}</div>
           </div>
         )}
       </Show>
@@ -881,7 +960,7 @@ export function BoardView(props: BoardViewProps) {
             setPendingTerminalMove(null);
           }
         }}
-        class="terminal-confirm-dialog"
+        class="max-w-lg"
         title={(() => {
           const pending = pendingTerminalMove();
           return pending
@@ -913,13 +992,13 @@ export function BoardView(props: BoardViewProps) {
       >
         <Show when={pendingTerminalMove()}>
           {(pending) => (
-            <div class="dialog-section">
-              <p>
-                <strong class="mono">{pending().item.itemKey}</strong> · {pending().item.title}
+            <div class="flex flex-col gap-3">
+              <p class="m-0 text-sm text-text-primary">
+                <strong class="font-mono">{pending().item.itemKey}</strong> · {pending().item.title}
               </p>
-              <div class="terminal-transition-preview">
+              <div class="flex flex-wrap items-center gap-2 rounded-lg border border-border-subtle bg-canvas p-3">
                 <StatusBadge status={pending().item.status} />
-                <span aria-hidden="true">→</span>
+                <ArrowRight class="size-4 text-text-muted" aria-hidden="true" />
                 <StatusBadge status={pending().toStatus} />
               </div>
             </div>

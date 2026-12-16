@@ -1,8 +1,12 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 import { ACTOR_ROLE_METADATA, type ActorRecord } from "../api";
 import { copyTextToClipboard } from "../lib/clipboard";
+import { BANNER_TONE_CLASSES, PILL_BASE, PILL_NEUTRAL, ROLE_PILL_CLASSES } from "./StatusBadge";
 import { Button } from "./ui/Button";
+import { cx } from "./ui/classes";
 import { Dialog } from "./ui/Dialog";
+import { INPUT_BASE_CLASS } from "./ui/Field";
+import { AlertTriangle, Check, Copy, Eye, EyeOff } from "./ui/icons";
 import { toast } from "./ui/Toast";
 
 export interface RevealedActorToken {
@@ -118,53 +122,64 @@ export function TokenRevealDialog(props: TokenRevealDialogProps) {
     >
       <Show when={props.revealed}>
         {(rev) => (
-          <div class="token-reveal-body">
-            <div class="status-banner" data-tone="warning" role="status">
+          <div class="flex flex-col gap-4">
+            <div
+              class={cx(
+                "flex items-start gap-2.5 rounded-lg border px-3 py-2.5 text-xs leading-relaxed",
+                BANNER_TONE_CLASSES.warning
+              )}
+              data-tone="warning"
+              role="status"
+            >
+              <AlertTriangle class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
               <span>
                 One-time reveal: once you close this dialog, only the prefix{" "}
-                <span class="mono">{rev().actor.tokenPrefix ?? rev().token.slice(0, 8)}</span>{" "}
+                <span class="font-mono">{rev().actor.tokenPrefix ?? rev().token.slice(0, 8)}</span>{" "}
                 remains visible.
               </span>
             </div>
 
-            <dl class="token-meta-grid">
-              <div>
-                <dt>Actor</dt>
-                <dd>
-                  <strong>{rev().actor.displayName}</strong>{" "}
-                  <span class="mono">({rev().actor.id})</span>
+            <dl class="grid grid-cols-1 gap-3 rounded-lg border border-border-subtle bg-canvas p-3.5 text-xs sm:grid-cols-2">
+              <div class="flex flex-col gap-1">
+                <dt class="text-xs font-medium text-text-muted">Actor</dt>
+                <dd class="m-0">
+                  <strong class="font-semibold text-text-primary">{rev().actor.displayName}</strong>{" "}
+                  <span class="font-mono text-text-secondary">({rev().actor.id})</span>
                 </dd>
               </div>
-              <div>
-                <dt>Role</dt>
-                <dd>
-                  <span class="pill pill-role" data-role={rev().actor.role}>
+              <div class="flex flex-col gap-1">
+                <dt class="text-xs font-medium text-text-muted">Role</dt>
+                <dd class="m-0">
+                  <span
+                    class={cx(PILL_BASE, ROLE_PILL_CLASSES[rev().actor.role])}
+                    data-role={rev().actor.role}
+                  >
                     {getRoleLabel(rev().actor.role)}
                   </span>
                 </dd>
               </div>
-              <div>
-                <dt>Scopes</dt>
-                <dd class="scope-pills">
+              <div class="flex flex-col gap-1.5 sm:col-span-2">
+                <dt class="text-xs font-medium text-text-muted">Scopes</dt>
+                <dd class="m-0 flex flex-wrap gap-1.5">
                   <For each={rev().actor.scopes}>
-                    {(scope) => <span class="pill pill-neutral mono">{scope}</span>}
+                    {(scope) => <span class={cx(PILL_NEUTRAL, "font-mono")}>{scope}</span>}
                   </For>
                 </dd>
               </div>
             </dl>
 
-            <div class="field-stack">
-              <label for={tokenInputId} class="ui-field-label">
+            <div class="flex flex-col gap-1.5">
+              <label for={tokenInputId} class="text-xs font-medium text-text-secondary">
                 Plaintext Bearer Token
               </label>
-              <div class="secret-input-row">
+              <div class="flex flex-wrap items-center gap-2">
                 <input
                   id={tokenInputId}
                   type={showToken() ? "text" : "password"}
                   readonly
                   value={rev().token}
                   aria-label="Plaintext bearer token"
-                  class="ui-input mono"
+                  class={cx(INPUT_BASE_CLASS, "min-w-0 flex-1 font-mono text-xs")}
                   onFocus={(e) => e.currentTarget.select()}
                 />
                 <Button
@@ -173,7 +188,10 @@ export function TokenRevealDialog(props: TokenRevealDialogProps) {
                   aria-controls={tokenInputId}
                   onClick={() => setShowToken((prev) => !prev)}
                 >
-                  {showToken() ? "Hide" : "Show"}
+                  <Show when={showToken()} fallback={<Eye class="size-3.5" aria-hidden="true" />}>
+                    <EyeOff class="size-3.5" aria-hidden="true" />
+                  </Show>
+                  <span>{showToken() ? "Hide" : "Show"}</span>
                 </Button>
                 <Button
                   type="button"
@@ -181,11 +199,20 @@ export function TokenRevealDialog(props: TokenRevealDialogProps) {
                   variant="primary"
                   onClick={() => void handleCopyToken()}
                 >
-                  Copy Token
+                  <Show
+                    when={copyState() === "copied"}
+                    fallback={<Copy class="size-3.5" aria-hidden="true" />}
+                  >
+                    <Check class="size-3.5" aria-hidden="true" />
+                  </Show>
+                  <span>Copy Token</span>
                 </Button>
                 <Show when={copyState() !== "idle"}>
                   <span
-                    class="copy-feedback-status"
+                    class={cx(
+                      "text-xs font-medium",
+                      copyState() === "copied" ? "text-status-done-fg" : "text-status-quarantine-fg"
+                    )}
                     data-state={copyState()}
                     role="status"
                     aria-live="polite"
@@ -196,16 +223,27 @@ export function TokenRevealDialog(props: TokenRevealDialogProps) {
               </div>
             </div>
 
-            <div class="token-snippet-box">
-              <div class="field-label-row">
-                <span class="ui-field-label">Quickstart Command</span>
-                <div class="inline-actions">
+            <div class="flex flex-col gap-2 rounded-lg border border-border-subtle bg-canvas p-3.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-xs font-medium text-text-secondary">Quickstart Command</span>
+                <div class="flex items-center gap-2">
                   <Button type="button" size="sm" onClick={() => void handleCopySnippet(snippet())}>
-                    Copy Command
+                    <Show
+                      when={snippetCopyState() === "copied"}
+                      fallback={<Copy class="size-3.5" aria-hidden="true" />}
+                    >
+                      <Check class="size-3.5" aria-hidden="true" />
+                    </Show>
+                    <span>Copy Command</span>
                   </Button>
                   <Show when={snippetCopyState() !== "idle"}>
                     <span
-                      class="copy-feedback-status"
+                      class={cx(
+                        "text-xs font-medium",
+                        snippetCopyState() === "copied"
+                          ? "text-status-done-fg"
+                          : "text-status-quarantine-fg"
+                      )}
                       data-state={snippetCopyState()}
                       role="status"
                       aria-live="polite"
@@ -215,7 +253,7 @@ export function TokenRevealDialog(props: TokenRevealDialogProps) {
                   </Show>
                 </div>
               </div>
-              <pre class="workers-cli-command mono">
+              <pre class="m-0 overflow-x-auto rounded-md border border-border-subtle bg-surface p-2.5 font-mono text-xs text-text-primary">
                 <code>{snippet()}</code>
               </pre>
             </div>

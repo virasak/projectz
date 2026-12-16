@@ -1,7 +1,0 @@
-@layer ui-sdk, tokens, base, primitives, layout, views;
-
-@import "./tokens.css";
-@import "./base.css";
-@import "./primitives.css";
-@import "./layout.css";
-@import "./views.css";

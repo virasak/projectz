@@ -14,8 +14,24 @@ import {
 import { hasScope, type WorkItemDetail } from "./api";
 import { NewProjectDialog } from "./components/NewProjectDialog";
 import { NewWorkItemDialog } from "./components/NewWorkItemDialog";
+import { BANNER_TONE_CLASSES } from "./components/StatusBadge";
 import { Button } from "./components/ui/Button";
+import { cx } from "./components/ui/classes";
 import { Label } from "./components/ui/Field";
+import {
+  Activity,
+  AlertCircle,
+  CheckCircle2,
+  Cpu,
+  GitBranch,
+  Inbox,
+  Info,
+  LayoutGrid,
+  Plus,
+  Settings,
+  Shield,
+  Sparkles,
+} from "./components/ui/icons";
 import { SegmentedControl, type SegmentedOption } from "./components/ui/SegmentedControl";
 import { Select } from "./components/ui/Select";
 import { type TabNavItem, Tabs, TabsNavList, TabsPanel } from "./components/ui/Tabs";
@@ -364,22 +380,25 @@ export function App() {
   };
 
   const navTabs = createMemo<readonly TabNavItem<ActiveTab>[]>(() => [
-    { value: "board", label: "Board" },
-    { value: "dag", label: "Dependency DAG" },
+    { value: "board", label: "Board", icon: <LayoutGrid class="size-4" /> },
+    { value: "dag", label: "Dependency DAG", icon: <GitBranch class="size-4" /> },
     {
       value: "inbox",
       label: "Approval Inbox",
+      icon: <Inbox class="size-4" />,
       badgeCount: pendingInboxCount(),
     },
-    { value: "telemetry", label: "Telemetry" },
-    { value: "settings", label: "Settings" },
+    { value: "telemetry", label: "Telemetry", icon: <Activity class="size-4" /> },
+    { value: "settings", label: "Settings", icon: <Settings class="size-4" /> },
   ]);
 
   const renderLoadingPanel = (tab: ActiveTab) => (
     <Show when={projectLoading()}>
-      <section>
-        <h1>{TAB_TITLES[tab]}</h1>
-        <p>Loading project telemetry and work items…</p>
+      <section class="rounded-xl border border-border-subtle bg-surface p-6">
+        <h1 class="m-0 text-lg font-semibold text-text-primary">{TAB_TITLES[tab]}</h1>
+        <p class="mt-1.5 mb-0 text-sm text-text-secondary">
+          Loading project telemetry and work items…
+        </p>
       </section>
     </Show>
   );
@@ -437,166 +456,227 @@ export function App() {
           navigateToWorkspace({ tab });
         }
       }}
-      class="app-shell"
+      class="flex min-h-screen flex-col bg-canvas text-text-primary"
     >
-      <a href="#main-content" class="skip-link visually-hidden">
+      <a
+        href="#main-content"
+        class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-200 focus:rounded-md focus:bg-accent-solid focus:px-3 focus:py-2 focus:text-sm focus:font-semibold focus:text-accent-contrast focus:no-underline"
+      >
         Skip to main content
       </a>
 
-      <header class="top-header">
-        <div class="header-row">
-          <div class="brand-group">
-            <a
-              href={backHref()}
-              class="brand-mark brand-link"
-              onClick={(event) => {
-                if (route().kind === "workspace" || !isPlainLeftClick(event)) {
-                  if (route().kind === "workspace" && isPlainLeftClick(event)) {
-                    event.preventDefault();
-                  }
-                  return;
-                }
-                event.preventDefault();
-                navigateToWorkspace();
-              }}
-            >
-              <span class="brand-dot" aria-hidden="true" />
-              <span>Agent PM Control Plane</span>
-            </a>
-
-            <Show when={projects().length > 0}>
-              <div class="field-inline">
-                <Label id={projectLabelId} for={projectSelectId}>
-                  Project
-                </Label>
-                <Select
-                  id={projectSelectId}
-                  ariaLabelledBy={projectLabelId}
-                  value={selectedProjectId()}
-                  onValueChange={(next) => {
-                    const nextId = next || null;
-                    send({ type: "SELECT_PROJECT", projectId: nextId });
-                    if (route().kind !== "workspace") {
-                      const nextProj = projects().find((p) => p.id === nextId);
-                      navigateToWorkspace({
-                        projectKey: nextProj?.key ?? nextId,
-                        tab: activeTab(),
-                      });
-                    }
-                  }}
-                  options={projectOptions()}
-                  placeholder="Select project…"
-                  class="project-select"
-                />
-              </div>
-              <Show when={canCreateProject()}>
-                <Button
-                  size="sm"
-                  onClick={() => send({ type: "SET_NEW_PROJECT_DIALOG", open: true })}
-                >
-                  New Project
-                </Button>
-              </Show>
-            </Show>
-          </div>
-
-          <div class="header-controls">
-            <Show when={canReadActors()}>
+      <header class="sticky top-0 z-40 border-b border-border-subtle bg-surface/90 backdrop-blur-md">
+        <div class="mx-auto flex w-full max-w-[1680px] flex-col gap-2.5 px-4 pt-3 pb-2 sm:px-6">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-3">
               <a
-                href={buildAdminPath()}
-                class="global-nav-link"
-                aria-current={route().kind === "admin" ? "page" : undefined}
+                href={backHref()}
+                class="inline-flex items-center gap-2 text-sm font-semibold tracking-tight text-text-primary no-underline hover:text-accent"
                 onClick={(event) => {
-                  if (!isPlainLeftClick(event)) {
+                  if (route().kind === "workspace" || !isPlainLeftClick(event)) {
+                    if (route().kind === "workspace" && isPlainLeftClick(event)) {
+                      event.preventDefault();
+                    }
                     return;
                   }
                   event.preventDefault();
-                  navigateToAdmin();
+                  navigateToWorkspace();
                 }}
               >
-                Admin
+                <span
+                  class="inline-flex size-2.5 rounded-full bg-accent-solid ring-4 ring-accent-soft"
+                  aria-hidden="true"
+                />
+                <span>Agent PM Control Plane</span>
               </a>
-            </Show>
 
-            <Show when={devMode()}>
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={seeding()}
-                onClick={() => send({ type: "SEED_DEMO" })}
+              <Show when={projects().length > 0}>
+                <div class="flex flex-wrap items-center gap-2">
+                  <div class="flex items-center gap-2">
+                    <Label id={projectLabelId} for={projectSelectId} class="sr-only sm:not-sr-only">
+                      Project
+                    </Label>
+                    <Select
+                      id={projectSelectId}
+                      ariaLabelledBy={projectLabelId}
+                      value={selectedProjectId()}
+                      onValueChange={(next) => {
+                        const nextId = next || null;
+                        send({ type: "SELECT_PROJECT", projectId: nextId });
+                        if (route().kind !== "workspace") {
+                          const nextProj = projects().find((p) => p.id === nextId);
+                          navigateToWorkspace({
+                            projectKey: nextProj?.key ?? nextId,
+                            tab: activeTab(),
+                          });
+                        }
+                      }}
+                      options={projectOptions()}
+                      placeholder="Select project…"
+                      class="w-56 sm:w-64"
+                    />
+                  </div>
+                  <Show when={canCreateProject()}>
+                    <Button
+                      size="sm"
+                      onClick={() => send({ type: "SET_NEW_PROJECT_DIALOG", open: true })}
+                    >
+                      <Plus class="size-3.5 shrink-0" aria-hidden="true" />
+                      <span>New Project</span>
+                    </Button>
+                  </Show>
+                </div>
+              </Show>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              <Show when={canReadActors()}>
+                <a
+                  href={buildAdminPath()}
+                  data-touch-target="true"
+                  class={cx(
+                    "inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium no-underline transition-colors forced-colors:aria-[current=page]:border-[Highlight] forced-colors:aria-[current=page]:outline-2 forced-colors:aria-[current=page]:-outline-offset-2 forced-colors:aria-[current=page]:outline-[Highlight]",
+                    route().kind === "admin"
+                      ? "border-accent bg-accent-soft text-accent"
+                      : "border-border-subtle bg-surface text-text-secondary hover:bg-surface-muted hover:text-text-primary"
+                  )}
+                  aria-current={route().kind === "admin" ? "page" : undefined}
+                  onClick={(event) => {
+                    if (!isPlainLeftClick(event)) {
+                      return;
+                    }
+                    event.preventDefault();
+                    navigateToAdmin();
+                  }}
+                >
+                  <Shield class="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Admin</span>
+                </a>
+              </Show>
+
+              <Show when={devMode()}>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={seeding()}
+                  onClick={() => send({ type: "SEED_DEMO" })}
+                >
+                  <Sparkles class="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>{seeding() ? "Loading Demo…" : "Load Demo Data"}</span>
+                </Button>
+              </Show>
+
+              <span
+                class={cx(
+                  "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium",
+                  socketStatus() === "connected"
+                    ? "border-transparent bg-status-done-bg text-status-done-fg"
+                    : socketStatus() === "reconnecting"
+                      ? "border-transparent bg-status-active-bg text-status-active-fg"
+                      : "border-border-subtle bg-surface-muted text-text-secondary"
+                )}
+                data-state={socketStatus()}
               >
-                {seeding() ? "Loading Demo…" : "Load Demo Data"}
-              </Button>
-            </Show>
-
-            <span class="ws-badge" data-state={socketStatus()}>
-              <span class="ws-dot" aria-hidden="true" />
-              <span>
-                {socketStatus() === "connected"
-                  ? "Live WS"
-                  : socketStatus() === "reconnecting"
-                    ? "Reconnecting"
-                    : "Offline"}
-              </span>
-            </span>
-
-            <Show when={selectedProject()}>
-              <button
-                type="button"
-                class="workers-badge"
-                data-state={workerSummary().connectedWorkers > 0 ? "active" : "idle"}
-                aria-label={workerSummary().workersAriaLabel}
-                onClick={() => {
-                  send({ type: "SET_TAB", tab: "telemetry" });
-                  if (route().kind !== "workspace") {
-                    navigateToWorkspace({ tab: "telemetry" });
-                  }
-                }}
-              >
-                <span class="workers-dot" aria-hidden="true" />
-                <span>{workerSummary().workersLabel}</span>
-              </button>
-            </Show>
-
-            <Show when={actor()}>
-              {(a) => (
-                <span class="actor-pill mono">
-                  {a().displayName} ({a().role})
+                <span
+                  class={cx(
+                    "size-2 rounded-full",
+                    socketStatus() === "connected"
+                      ? "bg-status-done-fg animate-pulse"
+                      : socketStatus() === "reconnecting"
+                        ? "bg-status-active-fg"
+                        : "bg-status-muted-fg"
+                  )}
+                  aria-hidden="true"
+                />
+                <span>
+                  {socketStatus() === "connected"
+                    ? "Live WS"
+                    : socketStatus() === "reconnecting"
+                      ? "Reconnecting"
+                      : "Offline"}
                 </span>
-              )}
-            </Show>
+              </span>
 
-            <SegmentedControl
-              ariaLabel="Color theme"
-              value={theme()}
-              onValueChange={setTheme}
-              options={THEME_OPTIONS}
-              class="theme-toggle"
-            />
+              <Show when={selectedProject()}>
+                <button
+                  type="button"
+                  class={cx(
+                    "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors forced-colors:data-[state=active]:border-[Highlight]",
+                    workerSummary().connectedWorkers > 0
+                      ? "border-accent/50 bg-accent-soft text-accent hover:border-accent"
+                      : "border-border-subtle bg-surface-muted text-text-secondary hover:border-border-strong hover:text-text-primary"
+                  )}
+                  data-state={workerSummary().connectedWorkers > 0 ? "active" : "idle"}
+                  aria-label={workerSummary().workersAriaLabel}
+                  onClick={() => {
+                    send({ type: "SET_TAB", tab: "telemetry" });
+                    if (route().kind !== "workspace") {
+                      navigateToWorkspace({ tab: "telemetry" });
+                    }
+                  }}
+                >
+                  <Cpu class="size-3 shrink-0" aria-hidden="true" />
+                  <span class="tabular-nums">{workerSummary().workersLabel}</span>
+                </button>
+              </Show>
+
+              <Show when={actor()}>
+                {(a) => (
+                  <span class="hidden h-7 items-center rounded-full border border-border-subtle bg-surface-muted px-2.5 font-mono text-xs font-medium text-text-secondary xl:inline-flex">
+                    {a().displayName} ({a().role})
+                  </span>
+                )}
+              </Show>
+
+              <SegmentedControl
+                ariaLabel="Color theme"
+                value={theme()}
+                onValueChange={setTheme}
+                options={THEME_OPTIONS}
+              />
+            </div>
           </div>
-        </div>
 
-        <Show when={route().kind !== "admin"}>
-          <nav aria-label="Primary" class="primary-nav">
-            <TabsNavList
-              ariaLabel="Control plane sections"
-              items={navTabs()}
-              class="primary-nav-list"
-            />
-          </nav>
-        </Show>
+          <Show when={route().kind !== "admin"}>
+            <nav aria-label="Primary" class="border-t border-border-subtle/70 pt-1.5">
+              <TabsNavList ariaLabel="Control plane sections" items={navTabs()} />
+            </nav>
+          </Show>
+        </div>
       </header>
 
-      <main id="main-content" class="main-container" tabindex={-1}>
+      <main
+        id="main-content"
+        class="mx-auto flex w-full max-w-[1680px] flex-1 flex-col gap-4 px-4 py-5 outline-none sm:px-6"
+        tabindex={-1}
+      >
         <Show when={banner()}>
           {(b) => (
             <div
-              class="status-banner"
+              class={cx(
+                "flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-sm font-medium",
+                BANNER_TONE_CLASSES[b().tone]
+              )}
               data-tone={b().tone}
               role={b().tone === "error" ? "alert" : "status"}
               aria-live={b().tone === "error" ? "assertive" : "polite"}
             >
-              <span>{b().text}</span>
+              <div class="flex items-center gap-2">
+                <Show
+                  when={b().tone === "error"}
+                  fallback={
+                    <Show
+                      when={b().tone === "success"}
+                      fallback={<Info class="size-4 shrink-0" aria-hidden="true" />}
+                    >
+                      <CheckCircle2 class="size-4 shrink-0" aria-hidden="true" />
+                    </Show>
+                  }
+                >
+                  <AlertCircle class="size-4 shrink-0" aria-hidden="true" />
+                </Show>
+                <span>{b().text}</span>
+              </div>
               <Button size="sm" onClick={() => send({ type: "DISMISS_BANNER" })}>
                 Dismiss
               </Button>
@@ -608,40 +688,48 @@ export function App() {
           fallback={
             <>
               <Show when={bootLoading()}>
-                <section>
-                  <h1>Control Plane Workspace</h1>
-                  <p>Connecting to control plane…</p>
+                <section class="rounded-xl border border-border-subtle bg-surface p-6">
+                  <h1 class="m-0 text-lg font-semibold text-text-primary">
+                    Control Plane Workspace
+                  </h1>
+                  <p class="mt-1.5 mb-0 text-sm text-text-secondary">
+                    Connecting to control plane…
+                  </p>
                 </section>
               </Show>
 
               <Show when={!bootLoading() && projects().length === 0}>
-                <section class="empty-state">
-                  <h1>No Projects Found</h1>
+                <section class="mx-auto my-8 flex w-full max-w-xl flex-col items-start gap-3 rounded-xl border border-border-subtle bg-surface p-6 shadow-xs">
+                  <h1 class="m-0 text-lg font-semibold tracking-tight text-text-primary">
+                    No Projects Found
+                  </h1>
                   <Show
                     when={canCreateProject()}
                     fallback={
-                      <p>
+                      <p class="m-0 text-sm leading-relaxed text-text-secondary">
                         No projects exist yet. An administrator with{" "}
-                        <span class="mono">projects:write</span> access can create the first
+                        <span class="font-mono">projects:write</span> access can create the first
                         project.
                       </p>
                     }
                   >
-                    <p>
+                    <p class="m-0 text-sm leading-relaxed text-text-secondary">
                       {devMode()
                         ? "Create your first project to start coordinating agent execution, or click Load Demo Data to explore the seeded CORE workspace."
                         : "Create your first project to start coordinating agent execution across your repositories."}
                     </p>
-                    <div class="empty-state-actions">
+                    <div class="mt-1 flex flex-wrap items-center gap-2">
                       <Button
                         variant="primary"
                         onClick={() => send({ type: "SET_NEW_PROJECT_DIALOG", open: true })}
                       >
-                        Create Project
+                        <Plus class="size-4 shrink-0" aria-hidden="true" />
+                        <span>Create Project</span>
                       </Button>
                       <Show when={devMode()}>
                         <Button disabled={seeding()} onClick={() => send({ type: "SEED_DEMO" })}>
-                          {seeding() ? "Loading Demo Data…" : "Load Demo Data"}
+                          <Sparkles class="size-4 shrink-0" aria-hidden="true" />
+                          <span>{seeding() ? "Loading Demo Data…" : "Load Demo Data"}</span>
                         </Button>
                       </Show>
                     </div>
@@ -650,7 +738,7 @@ export function App() {
               </Show>
 
               <Show when={!bootLoading() && selectedProjectId()}>
-                <TabsPanel value="board" class="tabs-panel">
+                <TabsPanel value="board">
                   <Show when={board()} fallback={renderLoadingPanel("board")}>
                     {(b) => (
                       <BoardView
@@ -669,7 +757,7 @@ export function App() {
                   </Show>
                 </TabsPanel>
 
-                <TabsPanel value="dag" class="tabs-panel">
+                <TabsPanel value="dag">
                   <Show when={dag()} fallback={renderLoadingPanel("dag")}>
                     {(d) => (
                       <DagView
@@ -681,7 +769,7 @@ export function App() {
                   </Show>
                 </TabsPanel>
 
-                <TabsPanel value="inbox" class="tabs-panel">
+                <TabsPanel value="inbox">
                   <Show when={inbox()} fallback={renderLoadingPanel("inbox")}>
                     {(i) => (
                       <InboxView
@@ -695,7 +783,7 @@ export function App() {
                   </Show>
                 </TabsPanel>
 
-                <TabsPanel value="telemetry" class="tabs-panel">
+                <TabsPanel value="telemetry">
                   <Show when={telemetry()} fallback={renderLoadingPanel("telemetry")}>
                     {(t) => (
                       <TelemetryView
@@ -709,7 +797,7 @@ export function App() {
                   </Show>
                 </TabsPanel>
 
-                <TabsPanel value="settings" class="tabs-panel">
+                <TabsPanel value="settings">
                   <Show
                     when={(() => {
                       const proj = selectedProject();
@@ -757,9 +845,13 @@ export function App() {
             <Show
               when={!bootLoading()}
               fallback={
-                <section>
-                  <h1>Admin — Role Token Management</h1>
-                  <p>Connecting to control plane…</p>
+                <section class="rounded-xl border border-border-subtle bg-surface p-6">
+                  <h1 class="m-0 text-lg font-semibold text-text-primary">
+                    Admin — Role Token Management
+                  </h1>
+                  <p class="mt-1.5 mb-0 text-sm text-text-secondary">
+                    Connecting to control plane…
+                  </p>
                 </section>
               }
             >

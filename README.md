@@ -428,7 +428,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   └── workflows/      PrReconciliationWorkflow and event reconciliation
 ├── test/               Vitest + workerd unit, integration, guardrail, and concurrent soak suites
 ├── vitest.worker.config.ts
-├── web/                Solid 2 + Vite human oversight SPA (modular `@layer` styles in `web/src/styles/`)
+├── web/                Solid 2 + Vite human oversight SPA (Tailwind CSS v4 in `web/src/styles.css`)
 ├── worker-client/      Standalone Node CLI builder and reviewer daemons (`projectz-worker`, `projectz-reviewer`)
 └── wrangler.jsonc
 ```

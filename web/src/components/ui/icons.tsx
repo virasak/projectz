@@ -1,0 +1,128 @@
+import type { JSX } from "@solidjs/web";
+import {
+  Activity as ActivityNode,
+  AlertCircle as AlertCircleNode,
+  AlertTriangle as AlertTriangleNode,
+  ArrowDown as ArrowDownNode,
+  ArrowLeft as ArrowLeftNode,
+  ArrowRight as ArrowRightNode,
+  ArrowUpDown as ArrowUpDownNode,
+  ArrowUp as ArrowUpNode,
+  CheckCircle2 as CheckCircle2Node,
+  Check as CheckNode,
+  ChevronDown as ChevronDownNode,
+  Clock as ClockNode,
+  Coins as CoinsNode,
+  Copy as CopyNode,
+  Cpu as CpuNode,
+  ExternalLink as ExternalLinkNode,
+  Eye as EyeNode,
+  EyeOff as EyeOffNode,
+  GitBranch as GitBranchNode,
+  GripVertical as GripVerticalNode,
+  type IconNode,
+  Inbox as InboxNode,
+  Info as InfoNode,
+  LayoutGrid as LayoutGridNode,
+  Link2 as Link2Node,
+  Lock as LockNode,
+  Pencil as PencilNode,
+  PlugZap as PlugZapNode,
+  Plus as PlusNode,
+  RefreshCw as RefreshCwNode,
+  Search as SearchNode,
+  Settings as SettingsNode,
+  Shield as ShieldNode,
+  Sparkles as SparklesNode,
+  Trash2 as Trash2Node,
+  XCircle as XCircleNode,
+  X as XNode,
+} from "lucide";
+import { For, omit } from "solid-js";
+
+export interface LucideIconProps extends JSX.SvgSVGAttributes<SVGSVGElement> {
+  size?: number | string;
+}
+
+function renderIconElement(entry: IconNode[number]): JSX.Element {
+  const [tag, attrs] = entry;
+  switch (tag) {
+    case "path":
+      return <path {...attrs} />;
+    case "circle":
+      return <circle {...attrs} />;
+    case "rect":
+      return <rect {...attrs} />;
+    case "line":
+      return <line {...attrs} />;
+    case "polyline":
+      return <polyline {...attrs} />;
+    case "polygon":
+      return <polygon {...attrs} />;
+    case "ellipse":
+      return <ellipse {...attrs} />;
+    default:
+      return null;
+  }
+}
+
+function createLucideIcon(iconNode: IconNode) {
+  return function LucideIcon(props: LucideIconProps) {
+    const rest = omit(props, "size", "children", "viewBox", "fill", "stroke");
+    return (
+      /* biome-ignore lint/a11y/noSvgWithoutTitle: Decorative Lucide icon wrapper defaults to aria-hidden="true" */
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        width={props.size ?? 24}
+        height={props.size ?? 24}
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden={props["aria-hidden"] ?? "true"}
+        {...rest}
+      >
+        <For each={iconNode}>{(entry) => renderIconElement(entry)}</For>
+      </svg>
+    );
+  };
+}
+
+export const Activity = createLucideIcon(ActivityNode);
+export const AlertCircle = createLucideIcon(AlertCircleNode);
+export const AlertTriangle = createLucideIcon(AlertTriangleNode);
+export const ArrowDown = createLucideIcon(ArrowDownNode);
+export const ArrowLeft = createLucideIcon(ArrowLeftNode);
+export const ArrowRight = createLucideIcon(ArrowRightNode);
+export const ArrowUp = createLucideIcon(ArrowUpNode);
+export const ArrowUpDown = createLucideIcon(ArrowUpDownNode);
+export const Check = createLucideIcon(CheckNode);
+export const CheckCircle2 = createLucideIcon(CheckCircle2Node);
+export const ChevronDown = createLucideIcon(ChevronDownNode);
+export const Clock = createLucideIcon(ClockNode);
+export const Coins = createLucideIcon(CoinsNode);
+export const Copy = createLucideIcon(CopyNode);
+export const Cpu = createLucideIcon(CpuNode);
+export const ExternalLink = createLucideIcon(ExternalLinkNode);
+export const Eye = createLucideIcon(EyeNode);
+export const EyeOff = createLucideIcon(EyeOffNode);
+export const GitBranch = createLucideIcon(GitBranchNode);
+export const GripVertical = createLucideIcon(GripVerticalNode);
+export const Inbox = createLucideIcon(InboxNode);
+export const Info = createLucideIcon(InfoNode);
+export const LayoutGrid = createLucideIcon(LayoutGridNode);
+export const Link2 = createLucideIcon(Link2Node);
+export const Lock = createLucideIcon(LockNode);
+export const Pencil = createLucideIcon(PencilNode);
+export const PlugZap = createLucideIcon(PlugZapNode);
+export const Plus = createLucideIcon(PlusNode);
+export const RefreshCw = createLucideIcon(RefreshCwNode);
+export const Search = createLucideIcon(SearchNode);
+export const Settings = createLucideIcon(SettingsNode);
+export const Shield = createLucideIcon(ShieldNode);
+export const Sparkles = createLucideIcon(SparklesNode);
+export const Trash2 = createLucideIcon(Trash2Node);
+export const X = createLucideIcon(XNode);
+export const XCircle = createLucideIcon(XCircleNode);
