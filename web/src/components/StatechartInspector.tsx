@@ -1,10 +1,11 @@
+import { createMemo, For, Show } from "solid-js";
 import {
+  type BudgetHealthStatus,
   createSnapshotFromWorkItem,
   getAvailableEventSummaries,
   getBudgetHealth,
   getStatePath,
   getWorkItemStateMeta,
-  type BudgetHealthStatus,
 } from "../../../src/domain/state-machine";
 import type { WorkItemDetail } from "../api";
 import { StatusBadge } from "./StatusBadge";
@@ -20,111 +21,112 @@ const BUDGET_HEALTH_LABELS: Record<BudgetHealthStatus, string> = {
   final: "Terminal",
 };
 
-export function StatechartInspector({ detail }: StatechartInspectorProps) {
-  const item = detail.workItem;
-  const unfinishedBlockersCount = detail.blockers.filter((b) => b.status !== "done").length;
-  const pendingGatesCount = detail.approvalGates.filter((g) => g.status === "pending").length;
+export function StatechartInspector(props: StatechartInspectorProps) {
+  const derived = createMemo(() => {
+    const item = props.detail.workItem;
+    const unfinishedBlockersCount = props.detail.blockers.filter((b) => b.status !== "done").length;
+    const pendingGatesCount = props.detail.approvalGates.filter(
+      (g) => g.status === "pending"
+    ).length;
 
-  const snapshot = createSnapshotFromWorkItem({
-    workItemId: item.id,
-    projectId: item.projectId,
-    itemKey: item.itemKey,
-    type: item.type,
-    status: item.status,
-    budget: item.budget,
-    attemptsUsed: item.attemptsUsed,
-    fixRoundsUsed: item.fixRoundsUsed,
-    turnsUsed: item.turnsUsed,
-    costUsdUsed: item.costUsdUsed,
-    activeLeaseActorId: item.activeLeaseActorId,
-    activeFencingToken: item.activeFencingToken,
-    leaseExpiresAt: item.leaseExpiresAt,
-    externalWait: item.externalWait,
-    trustBoundaryGlobs: detail.project.trustBoundaryGlobs,
-  });
+    const snapshot = createSnapshotFromWorkItem({
+      workItemId: item.id,
+      projectId: item.projectId,
+      itemKey: item.itemKey,
+      type: item.type,
+      status: item.status,
+      budget: item.budget,
+      attemptsUsed: item.attemptsUsed,
+      fixRoundsUsed: item.fixRoundsUsed,
+      turnsUsed: item.turnsUsed,
+      costUsdUsed: item.costUsdUsed,
+      activeLeaseActorId: item.activeLeaseActorId,
+      activeFencingToken: item.activeFencingToken,
+      leaseExpiresAt: item.leaseExpiresAt,
+      externalWait: item.externalWait,
+      trustBoundaryGlobs: props.detail.project.trustBoundaryGlobs,
+    });
 
-  const { lifecyclePath } = getStatePath(snapshot);
-  const budgetHealth = getBudgetHealth(snapshot);
-  const meta = getWorkItemStateMeta(snapshot);
-  const tags = Array.from(snapshot.tags);
-  const summaries = getAvailableEventSummaries(snapshot, {
-    unfinishedBlockersCount,
-    pendingGatesCount,
+    const { lifecyclePath } = getStatePath(snapshot);
+    const budgetHealth = getBudgetHealth(snapshot);
+    const meta = getWorkItemStateMeta(snapshot);
+    const tags = Array.from(snapshot.tags);
+    const summaries = getAvailableEventSummaries(snapshot, {
+      unfinishedBlockersCount,
+      pendingGatesCount,
+    });
+
+    return { lifecyclePath, budgetHealth, meta, tags, summaries };
   });
 
   return (
-    <section className="dialog-section statechart-inspector">
+    <section class="dialog-section statechart-inspector">
       <h2>Statechart Inspector</h2>
 
-      <div className="statechart-grid">
-        <div className="statechart-card">
-          <div className="field-hint">Active State Path</div>
-          <div className="inbox-meta">
-            <code className="pill pill-neutral mono">{lifecyclePath}</code>
-            <span className="pill statechart-health" data-health={budgetHealth}>
-              {BUDGET_HEALTH_LABELS[budgetHealth]}
+      <div class="statechart-grid">
+        <div class="statechart-card">
+          <div class="field-hint">Active State Path</div>
+          <div class="inbox-meta">
+            <code class="pill pill-neutral mono">{derived().lifecyclePath}</code>
+            <span class="pill statechart-health" data-health={derived().budgetHealth}>
+              {BUDGET_HEALTH_LABELS[derived().budgetHealth]}
             </span>
           </div>
-          <p className="statechart-description">{meta.description}</p>
+          <p class="statechart-description">{derived().meta.description}</p>
         </div>
 
-        <div className="statechart-card">
-          <div className="field-hint">Active Tags</div>
-          {tags.length > 0 ? (
-            <div className="work-card-badges">
-              {tags.map((tag) => (
-                <span key={tag} className="pill pill-lane mono">
-                  {tag}
-                </span>
-              ))}
+        <div class="statechart-card">
+          <div class="field-hint">Active Tags</div>
+          <Show
+            when={derived().tags.length > 0}
+            fallback={<p class="field-hint">No active tags</p>}
+          >
+            <div class="work-card-badges">
+              <For each={derived().tags}>
+                {(tag) => <span class="pill pill-lane mono">{tag}</span>}
+              </For>
             </div>
-          ) : (
-            <p className="field-hint">No active tags</p>
-          )}
+          </Show>
         </div>
       </div>
 
-      <div className="statechart-transitions-wrap">
-        <div className="field-hint">Next Transitions ({summaries.length})</div>
-        {summaries.length === 0 ? (
-          <p className="field-hint">Terminal state — no further transitions available.</p>
-        ) : (
-          <ul className="statechart-transitions">
-            {summaries.map((summary) => (
-              <li
-                key={summary.eventType}
-                className="statechart-transition-item"
-                data-enabled={String(summary.enabled)}
-              >
-                <div className="statechart-transition-head">
-                  <div className="work-card-badges">
-                    <strong>{summary.label}</strong>
-                    <code className="pill pill-neutral mono">{summary.eventType}</code>
+      <div class="statechart-transitions-wrap">
+        <div class="field-hint">Next Transitions ({derived().summaries.length})</div>
+        <Show
+          when={derived().summaries.length > 0}
+          fallback={<p class="field-hint">Terminal state — no further transitions available.</p>}
+        >
+          <ul class="statechart-transitions">
+            <For each={derived().summaries}>
+              {(summary) => (
+                <li class="statechart-transition-item" data-enabled={String(summary.enabled)}>
+                  <div class="statechart-transition-head">
+                    <div class="work-card-badges">
+                      <strong>{summary.label}</strong>
+                      <code class="pill pill-neutral mono">{summary.eventType}</code>
+                    </div>
+                    <span class="pill statechart-gate" data-enabled={String(summary.enabled)}>
+                      {summary.enabled ? "Enabled" : "Guarded"}
+                    </span>
                   </div>
-                  <span
-                    className="pill statechart-gate"
-                    data-enabled={String(summary.enabled)}
-                  >
-                    {summary.enabled ? "Enabled" : "Guarded"}
-                  </span>
-                </div>
 
-                {summary.targetStatuses.length > 0 ? (
-                  <div className="statechart-targets">
-                    <span className="field-hint">Targets:</span>
-                    {summary.targetStatuses.map((target) => (
-                      <StatusBadge key={target} status={target} />
-                    ))}
-                  </div>
-                ) : null}
+                  <Show when={summary.targetStatuses.length > 0}>
+                    <div class="statechart-targets">
+                      <span class="field-hint">Targets:</span>
+                      <For each={summary.targetStatuses}>
+                        {(target) => <StatusBadge status={target} />}
+                      </For>
+                    </div>
+                  </Show>
 
-                {!summary.enabled && summary.reason ? (
-                  <div className="statechart-reason">{summary.reason}</div>
-                ) : null}
-              </li>
-            ))}
+                  <Show when={!summary.enabled && summary.reason}>
+                    {(reason) => <div class="statechart-reason">{reason()}</div>}
+                  </Show>
+                </li>
+              )}
+            </For>
           </ul>
-        )}
+        </Show>
       </div>
     </section>
   );

@@ -1,11 +1,11 @@
 ---
 name: verify-projectz
-description: Launch, drive, and capture proof for Agent PM Control Plane (projectz) across its React SPA, REST API, and Streamable HTTP MCP server using isolated local Wrangler state. Use when proving UI flows, API/DO transitions, or MCP tool behavior against a live Worker instance.
+description: Launch, drive, and capture proof for Agent PM Control Plane (projectz) across its Solid SPA, REST API, and Streamable HTTP MCP server using isolated local Wrangler state. Use when proving UI flows, API/DO transitions, or MCP tool behavior against a live Worker instance.
 ---
 
 # Verify projectz
 
-Agent PM Control Plane serves a React 19 SPA from `web/dist` (including the main workspace and `/tickets/:idOrKey`), a Hono REST API under `/api/v1/*`, a Streamable HTTP MCP endpoint at `/mcp`, hibernatable WebSockets at `/ws/projects/:projectId` and `/ws/projects/:projectId/worker`, and project-scoped VCS webhooks at `/webhooks/projects/:projectId/:provider` (for example `/webhooks/projects/:projectId/github` or `/gitlab`). The primary user surface is the Web UI backed by Cloudflare D1, SQLite Durable Objects (`ProjectCoordinatorDO`), R2 (`ARTIFACTS_BUCKET`), Queues, and Workflows.
+Agent PM Control Plane serves a Solid 2 SPA from `web/dist` (including the main workspace and `/tickets/:idOrKey`), a Hono REST API under `/api/v1/*`, a Streamable HTTP MCP endpoint at `/mcp`, hibernatable WebSockets at `/ws/projects/:projectId` and `/ws/projects/:projectId/worker`, and project-scoped VCS webhooks at `/webhooks/projects/:projectId/:provider` (for example `/webhooks/projects/:projectId/github` or `/gitlab`). The primary user surface is the Web UI backed by Cloudflare D1, SQLite Durable Objects (`ProjectCoordinatorDO`), R2 (`ARTIFACTS_BUCKET`), Queues, and Workflows.
 
 Each verification run uses its own ephemeral TCP port, inspector port, and `--persist-to` directory under `/tmp/projectz-verify-run/<run-id>/`, with `DEV_BYPASS_AUTH=true` injected via `--var`. Never drive port `8787` or `.wrangler/state` from a developer session.
 

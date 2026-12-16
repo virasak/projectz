@@ -1,12 +1,12 @@
 import {
-  type PointerEvent as ReactPointerEvent,
-  useCallback,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  onCleanup,
+  Show,
+} from "solid-js";
 import {
   type ProjectBoard,
   updateWorkItem,
@@ -23,10 +23,7 @@ import {
 import { Button } from "../components/ui/Button";
 import { Dialog, DialogClose } from "../components/ui/Dialog";
 import { Label, TextInput } from "../components/ui/Field";
-import {
-  SegmentedControl,
-  type SegmentedOption,
-} from "../components/ui/SegmentedControl";
+import { SegmentedControl, type SegmentedOption } from "../components/ui/SegmentedControl";
 import { Select, type SelectOption } from "../components/ui/Select";
 import { toast } from "../components/ui/Toast";
 import {
@@ -142,7 +139,7 @@ function resolveHitDropTarget(
 function GripIcon() {
   return (
     <svg
-      className="work-card-grip"
+      class="work-card-grip"
       width="12"
       height="16"
       viewBox="0 0 12 16"
@@ -159,78 +156,55 @@ function GripIcon() {
   );
 }
 
-export function BoardView({
-  board,
-  viewMode,
-  onViewModeChange,
-  canWriteTasks,
-  onSelectWorkItem,
-  onOpenNewItem,
-  onMutated,
-}: BoardViewProps) {
-  const searchInputId = useId();
-  const laneFilterId = useId();
-  const statusFilterId = useId();
-  const [query, setQuery] = useState("");
-  const [selectedLane, setSelectedLane] = useState(ALL_LANES_VALUE);
-  const [selectedStatus, setSelectedStatus] = useState(ALL_STATUSES_VALUE);
-  const [listSort, setListSort] = useState<BoardListSort>(DEFAULT_BOARD_LIST_SORT);
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  const [dragState, setDragState] = useState<ActiveDragState | null>(null);
-  const [activeDropTarget, setActiveDropTarget] = useState<DropTargetHit | null>(null);
-  const [movingItemId, setMovingItemId] = useState<string | null>(null);
-  const [pendingTerminalMove, setPendingTerminalMove] = useState<{
+export function BoardView(props: BoardViewProps) {
+  const searchInputId = createUniqueId();
+  const laneFilterId = createUniqueId();
+  const statusFilterId = createUniqueId();
+  const [query, setQuery] = createSignal("");
+  const [selectedLane, setSelectedLane] = createSignal(ALL_LANES_VALUE);
+  const [selectedStatus, setSelectedStatus] = createSignal(ALL_STATUSES_VALUE);
+  const [listSort, setListSort] = createSignal<BoardListSort>(DEFAULT_BOARD_LIST_SORT);
+  const [nowMs, setNowMs] = createSignal(Date.now());
+  const [dragState, setDragState] = createSignal<ActiveDragState | null>(null);
+  const [activeDropTarget, setActiveDropTarget] = createSignal<DropTargetHit | null>(null);
+  const [movingItemId, setMovingItemId] = createSignal<string | null>(null);
+  const [pendingTerminalMove, setPendingTerminalMove] = createSignal<{
     item: WorkItemRecord;
     toStatus: "done" | "canceled";
   } | null>(null);
 
-  const pendingDragRef = useRef<PendingPointerDrag | null>(null);
-  const suppressClickRef = useRef(false);
-  const cleanupListenersRef = useRef<(() => void) | null>(null);
+  let pendingDrag: PendingPointerDrag | null = null;
+  let suppressClick = false;
+  let cleanupListeners: (() => void) | null = null;
 
-  const latestBoardRef = useRef(board);
-  latestBoardRef.current = board;
-  const latestNowMsRef = useRef(nowMs);
-  latestNowMsRef.current = nowMs;
-  const latestCanWriteRef = useRef(canWriteTasks);
-  latestCanWriteRef.current = canWriteTasks;
-  const latestMovingIdRef = useRef(movingItemId);
-  latestMovingIdRef.current = movingItemId;
-  const latestActiveDropTargetRef = useRef(activeDropTarget);
-  latestActiveDropTargetRef.current = activeDropTarget;
-
-  const hasActiveLeases = useMemo(
-    () =>
-      board.items.some(
-        (item) =>
-          item.leaseExpiresAt !== null &&
-          (item.activeLeaseActorId !== null ||
-            item.status === "leased" ||
-            item.status === "in_progress")
-      ),
-    [board.items]
+  const hasActiveLeases = createMemo(() =>
+    props.board.items.some(
+      (item) =>
+        item.leaseExpiresAt !== null &&
+        (item.activeLeaseActorId !== null ||
+          item.status === "leased" ||
+          item.status === "in_progress")
+    )
   );
 
-  useEffect(() => {
-    if (!hasActiveLeases) {
+  createEffect(hasActiveLeases, (active) => {
+    if (!active) {
       return;
     }
     const timer = window.setInterval(() => {
       setNowMs(Date.now());
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [hasActiveLeases]);
+  });
 
-  useEffect(() => {
-    return () => {
-      cleanupListenersRef.current?.();
-      cleanupListenersRef.current = null;
-    };
-  }, []);
+  onCleanup(() => {
+    cleanupListeners?.();
+    cleanupListeners = null;
+  });
 
-  const laneOptions = useMemo<SelectOption[]>(() => {
+  const laneOptions = createMemo<SelectOption[]>(() => {
     const lanes = new Set<string>();
-    for (const item of board.items) {
+    for (const item of props.board.items) {
       const trimmedLane = item.lane?.trim();
       if (trimmedLane) {
         lanes.add(trimmedLane);
@@ -242,114 +216,94 @@ export function BoardView({
         .sort((a, b) => a.localeCompare(b))
         .map((lane) => ({ value: lane, label: lane })),
     ];
-  }, [board.items]);
+  });
 
-  const effectiveLane = useMemo(() => {
-    if (selectedLane === ALL_LANES_VALUE) {
+  const effectiveLane = createMemo(() => {
+    const lane = selectedLane();
+    if (lane === ALL_LANES_VALUE) {
       return ALL_LANES_VALUE;
     }
-    return laneOptions.some((opt) => opt.value === selectedLane)
-      ? selectedLane
-      : ALL_LANES_VALUE;
-  }, [laneOptions, selectedLane]);
+    return laneOptions().some((opt) => opt.value === lane) ? lane : ALL_LANES_VALUE;
+  });
 
-  const statusOptions = useMemo<SelectOption[]>(
-    () => buildStatusFilterOptions(board.countsByStatus),
-    [board.countsByStatus]
+  const statusOptions = createMemo<SelectOption[]>(() =>
+    buildStatusFilterOptions(props.board.countsByStatus)
   );
 
-  const filteredItems = useMemo(
-    () =>
-      filterBoardItems(board.items, {
-        query,
-        lane: effectiveLane,
-        statusFilter: selectedStatus,
-      }),
-    [board.items, effectiveLane, query, selectedStatus]
+  const filteredItems = createMemo(() =>
+    filterBoardItems(props.board.items, {
+      query: query(),
+      lane: effectiveLane(),
+      statusFilter: selectedStatus(),
+    })
   );
 
-  const sortedListItems = useMemo(
-    () => sortBoardListItems(filteredItems, listSort),
-    [filteredItems, listSort]
-  );
+  const sortedListItems = createMemo(() => sortBoardListItems(filteredItems(), listSort()));
 
-  const draggedItem = useMemo(
-    () =>
-      dragState
-        ? (board.items.find((item) => item.id === dragState.itemId) ?? null)
-        : null,
-    [board.items, dragState]
-  );
+  const draggedItem = createMemo(() => {
+    const currentDrag = dragState();
+    return currentDrag
+      ? (props.board.items.find((item) => item.id === currentDrag.itemId) ?? null)
+      : null;
+  });
 
-  const draggedAllowedTargets = useMemo(
-    () =>
-      draggedItem
-        ? getCardAllowedTargets(draggedItem, board.project.trustBoundaryGlobs, nowMs)
-        : [],
-    [board.project.trustBoundaryGlobs, draggedItem, nowMs]
-  );
+  const draggedAllowedTargets = createMemo(() => {
+    const current = draggedItem();
+    return current
+      ? getCardAllowedTargets(current, props.board.project.trustBoundaryGlobs, nowMs())
+      : [];
+  });
 
-  const executeStatusMove = useCallback(
-    async (item: WorkItemRecord, targetStatus: WorkItemStatus) => {
-      setMovingItemId(item.id);
-      try {
-        const updated = await updateWorkItem(item.id, { status: targetStatus });
-        setPendingTerminalMove(null);
-        onMutated(`Moved ${updated.itemKey} to ${formatStatusLabel(updated.status)}`);
-      } catch (error) {
-        toast.error("Status move failed", {
-          description:
-            error instanceof Error ? error.message : "Failed to update work item status",
-        });
-      } finally {
-        setMovingItemId(null);
-      }
-    },
-    [onMutated]
-  );
+  const executeStatusMove = async (item: WorkItemRecord, targetStatus: WorkItemStatus) => {
+    setMovingItemId(item.id);
+    try {
+      const updated = await updateWorkItem(item.id, { status: targetStatus });
+      setPendingTerminalMove(null);
+      props.onMutated(`Moved ${updated.itemKey} to ${formatStatusLabel(updated.status)}`);
+    } catch (error) {
+      toast.error("Status move failed", {
+        description: error instanceof Error ? error.message : "Failed to update work item status",
+      });
+    } finally {
+      setMovingItemId(null);
+    }
+  };
 
-  const handleDropOnStatus = useCallback(
-    (item: WorkItemRecord, targetStatus: WorkItemStatus) => {
-      setDragState(null);
-      setActiveDropTarget(null);
+  const handleDropOnStatus = (item: WorkItemRecord, targetStatus: WorkItemStatus) => {
+    setDragState(null);
+    setActiveDropTarget(null);
 
-      if (!latestCanWriteRef.current || latestMovingIdRef.current !== null) {
-        return;
-      }
+    if (!props.canWriteTasks || movingItemId() !== null) {
+      return;
+    }
 
-      const latestAllowed = getCardAllowedTargets(
-        item,
-        latestBoardRef.current.project.trustBoundaryGlobs,
-        Date.now()
-      );
-      if (!latestAllowed.includes(targetStatus)) {
-        toast.error("Status move blocked", {
-          description: `Cannot move ${item.itemKey} from ${formatStatusLabel(item.status)} to ${formatStatusLabel(targetStatus)}.`,
-        });
-        return;
-      }
+    const latestAllowed = getCardAllowedTargets(
+      item,
+      props.board.project.trustBoundaryGlobs,
+      Date.now()
+    );
+    if (!latestAllowed.includes(targetStatus)) {
+      toast.error("Status move blocked", {
+        description: `Cannot move ${item.itemKey} from ${formatStatusLabel(item.status)} to ${formatStatusLabel(targetStatus)}.`,
+      });
+      return;
+    }
 
-      if (isTerminalWorkItemStatus(targetStatus)) {
-        setPendingTerminalMove({ item, toStatus: targetStatus });
-        return;
-      }
+    if (isTerminalWorkItemStatus(targetStatus)) {
+      setPendingTerminalMove({ item, toStatus: targetStatus });
+      return;
+    }
 
-      void executeStatusMove(item, targetStatus);
-    },
-    [executeStatusMove]
-  );
+    void executeStatusMove(item, targetStatus);
+  };
 
-  const handleCardPointerDown = (
-    event: ReactPointerEvent<HTMLLIElement>,
-    itemId: string,
-    isDraggable: boolean
-  ) => {
+  const handleCardPointerDown = (event: PointerEvent, itemId: string, isDraggable: boolean) => {
     if (!isDraggable || event.button !== 0) {
       return;
     }
 
-    cleanupListenersRef.current?.();
-    pendingDragRef.current = {
+    cleanupListeners?.();
+    pendingDrag = {
       itemId,
       pointerId: event.pointerId,
       startX: event.clientX,
@@ -362,21 +316,21 @@ export function BoardView({
       window.removeEventListener("pointerup", handleWindowPointerUp);
       window.removeEventListener("pointercancel", handleWindowPointerCancel);
       window.removeEventListener("keydown", handleWindowKeyDown);
-      cleanupListenersRef.current = null;
+      cleanupListeners = null;
     };
 
     const cancelDrag = () => {
       detachListeners();
-      pendingDragRef.current = null;
+      pendingDrag = null;
       setDragState(null);
       setActiveDropTarget(null);
       window.setTimeout(() => {
-        suppressClickRef.current = false;
+        suppressClick = false;
       }, 0);
     };
 
     const handleWindowPointerMove = (moveEvent: PointerEvent) => {
-      const pending = pendingDragRef.current;
+      const pending = pendingDrag;
       if (!pending || moveEvent.pointerId !== pending.pointerId) {
         return;
       }
@@ -390,7 +344,7 @@ export function BoardView({
           return;
         }
         pending.active = true;
-        suppressClickRef.current = true;
+        suppressClick = true;
         window.getSelection()?.removeAllRanges();
       }
 
@@ -400,8 +354,7 @@ export function BoardView({
         y: moveEvent.clientY,
       });
 
-      const currentBoard = latestBoardRef.current;
-      const currentItem = currentBoard.items.find((entry) => entry.id === pending.itemId);
+      const currentItem = props.board.items.find((entry) => entry.id === pending.itemId);
       if (!currentItem) {
         cancelDrag();
         return;
@@ -409,15 +362,12 @@ export function BoardView({
 
       const allowed = getCardAllowedTargets(
         currentItem,
-        currentBoard.project.trustBoundaryGlobs,
-        latestNowMsRef.current
+        props.board.project.trustBoundaryGlobs,
+        nowMs()
       );
       const hitTarget = resolveHitDropTarget(moveEvent.clientX, moveEvent.clientY, allowed);
       setActiveDropTarget((prev) => {
-        if (
-          prev?.columnId === hitTarget?.columnId &&
-          prev?.status === hitTarget?.status
-        ) {
+        if (prev?.columnId === hitTarget?.columnId && prev?.status === hitTarget?.status) {
           return prev;
         }
         return hitTarget;
@@ -425,38 +375,35 @@ export function BoardView({
     };
 
     const handleWindowPointerUp = (upEvent: PointerEvent) => {
-      const pending = pendingDragRef.current;
+      const pending = pendingDrag;
       if (!pending || upEvent.pointerId !== pending.pointerId) {
         return;
       }
       detachListeners();
-      pendingDragRef.current = null;
+      pendingDrag = null;
 
       if (!pending.active) {
         return;
       }
 
-      const currentBoard = latestBoardRef.current;
-      const currentItem = currentBoard.items.find((entry) => entry.id === pending.itemId);
-      const fallbackTarget = latestActiveDropTargetRef.current;
+      const currentItem = props.board.items.find((entry) => entry.id === pending.itemId);
+      const fallbackTarget = activeDropTarget();
       let hitTarget: DropTargetHit | null = null;
       if (currentItem) {
         const allowed = getCardAllowedTargets(
           currentItem,
-          currentBoard.project.trustBoundaryGlobs,
+          props.board.project.trustBoundaryGlobs,
           Date.now()
         );
         hitTarget =
           resolveHitDropTarget(upEvent.clientX, upEvent.clientY, allowed) ??
-          (fallbackTarget && allowed.includes(fallbackTarget.status)
-            ? fallbackTarget
-            : null);
+          (fallbackTarget && allowed.includes(fallbackTarget.status) ? fallbackTarget : null);
       }
 
       setDragState(null);
       setActiveDropTarget(null);
       window.setTimeout(() => {
-        suppressClickRef.current = false;
+        suppressClick = false;
       }, 0);
 
       if (currentItem && hitTarget) {
@@ -465,7 +412,7 @@ export function BoardView({
     };
 
     const handleWindowPointerCancel = (cancelEvent: PointerEvent) => {
-      const pending = pendingDragRef.current;
+      const pending = pendingDrag;
       if (!pending || cancelEvent.pointerId !== pending.pointerId) {
         return;
       }
@@ -482,467 +429,502 @@ export function BoardView({
     window.addEventListener("pointerup", handleWindowPointerUp);
     window.addEventListener("pointercancel", handleWindowPointerCancel);
     window.addEventListener("keydown", handleWindowKeyDown);
-    cleanupListenersRef.current = detachListeners;
+    cleanupListeners = detachListeners;
   };
 
   return (
-    <section
-      aria-labelledby="board-heading"
-      className={draggedItem ? "board-dragging" : undefined}
-    >
-      <div className="page-header">
+    <section aria-labelledby="board-heading" class={draggedItem() ? "board-dragging" : undefined}>
+      <div class="page-header">
         <div>
           <h1 id="board-heading">Execution Board</h1>
-          <p className="page-subtitle">
-            {board.project.key} · {board.project.name} ({board.items.length} work items)
+          <p class="page-subtitle">
+            {props.board.project.key} · {props.board.project.name} ({props.board.items.length} work
+            items)
           </p>
         </div>
-        <div className="page-header-actions">
+        <div class="page-header-actions">
           <SegmentedControl
             ariaLabel="Board display mode"
-            value={viewMode}
-            onValueChange={onViewModeChange}
+            value={props.viewMode}
+            onValueChange={(mode) => props.onViewModeChange(mode)}
             options={VIEW_MODE_OPTIONS}
-            className="board-view-toggle"
+            class="board-view-toggle"
           />
-          <Button variant="primary" onClick={onOpenNewItem}>
+          <Button variant="primary" onClick={() => props.onOpenNewItem()}>
             New Work Item
           </Button>
         </div>
       </div>
 
-      <div className="board-toolbar">
-        <div className="board-toolbar-filters">
+      <div class="board-toolbar">
+        <div class="board-toolbar-filters">
           <search>
-            <Label htmlFor={searchInputId} className="visually-hidden">
+            <Label for={searchInputId} class="visually-hidden">
               Filter work items
             </Label>
             <TextInput
               id={searchInputId}
               type="search"
-              value={query}
+              value={query()}
               onValueChange={setQuery}
               placeholder="Filter by key, title, agent, lane, or label…"
-              autoCorrect="off"
-              autoCapitalize="none"
-              spellCheck={false}
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck={false}
             />
           </search>
-          <div className="field-inline">
-            <Label htmlFor={laneFilterId} className="visually-hidden">
+          <div class="field-inline">
+            <Label for={laneFilterId} class="visually-hidden">
               Filter by lane
             </Label>
             <Select
               id={laneFilterId}
               ariaLabel="Filter by lane"
-              className="lane-filter-select"
-              value={effectiveLane}
+              class="lane-filter-select"
+              value={effectiveLane()}
               onValueChange={setSelectedLane}
-              options={laneOptions}
+              options={laneOptions()}
             />
           </div>
-          <div className="field-inline">
-            <Label htmlFor={statusFilterId} className="visually-hidden">
+          <div class="field-inline">
+            <Label for={statusFilterId} class="visually-hidden">
               Filter by status
             </Label>
             <Select
               id={statusFilterId}
               ariaLabel="Filter by status"
-              className="status-filter-select"
-              value={selectedStatus}
+              class="status-filter-select"
+              value={selectedStatus()}
               onValueChange={setSelectedStatus}
-              options={statusOptions}
+              options={statusOptions()}
             />
           </div>
         </div>
-        <div className="inbox-meta">
-          <span className="pill pill-neutral tabular">
-            Ready: {board.countsByStatus.ready}
+        <div class="inbox-meta">
+          <span class="pill pill-neutral tabular">Ready: {props.board.countsByStatus.ready}</span>
+          <span class="pill pill-neutral tabular">
+            Active: {props.board.countsByStatus.leased + props.board.countsByStatus.in_progress}
           </span>
-          <span className="pill pill-neutral tabular">
-            Active: {board.countsByStatus.leased + board.countsByStatus.in_progress}
-          </span>
-          {board.countsByStatus.awaiting_external > 0 ? (
-            <span className="pill pill-status tabular" data-status="awaiting_external">
-              Awaiting External: {board.countsByStatus.awaiting_external}
+          <Show when={props.board.countsByStatus.awaiting_external > 0}>
+            <span class="pill pill-status tabular" data-status="awaiting_external">
+              Awaiting External: {props.board.countsByStatus.awaiting_external}
             </span>
-          ) : null}
-          <span className="pill pill-neutral tabular">
-            Blocked: {board.countsByStatus.blocked}
+          </Show>
+          <span class="pill pill-neutral tabular">
+            Blocked: {props.board.countsByStatus.blocked}
           </span>
-          <span className="pill pill-neutral tabular">
-            Done: {board.countsByStatus.done}
-          </span>
+          <span class="pill pill-neutral tabular">Done: {props.board.countsByStatus.done}</span>
         </div>
       </div>
 
-      {viewMode === "list" ? (
-        <div className="table-wrapper board-list-wrapper">
-          <table className="board-list-table">
-            <caption className="visually-hidden">
-              Work items list ({sortedListItems.length} of {board.items.length})
+      <Show
+        when={props.viewMode === "list"}
+        fallback={
+          <>
+            <Show when={draggedItem()}>
+              {(dragged) => (
+                <div class="board-drag-hint" role="status" aria-live="polite">
+                  <span>
+                    Moving <strong class="mono">{dragged().itemKey}</strong> from{" "}
+                    <strong>{formatStatusLabel(dragged().status)}</strong> — drop on a highlighted
+                    status target.
+                  </span>
+                </div>
+              )}
+            </Show>
+
+            <div class="kanban-grid">
+              <For each={KANBAN_COLUMNS}>
+                {(column) => {
+                  const columnItems = createMemo(() =>
+                    sortColumnItems(
+                      column.id,
+                      filteredItems().filter((item) => column.statuses.includes(item.status))
+                    )
+                  );
+                  const columnTargets = createMemo(() =>
+                    draggedItem() ? getColumnDropTargets(column, draggedAllowedTargets()) : []
+                  );
+                  const dropMode = createMemo(() =>
+                    resolveColumnDropMode(draggedItem() !== null, columnTargets())
+                  );
+                  const singleTarget = () =>
+                    dropMode() === "single" ? columnTargets()[0] : undefined;
+                  const isSingleDropOver = () => {
+                    const target = singleTarget();
+                    const hit = activeDropTarget();
+                    return (
+                      target !== undefined && hit?.columnId === column.id && hit.status === target
+                    );
+                  };
+
+                  return (
+                    <section
+                      class="kanban-column"
+                      aria-labelledby={`col-${column.id}`}
+                      data-column-id={column.id}
+                      data-drop-state={dropMode()}
+                      data-drop-over={singleTarget() ? String(isSingleDropOver()) : undefined}
+                      data-drop-column-id={singleTarget() ? column.id : undefined}
+                      data-drop-target-status={singleTarget()}
+                    >
+                      <header class="kanban-column-header">
+                        <h2 id={`col-${column.id}`}>{column.title}</h2>
+                        <span class="pill pill-neutral tabular">{columnItems().length}</span>
+                      </header>
+
+                      <Show when={singleTarget()}>
+                        {(target) => (
+                          <div class="kanban-drop-zones">
+                            <div
+                              class="kanban-drop-zone"
+                              data-target-status={target()}
+                              data-terminal={String(isTerminalWorkItemStatus(target()))}
+                              data-drop-over={String(isSingleDropOver())}
+                            >
+                              <span class="kanban-drop-zone-label">Drop to move to</span>
+                              <StatusBadge status={target()} />
+                              <Show when={isTerminalWorkItemStatus(target())}>
+                                <span class="kanban-drop-zone-note">Confirm</span>
+                              </Show>
+                            </div>
+                          </div>
+                        )}
+                      </Show>
+
+                      <Show when={dropMode() === "multi"}>
+                        <fieldset
+                          class="kanban-drop-zones"
+                          aria-label={`Drop targets in ${column.title}`}
+                        >
+                          <For each={columnTargets()}>
+                            {(targetStatus) => {
+                              const isZoneOver = () => {
+                                const hit = activeDropTarget();
+                                return hit?.columnId === column.id && hit.status === targetStatus;
+                              };
+                              const isTerminal = isTerminalWorkItemStatus(targetStatus);
+                              return (
+                                <section
+                                  class="kanban-drop-zone"
+                                  aria-label={`Drop to move to ${formatStatusLabel(targetStatus)}`}
+                                  data-target-status={targetStatus}
+                                  data-drop-column-id={column.id}
+                                  data-drop-target-status={targetStatus}
+                                  data-terminal={String(isTerminal)}
+                                  data-drop-over={String(isZoneOver())}
+                                >
+                                  <StatusBadge status={targetStatus} />
+                                  <Show when={isTerminal}>
+                                    <span class="kanban-drop-zone-note">Confirm</span>
+                                  </Show>
+                                </section>
+                              );
+                            }}
+                          </For>
+                        </fieldset>
+                      </Show>
+
+                      <ul class="kanban-list">
+                        <For each={columnItems()}>
+                          {(item) => {
+                            const itemAllowedTargets = createMemo(() =>
+                              getCardAllowedTargets(
+                                item,
+                                props.board.project.trustBoundaryGlobs,
+                                nowMs()
+                              )
+                            );
+                            const showGrip = () =>
+                              props.canWriteTasks && itemAllowedTargets().length > 0;
+                            const isDraggable = () => showGrip() && movingItemId() === null;
+                            const isDragging = () => dragState()?.itemId === item.id;
+                            const isMoving = () => movingItemId() === item.id;
+
+                            return (
+                              <li
+                                class="work-card"
+                                data-item-id={item.id}
+                                data-item-key={item.itemKey}
+                                data-status={item.status}
+                                data-draggable={String(isDraggable())}
+                                data-dragging={String(isDragging())}
+                                data-moving={String(isMoving())}
+                                aria-busy={isMoving() ? "true" : undefined}
+                                onPointerDown={(event) =>
+                                  handleCardPointerDown(event, item.id, isDraggable())
+                                }
+                              >
+                                <div class="work-card-top">
+                                  <div class="work-card-key-group">
+                                    <Show when={showGrip()}>
+                                      <GripIcon />
+                                    </Show>
+                                    <span class="pill pill-neutral mono">{item.itemKey}</span>
+                                  </div>
+                                  <div class="work-card-badges">
+                                    <Show when={item.lane}>
+                                      {(lane) => <span class="pill pill-lane">{lane()}</span>}
+                                    </Show>
+                                    <Show when={item.isBrief}>
+                                      <span class="pill pill-brief">Brief</span>
+                                    </Show>
+                                    <PriorityBadge priority={item.priority} />
+                                    <span class="pill pill-neutral">{item.type}</span>
+                                  </div>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  class="card-trigger"
+                                  onClick={() => {
+                                    if (suppressClick) {
+                                      suppressClick = false;
+                                      return;
+                                    }
+                                    props.onSelectWorkItem(item.id);
+                                  }}
+                                >
+                                  {item.title}
+                                </button>
+
+                                <div>
+                                  <StatusBadge status={item.status} />
+                                </div>
+                                <LeaseCountdown
+                                  actorId={item.activeLeaseActorId}
+                                  expiresAt={item.leaseExpiresAt}
+                                  nowMs={nowMs()}
+                                />
+
+                                <div class="budget-meters">
+                                  <BudgetMeter
+                                    label="Turns"
+                                    used={item.turnsUsed}
+                                    max={item.budget.maxAgentTurns}
+                                    formatValue={(v) => String(v)}
+                                  />
+                                  <BudgetMeter
+                                    label="Spend"
+                                    used={item.costUsdUsed}
+                                    max={item.budget.maxCostUsd}
+                                    formatValue={(v) => `$${v.toFixed(2)}`}
+                                  />
+                                </div>
+                              </li>
+                            );
+                          }}
+                        </For>
+                      </ul>
+                    </section>
+                  );
+                }}
+              </For>
+            </div>
+          </>
+        }
+      >
+        <div class="table-wrapper board-list-wrapper">
+          <table class="board-list-table">
+            <caption class="visually-hidden">
+              Work items list ({sortedListItems().length} of {props.board.items.length})
             </caption>
             <thead>
               <tr>
-                {SORTABLE_COLUMNS.map((col) => {
-                  const isSorted = listSort.column === col.id;
-                  const ariaSort = isSorted
-                    ? listSort.direction === "asc"
-                      ? "ascending"
-                      : "descending"
-                    : "none";
-                  return (
-                    <th key={col.id} scope="col" aria-sort={ariaSort}>
-                      <button
-                        type="button"
-                        className="table-sort-button"
-                        data-sorted={String(isSorted)}
-                        onClick={() =>
-                          setListSort((current) => toggleBoardListSort(current, col.id))
-                        }
-                      >
-                        <span>{col.label}</span>
-                        <span className="table-sort-indicator" aria-hidden="true">
-                          {isSorted ? (listSort.direction === "asc" ? "↑" : "↓") : "↕"}
-                        </span>
-                      </button>
-                    </th>
-                  );
-                })}
+                <For each={SORTABLE_COLUMNS}>
+                  {(col) => {
+                    const isSorted = () => listSort().column === col.id;
+                    const ariaSort = () =>
+                      isSorted()
+                        ? listSort().direction === "asc"
+                          ? "ascending"
+                          : "descending"
+                        : "none";
+                    return (
+                      <th scope="col" aria-sort={ariaSort()}>
+                        <button
+                          type="button"
+                          class="table-sort-button"
+                          data-sorted={String(isSorted())}
+                          onClick={() =>
+                            setListSort((current) => toggleBoardListSort(current, col.id))
+                          }
+                        >
+                          <span>{col.label}</span>
+                          <span class="table-sort-indicator" aria-hidden="true">
+                            {isSorted() ? (listSort().direction === "asc" ? "↑" : "↓") : "↕"}
+                          </span>
+                        </button>
+                      </th>
+                    );
+                  }}
+                </For>
                 <th scope="col">Lease / Agent</th>
                 <th scope="col">Budget</th>
               </tr>
             </thead>
             <tbody>
-              {sortedListItems.length === 0 ? (
-                <tr className="board-list-empty-row">
-                  <td colSpan={8}>No work items match the current filters.</td>
-                </tr>
-              ) : (
-                sortedListItems.map((item) => (
-                  <tr
-                    key={item.id}
-                    className="board-list-row"
-                    data-status={item.status}
-                  >
-                    <th scope="row" className="board-list-key-cell">
-                      <button
-                        type="button"
-                        className="board-list-key-trigger"
-                        onClick={() => onSelectWorkItem(item.id)}
-                      >
-                        <span className="pill pill-neutral mono">{item.itemKey}</span>
-                      </button>
-                    </th>
-                    <td className="board-list-title-cell">
-                      <div className="board-list-title-wrap">
+              <Show
+                when={sortedListItems().length > 0}
+                fallback={
+                  <tr class="board-list-empty-row">
+                    <td colspan={8}>No work items match the current filters.</td>
+                  </tr>
+                }
+              >
+                <For each={sortedListItems()}>
+                  {(item) => (
+                    <tr class="board-list-row" data-status={item.status}>
+                      <th scope="row" class="board-list-key-cell">
                         <button
                           type="button"
-                          className="card-trigger board-list-title-trigger"
-                          onClick={() => onSelectWorkItem(item.id)}
+                          class="board-list-key-trigger"
+                          onClick={() => props.onSelectWorkItem(item.id)}
                         >
-                          {item.title}
+                          <span class="pill pill-neutral mono">{item.itemKey}</span>
                         </button>
-                        {item.isBrief ? (
-                          <span className="pill pill-brief">Brief</span>
-                        ) : null}
-                      </div>
-                    </td>
-                    <td>
-                      <StatusBadge status={item.status} />
-                    </td>
-                    <td>
-                      <PriorityBadge priority={item.priority} />
-                    </td>
-                    <td>
-                      {item.lane ? (
-                        <span className="pill pill-lane">{item.lane}</span>
-                      ) : (
-                        <span className="board-list-muted">—</span>
-                      )}
-                    </td>
-                    <td>
-                      <span className="pill pill-neutral">{item.type}</span>
-                    </td>
-                    <td className="board-list-lease-cell">
-                      {item.activeLeaseActorId && item.leaseExpiresAt ? (
-                        <LeaseCountdown
-                          actorId={item.activeLeaseActorId}
-                          expiresAt={item.leaseExpiresAt}
-                          nowMs={nowMs}
-                        />
-                      ) : (
-                        <span className="board-list-muted">—</span>
-                      )}
-                    </td>
-                    <td className="board-list-budget-cell">
-                      <div className="budget-meters board-list-budget-meters">
-                        <BudgetMeter
-                          label="Turns"
-                          used={item.turnsUsed}
-                          max={item.budget.maxAgentTurns}
-                          formatValue={(v) => String(v)}
-                        />
-                        <BudgetMeter
-                          label="Spend"
-                          used={item.costUsdUsed}
-                          max={item.budget.maxCostUsd}
-                          formatValue={(v) => `$${v.toFixed(2)}`}
-                        />
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      ) : (
-        <>
-          {draggedItem ? (
-            <div className="board-drag-hint" role="status" aria-live="polite">
-              <span>
-                Moving <strong className="mono">{draggedItem.itemKey}</strong> from{" "}
-                <strong>{formatStatusLabel(draggedItem.status)}</strong> — drop on a highlighted
-                status target.
-              </span>
-            </div>
-          ) : null}
-
-          <div className="kanban-grid">
-            {KANBAN_COLUMNS.map((column) => {
-              const columnItems = sortColumnItems(
-                column.id,
-                filteredItems.filter((item) => column.statuses.includes(item.status))
-              );
-              const columnTargets = draggedItem
-                ? getColumnDropTargets(column, draggedAllowedTargets)
-                : [];
-              const dropMode = resolveColumnDropMode(draggedItem !== null, columnTargets);
-              const singleTarget = dropMode === "single" ? columnTargets[0] : undefined;
-              const isSingleDropOver =
-                singleTarget !== undefined &&
-                activeDropTarget?.columnId === column.id &&
-                activeDropTarget.status === singleTarget;
-
-              return (
-                <section
-                  key={column.id}
-                  className="kanban-column"
-                  aria-labelledby={`col-${column.id}`}
-                  data-column-id={column.id}
-                  data-drop-state={dropMode}
-                  data-drop-over={singleTarget ? String(isSingleDropOver) : undefined}
-                  data-drop-column-id={singleTarget ? column.id : undefined}
-                  data-drop-target-status={singleTarget}
-                >
-                  <header className="kanban-column-header">
-                    <h2 id={`col-${column.id}`}>{column.title}</h2>
-                    <span className="pill pill-neutral tabular">{columnItems.length}</span>
-                  </header>
-
-                  {singleTarget ? (
-                    <div className="kanban-drop-zones">
-                      <div
-                        className="kanban-drop-zone"
-                        data-target-status={singleTarget}
-                        data-terminal={String(isTerminalWorkItemStatus(singleTarget))}
-                        data-drop-over={String(isSingleDropOver)}
-                      >
-                        <span className="kanban-drop-zone-label">Drop to move to</span>
-                        <StatusBadge status={singleTarget} />
-                        {isTerminalWorkItemStatus(singleTarget) ? (
-                          <span className="kanban-drop-zone-note">Confirm</span>
-                        ) : null}
-                      </div>
-                    </div>
-                  ) : null}
-
-                  {dropMode === "multi" ? (
-                    <fieldset
-                      className="kanban-drop-zones"
-                      aria-label={`Drop targets in ${column.title}`}
-                    >
-                      {columnTargets.map((targetStatus) => {
-                        const isZoneOver =
-                          activeDropTarget?.columnId === column.id &&
-                          activeDropTarget.status === targetStatus;
-                        const isTerminal = isTerminalWorkItemStatus(targetStatus);
-                        return (
-                          <section
-                            key={targetStatus}
-                            className="kanban-drop-zone"
-                            aria-label={`Drop to move to ${formatStatusLabel(targetStatus)}`}
-                            data-target-status={targetStatus}
-                            data-drop-column-id={column.id}
-                            data-drop-target-status={targetStatus}
-                            data-terminal={String(isTerminal)}
-                            data-drop-over={String(isZoneOver)}
-                          >
-                            <StatusBadge status={targetStatus} />
-                            {isTerminal ? (
-                              <span className="kanban-drop-zone-note">Confirm</span>
-                            ) : null}
-                          </section>
-                        );
-                      })}
-                    </fieldset>
-                  ) : null}
-
-                  <ul className="kanban-list">
-                    {columnItems.map((item) => {
-                      const itemAllowedTargets = getCardAllowedTargets(
-                        item,
-                        board.project.trustBoundaryGlobs,
-                        nowMs
-                      );
-                      const showGrip = canWriteTasks && itemAllowedTargets.length > 0;
-                      const isDraggable = showGrip && movingItemId === null;
-                      const isDragging = dragState?.itemId === item.id;
-                      const isMoving = movingItemId === item.id;
-
-                      return (
-                        <li
-                          key={item.id}
-                          className="work-card"
-                          data-item-id={item.id}
-                          data-item-key={item.itemKey}
-                          data-status={item.status}
-                          data-draggable={String(isDraggable)}
-                          data-dragging={String(isDragging)}
-                          data-moving={String(isMoving)}
-                          aria-busy={isMoving ? true : undefined}
-                          onPointerDown={(event) =>
-                            handleCardPointerDown(event, item.id, isDraggable)
-                          }
-                        >
-                          <div className="work-card-top">
-                            <div className="work-card-key-group">
-                              {showGrip ? <GripIcon /> : null}
-                              <span className="pill pill-neutral mono">{item.itemKey}</span>
-                            </div>
-                            <div className="work-card-badges">
-                              {item.lane ? <span className="pill pill-lane">{item.lane}</span> : null}
-                              {item.isBrief ? <span className="pill pill-brief">Brief</span> : null}
-                              <PriorityBadge priority={item.priority} />
-                              <span className="pill pill-neutral">{item.type}</span>
-                            </div>
-                          </div>
-
+                      </th>
+                      <td class="board-list-title-cell">
+                        <div class="board-list-title-wrap">
                           <button
                             type="button"
-                            className="card-trigger"
-                            onClick={() => {
-                              if (suppressClickRef.current) {
-                                suppressClickRef.current = false;
-                                return;
-                              }
-                              onSelectWorkItem(item.id);
-                            }}
+                            class="card-trigger board-list-title-trigger"
+                            onClick={() => props.onSelectWorkItem(item.id)}
                           >
                             {item.title}
                           </button>
-
-                          <div>
-                            <StatusBadge status={item.status} />
-                          </div>
-                      <LeaseCountdown
-                        actorId={item.activeLeaseActorId}
-                        expiresAt={item.leaseExpiresAt}
-                        nowMs={nowMs}
-                      />
-
-                      <div className="budget-meters">
-                        <BudgetMeter
-                          label="Turns"
-                          used={item.turnsUsed}
-                          max={item.budget.maxAgentTurns}
-                          formatValue={(v) => String(v)}
-                        />
-                        <BudgetMeter
-                          label="Spend"
-                          used={item.costUsdUsed}
-                          max={item.budget.maxCostUsd}
-                          formatValue={(v) => `$${v.toFixed(2)}`}
-                        />
-                      </div>
-                    </li>
-                      );
-                    })}
-                  </ul>
-                </section>
-              );
-            })}
-          </div>
-        </>
-      )}
-
-      {draggedItem && dragState ? (
-        <div
-          className="work-card-drag-preview"
-          style={{ left: dragState.x + 14, top: dragState.y + 14 }}
-          aria-hidden="true"
-        >
-          <div className="work-card-top">
-            <span className="pill pill-neutral mono">{draggedItem.itemKey}</span>
-            <StatusBadge status={draggedItem.status} />
-          </div>
-          <div className="work-card-drag-preview-title">{draggedItem.title}</div>
+                          <Show when={item.isBrief}>
+                            <span class="pill pill-brief">Brief</span>
+                          </Show>
+                        </div>
+                      </td>
+                      <td>
+                        <StatusBadge status={item.status} />
+                      </td>
+                      <td>
+                        <PriorityBadge priority={item.priority} />
+                      </td>
+                      <td>
+                        <Show when={item.lane} fallback={<span class="board-list-muted">—</span>}>
+                          {(lane) => <span class="pill pill-lane">{lane()}</span>}
+                        </Show>
+                      </td>
+                      <td>
+                        <span class="pill pill-neutral">{item.type}</span>
+                      </td>
+                      <td class="board-list-lease-cell">
+                        <Show
+                          when={item.activeLeaseActorId && item.leaseExpiresAt}
+                          fallback={<span class="board-list-muted">—</span>}
+                        >
+                          <LeaseCountdown
+                            actorId={item.activeLeaseActorId}
+                            expiresAt={item.leaseExpiresAt}
+                            nowMs={nowMs()}
+                          />
+                        </Show>
+                      </td>
+                      <td class="board-list-budget-cell">
+                        <div class="budget-meters board-list-budget-meters">
+                          <BudgetMeter
+                            label="Turns"
+                            used={item.turnsUsed}
+                            max={item.budget.maxAgentTurns}
+                            formatValue={(v) => String(v)}
+                          />
+                          <BudgetMeter
+                            label="Spend"
+                            used={item.costUsdUsed}
+                            max={item.budget.maxCostUsd}
+                            formatValue={(v) => `$${v.toFixed(2)}`}
+                          />
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </For>
+              </Show>
+            </tbody>
+          </table>
         </div>
-      ) : null}
+      </Show>
+
+      <Show
+        when={(() => {
+          const item = draggedItem();
+          const ds = dragState();
+          return item && ds ? { item, ds } : null;
+        })()}
+      >
+        {(preview) => (
+          <div
+            class="work-card-drag-preview"
+            style={{
+              left: `${preview().ds.x + 14}px`,
+              top: `${preview().ds.y + 14}px`,
+            }}
+            aria-hidden="true"
+          >
+            <div class="work-card-top">
+              <span class="pill pill-neutral mono">{preview().item.itemKey}</span>
+              <StatusBadge status={preview().item.status} />
+            </div>
+            <div class="work-card-drag-preview-title">{preview().item.title}</div>
+          </div>
+        )}
+      </Show>
 
       <Dialog
-        open={pendingTerminalMove !== null}
+        open={pendingTerminalMove() !== null}
         onOpenChange={(open) => {
-          if (!open && movingItemId === null) {
+          if (!open && movingItemId() === null) {
             setPendingTerminalMove(null);
           }
         }}
-        className="terminal-confirm-dialog"
-        title={
-          pendingTerminalMove
-            ? `Move ${pendingTerminalMove.item.itemKey} to ${formatStatusLabel(pendingTerminalMove.toStatus)}?`
-            : ""
-        }
+        class="terminal-confirm-dialog"
+        title={(() => {
+          const pending = pendingTerminalMove();
+          return pending
+            ? `Move ${pending.item.itemKey} to ${formatStatusLabel(pending.toStatus)}?`
+            : "";
+        })()}
         description="Terminal states cannot be reverted from the board or detail view."
         footer={
-          pendingTerminalMove ? (
-            <>
-              <DialogClose disabled={movingItemId !== null}>Cancel</DialogClose>
-              <Button
-                type="button"
-                variant={pendingTerminalMove.toStatus === "canceled" ? "danger" : "approve"}
-                disabled={movingItemId !== null}
-                onClick={() =>
-                  void executeStatusMove(
-                    pendingTerminalMove.item,
-                    pendingTerminalMove.toStatus
-                  )
-                }
-              >
-                {movingItemId !== null
-                  ? "Updating…"
-                  : pendingTerminalMove.toStatus === "done"
-                    ? "Mark as Done"
-                    : "Cancel Work Item"}
-              </Button>
-            </>
-          ) : null
+          <Show when={pendingTerminalMove()}>
+            {(pending) => (
+              <>
+                <DialogClose disabled={movingItemId() !== null}>Cancel</DialogClose>
+                <Button
+                  type="button"
+                  variant={pending().toStatus === "canceled" ? "danger" : "approve"}
+                  disabled={movingItemId() !== null}
+                  onClick={() => void executeStatusMove(pending().item, pending().toStatus)}
+                >
+                  {movingItemId() !== null
+                    ? "Updating…"
+                    : pending().toStatus === "done"
+                      ? "Mark as Done"
+                      : "Cancel Work Item"}
+                </Button>
+              </>
+            )}
+          </Show>
         }
       >
-        {pendingTerminalMove ? (
-          <div className="dialog-section">
-            <p>
-              <strong className="mono">{pendingTerminalMove.item.itemKey}</strong> ·{" "}
-              {pendingTerminalMove.item.title}
-            </p>
-            <div className="terminal-transition-preview">
-              <StatusBadge status={pendingTerminalMove.item.status} />
-              <span aria-hidden="true">→</span>
-              <StatusBadge status={pendingTerminalMove.toStatus} />
+        <Show when={pendingTerminalMove()}>
+          {(pending) => (
+            <div class="dialog-section">
+              <p>
+                <strong class="mono">{pending().item.itemKey}</strong> · {pending().item.title}
+              </p>
+              <div class="terminal-transition-preview">
+                <StatusBadge status={pending().item.status} />
+                <span aria-hidden="true">→</span>
+                <StatusBadge status={pending().toStatus} />
+              </div>
             </div>
-          </div>
-        ) : null}
+          )}
+        </Show>
       </Dialog>
     </section>
   );

@@ -1,12 +1,13 @@
+import type { JSX } from "@solidjs/web";
 import {
-  Meter as SdkMeter,
   MeterIndicator,
   MeterLabel,
+  type MeterLabelDetails,
   MeterTrack,
   MeterValue,
-  type MeterLabelDetails,
-} from "@ui-sdk/react/meter";
-import { cx } from "./classes";
+  Meter as SdkMeter,
+} from "@ui-sdk/solid/meter";
+import { combineClass } from "./classes";
 
 export type MeterLevel = "ok" | "warn" | "over";
 
@@ -18,33 +19,24 @@ export interface MeterProps {
   displayValue: string;
   level?: MeterLevel;
   getValueLabel?: (value: number, details: MeterLabelDetails) => string;
-  className?: string;
+  class?: JSX.ClassValue;
 }
 
-export function Meter({
-  label,
-  value,
-  min = 0,
-  max,
-  displayValue,
-  level = "ok",
-  getValueLabel,
-  className,
-}: MeterProps) {
+export function Meter(props: MeterProps) {
   return (
     <SdkMeter
-      value={value}
-      min={min}
-      max={max}
-      getValueLabel={getValueLabel}
-      className={cx("meter-row", className)}
+      value={props.value}
+      min={props.min ?? 0}
+      max={props.max}
+      getValueLabel={props.getValueLabel}
+      class={combineClass("meter-row", props.class)}
     >
-      <div className="meter-label">
-        <MeterLabel>{label}</MeterLabel>
-        <MeterValue className="mono">{displayValue}</MeterValue>
+      <div class="meter-label">
+        <MeterLabel>{props.label}</MeterLabel>
+        <MeterValue class="mono">{props.displayValue}</MeterValue>
       </div>
-      <MeterTrack className="meter-track">
-        <MeterIndicator className="meter-fill" data-level={level} />
+      <MeterTrack class="meter-track">
+        <MeterIndicator class="meter-fill" data-level={props.level ?? "ok"} />
       </MeterTrack>
     </SdkMeter>
   );

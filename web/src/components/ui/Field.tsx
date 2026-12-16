@@ -1,4 +1,5 @@
-import { Checkbox, CheckboxIndicator } from "@ui-sdk/react/checkbox";
+import type { JSX } from "@solidjs/web";
+import { Checkbox, CheckboxIndicator } from "@ui-sdk/solid/checkbox";
 import {
   Field as SdkField,
   FieldDescription as SdkFieldDescription,
@@ -6,109 +7,56 @@ import {
   FieldLabel as SdkFieldLabel,
   FieldLegend as SdkFieldLegend,
   FieldSet as SdkFieldSet,
-} from "@ui-sdk/react/field";
-import { Input } from "@ui-sdk/react/input";
-import { Label as SdkLabel } from "@ui-sdk/react/label";
-import { Textarea } from "@ui-sdk/react/textarea";
-import type { ComponentProps, ReactNode } from "react";
-import { cx } from "./classes";
+} from "@ui-sdk/solid/field";
+import { Input } from "@ui-sdk/solid/input";
+import { Label as SdkLabel } from "@ui-sdk/solid/label";
+import { Textarea } from "@ui-sdk/solid/textarea";
+import { type ComponentProps, omit } from "solid-js";
+import { combineClass } from "./classes";
 
-function combineClassName<State>(
-  base: string,
-  className: string | ((state: State) => string | undefined) | undefined
-): string | ((state: State) => string | undefined) {
-  if (typeof className === "function") {
-    return (state: State) => cx(base, className(state));
-  }
-  return cx(base, className);
+export function Field(props: ComponentProps<typeof SdkField>) {
+  const rest = omit(props, "class");
+  return <SdkField {...rest} class={combineClass("field-stack", props.class)} />;
 }
 
-export function Field({
-  className,
-  ...props
-}: ComponentProps<typeof SdkField>) {
-  return <SdkField {...props} className={combineClassName("field-stack", className)} />;
+export function FieldLabel(props: ComponentProps<typeof SdkFieldLabel>) {
+  const rest = omit(props, "class");
+  return <SdkFieldLabel {...rest} class={combineClass("ui-field-label", props.class)} />;
 }
 
-export function FieldLabel({
-  className,
-  ...props
-}: ComponentProps<typeof SdkFieldLabel>) {
-  return (
-    <SdkFieldLabel
-      {...props}
-      className={combineClassName("ui-field-label", className)}
-    />
-  );
+export function FieldDescription(props: ComponentProps<typeof SdkFieldDescription>) {
+  const rest = omit(props, "class");
+  return <SdkFieldDescription {...rest} class={combineClass("field-hint", props.class)} />;
 }
 
-export function FieldDescription({
-  className,
-  ...props
-}: ComponentProps<typeof SdkFieldDescription>) {
-  return (
-    <SdkFieldDescription
-      {...props}
-      className={combineClassName("field-hint", className)}
-    />
-  );
+export function FieldError(props: ComponentProps<typeof SdkFieldError>) {
+  const rest = omit(props, "class");
+  return <SdkFieldError {...rest} class={combineClass("field-error", props.class)} />;
 }
 
-export function FieldError({
-  className,
-  ...props
-}: ComponentProps<typeof SdkFieldError>) {
-  return (
-    <SdkFieldError
-      {...props}
-      className={combineClassName("field-error", className)}
-    />
-  );
+export function FieldSet(props: ComponentProps<typeof SdkFieldSet>) {
+  const rest = omit(props, "class");
+  return <SdkFieldSet {...rest} class={combineClass("field-stack", props.class)} />;
 }
 
-export function FieldSet({
-  className,
-  ...props
-}: ComponentProps<typeof SdkFieldSet>) {
-  return (
-    <SdkFieldSet
-      {...props}
-      className={combineClassName("field-stack", className)}
-    />
-  );
+export function FieldLegend(props: ComponentProps<typeof SdkFieldLegend>) {
+  const rest = omit(props, "class");
+  return <SdkFieldLegend {...rest} class={combineClass("ui-field-legend", props.class)} />;
 }
 
-export function FieldLegend({
-  className,
-  ...props
-}: ComponentProps<typeof SdkFieldLegend>) {
-  return (
-    <SdkFieldLegend
-      {...props}
-      className={combineClassName("ui-field-legend", className)}
-    />
-  );
+export function Label(props: ComponentProps<typeof SdkLabel>) {
+  const rest = omit(props, "class");
+  return <SdkLabel {...rest} class={combineClass("ui-label", props.class)} />;
 }
 
-export function Label({
-  className,
-  ...props
-}: ComponentProps<typeof SdkLabel>) {
-  return <SdkLabel {...props} className={combineClassName("ui-label", className)} />;
+export function TextInput(props: ComponentProps<typeof Input>) {
+  const rest = omit(props, "class");
+  return <Input {...rest} class={combineClass("ui-input", props.class)} />;
 }
 
-export function TextInput({
-  className,
-  ...props
-}: ComponentProps<typeof Input>) {
-  return <Input {...props} className={combineClassName("ui-input", className)} />;
-}
-
-export function TextArea({
-  className,
-  ...props
-}: ComponentProps<typeof Textarea>) {
-  return <Textarea {...props} className={combineClassName("ui-textarea", className)} />;
+export function TextArea(props: ComponentProps<typeof Textarea>) {
+  const rest = omit(props, "class");
+  return <Textarea {...rest} class={combineClass("ui-textarea", props.class)} />;
 }
 
 function CheckboxCheckIcon() {
@@ -119,9 +67,9 @@ function CheckboxCheckIcon() {
       height="11"
       fill="none"
       stroke="currentColor"
-      strokeWidth="2.2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
+      stroke-width="2.2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
       aria-hidden="true"
     >
       <path d="M2.5 7.5l3 3 6-6.5" />
@@ -136,36 +84,27 @@ export interface CheckboxRowProps {
   checked: boolean;
   onCheckedChange: (checked: boolean) => void;
   disabled?: boolean;
-  className?: string;
-  children: ReactNode;
+  class?: JSX.ClassValue;
+  children: JSX.Element;
 }
 
-export function CheckboxRow({
-  id,
-  name,
-  value,
-  checked,
-  onCheckedChange,
-  disabled,
-  className,
-  children,
-}: CheckboxRowProps) {
+export function CheckboxRow(props: CheckboxRowProps) {
   return (
-    <SdkLabel className={cx("checkbox-row", className)}>
+    <SdkLabel class={combineClass("checkbox-row", props.class)}>
       <Checkbox
-        id={id}
-        name={name}
-        value={value}
-        checked={checked}
-        onCheckedChange={(next) => onCheckedChange(next === true)}
-        disabled={disabled}
-        className="ui-checkbox"
+        id={props.id}
+        name={props.name}
+        value={props.value}
+        checked={props.checked}
+        onCheckedChange={(next) => props.onCheckedChange(next === true)}
+        disabled={props.disabled}
+        class="ui-checkbox"
       >
-        <CheckboxIndicator className="ui-checkbox-indicator">
+        <CheckboxIndicator class="ui-checkbox-indicator">
           <CheckboxCheckIcon />
         </CheckboxIndicator>
       </Checkbox>
-      <span className="checkbox-row-label">{children}</span>
+      <span class="checkbox-row-label">{props.children}</span>
     </SdkLabel>
   );
 }

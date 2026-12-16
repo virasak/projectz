@@ -1,3 +1,4 @@
+import { createMemo, Show } from "solid-js";
 import { WORK_ITEM_STATUS_META } from "../../../src/domain/state-machine";
 import type { WorkItemStatus } from "../api";
 import { Meter, type MeterLevel } from "./ui/Meter";
@@ -6,23 +7,26 @@ export function formatStatusLabel(status: WorkItemStatus): string {
   return WORK_ITEM_STATUS_META[status].label;
 }
 
-export function StatusBadge({ status }: { status: WorkItemStatus }) {
+export function StatusBadge(props: { status: WorkItemStatus }) {
   return (
-    <span className="pill pill-status" data-status={status}>
-      {formatStatusLabel(status)}
+    <span class="pill pill-status" data-status={props.status}>
+      {formatStatusLabel(props.status)}
     </span>
   );
 }
 
-export function PriorityBadge({ priority }: { priority: number }) {
+export function PriorityBadge(props: { priority: number }) {
   return (
-    <span className="pill pill-priority mono" data-priority={String(priority)}>
-      P{priority}
+    <span class="pill pill-priority mono" data-priority={String(props.priority)}>
+      P{props.priority}
     </span>
   );
 }
 
-export function formatCountdown(expiresAtIso: string, nowMs: number): {
+export function formatCountdown(
+  expiresAtIso: string,
+  nowMs: number
+): {
   label: string;
   expired: boolean;
 } {
@@ -42,54 +46,49 @@ export function formatCountdown(expiresAtIso: string, nowMs: number): {
   };
 }
 
-export function LeaseCountdown({
-  actorId,
-  expiresAt,
-  nowMs,
-}: {
+export function LeaseCountdown(props: {
   actorId: string | null;
   expiresAt: string | null;
   nowMs: number;
 }) {
-  if (!actorId || !expiresAt) {
-    return null;
-  }
-  const countdown = formatCountdown(expiresAt, nowMs);
+  const countdown = createMemo(() =>
+    props.actorId && props.expiresAt ? formatCountdown(props.expiresAt, props.nowMs) : null
+  );
+
   return (
-    <div className="lease-row">
-      <span className="pill pill-neutral mono">{actorId}</span>
-      <span className="lease-countdown" data-expired={String(countdown.expired)}>
-        {countdown.label}
-      </span>
-    </div>
+    <Show when={countdown()}>
+      {(cd) => (
+        <div class="lease-row">
+          <span class="pill pill-neutral mono">{props.actorId}</span>
+          <span class="lease-countdown" data-expired={String(cd().expired)}>
+            {cd().label}
+          </span>
+        </div>
+      )}
+    </Show>
   );
 }
 
-export function BudgetMeter({
-  label,
-  used,
-  max,
-  formatValue,
-}: {
+export function BudgetMeter(props: {
   label: string;
   used: number;
   max: number;
   formatValue: (value: number) => string;
 }) {
-  const safeMax = max > 0 ? max : 1;
-  const ratio = max > 0 ? used / max : used > 0 ? 1.1 : 0;
-  const level: MeterLevel = ratio > 1 ? "over" : ratio >= 0.8 ? "warn" : "ok";
+  const safeMax = () => (props.max > 0 ? props.max : 1);
+  const ratio = () => (props.max > 0 ? props.used / props.max : props.used > 0 ? 1.1 : 0);
+  const level = (): MeterLevel => (ratio() > 1 ? "over" : ratio() >= 0.8 ? "warn" : "ok");
 
   return (
     <Meter
-      label={label}
-      value={used}
+      label={props.label}
+      value={props.used}
       min={0}
-      max={safeMax}
-      displayValue={`${formatValue(used)} / ${formatValue(max)}`}
-      level={level}
+      max={safeMax()}
+      displayValue={`${props.formatValue(props.used)} / ${props.formatValue(props.max)}`}
+      level={level()}
       getValueLabel={(_val, details) =>
-        `${formatValue(used)} of ${formatValue(max)} (${details.formatted})`
+        `${props.formatValue(props.used)} of ${props.formatValue(props.max)} (${details.formatted})`
       }
     />
   );

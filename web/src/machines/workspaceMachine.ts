@@ -1,14 +1,7 @@
+import { createAsyncLogic, createCallbackLogic, type SnapshotFrom, setup, types } from "xstate";
 import {
-  assign,
-  emit,
-  fromCallback,
-  fromPromise,
-  not,
-  setup,
-  type SnapshotFrom,
-  type StateMachine,
-} from "xstate";
-import {
+  type AuthenticatedActor,
+  type BoardEvent,
   BoardEventSchema,
   fetchConfig,
   fetchMe,
@@ -20,9 +13,6 @@ import {
   fetchProjectTelemetry,
   fetchProjectVcsSettings,
   fetchProjectWorkers,
-  triggerDevSeed,
-  type AuthenticatedActor,
-  type BoardEvent,
   type ProjectBoard,
   type ProjectDag,
   type ProjectInbox,
@@ -31,6 +21,7 @@ import {
   type ProjectTelemetry,
   type ProjectVcsSettings,
   type SocketStatus,
+  triggerDevSeed,
   type VcsProviderMetadata,
   type WorkerClientsResponse,
 } from "../api";
@@ -94,6 +85,16 @@ export type WorkspaceMachineEmittedEvent = {
   title: string;
   description: string;
 };
+
+type EventSchema<TType extends WorkspaceMachineEvent["type"]> = Omit<
+  Extract<WorkspaceMachineEvent, { type: TType }>,
+  "type"
+>;
+
+type EmittedSchema<TType extends WorkspaceMachineEmittedEvent["type"]> = Omit<
+  Extract<WorkspaceMachineEmittedEvent, { type: TType }>,
+  "type"
+>;
 
 export interface BootWorkspaceOutput {
   devMode: boolean;
@@ -161,63 +162,68 @@ function readWorkspaceInput(input: unknown): WorkspaceMachineInput {
   return { initialTab, initialProjectKey };
 }
 
-type WithInput<TMachine, TInput> = TMachine extends StateMachine<
-  infer TContext,
-  infer TEvent,
-  infer TChildren,
-  infer TActor,
-  infer TAction,
-  infer TGuard,
-  infer TDelay,
-  infer TStateValue,
-  infer TTag,
-  infer _TInput,
-  infer TOutput,
-  infer TEmitted,
-  infer TStateMeta,
-  infer TStateSchema,
-  infer TTransitionMeta
->
-  ? StateMachine<
-      TContext,
-      TEvent,
-      TChildren,
-      TActor,
-      TAction,
-      TGuard,
-      TDelay,
-      TStateValue,
-      TTag,
-      TInput,
-      TOutput,
-      TEmitted,
-      TStateMeta,
-      TStateSchema,
-      TTransitionMeta
-    >
-  : never;
+const CLEARED_PROJECT_DATA_PATCH: Partial<WorkspaceMachineContext> = {
+  repositories: [],
+  vcsSettings: null,
+  vcsProviders: [],
+  board: null,
+  dag: null,
+  inbox: null,
+  telemetry: null,
+  workerClients: null,
+};
+
+const DEMO_SEEDED_MESSAGE =
+  "Seeded CORE demo project with 8 DAG work items, approval gate, R2 verification packet, and quarantined incident.";
+const DEMO_READY_MESSAGE = "CORE demo project already exists — loaded existing project.";
 
 const workspaceSetup = setup({
-  types: {
-    context: {} as WorkspaceMachineContext,
-    events: {} as WorkspaceMachineEvent,
-    emitted: {} as WorkspaceMachineEmittedEvent,
+  schemas: {
+    context: types<WorkspaceMachineContext>(),
+    input: types<WorkspaceMachineInput | undefined>(),
+    events: {
+      SELECT_PROJECT: types<EventSchema<"SELECT_PROJECT">>(),
+      SET_TAB: types<EventSchema<"SET_TAB">>(),
+      OPEN_WORK_ITEM: types<EventSchema<"OPEN_WORK_ITEM">>(),
+      CLOSE_WORK_ITEM: types<void>(),
+      SET_NEW_ITEM_DIALOG: types<EventSchema<"SET_NEW_ITEM_DIALOG">>(),
+      SET_NEW_PROJECT_DIALOG: types<EventSchema<"SET_NEW_PROJECT_DIALOG">>(),
+      PROJECT_CREATED: types<EventSchema<"PROJECT_CREATED">>(),
+      DISMISS_BANNER: types<void>(),
+      MUTATION_SUCCESS: types<EventSchema<"MUTATION_SUCCESS">>(),
+      SEED_DEMO: types<void>(),
+      WS_BOARD_EVENT: types<EventSchema<"WS_BOARD_EVENT">>(),
+      SOCKET_OPEN: types<void>(),
+      SOCKET_CLOSED: types<void>(),
+    },
+    emitted: {
+      NOTIFY: types<EmittedSchema<"NOTIFY">>(),
+    },
   },
   actors: {
-    bootWorkspace: fromPromise(async (): Promise<BootWorkspaceOutput> => {
-      const [cfg, meRes, projects] = await Promise.all([
-        fetchConfig().catch(() => ({ devMode: false })),
-        fetchMe().catch(() => null),
-        fetchProjects(),
-      ]);
-      return {
-        devMode: cfg.devMode || Boolean(meRes?.devBypassAuth),
-        actor: meRes?.actor ?? null,
-        projects,
-      };
+    bootWorkspace: createAsyncLogic({
+      schemas: {
+        output: types<BootWorkspaceOutput>(),
+      },
+      run: async (): Promise<BootWorkspaceOutput> => {
+        const [cfg, meRes, projects] = await Promise.all([
+          fetchConfig().catch(() => ({ devMode: false })),
+          fetchMe().catch(() => null),
+          fetchProjects(),
+        ]);
+        return {
+          devMode: cfg.devMode || Boolean(meRes?.devBypassAuth),
+          actor: meRes?.actor ?? null,
+          projects,
+        };
+      },
     }),
-    loadProjectData: fromPromise(
-      async ({ input }: { input: { projectId: string } }): Promise<ProjectDataOutput> => {
+    loadProjectData: createAsyncLogic({
+      schemas: {
+        input: types<{ projectId: string }>(),
+        output: types<ProjectDataOutput>(),
+      },
+      run: async ({ input }): Promise<ProjectDataOutput> => {
         const [repositories, board, dag, inbox, telemetry, vcsRes, workerClients] =
           await Promise.all([
             fetchProjectRepositories(input.projectId),
@@ -238,15 +244,23 @@ const workspaceSetup = setup({
           telemetry,
           workerClients,
         };
-      }
-    ),
-    seedDemoProject: fromPromise(async (): Promise<SeedDemoOutput> => {
-      const seedRes = await triggerDevSeed();
-      const projects = await fetchProjects();
-      return { seedRes, projects };
+      },
     }),
-    projectSocket: fromCallback<{ type: string }, { projectId: string }>(
-      ({ input, sendBack }) => {
+    seedDemoProject: createAsyncLogic({
+      schemas: {
+        output: types<SeedDemoOutput>(),
+      },
+      run: async (): Promise<SeedDemoOutput> => {
+        const seedRes = await triggerDevSeed();
+        const projects = await fetchProjects();
+        return { seedRes, projects };
+      },
+    }),
+    projectSocket: createCallbackLogic({
+      schemas: {
+        input: types<{ projectId: string }>(),
+      },
+      run: ({ input, sendBack }) => {
         if (typeof window === "undefined" || typeof WebSocket === "undefined") {
           return;
         }
@@ -317,11 +331,8 @@ const workspaceSetup = setup({
             ws.close(1000, "cleanup");
           }
         };
-      }
-    ),
-  },
-  guards: {
-    hasSelectedProject: ({ context }) => context.selectedProjectId !== null,
+      },
+    }),
   },
   delays: {
     reconnectDelay: ({ context }) =>
@@ -329,7 +340,7 @@ const workspaceSetup = setup({
   },
 });
 
-const rawWorkspaceMachine = workspaceSetup.createMachine({
+export const workspaceMachine = workspaceSetup.createMachine({
   id: "workspace",
   type: "parallel",
   context: ({ input }) => {
@@ -365,227 +376,172 @@ const rawWorkspaceMachine = workspaceSetup.createMachine({
         booting: {
           invoke: {
             src: "bootWorkspace",
-            onDone: [
-              {
-                guard: ({ context, event }) =>
-                  resolveInitialProjectId(event.output.projects, context.initialProjectKey) !==
-                  null,
-                target: "ready.loadingProject",
-                actions: assign(({ context, event }) => ({
-                  devMode: event.output.devMode,
-                  actor: event.output.actor,
-                  projects: event.output.projects,
-                  selectedProjectId: resolveInitialProjectId(
-                    event.output.projects,
-                    context.initialProjectKey
-                  ),
-                })),
-              },
-              {
+            onDone: ({ context, event }) => {
+              const resolvedId = resolveInitialProjectId(
+                event.output.projects,
+                context.initialProjectKey
+              );
+              const baseContext: Partial<WorkspaceMachineContext> = {
+                devMode: event.output.devMode,
+                actor: event.output.actor,
+                projects: event.output.projects,
+                selectedProjectId: resolvedId,
+              };
+              if (resolvedId !== null) {
+                return {
+                  target: "ready.loadingProject",
+                  context: baseContext,
+                };
+              }
+              return {
                 target: "ready.idle",
-                actions: assign(({ event }) => ({
-                  devMode: event.output.devMode,
-                  actor: event.output.actor,
-                  projects: event.output.projects,
-                  selectedProjectId: null,
-                })),
-              },
-            ],
-            onError: {
-              target: "ready.idle",
-              actions: [
-                assign({
-                  banner: ({ event }) => ({
+                context: baseContext,
+              };
+            },
+            onError: ({ event }, enq) => {
+              const description = getErrorMessage(event.error, "Failed to load projects");
+              enq.emit({
+                type: "NOTIFY",
+                tone: "error",
+                title: "Failed to load projects",
+                description,
+              });
+              return {
+                target: "ready.idle",
+                context: {
+                  banner: {
                     tone: "error" as const,
-                    text: getErrorMessage(event.error, "Failed to load projects"),
-                  }),
-                }),
-                emit(({ event }) => ({
-                  type: "NOTIFY" as const,
-                  tone: "error" as const,
-                  title: "Failed to load projects",
-                  description: getErrorMessage(event.error, "Failed to load projects"),
-                })),
-              ],
+                    text: description,
+                  },
+                },
+              };
             },
           },
         },
         ready: {
           initial: "idle",
           on: {
-            SET_TAB: {
-              actions: assign({
-                activeTab: ({ event }) => event.tab,
-              }),
-            },
-            OPEN_WORK_ITEM: {
-              actions: assign({
-                selectedWorkItemId: ({ event }) => event.workItemId,
-              }),
-            },
+            SET_TAB: ({ event }) => ({
+              context: { activeTab: event.tab },
+            }),
+            OPEN_WORK_ITEM: ({ event }) => ({
+              context: { selectedWorkItemId: event.workItemId },
+            }),
             CLOSE_WORK_ITEM: {
-              actions: assign({
-                selectedWorkItemId: null,
-              }),
+              context: { selectedWorkItemId: null },
             },
-            SET_NEW_ITEM_DIALOG: {
-              actions: assign({
-                newItemDialogOpen: ({ event }) => event.open,
-              }),
-            },
-            SET_NEW_PROJECT_DIALOG: {
-              actions: assign({
-                newProjectDialogOpen: ({ event }) => event.open,
-              }),
-            },
-            PROJECT_CREATED: {
-              target: ".loadingProject",
-              reenter: true,
-              actions: [
-                assign(({ context, event }) => ({
+            SET_NEW_ITEM_DIALOG: ({ event }) => ({
+              context: { newItemDialogOpen: event.open },
+            }),
+            SET_NEW_PROJECT_DIALOG: ({ event }) => ({
+              context: { newProjectDialogOpen: event.open },
+            }),
+            PROJECT_CREATED: ({ context, event }, enq) => {
+              const message = `Created project ${event.project.key}: ${event.project.name}`;
+              enq.emit({
+                type: "NOTIFY",
+                tone: "success",
+                title: "Project created",
+                description: message,
+              });
+              return {
+                target: ".loadingProject",
+                reenter: true,
+                context: {
                   projects: [
                     event.project,
                     ...context.projects.filter((p) => p.id !== event.project.id),
                   ],
                   selectedProjectId: event.project.id,
-                  repositories: [],
-                  vcsSettings: null,
-                  vcsProviders: [],
-                  board: null,
-                  dag: null,
-                  inbox: null,
-                  telemetry: null,
-                  workerClients: null,
+                  ...CLEARED_PROJECT_DATA_PATCH,
                   newProjectDialogOpen: false,
                   banner: {
                     tone: "success" as const,
-                    text: `Created project ${event.project.key}: ${event.project.name}`,
+                    text: message,
                   },
-                })),
-                emit(({ event }) => ({
-                  type: "NOTIFY" as const,
-                  tone: "success" as const,
-                  title: "Project created",
-                  description: `Created project ${event.project.key}: ${event.project.name}`,
-                })),
-              ],
+                },
+              };
             },
             DISMISS_BANNER: {
-              actions: assign({
-                banner: null,
-              }),
+              context: { banner: null },
             },
-            SELECT_PROJECT: [
-              {
-                guard: ({ event }) => event.projectId !== null,
-                target: ".loadingProject",
-                reenter: true,
-                actions: assign(({ context, event }) => {
-                  const changed = event.projectId !== context.selectedProjectId;
-                  return {
+            SELECT_PROJECT: ({ context, event }) => {
+              if (event.projectId !== null) {
+                const changed = event.projectId !== context.selectedProjectId;
+                return {
+                  target: ".loadingProject",
+                  reenter: true,
+                  context: {
                     selectedProjectId: event.projectId,
-                    ...(changed
-                      ? {
-                          repositories: [],
-                          vcsSettings: null,
-                          vcsProviders: [],
-                          board: null,
-                          dag: null,
-                          inbox: null,
-                          telemetry: null,
-                          workerClients: null,
-                        }
-                      : {}),
-                  };
-                }),
-              },
-              {
+                    ...(changed ? CLEARED_PROJECT_DATA_PATCH : {}),
+                  },
+                };
+              }
+              return {
                 target: ".idle",
-                actions: assign({
+                context: {
                   selectedProjectId: null,
-                  repositories: [],
-                  vcsSettings: null,
-                  vcsProviders: [],
-                  board: null,
-                  dag: null,
-                  inbox: null,
-                  telemetry: null,
-                  workerClients: null,
-                }),
-              },
-            ],
-            MUTATION_SUCCESS: [
-              {
-                guard: "hasSelectedProject",
-                target: ".loadingProject",
-                reenter: true,
-                actions: [
-                  assign({
-                    banner: ({ event }) => ({
-                      tone: "success" as const,
-                      text: event.message,
-                    }),
-                  }),
-                  emit(({ event }) => ({
-                    type: "NOTIFY" as const,
-                    tone: "success" as const,
-                    title: "Action completed",
-                    description: event.message,
-                  })),
-                ],
-              },
-              {
-                actions: [
-                  assign({
-                    banner: ({ event }) => ({
-                      tone: "success" as const,
-                      text: event.message,
-                    }),
-                  }),
-                  emit(({ event }) => ({
-                    type: "NOTIFY" as const,
-                    tone: "success" as const,
-                    title: "Action completed",
-                    description: event.message,
-                  })),
-                ],
-              },
-            ],
+                  ...CLEARED_PROJECT_DATA_PATCH,
+                },
+              };
+            },
+            MUTATION_SUCCESS: ({ context, event }, enq) => {
+              enq.emit({
+                type: "NOTIFY",
+                tone: "success",
+                title: "Action completed",
+                description: event.message,
+              });
+              const bannerPatch: Partial<WorkspaceMachineContext> = {
+                banner: {
+                  tone: "success" as const,
+                  text: event.message,
+                },
+              };
+              if (context.selectedProjectId !== null) {
+                return {
+                  target: ".loadingProject",
+                  reenter: true,
+                  context: bannerPatch,
+                };
+              }
+              return { context: bannerPatch };
+            },
           },
           states: {
             idle: {
               on: {
-                WS_BOARD_EVENT: {
-                  guard: "hasSelectedProject",
-                  target: "debouncingRefresh",
+                WS_BOARD_EVENT: ({ context }) => {
+                  if (context.selectedProjectId === null) {
+                    return;
+                  }
+                  return { target: "debouncingRefresh" };
                 },
                 SEED_DEMO: {
                   target: "seeding",
-                  actions: assign({ banner: null }),
+                  context: { banner: null },
                 },
               },
             },
             debouncingRefresh: {
               after: {
-                150: [
-                  {
-                    guard: "hasSelectedProject",
-                    target: "loadingProject",
-                  },
-                  {
-                    target: "idle",
-                  },
-                ],
+                150: ({ context }) => ({
+                  target: context.selectedProjectId !== null ? "loadingProject" : "idle",
+                }),
               },
               on: {
-                WS_BOARD_EVENT: {
-                  guard: "hasSelectedProject",
-                  target: "debouncingRefresh",
-                  reenter: true,
+                WS_BOARD_EVENT: ({ context }) => {
+                  if (context.selectedProjectId === null) {
+                    return;
+                  }
+                  return {
+                    target: "debouncingRefresh",
+                    reenter: true,
+                  };
                 },
                 SEED_DEMO: {
                   target: "seeding",
-                  actions: assign({ banner: null }),
+                  context: { banner: null },
                 },
               },
             },
@@ -595,9 +551,9 @@ const rawWorkspaceMachine = workspaceSetup.createMachine({
                 input: ({ context }) => ({
                   projectId: context.selectedProjectId ?? "",
                 }),
-                onDone: {
+                onDone: ({ context, event }) => ({
                   target: "idle",
-                  actions: assign(({ context, event }) => ({
+                  context: {
                     repositories: event.output.repositories,
                     vcsSettings: event.output.vcsSettings,
                     vcsProviders: event.output.vcsProviders,
@@ -607,90 +563,85 @@ const rawWorkspaceMachine = workspaceSetup.createMachine({
                     telemetry: event.output.telemetry,
                     workerClients: event.output.workerClients,
                     refreshNonce: context.refreshNonce + 1,
-                  })),
-                },
-                onError: {
-                  target: "idle",
-                  actions: [
-                    assign({
-                      banner: ({ event }) => ({
+                  },
+                }),
+                onError: ({ event }, enq) => {
+                  const description = getErrorMessage(
+                    event.error,
+                    "Failed to load project workspace"
+                  );
+                  enq.emit({
+                    type: "NOTIFY",
+                    tone: "error",
+                    title: "Workspace load failed",
+                    description,
+                  });
+                  return {
+                    target: "idle",
+                    context: {
+                      banner: {
                         tone: "error" as const,
-                        text: getErrorMessage(event.error, "Failed to load project workspace"),
-                      }),
-                    }),
-                    emit(({ event }) => ({
-                      type: "NOTIFY" as const,
-                      tone: "error" as const,
-                      title: "Workspace load failed",
-                      description: getErrorMessage(
-                        event.error,
-                        "Failed to load project workspace"
-                      ),
-                    })),
-                  ],
+                        text: description,
+                      },
+                    },
+                  };
                 },
               },
               on: {
-                WS_BOARD_EVENT: {
-                  guard: "hasSelectedProject",
-                  target: "debouncingRefresh",
+                WS_BOARD_EVENT: ({ context }) => {
+                  if (context.selectedProjectId === null) {
+                    return;
+                  }
+                  return { target: "debouncingRefresh" };
                 },
                 SEED_DEMO: {
                   target: "seeding",
-                  actions: assign({ banner: null }),
+                  context: { banner: null },
                 },
               },
             },
             seeding: {
               invoke: {
                 src: "seedDemoProject",
-                onDone: {
-                  target: "loadingProject",
-                  actions: [
-                    assign(({ event }) => {
-                      const message = event.output.seedRes.seeded
-                        ? "Seeded CORE demo project with 8 DAG work items, approval gate, R2 verification packet, and quarantined incident."
-                        : "CORE demo project already exists — loaded existing project.";
-                      return {
-                        projects: event.output.projects,
-                        selectedProjectId: event.output.seedRes.projectId,
-                        banner: {
-                          tone: "success" as const,
-                          text: message,
-                        },
-                      };
-                    }),
-                    emit(({ event }) => {
-                      const message = event.output.seedRes.seeded
-                        ? "Seeded CORE demo project with 8 DAG work items, approval gate, R2 verification packet, and quarantined incident."
-                        : "CORE demo project already exists — loaded existing project.";
-                      return {
-                        type: "NOTIFY" as const,
+                onDone: ({ event }, enq) => {
+                  const message = event.output.seedRes.seeded
+                    ? DEMO_SEEDED_MESSAGE
+                    : DEMO_READY_MESSAGE;
+                  enq.emit({
+                    type: "NOTIFY",
+                    tone: "success",
+                    title: event.output.seedRes.seeded ? "Demo data loaded" : "Demo project ready",
+                    description: message,
+                  });
+                  return {
+                    target: "loadingProject",
+                    context: {
+                      projects: event.output.projects,
+                      selectedProjectId: event.output.seedRes.projectId,
+                      banner: {
                         tone: "success" as const,
-                        title: event.output.seedRes.seeded
-                          ? "Demo data loaded"
-                          : "Demo project ready",
-                        description: message,
-                      };
-                    }),
-                  ],
+                        text: message,
+                      },
+                    },
+                  };
                 },
-                onError: {
-                  target: "idle",
-                  actions: [
-                    assign({
-                      banner: ({ event }) => ({
+                onError: ({ event }, enq) => {
+                  const description = getErrorMessage(event.error, "Failed to seed demo data");
+                  enq.emit({
+                    type: "NOTIFY",
+                    tone: "error",
+                    title: "Failed to load demo data",
+                    description,
+                  });
+                  return {
+                    target: "idle",
+                    context: {
+                      banner: {
                         tone: "error" as const,
-                        text: getErrorMessage(event.error, "Failed to seed demo data"),
-                      }),
-                    }),
-                    emit(({ event }) => ({
-                      type: "NOTIFY" as const,
-                      tone: "error" as const,
-                      title: "Failed to load demo data",
-                      description: getErrorMessage(event.error, "Failed to seed demo data"),
-                    })),
-                  ],
+                        text: description,
+                      },
+                    },
+                  };
                 },
               },
             },
@@ -702,20 +653,26 @@ const rawWorkspaceMachine = workspaceSetup.createMachine({
       initial: "offline",
       states: {
         offline: {
-          entry: assign({
-            socketConnected: false,
-            reconnectAttempt: 0,
+          entry: () => ({
+            context: {
+              socketConnected: false,
+              reconnectAttempt: 0,
+            },
           }),
-          always: {
-            guard: "hasSelectedProject",
-            target: "session",
+          always: ({ context }) => {
+            if (context.selectedProjectId === null) {
+              return;
+            }
+            return { target: "session" };
           },
         },
         session: {
           initial: "connecting",
-          always: {
-            guard: not("hasSelectedProject"),
-            target: "offline",
+          always: ({ context }) => {
+            if (context.selectedProjectId !== null) {
+              return;
+            }
+            return { target: "offline" };
           },
           invoke: {
             src: "projectSocket",
@@ -724,55 +681,61 @@ const rawWorkspaceMachine = workspaceSetup.createMachine({
             }),
           },
           on: {
-            SOCKET_CLOSED: {
+            SOCKET_CLOSED: ({ context }) => ({
               target: "reconnecting",
-              actions: assign(({ context }) => ({
+              context: {
                 socketConnected: false,
                 reconnectAttempt: context.reconnectAttempt + 1,
-              })),
-            },
-            SELECT_PROJECT: [
-              {
-                guard: ({ event }) => event.projectId === null,
-                target: "offline",
-                actions: assign({
-                  socketConnected: false,
-                  reconnectAttempt: 0,
-                }),
               },
-              {
-                guard: ({ context, event }) =>
-                  event.projectId !== null && event.projectId !== context.selectedProjectId,
+            }),
+            SELECT_PROJECT: ({ context, event }) => {
+              if (event.projectId === null) {
+                return {
+                  target: "offline",
+                  context: {
+                    socketConnected: false,
+                    reconnectAttempt: 0,
+                  },
+                };
+              }
+              if (event.projectId !== context.selectedProjectId) {
+                return {
+                  target: "session",
+                  reenter: true,
+                  context: {
+                    socketConnected: false,
+                    reconnectAttempt: 0,
+                  },
+                };
+              }
+              return;
+            },
+            PROJECT_CREATED: ({ context, event }) => {
+              if (event.project.id === context.selectedProjectId) {
+                return;
+              }
+              return {
                 target: "session",
                 reenter: true,
-                actions: assign({
+                context: {
                   socketConnected: false,
                   reconnectAttempt: 0,
-                }),
-              },
-            ],
-            PROJECT_CREATED: {
-              guard: ({ context, event }) => event.project.id !== context.selectedProjectId,
-              target: "session",
-              reenter: true,
-              actions: assign({
-                socketConnected: false,
-                reconnectAttempt: 0,
-              }),
+                },
+              };
             },
           },
           states: {
             connecting: {
-              entry: assign({
-                socketConnected: false,
+              entry: () => ({
+                context: { socketConnected: false },
               }),
               on: {
                 SOCKET_OPEN: {
                   target: "live",
-                  actions: assign({
+                  context: {
                     socketConnected: true,
                     reconnectAttempt: 0,
-                  }),
+                  },
                 },
               },
             },
@@ -780,46 +743,31 @@ const rawWorkspaceMachine = workspaceSetup.createMachine({
           },
         },
         reconnecting: {
-          always: {
-            guard: not("hasSelectedProject"),
-            target: "offline",
+          always: ({ context }) => {
+            if (context.selectedProjectId !== null) {
+              return;
+            }
+            return { target: "offline" };
           },
           after: {
-            reconnectDelay: [
-              {
-                guard: "hasSelectedProject",
-                target: "session",
-              },
-              {
-                target: "offline",
-              },
-            ],
+            reconnectDelay: ({ context }) => ({
+              target: context.selectedProjectId !== null ? "session" : "offline",
+            }),
           },
           on: {
-            SELECT_PROJECT: [
-              {
-                guard: ({ event }) => event.projectId === null,
-                target: "offline",
-                actions: assign({
-                  socketConnected: false,
-                  reconnectAttempt: 0,
-                }),
-              },
-              {
-                guard: ({ event }) => event.projectId !== null,
-                target: "session",
-                actions: assign({
-                  socketConnected: false,
-                  reconnectAttempt: 0,
-                }),
-              },
-            ],
-            PROJECT_CREATED: {
-              target: "session",
-              actions: assign({
+            SELECT_PROJECT: ({ event }) => ({
+              target: event.projectId === null ? "offline" : "session",
+              context: {
                 socketConnected: false,
                 reconnectAttempt: 0,
-              }),
+              },
+            }),
+            PROJECT_CREATED: {
+              target: "session",
+              context: {
+                socketConnected: false,
+                reconnectAttempt: 0,
+              },
             },
           },
         },
@@ -827,11 +775,6 @@ const rawWorkspaceMachine = workspaceSetup.createMachine({
     },
   },
 });
-
-export const workspaceMachine: WithInput<
-  typeof rawWorkspaceMachine,
-  WorkspaceMachineInput | undefined
-> = rawWorkspaceMachine;
 
 export type WorkspaceSnapshot = SnapshotFrom<typeof workspaceMachine>;
 

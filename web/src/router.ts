@@ -116,11 +116,5 @@ export function isPlainLeftClick(event: {
   shiftKey: boolean;
   altKey: boolean;
 }): boolean {
-  return (
-    event.button === 0 &&
-    !event.metaKey &&
-    !event.ctrlKey &&
-    !event.shiftKey &&
-    !event.altKey
-  );
+  return event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
 }

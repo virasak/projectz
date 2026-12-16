@@ -1,96 +1,93 @@
 import {
+  createToaster,
   Toast as SdkToast,
+  ToastRegion as SdkToastRegion,
   ToastAction,
   ToastClose,
   ToastDescription,
-  ToastRegion as SdkToastRegion,
   ToastTitle,
-  createToaster,
-  toast,
   type ToastType,
-} from "@ui-sdk/react/toast";
-import type { ComponentProps } from "react";
-import { cx } from "./classes";
+  toast,
+} from "@ui-sdk/solid/toast";
+import { type ComponentProps, Match, omit, Show, Switch } from "solid-js";
+import { combineClass } from "./classes";
 
-function ToastStatusIcon({ type }: { type: ToastType }) {
-  switch (type) {
-    case "success":
-      return (
+function ToastStatusIcon(props: { type: ToastType }) {
+  return (
+    <Switch
+      fallback={
         <svg
-          className="toast-icon"
+          class="toast-icon"
           viewBox="0 0 16 16"
           width="16"
           height="16"
           fill="none"
           stroke="currentColor"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <circle cx="8" cy="8" r="6.5" />
-          <path d="M5.2 8.2l2 2 3.6-4" />
-        </svg>
-      );
-    case "error":
-      return (
-        <svg
-          className="toast-icon"
-          viewBox="0 0 16 16"
-          width="16"
-          height="16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <circle cx="8" cy="8" r="6.5" />
-          <path d="M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4" />
-        </svg>
-      );
-    case "warning":
-      return (
-        <svg
-          className="toast-icon"
-          viewBox="0 0 16 16"
-          width="16"
-          height="16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M8 2.2l6 11H2l6-11z" />
-          <path d="M8 6.5v3" />
-          <circle cx="8" cy="11.4" r="0.6" fill="currentColor" stroke="none" />
-        </svg>
-      );
-    case "loading":
-    case "info":
-    case "default":
-      return (
-        <svg
-          className="toast-icon"
-          viewBox="0 0 16 16"
-          width="16"
-          height="16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
           aria-hidden="true"
         >
           <circle cx="8" cy="8" r="6.5" />
           <path d="M8 7.5v3.5" />
           <circle cx="8" cy="5.1" r="0.6" fill="currentColor" stroke="none" />
         </svg>
-      );
-  }
+      }
+    >
+      <Match when={props.type === "success"}>
+        <svg
+          class="toast-icon"
+          viewBox="0 0 16 16"
+          width="16"
+          height="16"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="8" cy="8" r="6.5" />
+          <path d="M5.2 8.2l2 2 3.6-4" />
+        </svg>
+      </Match>
+      <Match when={props.type === "error"}>
+        <svg
+          class="toast-icon"
+          viewBox="0 0 16 16"
+          width="16"
+          height="16"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="8" cy="8" r="6.5" />
+          <path d="M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4" />
+        </svg>
+      </Match>
+      <Match when={props.type === "warning"}>
+        <svg
+          class="toast-icon"
+          viewBox="0 0 16 16"
+          width="16"
+          height="16"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M8 2.2l6 11H2l6-11z" />
+          <path d="M8 6.5v3" />
+          <circle cx="8" cy="11.4" r="0.6" fill="currentColor" stroke="none" />
+        </svg>
+      </Match>
+    </Switch>
+  );
 }
 
 function CloseIcon() {
@@ -101,8 +98,8 @@ function CloseIcon() {
       height="14"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
+      stroke-width="1.8"
+      stroke-linecap="round"
       aria-hidden="true"
     >
       <path d="M4 4l8 8M12 4l-8 8" />
@@ -110,36 +107,30 @@ function CloseIcon() {
   );
 }
 
-export interface AppToastRegionProps
-  extends Omit<ComponentProps<typeof SdkToastRegion>, "children" | "className"> {
-  className?: string;
-}
+export type AppToastRegionProps = Omit<ComponentProps<typeof SdkToastRegion>, "children">;
 
-export function ToastRegion({
-  side = "bottom",
-  align = "end",
-  className,
-  ...props
-}: AppToastRegionProps) {
+export function ToastRegion(props: AppToastRegionProps) {
+  const rest = omit(props, "side", "align", "class");
+
   return (
     <SdkToastRegion
-      {...props}
-      side={side}
-      align={align}
+      {...rest}
+      side={props.side ?? "bottom"}
+      align={props.align ?? "end"}
       aria-label="Notifications"
-      className={cx("toast-region", className)}
+      class={combineClass("toast-region", props.class)}
     >
-      {(item) => (
-        <SdkToast className="toast-item">
-          <ToastStatusIcon type={item.type} />
-          <div className="toast-body">
-            <ToastTitle className="toast-title" />
-            <ToastDescription className="toast-description" />
+      {(toastData) => (
+        <SdkToast class="toast-item">
+          <ToastStatusIcon type={toastData.type} />
+          <div class="toast-body">
+            <ToastTitle class="toast-title" />
+            <ToastDescription class="toast-description" />
           </div>
-          {item.action ? (
-            <ToastAction className="ui-btn" data-size="sm" />
-          ) : null}
-          <ToastClose className="toast-close" aria-label="Dismiss notification">
+          <Show when={toastData.action}>
+            <ToastAction class="ui-btn" data-size="sm" />
+          </Show>
+          <ToastClose class="toast-close" aria-label="Dismiss notification">
             <CloseIcon />
           </ToastClose>
         </SdkToast>
@@ -149,11 +140,11 @@ export function ToastRegion({
 }
 
 export {
+  createToaster,
   SdkToast as Toast,
   ToastAction,
   ToastClose,
   ToastDescription,
   ToastTitle,
-  createToaster,
   toast,
 };

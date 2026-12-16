@@ -1,17 +1,25 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  onCleanup,
+  Show,
+} from "solid-js";
 import {
   ACTOR_ROLE_METADATA,
+  type ActorRecord,
+  type ActorRole,
+  type AuthenticatedActor,
   fetchActors,
   hasScope,
   revokeActorToken,
   rotateActorToken,
   updateActorRecord,
-  type ActorRecord,
-  type ActorRole,
-  type AuthenticatedActor,
 } from "../api";
 import { ActorTokenDialog } from "../components/ActorTokenDialog";
-import { TokenRevealDialog, type RevealedActorToken } from "../components/TokenRevealDialog";
+import { type RevealedActorToken, TokenRevealDialog } from "../components/TokenRevealDialog";
 import { Button } from "../components/ui/Button";
 import { TextInput } from "../components/ui/Field";
 import { Select, type SelectOption } from "../components/ui/Select";
@@ -31,9 +39,7 @@ export interface AdminTokensViewProps {
 type StatusFilter = "all" | "active" | "inactive" | "no_token";
 
 type DialogState =
-  | { mode: "create"; initialRole: ActorRole }
-  | { mode: "edit"; actor: ActorRecord }
-  | null;
+  { mode: "create"; initialRole: ActorRole } | { mode: "edit"; actor: ActorRecord } | null;
 
 type PendingFocusTarget = {
   actorId: string;
@@ -48,12 +54,7 @@ const STATUS_FILTER_OPTIONS: readonly SelectOption[] = [
 ];
 
 function isStatusFilter(value: string): value is StatusFilter {
-  return (
-    value === "all" ||
-    value === "active" ||
-    value === "inactive" ||
-    value === "no_token"
-  );
+  return value === "all" || value === "active" || value === "inactive" || value === "no_token";
 }
 
 function getRoleShortLabel(role: ActorRole): string {
@@ -80,48 +81,41 @@ function upsertActorInList(list: readonly ActorRecord[], updated: ActorRecord): 
 }
 
 /** Control-plane admin view for managing role-scoped actors and bearer tokens. */
-export function AdminTokensView({
-  currentActor,
-  projectKey = null,
-  refreshNonce = 0,
-  backHref,
-  backLabel = "Back to Workspace",
-  onNavigateWorkspace,
-  initialActors,
-  onMutated,
-}: AdminTokensViewProps) {
-  const headingId = useId();
-  const rolesHeadingId = useId();
-  const tableCaptionId = useId();
-  const searchInputId = useId();
+export function AdminTokensView(props: AdminTokensViewProps) {
+  const headingId = createUniqueId();
+  const rolesHeadingId = createUniqueId();
+  const tableCaptionId = createUniqueId();
+  const searchInputId = createUniqueId();
 
-  const canReadActors = currentActor !== null && hasScope(currentActor, "actors:read");
-  const canWriteActors = currentActor !== null && hasScope(currentActor, "actors:write");
+  const canReadActors = () =>
+    props.currentActor !== null && hasScope(props.currentActor, "actors:read");
+  const canWriteActors = () =>
+    props.currentActor !== null && hasScope(props.currentActor, "actors:write");
 
-  const [actors, setActors] = useState<ActorRecord[]>(() =>
-    initialActors ? [...initialActors] : []
+  const [actors, setActors] = createSignal<ActorRecord[]>(
+    props.initialActors ? [...props.initialActors] : []
   );
-  const [loading, setLoading] = useState(() => initialActors === undefined && canReadActors);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [roleFilter, setRoleFilter] = useState<ActorRole | "all">("all");
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-  const [searchQuery, setSearchQuery] = useState("");
-  const [dialogState, setDialogState] = useState<DialogState>(null);
-  const [revealedToken, setRevealedToken] = useState<RevealedActorToken | null>(null);
-  const [confirmRotateActorId, setConfirmRotateActorId] = useState<string | null>(null);
-  const [confirmRevokeActorId, setConfirmRevokeActorId] = useState<string | null>(null);
-  const [busyActorId, setBusyActorId] = useState<string | null>(null);
+  const [loading, setLoading] = createSignal(props.initialActors === undefined && canReadActors());
+  const [loadError, setLoadError] = createSignal<string | null>(null);
+  const [actionError, setActionError] = createSignal<string | null>(null);
+  const [roleFilter, setRoleFilter] = createSignal<ActorRole | "all">("all");
+  const [statusFilter, setStatusFilter] = createSignal<StatusFilter>("all");
+  const [searchQuery, setSearchQuery] = createSignal("");
+  const [dialogState, setDialogState] = createSignal<DialogState>(null);
+  const [revealedToken, setRevealedToken] = createSignal<RevealedActorToken | null>(null);
+  const [confirmRotateActorId, setConfirmRotateActorId] = createSignal<string | null>(null);
+  const [confirmRevokeActorId, setConfirmRevokeActorId] = createSignal<string | null>(null);
+  const [busyActorId, setBusyActorId] = createSignal<string | null>(null);
 
-  const rotateButtonRefs = useRef(new Map<string, HTMLButtonElement>());
-  const confirmRotateButtonRefs = useRef(new Map<string, HTMLButtonElement>());
-  const revokeButtonRefs = useRef(new Map<string, HTMLButtonElement>());
-  const confirmRevokeButtonRefs = useRef(new Map<string, HTMLButtonElement>());
-  const pendingFocusRef = useRef<PendingFocusTarget | null>(null);
-  const initialActorsProvidedRef = useRef(initialActors !== undefined);
+  const rotateButtonRefs = new Map<string, HTMLButtonElement>();
+  const confirmRotateButtonRefs = new Map<string, HTMLButtonElement>();
+  const revokeButtonRefs = new Map<string, HTMLButtonElement>();
+  const confirmRevokeButtonRefs = new Map<string, HTMLButtonElement>();
+  let pendingFocus: PendingFocusTarget | null = null;
+  const initialActorsProvided = props.initialActors !== undefined;
 
-  const loadActors = useCallback(async () => {
-    if (!canReadActors) {
+  const loadActors = async () => {
+    if (!canReadActors()) {
       setLoading(false);
       return;
     }
@@ -135,50 +129,56 @@ export function AdminTokensView({
     } finally {
       setLoading(false);
     }
-  }, [canReadActors]);
+  };
 
-  useEffect(() => {
-    if (initialActorsProvidedRef.current && refreshNonce === 0) {
-      return;
+  createEffect(
+    () => [canReadActors(), props.refreshNonce ?? 0] as const,
+    ([canRead, nonce]) => {
+      if (initialActorsProvided && nonce === 0) {
+        return;
+      }
+      if (!canRead) {
+        setLoading(false);
+        return;
+      }
+      void loadActors();
     }
-    void loadActors();
-  }, [loadActors, refreshNonce]);
+  );
 
-  useEffect(() => {
-    const pending = pendingFocusRef.current;
-    if (!pending) {
-      return;
+  createEffect(
+    () => [confirmRotateActorId(), confirmRevokeActorId()] as const,
+    ([rotId, revId]) => {
+      if (!pendingFocus) {
+        return;
+      }
+      if (pendingFocus.action === "confirm_rotate" && rotId === pendingFocus.actorId) {
+        confirmRotateButtonRefs.get(pendingFocus.actorId)?.focus();
+        pendingFocus = null;
+        return;
+      }
+      if (pendingFocus.action === "rotate" && rotId === null) {
+        rotateButtonRefs.get(pendingFocus.actorId)?.focus();
+        pendingFocus = null;
+        return;
+      }
+      if (pendingFocus.action === "confirm_revoke" && revId === pendingFocus.actorId) {
+        confirmRevokeButtonRefs.get(pendingFocus.actorId)?.focus();
+        pendingFocus = null;
+        return;
+      }
+      if (pendingFocus.action === "revoke" && revId === null) {
+        revokeButtonRefs.get(pendingFocus.actorId)?.focus();
+        pendingFocus = null;
+      }
     }
-    if (pending.action === "confirm_rotate" && confirmRotateActorId === pending.actorId) {
-      confirmRotateButtonRefs.current.get(pending.actorId)?.focus();
-      pendingFocusRef.current = null;
-      return;
-    }
-    if (pending.action === "rotate" && confirmRotateActorId === null) {
-      rotateButtonRefs.current.get(pending.actorId)?.focus();
-      pendingFocusRef.current = null;
-      return;
-    }
-    if (pending.action === "confirm_revoke" && confirmRevokeActorId === pending.actorId) {
-      confirmRevokeButtonRefs.current.get(pending.actorId)?.focus();
-      pendingFocusRef.current = null;
-      return;
-    }
-    if (pending.action === "revoke" && confirmRevokeActorId === null) {
-      revokeButtonRefs.current.get(pending.actorId)?.focus();
-      pendingFocusRef.current = null;
-    }
-  }, [confirmRotateActorId, confirmRevokeActorId]);
+  );
 
-  const roleCounts = useMemo(() => {
-    const map = new Map<
-      ActorRole,
-      { total: number; active: number; withToken: number }
-    >();
+  const roleCounts = createMemo(() => {
+    const map = new Map<ActorRole, { total: number; active: number; withToken: number }>();
     for (const meta of ACTOR_ROLE_METADATA) {
       map.set(meta.role, { total: 0, active: 0, withToken: 0 });
     }
-    for (const item of actors) {
+    for (const item of actors()) {
       const stats = map.get(item.role);
       if (stats) {
         stats.total += 1;
@@ -191,21 +191,23 @@ export function AdminTokensView({
       }
     }
     return map;
-  }, [actors]);
+  });
 
-  const filteredActors = useMemo(() => {
-    const needle = searchQuery.trim().toLowerCase();
-    return actors.filter((item) => {
-      if (roleFilter !== "all" && item.role !== roleFilter) {
+  const filteredActors = createMemo(() => {
+    const needle = searchQuery().trim().toLowerCase();
+    const curRole = roleFilter();
+    const curStatus = statusFilter();
+    return actors().filter((item) => {
+      if (curRole !== "all" && item.role !== curRole) {
         return false;
       }
-      if (statusFilter === "active" && !item.isActive) {
+      if (curStatus === "active" && !item.isActive) {
         return false;
       }
-      if (statusFilter === "inactive" && item.isActive) {
+      if (curStatus === "inactive" && item.isActive) {
         return false;
       }
-      if (statusFilter === "no_token" && item.hasToken) {
+      if (curStatus === "no_token" && item.hasToken) {
         return false;
       }
       if (needle.length > 0) {
@@ -222,7 +224,7 @@ export function AdminTokensView({
       }
       return true;
     });
-  }, [actors, roleFilter, statusFilter, searchQuery]);
+  });
 
   const handleCreated = async (result: { actor: ActorRecord; token: string }) => {
     setActors((prev) => upsertActorInList(prev, result.actor));
@@ -232,13 +234,15 @@ export function AdminTokensView({
       token: result.token,
       mode: "created",
     });
-    await onMutated?.(`Created ${getRoleShortLabel(result.actor.role)} token for ${result.actor.id}`);
+    await props.onMutated?.(
+      `Created ${getRoleShortLabel(result.actor.role)} token for ${result.actor.id}`
+    );
   };
 
   const handleUpdated = async (updated: ActorRecord) => {
     setActors((prev) => upsertActorInList(prev, updated));
     setActionError(null);
-    await onMutated?.(`Updated actor ${updated.id}`);
+    await props.onMutated?.(`Updated actor ${updated.id}`);
   };
 
   const handleConfirmRotate = async (target: ActorRecord) => {
@@ -253,7 +257,7 @@ export function AdminTokensView({
         token: rotated.token,
         mode: "rotated",
       });
-      await onMutated?.(`Rotated bearer token for ${target.id}`);
+      await props.onMutated?.(`Rotated bearer token for ${target.id}`);
     } catch (err: unknown) {
       setActionError(err instanceof Error ? err.message : "Failed to rotate token");
     } finally {
@@ -268,7 +272,7 @@ export function AdminTokensView({
       const updated = await revokeActorToken(target.id);
       setActors((prev) => upsertActorInList(prev, updated));
       setConfirmRevokeActorId(null);
-      await onMutated?.(`Revoked bearer token for ${target.id}`);
+      await props.onMutated?.(`Revoked bearer token for ${target.id}`);
     } catch (err: unknown) {
       setActionError(err instanceof Error ? err.message : "Failed to revoke token");
     } finally {
@@ -282,7 +286,7 @@ export function AdminTokensView({
     try {
       const updated = await updateActorRecord(target.id, { isActive: !target.isActive });
       setActors((prev) => upsertActorInList(prev, updated));
-      await onMutated?.(
+      await props.onMutated?.(
         `${updated.isActive ? "Activated" : "Deactivated"} actor ${updated.id}`
       );
     } catch (err: unknown) {
@@ -292,545 +296,552 @@ export function AdminTokensView({
     }
   };
 
-  const backNavigation = backHref ? (
-    <div className="admin-back-row">
-      <a
-        href={backHref}
-        className="ticket-back-link"
-        onClick={(event) => {
-          if (!onNavigateWorkspace || !isPlainLeftClick(event)) {
-            return;
-          }
-          event.preventDefault();
-          onNavigateWorkspace();
-        }}
-      >
-        ← {backLabel}
-      </a>
-    </div>
-  ) : null;
-
-  if (currentActor && !canReadActors) {
-    return (
-      <section aria-labelledby={headingId} className="settings-layout">
-        {backNavigation}
-        <div className="page-header">
-          <div>
-            <div className="admin-title-row">
-              <h1 id={headingId}>Admin — Role Token Management</h1>
-              <span className="pill pill-neutral">Global</span>
-            </div>
-            <p className="page-subtitle">
-              Manage role-scoped actors and SHA-256 bearer credentials.
-            </p>
-          </div>
+  const BackNavigation = () => (
+    <Show when={props.backHref}>
+      {(href) => (
+        <div class="admin-back-row">
+          <a
+            href={href()}
+            class="ticket-back-link"
+            onClick={(event) => {
+              if (!props.onNavigateWorkspace || !isPlainLeftClick(event)) {
+                return;
+              }
+              event.preventDefault();
+              props.onNavigateWorkspace();
+            }}
+          >
+            ← {props.backLabel ?? "Back to Workspace"}
+          </a>
         </div>
-        <div className="status-banner" data-tone="error" role="alert">
-          <span>
-            Access denied: actor <span className="mono">{currentActor.id}</span> lacks the{" "}
-            <span className="mono">actors:read</span> scope required to inspect role tokens.
-          </span>
-        </div>
-      </section>
-    );
-  }
+      )}
+    </Show>
+  );
 
   return (
-    <section aria-labelledby={headingId} className="admin-tokens-layout">
-      {backNavigation}
-      <div className="page-header">
-        <div>
-          <div className="admin-title-row">
-            <h1 id={headingId}>Admin — Role Token Management</h1>
-            <span className="pill pill-neutral">Global</span>
+    <Show
+      when={!(props.currentActor && !canReadActors())}
+      fallback={
+        <section aria-labelledby={headingId} class="settings-layout">
+          <BackNavigation />
+          <div class="page-header">
+            <div>
+              <div class="admin-title-row">
+                <h1 id={headingId}>Admin — Role Token Management</h1>
+                <span class="pill pill-neutral">Global</span>
+              </div>
+              <p class="page-subtitle">Manage role-scoped actors and SHA-256 bearer credentials.</p>
+            </div>
           </div>
-          <p className="page-subtitle">
-            Issue, rotate, scope, and revoke SHA-256 bearer tokens for each control-plane role.
-            Separate builder and reviewer actors enforce actor separation.
-          </p>
-        </div>
-
-        <div className="inline-actions">
-          <Button
-            type="button"
-            onClick={() => void loadActors()}
-            disabled={loading}
-          >
-            {loading ? "Refreshing…" : "Refresh"}
-          </Button>
-          {canWriteActors ? (
-            <Button
-              type="button"
-              variant="primary"
-              onClick={() =>
-                setDialogState({
-                  mode: "create",
-                  initialRole: roleFilter === "all" ? "builder_agent" : roleFilter,
-                })
-              }
-            >
-              New Role Token
-            </Button>
-          ) : null}
-        </div>
-      </div>
-
-      {currentActor && !canWriteActors ? (
-        <div className="status-banner" data-tone="info" role="status">
-          <span>
-            Read-only mode: actor <span className="mono">{currentActor.id}</span> has{" "}
-            <span className="mono">actors:read</span> without{" "}
-            <span className="mono">actors:write</span>.
-          </span>
-        </div>
-      ) : null}
-
-      {loadError ? (
-        <div className="status-banner" data-tone="error" role="alert">
-          <span>{loadError}</span>
-        </div>
-      ) : null}
-
-      {actionError ? (
-        <div className="status-banner" data-tone="error" role="alert">
-          <span>{actionError}</span>
-          <Button size="sm" onClick={() => setActionError(null)}>
-            Dismiss
-          </Button>
-        </div>
-      ) : null}
-
-      <section aria-labelledby={rolesHeadingId} className="settings-card">
-        <div className="field-label-row">
-          <h2 id={rolesHeadingId}>Control-Plane Roles</h2>
-          <span className="field-hint">
-            {actors.length} total actor(s) · {actors.filter((a) => a.hasToken).length} active/issued
-            token(s)
-          </span>
-        </div>
-
-        <div className="role-cards-grid">
-          {ACTOR_ROLE_METADATA.map((meta) => {
-            const stats = roleCounts.get(meta.role) ?? { total: 0, active: 0, withToken: 0 };
-            const isSelected = roleFilter === meta.role;
-            return (
-              <article
-                key={meta.role}
-                className="role-card"
-                data-selected={isSelected ? "true" : "false"}
-              >
-                <div className="role-card-header">
-                  <div>
-                    <h3>{meta.label}</h3>
-                    <span className="pill pill-role mono" data-role={meta.role}>
-                      {meta.role}
-                    </span>
-                  </div>
-                </div>
-
-                <p className="role-card-description">{meta.description}</p>
-
-                <div className="role-card-stats tabular">
-                  <span>{stats.total} actor(s)</span>
-                  <span>{stats.active} active</span>
-                  <span>{stats.withToken} token(s)</span>
-                </div>
-
-                <div className="scope-pills">
-                  {meta.defaultScopes.map((scope) => (
-                    <span key={scope} className="pill pill-neutral mono">
-                      {scope}
-                    </span>
-                  ))}
-                </div>
-
-                <div className="role-card-actions">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={isSelected ? "primary" : "default"}
-                    aria-pressed={isSelected}
-                    onClick={() =>
-                      setRoleFilter((prev) => (prev === meta.role ? "all" : meta.role))
-                    }
-                  >
-                    {isSelected ? "Showing Role" : "Filter Role"}
-                  </Button>
-                  {canWriteActors ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      onClick={() =>
-                        setDialogState({ mode: "create", initialRole: meta.role })
-                      }
-                    >
-                      + New {meta.shortLabel} Token
-                    </Button>
-                  ) : null}
-                </div>
-              </article>
-            );
-          })}
-        </div>
-      </section>
-
-      <section className="settings-card">
-        <div className="tokens-toolbar">
-          <fieldset className="tokens-filter-chips">
-            <legend className="visually-hidden">Filter by actor role</legend>
-            <Button
-              type="button"
-              size="sm"
-              variant={roleFilter === "all" ? "primary" : "default"}
-              aria-pressed={roleFilter === "all"}
-              onClick={() => setRoleFilter("all")}
-            >
-              All Roles ({actors.length})
-            </Button>
-            {ACTOR_ROLE_METADATA.map((meta) => {
-              const count = roleCounts.get(meta.role)?.total ?? 0;
-              const selected = roleFilter === meta.role;
-              return (
-                <Button
-                  key={meta.role}
-                  type="button"
-                  size="sm"
-                  variant={selected ? "primary" : "default"}
-                  aria-pressed={selected}
-                  onClick={() => setRoleFilter(meta.role)}
-                >
-                  {meta.shortLabel} ({count})
-                </Button>
-              );
-            })}
-          </fieldset>
-
-          <div className="tokens-toolbar-inputs">
-            <Select
-              ariaLabel="Filter by token status"
-              value={statusFilter}
-              onValueChange={(next) => {
-                if (isStatusFilter(next)) {
-                  setStatusFilter(next);
-                }
-              }}
-              options={STATUS_FILTER_OPTIONS}
-            />
-
-            <TextInput
-              id={searchInputId}
-              type="search"
-              aria-label="Filter actors and tokens"
-              placeholder="Filter by actor ID, display name, role, or scope…"
-              value={searchQuery}
-              onValueChange={setSearchQuery}
-              className="tokens-search-input"
-            />
+          <div class="status-banner" data-tone="error" role="alert">
+            <span>
+              Access denied: actor <span class="mono">{props.currentActor?.id}</span> lacks the{" "}
+              <span class="mono">actors:read</span> scope required to inspect role tokens.
+            </span>
           </div>
-        </div>
-
-        {loading && actors.length === 0 ? (
-          <p className="field-hint">Loading actors and role tokens…</p>
-        ) : actors.length === 0 ? (
-          <div className="workers-empty-hint">
-            <p className="workers-empty-title">No actors provisioned yet.</p>
-            <p className="field-hint">
-              Create your first role-scoped token for a builder, reviewer, triage, human, or
-              system actor.
+        </section>
+      }
+    >
+      <section aria-labelledby={headingId} class="admin-tokens-layout">
+        <BackNavigation />
+        <div class="page-header">
+          <div>
+            <div class="admin-title-row">
+              <h1 id={headingId}>Admin — Role Token Management</h1>
+              <span class="pill pill-neutral">Global</span>
+            </div>
+            <p class="page-subtitle">
+              Issue, rotate, scope, and revoke SHA-256 bearer tokens for each control-plane role.
+              Separate builder and reviewer actors enforce actor separation.
             </p>
           </div>
-        ) : filteredActors.length === 0 ? (
-          <div className="workers-empty-hint">
-            <p className="workers-empty-title">No actors match the current filter.</p>
-            <div className="inline-actions">
+
+          <div class="inline-actions">
+            <Button type="button" onClick={() => void loadActors()} disabled={loading()}>
+              {loading() ? "Refreshing…" : "Refresh"}
+            </Button>
+            <Show when={canWriteActors()}>
+              <Button
+                type="button"
+                variant="primary"
+                onClick={() => {
+                  const rf = roleFilter();
+                  setDialogState({
+                    mode: "create",
+                    initialRole: rf === "all" ? "builder_agent" : rf,
+                  });
+                }}
+              >
+                New Role Token
+              </Button>
+            </Show>
+          </div>
+        </div>
+
+        <Show when={props.currentActor && !canWriteActors()}>
+          <div class="status-banner" data-tone="info" role="status">
+            <span>
+              Read-only mode: actor <span class="mono">{props.currentActor?.id}</span> has{" "}
+              <span class="mono">actors:read</span> without <span class="mono">actors:write</span>.
+            </span>
+          </div>
+        </Show>
+
+        <Show when={loadError()}>
+          {(err) => (
+            <div class="status-banner" data-tone="error" role="alert">
+              <span>{err()}</span>
+            </div>
+          )}
+        </Show>
+
+        <Show when={actionError()}>
+          {(err) => (
+            <div class="status-banner" data-tone="error" role="alert">
+              <span>{err()}</span>
+              <Button size="sm" onClick={() => setActionError(null)}>
+                Dismiss
+              </Button>
+            </div>
+          )}
+        </Show>
+
+        <section aria-labelledby={rolesHeadingId} class="settings-card">
+          <div class="field-label-row">
+            <h2 id={rolesHeadingId}>Control-Plane Roles</h2>
+            <span class="field-hint">
+              {actors().length} total actor(s) · {actors().filter((a) => a.hasToken).length}{" "}
+              active/issued token(s)
+            </span>
+          </div>
+
+          <div class="role-cards-grid">
+            <For each={ACTOR_ROLE_METADATA}>
+              {(meta) => {
+                const stats = () =>
+                  roleCounts().get(meta.role) ?? { total: 0, active: 0, withToken: 0 };
+                const isSelected = () => roleFilter() === meta.role;
+                return (
+                  <article class="role-card" data-selected={isSelected() ? "true" : "false"}>
+                    <div class="role-card-header">
+                      <div>
+                        <h3>{meta.label}</h3>
+                        <span class="pill pill-role mono" data-role={meta.role}>
+                          {meta.role}
+                        </span>
+                      </div>
+                    </div>
+
+                    <p class="role-card-description">{meta.description}</p>
+
+                    <div class="role-card-stats tabular">
+                      <span>{stats().total} actor(s)</span>
+                      <span>{stats().active} active</span>
+                      <span>{stats().withToken} token(s)</span>
+                    </div>
+
+                    <div class="scope-pills">
+                      <For each={meta.defaultScopes}>
+                        {(scope) => <span class="pill pill-neutral mono">{scope}</span>}
+                      </For>
+                    </div>
+
+                    <div class="role-card-actions">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant={isSelected() ? "primary" : "default"}
+                        aria-pressed={isSelected() ? "true" : "false"}
+                        onClick={() =>
+                          setRoleFilter((prev) => (prev === meta.role ? "all" : meta.role))
+                        }
+                      >
+                        {isSelected() ? "Showing Role" : "Filter Role"}
+                      </Button>
+                      <Show when={canWriteActors()}>
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() => setDialogState({ mode: "create", initialRole: meta.role })}
+                        >
+                          + New {meta.shortLabel} Token
+                        </Button>
+                      </Show>
+                    </div>
+                  </article>
+                );
+              }}
+            </For>
+          </div>
+        </section>
+
+        <section class="settings-card">
+          <div class="tokens-toolbar">
+            <fieldset class="tokens-filter-chips">
+              <legend class="visually-hidden">Filter by actor role</legend>
               <Button
                 type="button"
                 size="sm"
-                onClick={() => {
-                  setRoleFilter("all");
-                  setStatusFilter("all");
-                  setSearchQuery("");
-                }}
+                variant={roleFilter() === "all" ? "primary" : "default"}
+                aria-pressed={roleFilter() === "all" ? "true" : "false"}
+                onClick={() => setRoleFilter("all")}
               >
-                Clear Filters
+                All Roles ({actors().length})
               </Button>
+              <For each={ACTOR_ROLE_METADATA}>
+                {(meta) => {
+                  const count = () => roleCounts().get(meta.role)?.total ?? 0;
+                  const selected = () => roleFilter() === meta.role;
+                  return (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={selected() ? "primary" : "default"}
+                      aria-pressed={selected() ? "true" : "false"}
+                      onClick={() => setRoleFilter(meta.role)}
+                    >
+                      {meta.shortLabel} ({count()})
+                    </Button>
+                  );
+                }}
+              </For>
+            </fieldset>
+
+            <div class="tokens-toolbar-inputs">
+              <Select
+                ariaLabel="Filter by token status"
+                value={statusFilter()}
+                onValueChange={(next) => {
+                  if (isStatusFilter(next)) {
+                    setStatusFilter(next);
+                  }
+                }}
+                options={STATUS_FILTER_OPTIONS}
+              />
+
+              <TextInput
+                id={searchInputId}
+                type="search"
+                aria-label="Filter actors and tokens"
+                placeholder="Filter by actor ID, display name, role, or scope…"
+                value={searchQuery()}
+                onValueChange={setSearchQuery}
+                class="tokens-search-input"
+              />
             </div>
           </div>
-        ) : (
-          <section tabIndex={0} aria-labelledby={tableCaptionId} className="table-wrapper">
-            <table className="tokens-table">
-              <caption id={tableCaptionId}>
-                Role Actors &amp; Bearer Tokens ({filteredActors.length})
-              </caption>
-              <thead>
-                <tr>
-                  <th scope="col">Actor</th>
-                  <th scope="col">Role</th>
-                  <th scope="col">Status</th>
-                  <th scope="col">Token</th>
-                  <th scope="col">Scopes</th>
-                  <th scope="col">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredActors.map((item) => {
-                  const isSelf = currentActor?.id === item.id;
-                  const isBusy = busyActorId === item.id;
-                  const confirmingRotate = confirmRotateActorId === item.id;
-                  const confirmingRevoke = confirmRevokeActorId === item.id;
-                  const revokeDisabled =
-                    isBusy || (isSelf && currentActor?.authSource === "bearer");
 
-                  return (
-                    <tr key={item.id}>
-                      <th scope="row">
-                        <div className="worker-actor">
-                          <span className="worker-name">
-                            {item.displayName}{" "}
-                            {isSelf ? <span className="pill pill-ready">You</span> : null}
-                          </span>
-                          <span className="worker-meta mono">{item.id}</span>
-                        </div>
-                      </th>
-                      <td>
-                        <span className="pill pill-role mono" data-role={item.role}>
-                          {item.role}
-                        </span>
-                      </td>
-                      <td>
-                        <span
-                          className={item.isActive ? "pill pill-status" : "pill pill-neutral"}
-                          data-status={item.isActive ? "done" : undefined}
-                        >
-                          {item.isActive ? "Active" : "Inactive"}
-                        </span>
-                      </td>
-                      <td>
-                        <div className="worker-actor">
-                          {item.hasToken ? (
-                            <>
-                              <span className="mono">
-                                {item.tokenPrefix
-                                  ? `${item.tokenPrefix}…`
-                                  : "Configured (legacy)"}
-                              </span>
-                              {item.tokenRotatedAt ? (
-                                <span className="worker-meta">
-                                  Issued{" "}
-                                  <time
-                                    dateTime={item.tokenRotatedAt}
-                                    title={item.tokenRotatedAt}
-                                  >
-                                    {formatTimestamp(item.tokenRotatedAt)}
-                                  </time>
+          <Show
+            when={!(loading() && actors().length === 0)}
+            fallback={<p class="field-hint">Loading actors and role tokens…</p>}
+          >
+            <Show
+              when={actors().length > 0}
+              fallback={
+                <div class="workers-empty-hint">
+                  <p class="workers-empty-title">No actors provisioned yet.</p>
+                  <p class="field-hint">
+                    Create your first role-scoped token for a builder, reviewer, triage, human, or
+                    system actor.
+                  </p>
+                </div>
+              }
+            >
+              <Show
+                when={filteredActors().length > 0}
+                fallback={
+                  <div class="workers-empty-hint">
+                    <p class="workers-empty-title">No actors match the current filter.</p>
+                    <div class="inline-actions">
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => {
+                          setRoleFilter("all");
+                          setStatusFilter("all");
+                          setSearchQuery("");
+                        }}
+                      >
+                        Clear Filters
+                      </Button>
+                    </div>
+                  </div>
+                }
+              >
+                <section tabindex={0} aria-labelledby={tableCaptionId} class="table-wrapper">
+                  <table class="tokens-table">
+                    <caption id={tableCaptionId}>
+                      Role Actors &amp; Bearer Tokens ({filteredActors().length})
+                    </caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Actor</th>
+                        <th scope="col">Role</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">Token</th>
+                        <th scope="col">Scopes</th>
+                        <th scope="col">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <For each={filteredActors()}>
+                        {(item) => {
+                          const isSelf = () => props.currentActor?.id === item.id;
+                          const isBusy = () => busyActorId() === item.id;
+                          const confirmingRotate = () => confirmRotateActorId() === item.id;
+                          const confirmingRevoke = () => confirmRevokeActorId() === item.id;
+                          const revokeDisabled = () =>
+                            isBusy() || (isSelf() && props.currentActor?.authSource === "bearer");
+                          onCleanup(() => {
+                            rotateButtonRefs.delete(item.id);
+                            confirmRotateButtonRefs.delete(item.id);
+                            revokeButtonRefs.delete(item.id);
+                            confirmRevokeButtonRefs.delete(item.id);
+                          });
+
+                          return (
+                            <tr>
+                              <th scope="row">
+                                <div class="worker-actor">
+                                  <span class="worker-name">
+                                    {item.displayName}{" "}
+                                    <Show when={isSelf()}>
+                                      <span class="pill pill-ready">You</span>
+                                    </Show>
+                                  </span>
+                                  <span class="worker-meta mono">{item.id}</span>
+                                </div>
+                              </th>
+                              <td>
+                                <span class="pill pill-role mono" data-role={item.role}>
+                                  {item.role}
                                 </span>
-                              ) : null}
-                            </>
-                          ) : (
-                            <span className="worker-meta">No token</span>
-                          )}
-                        </div>
-                      </td>
-                      <td>
-                        <div className="scope-pills">
-                          {item.scopes.map((scope) => (
-                            <span key={scope} className="pill pill-neutral mono">
-                              {scope}
-                            </span>
-                          ))}
-                        </div>
-                      </td>
-                      <td>
-                        {canWriteActors ? (
-                          <div className="inline-actions">
-                            <Button
-                              type="button"
-                              size="sm"
-                              disabled={isBusy}
-                              onClick={() => setDialogState({ mode: "edit", actor: item })}
-                            >
-                              Edit
-                              <span className="visually-hidden"> {item.id}</span>
-                            </Button>
-
-                            {confirmingRotate ? (
-                              <>
-                                <Button
-                                  ref={(el) => {
-                                    if (el) {
-                                      confirmRotateButtonRefs.current.set(item.id, el);
-                                    } else {
-                                      confirmRotateButtonRefs.current.delete(item.id);
-                                    }
-                                  }}
-                                  type="button"
-                                  size="sm"
-                                  variant="primary"
-                                  disabled={isBusy}
-                                  onClick={() => void handleConfirmRotate(item)}
+                              </td>
+                              <td>
+                                <span
+                                  class={item.isActive ? "pill pill-status" : "pill pill-neutral"}
+                                  data-status={item.isActive ? "done" : undefined}
                                 >
-                                  {isBusy ? "Rotating…" : "Confirm Rotate"}
-                                  <span className="visually-hidden"> {item.id}</span>
-                                </Button>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  disabled={isBusy}
-                                  onClick={() => {
-                                    pendingFocusRef.current = {
-                                      actorId: item.id,
-                                      action: "rotate",
-                                    };
-                                    setConfirmRotateActorId(null);
-                                  }}
+                                  {item.isActive ? "Active" : "Inactive"}
+                                </span>
+                              </td>
+                              <td>
+                                <div class="worker-actor">
+                                  <Show
+                                    when={item.hasToken}
+                                    fallback={<span class="worker-meta">No token</span>}
+                                  >
+                                    <span class="mono">
+                                      {item.tokenPrefix
+                                        ? `${item.tokenPrefix}…`
+                                        : "Configured (legacy)"}
+                                    </span>
+                                    <Show when={item.tokenRotatedAt}>
+                                      {(rotatedAt) => (
+                                        <span class="worker-meta">
+                                          Issued{" "}
+                                          <time datetime={rotatedAt()} title={rotatedAt()}>
+                                            {formatTimestamp(rotatedAt())}
+                                          </time>
+                                        </span>
+                                      )}
+                                    </Show>
+                                  </Show>
+                                </div>
+                              </td>
+                              <td>
+                                <div class="scope-pills">
+                                  <For each={item.scopes}>
+                                    {(scope) => <span class="pill pill-neutral mono">{scope}</span>}
+                                  </For>
+                                </div>
+                              </td>
+                              <td>
+                                <Show
+                                  when={canWriteActors()}
+                                  fallback={<span class="field-hint">Read-only</span>}
                                 >
-                                  Cancel
-                                </Button>
-                              </>
-                            ) : (
-                              <Button
-                                ref={(el) => {
-                                  if (el) {
-                                    rotateButtonRefs.current.set(item.id, el);
-                                  } else {
-                                    rotateButtonRefs.current.delete(item.id);
-                                  }
-                                }}
-                                type="button"
-                                size="sm"
-                                disabled={isBusy}
-                                onClick={() => {
-                                  setConfirmRevokeActorId(null);
-                                  pendingFocusRef.current = {
-                                    actorId: item.id,
-                                    action: "confirm_rotate",
-                                  };
-                                  setConfirmRotateActorId(item.id);
-                                }}
-                              >
-                                {item.hasToken ? "Rotate Token" : "Issue Token"}
-                                <span className="visually-hidden"> {item.id}</span>
-                              </Button>
-                            )}
+                                  <div class="inline-actions">
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      disabled={isBusy()}
+                                      onClick={() => setDialogState({ mode: "edit", actor: item })}
+                                    >
+                                      Edit
+                                      <span class="visually-hidden"> {item.id}</span>
+                                    </Button>
 
-                            {item.hasToken ? (
-                              confirmingRevoke ? (
-                                <>
-                                  <Button
-                                    ref={(el) => {
-                                      if (el) {
-                                        confirmRevokeButtonRefs.current.set(item.id, el);
-                                      } else {
-                                        confirmRevokeButtonRefs.current.delete(item.id);
+                                    <Show
+                                      when={confirmingRotate()}
+                                      fallback={
+                                        <Button
+                                          ref={(el) => {
+                                            rotateButtonRefs.set(item.id, el);
+                                          }}
+                                          type="button"
+                                          size="sm"
+                                          disabled={isBusy()}
+                                          onClick={() => {
+                                            setConfirmRevokeActorId(null);
+                                            pendingFocus = {
+                                              actorId: item.id,
+                                              action: "confirm_rotate",
+                                            };
+                                            setConfirmRotateActorId(item.id);
+                                          }}
+                                        >
+                                          {item.hasToken ? "Rotate Token" : "Issue Token"}
+                                          <span class="visually-hidden"> {item.id}</span>
+                                        </Button>
                                       }
-                                    }}
-                                    type="button"
-                                    size="sm"
-                                    variant="danger"
-                                    disabled={revokeDisabled}
-                                    onClick={() => void handleConfirmRevoke(item)}
-                                  >
-                                    {isBusy ? "Revoking…" : "Confirm Revoke"}
-                                    <span className="visually-hidden"> {item.id}</span>
-                                  </Button>
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    disabled={isBusy}
-                                    onClick={() => {
-                                      pendingFocusRef.current = {
-                                        actorId: item.id,
-                                        action: "revoke",
-                                      };
-                                      setConfirmRevokeActorId(null);
-                                    }}
-                                  >
-                                    Cancel
-                                  </Button>
-                                </>
-                              ) : (
-                                <Button
-                                  ref={(el) => {
-                                    if (el) {
-                                      revokeButtonRefs.current.set(item.id, el);
-                                    } else {
-                                      revokeButtonRefs.current.delete(item.id);
-                                    }
-                                  }}
-                                  type="button"
-                                  size="sm"
-                                  variant="danger"
-                                  disabled={revokeDisabled}
-                                  title={
-                                    isSelf && currentActor?.authSource === "bearer"
-                                      ? "Cannot revoke your own active bearer token"
-                                      : undefined
-                                  }
-                                  onClick={() => {
-                                    setConfirmRotateActorId(null);
-                                    pendingFocusRef.current = {
-                                      actorId: item.id,
-                                      action: "confirm_revoke",
-                                    };
-                                    setConfirmRevokeActorId(item.id);
-                                  }}
-                                >
-                                  Revoke Token
-                                  <span className="visually-hidden"> {item.id}</span>
-                                </Button>
-                              )
-                            ) : null}
+                                    >
+                                      <Button
+                                        ref={(el) => {
+                                          confirmRotateButtonRefs.set(item.id, el);
+                                        }}
+                                        type="button"
+                                        size="sm"
+                                        variant="primary"
+                                        disabled={isBusy()}
+                                        onClick={() => void handleConfirmRotate(item)}
+                                      >
+                                        {isBusy() ? "Rotating…" : "Confirm Rotate"}
+                                        <span class="visually-hidden"> {item.id}</span>
+                                      </Button>
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        disabled={isBusy()}
+                                        onClick={() => {
+                                          pendingFocus = { actorId: item.id, action: "rotate" };
+                                          setConfirmRotateActorId(null);
+                                        }}
+                                      >
+                                        Cancel
+                                      </Button>
+                                    </Show>
 
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant={item.isActive ? "default" : "approve"}
-                              disabled={isBusy || isSelf}
-                              title={
-                                isSelf
-                                  ? "Cannot deactivate your own authenticated actor"
-                                  : undefined
-                              }
-                              onClick={() => void handleToggleActive(item)}
-                            >
-                              {item.isActive ? "Deactivate" : "Activate"}
-                              <span className="visually-hidden"> {item.id}</span>
-                            </Button>
-                          </div>
-                        ) : (
-                          <span className="field-hint">Read-only</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </section>
-        )}
+                                    <Show when={item.hasToken}>
+                                      <Show
+                                        when={confirmingRevoke()}
+                                        fallback={
+                                          <Button
+                                            ref={(el) => {
+                                              revokeButtonRefs.set(item.id, el);
+                                            }}
+                                            type="button"
+                                            size="sm"
+                                            variant="danger"
+                                            disabled={revokeDisabled()}
+                                            title={
+                                              isSelf() &&
+                                              props.currentActor?.authSource === "bearer"
+                                                ? "Cannot revoke your own active bearer token"
+                                                : undefined
+                                            }
+                                            onClick={() => {
+                                              setConfirmRotateActorId(null);
+                                              pendingFocus = {
+                                                actorId: item.id,
+                                                action: "confirm_revoke",
+                                              };
+                                              setConfirmRevokeActorId(item.id);
+                                            }}
+                                          >
+                                            Revoke Token
+                                            <span class="visually-hidden"> {item.id}</span>
+                                          </Button>
+                                        }
+                                      >
+                                        <Button
+                                          ref={(el) => {
+                                            confirmRevokeButtonRefs.set(item.id, el);
+                                          }}
+                                          type="button"
+                                          size="sm"
+                                          variant="danger"
+                                          disabled={revokeDisabled()}
+                                          onClick={() => void handleConfirmRevoke(item)}
+                                        >
+                                          {isBusy() ? "Revoking…" : "Confirm Revoke"}
+                                          <span class="visually-hidden"> {item.id}</span>
+                                        </Button>
+                                        <Button
+                                          type="button"
+                                          size="sm"
+                                          disabled={isBusy()}
+                                          onClick={() => {
+                                            pendingFocus = { actorId: item.id, action: "revoke" };
+                                            setConfirmRevokeActorId(null);
+                                          }}
+                                        >
+                                          Cancel
+                                        </Button>
+                                      </Show>
+                                    </Show>
+
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant={item.isActive ? "default" : "approve"}
+                                      disabled={isBusy() || isSelf()}
+                                      title={
+                                        isSelf()
+                                          ? "Cannot deactivate your own authenticated actor"
+                                          : undefined
+                                      }
+                                      onClick={() => void handleToggleActive(item)}
+                                    >
+                                      {item.isActive ? "Deactivate" : "Activate"}
+                                      <span class="visually-hidden"> {item.id}</span>
+                                    </Button>
+                                  </div>
+                                </Show>
+                              </td>
+                            </tr>
+                          );
+                        }}
+                      </For>
+                    </tbody>
+                  </table>
+                </section>
+              </Show>
+            </Show>
+          </Show>
+        </section>
+
+        <ActorTokenDialog
+          open={dialogState() !== null}
+          mode={dialogState()?.mode ?? "create"}
+          initialRole={(() => {
+            const ds = dialogState();
+            return ds?.mode === "create" ? ds.initialRole : undefined;
+          })()}
+          editingActor={(() => {
+            const ds = dialogState();
+            return ds?.mode === "edit" ? ds.actor : null;
+          })()}
+          isSelf={(() => {
+            const ds = dialogState();
+            return (
+              ds?.mode === "edit" &&
+              props.currentActor !== null &&
+              ds.actor.id === props.currentActor.id
+            );
+          })()}
+          onClose={() => setDialogState(null)}
+          onCreated={handleCreated}
+          onUpdated={handleUpdated}
+        />
+
+        <TokenRevealDialog
+          open={revealedToken() !== null}
+          revealed={revealedToken()}
+          projectKey={props.projectKey}
+          onClose={() => setRevealedToken(null)}
+        />
       </section>
-
-      <ActorTokenDialog
-        open={dialogState !== null}
-        mode={dialogState?.mode ?? "create"}
-        initialRole={dialogState?.mode === "create" ? dialogState.initialRole : undefined}
-        editingActor={dialogState?.mode === "edit" ? dialogState.actor : null}
-        isSelf={
-          dialogState?.mode === "edit" &&
-          currentActor !== null &&
-          dialogState.actor.id === currentActor.id
-        }
-        onClose={() => setDialogState(null)}
-        onCreated={handleCreated}
-        onUpdated={handleUpdated}
-      />
-
-      <TokenRevealDialog
-        open={revealedToken !== null}
-        revealed={revealedToken}
-        projectKey={projectKey}
-        onClose={() => setRevealedToken(null)}
-      />
-    </section>
+    </Show>
   );
 }

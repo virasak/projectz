@@ -1,4 +1,4 @@
-import { assertEvent, assign, emit, fromPromise, setup, type SnapshotFrom } from "xstate";
+import { assertEvent, createAsyncLogic, type SnapshotFrom, setup, types } from "xstate";
 import {
   ApiError,
   decideApprovalGate,
@@ -6,8 +6,8 @@ import {
   fetchWorkItemDetail,
   resetQuarantine,
   resumeFromExternal,
-  updateWorkItem,
   type UpdateWorkItemPayload,
+  updateWorkItem,
   type VerificationPacket,
   type WorkItemBudget,
   type WorkItemDetail,
@@ -52,6 +52,16 @@ export type TicketPageEmittedEvent =
   | { type: "MUTATED"; message: string }
   | { type: "NOTIFY_ERROR"; title: string; description: string };
 
+type EventSchema<TType extends TicketPageEvent["type"]> = Omit<
+  Extract<TicketPageEvent, { type: TType }>,
+  "type"
+>;
+
+type EmittedSchema<TType extends TicketPageEmittedEvent["type"]> = Omit<
+  Extract<TicketPageEmittedEvent, { type: TType }>,
+  "type"
+>;
+
 function getErrorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
@@ -80,15 +90,58 @@ function isSameTicketTarget(context: TicketPageContext, idOrKey: string): boolea
   );
 }
 
+function loadTargetPatch(context: TicketPageContext, idOrKey: string): Partial<TicketPageContext> {
+  const changed = idOrKey !== context.idOrKey;
+  return {
+    idOrKey,
+    detail: changed ? null : context.detail,
+    packetEntry: changed ? null : context.packetEntry,
+    error: null,
+    decisionNote: changed ? "" : context.decisionNote,
+  };
+}
+
+function refreshTargetPatch(
+  context: TicketPageContext,
+  idOrKey: string
+): Partial<TicketPageContext> {
+  const sameItem = isSameTicketTarget(context, idOrKey);
+  return {
+    idOrKey,
+    detail: sameItem ? context.detail : null,
+    packetEntry: sameItem ? context.packetEntry : null,
+    error: null,
+  };
+}
+
 const ticketPageSetup = setup({
-  types: {
-    context: {} as TicketPageContext,
-    events: {} as TicketPageEvent,
-    emitted: {} as TicketPageEmittedEvent,
+  schemas: {
+    context: types<TicketPageContext>(),
+    events: {
+      LOAD: types<EventSchema<"LOAD">>(),
+      REFRESH: types<EventSchema<"REFRESH">>(),
+      SET_DECISION_NOTE: types<EventSchema<"SET_DECISION_NOTE">>(),
+      SET_MAX_TURNS: types<EventSchema<"SET_MAX_TURNS">>(),
+      SET_MAX_COST: types<EventSchema<"SET_MAX_COST">>(),
+      SAVE_CONTENT: types<EventSchema<"SAVE_CONTENT">>(),
+      SAVE_METADATA: types<EventSchema<"SAVE_METADATA">>(),
+      DECIDE_GATE: types<EventSchema<"DECIDE_GATE">>(),
+      RESET_QUARANTINE: types<void>(),
+      RESUME_EXTERNAL: types<void>(),
+    },
+    emitted: {
+      LOADED: types<EmittedSchema<"LOADED">>(),
+      MUTATED: types<EmittedSchema<"MUTATED">>(),
+      NOTIFY_ERROR: types<EmittedSchema<"NOTIFY_ERROR">>(),
+    },
   },
   actors: {
-    fetchTicketBundle: fromPromise(
-      async ({ input }: { input: { idOrKey: string } }): Promise<TicketBundleOutput> => {
+    fetchTicketBundle: createAsyncLogic({
+      schemas: {
+        input: types<{ idOrKey: string }>(),
+        output: types<TicketBundleOutput>(),
+      },
+      run: async ({ input }): Promise<TicketBundleOutput> => {
         const detail = await fetchWorkItemDetail(input.idOrKey);
         const packetKey =
           detail.pullRequests.find((pr) => pr.verificationR2Key)?.verificationR2Key ??
@@ -115,58 +168,40 @@ const ticketPageSetup = setup({
             },
           };
         }
-      }
-    ),
-    updateWorkItem: fromPromise(
-      async ({
-        input,
-      }: {
-        input: { workItemId: string; patch: UpdateWorkItemPayload };
-      }): Promise<WorkItemRecord> => updateWorkItem(input.workItemId, input.patch)
-    ),
-    decideGate: fromPromise(
-      async ({
-        input,
-      }: {
-        input: { gateId: string; decision: "approved" | "rejected"; decisionNote: string };
-      }): Promise<{ decision: "approved" | "rejected" }> => {
+      },
+    }),
+    updateWorkItem: createAsyncLogic({
+      schemas: {
+        input: types<{ workItemId: string; patch: UpdateWorkItemPayload }>(),
+        output: types<WorkItemRecord>(),
+      },
+      run: async ({ input }): Promise<WorkItemRecord> =>
+        updateWorkItem(input.workItemId, input.patch),
+    }),
+    decideGate: createAsyncLogic({
+      schemas: {
+        input: types<{ gateId: string; decision: "approved" | "rejected"; decisionNote: string }>(),
+        output: types<{ decision: "approved" | "rejected" }>(),
+      },
+      run: async ({ input }): Promise<{ decision: "approved" | "rejected" }> => {
         await decideApprovalGate(input.gateId, input.decision, input.decisionNote);
         return { decision: input.decision };
-      }
-    ),
-    resetQuarantine: fromPromise(
-      async ({
-        input,
-      }: {
-        input: { workItemId: string; budgetOverride?: Partial<WorkItemBudget> };
-      }): Promise<unknown> => resetQuarantine(input.workItemId, input.budgetOverride)
-    ),
-    resumeExternal: fromPromise(
-      async ({ input }: { input: { workItemId: string } }): Promise<unknown> =>
-        resumeFromExternal(input.workItemId)
-    ),
-  },
-  actions: {
-    assignLoadTarget: assign(({ context, event }) => {
-      assertEvent(event, "LOAD");
-      const changed = event.idOrKey !== context.idOrKey;
-      return {
-        idOrKey: event.idOrKey,
-        detail: changed ? null : context.detail,
-        packetEntry: changed ? null : context.packetEntry,
-        error: null,
-        decisionNote: changed ? "" : context.decisionNote,
-      };
+      },
     }),
-    assignRefreshTarget: assign(({ context, event }) => {
-      assertEvent(event, "REFRESH");
-      const sameItem = isSameTicketTarget(context, event.idOrKey);
-      return {
-        idOrKey: event.idOrKey,
-        detail: sameItem ? context.detail : null,
-        packetEntry: sameItem ? context.packetEntry : null,
-        error: null,
-      };
+    resetQuarantine: createAsyncLogic({
+      schemas: {
+        input: types<{ workItemId: string; budgetOverride?: Partial<WorkItemBudget> }>(),
+        output: types<unknown>(),
+      },
+      run: async ({ input }): Promise<unknown> =>
+        resetQuarantine(input.workItemId, input.budgetOverride),
+    }),
+    resumeExternal: createAsyncLogic({
+      schemas: {
+        input: types<{ workItemId: string }>(),
+        output: types<unknown>(),
+      },
+      run: async ({ input }): Promise<unknown> => resumeFromExternal(input.workItemId),
     }),
   },
 });
@@ -184,36 +219,37 @@ export const ticketPageMachine = ticketPageSetup.createMachine({
     maxCostInput: "",
   },
   on: {
-    LOAD: {
-      guard: ({ context, event }) =>
-        event.idOrKey.trim().length > 0 && event.idOrKey !== context.idOrKey,
-      target: ".loading",
-      reenter: true,
-      actions: "assignLoadTarget",
+    LOAD: ({ context, event }) => {
+      if (event.idOrKey.trim().length === 0 || event.idOrKey === context.idOrKey) {
+        return;
+      }
+      return {
+        target: ".loading",
+        reenter: true,
+        context: loadTargetPatch(context, event.idOrKey),
+      };
     },
-    SET_DECISION_NOTE: {
-      actions: assign({
-        decisionNote: ({ event }) => event.value,
-      }),
-    },
-    SET_MAX_TURNS: {
-      actions: assign({
-        maxTurnsInput: ({ event }) => event.value,
-      }),
-    },
-    SET_MAX_COST: {
-      actions: assign({
-        maxCostInput: ({ event }) => event.value,
-      }),
-    },
+    SET_DECISION_NOTE: ({ event }) => ({
+      context: { decisionNote: event.value },
+    }),
+    SET_MAX_TURNS: ({ event }) => ({
+      context: { maxTurnsInput: event.value },
+    }),
+    SET_MAX_COST: ({ event }) => ({
+      context: { maxCostInput: event.value },
+    }),
   },
   states: {
     idle: {
       on: {
-        LOAD: {
-          guard: ({ event }) => event.idOrKey.trim().length > 0,
-          target: "loading",
-          actions: "assignLoadTarget",
+        LOAD: ({ context, event }) => {
+          if (event.idOrKey.trim().length === 0) {
+            return;
+          }
+          return {
+            target: "loading",
+            context: loadTargetPatch(context, event.idOrKey),
+          };
         },
       },
     },
@@ -223,123 +259,146 @@ export const ticketPageMachine = ticketPageSetup.createMachine({
         input: ({ context }) => ({
           idOrKey: context.idOrKey ?? "",
         }),
-        onDone: {
-          target: "ready",
-          actions: [
-            assign(({ event }) => {
-              const loaded = event.output.detail;
-              return {
-                detail: loaded,
-                packetEntry: event.output.packetEntry,
-                error: null,
-                maxTurnsInput: String(
-                  Math.max(loaded.workItem.budget.maxAgentTurns * 2, loaded.workItem.turnsUsed + 40)
-                ),
-                maxCostInput: Math.max(
-                  loaded.workItem.budget.maxCostUsd * 2,
-                  loaded.workItem.costUsdUsed + 3
-                ).toFixed(2),
-              };
-            }),
-            emit(({ event }) => ({
-              type: "LOADED" as const,
-              detail: event.output.detail,
-            })),
-          ],
+        onDone: ({ event }, enq) => {
+          const loaded = event.output.detail;
+          enq.emit({
+            type: "LOADED",
+            detail: loaded,
+          });
+          return {
+            target: "ready",
+            context: {
+              detail: loaded,
+              packetEntry: event.output.packetEntry,
+              error: null,
+              maxTurnsInput: String(
+                Math.max(loaded.workItem.budget.maxAgentTurns * 2, loaded.workItem.turnsUsed + 40)
+              ),
+              maxCostInput: Math.max(
+                loaded.workItem.budget.maxCostUsd * 2,
+                loaded.workItem.costUsdUsed + 3
+              ).toFixed(2),
+            },
+          };
         },
-        onError: [
-          {
-            guard: ({ event }) => event.error instanceof ApiError && event.error.status === 404,
-            target: "notFound",
-            actions: assign({
-              detail: null,
-              packetEntry: null,
-              error: ({ event }) => getErrorMessage(event.error, "Work item not found"),
-            }),
-          },
-          {
+        onError: ({ event }, enq) => {
+          if (event.error instanceof ApiError && event.error.status === 404) {
+            return {
+              target: "notFound",
+              context: {
+                detail: null,
+                packetEntry: null,
+                error: getErrorMessage(event.error, "Work item not found"),
+              },
+            };
+          }
+          const description = getErrorMessage(event.error, "Failed to load work item details");
+          enq.emit({
+            type: "NOTIFY_ERROR",
+            title: "Failed to load work item",
+            description,
+          });
+          return {
             target: "error",
-            actions: [
-              assign({
-                error: ({ event }) =>
-                  getErrorMessage(event.error, "Failed to load work item details"),
-              }),
-              emit(({ event }) => ({
-                type: "NOTIFY_ERROR" as const,
-                title: "Failed to load work item",
-                description: getErrorMessage(event.error, "Failed to load work item details"),
-              })),
-            ],
-          },
-        ],
+            context: { error: description },
+          };
+        },
       },
       on: {
-        REFRESH: {
-          guard: ({ event }) => event.idOrKey.trim().length > 0,
-          target: "loading",
-          reenter: true,
-          actions: "assignRefreshTarget",
+        REFRESH: ({ context, event }) => {
+          if (event.idOrKey.trim().length === 0) {
+            return;
+          }
+          return {
+            target: "loading",
+            reenter: true,
+            context: refreshTargetPatch(context, event.idOrKey),
+          };
         },
       },
     },
     ready: {
       on: {
-        REFRESH: {
-          guard: ({ event }) => event.idOrKey.trim().length > 0,
-          target: "loading",
-          actions: "assignRefreshTarget",
+        REFRESH: ({ context, event }) => {
+          if (event.idOrKey.trim().length === 0) {
+            return;
+          }
+          return {
+            target: "loading",
+            context: refreshTargetPatch(context, event.idOrKey),
+          };
         },
-        SAVE_CONTENT: {
-          guard: ({ context }) => context.detail !== null,
-          target: "savingContent",
-          actions: assign({ error: null }),
+        SAVE_CONTENT: ({ context }) => {
+          if (context.detail === null) {
+            return;
+          }
+          return { target: "savingContent", context: { error: null } };
         },
-        SAVE_METADATA: {
-          guard: ({ context }) => context.detail !== null,
-          target: "savingMetadata",
-          actions: assign({ error: null }),
+        SAVE_METADATA: ({ context }) => {
+          if (context.detail === null) {
+            return;
+          }
+          return { target: "savingMetadata", context: { error: null } };
         },
         DECIDE_GATE: {
           target: "submittingGateDecision",
-          actions: assign({ error: null }),
+          context: { error: null },
         },
-        RESET_QUARANTINE: {
-          guard: ({ context }) => context.detail !== null,
-          target: "resettingQuarantine",
-          actions: assign({ error: null }),
+        RESET_QUARANTINE: ({ context }) => {
+          if (context.detail === null) {
+            return;
+          }
+          return { target: "resettingQuarantine", context: { error: null } };
         },
-        RESUME_EXTERNAL: {
-          guard: ({ context }) => context.detail !== null,
-          target: "resumingExternal",
-          actions: assign({ error: null }),
+        RESUME_EXTERNAL: ({ context }) => {
+          if (context.detail === null) {
+            return;
+          }
+          return { target: "resumingExternal", context: { error: null } };
         },
       },
     },
     notFound: {
       on: {
-        LOAD: {
-          guard: ({ event }) => event.idOrKey.trim().length > 0,
-          target: "loading",
-          actions: "assignLoadTarget",
+        LOAD: ({ context, event }) => {
+          if (event.idOrKey.trim().length === 0) {
+            return;
+          }
+          return {
+            target: "loading",
+            context: loadTargetPatch(context, event.idOrKey),
+          };
         },
-        REFRESH: {
-          guard: ({ event }) => event.idOrKey.trim().length > 0,
-          target: "loading",
-          actions: "assignRefreshTarget",
+        REFRESH: ({ context, event }) => {
+          if (event.idOrKey.trim().length === 0) {
+            return;
+          }
+          return {
+            target: "loading",
+            context: refreshTargetPatch(context, event.idOrKey),
+          };
         },
       },
     },
     error: {
       on: {
-        LOAD: {
-          guard: ({ event }) => event.idOrKey.trim().length > 0,
-          target: "loading",
-          actions: "assignLoadTarget",
+        LOAD: ({ context, event }) => {
+          if (event.idOrKey.trim().length === 0) {
+            return;
+          }
+          return {
+            target: "loading",
+            context: loadTargetPatch(context, event.idOrKey),
+          };
         },
-        REFRESH: {
-          guard: ({ event }) => event.idOrKey.trim().length > 0,
-          target: "loading",
-          actions: "assignRefreshTarget",
+        REFRESH: ({ context, event }) => {
+          if (event.idOrKey.trim().length === 0) {
+            return;
+          }
+          return {
+            target: "loading",
+            context: refreshTargetPatch(context, event.idOrKey),
+          };
         },
       },
     },
@@ -357,25 +416,24 @@ export const ticketPageMachine = ticketPageSetup.createMachine({
             },
           };
         },
-        onDone: {
-          target: "loading",
-          actions: emit(({ context, event }) => ({
-            type: "MUTATED" as const,
+        onDone: ({ context, event }, enq) => {
+          enq.emit({
+            type: "MUTATED",
             message: `Saved ${event.output?.itemKey ?? context.detail?.workItem.itemKey ?? "work item"}`,
-          })),
+          });
+          return { target: "loading" };
         },
-        onError: {
-          target: "ready",
-          actions: [
-            assign({
-              error: ({ event }) => getErrorMessage(event.error, "Failed to save ticket content"),
-            }),
-            emit(({ event }) => ({
-              type: "NOTIFY_ERROR" as const,
-              title: "Save failed",
-              description: getErrorMessage(event.error, "Failed to save ticket content"),
-            })),
-          ],
+        onError: ({ event }, enq) => {
+          const description = getErrorMessage(event.error, "Failed to save ticket content");
+          enq.emit({
+            type: "NOTIFY_ERROR",
+            title: "Save failed",
+            description,
+          });
+          return {
+            target: "ready",
+            context: { error: description },
+          };
         },
       },
     },
@@ -389,26 +447,24 @@ export const ticketPageMachine = ticketPageSetup.createMachine({
             patch: event.patch,
           };
         },
-        onDone: {
-          target: "loading",
-          actions: emit(({ context, event }) => ({
-            type: "MUTATED" as const,
+        onDone: ({ context, event }, enq) => {
+          enq.emit({
+            type: "MUTATED",
             message: `Updated ${event.output?.itemKey ?? context.detail?.workItem.itemKey ?? "work item"}`,
-          })),
+          });
+          return { target: "loading" };
         },
-        onError: {
-          target: "ready",
-          actions: [
-            assign({
-              error: ({ event }) =>
-                getErrorMessage(event.error, "Failed to update ticket metadata"),
-            }),
-            emit(({ event }) => ({
-              type: "NOTIFY_ERROR" as const,
-              title: "Update failed",
-              description: getErrorMessage(event.error, "Failed to update ticket metadata"),
-            })),
-          ],
+        onError: ({ event }, enq) => {
+          const description = getErrorMessage(event.error, "Failed to update ticket metadata");
+          enq.emit({
+            type: "NOTIFY_ERROR",
+            title: "Update failed",
+            description,
+          });
+          return {
+            target: "ready",
+            context: { error: description },
+          };
         },
       },
     },
@@ -423,31 +479,30 @@ export const ticketPageMachine = ticketPageSetup.createMachine({
             decisionNote: context.decisionNote,
           };
         },
-        onDone: {
-          target: "loading",
-          actions: [
-            assign({ decisionNote: "" }),
-            emit(({ context, event }) => ({
-              type: "MUTATED" as const,
-              message:
-                event.output.decision === "approved"
-                  ? `Approved gate on ${context.detail?.workItem.itemKey ?? "work item"}`
-                  : `Requested changes on ${context.detail?.workItem.itemKey ?? "work item"}`,
-            })),
-          ],
+        onDone: ({ context, event }, enq) => {
+          enq.emit({
+            type: "MUTATED",
+            message:
+              event.output.decision === "approved"
+                ? `Approved gate on ${context.detail?.workItem.itemKey ?? "work item"}`
+                : `Requested changes on ${context.detail?.workItem.itemKey ?? "work item"}`,
+          });
+          return {
+            target: "loading",
+            context: { decisionNote: "" },
+          };
         },
-        onError: {
-          target: "ready",
-          actions: [
-            assign({
-              error: ({ event }) => getErrorMessage(event.error, "Failed to decide approval gate"),
-            }),
-            emit(({ event }) => ({
-              type: "NOTIFY_ERROR" as const,
-              title: "Gate decision failed",
-              description: getErrorMessage(event.error, "Failed to decide approval gate"),
-            })),
-          ],
+        onError: ({ event }, enq) => {
+          const description = getErrorMessage(event.error, "Failed to decide approval gate");
+          enq.emit({
+            type: "NOTIFY_ERROR",
+            title: "Gate decision failed",
+            description,
+          });
+          return {
+            target: "ready",
+            context: { error: description },
+          };
         },
       },
     },
@@ -458,25 +513,24 @@ export const ticketPageMachine = ticketPageSetup.createMachine({
           workItemId: context.detail?.workItem.id ?? context.idOrKey ?? "",
           budgetOverride: buildResetBudgetOverride(context.maxTurnsInput, context.maxCostInput),
         }),
-        onDone: {
-          target: "loading",
-          actions: emit(({ context }) => ({
-            type: "MUTATED" as const,
+        onDone: ({ context }, enq) => {
+          enq.emit({
+            type: "MUTATED",
             message: `Reset quarantine budget for ${context.detail?.workItem.itemKey ?? "work item"}`,
-          })),
+          });
+          return { target: "loading" };
         },
-        onError: {
-          target: "ready",
-          actions: [
-            assign({
-              error: ({ event }) => getErrorMessage(event.error, "Failed to reset quarantine"),
-            }),
-            emit(({ event }) => ({
-              type: "NOTIFY_ERROR" as const,
-              title: "Reset quarantine failed",
-              description: getErrorMessage(event.error, "Failed to reset quarantine"),
-            })),
-          ],
+        onError: ({ event }, enq) => {
+          const description = getErrorMessage(event.error, "Failed to reset quarantine");
+          enq.emit({
+            type: "NOTIFY_ERROR",
+            title: "Reset quarantine failed",
+            description,
+          });
+          return {
+            target: "ready",
+            context: { error: description },
+          };
         },
       },
     },
@@ -486,29 +540,27 @@ export const ticketPageMachine = ticketPageSetup.createMachine({
         input: ({ context }) => ({
           workItemId: context.detail?.workItem.id ?? context.idOrKey ?? "",
         }),
-        onDone: {
-          target: "loading",
-          actions: emit(({ context }) => ({
-            type: "MUTATED" as const,
+        onDone: ({ context }, enq) => {
+          enq.emit({
+            type: "MUTATED",
             message: `Resumed ${context.detail?.workItem.itemKey ?? "work item"} to ready`,
-          })),
+          });
+          return { target: "loading" };
         },
-        onError: {
-          target: "ready",
-          actions: [
-            assign({
-              error: ({ event }) =>
-                getErrorMessage(event.error, "Failed to resume work item from external wait"),
-            }),
-            emit(({ event }) => ({
-              type: "NOTIFY_ERROR" as const,
-              title: "Resume failed",
-              description: getErrorMessage(
-                event.error,
-                "Failed to resume work item from external wait"
-              ),
-            })),
-          ],
+        onError: ({ event }, enq) => {
+          const description = getErrorMessage(
+            event.error,
+            "Failed to resume work item from external wait"
+          );
+          enq.emit({
+            type: "NOTIFY_ERROR",
+            title: "Resume failed",
+            description,
+          });
+          return {
+            target: "ready",
+            context: { error: description },
+          };
         },
       },
     },

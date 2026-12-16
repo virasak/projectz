@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { createMemo, createUniqueId, For, Show } from "solid-js";
 import type {
   ActorRole,
   ProjectTelemetry,
@@ -42,136 +42,156 @@ function formatTimestamp(iso: string): string {
   }).format(ms);
 }
 
-export function TelemetryView({
-  telemetry,
-  fallbackItems,
-  workerClients = null,
-  projectKey = null,
-  onSelectWorkItem,
-}: TelemetryViewProps) {
-  const headingId = useId();
-  const workersHeadingId = useId();
-  const rolesCaptionId = useId();
-  const budgetCaptionId = useId();
+export function TelemetryView(props: TelemetryViewProps) {
+  const headingId = createUniqueId();
+  const workersHeadingId = createUniqueId();
+  const rolesCaptionId = createUniqueId();
+  const budgetCaptionId = createUniqueId();
 
-  const items = telemetry.items ?? fallbackItems;
-  const doneCount = telemetry.countsByStatus.done;
-  const quarantinedCount = telemetry.countsByStatus.quarantined;
-  const canceledCount = telemetry.countsByStatus.canceled;
-  const settledCount = doneCount + quarantinedCount + canceledCount;
+  const stats = createMemo(() => {
+    const telemetry = props.telemetry;
+    const items = telemetry.items ?? props.fallbackItems;
+    const doneCount = telemetry.countsByStatus.done;
+    const quarantinedCount = telemetry.countsByStatus.quarantined;
+    const canceledCount = telemetry.countsByStatus.canceled;
+    const settledCount = doneCount + quarantinedCount + canceledCount;
 
-  const passRate = settledCount > 0 ? `${((doneCount / settledCount) * 100).toFixed(1)}%` : "N/A";
-  const avgFixRounds =
-    telemetry.totalWorkItems > 0
-      ? (telemetry.totals.fixRoundsUsed / telemetry.totalWorkItems).toFixed(2)
-      : "0.00";
-  const quarantineRate =
-    telemetry.totalWorkItems > 0
-      ? `${((quarantinedCount / telemetry.totalWorkItems) * 100).toFixed(1)}%`
-      : "0.0%";
+    const passRate = settledCount > 0 ? `${((doneCount / settledCount) * 100).toFixed(1)}%` : "N/A";
+    const avgFixRounds =
+      telemetry.totalWorkItems > 0
+        ? (telemetry.totals.fixRoundsUsed / telemetry.totalWorkItems).toFixed(2)
+        : "0.00";
+    const quarantineRate =
+      telemetry.totalWorkItems > 0
+        ? `${((quarantinedCount / telemetry.totalWorkItems) * 100).toFixed(1)}%`
+        : "0.0%";
 
-  const roleRows = telemetry.actorRoleBreakdown ?? [];
+    const roleRows = telemetry.actorRoleBreakdown ?? [];
 
-  const connectedCount = workerClients?.connectedCount ?? 0;
-  const idleCount = workerClients?.idleCount ?? 0;
-  const busyCount = workerClients?.busyCount ?? 0;
-  const drainingCount = workerClients?.drainingCount ?? 0;
-  const workers = workerClients?.workers ?? [];
-  const connectedWorkersList = workers.filter((w) => w.connected);
-  const builderCount = connectedWorkersList.filter((w) => w.role === "builder").length;
-  const reviewerCount = connectedWorkersList.filter((w) => w.role === "reviewer").length;
-  const resolvedProjectKey = projectKey ?? "<PROJECT_KEY>";
-  const connectCommand = `npm run worker -- --url <origin> --project ${resolvedProjectKey} --token <BUILDER_TOKEN>`;
-  const reviewerConnectCommand = `npm run reviewer -- --url <origin> --project ${resolvedProjectKey} --token <REVIEWER_TOKEN> --focus code`;
+    const connectedCount = props.workerClients?.connectedCount ?? 0;
+    const idleCount = props.workerClients?.idleCount ?? 0;
+    const busyCount = props.workerClients?.busyCount ?? 0;
+    const drainingCount = props.workerClients?.drainingCount ?? 0;
+    const workers = props.workerClients?.workers ?? [];
+    const connectedWorkersList = workers.filter((w) => w.connected);
+    const builderCount = connectedWorkersList.filter((w) => w.role === "builder").length;
+    const reviewerCount = connectedWorkersList.filter((w) => w.role === "reviewer").length;
+    const resolvedProjectKey = props.projectKey ?? "<PROJECT_KEY>";
+
+    return {
+      items,
+      doneCount,
+      quarantinedCount,
+      passRate,
+      avgFixRounds,
+      quarantineRate,
+      roleRows,
+      connectedCount,
+      idleCount,
+      busyCount,
+      drainingCount,
+      workers,
+      builderCount,
+      reviewerCount,
+      connectCommand: `npm run worker -- --url <origin> --project ${resolvedProjectKey} --token <BUILDER_TOKEN>`,
+      reviewerConnectCommand: `npm run reviewer -- --url <origin> --project ${resolvedProjectKey} --token <REVIEWER_TOKEN> --focus code`,
+    };
+  });
 
   return (
     <section aria-labelledby={headingId}>
-      <div className="page-header">
+      <div class="page-header">
         <div>
           <h1 id={headingId}>Agent Telemetry &amp; Budget Dashboard</h1>
-          <p className="page-subtitle">
-            {telemetry.totalWorkItems} total work items · {telemetry.activeLeases} active lease(s) ·{" "}
-            {telemetry.pendingApprovals} pending gate(s) · {telemetry.openPullRequests} open PR(s)
+          <p class="page-subtitle">
+            {props.telemetry.totalWorkItems} total work items · {props.telemetry.activeLeases}{" "}
+            active lease(s) · {props.telemetry.pendingApprovals} pending gate(s) ·{" "}
+            {props.telemetry.openPullRequests} open PR(s)
           </p>
         </div>
       </div>
 
-      <div className="kpi-grid">
-        <div className="kpi-card">
-          <div className="kpi-label">Pass Rate</div>
-          <div className="kpi-value tabular">{passRate}</div>
-          <div className="kpi-sub">
-            {doneCount} done · {quarantinedCount} quarantined
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">Pass Rate</div>
+          <div class="kpi-value tabular">{stats().passRate}</div>
+          <div class="kpi-sub">
+            {stats().doneCount} done · {stats().quarantinedCount} quarantined
           </div>
         </div>
 
-        <div className="kpi-card">
-          <div className="kpi-label">Avg Fix Rounds</div>
-          <div className="kpi-value tabular">{avgFixRounds}</div>
-          <div className="kpi-sub">{telemetry.totals.fixRoundsUsed} total fix round(s)</div>
+        <div class="kpi-card">
+          <div class="kpi-label">Avg Fix Rounds</div>
+          <div class="kpi-value tabular">{stats().avgFixRounds}</div>
+          <div class="kpi-sub">{props.telemetry.totals.fixRoundsUsed} total fix round(s)</div>
         </div>
 
-        <div className="kpi-card">
-          <div className="kpi-label">Quarantine Rate</div>
-          <div className="kpi-value tabular">{quarantineRate}</div>
-          <div className="kpi-sub">
-            {quarantinedCount} of {telemetry.totalWorkItems} work item(s)
+        <div class="kpi-card">
+          <div class="kpi-label">Quarantine Rate</div>
+          <div class="kpi-value tabular">{stats().quarantineRate}</div>
+          <div class="kpi-sub">
+            {stats().quarantinedCount} of {props.telemetry.totalWorkItems} work item(s)
           </div>
         </div>
 
-        <div className="kpi-card">
-          <div className="kpi-label">Total Spend &amp; Turns</div>
-          <div className="kpi-value tabular">${telemetry.totals.costUsdUsed.toFixed(2)}</div>
-          <div className="kpi-sub tabular">
-            {telemetry.totals.turnsUsed} turns · {telemetry.totals.attemptsUsed} lease attempt(s)
+        <div class="kpi-card">
+          <div class="kpi-label">Total Spend &amp; Turns</div>
+          <div class="kpi-value tabular">${props.telemetry.totals.costUsdUsed.toFixed(2)}</div>
+          <div class="kpi-sub tabular">
+            {props.telemetry.totals.turnsUsed} turns · {props.telemetry.totals.attemptsUsed} lease
+            attempt(s)
           </div>
         </div>
 
-        <div className="kpi-card">
-          <div className="kpi-label">Connected Workers</div>
-          <div className="kpi-value tabular">{connectedCount}</div>
-          <div className="kpi-sub tabular">
-            {idleCount} idle · {busyCount} busy · {drainingCount} draining · {builderCount} builder
-            · {reviewerCount} reviewer
+        <div class="kpi-card">
+          <div class="kpi-label">Connected Workers</div>
+          <div class="kpi-value tabular">{stats().connectedCount}</div>
+          <div class="kpi-sub tabular">
+            {stats().idleCount} idle · {stats().busyCount} busy · {stats().drainingCount} draining ·{" "}
+            {stats().builderCount} builder · {stats().reviewerCount} reviewer
           </div>
         </div>
       </div>
 
-      <div className="telemetry-stack">
-        <div className="section-card workers-section">
-          <div className="workers-section-header">
+      <div class="telemetry-stack">
+        <div class="section-card workers-section">
+          <div class="workers-section-header">
             <div>
               <h2 id={workersHeadingId}>Connected Worker Clients</h2>
-              <p className="page-subtitle tabular">
-                {connectedCount} connected ({idleCount} idle · {busyCount} busy · {drainingCount}{" "}
-                draining) · {builderCount} builder · {reviewerCount} reviewer
+              <p class="page-subtitle tabular">
+                {stats().connectedCount} connected ({stats().idleCount} idle · {stats().busyCount}{" "}
+                busy · {stats().drainingCount} draining) · {stats().builderCount} builder ·{" "}
+                {stats().reviewerCount} reviewer
               </p>
             </div>
           </div>
 
-          {workers.length === 0 ? (
-            <div className="workers-empty-hint">
-              <p className="workers-empty-title">
-                No worker clients are registered for this project yet.
-              </p>
-              <p className="field-hint">
-                Connect a local or remote builder daemon to execute ready tickets:
-              </p>
-              <pre className="workers-cli-command mono">
-                <code>{connectCommand}</code>
-              </pre>
-              <p className="field-hint">
-                Connect a reviewer daemon to evaluate submitted work items:
-              </p>
-              <pre className="workers-cli-command mono">
-                <code>{reviewerConnectCommand}</code>
-              </pre>
-            </div>
-          ) : (
-            <section tabIndex={0} aria-labelledby={workersHeadingId} className="table-wrapper">
-              <table className="workers-table">
-                <caption className="visually-hidden">
-                  Connected Worker Clients ({workers.length})
+          <Show
+            when={stats().workers.length > 0}
+            fallback={
+              <div class="workers-empty-hint">
+                <p class="workers-empty-title">
+                  No worker clients are registered for this project yet.
+                </p>
+                <p class="field-hint">
+                  Connect a local or remote builder daemon to execute ready tickets:
+                </p>
+                <pre class="workers-cli-command mono">
+                  <code>{stats().connectCommand}</code>
+                </pre>
+                <p class="field-hint">
+                  Connect a reviewer daemon to evaluate submitted work items:
+                </p>
+                <pre class="workers-cli-command mono">
+                  <code>{stats().reviewerConnectCommand}</code>
+                </pre>
+              </div>
+            }
+          >
+            <section tabindex={0} aria-labelledby={workersHeadingId} class="table-wrapper">
+              <table class="workers-table">
+                <caption class="visually-hidden">
+                  Connected Worker Clients ({stats().workers.length})
                 </caption>
                 <thead>
                   <tr>
@@ -185,98 +205,96 @@ export function TelemetryView({
                   </tr>
                 </thead>
                 <tbody>
-                  {workers.map((worker) => (
-                    <tr key={worker.clientId}>
-                      <th scope="row">
-                        <div className="worker-identity">
-                          <span className="worker-name">{worker.clientName}</span>
-                          <span className="worker-meta mono">
-                            {worker.hostname}
-                            {worker.version ? ` · v${worker.version}` : ""}
-                          </span>
-                        </div>
-                      </th>
-                      <td>
-                        <span
-                          className="pill pill-worker-status"
-                          data-worker-status={worker.status}
-                        >
-                          {WORKER_STATUS_LABELS[worker.status]}
-                        </span>
-                      </td>
-                      <td>
-                        <div className="worker-actor">
-                          <span>{worker.actorDisplayName}</span>
-                          <span className="worker-meta mono">{worker.actorId}</span>
-                        </div>
-                      </td>
-                      <td>
-                        <div className="worker-runtime">
-                          <span
-                            className="pill pill-worker-role mono"
-                            data-worker-role={worker.role}
-                          >
-                            {worker.role}
-                          </span>
-                          {worker.role === "reviewer" ? (
-                            <span className="pill pill-neutral mono">
-                              {worker.reviewFocus ?? "code"}
+                  <For each={stats().workers}>
+                    {(worker) => (
+                      <tr>
+                        <th scope="row">
+                          <div class="worker-identity">
+                            <span class="worker-name">{worker.clientName}</span>
+                            <span class="worker-meta mono">
+                              {worker.hostname}
+                              {worker.version ? ` · v${worker.version}` : ""}
                             </span>
-                          ) : null}
-                          {worker.isAdvisory ? (
-                            <span className="pill pill-advisory">advisory</span>
-                          ) : null}
-                          <span className="pill pill-neutral mono">{worker.runtime}</span>
-                          <span className="pill pill-lane">{worker.lane ?? "all lanes"}</span>
-                        </div>
-                      </td>
-                      <td>
-                        <div className="worker-jobs-cell">
-                          <span className="mono tabular">
-                            {worker.activeJobs.length} / {worker.maxConcurrency}
+                          </div>
+                        </th>
+                        <td>
+                          <span class="pill pill-worker-status" data-worker-status={worker.status}>
+                            {WORKER_STATUS_LABELS[worker.status]}
                           </span>
-                          {worker.activeJobs.length > 0 ? (
-                            <div className="worker-job-chips">
-                              {worker.activeJobs.map((job) => {
-                                const jobLabel = job.focus
-                                  ? `${job.itemKey} (${job.focus})`
-                                  : job.itemKey;
-                                return (
-                                  <button
-                                    key={job.runId}
-                                    type="button"
-                                    className="worker-job-chip mono"
-                                    aria-label={`${jobLabel} — inspect work item`}
-                                    onClick={() => onSelectWorkItem(job.workItemId)}
-                                  >
-                                    {jobLabel}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          ) : (
-                            <span className="worker-meta">No active jobs</span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="mono tabular">
-                        {worker.completedCount} / {worker.failedCount}
-                      </td>
-                      <td className="tabular">
-                        <time dateTime={worker.lastHeartbeatAt} title={worker.lastHeartbeatAt}>
-                          {formatTimestamp(worker.lastHeartbeatAt)}
-                        </time>
-                      </td>
-                    </tr>
-                  ))}
+                        </td>
+                        <td>
+                          <div class="worker-actor">
+                            <span>{worker.actorDisplayName}</span>
+                            <span class="worker-meta mono">{worker.actorId}</span>
+                          </div>
+                        </td>
+                        <td>
+                          <div class="worker-runtime">
+                            <span class="pill pill-worker-role mono" data-worker-role={worker.role}>
+                              {worker.role}
+                            </span>
+                            <Show when={worker.role === "reviewer"}>
+                              <span class="pill pill-neutral mono">
+                                {worker.reviewFocus ?? "code"}
+                              </span>
+                            </Show>
+                            <Show when={worker.isAdvisory}>
+                              <span class="pill pill-advisory">advisory</span>
+                            </Show>
+                            <span class="pill pill-neutral mono">{worker.runtime}</span>
+                            <span class="pill pill-lane">{worker.lane ?? "all lanes"}</span>
+                          </div>
+                        </td>
+                        <td>
+                          <div class="worker-jobs-cell">
+                            <span class="mono tabular">
+                              {worker.activeJobs.length} / {worker.maxConcurrency}
+                            </span>
+                            <Show
+                              when={worker.activeJobs.length > 0}
+                              fallback={<span class="worker-meta">No active jobs</span>}
+                            >
+                              <div class="worker-job-chips">
+                                <For each={worker.activeJobs}>
+                                  {(job) => {
+                                    const jobLabel = job.focus
+                                      ? `${job.itemKey} (${job.focus})`
+                                      : job.itemKey;
+                                    return (
+                                      <button
+                                        type="button"
+                                        class="worker-job-chip mono"
+                                        aria-label={`${jobLabel} — inspect work item`}
+                                        onClick={() => props.onSelectWorkItem(job.workItemId)}
+                                      >
+                                        {jobLabel}
+                                      </button>
+                                    );
+                                  }}
+                                </For>
+                              </div>
+                            </Show>
+                          </div>
+                        </td>
+                        <td class="mono tabular">
+                          {worker.completedCount} / {worker.failedCount}
+                        </td>
+                        <td class="tabular">
+                          <time datetime={worker.lastHeartbeatAt} title={worker.lastHeartbeatAt}>
+                            {formatTimestamp(worker.lastHeartbeatAt)}
+                          </time>
+                        </td>
+                      </tr>
+                    )}
+                  </For>
                 </tbody>
               </table>
             </section>
-          )}
+          </Show>
         </div>
 
-        <section tabIndex={0} aria-labelledby={rolesCaptionId} className="table-wrapper">
-          <table className="roles-table">
+        <section tabindex={0} aria-labelledby={rolesCaptionId} class="table-wrapper">
+          <table class="roles-table">
             <caption id={rolesCaptionId}>Actor Role Breakdown</caption>
             <thead>
               <tr>
@@ -291,25 +309,29 @@ export function TelemetryView({
               </tr>
             </thead>
             <tbody>
-              {roleRows.map((row) => (
-                <tr key={row.role}>
-                  <th scope="row">{ROLE_LABELS[row.role]}</th>
-                  <td className="mono tabular">{row.actorCount}</td>
-                  <td className="mono tabular">{row.activeLeases}</td>
-                  <td className="mono tabular">{row.checkpointsCount}</td>
-                  <td className="mono tabular">{row.turnsUsed}</td>
-                  <td className="mono tabular">${row.costUsdUsed.toFixed(2)}</td>
-                  <td className="mono tabular">{row.reviewFindingsCount}</td>
-                  <td className="mono tabular">{row.approvalsDecidedCount}</td>
-                </tr>
-              ))}
+              <For each={stats().roleRows}>
+                {(row) => (
+                  <tr>
+                    <th scope="row">{ROLE_LABELS[row.role]}</th>
+                    <td class="mono tabular">{row.actorCount}</td>
+                    <td class="mono tabular">{row.activeLeases}</td>
+                    <td class="mono tabular">{row.checkpointsCount}</td>
+                    <td class="mono tabular">{row.turnsUsed}</td>
+                    <td class="mono tabular">${row.costUsdUsed.toFixed(2)}</td>
+                    <td class="mono tabular">{row.reviewFindingsCount}</td>
+                    <td class="mono tabular">{row.approvalsDecidedCount}</td>
+                  </tr>
+                )}
+              </For>
             </tbody>
           </table>
         </section>
 
-        <section tabIndex={0} aria-labelledby={budgetCaptionId} className="table-wrapper">
-          <table className="budget-table">
-            <caption id={budgetCaptionId}>Per-Item Budget Utilization ({items.length})</caption>
+        <section tabindex={0} aria-labelledby={budgetCaptionId} class="table-wrapper">
+          <table class="budget-table">
+            <caption id={budgetCaptionId}>
+              Per-Item Budget Utilization ({stats().items.length})
+            </caption>
             <thead>
               <tr>
                 <th scope="col">Work Item</th>
@@ -321,44 +343,46 @@ export function TelemetryView({
               </tr>
             </thead>
             <tbody>
-              {items.map((item) => (
-                <tr key={item.id}>
-                  <th scope="row">
-                    <button
-                      type="button"
-                      className="card-trigger"
-                      onClick={() => onSelectWorkItem(item.id)}
-                    >
-                      <span className="mono">{item.itemKey}</span> — {item.title}
-                    </button>
-                  </th>
-                  <td>
-                    <StatusBadge status={item.status} />
-                  </td>
-                  <td className="mono tabular">
-                    {item.attemptsUsed} / {item.budget.maxAttempts}
-                  </td>
-                  <td className="mono tabular">
-                    {item.fixRoundsUsed} / {item.budget.maxFixRounds}
-                  </td>
-                  <td className="meter-cell">
-                    <BudgetMeter
-                      label="Turns"
-                      used={item.turnsUsed}
-                      max={item.budget.maxAgentTurns}
-                      formatValue={(v) => String(v)}
-                    />
-                  </td>
-                  <td className="meter-cell">
-                    <BudgetMeter
-                      label="USD"
-                      used={item.costUsdUsed}
-                      max={item.budget.maxCostUsd}
-                      formatValue={(v) => `$${v.toFixed(2)}`}
-                    />
-                  </td>
-                </tr>
-              ))}
+              <For each={stats().items}>
+                {(item) => (
+                  <tr>
+                    <th scope="row">
+                      <button
+                        type="button"
+                        class="card-trigger"
+                        onClick={() => props.onSelectWorkItem(item.id)}
+                      >
+                        <span class="mono">{item.itemKey}</span> — {item.title}
+                      </button>
+                    </th>
+                    <td>
+                      <StatusBadge status={item.status} />
+                    </td>
+                    <td class="mono tabular">
+                      {item.attemptsUsed} / {item.budget.maxAttempts}
+                    </td>
+                    <td class="mono tabular">
+                      {item.fixRoundsUsed} / {item.budget.maxFixRounds}
+                    </td>
+                    <td class="meter-cell">
+                      <BudgetMeter
+                        label="Turns"
+                        used={item.turnsUsed}
+                        max={item.budget.maxAgentTurns}
+                        formatValue={(v) => String(v)}
+                      />
+                    </td>
+                    <td class="meter-cell">
+                      <BudgetMeter
+                        label="USD"
+                        used={item.costUsdUsed}
+                        max={item.budget.maxCostUsd}
+                        formatValue={(v) => `$${v.toFixed(2)}`}
+                      />
+                    </td>
+                  </tr>
+                )}
+              </For>
             </tbody>
           </table>
         </section>

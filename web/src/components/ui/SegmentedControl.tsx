@@ -1,9 +1,11 @@
+import type { JSX } from "@solidjs/web";
 import {
   SegmentedControl as SdkSegmentedControl,
   SegmentedControlIndicator,
   SegmentedControlItem,
-} from "@ui-sdk/react/segmented-control";
-import { cx } from "./classes";
+} from "@ui-sdk/solid/segmented-control";
+import { For } from "solid-js";
+import { combineClass } from "./classes";
 
 export interface SegmentedOption<T extends string> {
   readonly value: T;
@@ -17,40 +19,34 @@ export interface SegmentedControlProps<T extends string> {
   onValueChange: (value: T) => void;
   options: readonly SegmentedOption<T>[];
   disabled?: boolean;
-  className?: string;
+  class?: JSX.ClassValue;
 }
 
-export function SegmentedControl<T extends string>({
-  ariaLabel,
-  value,
-  onValueChange,
-  options,
-  disabled,
-  className,
-}: SegmentedControlProps<T>) {
+export function SegmentedControl<T extends string>(props: SegmentedControlProps<T>) {
   return (
     <SdkSegmentedControl<T>
-      aria-label={ariaLabel}
-      value={value}
+      aria-label={props.ariaLabel}
+      value={props.value}
       onValueChange={(next) => {
         if (next !== null) {
-          onValueChange(next);
+          props.onValueChange(next);
         }
       }}
-      disabled={disabled}
-      className={cx("theme-toggle", className)}
+      disabled={props.disabled}
+      class={combineClass("theme-toggle", props.class)}
     >
-      <SegmentedControlIndicator className="theme-toggle-indicator" />
-      {options.map((option) => (
-        <SegmentedControlItem
-          key={option.value}
-          value={option.value}
-          disabled={option.disabled}
-          className="theme-toggle-item"
-        >
-          {option.label}
-        </SegmentedControlItem>
-      ))}
+      <SegmentedControlIndicator class="theme-toggle-indicator" />
+      <For each={props.options}>
+        {(option) => (
+          <SegmentedControlItem
+            value={option.value}
+            disabled={option.disabled}
+            class="theme-toggle-item"
+          >
+            {option.label}
+          </SegmentedControlItem>
+        )}
+      </For>
     </SdkSegmentedControl>
   );
 }

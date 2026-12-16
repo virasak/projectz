@@ -39,7 +39,7 @@ Preconditions:
 
 ## Gotchas
 
-- The board filter input matches `role="searchbox"` and placeholder `Filter by key, title, agent, or label…`, while label-based lookup (`Filter work items`) does not resolve against `@ui-sdk/react`'s wrapped input.
+- The board filter input matches `role="searchbox"` and placeholder `Filter by key, title, agent, or label…`, while label-based lookup (`Filter work items`) does not resolve against `@ui-sdk/solid`'s wrapped input.
 - `CORE` starts with `0` items in `Ready` (`Ready: 0`), so verifying a ready item on the board requires creating one (`CORE-9`) or resetting `CORE-8`.
 - `Create Work Item` uses `noValidate` on `<form>`, so submitting with empty `Title *` or `Specification Markdown *` shows inline `FieldError` messages and a toast instead of browser native validation bubbles.
 - If `projects` already exists in the run, the header `Load Demo Data` button is still visible in dev mode, while the `No Projects Found` empty state is not shown.

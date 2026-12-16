@@ -1,28 +1,29 @@
+import type { JSX } from "@solidjs/web";
 import {
-  Dialog as SdkDialog,
   DialogBackdrop,
-  DialogClose as SdkDialogClose,
   DialogContent,
   DialogDescription,
-  DialogTitle,
   type DialogInitialFocus,
   type DialogOpenChangeDetails,
-} from "@ui-sdk/react/dialog";
-import type { ComponentProps, ReactNode } from "react";
+  DialogTitle,
+  Dialog as SdkDialog,
+  DialogClose as SdkDialogClose,
+} from "@ui-sdk/solid/dialog";
+import { type ComponentProps, omit, Show } from "solid-js";
 import type { ButtonSize, ButtonVariant } from "./Button";
-import { cx } from "./classes";
+import { combineClass } from "./classes";
 
 export interface DialogProps {
   open: boolean;
   onOpenChange: (open: boolean, details: DialogOpenChangeDetails) => void;
-  title: ReactNode;
-  description?: ReactNode;
-  headerMeta?: ReactNode;
-  footer?: ReactNode;
+  title: JSX.Element;
+  description?: JSX.Element;
+  headerMeta?: JSX.Element;
+  footer?: JSX.Element;
   initialFocus?: DialogInitialFocus;
   closeLabel?: string;
-  className?: string;
-  children: ReactNode;
+  class?: JSX.ClassValue;
+  children: JSX.Element;
 }
 
 export type DialogCloseProps = ComponentProps<typeof SdkDialogClose> & {
@@ -30,58 +31,41 @@ export type DialogCloseProps = ComponentProps<typeof SdkDialogClose> & {
   size?: ButtonSize;
 };
 
-export function DialogClose({
-  variant = "default",
-  size = "md",
-  className,
-  ...props
-}: DialogCloseProps) {
-  const resolvedClassName =
-    typeof className === "function"
-      ? (state: Parameters<typeof className>[0]) => cx("ui-btn", className(state))
-      : cx("ui-btn", className);
+export function DialogClose(props: DialogCloseProps) {
+  const rest = omit(props, "variant", "size", "class");
 
   return (
     <SdkDialogClose
-      {...props}
-      className={resolvedClassName}
-      data-variant={variant}
-      data-size={size}
+      {...rest}
+      class={combineClass("ui-btn", props.class)}
+      data-variant={props.variant ?? "default"}
+      data-size={props.size ?? "md"}
     />
   );
 }
 
-export function Dialog({
-  open,
-  onOpenChange,
-  title,
-  description,
-  headerMeta,
-  footer,
-  initialFocus,
-  closeLabel = "Close",
-  className,
-  children,
-}: DialogProps) {
+export function Dialog(props: DialogProps) {
   return (
-    <SdkDialog open={open} onOpenChange={onOpenChange}>
-      <DialogBackdrop className="control-dialog-backdrop" />
+    <SdkDialog open={props.open} onOpenChange={props.onOpenChange}>
+      <DialogBackdrop class="control-dialog-backdrop" />
       <DialogContent
-        className={cx("control-dialog", className)}
-        initialFocus={initialFocus}
+        class={combineClass("control-dialog", props.class)}
+        initialFocus={props.initialFocus}
       >
-        <div className="dialog-header">
-          <div className="dialog-header-main">
-            {headerMeta}
-            <DialogTitle render={(props) => <h1 {...props}>{title}</h1>} />
-            {description ? <DialogDescription>{description}</DialogDescription> : null}
+        <div class="dialog-header">
+          <div class="dialog-header-main">
+            {props.headerMeta}
+            <DialogTitle render={(titleProps) => <h1 {...titleProps}>{props.title}</h1>} />
+            <Show when={props.description}>
+              {(description) => <DialogDescription>{description()}</DialogDescription>}
+            </Show>
           </div>
-          <DialogClose size="sm">{closeLabel}</DialogClose>
+          <DialogClose size="sm">{props.closeLabel ?? "Close"}</DialogClose>
         </div>
 
-        <div className="dialog-body">{children}</div>
+        <div class="dialog-body">{props.children}</div>
 
-        {footer ? <div className="dialog-footer">{footer}</div> : null}
+        <Show when={props.footer}>{(footer) => <div class="dialog-footer">{footer()}</div>}</Show>
       </DialogContent>
     </SdkDialog>
   );

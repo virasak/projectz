@@ -1,4 +1,4 @@
-import { assertEvent, assign, emit, fromPromise, setup, type SnapshotFrom } from "xstate";
+import { assertEvent, createAsyncLogic, type SnapshotFrom, setup, types } from "xstate";
 import {
   decideApprovalGate,
   fetchWorkItemDetail,
@@ -32,11 +32,24 @@ export type WorkItemDialogEmittedEvent =
   | { type: "MUTATED"; message: string }
   | { type: "NOTIFY_ERROR"; title: string; description: string };
 
+type EventSchema<TType extends WorkItemDialogEvent["type"]> = Omit<
+  Extract<WorkItemDialogEvent, { type: TType }>,
+  "type"
+>;
+
+type EmittedSchema<TType extends WorkItemDialogEmittedEvent["type"]> = Omit<
+  Extract<WorkItemDialogEmittedEvent, { type: TType }>,
+  "type"
+>;
+
 function getErrorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
-function buildResetBudgetOverride(maxTurnsInput: string, maxCostInput: string): Partial<WorkItemBudget> {
+function buildResetBudgetOverride(
+  maxTurnsInput: string,
+  maxCostInput: string
+): Partial<WorkItemBudget> {
   const parsedTurns = Number.parseInt(maxTurnsInput.trim(), 10);
   const parsedCost = Number.parseFloat(maxCostInput.trim());
   const budgetOverride: Partial<WorkItemBudget> = {};
@@ -50,37 +63,57 @@ function buildResetBudgetOverride(maxTurnsInput: string, maxCostInput: string): 
 }
 
 const workItemDialogSetup = setup({
-  types: {
-    context: {} as WorkItemDialogContext,
-    events: {} as WorkItemDialogEvent,
-    emitted: {} as WorkItemDialogEmittedEvent,
+  schemas: {
+    context: types<WorkItemDialogContext>(),
+    events: {
+      OPEN: types<EventSchema<"OPEN">>(),
+      REFRESH: types<EventSchema<"REFRESH">>(),
+      CLOSE: types<void>(),
+      SET_DECISION_NOTE: types<EventSchema<"SET_DECISION_NOTE">>(),
+      SET_MAX_TURNS: types<EventSchema<"SET_MAX_TURNS">>(),
+      SET_MAX_COST: types<EventSchema<"SET_MAX_COST">>(),
+      DECIDE_GATE: types<EventSchema<"DECIDE_GATE">>(),
+      RESET_QUARANTINE: types<void>(),
+      RESUME_EXTERNAL: types<void>(),
+    },
+    emitted: {
+      MUTATED: types<EmittedSchema<"MUTATED">>(),
+      NOTIFY_ERROR: types<EmittedSchema<"NOTIFY_ERROR">>(),
+    },
   },
   actors: {
-    fetchDetail: fromPromise(
-      async ({ input }: { input: { workItemId: string } }): Promise<WorkItemDetail> =>
-        fetchWorkItemDetail(input.workItemId)
-    ),
-    decideGate: fromPromise(
-      async ({
-        input,
-      }: {
-        input: { gateId: string; decision: "approved" | "rejected"; decisionNote: string };
-      }): Promise<{ decision: "approved" | "rejected" }> => {
+    fetchDetail: createAsyncLogic({
+      schemas: {
+        input: types<{ workItemId: string }>(),
+        output: types<WorkItemDetail>(),
+      },
+      run: async ({ input }): Promise<WorkItemDetail> => fetchWorkItemDetail(input.workItemId),
+    }),
+    decideGate: createAsyncLogic({
+      schemas: {
+        input: types<{ gateId: string; decision: "approved" | "rejected"; decisionNote: string }>(),
+        output: types<{ decision: "approved" | "rejected" }>(),
+      },
+      run: async ({ input }): Promise<{ decision: "approved" | "rejected" }> => {
         await decideApprovalGate(input.gateId, input.decision, input.decisionNote);
         return { decision: input.decision };
-      }
-    ),
-    resetQuarantine: fromPromise(
-      async ({
-        input,
-      }: {
-        input: { workItemId: string; budgetOverride?: Partial<WorkItemBudget> };
-      }): Promise<unknown> => resetQuarantine(input.workItemId, input.budgetOverride)
-    ),
-    resumeExternal: fromPromise(
-      async ({ input }: { input: { workItemId: string } }): Promise<unknown> =>
-        resumeFromExternal(input.workItemId)
-    ),
+      },
+    }),
+    resetQuarantine: createAsyncLogic({
+      schemas: {
+        input: types<{ workItemId: string; budgetOverride?: Partial<WorkItemBudget> }>(),
+        output: types<unknown>(),
+      },
+      run: async ({ input }): Promise<unknown> =>
+        resetQuarantine(input.workItemId, input.budgetOverride),
+    }),
+    resumeExternal: createAsyncLogic({
+      schemas: {
+        input: types<{ workItemId: string }>(),
+        output: types<unknown>(),
+      },
+      run: async ({ input }): Promise<unknown> => resumeFromExternal(input.workItemId),
+    }),
   },
 });
 
@@ -98,65 +131,65 @@ export const workItemDialogMachine = workItemDialogSetup.createMachine({
   on: {
     CLOSE: {
       target: ".closed",
-      actions: assign({
+      context: {
         workItemId: null,
         detail: null,
         error: null,
         decisionNote: "",
-      }),
-    },
-    OPEN: [
-      {
-        guard: ({ context, event }) => event.workItemId === null && context.workItemId !== null,
-        target: ".closed",
-        actions: assign({
-          workItemId: null,
-          detail: null,
-          error: null,
-          decisionNote: "",
-        }),
       },
-      {
-        guard: ({ context, event }) =>
-          event.workItemId !== null && event.workItemId !== context.workItemId,
-        target: ".loading",
-        reenter: true,
-        actions: assign(({ event }) => ({
-          workItemId: event.workItemId,
-          detail: null,
-          error: null,
-          decisionNote: "",
-        })),
-      },
-    ],
-    SET_DECISION_NOTE: {
-      actions: assign({
-        decisionNote: ({ event }) => event.value,
-      }),
     },
-    SET_MAX_TURNS: {
-      actions: assign({
-        maxTurnsInput: ({ event }) => event.value,
-      }),
-    },
-    SET_MAX_COST: {
-      actions: assign({
-        maxCostInput: ({ event }) => event.value,
-      }),
-    },
-  },
-  states: {
-    closed: {
-      on: {
-        OPEN: {
-          guard: ({ event }) => event.workItemId !== null,
-          target: "loading",
-          actions: assign(({ event }) => ({
+    OPEN: ({ context, event }) => {
+      if (event.workItemId === null && context.workItemId !== null) {
+        return {
+          target: ".closed",
+          context: {
+            workItemId: null,
+            detail: null,
+            error: null,
+            decisionNote: "",
+          },
+        };
+      }
+      if (event.workItemId !== null && event.workItemId !== context.workItemId) {
+        return {
+          target: ".loading",
+          reenter: true,
+          context: {
             workItemId: event.workItemId,
             detail: null,
             error: null,
             decisionNote: "",
-          })),
+          },
+        };
+      }
+      return;
+    },
+    SET_DECISION_NOTE: ({ event }) => ({
+      context: { decisionNote: event.value },
+    }),
+    SET_MAX_TURNS: ({ event }) => ({
+      context: { maxTurnsInput: event.value },
+    }),
+    SET_MAX_COST: ({ event }) => ({
+      context: { maxCostInput: event.value },
+    }),
+  },
+  states: {
+    closed: {
+      on: {
+        OPEN: ({ event }) => {
+          if (event.workItemId === null) {
+            return;
+          }
+          return {
+            target: "loading",
+            context: {
+              workItemId: event.workItemId,
+              detail: null,
+              error: null,
+              decisionNote: "",
+            },
+          };
         },
       },
     },
@@ -166,11 +199,11 @@ export const workItemDialogMachine = workItemDialogSetup.createMachine({
         input: ({ context }) => ({
           workItemId: context.workItemId ?? "",
         }),
-        onDone: {
-          target: "ready",
-          actions: assign(({ event }) => {
-            const loaded = event.output;
-            return {
+        onDone: ({ event }) => {
+          const loaded = event.output;
+          return {
+            target: "ready",
+            context: {
               detail: loaded,
               error: null,
               maxTurnsInput: String(
@@ -180,60 +213,75 @@ export const workItemDialogMachine = workItemDialogSetup.createMachine({
                 loaded.workItem.budget.maxCostUsd * 2,
                 loaded.workItem.costUsdUsed + 3
               ).toFixed(2),
-            };
-          }),
+            },
+          };
         },
-        onError: {
-          target: "error",
-          actions: [
-            assign({
-              error: ({ event }) => getErrorMessage(event.error, "Failed to load work item details"),
-            }),
-            emit(({ event }) => ({
-              type: "NOTIFY_ERROR" as const,
-              title: "Failed to load work item",
-              description: getErrorMessage(event.error, "Failed to load work item details"),
-            })),
-          ],
+        onError: ({ event }, enq) => {
+          const description = getErrorMessage(event.error, "Failed to load work item details");
+          enq.emit({
+            type: "NOTIFY_ERROR",
+            title: "Failed to load work item",
+            description,
+          });
+          return {
+            target: "error",
+            context: { error: description },
+          };
         },
       },
       on: {
-        REFRESH: {
-          guard: ({ event }) => event.workItemId.length > 0,
-          target: "loading",
-          reenter: true,
-          actions: assign(({ context, event }) => ({
-            workItemId: event.workItemId,
-            detail: context.workItemId === event.workItemId ? context.detail : null,
-            error: null,
-          })),
+        REFRESH: ({ context, event }) => {
+          if (event.workItemId.length === 0) {
+            return;
+          }
+          return {
+            target: "loading",
+            reenter: true,
+            context: {
+              workItemId: event.workItemId,
+              detail: context.workItemId === event.workItemId ? context.detail : null,
+              error: null,
+            },
+          };
         },
       },
     },
     ready: {
       on: {
-        REFRESH: {
-          guard: ({ event }) => event.workItemId.length > 0,
-          target: "loading",
-          actions: assign(({ context, event }) => ({
-            workItemId: event.workItemId,
-            detail: context.workItemId === event.workItemId ? context.detail : null,
-            error: null,
-          })),
+        REFRESH: ({ context, event }) => {
+          if (event.workItemId.length === 0) {
+            return;
+          }
+          return {
+            target: "loading",
+            context: {
+              workItemId: event.workItemId,
+              detail: context.workItemId === event.workItemId ? context.detail : null,
+              error: null,
+            },
+          };
         },
         DECIDE_GATE: {
           target: "submittingGateDecision",
-          actions: assign({ error: null }),
+          context: { error: null },
         },
-        RESET_QUARANTINE: {
-          guard: ({ context }) => context.detail !== null,
-          target: "resettingQuarantine",
-          actions: assign({ error: null }),
+        RESET_QUARANTINE: ({ context }) => {
+          if (context.detail === null) {
+            return;
+          }
+          return {
+            target: "resettingQuarantine",
+            context: { error: null },
+          };
         },
-        RESUME_EXTERNAL: {
-          guard: ({ context }) => context.detail !== null,
-          target: "resumingExternal",
-          actions: assign({ error: null }),
+        RESUME_EXTERNAL: ({ context }) => {
+          if (context.detail === null) {
+            return;
+          }
+          return {
+            target: "resumingExternal",
+            context: { error: null },
+          };
         },
       },
     },
@@ -248,31 +296,30 @@ export const workItemDialogMachine = workItemDialogSetup.createMachine({
             decisionNote: context.decisionNote,
           };
         },
-        onDone: {
-          target: "loading",
-          actions: [
-            assign({ decisionNote: "" }),
-            emit(({ context, event }) => ({
-              type: "MUTATED" as const,
-              message:
-                event.output.decision === "approved"
-                  ? `Approved gate on ${context.detail?.workItem.itemKey ?? "work item"}`
-                  : `Requested changes on ${context.detail?.workItem.itemKey ?? "work item"}`,
-            })),
-          ],
+        onDone: ({ context, event }, enq) => {
+          enq.emit({
+            type: "MUTATED",
+            message:
+              event.output.decision === "approved"
+                ? `Approved gate on ${context.detail?.workItem.itemKey ?? "work item"}`
+                : `Requested changes on ${context.detail?.workItem.itemKey ?? "work item"}`,
+          });
+          return {
+            target: "loading",
+            context: { decisionNote: "" },
+          };
         },
-        onError: {
-          target: "ready",
-          actions: [
-            assign({
-              error: ({ event }) => getErrorMessage(event.error, "Failed to decide approval gate"),
-            }),
-            emit(({ event }) => ({
-              type: "NOTIFY_ERROR" as const,
-              title: "Gate decision failed",
-              description: getErrorMessage(event.error, "Failed to decide approval gate"),
-            })),
-          ],
+        onError: ({ event }, enq) => {
+          const description = getErrorMessage(event.error, "Failed to decide approval gate");
+          enq.emit({
+            type: "NOTIFY_ERROR",
+            title: "Gate decision failed",
+            description,
+          });
+          return {
+            target: "ready",
+            context: { error: description },
+          };
         },
       },
     },
@@ -283,25 +330,24 @@ export const workItemDialogMachine = workItemDialogSetup.createMachine({
           workItemId: context.detail?.workItem.id ?? context.workItemId ?? "",
           budgetOverride: buildResetBudgetOverride(context.maxTurnsInput, context.maxCostInput),
         }),
-        onDone: {
-          target: "loading",
-          actions: emit(({ context }) => ({
-            type: "MUTATED" as const,
+        onDone: ({ context }, enq) => {
+          enq.emit({
+            type: "MUTATED",
             message: `Reset quarantine budget for ${context.detail?.workItem.itemKey ?? "work item"}`,
-          })),
+          });
+          return { target: "loading" };
         },
-        onError: {
-          target: "ready",
-          actions: [
-            assign({
-              error: ({ event }) => getErrorMessage(event.error, "Failed to reset quarantine"),
-            }),
-            emit(({ event }) => ({
-              type: "NOTIFY_ERROR" as const,
-              title: "Reset quarantine failed",
-              description: getErrorMessage(event.error, "Failed to reset quarantine"),
-            })),
-          ],
+        onError: ({ event }, enq) => {
+          const description = getErrorMessage(event.error, "Failed to reset quarantine");
+          enq.emit({
+            type: "NOTIFY_ERROR",
+            title: "Reset quarantine failed",
+            description,
+          });
+          return {
+            target: "ready",
+            context: { error: description },
+          };
         },
       },
     },
@@ -311,42 +357,44 @@ export const workItemDialogMachine = workItemDialogSetup.createMachine({
         input: ({ context }) => ({
           workItemId: context.detail?.workItem.id ?? context.workItemId ?? "",
         }),
-        onDone: {
-          target: "loading",
-          actions: emit(({ context }) => ({
-            type: "MUTATED" as const,
+        onDone: ({ context }, enq) => {
+          enq.emit({
+            type: "MUTATED",
             message: `Resumed ${context.detail?.workItem.itemKey ?? "work item"} to ready`,
-          })),
+          });
+          return { target: "loading" };
         },
-        onError: {
-          target: "ready",
-          actions: [
-            assign({
-              error: ({ event }) =>
-                getErrorMessage(event.error, "Failed to resume work item from external wait"),
-            }),
-            emit(({ event }) => ({
-              type: "NOTIFY_ERROR" as const,
-              title: "Resume failed",
-              description: getErrorMessage(
-                event.error,
-                "Failed to resume work item from external wait"
-              ),
-            })),
-          ],
+        onError: ({ event }, enq) => {
+          const description = getErrorMessage(
+            event.error,
+            "Failed to resume work item from external wait"
+          );
+          enq.emit({
+            type: "NOTIFY_ERROR",
+            title: "Resume failed",
+            description,
+          });
+          return {
+            target: "ready",
+            context: { error: description },
+          };
         },
       },
     },
     error: {
       on: {
-        REFRESH: {
-          guard: ({ event }) => event.workItemId.length > 0,
-          target: "loading",
-          actions: assign(({ context, event }) => ({
-            workItemId: event.workItemId,
-            detail: context.workItemId === event.workItemId ? context.detail : null,
-            error: null,
-          })),
+        REFRESH: ({ context, event }) => {
+          if (event.workItemId.length === 0) {
+            return;
+          }
+          return {
+            target: "loading",
+            context: {
+              workItemId: event.workItemId,
+              detail: context.workItemId === event.workItemId ? context.detail : null,
+              error: null,
+            },
+          };
         },
       },
     },

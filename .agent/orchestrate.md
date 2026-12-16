@@ -51,9 +51,9 @@ Run the full verification gate before review:
 npm run check
 ```
 
-`npm run check` runs `npm run lint`, `npm run typecheck`, `npm test`, `npm run test:worker`, `npm run build:worker`, and `npm run dry-run` in sequence.
+`npm run check` runs `npm run lint`, `npm run typecheck`, `npm test`, `npm run test:worker`, `npm run test:web`, `npm run build:worker`, and `npm run dry-run` in sequence.
 
-For live Worker, React SPA, REST API, or Streamable HTTP MCP behavior changes, also follow `.agents/skills/verify-projectz/SKILL.md` using isolated local Wrangler state.
+For live Worker, Solid SPA, REST API, or Streamable HTTP MCP behavior changes, also follow `.agents/skills/verify-projectz/SKILL.md` using isolated local Wrangler state.
 
 ## Review
 

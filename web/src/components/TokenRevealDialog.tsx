@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 import { ACTOR_ROLE_METADATA, type ActorRecord } from "../api";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { Button } from "./ui/Button";
@@ -39,36 +39,35 @@ function buildQuickstartSnippet(
 }
 
 /** Modal displaying a newly issued or rotated bearer token once for safe copying. */
-export function TokenRevealDialog({
-  open,
-  revealed,
-  projectKey = null,
-  onClose,
-}: TokenRevealDialogProps) {
-  const tokenInputId = useId();
-  const [showToken, setShowToken] = useState(true);
-  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
-  const [snippetCopyState, setSnippetCopyState] = useState<"idle" | "copied" | "failed">("idle");
+export function TokenRevealDialog(props: TokenRevealDialogProps) {
+  const tokenInputId = createUniqueId();
+  const [showToken, setShowToken] = createSignal(true);
+  const [copyState, setCopyState] = createSignal<"idle" | "copied" | "failed">("idle");
+  const [snippetCopyState, setSnippetCopyState] = createSignal<"idle" | "copied" | "failed">(
+    "idle"
+  );
 
-  const revealedTokenValue = revealed?.token ?? "";
-
-  useEffect(() => {
-    if (open && revealedTokenValue) {
-      setShowToken(true);
-      setCopyState("idle");
-      setSnippetCopyState("idle");
+  createEffect(
+    () => (props.open && props.revealed?.token ? props.revealed.token : null),
+    (tokenVal) => {
+      if (tokenVal) {
+        setShowToken(true);
+        setCopyState("idle");
+        setSnippetCopyState("idle");
+      }
     }
-  }, [open, revealedTokenValue]);
+  );
 
   const handleCopyToken = async () => {
-    if (!revealed) {
+    const current = props.revealed;
+    if (!current) {
       return;
     }
-    const ok = await copyTextToClipboard(revealed.token);
+    const ok = await copyTextToClipboard(current.token);
     if (ok) {
       setCopyState("copied");
       toast.success("Token copied", {
-        description: `Copied bearer token for ${revealed.actor.id}.`,
+        description: `Copied bearer token for ${current.actor.id}.`,
       });
     } else {
       setCopyState("failed");
@@ -78,8 +77,8 @@ export function TokenRevealDialog({
     }
   };
 
-  const handleCopySnippet = async (snippet: string) => {
-    const ok = await copyTextToClipboard(snippet);
+  const handleCopySnippet = async (snippetValue: string) => {
+    const ok = await copyTextToClipboard(snippetValue);
     if (ok) {
       setSnippetCopyState("copied");
       toast.success("Command copied", {
@@ -93,134 +92,136 @@ export function TokenRevealDialog({
     }
   };
 
-  const origin =
-    typeof window !== "undefined" ? window.location.origin : "http://localhost:8787";
-  const snippet = revealed
-    ? buildQuickstartSnippet(revealed.actor, revealed.token, origin, projectKey)
-    : "";
+  const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost:8787";
+  const snippet = createMemo(() =>
+    props.revealed
+      ? buildQuickstartSnippet(props.revealed.actor, props.revealed.token, origin, props.projectKey)
+      : ""
+  );
 
   return (
     <Dialog
-      open={open && revealed !== null}
+      open={props.open && props.revealed !== null}
       onOpenChange={(nextOpen) => {
         if (!nextOpen) {
-          onClose();
+          props.onClose();
         }
       }}
-      title={revealed?.mode === "rotated" ? "Role Token Rotated" : "Role Token Created"}
+      title={props.revealed?.mode === "rotated" ? "Role Token Rotated" : "Role Token Created"}
       description="Copy this bearer token now. It is hashed with SHA-256 on the server and will not be shown again."
       closeLabel="Close"
       footer={
-        <Button type="button" variant="primary" onClick={onClose}>
+        <Button type="button" variant="primary" onClick={() => props.onClose()}>
           I Have Saved This Token
         </Button>
       }
     >
-      {revealed ? (
-        <div className="token-reveal-body">
-          <div className="status-banner" data-tone="warning" role="status">
-            <span>
-              One-time reveal: once you close this dialog, only the prefix{" "}
-              <span className="mono">{revealed.actor.tokenPrefix ?? revealed.token.slice(0, 8)}</span>{" "}
-              remains visible.
-            </span>
-          </div>
+      <Show when={props.revealed}>
+        {(rev) => (
+          <div class="token-reveal-body">
+            <div class="status-banner" data-tone="warning" role="status">
+              <span>
+                One-time reveal: once you close this dialog, only the prefix{" "}
+                <span class="mono">{rev().actor.tokenPrefix ?? rev().token.slice(0, 8)}</span>{" "}
+                remains visible.
+              </span>
+            </div>
 
-          <dl className="token-meta-grid">
-            <div>
-              <dt>Actor</dt>
-              <dd>
-                <strong>{revealed.actor.displayName}</strong>{" "}
-                <span className="mono">({revealed.actor.id})</span>
-              </dd>
-            </div>
-            <div>
-              <dt>Role</dt>
-              <dd>
-                <span className="pill pill-role" data-role={revealed.actor.role}>
-                  {getRoleLabel(revealed.actor.role)}
-                </span>
-              </dd>
-            </div>
-            <div>
-              <dt>Scopes</dt>
-              <dd className="scope-pills">
-                {revealed.actor.scopes.map((scope) => (
-                  <span key={scope} className="pill pill-neutral mono">
-                    {scope}
+            <dl class="token-meta-grid">
+              <div>
+                <dt>Actor</dt>
+                <dd>
+                  <strong>{rev().actor.displayName}</strong>{" "}
+                  <span class="mono">({rev().actor.id})</span>
+                </dd>
+              </div>
+              <div>
+                <dt>Role</dt>
+                <dd>
+                  <span class="pill pill-role" data-role={rev().actor.role}>
+                    {getRoleLabel(rev().actor.role)}
                   </span>
-                ))}
-              </dd>
-            </div>
-          </dl>
+                </dd>
+              </div>
+              <div>
+                <dt>Scopes</dt>
+                <dd class="scope-pills">
+                  <For each={rev().actor.scopes}>
+                    {(scope) => <span class="pill pill-neutral mono">{scope}</span>}
+                  </For>
+                </dd>
+              </div>
+            </dl>
 
-          <div className="field-stack">
-            <label htmlFor={tokenInputId} className="ui-field-label">
-              Plaintext Bearer Token
-            </label>
-            <div className="secret-input-row">
-              <input
-                id={tokenInputId}
-                type={showToken ? "text" : "password"}
-                readOnly
-                value={revealed.token}
-                aria-label="Plaintext bearer token"
-                className="ui-input mono"
-                onFocus={(e) => e.currentTarget.select()}
-              />
-              <Button
-                type="button"
-                size="sm"
-                aria-controls={tokenInputId}
-                onClick={() => setShowToken((prev) => !prev)}
-              >
-                {showToken ? "Hide" : "Show"}
-              </Button>
-              <Button type="button" size="sm" variant="primary" onClick={() => void handleCopyToken()}>
-                Copy Token
-              </Button>
-              {copyState !== "idle" ? (
-                <span
-                  className="copy-feedback-status"
-                  data-state={copyState}
-                  role="status"
-                  aria-live="polite"
-                >
-                  {copyState === "copied" ? "Copied" : "Copy failed"}
-                </span>
-              ) : null}
-            </div>
-          </div>
-
-          <div className="token-snippet-box">
-            <div className="field-label-row">
-              <span className="ui-field-label">Quickstart Command</span>
-              <div className="inline-actions">
+            <div class="field-stack">
+              <label for={tokenInputId} class="ui-field-label">
+                Plaintext Bearer Token
+              </label>
+              <div class="secret-input-row">
+                <input
+                  id={tokenInputId}
+                  type={showToken() ? "text" : "password"}
+                  readonly
+                  value={rev().token}
+                  aria-label="Plaintext bearer token"
+                  class="ui-input mono"
+                  onFocus={(e) => e.currentTarget.select()}
+                />
                 <Button
                   type="button"
                   size="sm"
-                  onClick={() => void handleCopySnippet(snippet)}
+                  aria-controls={tokenInputId}
+                  onClick={() => setShowToken((prev) => !prev)}
                 >
-                  Copy Command
+                  {showToken() ? "Hide" : "Show"}
                 </Button>
-                {snippetCopyState !== "idle" ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="primary"
+                  onClick={() => void handleCopyToken()}
+                >
+                  Copy Token
+                </Button>
+                <Show when={copyState() !== "idle"}>
                   <span
-                    className="copy-feedback-status"
-                    data-state={snippetCopyState}
+                    class="copy-feedback-status"
+                    data-state={copyState()}
                     role="status"
                     aria-live="polite"
                   >
-                    {snippetCopyState === "copied" ? "Copied" : "Copy failed"}
+                    {copyState() === "copied" ? "Copied" : "Copy failed"}
                   </span>
-                ) : null}
+                </Show>
               </div>
             </div>
-            <pre className="workers-cli-command mono">
-              <code>{snippet}</code>
-            </pre>
+
+            <div class="token-snippet-box">
+              <div class="field-label-row">
+                <span class="ui-field-label">Quickstart Command</span>
+                <div class="inline-actions">
+                  <Button type="button" size="sm" onClick={() => void handleCopySnippet(snippet())}>
+                    Copy Command
+                  </Button>
+                  <Show when={snippetCopyState() !== "idle"}>
+                    <span
+                      class="copy-feedback-status"
+                      data-state={snippetCopyState()}
+                      role="status"
+                      aria-live="polite"
+                    >
+                      {snippetCopyState() === "copied" ? "Copied" : "Copy failed"}
+                    </span>
+                  </Show>
+                </div>
+              </div>
+              <pre class="workers-cli-command mono">
+                <code>{snippet()}</code>
+              </pre>
+            </div>
           </div>
-        </div>
-      ) : null}
+        )}
+      </Show>
     </Dialog>
   );
 }

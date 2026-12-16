@@ -25,18 +25,9 @@ const WORKFLOW_STATUS_RANK: ReadonlyMap<WorkItemStatus, number> = new Map(
   WORKFLOW_STATUS_ORDER.map((status, index) => [status, index])
 );
 
-export const TERMINAL_STATUSES: ReadonlySet<WorkItemStatus> = new Set([
-  "done",
-  "canceled",
-]);
+export const TERMINAL_STATUSES: ReadonlySet<WorkItemStatus> = new Set(["done", "canceled"]);
 
-export type BoardListSortColumn =
-  | "itemKey"
-  | "title"
-  | "status"
-  | "priority"
-  | "lane"
-  | "type";
+export type BoardListSortColumn = "itemKey" | "title" | "status" | "priority" | "lane" | "type";
 
 export type SortDirection = "asc" | "desc";
 
@@ -67,8 +58,7 @@ export function buildStatusFilterOptions(
   countsByStatus: Readonly<Record<WorkItemStatus, number>>
 ): SelectOption[] {
   const openCount = WORKFLOW_STATUS_ORDER.reduce(
-    (sum, status) =>
-      TERMINAL_STATUSES.has(status) ? sum : sum + (countsByStatus[status] ?? 0),
+    (sum, status) => (TERMINAL_STATUSES.has(status) ? sum : sum + (countsByStatus[status] ?? 0)),
     0
   );
 
