@@ -1,6 +1,7 @@
-import { getShortestPaths } from "@xstate/graph";
+import { getShortestPaths } from "xstate/graph";
 import { describe, expect, it } from "vitest";
 import { createActor, getNextTransitions } from "xstate";
+import { restoreActor } from "xstate/persist";
 import { computeDagMetrics, wouldCreateCycle } from "../src/domain/dag";
 import { formatBoardEventLine } from "../src/domain/event-lines";
 import { fenceUntrustedGitHubText, truncateToTokenBudget } from "../src/domain/fencing";
@@ -730,14 +731,7 @@ describe("workItemMachine", () => {
       activeFencingToken: 1,
       leaseExpiresAt: now + 60_000,
     });
-    const nonTurnBreachActor = createActor(workItemMachine, {
-      snapshot: attemptFixExhaustedSnap,
-      input: makeInput({
-        workItemId: "wi-exhausted",
-        itemKey: "CORE-2",
-        budget: attemptFixExhaustedSnap.context.budget,
-      }),
-    }).start();
+    const nonTurnBreachActor = restoreActor(workItemMachine, attemptFixExhaustedSnap).start();
     nonTurnBreachActor.send({
       type: "SAVE_CHECKPOINT",
       actorId: "builder-1",
@@ -822,10 +816,7 @@ describe("workItemMachine", () => {
 
     const serialized = JSON.stringify(actor.getPersistedSnapshot());
     const parsed: ReturnType<typeof actor.getPersistedSnapshot> = JSON.parse(serialized);
-    const restored = createActor(workItemMachine, {
-      snapshot: parsed,
-      input: makeInput(),
-    }).start();
+    const restored = restoreActor(workItemMachine, parsed).start();
 
     expect(getWorkItemStatus(restored.getSnapshot())).toBe("in_progress");
     expect(restored.getSnapshot().context.turnsUsed).toBe(2);
@@ -849,10 +840,7 @@ describe("workItemMachine", () => {
     };
     expect(restored.getSnapshot().can(submitAt120k)).toBe(false);
 
-    const resumed = createActor(workItemMachine, {
-      snapshot: reconciled,
-      input: makeInput(),
-    }).start();
+    const resumed = restoreActor(workItemMachine, reconciled).start();
     expect(resumed.getSnapshot().can(submitAt120k)).toBe(true);
     resumed.send(submitAt120k);
     expect(getWorkItemStatus(resumed.getSnapshot())).toBe("in_review");
@@ -1144,7 +1132,7 @@ describe("workItemMachine", () => {
   });
 });
 
-describe("workItemMachine @xstate/graph model-based properties", () => {
+describe("workItemMachine xstate/graph model-based properties", () => {
   const modelBudget: WorkItemBudget = {
     maxAttempts: 2,
     maxFixRounds: 2,

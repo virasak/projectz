@@ -19,7 +19,7 @@ For shared vocabulary and state-machine rules, see the [Glossary of terms](gloss
    cp .dev.vars.example .dev.vars
    ```
 
-2. Apply the D1 migration to your local SQLite state and build the React SPA bundle.
+2. Apply the D1 migration to your local SQLite state and build the Solid 2 SPA bundle.
 
    ```bash
    npm run db:migrate:local

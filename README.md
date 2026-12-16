@@ -13,7 +13,7 @@ This system replaces GitHub Issues and GitHub Projects as the system of record f
 | Relational database | Cloudflare D1 (`DB`) | `migrations/`, `src/services/work-items.ts`, `src/vcs/settings.ts` | Stores projects, repositories, encrypted per-project VCS settings, work items, dependencies, checkpoints, PR links, review findings, approval gates, webhook delivery IDs, and actors |
 | Artifact store | Cloudflare R2 (`ARTIFACTS_BUCKET`) | `src/services/artifacts.ts` | Stores immutable `VerificationPacket` and execution log blobs under `artifacts/<workItemId>/<prefix>-<ulid>.json` and streams reads through `GET /api/v1/artifacts/*` |
 | Async webhook pipeline | Queues (`VCS_EVENTS_QUEUE`) + Workflows (`PrReconciliationWorkflow`) | `src/vcs/webhook.ts`, `src/vcs/providers/` (`github`, `gitlab`, `gitea`), `src/workflows/PrReconciliationWorkflow.ts`, `src/workflows/reconcile.ts` | Verifies per-project webhook signatures, deduplicates `(project_id, provider, delivery_id)`, and reconciles PR/MR, review, and CI check events |
-| Human-on-the-loop UI | React 19 + Vite SPA | `web/src/` | Execution Board, Dependency DAG view, Approval Inbox, Telemetry & Budget dashboard (with Connected Workers), Project Settings (VCS & repositories), and Full-Detail Ticket Page (`/tickets/:idOrKey`) |
+| Human-on-the-loop UI | Solid 2 + Vite SPA | `web/src/` | Execution Board, Dependency DAG view, Approval Inbox, Telemetry & Budget dashboard (with Connected Workers), Project Settings (VCS & repositories), and Full-Detail Ticket Page (`/tickets/:idOrKey`) |
 | Builder & reviewer daemons | Node CLI (`worker-client/`) | `worker-client/src/`, `src/domain/worker-protocol.ts` | Connects over `/ws/projects/:projectId/worker`, claims task or review leases, prepares isolated worktrees, and spawns `agy`, `claude`, `codex`, or `custom` agents |
 
 ## Local development
@@ -372,7 +372,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 | Script | Command |
 | :--- | :--- |
 | `npm run dev` | Runs `wrangler dev` locally |
-| `npm run build:web` | Builds the React SPA into `web/dist` |
+| `npm run build:web` | Builds the Solid 2 SPA into `web/dist` |
 | `npm run build:worker` | Builds both CLI bundles (`worker-client/dist/cli.js` and `worker-client/dist/reviewer-cli.js`) |
 | `npm run package:cli` | Packages `dist/projectz-cli-<version>.tar.gz` and `dist/SHA256SUMS.txt` |
 | `npm run worker` | Runs the compiled `projectz-worker` CLI (`npm run worker -- ...`) |
@@ -382,7 +382,8 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 | `npm run typecheck` | Runs `wrangler types`, Worker/test `tsc --noEmit`, `web`, and `worker-client` typechecks |
 | `npm test` | Runs Vitest inside `workerd` via `@cloudflare/vitest-plugin` |
 | `npm run test:worker` | Runs the Node worker-client test suite (`vitest.worker.config.ts`) |
-| `npm run check` | Runs `lint`, `typecheck`, `test`, `test:worker`, `build:worker`, and `dry-run` in sequence |
+| `npm run test:web` | Runs the Solid 2 web component test suite (`vitest.web.config.ts`) |
+| `npm run check` | Runs `lint`, `typecheck`, `test`, `test:worker`, `test:web`, `build:worker`, and `dry-run` in sequence |
 | `npm run db:migrate:local` | Applies D1 migrations to local `.wrangler` state |
 | `npm run dry-run` | Builds `web/dist` and runs `wrangler deploy --dry-run` |
 
@@ -427,7 +428,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   └── workflows/      PrReconciliationWorkflow and event reconciliation
 ├── test/               Vitest + workerd unit, integration, guardrail, and concurrent soak suites
 ├── vitest.worker.config.ts
-├── web/                React 19 + Vite human oversight SPA
+├── web/                Solid 2 + Vite human oversight SPA (Tailwind CSS v4 in `web/src/styles.css`)
 ├── worker-client/      Standalone Node CLI builder and reviewer daemons (`projectz-worker`, `projectz-reviewer`)
 └── wrangler.jsonc
 ```

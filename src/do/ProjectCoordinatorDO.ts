@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { createActor, type Actor } from "xstate";
+import { restoreActor } from "xstate/persist";
 import { z } from "zod";
 import { wouldCreateCycle, type DagEdge } from "../domain/dag";
 import { formatBoardEventLine } from "../domain/event-lines";
@@ -783,18 +784,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
             trustBoundaryGlobs: parseGlobs(row.trust_boundary_globs_json),
           });
 
-    const actor = createActor(workItemMachine, {
-      snapshot,
-      input: {
-        workItemId: snapshot.context.workItemId,
-        projectId: snapshot.context.projectId,
-        itemKey: snapshot.context.itemKey,
-        type: snapshot.context.type,
-        budget: snapshot.context.budget,
-        trustBoundaryGlobs: snapshot.context.trustBoundaryGlobs,
-        initialStatus: snapshot.context.initialStatus,
-      },
-    });
+    const actor = restoreActor(workItemMachine, snapshot);
     const emitted: WorkItemEmittedEvent[] = [];
     actor.on("*", (ev) => {
       emitted.push(ev);
@@ -4302,18 +4292,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
             externalWait: null,
             trustBoundaryGlobs: parseGlobs(row.trust_boundary_globs_json),
           });
-          const fallbackActor = createActor(workItemMachine, {
-            snapshot: doneSnapshot,
-            input: {
-              workItemId: doneSnapshot.context.workItemId,
-              projectId: doneSnapshot.context.projectId,
-              itemKey: doneSnapshot.context.itemKey,
-              type: doneSnapshot.context.type,
-              budget: doneSnapshot.context.budget,
-              trustBoundaryGlobs: doneSnapshot.context.trustBoundaryGlobs,
-              initialStatus: doneSnapshot.context.initialStatus,
-            },
-          });
+          const fallbackActor = restoreActor(workItemMachine, doneSnapshot);
           fallbackActor.start();
           this.persistActorRowSync(input.workItemId, fallbackActor, input.mergedAt);
         }

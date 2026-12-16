@@ -1,12 +1,9 @@
 import {
-  and,
-  assertEvent,
-  assign,
-  emit,
+  createMachine,
   getNextTransitions,
-  not,
-  setup,
-  stateIn,
+  matchesState,
+  types,
+  type EnqueueObject,
   type SnapshotFrom,
 } from "xstate";
 import { z } from "zod";
@@ -537,171 +534,140 @@ const AWAITING_APPROVAL_STATE_VALUE = {
   running: { lifecycle: { review: "awaiting_human_approval" } },
 } as const;
 
-const workItemMachineSetup = setup({
-  types: {
-    context: {} as WorkItemMachineContext,
-    events: {} as WorkItemMachineEvent,
-    input: {} as WorkItemMachineInput,
-    output: {} as WorkItemMachineOutput,
-    emitted: {} as WorkItemEmittedEvent,
-    tags: "" as WorkItemMachineTag,
-    meta: {} as WorkItemStateMeta,
-  },
-  guards: {
-    isBlockerUnfinished: ({ event }) =>
-      event.type === "DEPENDENCY_ADDED" && event.blockerStatus !== "done",
-    hasNoUnfinishedBlockers: ({ event }) =>
-      (event.type === "CLAIM_TASK" || event.type === "DEPENDENCY_REMOVED") &&
-      event.unfinishedBlockersCount === 0,
-    isAttemptsWithinBudget: ({ context }) =>
-      context.attemptsUsed < context.budget.maxAttempts,
-    willExhaustAttemptsOnExpiry: ({ context }) =>
-      context.attemptsUsed + 1 >= context.budget.maxAttempts,
-    isLeaseExpired: ({ context, event }) =>
-      (event.type === "LEASE_EXPIRED" ||
-        event.type === "CLAIM_TASK" ||
-        event.type === "UPDATE_STATUS") &&
-      (context.leaseExpiresAt === null || context.leaseExpiresAt <= event.nowMs),
-    isActiveLeaseHolder: ({ context, event }) => {
-      if (
-        event.type !== "RENEW_LEASE" &&
-        event.type !== "SAVE_CHECKPOINT" &&
-        event.type !== "PAUSE_FOR_EXTERNAL" &&
-        event.type !== "SUBMIT_FOR_REVIEW" &&
-        event.type !== "REQUEST_HUMAN_APPROVAL" &&
-        event.type !== "DECLARE_BLOCKER"
-      ) {
-        return false;
-      }
-      return (
-        event.fencingToken !== undefined &&
-        context.activeFencingToken === event.fencingToken &&
-        context.leaseExpiresAt !== null &&
-        context.leaseExpiresAt > event.nowMs &&
-        context.activeLeaseActorId === event.actorId
-      );
-    },
-    hasTrustBoundaryMatch: ({ context, event }) => {
-      if (event.type !== "SUBMIT_FOR_REVIEW") {
-        return false;
-      }
-      const globs = event.trustBoundaryGlobs ?? context.trustBoundaryGlobs;
-      return matchesTrustBoundary(event.filesChanged, globs);
-    },
-    isTurnOrCostBudgetBreached: ({ context }) =>
-      context.turnsUsed > context.budget.maxAgentTurns ||
-      context.costUsdUsed > context.budget.maxCostUsd,
-    isAnyBudgetBreached: ({ context }) => checkBudgetBreach(context, context.budget).breached,
-    isBudgetWarning: ({ context }) => checkBudgetWarning(context, context.budget),
-    isCommentVerdict: ({ event }) =>
-      event.type === "RECORD_REVIEW_FINDING" && event.verdict === "comment",
-    isAdvisoryOrErrorVerdict: ({ event }) =>
-      event.type === "SUBMIT_REVIEW_VERDICT" &&
-      (event.isAdvisory || event.verdict === "error"),
-    isNotSameNonHumanBuilder: ({ context, event }) => {
-      if (event.type !== "RECORD_REVIEW_FINDING" && event.type !== "SUBMIT_REVIEW_VERDICT") {
-        return false;
-      }
-      return (
-        event.actorRole === "human" ||
-        (context.lastBuilderActorId !== event.actorId &&
-          context.activeLeaseActorId !== event.actorId)
-      );
-    },
-    isChangesRequestedFinding: ({ event }) =>
-      event.type === "RECORD_REVIEW_FINDING" && event.verdict === "changes_requested",
-    willExhaustFixRounds: ({ context }) =>
-      context.fixRoundsUsed + 1 >= context.budget.maxFixRounds,
-    isBlockVerdict: ({ event }) =>
-      event.type === "SUBMIT_REVIEW_VERDICT" && event.verdict === "block",
-    willExhaustFixRoundsForVerdict: ({ context, event }) => {
-      if (event.type !== "SUBMIT_REVIEW_VERDICT") {
-        return false;
-      }
-      const nextFixRounds =
-        context.lastBlockedReviewSha === event.reviewedSha
-          ? context.fixRoundsUsed
-          : context.fixRoundsUsed + 1;
-      return nextFixRounds >= context.budget.maxFixRounds;
-    },
-    isSameBlockedReviewSha: ({ context, event }) =>
-      event.type === "SUBMIT_REVIEW_VERDICT" &&
-      context.lastBlockedReviewSha !== null &&
-      context.lastBlockedReviewSha === event.reviewedSha,
-    isHumanActor: ({ event }) =>
-      (event.type === "DECIDE_APPROVAL_GATE" || event.type === "RESET_QUARANTINE") &&
-      event.actorRole === "human",
-    isRejectedDecision: ({ event }) =>
-      event.type === "DECIDE_APPROVAL_GATE" && event.decision === "rejected",
-    isApprovedAndLastPendingGate: ({ event }) =>
-      event.type === "DECIDE_APPROVAL_GATE" &&
-      event.decision === "approved" &&
-      event.remainingPendingGates === 0,
-    isValidQuarantineReset: ({ context, event }) =>
-      event.type === "RESET_QUARANTINE" &&
-      computeQuarantineReset(context, event.budgetOverride).ok,
-    isWebhookTarget: ({ context, event }, params: { status: WorkItemStatus }) =>
-      event.type === "WEBHOOK_TRANSITION" &&
-      resolveWebhookTargetStatus(context, event) === params.status,
-    isUpdateTarget: ({ event }, params: { status: WorkItemStatus }) =>
-      event.type === "UPDATE_STATUS" && event.toStatus === params.status,
-  },
-  actions: {
-    // Non-empty assign keeps internal no-op transitions valid for snapshot.can(event) without side effects.
-    noopInternal: assign<
-      WorkItemMachineContext,
-      WorkItemMachineEvent,
-      undefined,
-      WorkItemMachineEvent,
-      never
-    >({}),
-    emitTurnCostQuarantine: emit<
-      WorkItemMachineContext,
-      WorkItemMachineEvent,
-      undefined,
-      WorkItemMachineEvent,
-      WorkItemEmittedEvent
-    >(({ context }) => {
-      const reasons = getTurnCostBreachReasons(context);
-      return {
-        type: "QUARANTINED",
-        reason: reasons.join("; "),
-        reasons,
-      };
-    }),
-  },
-});
+export interface WorkItemTransitionMeta {
+  targetStatuses?: readonly WorkItemStatus[];
+}
 
-const claimLeaseActions = [
-  workItemMachineSetup.assign({
-    activeFencingToken: ({ context }) => context.activeFencingToken + 1,
-    activeLeaseActorId: ({ event }) =>
-      event.type === "CLAIM_TASK" ? event.actorId : null,
-    leaseExpiresAt: ({ event }) =>
-      event.type === "CLAIM_TASK" ? event.expiresMs : null,
-  }),
-  workItemMachineSetup.emit(({ context, event }) => ({
-    type: "LEASE_CLAIMED" as const,
-    actorId: event.type === "CLAIM_TASK" ? event.actorId : "",
-    fencingToken: context.activeFencingToken,
-    expiresMs: event.type === "CLAIM_TASK" ? event.expiresMs : 0,
-  })),
-  workItemMachineSetup.emit({ type: "RESCHEDULE_ALARM" as const }),
-];
+type WorkItemEnqueue = EnqueueObject<WorkItemMachineEvent, WorkItemEmittedEvent>;
 
-const applyWebhookAssign = workItemMachineSetup.assign({
-  fixRoundsUsed: ({ context, event }) =>
-    event.type === "WEBHOOK_TRANSITION" && event.incrementFixRound
-      ? context.fixRoundsUsed + 1
-      : context.fixRoundsUsed,
-  lastTransitionReason: ({ event }) =>
-    event.type === "WEBHOOK_TRANSITION" ? (event.reason ?? null) : null,
-});
+function isBlockerUnfinished(
+  event: Extract<WorkItemMachineEvent, { type: "DEPENDENCY_ADDED" }>
+): boolean {
+  return event.blockerStatus !== "done";
+}
 
-const applyUpdateAssign = workItemMachineSetup.assign({
-  lastTransitionReason: ({ event }) =>
-    event.type === "UPDATE_STATUS" ? (event.reason ?? null) : null,
-});
+function hasNoUnfinishedBlockers(
+  event: Extract<WorkItemMachineEvent, { type: "CLAIM_TASK" | "DEPENDENCY_REMOVED" }>
+): boolean {
+  return event.unfinishedBlockersCount === 0;
+}
+
+function isAttemptsWithinBudget(context: WorkItemMachineContext): boolean {
+  return context.attemptsUsed < context.budget.maxAttempts;
+}
+
+function willExhaustAttemptsOnExpiry(context: WorkItemMachineContext): boolean {
+  return context.attemptsUsed + 1 >= context.budget.maxAttempts;
+}
+
+function isLeaseExpired(context: WorkItemMachineContext, nowMs: number): boolean {
+  return context.leaseExpiresAt === null || context.leaseExpiresAt <= nowMs;
+}
+
+function isActiveLeaseHolder(
+  context: WorkItemMachineContext,
+  event: Extract<
+    WorkItemMachineEvent,
+    {
+      type:
+        | "RENEW_LEASE"
+        | "SAVE_CHECKPOINT"
+        | "PAUSE_FOR_EXTERNAL"
+        | "SUBMIT_FOR_REVIEW"
+        | "REQUEST_HUMAN_APPROVAL"
+        | "DECLARE_BLOCKER";
+    }
+  >
+): boolean {
+  return (
+    event.fencingToken !== undefined &&
+    context.activeFencingToken === event.fencingToken &&
+    context.leaseExpiresAt !== null &&
+    context.leaseExpiresAt > event.nowMs &&
+    context.activeLeaseActorId === event.actorId
+  );
+}
+
+function hasTrustBoundaryMatch(
+  context: WorkItemMachineContext,
+  event: Extract<WorkItemMachineEvent, { type: "SUBMIT_FOR_REVIEW" }>
+): boolean {
+  const globs = event.trustBoundaryGlobs ?? context.trustBoundaryGlobs;
+  return matchesTrustBoundary(event.filesChanged, globs);
+}
+
+function isTurnOrCostBudgetBreached(context: WorkItemMachineContext): boolean {
+  return (
+    context.turnsUsed > context.budget.maxAgentTurns ||
+    context.costUsdUsed > context.budget.maxCostUsd
+  );
+}
+
+function isAnyBudgetBreached(context: WorkItemMachineContext): boolean {
+  return checkBudgetBreach(context, context.budget).breached;
+}
+
+function isBudgetWarning(context: WorkItemMachineContext): boolean {
+  return checkBudgetWarning(context, context.budget);
+}
+
+function isNotSameNonHumanBuilder(
+  context: WorkItemMachineContext,
+  event: Extract<WorkItemMachineEvent, { type: "RECORD_REVIEW_FINDING" | "SUBMIT_REVIEW_VERDICT" }>
+): boolean {
+  return (
+    event.actorRole === "human" ||
+    (context.lastBuilderActorId !== event.actorId &&
+      context.activeLeaseActorId !== event.actorId)
+  );
+}
+
+function isAdvisoryOrErrorVerdict(
+  event: Extract<WorkItemMachineEvent, { type: "SUBMIT_REVIEW_VERDICT" }>
+): boolean {
+  return event.isAdvisory || event.verdict === "error";
+}
+
+function willExhaustFixRoundsForVerdict(
+  context: WorkItemMachineContext,
+  event: Extract<WorkItemMachineEvent, { type: "SUBMIT_REVIEW_VERDICT" }>
+): boolean {
+  const nextFixRounds =
+    context.lastBlockedReviewSha === event.reviewedSha
+      ? context.fixRoundsUsed
+      : context.fixRoundsUsed + 1;
+  return nextFixRounds >= context.budget.maxFixRounds;
+}
+
+function isSameBlockedReviewSha(
+  context: WorkItemMachineContext,
+  event: Extract<WorkItemMachineEvent, { type: "SUBMIT_REVIEW_VERDICT" }>
+): boolean {
+  return (
+    context.lastBlockedReviewSha !== null &&
+    context.lastBlockedReviewSha === event.reviewedSha
+  );
+}
+
+function claimLeasePatch(
+  context: WorkItemMachineContext,
+  event: Extract<WorkItemMachineEvent, { type: "CLAIM_TASK" }>,
+  enq: WorkItemEnqueue
+): Partial<WorkItemMachineContext> {
+  const nextFencingToken = context.activeFencingToken + 1;
+  enq.emit({
+    type: "LEASE_CLAIMED",
+    actorId: event.actorId,
+    fencingToken: nextFencingToken,
+    expiresMs: event.expiresMs,
+  });
+  enq.emit({ type: "RESCHEDULE_ALARM" });
+  return {
+    activeFencingToken: nextFencingToken,
+    activeLeaseActorId: event.actorId,
+    leaseExpiresAt: event.expiresMs,
+  };
+}
 
 interface WebhookRouteSpec {
   status: WorkItemStatus;
@@ -712,50 +678,56 @@ interface WebhookRouteSpec {
 }
 
 function buildWebhookRoutes(routes: WebhookRouteSpec[]) {
-  return routes.map((route) => {
-    const actions = workItemMachineSetup.enqueueActions(({ context, event, enqueue }) => {
-      enqueue(applyWebhookAssign);
-      if (event.type !== "WEBHOOK_TRANSITION") {
+  return {
+    meta: { targetStatuses: routes.map((route) => route.status) } satisfies WorkItemTransitionMeta,
+    to: (
+      {
+        context,
+        event,
+      }: {
+        context: WorkItemMachineContext;
+        event: Extract<WorkItemMachineEvent, { type: "WEBHOOK_TRANSITION" }>;
+      },
+      enq: WorkItemEnqueue
+    ) => {
+      const resolvedStatus = resolveWebhookTargetStatus(context, event);
+      const route = routes.find((candidate) => candidate.status === resolvedStatus);
+      if (!route) {
         return;
       }
+      const nextFixRounds = event.incrementFixRound
+        ? context.fixRoundsUsed + 1
+        : context.fixRoundsUsed;
       if (route.supersedeGates) {
-        enqueue.emit({
+        enq.emit({
           type: "SUPERSEDE_PENDING_GATES",
           reason: `Superseded by webhook transition to '${route.status}'`,
         });
       }
       if (route.emitReady) {
-        enqueue.emit({
+        enq.emit({
           type: "READY_NOTIFICATION",
           ...(event.reason !== undefined ? { reason: event.reason } : {}),
         });
       }
       if (route.emitQuarantined) {
-        const nextFixRounds = event.incrementFixRound
-          ? context.fixRoundsUsed + 1
-          : context.fixRoundsUsed;
         const reason =
           event.reason ??
           (event.incrementFixRound
             ? `fix_rounds_used (${nextFixRounds}) reached max_fix_rounds`
             : "Quarantined by webhook transition");
-        enqueue.emit({ type: "QUARANTINED", reason });
+        enq.emit({ type: "QUARANTINED", reason });
       }
-    });
-
-    if (route.target === undefined) {
-      return {
-        guard: { type: "isWebhookTarget" as const, params: { status: route.status } },
-        actions,
+      const contextPatch: Partial<WorkItemMachineContext> = {
+        fixRoundsUsed: nextFixRounds,
+        lastTransitionReason: event.reason ?? null,
       };
-    }
-
-    return {
-      guard: { type: "isWebhookTarget" as const, params: { status: route.status } },
-      target: route.target,
-      actions,
-    };
-  });
+      if (route.target === undefined) {
+        return { context: contextPatch };
+      }
+      return { target: route.target, context: contextPatch };
+    },
+  };
 }
 
 interface UpdateRouteSpec {
@@ -766,37 +738,93 @@ interface UpdateRouteSpec {
 }
 
 function buildUpdateRoutes(routes: UpdateRouteSpec[]) {
-  return routes.map((route) => {
-    const statusGuard = { type: "isUpdateTarget" as const, params: { status: route.status } };
-    const guard = route.requireExpiredLease
-      ? and(["isLeaseExpired" as const, statusGuard])
-      : statusGuard;
-
-    const actions = workItemMachineSetup.enqueueActions(({ event, enqueue }) => {
-      enqueue(applyUpdateAssign);
-      if (route.emitReady && event.type === "UPDATE_STATUS") {
-        enqueue.emit({
+  return {
+    meta: { targetStatuses: routes.map((route) => route.status) } satisfies WorkItemTransitionMeta,
+    to: (
+      {
+        context,
+        event,
+      }: {
+        context: WorkItemMachineContext;
+        event: Extract<WorkItemMachineEvent, { type: "UPDATE_STATUS" }>;
+      },
+      enq: WorkItemEnqueue
+    ) => {
+      const route = routes.find((candidate) => candidate.status === event.toStatus);
+      if (!route) {
+        return;
+      }
+      if (route.requireExpiredLease && !isLeaseExpired(context, event.nowMs)) {
+        return;
+      }
+      if (route.emitReady) {
+        enq.emit({
           type: "READY_NOTIFICATION",
           ...(event.reason !== undefined ? { reason: event.reason } : {}),
         });
       }
-    });
-
-    if (route.target === undefined) {
-      return { guard, actions };
-    }
-
-    return {
-      guard,
-      target: route.target,
-      actions,
-    };
-  });
+      const contextPatch: Partial<WorkItemMachineContext> = {
+        lastTransitionReason: event.reason ?? null,
+      };
+      if (route.target === undefined) {
+        return { context: contextPatch };
+      }
+      return { target: route.target, context: contextPatch };
+    },
+  };
 }
 
-export const workItemMachine = workItemMachineSetup.createMachine({
+type EventPayloadSchema<TType extends WorkItemMachineEvent["type"]> = Omit<
+  Extract<WorkItemMachineEvent, { type: TType }>,
+  "type"
+>;
+
+type EmittedPayloadSchema<TType extends WorkItemEmittedEvent["type"]> = Omit<
+  Extract<WorkItemEmittedEvent, { type: TType }>,
+  "type"
+>;
+
+export const workItemMachine = createMachine({
   id: "workItem",
   initial: "running",
+  schemas: {
+    context: types<WorkItemMachineContext>(),
+    input: types<WorkItemMachineInput>(),
+    output: types<WorkItemMachineOutput>(),
+    tags: types<WorkItemMachineTag>(),
+    meta: types<WorkItemStateMeta>(),
+    transitionMeta: types<WorkItemTransitionMeta>(),
+    events: {
+      DEPENDENCY_ADDED: types<EventPayloadSchema<"DEPENDENCY_ADDED">>(),
+      DEPENDENCY_REMOVED: types<EventPayloadSchema<"DEPENDENCY_REMOVED">>(),
+      CLAIM_TASK: types<EventPayloadSchema<"CLAIM_TASK">>(),
+      RENEW_LEASE: types<EventPayloadSchema<"RENEW_LEASE">>(),
+      SAVE_CHECKPOINT: types<EventPayloadSchema<"SAVE_CHECKPOINT">>(),
+      PAUSE_FOR_EXTERNAL: types<EventPayloadSchema<"PAUSE_FOR_EXTERNAL">>(),
+      RESUME_FROM_EXTERNAL: types<EventPayloadSchema<"RESUME_FROM_EXTERNAL">>(),
+      SUBMIT_FOR_REVIEW: types<EventPayloadSchema<"SUBMIT_FOR_REVIEW">>(),
+      RECORD_REVIEW_FINDING: types<EventPayloadSchema<"RECORD_REVIEW_FINDING">>(),
+      SUBMIT_REVIEW_VERDICT: types<EventPayloadSchema<"SUBMIT_REVIEW_VERDICT">>(),
+      REQUEST_HUMAN_APPROVAL: types<EventPayloadSchema<"REQUEST_HUMAN_APPROVAL">>(),
+      DECIDE_APPROVAL_GATE: types<EventPayloadSchema<"DECIDE_APPROVAL_GATE">>(),
+      DECLARE_BLOCKER: types<EventPayloadSchema<"DECLARE_BLOCKER">>(),
+      LEASE_EXPIRED: types<EventPayloadSchema<"LEASE_EXPIRED">>(),
+      RESET_QUARANTINE: types<EventPayloadSchema<"RESET_QUARANTINE">>(),
+      MARK_MERGED: types<void>(),
+      CANCEL: types<EventPayloadSchema<"CANCEL">>(),
+      UPDATE_STATUS: types<EventPayloadSchema<"UPDATE_STATUS">>(),
+      WEBHOOK_TRANSITION: types<EventPayloadSchema<"WEBHOOK_TRANSITION">>(),
+    },
+    emitted: {
+      RESCHEDULE_ALARM: types<void>(),
+      SUPERSEDE_PENDING_GATES: types<EmittedPayloadSchema<"SUPERSEDE_PENDING_GATES">>(),
+      QUARANTINED: types<EmittedPayloadSchema<"QUARANTINED">>(),
+      READY_NOTIFICATION: types<EmittedPayloadSchema<"READY_NOTIFICATION">>(),
+      LEASE_CLAIMED: types<EmittedPayloadSchema<"LEASE_CLAIMED">>(),
+      LEASE_RENEWED: types<EmittedPayloadSchema<"LEASE_RENEWED">>(),
+      LEASE_EXPIRED_EFFECT: types<EmittedPayloadSchema<"LEASE_EXPIRED_EFFECT">>(),
+    },
+  },
   context: ({ input }) => ({
     workItemId: input.workItemId,
     projectId: input.projectId,
@@ -824,23 +852,30 @@ export const workItemMachine = workItemMachineSetup.createMachine({
       on: {
         MARK_MERGED: {
           target: "#workItem.done",
+          meta: { targetStatuses: ["done"] },
         },
         CANCEL: {
-          target: "#workItem.canceled",
-          actions: workItemMachineSetup.assign({
-            lastTransitionReason: ({ event }) => {
-              assertEvent(event, "CANCEL");
-              return event.reason ?? null;
-            },
+          meta: { targetStatuses: ["canceled"] },
+          to: ({ event }) => ({
+            target: "#workItem.canceled",
+            context: { lastTransitionReason: event.reason ?? null },
           }),
         },
         RECORD_REVIEW_FINDING: {
-          guard: and(["isCommentVerdict", "isNotSameNonHumanBuilder"]),
-          actions: "noopInternal",
+          to: ({ context, event }) => {
+            if (event.verdict !== "comment" || !isNotSameNonHumanBuilder(context, event)) {
+              return;
+            }
+            return {};
+          },
         },
         SUBMIT_REVIEW_VERDICT: {
-          guard: and(["isAdvisoryOrErrorVerdict", "isNotSameNonHumanBuilder"]),
-          actions: "noopInternal",
+          to: ({ context, event }) => {
+            if (!isAdvisoryOrErrorVerdict(event) || !isNotSameNonHumanBuilder(context, event)) {
+              return;
+            }
+            return {};
+          },
         },
       },
       states: {
@@ -848,19 +883,28 @@ export const workItemMachine = workItemMachineSetup.createMachine({
           initial: "boot",
           states: {
             boot: {
-              always: [
-                { guard: ({ context }) => context.initialStatus === "backlog", target: "backlog" },
-                { guard: ({ context }) => context.initialStatus === "blocked", target: "blocked" },
-                { target: "ready" },
-              ],
+              always: ({ context }) => {
+                if (context.initialStatus === "backlog") {
+                  return { target: "backlog" };
+                }
+                if (context.initialStatus === "blocked") {
+                  return { target: "blocked" };
+                }
+                return { target: "ready" };
+              },
             },
             backlog: {
               tags: ["backlog"],
               meta: WORK_ITEM_STATUS_META.backlog,
               on: {
                 DEPENDENCY_ADDED: {
-                  guard: "isBlockerUnfinished",
-                  target: "blocked",
+                  meta: { targetStatuses: ["blocked"] },
+                  to: ({ event }) => {
+                    if (!isBlockerUnfinished(event)) {
+                      return;
+                    }
+                    return { target: "blocked" };
+                  },
                 },
                 WEBHOOK_TRANSITION: buildWebhookRoutes([
                   { status: "ready", target: "ready", emitReady: true },
@@ -881,13 +925,25 @@ export const workItemMachine = workItemMachineSetup.createMachine({
               meta: WORK_ITEM_STATUS_META.ready,
               on: {
                 DEPENDENCY_ADDED: {
-                  guard: "isBlockerUnfinished",
-                  target: "blocked",
+                  meta: { targetStatuses: ["blocked"] },
+                  to: ({ event }) => {
+                    if (!isBlockerUnfinished(event)) {
+                      return;
+                    }
+                    return { target: "blocked" };
+                  },
                 },
                 CLAIM_TASK: {
-                  guard: and(["hasNoUnfinishedBlockers", "isAttemptsWithinBudget"]),
-                  target: "active.leased",
-                  actions: claimLeaseActions,
+                  meta: { targetStatuses: ["leased"] },
+                  to: ({ context, event }, enq) => {
+                    if (!hasNoUnfinishedBlockers(event) || !isAttemptsWithinBudget(context)) {
+                      return;
+                    }
+                    return {
+                      target: "active.leased",
+                      context: claimLeasePatch(context, event, enq),
+                    };
+                  },
                 },
                 WEBHOOK_TRANSITION: buildWebhookRoutes([
                   { status: "blocked", target: "blocked" },
@@ -912,9 +968,14 @@ export const workItemMachine = workItemMachineSetup.createMachine({
               meta: WORK_ITEM_STATUS_META.blocked,
               on: {
                 DEPENDENCY_REMOVED: {
-                  guard: "hasNoUnfinishedBlockers",
-                  target: "ready",
-                  actions: workItemMachineSetup.emit({ type: "READY_NOTIFICATION" }),
+                  meta: { targetStatuses: ["ready"] },
+                  to: ({ event }, enq) => {
+                    if (!hasNoUnfinishedBlockers(event)) {
+                      return;
+                    }
+                    enq.emit({ type: "READY_NOTIFICATION" });
+                    return { target: "ready" };
+                  },
                 },
                 WEBHOOK_TRANSITION: buildWebhookRoutes([
                   { status: "ready", target: "ready", emitReady: true },
@@ -933,181 +994,203 @@ export const workItemMachine = workItemMachineSetup.createMachine({
             active: {
               initial: "leased",
               tags: ["hasActiveLease"],
-              exit: [
-                workItemMachineSetup.assign({
-                  activeLeaseActorId: null,
-                  leaseExpiresAt: null,
-                }),
-                workItemMachineSetup.emit({ type: "RESCHEDULE_ALARM" }),
-              ],
-              always: {
-                guard: "isTurnOrCostBudgetBreached",
-                target: "quarantined",
-                actions: "emitTurnCostQuarantine",
+              exit: (_, enq) => {
+                enq.emit({ type: "RESCHEDULE_ALARM" });
+                return {
+                  context: {
+                    activeLeaseActorId: null,
+                    leaseExpiresAt: null,
+                  },
+                };
+              },
+              always: ({ context }, enq) => {
+                if (!isTurnOrCostBudgetBreached(context)) {
+                  return;
+                }
+                const reasons = getTurnCostBreachReasons(context);
+                enq.emit({
+                  type: "QUARANTINED",
+                  reason: reasons.join("; "),
+                  reasons,
+                });
+                return { target: "quarantined" };
               },
               on: {
-                RENEW_LEASE: {
-                  guard: "isActiveLeaseHolder",
-                  actions: [
-                    workItemMachineSetup.assign({
-                      leaseExpiresAt: ({ event }) => {
-                        assertEvent(event, "RENEW_LEASE");
-                        return event.expiresMs;
-                      },
-                    }),
-                    workItemMachineSetup.emit(({ event }) => {
-                      assertEvent(event, "RENEW_LEASE");
-                      return {
-                        type: "LEASE_RENEWED" as const,
-                        actorId: event.actorId,
-                        fencingToken: event.fencingToken,
-                        expiresMs: event.expiresMs,
-                      };
-                    }),
-                    workItemMachineSetup.emit({ type: "RESCHEDULE_ALARM" }),
-                  ],
+                RENEW_LEASE: ({ context, event }, enq) => {
+                  if (!isActiveLeaseHolder(context, event)) {
+                    return;
+                  }
+                  enq.emit({
+                    type: "LEASE_RENEWED",
+                    actorId: event.actorId,
+                    fencingToken: event.fencingToken,
+                    expiresMs: event.expiresMs,
+                  });
+                  enq.emit({ type: "RESCHEDULE_ALARM" });
+                  return {
+                    context: {
+                      leaseExpiresAt: event.expiresMs,
+                    },
+                  };
                 },
                 SAVE_CHECKPOINT: {
-                  guard: "isActiveLeaseHolder",
-                  target: ".in_progress",
-                  actions: workItemMachineSetup.assign(({ context, event }) => {
-                    assertEvent(event, "SAVE_CHECKPOINT");
+                  meta: { targetStatuses: ["in_progress"] },
+                  to: ({ context, event }) => {
+                    if (!isActiveLeaseHolder(context, event)) {
+                      return;
+                    }
                     return {
-                      turnsUsed: context.turnsUsed + event.turnsUsedDelta,
-                      costUsdUsed: roundMicroUsd(context.costUsdUsed + event.costUsdDelta),
-                      lastBuilderActorId: event.actorId,
+                      target: ".in_progress",
+                      context: {
+                        turnsUsed: context.turnsUsed + event.turnsUsedDelta,
+                        costUsdUsed: roundMicroUsd(context.costUsdUsed + event.costUsdDelta),
+                        lastBuilderActorId: event.actorId,
+                      },
                     };
-                  }),
+                  },
                 },
                 PAUSE_FOR_EXTERNAL: {
-                  guard: "isActiveLeaseHolder",
-                  target: "#workItem.running.lifecycle.awaiting_external",
-                  actions: workItemMachineSetup.assign(({ event }) => {
-                    assertEvent(event, "PAUSE_FOR_EXTERNAL");
+                  meta: { targetStatuses: ["awaiting_external"] },
+                  to: ({ context, event }) => {
+                    if (!isActiveLeaseHolder(context, event)) {
+                      return;
+                    }
                     return {
-                      lastBuilderActorId: event.actorId,
-                      externalWait: event.externalWait,
+                      target: "#workItem.running.lifecycle.awaiting_external",
+                      context: {
+                        lastBuilderActorId: event.actorId,
+                        externalWait: event.externalWait,
+                      },
                     };
-                  }),
+                  },
                 },
-                SUBMIT_FOR_REVIEW: [
-                  {
-                    guard: and(["isActiveLeaseHolder", "hasTrustBoundaryMatch"]),
-                    target: "#workItem.running.lifecycle.review.awaiting_human_approval",
-                    actions: workItemMachineSetup.assign({
-                      lastBuilderActorId: ({ event }) => {
-                        assertEvent(event, "SUBMIT_FOR_REVIEW");
-                        return event.actorId;
+                SUBMIT_FOR_REVIEW: {
+                  meta: { targetStatuses: ["awaiting_human_approval", "in_review"] },
+                  to: ({ context, event }) => {
+                    if (!isActiveLeaseHolder(context, event)) {
+                      return;
+                    }
+                    if (hasTrustBoundaryMatch(context, event)) {
+                      return {
+                        target: "#workItem.running.lifecycle.review.awaiting_human_approval",
+                        context: {
+                          lastBuilderActorId: event.actorId,
+                        },
+                      };
+                    }
+                    return {
+                      target: "#workItem.running.lifecycle.review.in_review",
+                      context: {
+                        lastBuilderActorId: event.actorId,
                       },
-                    }),
+                    };
                   },
-                  {
-                    guard: "isActiveLeaseHolder",
-                    target: "#workItem.running.lifecycle.review.in_review",
-                    actions: workItemMachineSetup.assign({
-                      lastBuilderActorId: ({ event }) => {
-                        assertEvent(event, "SUBMIT_FOR_REVIEW");
-                        return event.actorId;
-                      },
-                    }),
-                  },
-                ],
+                },
                 REQUEST_HUMAN_APPROVAL: {
-                  guard: "isActiveLeaseHolder",
-                  target: "#workItem.running.lifecycle.review.awaiting_human_approval",
+                  meta: { targetStatuses: ["awaiting_human_approval"] },
+                  to: ({ context, event }) => {
+                    if (!isActiveLeaseHolder(context, event)) {
+                      return;
+                    }
+                    return {
+                      target: "#workItem.running.lifecycle.review.awaiting_human_approval",
+                    };
+                  },
                 },
                 DECLARE_BLOCKER: {
-                  guard: "isActiveLeaseHolder",
-                  target: "blocked",
-                  actions: workItemMachineSetup.assign({
-                    lastTransitionReason: ({ event }) => {
-                      assertEvent(event, "DECLARE_BLOCKER");
-                      return event.reason ?? null;
-                    },
-                  }),
+                  meta: { targetStatuses: ["blocked"] },
+                  to: ({ context, event }) => {
+                    if (!isActiveLeaseHolder(context, event)) {
+                      return;
+                    }
+                    return {
+                      target: "blocked",
+                      context: {
+                        lastTransitionReason: event.reason ?? null,
+                      },
+                    };
+                  },
                 },
-                LEASE_EXPIRED: [
-                  {
-                    guard: and(["isLeaseExpired", "willExhaustAttemptsOnExpiry"]),
-                    target: "quarantined",
-                    actions: [
-                      workItemMachineSetup.assign({
-                        attemptsUsed: ({ context }) => context.attemptsUsed + 1,
-                      }),
-                      workItemMachineSetup.emit(({ context }) => ({
-                        type: "LEASE_EXPIRED_EFFECT" as const,
+                LEASE_EXPIRED: {
+                  meta: { targetStatuses: ["quarantined", "ready"] },
+                  to: ({ context, event }, enq) => {
+                    if (!isLeaseExpired(context, event.nowMs)) {
+                      return;
+                    }
+                    const nextAttempts = context.attemptsUsed + 1;
+                    if (willExhaustAttemptsOnExpiry(context)) {
+                      enq.emit({
+                        type: "LEASE_EXPIRED_EFFECT",
                         fencingToken: context.activeFencingToken,
-                        toStatus: "quarantined" as const,
-                        attemptsUsed: context.attemptsUsed,
-                      })),
-                      workItemMachineSetup.emit(({ context }) => ({
-                        type: "QUARANTINED" as const,
-                        reason: `Lease expired and attempts_used (${context.attemptsUsed}) reached max_attempts`,
-                      })),
-                    ],
+                        toStatus: "quarantined",
+                        attemptsUsed: nextAttempts,
+                      });
+                      enq.emit({
+                        type: "QUARANTINED",
+                        reason: `Lease expired and attempts_used (${nextAttempts}) reached max_attempts`,
+                      });
+                      return {
+                        target: "quarantined",
+                        context: {
+                          attemptsUsed: nextAttempts,
+                        },
+                      };
+                    }
+                    enq.emit({
+                      type: "LEASE_EXPIRED_EFFECT",
+                      fencingToken: context.activeFencingToken,
+                      toStatus: "ready",
+                      attemptsUsed: nextAttempts,
+                    });
+                    enq.emit({ type: "READY_NOTIFICATION" });
+                    return {
+                      target: "ready",
+                      context: {
+                        attemptsUsed: nextAttempts,
+                      },
+                    };
                   },
-                  {
-                    guard: "isLeaseExpired",
-                    target: "ready",
-                    actions: [
-                      workItemMachineSetup.assign({
-                        attemptsUsed: ({ context }) => context.attemptsUsed + 1,
-                      }),
-                      workItemMachineSetup.emit(({ context }) => ({
-                        type: "LEASE_EXPIRED_EFFECT" as const,
+                },
+                CLAIM_TASK: {
+                  meta: { targetStatuses: ["quarantined", "leased"] },
+                  to: ({ context, event }, enq) => {
+                    if (!isLeaseExpired(context, event.nowMs) || !hasNoUnfinishedBlockers(event)) {
+                      return;
+                    }
+                    const nextAttempts = context.attemptsUsed + 1;
+                    if (willExhaustAttemptsOnExpiry(context)) {
+                      enq.emit({
+                        type: "LEASE_EXPIRED_EFFECT",
                         fencingToken: context.activeFencingToken,
-                        toStatus: "ready" as const,
-                        attemptsUsed: context.attemptsUsed,
-                      })),
-                      workItemMachineSetup.emit({ type: "READY_NOTIFICATION" }),
-                    ],
+                        toStatus: "quarantined",
+                        attemptsUsed: nextAttempts,
+                      });
+                      enq.emit({
+                        type: "QUARANTINED",
+                        reason: `Lease expired and attempts_used (${nextAttempts}) reached max_attempts`,
+                      });
+                      return {
+                        target: "quarantined",
+                        context: {
+                          attemptsUsed: nextAttempts,
+                        },
+                      };
+                    }
+                    enq.emit({
+                      type: "LEASE_EXPIRED_EFFECT",
+                      fencingToken: context.activeFencingToken,
+                      toStatus: "ready",
+                      attemptsUsed: nextAttempts,
+                    });
+                    return {
+                      target: "#workItem.running.lifecycle.active.leased",
+                      context: {
+                        attemptsUsed: nextAttempts,
+                        ...claimLeasePatch(context, event, enq),
+                      },
+                    };
                   },
-                ],
-                CLAIM_TASK: [
-                  {
-                    guard: and([
-                      "isLeaseExpired",
-                      "hasNoUnfinishedBlockers",
-                      "willExhaustAttemptsOnExpiry",
-                    ]),
-                    target: "quarantined",
-                    actions: [
-                      workItemMachineSetup.assign({
-                        attemptsUsed: ({ context }) => context.attemptsUsed + 1,
-                      }),
-                      workItemMachineSetup.emit(({ context }) => ({
-                        type: "LEASE_EXPIRED_EFFECT" as const,
-                        fencingToken: context.activeFencingToken,
-                        toStatus: "quarantined" as const,
-                        attemptsUsed: context.attemptsUsed,
-                      })),
-                      workItemMachineSetup.emit(({ context }) => ({
-                        type: "QUARANTINED" as const,
-                        reason: `Lease expired and attempts_used (${context.attemptsUsed}) reached max_attempts`,
-                      })),
-                    ],
-                  },
-                  {
-                    guard: and([
-                      "isLeaseExpired",
-                      "hasNoUnfinishedBlockers",
-                      not("willExhaustAttemptsOnExpiry"),
-                    ]),
-                    target: "#workItem.running.lifecycle.active.leased",
-                    actions: [
-                      workItemMachineSetup.assign({
-                        attemptsUsed: ({ context }) => context.attemptsUsed + 1,
-                      }),
-                      workItemMachineSetup.emit(({ context }) => ({
-                        type: "LEASE_EXPIRED_EFFECT" as const,
-                        fencingToken: context.activeFencingToken,
-                        toStatus: "ready" as const,
-                        attemptsUsed: context.attemptsUsed,
-                      })),
-                      ...claimLeaseActions,
-                    ],
-                  },
-                ],
+                },
                 UPDATE_STATUS: buildUpdateRoutes([
                   { status: "awaiting_external", target: "awaiting_external", requireExpiredLease: true },
                   { status: "in_review", target: "review.in_review", requireExpiredLease: true },
@@ -1159,25 +1242,22 @@ export const workItemMachine = workItemMachineSetup.createMachine({
             awaiting_external: {
               tags: ["needsHumanAttention"],
               meta: WORK_ITEM_STATUS_META.awaiting_external,
-              exit: workItemMachineSetup.assign({ externalWait: null }),
+              exit: () => ({ context: { externalWait: null } }),
               on: {
                 RESUME_FROM_EXTERNAL: {
-                  target: "ready",
-                  actions: [
-                    workItemMachineSetup.assign({
-                      lastTransitionReason: ({ event }) => {
-                        assertEvent(event, "RESUME_FROM_EXTERNAL");
-                        return event.reason ?? null;
+                  meta: { targetStatuses: ["ready"] },
+                  to: ({ event }, enq) => {
+                    enq.emit({
+                      type: "READY_NOTIFICATION",
+                      ...(event.reason !== undefined ? { reason: event.reason } : {}),
+                    });
+                    return {
+                      target: "ready",
+                      context: {
+                        lastTransitionReason: event.reason ?? null,
                       },
-                    }),
-                    workItemMachineSetup.emit(({ event }) => {
-                      assertEvent(event, "RESUME_FROM_EXTERNAL");
-                      return {
-                        type: "READY_NOTIFICATION" as const,
-                        ...(event.reason !== undefined ? { reason: event.reason } : {}),
-                      };
-                    }),
-                  ],
+                    };
+                  },
                 },
                 WEBHOOK_TRANSITION: buildWebhookRoutes([
                   { status: "ready", target: "ready", emitReady: true },
@@ -1203,120 +1283,91 @@ export const workItemMachine = workItemMachineSetup.createMachine({
               initial: "in_review",
               tags: ["inReview"],
               on: {
-                RECORD_REVIEW_FINDING: [
-                  {
-                    guard: and([
-                      "isNotSameNonHumanBuilder",
-                      "isChangesRequestedFinding",
-                      "willExhaustFixRounds",
-                    ]),
-                    target: "#workItem.running.lifecycle.quarantined",
-                    actions: workItemMachineSetup.enqueueActions(
-                      ({ context, check, enqueue }) => {
-                        const nextFixRounds = context.fixRoundsUsed + 1;
-                        enqueue.assign({ fixRoundsUsed: nextFixRounds });
-                        if (check(stateIn(AWAITING_APPROVAL_STATE_VALUE))) {
-                          enqueue.emit({
+                RECORD_REVIEW_FINDING: {
+                  meta: { targetStatuses: ["quarantined", "changes_requested"] },
+                  to: ({ context, event, value }, enq) => {
+                    if (!isNotSameNonHumanBuilder(context, event)) {
+                      return;
+                    }
+                    if (event.verdict === "changes_requested") {
+                      const nextFixRounds = context.fixRoundsUsed + 1;
+                      if (nextFixRounds >= context.budget.maxFixRounds) {
+                        if (matchesState(AWAITING_APPROVAL_STATE_VALUE, value)) {
+                          enq.emit({
                             type: "SUPERSEDE_PENDING_GATES",
                             reason: "Superseded by review verdict 'quarantined'",
                           });
                         }
-                        enqueue.emit({
+                        enq.emit({
                           type: "QUARANTINED",
                           reason: `fix_rounds_used (${nextFixRounds}) reached max_fix_rounds`,
                         });
+                        return {
+                          target: "#workItem.running.lifecycle.quarantined",
+                          context: { fixRoundsUsed: nextFixRounds },
+                        };
                       }
-                    ),
-                  },
-                  {
-                    guard: and(["isNotSameNonHumanBuilder", "isChangesRequestedFinding"]),
-                    target: "#workItem.running.lifecycle.changes_requested",
-                    actions: workItemMachineSetup.enqueueActions(
-                      ({ context, check, enqueue }) => {
-                        enqueue.assign({ fixRoundsUsed: context.fixRoundsUsed + 1 });
-                        if (check(stateIn(AWAITING_APPROVAL_STATE_VALUE))) {
-                          enqueue.emit({
-                            type: "SUPERSEDE_PENDING_GATES",
-                            reason: "Superseded by review verdict 'changes_requested'",
-                          });
-                        }
-                      }
-                    ),
-                  },
-                  {
-                    guard: "isNotSameNonHumanBuilder",
-                    actions: "noopInternal",
-                  },
-                ],
-                SUBMIT_REVIEW_VERDICT: [
-                  {
-                    guard: and([
-                      not("isAdvisoryOrErrorVerdict"),
-                      "isNotSameNonHumanBuilder",
-                      "isBlockVerdict",
-                      "willExhaustFixRoundsForVerdict",
-                    ]),
-                    target: "#workItem.running.lifecycle.quarantined",
-                    actions: workItemMachineSetup.enqueueActions(
-                      ({ context, event, check, enqueue }) => {
-                        if (event.type !== "SUBMIT_REVIEW_VERDICT") {
-                          return;
-                        }
-                        const nextFixRounds =
-                          context.lastBlockedReviewSha === event.reviewedSha
-                            ? context.fixRoundsUsed
-                            : context.fixRoundsUsed + 1;
-                        enqueue.assign({
-                          fixRoundsUsed: nextFixRounds,
-                          lastBlockedReviewSha: event.reviewedSha,
+                      if (matchesState(AWAITING_APPROVAL_STATE_VALUE, value)) {
+                        enq.emit({
+                          type: "SUPERSEDE_PENDING_GATES",
+                          reason: "Superseded by review verdict 'changes_requested'",
                         });
-                        if (check(stateIn(AWAITING_APPROVAL_STATE_VALUE))) {
-                          enqueue.emit({
+                      }
+                      return {
+                        target: "#workItem.running.lifecycle.changes_requested",
+                        context: { fixRoundsUsed: nextFixRounds },
+                      };
+                    }
+                    return {};
+                  },
+                },
+                SUBMIT_REVIEW_VERDICT: {
+                  meta: { targetStatuses: ["quarantined", "changes_requested"] },
+                  to: ({ context, event, value }, enq) => {
+                    if (isAdvisoryOrErrorVerdict(event) || !isNotSameNonHumanBuilder(context, event)) {
+                      return;
+                    }
+                    if (event.verdict === "block") {
+                      const nextFixRounds =
+                        context.lastBlockedReviewSha === event.reviewedSha
+                          ? context.fixRoundsUsed
+                          : context.fixRoundsUsed + 1;
+                      if (willExhaustFixRoundsForVerdict(context, event)) {
+                        if (matchesState(AWAITING_APPROVAL_STATE_VALUE, value)) {
+                          enq.emit({
                             type: "SUPERSEDE_PENDING_GATES",
                             reason: "Superseded by review verdict 'quarantined'",
                           });
                         }
-                        enqueue.emit({
+                        enq.emit({
                           type: "QUARANTINED",
                           reason: `fix_rounds_used (${nextFixRounds}) reached max_fix_rounds`,
                         });
+                        return {
+                          target: "#workItem.running.lifecycle.quarantined",
+                          context: {
+                            fixRoundsUsed: nextFixRounds,
+                            lastBlockedReviewSha: event.reviewedSha,
+                          },
+                        };
                       }
-                    ),
-                  },
-                  {
-                    guard: and([
-                      not("isAdvisoryOrErrorVerdict"),
-                      "isNotSameNonHumanBuilder",
-                      "isBlockVerdict",
-                    ]),
-                    target: "#workItem.running.lifecycle.changes_requested",
-                    actions: workItemMachineSetup.enqueueActions(
-                      ({ context, event, check, enqueue }) => {
-                        if (event.type !== "SUBMIT_REVIEW_VERDICT") {
-                          return;
-                        }
-                        const nextFixRounds =
-                          context.lastBlockedReviewSha === event.reviewedSha
-                            ? context.fixRoundsUsed
-                            : context.fixRoundsUsed + 1;
-                        enqueue.assign({
+                      if (matchesState(AWAITING_APPROVAL_STATE_VALUE, value)) {
+                        enq.emit({
+                          type: "SUPERSEDE_PENDING_GATES",
+                          reason: "Superseded by review verdict 'changes_requested'",
+                        });
+                      }
+                      return {
+                        target: "#workItem.running.lifecycle.changes_requested",
+                        context: {
                           fixRoundsUsed: nextFixRounds,
                           lastBlockedReviewSha: event.reviewedSha,
-                        });
-                        if (check(stateIn(AWAITING_APPROVAL_STATE_VALUE))) {
-                          enqueue.emit({
-                            type: "SUPERSEDE_PENDING_GATES",
-                            reason: "Superseded by review verdict 'changes_requested'",
-                          });
-                        }
-                      }
-                    ),
+                        },
+                      };
+                    }
+                    return {};
                   },
-                  {
-                    guard: and([not("isAdvisoryOrErrorVerdict"), "isNotSameNonHumanBuilder"]),
-                    actions: "noopInternal",
-                  },
-                ],
+                },
               },
               states: {
                 in_review: {
@@ -1324,6 +1375,7 @@ export const workItemMachine = workItemMachineSetup.createMachine({
                   on: {
                     REQUEST_HUMAN_APPROVAL: {
                       target: "awaiting_human_approval",
+                      meta: { targetStatuses: ["awaiting_human_approval"] },
                     },
                     WEBHOOK_TRANSITION: buildWebhookRoutes([
                       { status: "done", target: "#workItem.done" },
@@ -1357,20 +1409,21 @@ export const workItemMachine = workItemMachineSetup.createMachine({
                   tags: ["needsHumanAttention"],
                   meta: WORK_ITEM_STATUS_META.awaiting_human_approval,
                   on: {
-                    DECIDE_APPROVAL_GATE: [
-                      {
-                        guard: and(["isHumanActor", "isRejectedDecision"]),
-                        target: "#workItem.running.lifecycle.changes_requested",
+                    DECIDE_APPROVAL_GATE: {
+                      meta: { targetStatuses: ["changes_requested", "in_review"] },
+                      to: ({ event }) => {
+                        if (event.actorRole !== "human") {
+                          return;
+                        }
+                        if (event.decision === "rejected") {
+                          return { target: "#workItem.running.lifecycle.changes_requested" };
+                        }
+                        if (event.decision === "approved" && event.remainingPendingGates === 0) {
+                          return { target: "in_review" };
+                        }
+                        return {};
                       },
-                      {
-                        guard: and(["isHumanActor", "isApprovedAndLastPendingGate"]),
-                        target: "in_review",
-                      },
-                      {
-                        guard: "isHumanActor",
-                        actions: "noopInternal",
-                      },
-                    ],
+                    },
                     WEBHOOK_TRANSITION: buildWebhookRoutes([
                       { status: "in_review", target: "in_review" },
                       {
@@ -1415,34 +1468,37 @@ export const workItemMachine = workItemMachineSetup.createMachine({
               meta: WORK_ITEM_STATUS_META.changes_requested,
               on: {
                 CLAIM_TASK: {
-                  guard: and(["hasNoUnfinishedBlockers", "isAttemptsWithinBudget"]),
-                  target: "active.leased",
-                  actions: claimLeaseActions,
+                  meta: { targetStatuses: ["leased"] },
+                  to: ({ context, event }, enq) => {
+                    if (!hasNoUnfinishedBlockers(event) || !isAttemptsWithinBudget(context)) {
+                      return;
+                    }
+                    return {
+                      target: "active.leased",
+                      context: claimLeasePatch(context, event, enq),
+                    };
+                  },
                 },
-                SUBMIT_REVIEW_VERDICT: [
-                  {
-                    guard: and([
-                      not("isAdvisoryOrErrorVerdict"),
-                      "isNotSameNonHumanBuilder",
-                      "isSameBlockedReviewSha",
-                      "isBlockVerdict",
-                      "willExhaustFixRoundsForVerdict",
-                    ]),
-                    target: "quarantined",
-                    actions: workItemMachineSetup.emit(({ context }) => ({
-                      type: "QUARANTINED" as const,
-                      reason: `fix_rounds_used (${context.fixRoundsUsed}) reached max_fix_rounds`,
-                    })),
+                SUBMIT_REVIEW_VERDICT: {
+                  meta: { targetStatuses: ["quarantined"] },
+                  to: ({ context, event }, enq) => {
+                    if (
+                      isAdvisoryOrErrorVerdict(event) ||
+                      !isNotSameNonHumanBuilder(context, event) ||
+                      !isSameBlockedReviewSha(context, event)
+                    ) {
+                      return;
+                    }
+                    if (event.verdict === "block" && willExhaustFixRoundsForVerdict(context, event)) {
+                      enq.emit({
+                        type: "QUARANTINED",
+                        reason: `fix_rounds_used (${context.fixRoundsUsed}) reached max_fix_rounds`,
+                      });
+                      return { target: "quarantined" };
+                    }
+                    return {};
                   },
-                  {
-                    guard: and([
-                      not("isAdvisoryOrErrorVerdict"),
-                      "isNotSameNonHumanBuilder",
-                      "isSameBlockedReviewSha",
-                    ]),
-                    actions: "noopInternal",
-                  },
-                ],
+                },
                 WEBHOOK_TRANSITION: buildWebhookRoutes([
                   { status: "ready", target: "ready", emitReady: true },
                   { status: "blocked", target: "blocked" },
@@ -1465,30 +1521,32 @@ export const workItemMachine = workItemMachineSetup.createMachine({
               meta: WORK_ITEM_STATUS_META.quarantined,
               on: {
                 RESET_QUARANTINE: {
-                  guard: and(["isHumanActor", "isValidQuarantineReset"]),
-                  target: "ready",
-                  actions: [
-                    workItemMachineSetup.assign(({ context, event }) => {
-                      assertEvent(event, "RESET_QUARANTINE");
-                      const reset = computeQuarantineReset(context, event.budgetOverride);
-                      if (!reset.ok) {
-                        return {};
-                      }
-                      return {
+                  meta: { targetStatuses: ["ready"] },
+                  to: ({ context, event }, enq) => {
+                    if (event.actorRole !== "human") {
+                      return;
+                    }
+                    const reset = computeQuarantineReset(context, event.budgetOverride);
+                    if (!reset.ok) {
+                      return;
+                    }
+                    enq.emit({
+                      type: "SUPERSEDE_PENDING_GATES",
+                      reason: "Superseded by quarantine reset",
+                    });
+                    enq.emit({ type: "READY_NOTIFICATION" });
+                    return {
+                      target: "ready",
+                      context: {
                         budget: reset.budget,
                         attemptsUsed: reset.attemptsUsed,
                         fixRoundsUsed: reset.fixRoundsUsed,
                         turnsUsed: reset.turnsUsed,
                         costUsdUsed: reset.costUsdUsed,
                         lastBlockedReviewSha: null,
-                      };
-                    }),
-                    workItemMachineSetup.emit({
-                      type: "SUPERSEDE_PENDING_GATES",
-                      reason: "Superseded by quarantine reset",
-                    }),
-                    workItemMachineSetup.emit({ type: "READY_NOTIFICATION" }),
-                  ],
+                      },
+                    };
+                  },
                 },
                 WEBHOOK_TRANSITION: buildWebhookRoutes([
                   { status: "ready", target: "ready", emitReady: true },
@@ -1510,27 +1568,39 @@ export const workItemMachine = workItemMachineSetup.createMachine({
           initial: "within_budget",
           states: {
             within_budget: {
-              always: [
-                { guard: "isAnyBudgetBreached", target: "breached" },
-                { guard: "isBudgetWarning", target: "warning" },
-              ],
+              always: ({ context }) => {
+                if (isAnyBudgetBreached(context)) {
+                  return { target: "breached" };
+                }
+                if (isBudgetWarning(context)) {
+                  return { target: "warning" };
+                }
+                return;
+              },
             },
             warning: {
               tags: ["budgetWarning"],
-              always: [
-                { guard: "isAnyBudgetBreached", target: "breached" },
-                { guard: not("isBudgetWarning"), target: "within_budget" },
-              ],
+              always: ({ context }) => {
+                if (isAnyBudgetBreached(context)) {
+                  return { target: "breached" };
+                }
+                if (!isBudgetWarning(context)) {
+                  return { target: "within_budget" };
+                }
+                return;
+              },
             },
             breached: {
               tags: ["budgetBreached"],
-              always: [
-                {
-                  guard: and([not("isAnyBudgetBreached"), "isBudgetWarning"]),
-                  target: "warning",
-                },
-                { guard: not("isAnyBudgetBreached"), target: "within_budget" },
-              ],
+              always: ({ context }) => {
+                if (!isAnyBudgetBreached(context) && isBudgetWarning(context)) {
+                  return { target: "warning" };
+                }
+                if (!isAnyBudgetBreached(context)) {
+                  return { target: "within_budget" };
+                }
+                return;
+              },
             },
           },
         },
@@ -2311,6 +2381,17 @@ export function getAvailableEventSummaries(
       const mapped = targetKeyToStatus(targetNode.key);
       if (mapped) {
         targets.add(mapped);
+      }
+    }
+    const rawMetaTargets = transitionDef.meta?.["targetStatuses"];
+    if (Array.isArray(rawMetaTargets)) {
+      for (const item of rawMetaTargets) {
+        if (typeof item === "string") {
+          const mapped = targetKeyToStatus(item);
+          if (mapped) {
+            targets.add(mapped);
+          }
+        }
       }
     }
   }

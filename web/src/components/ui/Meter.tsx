@@ -1,12 +1,13 @@
+import type { JSX } from "@solidjs/web";
 import {
-  Meter as SdkMeter,
   MeterIndicator,
   MeterLabel,
+  type MeterLabelDetails,
   MeterTrack,
   MeterValue,
-  type MeterLabelDetails,
-} from "@ui-sdk/react/meter";
-import { cx } from "./classes";
+  Meter as SdkMeter,
+} from "@ui-sdk/solid/meter";
+import { combineClass, cx } from "./classes";
 
 export type MeterLevel = "ok" | "warn" | "over";
 
@@ -18,33 +19,38 @@ export interface MeterProps {
   displayValue: string;
   level?: MeterLevel;
   getValueLabel?: (value: number, details: MeterLabelDetails) => string;
-  className?: string;
+  class?: JSX.ClassValue;
 }
 
-export function Meter({
-  label,
-  value,
-  min = 0,
-  max,
-  displayValue,
-  level = "ok",
-  getValueLabel,
-  className,
-}: MeterProps) {
+const INDICATOR_LEVEL_CLASSES: Record<MeterLevel, string> = {
+  ok: "bg-accent-solid",
+  warn: "bg-status-approval-fg",
+  over: "bg-status-quarantine-fg",
+};
+
+export function Meter(props: MeterProps) {
   return (
     <SdkMeter
-      value={value}
-      min={min}
-      max={max}
-      getValueLabel={getValueLabel}
-      className={cx("meter-row", className)}
+      value={props.value}
+      min={props.min ?? 0}
+      max={props.max}
+      getValueLabel={props.getValueLabel}
+      class={combineClass("flex w-full flex-col gap-1 text-xs text-text-secondary", props.class)}
     >
-      <div className="meter-label">
-        <MeterLabel>{label}</MeterLabel>
-        <MeterValue className="mono">{displayValue}</MeterValue>
+      <div class="flex items-center justify-between gap-2 tabular-nums">
+        <MeterLabel class="truncate font-medium">{props.label}</MeterLabel>
+        <MeterValue class="shrink-0 font-mono text-[11px] text-text-muted">
+          {props.displayValue}
+        </MeterValue>
       </div>
-      <MeterTrack className="meter-track">
-        <MeterIndicator className="meter-fill" data-level={level} />
+      <MeterTrack class="relative h-1.5 w-full overflow-hidden rounded-full bg-surface-muted forced-colors:border forced-colors:border-[CanvasText]">
+        <MeterIndicator
+          class={cx(
+            "absolute inset-y-0 rounded-full transition-[width] duration-150 forced-colors:bg-[Highlight]",
+            INDICATOR_LEVEL_CLASSES[props.level ?? "ok"]
+          )}
+          data-level={props.level ?? "ok"}
+        />
       </MeterTrack>
     </SdkMeter>
   );

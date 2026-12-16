@@ -46,9 +46,7 @@ export const KANBAN_COLUMNS: readonly KanbanColumnDef[] = [
 export type ColumnDropMode = "idle" | "invalid" | "single" | "multi";
 
 /** Returns true when a status is a final terminal state in the work item lifecycle. */
-export function isTerminalWorkItemStatus(
-  status: WorkItemStatus
-): status is "done" | "canceled" {
+export function isTerminalWorkItemStatus(status: WorkItemStatus): status is "done" | "canceled" {
   return status === "done" || status === "canceled";
 }
 
@@ -75,9 +73,7 @@ export function getCardAllowedTargets(
     externalWait: item.externalWait,
     trustBoundaryGlobs: [...trustBoundaryGlobs],
   });
-  return getAllowedUpdateStatuses(snapshot, nowMs).filter(
-    (status) => status !== item.status
-  );
+  return getAllowedUpdateStatuses(snapshot, nowMs).filter((status) => status !== item.status);
 }
 
 /** Returns true when the actor has tasks:write scope and at least one transition is allowed. */
@@ -87,10 +83,7 @@ export function canDragWorkItem(
   trustBoundaryGlobs: readonly string[],
   nowMs: number
 ): boolean {
-  return (
-    canWriteTasks &&
-    getCardAllowedTargets(item, trustBoundaryGlobs, nowMs).length > 0
-  );
+  return canWriteTasks && getCardAllowedTargets(item, trustBoundaryGlobs, nowMs).length > 0;
 }
 
 /** Filters a column's statuses down to those valid for the dragged card, preserving column order. */

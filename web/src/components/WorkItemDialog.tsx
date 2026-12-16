@@ -1,5 +1,5 @@
-import { useActorRef, useSelector } from "@xstate/react";
-import { useEffect, useRef, useState } from "react";
+import { useActor } from "@xstate/solid";
+import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import {
   formatPrLabel,
   formatProviderDisplayName,
@@ -12,14 +12,25 @@ import { workItemDialogMachine } from "../machines/workItemDialogMachine";
 import { buildTicketPath, buildTicketPermalink, isPlainLeftClick, isSafeHttpUrl } from "../router";
 import { StatechartInspector } from "./StatechartInspector";
 import {
+  BANNER_TONE_CLASSES,
   BudgetMeter,
+  getProviderPillClass,
+  getVerdictPillClass,
   LeaseCountdown,
+  PILL_BASE,
+  PILL_BOUNDARY,
+  PILL_BRIEF,
+  PILL_LANE,
+  PILL_NEUTRAL,
   PriorityBadge,
+  STATUS_PILL_CLASSES,
   StatusBadge,
 } from "./StatusBadge";
 import { Button } from "./ui/Button";
+import { cx } from "./ui/classes";
 import { Dialog, DialogClose } from "./ui/Dialog";
 import { Field, FieldLabel, TextInput } from "./ui/Field";
+import { AlertCircle, ExternalLink, Link2 } from "./ui/icons";
 import { toast } from "./ui/Toast";
 
 interface WorkItemDialogProps {
@@ -32,37 +43,24 @@ interface WorkItemDialogProps {
   onMutated: (message: string) => Promise<void> | void;
 }
 
-export function WorkItemDialog({
-  workItemId,
-  repositories,
-  refreshNonce,
-  onClose,
-  onSelectWorkItem,
-  onOpenFullPage,
-  onMutated,
-}: WorkItemDialogProps) {
-  const actorRef = useActorRef(workItemDialogMachine);
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  const onMutatedRef = useRef(onMutated);
-  onMutatedRef.current = onMutated;
+export function WorkItemDialog(props: WorkItemDialogProps) {
+  const [snapshot, send, actorRef] = useActor(workItemDialogMachine);
+  const [nowMs, setNowMs] = createSignal(Date.now());
 
-  const detail = useSelector(actorRef, (s) => s.context.detail);
-  const error = useSelector(actorRef, (s) => s.context.error);
-  const decisionNote = useSelector(actorRef, (s) => s.context.decisionNote);
-  const maxTurnsInput = useSelector(actorRef, (s) => s.context.maxTurnsInput);
-  const maxCostInput = useSelector(actorRef, (s) => s.context.maxCostInput);
-  const loading = useSelector(actorRef, (s) => s.matches("loading"));
-  const actionBusy = useSelector(
-    actorRef,
-    (s) =>
-      s.matches("submittingGateDecision") ||
-      s.matches("resettingQuarantine") ||
-      s.matches("resumingExternal")
-  );
+  const detail = () => snapshot.context.detail;
+  const error = () => snapshot.context.error;
+  const decisionNote = () => snapshot.context.decisionNote;
+  const maxTurnsInput = () => snapshot.context.maxTurnsInput;
+  const maxCostInput = () => snapshot.context.maxCostInput;
+  const loading = () => snapshot.matches("loading");
+  const actionBusy = () =>
+    snapshot.matches("submittingGateDecision") ||
+    snapshot.matches("resettingQuarantine") ||
+    snapshot.matches("resumingExternal");
 
-  useEffect(() => {
+  onSettled(() => {
     const subMutated = actorRef.on("MUTATED", (event) => {
-      void onMutatedRef.current(event.message);
+      void props.onMutated(event.message);
     });
     const subError = actorRef.on("NOTIFY_ERROR", (event) => {
       toast.error(event.title, { description: event.description });
@@ -71,42 +69,51 @@ export function WorkItemDialog({
       subMutated.unsubscribe();
       subError.unsubscribe();
     };
-  }, [actorRef]);
+  });
 
-  useEffect(() => {
-    actorRef.send({ type: "OPEN", workItemId });
-  }, [actorRef, workItemId]);
+  createEffect(
+    () => props.workItemId,
+    (id) => {
+      send({ type: "OPEN", workItemId: id });
+    }
+  );
 
-  const prevRefreshNonceRef = useRef(refreshNonce);
-  useEffect(() => {
-    if (refreshNonce === prevRefreshNonceRef.current) {
-      return;
+  let prevRefreshNonce = untrack(() => props.refreshNonce);
+  createEffect(
+    () => props.refreshNonce,
+    (nonce) => {
+      if (nonce === prevRefreshNonce) {
+        return;
+      }
+      prevRefreshNonce = nonce;
+      if (props.workItemId !== null) {
+        send({ type: "REFRESH", workItemId: props.workItemId });
+      }
     }
-    prevRefreshNonceRef.current = refreshNonce;
-    if (workItemId !== null) {
-      actorRef.send({ type: "REFRESH", workItemId });
-    }
-  }, [actorRef, workItemId, refreshNonce]);
+  );
 
-  const leaseExpiresAt = detail?.workItem.leaseExpiresAt ?? null;
-  useEffect(() => {
-    if (!workItemId || !leaseExpiresAt) {
-      return;
-    }
-    setNowMs(Date.now());
-    const timer = window.setInterval(() => {
+  createEffect(
+    () => (props.workItemId ? (detail()?.workItem.leaseExpiresAt ?? null) : null),
+    (leaseExpiresAt) => {
+      if (!leaseExpiresAt) {
+        return;
+      }
       setNowMs(Date.now());
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [workItemId, leaseExpiresAt]);
+      const timer = window.setInterval(() => {
+        setNowMs(Date.now());
+      }, 1000);
+      return () => window.clearInterval(timer);
+    }
+  );
 
-  const item = detail?.workItem ?? null;
+  const item = () => detail()?.workItem ?? null;
 
   const handleCopyLink = async () => {
-    if (!item) {
+    const currentItem = item();
+    if (!currentItem) {
       return;
     }
-    const url = detail?.permalink || buildTicketPermalink(item.itemKey);
+    const url = detail()?.permalink || buildTicketPermalink(currentItem.itemKey);
     const copied = await copyTextToClipboard(url);
     if (copied) {
       toast.success("Permanent link copied", { description: url });
@@ -116,583 +123,712 @@ export function WorkItemDialog({
       });
     }
   };
-  const pendingGates = detail?.approvalGates.filter((g) => g.status === "pending") ?? [];
-  const verdictIds = new Set(detail?.reviewVerdicts.map((v) => v.id) ?? []);
-  const findingsByVerdictId = new Map<string, ReviewFinding[]>();
-  const ungroupedFindings: ReviewFinding[] = [];
-  for (const finding of detail?.reviewFindings ?? []) {
-    if (finding.verdictId && verdictIds.has(finding.verdictId)) {
-      const bucket = findingsByVerdictId.get(finding.verdictId);
-      if (bucket) {
-        bucket.push(finding);
+
+  const pendingGates = createMemo(
+    () => detail()?.approvalGates.filter((g) => g.status === "pending") ?? []
+  );
+
+  const groupedReviewFindings = createMemo(() => {
+    const currentDetail = detail();
+    const verdictIds = new Set(currentDetail?.reviewVerdicts.map((v) => v.id) ?? []);
+    const findingsByVerdictId = new Map<string, ReviewFinding[]>();
+    const ungroupedFindings: ReviewFinding[] = [];
+    for (const finding of currentDetail?.reviewFindings ?? []) {
+      if (finding.verdictId && verdictIds.has(finding.verdictId)) {
+        const bucket = findingsByVerdictId.get(finding.verdictId);
+        if (bucket) {
+          bucket.push(finding);
+        } else {
+          findingsByVerdictId.set(finding.verdictId, [finding]);
+        }
       } else {
-        findingsByVerdictId.set(finding.verdictId, [finding]);
+        ungroupedFindings.push(finding);
       }
-    } else {
-      ungroupedFindings.push(finding);
     }
-  }
+    return { findingsByVerdictId, ungroupedFindings };
+  });
 
   return (
     <Dialog
-      open={workItemId !== null}
+      open={props.workItemId !== null}
       onOpenChange={(nextOpen) => {
         if (!nextOpen) {
-          onClose();
+          props.onClose();
         }
       }}
-      title={item ? item.title : "Work Item Details"}
+      variant="drawer"
+      title={item()?.title ?? "Work Item Details"}
       headerMeta={
-        item ? (
-          <div className="work-card-badges">
-            <span className="pill pill-neutral mono">{item.itemKey}</span>
-            <PriorityBadge priority={item.priority} />
-            <StatusBadge status={item.status} />
-            <span className="pill pill-neutral">{item.type}</span>
-            {item.lane ? <span className="pill pill-lane">{item.lane}</span> : null}
-            {item.isBrief ? <span className="pill pill-brief">Brief</span> : null}
-          </div>
-        ) : undefined
+        <Show when={item()}>
+          {(it) => (
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class={cx(PILL_NEUTRAL, "font-mono")}>{it().itemKey}</span>
+              <PriorityBadge priority={it().priority} />
+              <StatusBadge status={it().status} />
+              <span class={PILL_NEUTRAL}>{it().type}</span>
+              <Show when={it().lane}>{(lane) => <span class={PILL_LANE}>{lane()}</span>}</Show>
+              <Show when={it().isBrief}>
+                <span class={PILL_BRIEF}>Brief</span>
+              </Show>
+            </div>
+          )}
+        </Show>
       }
       footer={
         <>
-          {item ? (
-            <>
-              <Button type="button" onClick={() => void handleCopyLink()}>
-                Copy link
-              </Button>
-              <Button
-                render={
-                  <a
-                    href={buildTicketPath(item.itemKey)}
-                    onClick={(e) => {
-                      if (isPlainLeftClick(e) && onOpenFullPage) {
-                        e.preventDefault();
-                        onClose();
-                        onOpenFullPage(item.itemKey);
-                      }
-                    }}
-                  />
-                }
-              >
-                Open full page
-              </Button>
-            </>
-          ) : null}
-          <DialogClose>Close</DialogClose>
+          <Show when={item()}>
+            {(it) => (
+              <>
+                <Button type="button" size="sm" onClick={() => void handleCopyLink()}>
+                  <Link2 class="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Copy link</span>
+                </Button>
+                <Button
+                  size="sm"
+                  render={(renderProps) => (
+                    <a
+                      {...renderProps}
+                      href={buildTicketPath(it().itemKey)}
+                      onClick={(e) => {
+                        if (isPlainLeftClick(e) && props.onOpenFullPage) {
+                          e.preventDefault();
+                          props.onClose();
+                          props.onOpenFullPage(it().itemKey);
+                        }
+                      }}
+                    >
+                      <ExternalLink class="size-3.5 shrink-0" aria-hidden="true" />
+                      <span>Open full page</span>
+                    </a>
+                  )}
+                >
+                  Open full page
+                </Button>
+              </>
+            )}
+          </Show>
+          <DialogClose size="sm">Close</DialogClose>
         </>
       }
     >
-      {loading && !detail ? <p>Loading work item context…</p> : null}
-      {error ? (
-        <div className="status-banner" data-tone="error" role="alert">
-          <span>{error}</span>
-        </div>
-      ) : null}
+      <Show when={loading() && !detail()}>
+        <p class="m-0 text-sm text-text-secondary">Loading work item context…</p>
+      </Show>
+      <Show when={error()}>
+        {(err) => (
+          <div
+            class={cx(
+              "flex items-center gap-2 rounded-lg border px-3 py-2.5 text-sm font-medium",
+              BANNER_TONE_CLASSES.error
+            )}
+            data-tone="error"
+            role="alert"
+          >
+            <AlertCircle class="size-4 shrink-0" aria-hidden="true" />
+            <span>{err()}</span>
+          </div>
+        )}
+      </Show>
 
-      {detail && item ? (
-        <>
-          {item.activeLeaseActorId && item.leaseExpiresAt ? (
-            <section className="dialog-section">
-              <h2>Active Lease</h2>
-              <div className="inbox-meta">
-                <LeaseCountdown
-                  actorId={item.activeLeaseActorId}
-                  expiresAt={item.leaseExpiresAt}
-                  nowMs={nowMs}
-                />
-                <span className="pill pill-neutral mono">
-                  Fencing token #{item.activeFencingToken}
-                </span>
-              </div>
-            </section>
-          ) : null}
+      <Show when={detail()}>
+        {(currentDetail) => (
+          <Show when={item()}>
+            {(it) => (
+              <>
+                <Show when={it().activeLeaseActorId && it().leaseExpiresAt}>
+                  <section class="flex flex-col gap-2.5 rounded-lg border border-border-subtle bg-canvas p-3.5">
+                    <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
+                      Active Lease
+                    </h2>
+                    <div class="flex flex-wrap items-center gap-2">
+                      <LeaseCountdown
+                        actorId={it().activeLeaseActorId}
+                        expiresAt={it().leaseExpiresAt}
+                        nowMs={nowMs()}
+                      />
+                      <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                        Fencing token #{it().activeFencingToken}
+                      </span>
+                    </div>
+                  </section>
+                </Show>
 
-          {item.status === "awaiting_external" && item.externalWait ? (
-            <section className="dialog-section">
-              <h2>External Wait</h2>
-              <div className="finding-item">
-                <div className="inbox-meta">
-                  <span className="pill pill-neutral mono">
-                    Ref: {item.externalWait.externalRef}
-                  </span>
-                  {item.externalWait.gitHeadSha ? (
-                    <span className="pill pill-neutral mono">
-                      SHA: {item.externalWait.gitHeadSha.slice(0, 9)}
-                    </span>
-                  ) : null}
-                  <span className="pill pill-neutral mono">
-                    Paused by {item.externalWait.actorId}
-                  </span>
-                </div>
-                <div className="field-hint">
-                  Check command:{" "}
-                  <code className="mono">{item.externalWait.checkCommand}</code>
-                </div>
-                <div>
-                  <strong>Remaining work:</strong> {item.externalWait.remainingWork}
-                </div>
-                <div className="inbox-actions">
-                  <Button
-                    variant="primary"
-                    disabled={actionBusy}
-                    onClick={() => actorRef.send({ type: "RESUME_EXTERNAL" })}
-                  >
-                    Resume to Ready
-                  </Button>
-                </div>
-              </div>
-            </section>
-          ) : null}
-
-          <section className="dialog-section">
-            <h2>Specification</h2>
-            <pre className="spec-block">{item.specMarkdown}</pre>
-          </section>
-
-          {item.acceptanceCriteria.length > 0 ? (
-            <section className="dialog-section">
-              <h2>Acceptance Criteria</h2>
-              <ul>
-                {item.acceptanceCriteria.map((criterion, idx) => (
-                  <li key={`${idx}-${criterion}`}>{criterion}</li>
-                ))}
-              </ul>
-            </section>
-          ) : null}
-
-          <section className="dialog-section">
-            <h2>Budget Utilization</h2>
-            <div className="form-grid">
-              <BudgetMeter
-                label="Attempts"
-                used={item.attemptsUsed}
-                max={item.budget.maxAttempts}
-                formatValue={(v) => String(v)}
-              />
-              <BudgetMeter
-                label="Fix Rounds"
-                used={item.fixRoundsUsed}
-                max={item.budget.maxFixRounds}
-                formatValue={(v) => String(v)}
-              />
-              <BudgetMeter
-                label="Agent Turns"
-                used={item.turnsUsed}
-                max={item.budget.maxAgentTurns}
-                formatValue={(v) => String(v)}
-              />
-              <BudgetMeter
-                label="Spend USD"
-                used={item.costUsdUsed}
-                max={item.budget.maxCostUsd}
-                formatValue={(v) => `$${v.toFixed(2)}`}
-              />
-            </div>
-          </section>
-
-          <StatechartInspector detail={detail} />
-
-          {detail.blockers.length > 0 || detail.blockedItems.length > 0 ? (
-            <section className="dialog-section">
-              <h2>Dependencies</h2>
-              <div className="form-grid">
-                <div>
-                  <div className="field-hint">Blocked By</div>
-                  {detail.blockers.length === 0 ? (
-                    <p className="field-hint">No blockers</p>
-                  ) : (
-                    <ul className="inline-list">
-                      {detail.blockers.map((blocker) => (
-                        <li key={blocker.id}>
-                          <Button size="sm" onClick={() => onSelectWorkItem(blocker.id)}>
-                            <span className="mono">{blocker.itemKey}</span>
-                            <span>({blocker.status})</span>
-                          </Button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-                <div>
-                  <div className="field-hint">Unlocks</div>
-                  {detail.blockedItems.length === 0 ? (
-                    <p className="field-hint">No downstream items</p>
-                  ) : (
-                    <ul className="inline-list">
-                      {detail.blockedItems.map((dep) => (
-                        <li key={dep.id}>
-                          <Button size="sm" onClick={() => onSelectWorkItem(dep.id)}>
-                            <span className="mono">{dep.itemKey}</span>
-                            <span>({dep.status})</span>
-                          </Button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              </div>
-            </section>
-          ) : null}
-
-          {detail.targetRepo ? (
-            <section className="dialog-section">
-              <h2>Target Repository</h2>
-              <div className="inbox-meta">
-                <span
-                  className="pill pill-provider"
-                  data-provider={detail.targetRepo.provider}
-                >
-                  {formatProviderDisplayName(detail.targetRepo.provider)}
-                </span>
-                <span className="mono">
-                  {detail.targetRepo.owner}/{detail.targetRepo.repo}
-                </span>
-                <span className="pill pill-neutral mono">
-                  {detail.targetRepo.defaultBranch}
-                </span>
-              </div>
-            </section>
-          ) : null}
-
-          {detail.pullRequests.length > 0 ? (
-            <section className="dialog-section">
-              <h2>Pull Requests</h2>
-              <ul className="findings-list">
-                {detail.pullRequests.map((pr) => {
-                  const prProvider =
-                    (detail.targetRepo?.id === pr.repoId ? detail.targetRepo.provider : null) ??
-                    repositories?.find((r) => r.id === pr.repoId)?.provider ??
-                    null;
-                  const prLabel = formatPrLabel(pr.prNumber, prProvider, pr.prUrl);
-                  return (
-                    <li key={pr.id} className="finding-item">
-                      <div className="inbox-meta">
-                        {isSafeHttpUrl(pr.prUrl) ? (
-                          <a
-                            href={pr.prUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="mono"
+                <Show when={it().status === "awaiting_external" && it().externalWait}>
+                  {(wait) => (
+                    <section class="flex flex-col gap-2.5 rounded-lg border border-border-subtle bg-canvas p-3.5">
+                      <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
+                        External Wait
+                      </h2>
+                      <div class="flex flex-col gap-2.5 rounded-md border border-border-subtle bg-surface p-3 text-sm">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                            Ref: {wait().externalRef}
+                          </span>
+                          <Show when={wait().gitHeadSha}>
+                            {(sha) => (
+                              <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                                SHA: {sha().slice(0, 9)}
+                              </span>
+                            )}
+                          </Show>
+                          <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                            Paused by {wait().actorId}
+                          </span>
+                        </div>
+                        <div class="text-xs text-text-muted">
+                          Check command:{" "}
+                          <code class="rounded bg-surface-muted px-1 py-0.5 font-mono text-text-primary">
+                            {wait().checkCommand}
+                          </code>
+                        </div>
+                        <div class="text-sm text-text-primary">
+                          <strong>Remaining work:</strong> {wait().remainingWork}
+                        </div>
+                        <div class="flex flex-wrap gap-2">
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            disabled={actionBusy()}
+                            onClick={() => send({ type: "RESUME_EXTERNAL" })}
                           >
-                            {prLabel}
-                          </a>
-                        ) : (
-                          <span className="mono">{prLabel}</span>
-                        )}
-                        <span className="pill pill-neutral">{pr.prState}</span>
+                            Resume to Ready
+                          </Button>
+                        </div>
+                      </div>
+                    </section>
+                  )}
+                </Show>
+
+                <section class="flex flex-col gap-2">
+                  <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
+                    Specification
+                  </h2>
+                  <pre class="m-0 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border-subtle bg-canvas p-3.5 font-mono text-xs leading-relaxed text-text-primary">
+                    {it().specMarkdown}
+                  </pre>
+                </section>
+
+                <Show when={it().acceptanceCriteria.length > 0}>
+                  <section class="flex flex-col gap-2">
+                    <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
+                      Acceptance Criteria
+                    </h2>
+                    <ul class="m-0 list-disc space-y-1 pl-5 text-sm text-text-primary">
+                      <For each={it().acceptanceCriteria}>
+                        {(criterion) => <li>{criterion}</li>}
+                      </For>
+                    </ul>
+                  </section>
+                </Show>
+
+                <section class="flex flex-col gap-2.5 rounded-lg border border-border-subtle bg-canvas p-3.5">
+                  <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
+                    Budget Utilization
+                  </h2>
+                  <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <BudgetMeter
+                      label="Attempts"
+                      used={it().attemptsUsed}
+                      max={it().budget.maxAttempts}
+                      formatValue={(v) => String(v)}
+                    />
+                    <BudgetMeter
+                      label="Fix Rounds"
+                      used={it().fixRoundsUsed}
+                      max={it().budget.maxFixRounds}
+                      formatValue={(v) => String(v)}
+                    />
+                    <BudgetMeter
+                      label="Agent Turns"
+                      used={it().turnsUsed}
+                      max={it().budget.maxAgentTurns}
+                      formatValue={(v) => String(v)}
+                    />
+                    <BudgetMeter
+                      label="Spend USD"
+                      used={it().costUsdUsed}
+                      max={it().budget.maxCostUsd}
+                      formatValue={(v) => `$${v.toFixed(2)}`}
+                    />
+                  </div>
+                </section>
+
+                <StatechartInspector detail={currentDetail()} />
+
+                <Show
+                  when={
+                    currentDetail().blockers.length > 0 || currentDetail().blockedItems.length > 0
+                  }
+                >
+                  <section class="flex flex-col gap-2.5 rounded-lg border border-border-subtle bg-canvas p-3.5">
+                    <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
+                      Dependencies
+                    </h2>
+                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div class="flex flex-col gap-1.5">
+                        <div class="text-xs font-medium text-text-muted">Blocked By</div>
+                        <Show
+                          when={currentDetail().blockers.length > 0}
+                          fallback={<p class="m-0 text-xs text-text-muted">No blockers</p>}
+                        >
+                          <ul class="m-0 flex list-none flex-wrap gap-1.5 p-0">
+                            <For each={currentDetail().blockers}>
+                              {(blocker) => (
+                                <li>
+                                  <Button
+                                    size="sm"
+                                    onClick={() => props.onSelectWorkItem(blocker.id)}
+                                  >
+                                    <span class="font-mono">{blocker.itemKey}</span>
+                                    <span class="text-text-muted">({blocker.status})</span>
+                                  </Button>
+                                </li>
+                              )}
+                            </For>
+                          </ul>
+                        </Show>
+                      </div>
+                      <div class="flex flex-col gap-1.5">
+                        <div class="text-xs font-medium text-text-muted">Unlocks</div>
+                        <Show
+                          when={currentDetail().blockedItems.length > 0}
+                          fallback={<p class="m-0 text-xs text-text-muted">No downstream items</p>}
+                        >
+                          <ul class="m-0 flex list-none flex-wrap gap-1.5 p-0">
+                            <For each={currentDetail().blockedItems}>
+                              {(dep) => (
+                                <li>
+                                  <Button size="sm" onClick={() => props.onSelectWorkItem(dep.id)}>
+                                    <span class="font-mono">{dep.itemKey}</span>
+                                    <span class="text-text-muted">({dep.status})</span>
+                                  </Button>
+                                </li>
+                              )}
+                            </For>
+                          </ul>
+                        </Show>
+                      </div>
+                    </div>
+                  </section>
+                </Show>
+
+                <Show when={currentDetail().targetRepo}>
+                  {(repo) => (
+                    <section class="flex flex-col gap-2 rounded-lg border border-border-subtle bg-canvas p-3.5">
+                      <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
+                        Target Repository
+                      </h2>
+                      <div class="flex flex-wrap items-center gap-2 text-xs">
                         <span
-                          className="pill pill-status"
-                          data-status={
+                          class={cx(PILL_BASE, getProviderPillClass(repo().provider))}
+                          data-provider={repo().provider}
+                        >
+                          {formatProviderDisplayName(repo().provider)}
+                        </span>
+                        <span class="font-mono text-text-primary">
+                          {repo().owner}/{repo().repo}
+                        </span>
+                        <span class={cx(PILL_NEUTRAL, "font-mono")}>{repo().defaultBranch}</span>
+                      </div>
+                    </section>
+                  )}
+                </Show>
+
+                <Show when={currentDetail().pullRequests.length > 0}>
+                  <section class="flex flex-col gap-2.5">
+                    <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
+                      Pull Requests
+                    </h2>
+                    <ul class="m-0 flex list-none flex-col gap-2 p-0">
+                      <For each={currentDetail().pullRequests}>
+                        {(pr) => {
+                          const prProvider =
+                            (currentDetail().targetRepo?.id === pr.repoId
+                              ? currentDetail().targetRepo?.provider
+                              : null) ??
+                            props.repositories?.find((r) => r.id === pr.repoId)?.provider ??
+                            null;
+                          const prLabel = formatPrLabel(pr.prNumber, prProvider, pr.prUrl);
+                          const ciStatusKey =
                             pr.ciStatus === "success"
                               ? "done"
                               : pr.ciStatus === "failure"
                                 ? "quarantined"
-                                : "in_progress"
-                          }
-                        >
-                          CI: {pr.ciStatus}
-                        </span>
-                        <span className="pill pill-neutral mono">{pr.branchName}</span>
-                        <span className="pill pill-neutral mono">{pr.headSha.slice(0, 8)}</span>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
-          ) : null}
-
-          {detail.reviewVerdicts.length > 0 ? (
-            <section className="dialog-section">
-              <h2>Review Verdicts ({detail.reviewVerdicts.length})</h2>
-              <ul className="findings-list">
-                {detail.reviewVerdicts.map((v) => {
-                  const groupedFindings = findingsByVerdictId.get(v.id) ?? [];
-                  const providerModel = [v.provider, v.model].filter(Boolean).join(" / ");
-                  return (
-                    <li key={v.id} className="finding-item">
-                      <div className="inbox-meta">
-                        <span className="pill pill-verdict" data-verdict={v.verdict}>
-                          {v.verdict.toUpperCase()}
-                        </span>
-                        <span className="pill pill-neutral">{v.focus}</span>
-                        {v.isAdvisory ? (
-                          <span className="pill pill-neutral">Advisory</span>
-                        ) : null}
-                        <span className="pill pill-neutral mono">
-                          {v.reviewedSha.slice(0, 9)}
-                        </span>
-                        {providerModel ? (
-                          <span className="pill pill-neutral mono">{providerModel}</span>
-                        ) : null}
-                      </div>
-                      {v.summary ? <div>{v.summary}</div> : null}
-                      {v.errorMessage ? (
-                        <div className="field-error">{v.errorMessage}</div>
-                      ) : null}
-                      {groupedFindings.length > 0 ? (
-                        <ul className="findings-list">
-                          {groupedFindings.map((finding) => (
-                            <li key={finding.id} className="finding-item">
-                              <div className="inbox-meta">
-                                <span className="pill pill-neutral">{finding.severity}</span>
-                                {finding.ruleName ? (
-                                  <span className="pill pill-neutral mono">
-                                    {finding.ruleName}
-                                  </span>
-                                ) : null}
-                                {finding.filePath ? (
-                                  <span className="pill pill-boundary mono">
-                                    {finding.filePath}
-                                    {finding.lineNumber !== null
-                                      ? `:${finding.lineNumber}`
-                                      : ""}
-                                  </span>
-                                ) : null}
-                                {finding.isResolved ? (
-                                  <span className="pill pill-neutral">Resolved</span>
-                                ) : null}
+                                : "in_progress";
+                          return (
+                            <li class="flex flex-col gap-1.5 rounded-lg border border-border-subtle bg-canvas p-3 text-sm">
+                              <div class="flex flex-wrap items-center gap-1.5">
+                                <Show
+                                  when={isSafeHttpUrl(pr.prUrl)}
+                                  fallback={
+                                    <span class="font-mono text-xs font-semibold">{prLabel}</span>
+                                  }
+                                >
+                                  <a
+                                    href={pr.prUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    class="font-mono text-xs font-semibold text-accent underline underline-offset-2"
+                                  >
+                                    {prLabel}
+                                  </a>
+                                </Show>
+                                <span class={PILL_NEUTRAL}>{pr.prState}</span>
+                                <span
+                                  class={cx(PILL_BASE, STATUS_PILL_CLASSES[ciStatusKey])}
+                                  data-status={ciStatusKey}
+                                >
+                                  CI: {pr.ciStatus}
+                                </span>
+                                <span class={cx(PILL_NEUTRAL, "font-mono")}>{pr.branchName}</span>
+                                <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                                  {pr.headSha.slice(0, 8)}
+                                </span>
                               </div>
-                              <div>{finding.body}</div>
                             </li>
-                          ))}
-                        </ul>
-                      ) : null}
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
-          ) : null}
+                          );
+                        }}
+                      </For>
+                    </ul>
+                  </section>
+                </Show>
 
-          {ungroupedFindings.length > 0 ? (
-            <section className="dialog-section">
-              <h2>Review Findings</h2>
-              <ul className="findings-list">
-                {ungroupedFindings.map((finding) => (
-                  <li key={finding.id} className="finding-item">
-                    <div className="inbox-meta">
-                      <span className="pill pill-neutral mono">{finding.actorId}</span>
-                      <span className="pill pill-neutral">{finding.verdict}</span>
-                      <span className="pill pill-neutral">{finding.severity}</span>
-                      {finding.ruleName ? (
-                        <span className="pill pill-neutral mono">{finding.ruleName}</span>
-                      ) : null}
-                      {finding.filePath ? (
-                        <span className="pill pill-boundary mono">
-                          {finding.filePath}
-                          {finding.lineNumber !== null ? `:${finding.lineNumber}` : ""}
-                        </span>
-                      ) : null}
-                    </div>
-                    <div>{finding.body}</div>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          ) : null}
+                <Show when={currentDetail().reviewVerdicts.length > 0}>
+                  <section class="flex flex-col gap-2.5">
+                    <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
+                      Review Verdicts ({currentDetail().reviewVerdicts.length})
+                    </h2>
+                    <ul class="m-0 flex list-none flex-col gap-2.5 p-0">
+                      <For each={currentDetail().reviewVerdicts}>
+                        {(v) => {
+                          const groupedFindings = () =>
+                            groupedReviewFindings().findingsByVerdictId.get(v.id) ?? [];
+                          const providerModel = [v.provider, v.model].filter(Boolean).join(" / ");
+                          return (
+                            <li class="flex flex-col gap-2 rounded-lg border border-border-subtle bg-canvas p-3 text-sm">
+                              <div class="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  class={cx(PILL_BASE, getVerdictPillClass(v.verdict))}
+                                  data-verdict={v.verdict}
+                                >
+                                  {v.verdict.toUpperCase()}
+                                </span>
+                                <span class={PILL_NEUTRAL}>{v.focus}</span>
+                                <Show when={v.isAdvisory}>
+                                  <span class={PILL_NEUTRAL}>Advisory</span>
+                                </Show>
+                                <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                                  {v.reviewedSha.slice(0, 9)}
+                                </span>
+                                <Show when={providerModel}>
+                                  <span class={cx(PILL_NEUTRAL, "font-mono")}>{providerModel}</span>
+                                </Show>
+                              </div>
+                              <Show when={v.summary}>
+                                <div class="text-sm text-text-primary">{v.summary}</div>
+                              </Show>
+                              <Show when={v.errorMessage}>
+                                <div class="text-xs font-medium text-status-quarantine-fg">
+                                  {v.errorMessage}
+                                </div>
+                              </Show>
+                              <Show when={groupedFindings().length > 0}>
+                                <ul class="m-0 flex list-none flex-col gap-2 border-t border-border-subtle p-0 pt-2">
+                                  <For each={groupedFindings()}>
+                                    {(finding) => (
+                                      <li class="flex flex-col gap-1.5 rounded-md border border-border-subtle bg-surface p-2.5 text-xs">
+                                        <div class="flex flex-wrap items-center gap-1.5">
+                                          <span class={PILL_NEUTRAL}>{finding.severity}</span>
+                                          <Show when={finding.ruleName}>
+                                            <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                                              {finding.ruleName}
+                                            </span>
+                                          </Show>
+                                          <Show when={finding.filePath}>
+                                            <span class={cx(PILL_BOUNDARY, "font-mono")}>
+                                              {finding.filePath}
+                                              {finding.lineNumber !== null
+                                                ? `:${finding.lineNumber}`
+                                                : ""}
+                                            </span>
+                                          </Show>
+                                          <Show when={finding.isResolved}>
+                                            <span class={PILL_NEUTRAL}>Resolved</span>
+                                          </Show>
+                                        </div>
+                                        <div class="text-sm text-text-primary">{finding.body}</div>
+                                      </li>
+                                    )}
+                                  </For>
+                                </ul>
+                              </Show>
+                            </li>
+                          );
+                        }}
+                      </For>
+                    </ul>
+                  </section>
+                </Show>
 
-          {detail.media.length > 0 ? (
-            <section className="dialog-section">
-              <h2>Screenshots &amp; Media ({detail.media.length})</h2>
-              <div className="media-grid">
-                {detail.media.map((m) => {
-                  const pairBadge = [m.pairGroup, m.pairRole].filter(Boolean).join(" · ");
-                  return (
-                    <figure key={m.id} className="media-card">
-                      <a
-                        href={m.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="media-thumb-link"
-                      >
-                        <img
-                          src={m.url}
-                          alt={m.label}
-                          loading="lazy"
-                          className="media-thumb"
-                        />
-                      </a>
-                      <figcaption className="media-caption">
-                        <div className="media-label">{m.label}</div>
-                        <div className="inbox-meta">
-                          {pairBadge ? (
-                            <span className="pill pill-neutral mono">{pairBadge}</span>
-                          ) : null}
-                          <a
-                            href={m.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="media-open-link"
-                          >
-                            Open in new tab
-                          </a>
-                        </div>
-                      </figcaption>
-                    </figure>
-                  );
-                })}
-              </div>
-            </section>
-          ) : null}
+                <Show when={groupedReviewFindings().ungroupedFindings.length > 0}>
+                  <section class="flex flex-col gap-2.5">
+                    <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
+                      Review Findings
+                    </h2>
+                    <ul class="m-0 flex list-none flex-col gap-2 p-0">
+                      <For each={groupedReviewFindings().ungroupedFindings}>
+                        {(finding) => (
+                          <li class="flex flex-col gap-1.5 rounded-lg border border-border-subtle bg-canvas p-3 text-sm">
+                            <div class="flex flex-wrap items-center gap-1.5">
+                              <span class={cx(PILL_NEUTRAL, "font-mono")}>{finding.actorId}</span>
+                              <span class={PILL_NEUTRAL}>{finding.verdict}</span>
+                              <span class={PILL_NEUTRAL}>{finding.severity}</span>
+                              <Show when={finding.ruleName}>
+                                <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                                  {finding.ruleName}
+                                </span>
+                              </Show>
+                              <Show when={finding.filePath}>
+                                <span class={cx(PILL_BOUNDARY, "font-mono")}>
+                                  {finding.filePath}
+                                  {finding.lineNumber !== null ? `:${finding.lineNumber}` : ""}
+                                </span>
+                              </Show>
+                            </div>
+                            <div class="text-sm text-text-primary">{finding.body}</div>
+                          </li>
+                        )}
+                      </For>
+                    </ul>
+                  </section>
+                </Show>
 
-          <section className="dialog-section">
-            <h2>Checkpoint Timeline ({detail.checkpoints.length})</h2>
-            {detail.checkpoints.length === 0 ? (
-              <p className="field-hint">No checkpoints recorded yet.</p>
-            ) : (
-              <ol className="checkpoint-list">
-                {detail.checkpoints.map((cp) => {
-                  const boundaryMatches = getTrustBoundaryMatches(
-                    cp.filesTouched,
-                    detail.project.trustBoundaryGlobs
-                  );
-                  const boundarySet = new Set(boundaryMatches);
-                  return (
-                    <li key={cp.id} className="checkpoint-item">
-                      <div className="inbox-meta">
-                        <span className="pill pill-neutral mono">{cp.actorId}</span>
-                        <span className="pill pill-neutral mono">token #{cp.fencingToken}</span>
-                        <span className="pill pill-neutral mono tabular">
-                          +{cp.turnsUsedDelta} turns · +${cp.costUsdDelta.toFixed(2)}
-                        </span>
-                        {cp.gitBranch ? (
-                          <span className="pill pill-neutral mono">{cp.gitBranch}</span>
-                        ) : null}
-                        {cp.gitHeadSha ? (
-                          <span className="pill pill-neutral mono">
-                            {cp.gitHeadSha.slice(0, 8)}
-                          </span>
-                        ) : null}
-                      </div>
-                      <strong>{cp.summary}</strong>
-                      {cp.decisions.length > 0 ? (
-                        <ul>
-                          {cp.decisions.map((decision, i) => (
-                            <li key={`${cp.id}-d-${i}`}>{decision}</li>
-                          ))}
-                        </ul>
-                      ) : null}
-                      {cp.filesTouched.length > 0 ? (
-                        <ul className="inline-list">
-                          {cp.filesTouched.map((file) => (
-                            <li key={file}>
-                              <span
-                                className={`pill mono ${
-                                  boundarySet.has(file.replace(/^\.\//, ""))
-                                    ? "pill-boundary"
-                                    : "pill-neutral"
-                                }`}
+                <Show when={currentDetail().media.length > 0}>
+                  <section class="flex flex-col gap-2.5">
+                    <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
+                      Screenshots &amp; Media ({currentDetail().media.length})
+                    </h2>
+                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <For each={currentDetail().media}>
+                        {(m) => {
+                          const pairBadge = [m.pairGroup, m.pairRole].filter(Boolean).join(" · ");
+                          return (
+                            <figure class="m-0 flex flex-col overflow-hidden rounded-lg border border-border-subtle bg-canvas">
+                              <a
+                                href={m.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                class="block aspect-video overflow-hidden bg-surface-muted"
                               >
-                                {file}
-                              </span>
+                                <img
+                                  src={m.url}
+                                  alt={m.label}
+                                  loading="lazy"
+                                  class="h-full w-full object-cover"
+                                />
+                              </a>
+                              <figcaption class="flex flex-col gap-1.5 p-2.5">
+                                <div class="text-xs font-medium text-text-primary">{m.label}</div>
+                                <div class="flex flex-wrap items-center justify-between gap-1.5">
+                                  <Show when={pairBadge}>
+                                    <span class={cx(PILL_NEUTRAL, "font-mono")}>{pairBadge}</span>
+                                  </Show>
+                                  <a
+                                    href={m.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    class="text-xs font-medium text-accent underline underline-offset-2"
+                                  >
+                                    Open in new tab
+                                  </a>
+                                </div>
+                              </figcaption>
+                            </figure>
+                          );
+                        }}
+                      </For>
+                    </div>
+                  </section>
+                </Show>
+
+                <section class="flex flex-col gap-2.5">
+                  <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
+                    Checkpoint Timeline ({currentDetail().checkpoints.length})
+                  </h2>
+                  <Show
+                    when={currentDetail().checkpoints.length > 0}
+                    fallback={
+                      <p class="m-0 text-xs text-text-muted">No checkpoints recorded yet.</p>
+                    }
+                  >
+                    <ol class="m-0 flex list-none flex-col gap-2.5 p-0">
+                      <For each={currentDetail().checkpoints}>
+                        {(cp) => {
+                          const boundaryMatches = getTrustBoundaryMatches(
+                            cp.filesTouched,
+                            currentDetail().project.trustBoundaryGlobs
+                          );
+                          const boundarySet = new Set(boundaryMatches);
+                          return (
+                            <li class="flex flex-col gap-2 rounded-lg border border-border-subtle bg-canvas p-3 text-sm">
+                              <div class="flex flex-wrap items-center gap-1.5">
+                                <span class={cx(PILL_NEUTRAL, "font-mono")}>{cp.actorId}</span>
+                                <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                                  token #{cp.fencingToken}
+                                </span>
+                                <span class={cx(PILL_NEUTRAL, "font-mono tabular-nums")}>
+                                  +{cp.turnsUsedDelta} turns · +${cp.costUsdDelta.toFixed(2)}
+                                </span>
+                                <Show when={cp.gitBranch}>
+                                  <span class={cx(PILL_NEUTRAL, "font-mono")}>{cp.gitBranch}</span>
+                                </Show>
+                                <Show when={cp.gitHeadSha}>
+                                  {(sha) => (
+                                    <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                                      {sha().slice(0, 8)}
+                                    </span>
+                                  )}
+                                </Show>
+                              </div>
+                              <strong class="font-semibold text-text-primary">{cp.summary}</strong>
+                              <Show when={cp.decisions.length > 0}>
+                                <ul class="m-0 list-disc space-y-0.5 pl-5 text-xs text-text-secondary">
+                                  <For each={cp.decisions}>{(decision) => <li>{decision}</li>}</For>
+                                </ul>
+                              </Show>
+                              <Show when={cp.filesTouched.length > 0}>
+                                <ul class="m-0 flex list-none flex-wrap gap-1.5 p-0">
+                                  <For each={cp.filesTouched}>
+                                    {(file) => (
+                                      <li>
+                                        <span
+                                          class={cx(
+                                            "font-mono",
+                                            boundarySet.has(file.replace(/^\.\//, ""))
+                                              ? PILL_BOUNDARY
+                                              : PILL_NEUTRAL
+                                          )}
+                                        >
+                                          {file}
+                                        </span>
+                                      </li>
+                                    )}
+                                  </For>
+                                </ul>
+                              </Show>
+                              <div class="text-xs text-text-muted">Next: {cp.nextStep}</div>
                             </li>
-                          ))}
-                        </ul>
-                      ) : null}
-                      <div className="field-hint">Next: {cp.nextStep}</div>
-                    </li>
-                  );
-                })}
-              </ol>
+                          );
+                        }}
+                      </For>
+                    </ol>
+                  </Show>
+                </section>
+
+                <Show when={pendingGates().length > 0}>
+                  <section class="flex flex-col gap-2.5 rounded-lg border border-status-approval-fg/30 bg-status-approval-bg/30 p-3.5">
+                    <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-status-approval-fg">
+                      Pending Approval Gate
+                    </h2>
+                    <For each={pendingGates()}>
+                      {(gate) => (
+                        <div class="flex flex-col gap-3 rounded-md border border-border-subtle bg-surface p-3.5">
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <span class={PILL_BOUNDARY}>{gate.gateType}</span>
+                            <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                              Requested by {gate.requestedBy}
+                            </span>
+                          </div>
+                          <p class="m-0 text-sm text-text-primary">{gate.reason}</p>
+                          <Field>
+                            <FieldLabel>Decision note (optional)</FieldLabel>
+                            <TextInput
+                              type="text"
+                              value={decisionNote()}
+                              onValueChange={(value) => send({ type: "SET_DECISION_NOTE", value })}
+                              placeholder="Rationale for approval or requested changes"
+                            />
+                          </Field>
+                          <div class="flex flex-wrap gap-2">
+                            <Button
+                              variant="approve"
+                              size="sm"
+                              disabled={actionBusy()}
+                              onClick={() =>
+                                send({
+                                  type: "DECIDE_GATE",
+                                  gateId: gate.id,
+                                  decision: "approved",
+                                })
+                              }
+                            >
+                              Approve Gate
+                            </Button>
+                            <Button
+                              variant="danger"
+                              size="sm"
+                              disabled={actionBusy()}
+                              onClick={() =>
+                                send({
+                                  type: "DECIDE_GATE",
+                                  gateId: gate.id,
+                                  decision: "rejected",
+                                })
+                              }
+                            >
+                              Request Changes
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+                    </For>
+                  </section>
+                </Show>
+
+                <Show when={it().status === "quarantined"}>
+                  <section class="flex flex-col gap-3 rounded-lg border border-status-quarantine-fg/30 bg-status-quarantine-bg/25 p-3.5">
+                    <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-status-quarantine-fg">
+                      Reset Quarantine Budget
+                    </h2>
+                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <Field>
+                        <FieldLabel>New Max Agent Turns</FieldLabel>
+                        <TextInput
+                          type="number"
+                          min={1}
+                          max={10000}
+                          value={maxTurnsInput()}
+                          onValueChange={(value) => send({ type: "SET_MAX_TURNS", value })}
+                        />
+                      </Field>
+                      <Field>
+                        <FieldLabel>New Max Cost USD</FieldLabel>
+                        <TextInput
+                          type="number"
+                          min={0.1}
+                          step={0.5}
+                          value={maxCostInput()}
+                          onValueChange={(value) => send({ type: "SET_MAX_COST", value })}
+                        />
+                      </Field>
+                    </div>
+                    <div class="flex flex-wrap gap-2">
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        disabled={actionBusy()}
+                        onClick={() => send({ type: "RESET_QUARANTINE" })}
+                      >
+                        Reset Quarantine Budget
+                      </Button>
+                    </div>
+                  </section>
+                </Show>
+              </>
             )}
-          </section>
-
-          {pendingGates.length > 0 ? (
-            <section className="dialog-section">
-              <h2>Pending Approval Gate</h2>
-              {pendingGates.map((gate) => (
-                <div key={gate.id} className="finding-item">
-                  <div className="inbox-meta">
-                    <span className="pill pill-boundary">{gate.gateType}</span>
-                    <span className="pill pill-neutral mono">
-                      Requested by {gate.requestedBy}
-                    </span>
-                  </div>
-                  <p>{gate.reason}</p>
-                  <Field>
-                    <FieldLabel>Decision note (optional)</FieldLabel>
-                    <TextInput
-                      type="text"
-                      value={decisionNote}
-                      onValueChange={(value) =>
-                        actorRef.send({ type: "SET_DECISION_NOTE", value })
-                      }
-                      placeholder="Rationale for approval or requested changes"
-                    />
-                  </Field>
-                  <div className="inbox-actions">
-                    <Button
-                      variant="approve"
-                      disabled={actionBusy}
-                      onClick={() =>
-                        actorRef.send({
-                          type: "DECIDE_GATE",
-                          gateId: gate.id,
-                          decision: "approved",
-                        })
-                      }
-                    >
-                      Approve Gate
-                    </Button>
-                    <Button
-                      variant="danger"
-                      disabled={actionBusy}
-                      onClick={() =>
-                        actorRef.send({
-                          type: "DECIDE_GATE",
-                          gateId: gate.id,
-                          decision: "rejected",
-                        })
-                      }
-                    >
-                      Request Changes
-                    </Button>
-                  </div>
-                </div>
-              ))}
-            </section>
-          ) : null}
-
-          {item.status === "quarantined" ? (
-            <section className="dialog-section">
-              <h2>Reset Quarantine Budget</h2>
-              <div className="form-grid">
-                <Field>
-                  <FieldLabel>New Max Agent Turns</FieldLabel>
-                  <TextInput
-                    type="number"
-                    min={1}
-                    max={10000}
-                    value={maxTurnsInput}
-                    onValueChange={(value) => actorRef.send({ type: "SET_MAX_TURNS", value })}
-                  />
-                </Field>
-                <Field>
-                  <FieldLabel>New Max Cost USD</FieldLabel>
-                  <TextInput
-                    type="number"
-                    min={0.1}
-                    step={0.5}
-                    value={maxCostInput}
-                    onValueChange={(value) => actorRef.send({ type: "SET_MAX_COST", value })}
-                  />
-                </Field>
-              </div>
-              <div className="inbox-actions">
-                <Button
-                  variant="primary"
-                  disabled={actionBusy}
-                  onClick={() => actorRef.send({ type: "RESET_QUARANTINE" })}
-                >
-                  Reset Quarantine Budget
-                </Button>
-              </div>
-            </section>
-          ) : null}
-        </>
-      ) : null}
+          </Show>
+        )}
+      </Show>
     </Dialog>
   );
 }

@@ -1,19 +1,38 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  Show,
+  untrack,
+} from "solid-js";
 import {
   decideApprovalGate,
   fetchVerificationPacket,
   fetchWorkItemDetail,
   formatPrLabel,
   getTrustBoundaryMatches,
-  resetQuarantine,
   type ProjectInbox,
   type ProjectRepositoryRecord,
+  resetQuarantine,
   type VerificationPacket,
   type WorkItemDetail,
 } from "../api";
-import { BudgetMeter, PriorityBadge, StatusBadge } from "../components/StatusBadge";
+import {
+  BANNER_TONE_CLASSES,
+  BudgetMeter,
+  PILL_BASE,
+  PILL_BOUNDARY,
+  PILL_NEUTRAL,
+  PriorityBadge,
+  STATUS_PILL_CLASSES,
+  StatusBadge,
+} from "../components/StatusBadge";
 import { Button } from "../components/ui/Button";
+import { cx } from "../components/ui/classes";
 import { Field, FieldLabel, TextInput } from "../components/ui/Field";
+import { AlertCircle, CheckCircle2, ExternalLink, Inbox } from "../components/ui/icons";
 import { toast } from "../components/ui/Toast";
 
 interface InboxViewProps {
@@ -30,37 +49,35 @@ interface PacketEntry {
   error: string | null;
 }
 
-export function InboxView({
-  inbox,
-  repositories,
-  refreshNonce,
-  onSelectWorkItem,
-  onMutated,
-}: InboxViewProps) {
-  const headingId = useId();
-  const [detailsById, setDetailsById] = useState<Record<string, WorkItemDetail>>({});
-  const [packetsById, setPacketsById] = useState<Record<string, PacketEntry>>({});
-  const [loading, setLoading] = useState(false);
-  const [notesByGateId, setNotesByGateId] = useState<Record<string, string>>({});
-  const [overridesByItemId, setOverridesByItemId] = useState<
+export function InboxView(props: InboxViewProps) {
+  const headingId = createUniqueId();
+  const [detailsById, setDetailsById] = createSignal<Record<string, WorkItemDetail>>({});
+  const [packetsById, setPacketsById] = createSignal<Record<string, PacketEntry>>({});
+  const [loading, setLoading] = createSignal(false);
+  const [notesByGateId, setNotesByGateId] = createSignal<Record<string, string>>({});
+  const [overridesByItemId, setOverridesByItemId] = createSignal<
     Record<string, { turns: string; cost: string }>
   >({});
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [busyId, setBusyId] = createSignal<string | null>(null);
+  const [actionError, setActionError] = createSignal<string | null>(null);
 
-  const uniqueItemIds = useMemo(() => {
+  const uniqueItemIds = createMemo(() => {
     const ids = new Set<string>();
-    for (const gate of inbox.pendingGates) {
+    for (const gate of props.inbox.pendingGates) {
       ids.add(gate.workItemId);
     }
-    for (const item of inbox.quarantinedItems) {
+    for (const item of props.inbox.quarantinedItems) {
       ids.add(item.id);
     }
     return Array.from(ids);
-  }, [inbox.pendingGates, inbox.quarantinedItems]);
+  });
 
-  useEffect(() => {
-    if (refreshNonce < 0 || uniqueItemIds.length === 0) {
+  const fetchKey = createMemo(() => `${props.refreshNonce}:${uniqueItemIds().join(",")}`);
+
+  createEffect(fetchKey, () => {
+    const nonce = untrack(() => props.refreshNonce);
+    const ids = untrack(uniqueItemIds);
+    if (nonce < 0 || ids.length === 0) {
       setDetailsById({});
       setPacketsById({});
       return;
@@ -70,7 +87,7 @@ export function InboxView({
     setLoading(true);
 
     Promise.all(
-      uniqueItemIds.map(async (id) => {
+      ids.map(async (id) => {
         const detail = await fetchWorkItemDetail(id);
         const packetKey =
           detail.pullRequests.find((pr) => pr.verificationR2Key)?.verificationR2Key ??
@@ -125,7 +142,7 @@ export function InboxView({
     return () => {
       cancelled = true;
     };
-  }, [uniqueItemIds, refreshNonce]);
+  });
 
   const handleGateDecision = async (
     gateId: string,
@@ -135,16 +152,15 @@ export function InboxView({
     setBusyId(gateId);
     setActionError(null);
     try {
-      const note = notesByGateId[gateId];
+      const note = notesByGateId()[gateId];
       await decideApprovalGate(gateId, decision, note);
-      await onMutated(
+      await props.onMutated(
         decision === "approved"
           ? `Approved gate for ${itemKey}`
           : `Requested changes for ${itemKey}`
       );
     } catch (err: unknown) {
-      const message =
-        err instanceof Error ? err.message : "Failed to decide gate";
+      const message = err instanceof Error ? err.message : "Failed to decide gate";
       setActionError(message);
       toast.error("Gate decision failed", { description: message });
     } finally {
@@ -153,14 +169,10 @@ export function InboxView({
   };
 
   const handleResetQuarantine = async (workItemId: string, itemKey: string) => {
-    const item = inbox.quarantinedItems.find((entry) => entry.id === workItemId);
-    const override = overridesByItemId[workItemId];
-    const defaultTurns = item
-      ? Math.max(item.budget.maxAgentTurns * 2, item.turnsUsed + 40)
-      : 100;
-    const defaultCost = item
-      ? Math.max(item.budget.maxCostUsd * 2, item.costUsdUsed + 3)
-      : 10;
+    const item = props.inbox.quarantinedItems.find((entry) => entry.id === workItemId);
+    const override = overridesByItemId()[workItemId];
+    const defaultTurns = item ? Math.max(item.budget.maxAgentTurns * 2, item.turnsUsed + 40) : 100;
+    const defaultCost = item ? Math.max(item.budget.maxCostUsd * 2, item.costUsdUsed + 3) : 10;
 
     const turnsVal = Number.parseInt(override?.turns ?? String(defaultTurns), 10);
     const costVal = Number.parseFloat(override?.cost ?? defaultCost.toFixed(2));
@@ -176,10 +188,9 @@ export function InboxView({
     setActionError(null);
     try {
       await resetQuarantine(workItemId, budgetOverride);
-      await onMutated(`Reset quarantine budget and requeued ${itemKey}`);
+      await props.onMutated(`Reset quarantine budget and requeued ${itemKey}`);
     } catch (err: unknown) {
-      const message =
-        err instanceof Error ? err.message : "Failed to reset quarantine";
+      const message = err instanceof Error ? err.message : "Failed to reset quarantine";
       setActionError(message);
       toast.error("Failed to reset quarantine", { description: message });
     } finally {
@@ -187,467 +198,587 @@ export function InboxView({
     }
   };
 
-  const totalCount = inbox.pendingGates.length + inbox.quarantinedItems.length;
+  const totalCount = () => props.inbox.pendingGates.length + props.inbox.quarantinedItems.length;
 
   return (
-    <section aria-labelledby={headingId}>
-      <div className="page-header">
+    <section aria-labelledby={headingId} class="flex flex-col gap-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 id={headingId}>Human Review &amp; Approval Inbox</h1>
-          <p className="page-subtitle">
-            {inbox.pendingGates.length} pending approval gate(s) ·{" "}
-            {inbox.quarantinedItems.length} quarantined item(s)
+          <h1 id={headingId} class="m-0 text-xl font-semibold tracking-tight text-text-primary">
+            Human Review &amp; Approval Inbox
+          </h1>
+          <p class="mt-0.5 mb-0 text-xs text-text-secondary">
+            <span class="tabular-nums">{props.inbox.pendingGates.length}</span> pending approval
+            gate(s) · <span class="tabular-nums">{props.inbox.quarantinedItems.length}</span>{" "}
+            quarantined item(s)
           </p>
         </div>
       </div>
 
-      {actionError ? (
-        <div className="status-banner" data-tone="error" role="alert">
-          <span>{actionError}</span>
-        </div>
-      ) : null}
+      <Show when={actionError()}>
+        {(err) => (
+          <div
+            class={cx(
+              "flex items-center gap-2 rounded-lg border px-3.5 py-2.5 text-sm font-medium",
+              BANNER_TONE_CLASSES.error
+            )}
+            data-tone="error"
+            role="alert"
+          >
+            <AlertCircle class="size-4 shrink-0" aria-hidden="true" />
+            <span>{err()}</span>
+          </div>
+        )}
+      </Show>
 
-      {totalCount === 0 ? (
-        <div className="empty-state">
-          <h2>Inbox Clear</h2>
-          <p>
-            No work items are currently awaiting human approval or quarantined for budget
-            breaches.
+      <Show when={totalCount() === 0}>
+        <div class="flex flex-col items-start gap-2 rounded-xl border border-border-subtle bg-surface p-6">
+          <div class="inline-flex size-9 items-center justify-center rounded-lg bg-surface-muted text-text-secondary">
+            <Inbox class="size-4" aria-hidden="true" />
+          </div>
+          <h2 class="m-0 text-base font-semibold text-text-primary">Inbox Clear</h2>
+          <p class="m-0 text-sm text-text-secondary">
+            No work items are currently awaiting human approval or quarantined for budget breaches.
           </p>
         </div>
-      ) : null}
+      </Show>
 
-      {loading && Object.keys(detailsById).length === 0 ? (
-        <p>Loading verification packets and review findings…</p>
-      ) : null}
+      <Show when={loading() && Object.keys(detailsById()).length === 0}>
+        <p class="m-0 text-sm text-text-secondary">
+          Loading verification packets and review findings…
+        </p>
+      </Show>
 
-      <div className="inbox-grid">
-        {inbox.pendingGates.map((gate) => {
-          const detail = detailsById[gate.workItemId];
-          const packetEntry = packetsById[gate.workItemId];
-          const packet = packetEntry?.packet ?? null;
-          const globs = inbox.trustBoundaryGlobs ?? detail?.project.trustBoundaryGlobs ?? [];
-          const filesChanged =
-            packet?.filesChanged ??
-            detail?.checkpoints.flatMap((cp) => cp.filesTouched) ??
-            [];
-          const uniqueFiles = Array.from(new Set(filesChanged));
-          const boundaryMatches = getTrustBoundaryMatches(uniqueFiles, globs);
-          const primaryPr = detail?.pullRequests[0] ?? null;
-          const criteriaCaptionId = `criteria-caption-${gate.id}`;
-          const commandsCaptionId = `commands-caption-${gate.id}`;
+      <div class="flex flex-col gap-4">
+        <For each={props.inbox.pendingGates}>
+          {(gate) => {
+            const detail = () => detailsById()[gate.workItemId];
+            const packetEntry = () => packetsById()[gate.workItemId];
+            const packet = () => packetEntry()?.packet ?? null;
+            const globs = () =>
+              props.inbox.trustBoundaryGlobs ?? detail()?.project.trustBoundaryGlobs ?? [];
+            const filesChanged = () =>
+              packet()?.filesChanged ??
+              detail()?.checkpoints.flatMap((cp) => cp.filesTouched) ??
+              [];
+            const uniqueFiles = createMemo(() => Array.from(new Set(filesChanged())));
+            const boundaryMatches = createMemo(() =>
+              getTrustBoundaryMatches(uniqueFiles(), globs())
+            );
+            const primaryPr = () => detail()?.pullRequests[0] ?? null;
+            const criteriaCaptionId = `criteria-caption-${gate.id}`;
+            const commandsCaptionId = `commands-caption-${gate.id}`;
 
-          const allTestsPassed =
-            packet !== null &&
-            packet.testsRun.length > 0 &&
-            packet.testsRun.every((test) => test.passed);
-          const hasBlockingFinding =
-            detail?.reviewFindings.some(
-              (f) =>
-                !f.isResolved &&
-                (f.verdict === "changes_requested" ||
-                  f.severity === "error" ||
-                  f.severity === "critical")
-            ) ?? false;
+            const allTestsPassed = () => {
+              const p = packet();
+              return p !== null && p.testsRun.length > 0 && p.testsRun.every((test) => test.passed);
+            };
+            const hasBlockingFinding = () =>
+              detail()?.reviewFindings.some(
+                (f) =>
+                  !f.isResolved &&
+                  (f.verdict === "changes_requested" ||
+                    f.severity === "error" ||
+                    f.severity === "critical")
+              ) ?? false;
 
-          return (
-            <article
-              key={gate.id}
-              className="inbox-card"
-              data-kind="approval"
-              aria-labelledby={`gate-title-${gate.id}`}
-            >
-              <div className="inbox-card-header">
-                <div>
-                  <div className="inbox-meta">
-                    <span className="pill pill-neutral mono">{gate.itemKey}</span>
-                    {detail ? (
-                      <PriorityBadge priority={detail.workItem.priority} />
-                    ) : null}
-                    <StatusBadge status="awaiting_human_approval" />
-                    <span className="pill pill-boundary">{gate.gateType}</span>
-                    <span className="pill pill-neutral mono">
-                      Blast radius: {uniqueFiles.length} file(s) · {boundaryMatches.length}{" "}
-                      trust-boundary
-                    </span>
+            return (
+              <article
+                class="flex flex-col gap-4 rounded-xl border border-border-subtle border-l-4 border-l-status-approval-fg bg-surface p-5 shadow-2xs"
+                data-kind="approval"
+                aria-labelledby={`gate-title-${gate.id}`}
+              >
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                  <div class="flex min-w-0 flex-col gap-1.5">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span class={cx(PILL_NEUTRAL, "font-mono")}>{gate.itemKey}</span>
+                      <Show when={detail()}>
+                        {(d) => <PriorityBadge priority={d().workItem.priority} />}
+                      </Show>
+                      <StatusBadge status="awaiting_human_approval" />
+                      <span class={PILL_BOUNDARY}>{gate.gateType}</span>
+                      <span class={cx(PILL_NEUTRAL, "font-mono tabular-nums")}>
+                        Blast radius: {uniqueFiles().length} file(s) · {boundaryMatches().length}{" "}
+                        trust-boundary
+                      </span>
+                    </div>
+                    <h2
+                      id={`gate-title-${gate.id}`}
+                      class="m-0 text-base font-semibold tracking-tight text-text-primary"
+                    >
+                      {gate.workItemTitle}
+                    </h2>
                   </div>
-                  <h2 id={`gate-title-${gate.id}`}>{gate.workItemTitle}</h2>
-                </div>
-                <Button
-                  size="sm"
-                  onClick={() => onSelectWorkItem(gate.workItemId)}
-                >
-                  Inspect Full Context
-                </Button>
-              </div>
-
-              <div>
-                <strong>Gate Reason:</strong> {gate.reason}{" "}
-                <span className="field-hint">(Requested by {gate.requestedBy})</span>
-              </div>
-
-              {boundaryMatches.length > 0 ? (
-                <div>
-                  <div className="field-hint">Trust-Boundary Matched Files</div>
-                  <ul className="inline-list">
-                    {boundaryMatches.map((file) => (
-                      <li key={file}>
-                        <span className="pill pill-boundary mono">{file}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ) : null}
-
-              {primaryPr ? (
-                <div className="inbox-meta">
-                  <Button
-                    size="sm"
-                    render={
-                      <a
-                        href={primaryPr.prUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      />
-                    }
-                  >
-                    Open{" "}
-                    {formatPrLabel(
-                      primaryPr.prNumber,
-                      repositories?.find((r) => r.id === primaryPr.repoId)?.provider ??
-                        (detail?.targetRepo?.id === primaryPr.repoId
-                          ? detail.targetRepo.provider
-                          : null),
-                      primaryPr.prUrl
-                    )}{" "}
-                    Diff
+                  <Button size="sm" onClick={() => props.onSelectWorkItem(gate.workItemId)}>
+                    Inspect Full Context
                   </Button>
-                  <span className="pill pill-neutral mono">{primaryPr.branchName}</span>
-                  <span className="pill pill-neutral mono">
-                    {primaryPr.headSha.slice(0, 8)}
-                  </span>
-                  <span
-                    className="pill pill-status"
-                    data-status={
-                      primaryPr.ciStatus === "success"
+                </div>
+
+                <div class="text-sm text-text-primary">
+                  <strong>Gate Reason:</strong> {gate.reason}{" "}
+                  <span class="text-xs text-text-muted">(Requested by {gate.requestedBy})</span>
+                </div>
+
+                <Show when={boundaryMatches().length > 0}>
+                  <div class="flex flex-col gap-1.5">
+                    <div class="text-xs font-medium text-text-muted">
+                      Trust-Boundary Matched Files
+                    </div>
+                    <ul class="m-0 flex list-none flex-wrap gap-1.5 p-0">
+                      <For each={boundaryMatches()}>
+                        {(file) => (
+                          <li>
+                            <span class={cx(PILL_BOUNDARY, "font-mono")}>{file}</span>
+                          </li>
+                        )}
+                      </For>
+                    </ul>
+                  </div>
+                </Show>
+
+                <Show when={primaryPr()}>
+                  {(pr) => {
+                    const ciStatusKey = () =>
+                      pr().ciStatus === "success"
                         ? "done"
-                        : primaryPr.ciStatus === "failure"
+                        : pr().ciStatus === "failure"
                           ? "quarantined"
-                          : "in_progress"
-                    }
-                  >
-                    CI: {primaryPr.ciStatus}
-                  </span>
-                </div>
-              ) : null}
-
-              {packetEntry?.error ? (
-                <div className="status-banner" data-tone="error">
-                  <span>Failed to load R2 verification packet: {packetEntry.error}</span>
-                </div>
-              ) : null}
-
-              {!packetEntry ? (
-                <p className="field-hint">No R2 verification packet attached to this gate.</p>
-              ) : null}
-
-              {packet ? (
-                <>
-                  <div>
-                    <strong>Verification Packet Summary:</strong> {packet.summary}
-                    {packet.diffSummary ? (
-                      <span className="field-hint"> ({packet.diffSummary})</span>
-                    ) : null}
-                  </div>
-
-                  <section
-                    tabIndex={0}
-                    aria-labelledby={commandsCaptionId}
-                    className="table-wrapper"
-                  >
-                    <table className="commands-table">
-                      <caption id={commandsCaptionId}>
-                        Commands Executed ({packet.testsRun.length})
-                      </caption>
-                      <thead>
-                        <tr>
-                          <th scope="col">Command</th>
-                          <th scope="col">Exit Code</th>
-                          <th scope="col">Summary</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {packet.testsRun.map((run, idx) => {
-                          const exitCode = run.exitCode ?? (run.passed ? 0 : 1);
-                          return (
-                            <tr key={`${idx}-${run.command}`}>
-                              <th scope="row" className="mono">
-                                {run.command}
-                              </th>
-                              <td>
-                                <span
-                                  className="pill pill-status mono"
-                                  data-status={run.passed ? "done" : "quarantined"}
-                                >
-                                  {run.passed ? "PASS" : "FAIL"} (exit {exitCode})
-                                </span>
-                              </td>
-                              <td>{run.outputSummary ?? "—"}</td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </section>
-                </>
-              ) : null}
-
-              {detail && detail.workItem.acceptanceCriteria.length > 0 ? (
-                <section
-                  tabIndex={0}
-                  aria-labelledby={criteriaCaptionId}
-                  className="table-wrapper"
-                >
-                  <table className="criteria-table">
-                    <caption id={criteriaCaptionId}>
-                      Acceptance Criteria Verification ({detail.workItem.acceptanceCriteria.length})
-                    </caption>
-                    <thead>
-                      <tr>
-                        <th scope="col">Acceptance Criterion</th>
-                        <th scope="col">Status</th>
-                        <th scope="col">Evidence</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {detail.workItem.acceptanceCriteria.map((criterion, idx) => {
-                        const status = !packet
-                          ? "blocked"
-                          : allTestsPassed && !hasBlockingFinding
-                            ? "done"
-                            : "quarantined";
-                        const label = !packet
-                          ? "Pending Packet"
-                          : allTestsPassed && !hasBlockingFinding
-                            ? "Pass"
-                            : "Needs Review";
-                        const evidence = !packet
-                          ? "No verification packet linked"
-                          : hasBlockingFinding
-                            ? "Open blocking review finding"
-                            : `${packet.testsRun.filter((t) => t.passed).length}/${packet.testsRun.length} test commands passed`;
-                        return (
-                          <tr key={`${idx}-${criterion}`}>
-                            <th scope="row">{criterion}</th>
-                            <td>
-                              <span className="pill pill-status" data-status={status}>
-                                {label}
+                          : "in_progress";
+                    return (
+                      <div class="flex flex-wrap items-center gap-2">
+                        <Button
+                          size="sm"
+                          render={(renderProps) => (
+                            <a
+                              {...renderProps}
+                              href={pr().prUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              <ExternalLink class="size-3.5 shrink-0" aria-hidden="true" />
+                              <span>
+                                Open{" "}
+                                {formatPrLabel(
+                                  pr().prNumber,
+                                  props.repositories?.find((r) => r.id === pr().repoId)?.provider ??
+                                    (detail()?.targetRepo?.id === pr().repoId
+                                      ? (detail()?.targetRepo?.provider ?? null)
+                                      : null),
+                                  pr().prUrl
+                                )}{" "}
+                                Diff
                               </span>
-                            </td>
-                            <td>{evidence}</td>
+                            </a>
+                          )}
+                        />
+                        <span class={cx(PILL_NEUTRAL, "font-mono")}>{pr().branchName}</span>
+                        <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                          {pr().headSha.slice(0, 8)}
+                        </span>
+                        <span
+                          class={cx(PILL_BASE, STATUS_PILL_CLASSES[ciStatusKey()])}
+                          data-status={ciStatusKey()}
+                        >
+                          CI: {pr().ciStatus}
+                        </span>
+                      </div>
+                    );
+                  }}
+                </Show>
+
+                <Show when={packetEntry()?.error}>
+                  {(err) => (
+                    <div
+                      class={cx(
+                        "flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium",
+                        BANNER_TONE_CLASSES.error
+                      )}
+                      data-tone="error"
+                    >
+                      <AlertCircle class="size-4 shrink-0" aria-hidden="true" />
+                      <span>Failed to load R2 verification packet: {err()}</span>
+                    </div>
+                  )}
+                </Show>
+
+                <Show when={!packetEntry()}>
+                  <p class="m-0 text-xs text-text-muted">
+                    No R2 verification packet attached to this gate.
+                  </p>
+                </Show>
+
+                <Show when={packet()}>
+                  {(p) => (
+                    <>
+                      <div class="text-sm text-text-primary">
+                        <strong>Verification Packet Summary:</strong> {p().summary}
+                        <Show when={p().diffSummary}>
+                          {(diff) => <span class="text-xs text-text-muted"> ({diff()})</span>}
+                        </Show>
+                      </div>
+
+                      <section
+                        tabindex={0}
+                        aria-labelledby={commandsCaptionId}
+                        class="overflow-x-auto rounded-lg border border-border-subtle"
+                      >
+                        <table class="w-full border-collapse text-left text-xs">
+                          <caption
+                            id={commandsCaptionId}
+                            class="border-b border-border-subtle bg-surface-muted/40 px-3 py-2 text-left text-xs font-semibold text-text-secondary"
+                          >
+                            Commands Executed ({p().testsRun.length})
+                          </caption>
+                          <thead>
+                            <tr class="border-b border-border-subtle bg-surface-muted/60 text-xs font-semibold text-text-secondary">
+                              <th scope="col" class="px-3 py-2">
+                                Command
+                              </th>
+                              <th scope="col" class="px-3 py-2">
+                                Exit Code
+                              </th>
+                              <th scope="col" class="px-3 py-2">
+                                Summary
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody class="divide-y divide-border-subtle">
+                            <For each={p().testsRun}>
+                              {(run) => {
+                                const exitCode = run.exitCode ?? (run.passed ? 0 : 1);
+                                const statusKey = run.passed ? "done" : "quarantined";
+                                return (
+                                  <tr>
+                                    <th
+                                      scope="row"
+                                      class="px-3 py-2 font-mono font-medium text-text-primary"
+                                    >
+                                      {run.command}
+                                    </th>
+                                    <td class="px-3 py-2 whitespace-nowrap">
+                                      <span
+                                        class={cx(
+                                          PILL_BASE,
+                                          STATUS_PILL_CLASSES[statusKey],
+                                          "font-mono tabular-nums"
+                                        )}
+                                        data-status={statusKey}
+                                      >
+                                        {run.passed ? "PASS" : "FAIL"} (exit {exitCode})
+                                      </span>
+                                    </td>
+                                    <td class="px-3 py-2 text-text-secondary">
+                                      {run.outputSummary ?? "—"}
+                                    </td>
+                                  </tr>
+                                );
+                              }}
+                            </For>
+                          </tbody>
+                        </table>
+                      </section>
+                    </>
+                  )}
+                </Show>
+
+                <Show
+                  when={(() => {
+                    const d = detail();
+                    return d && d.workItem.acceptanceCriteria.length > 0 ? d : null;
+                  })()}
+                >
+                  {(d) => (
+                    <section
+                      tabindex={0}
+                      aria-labelledby={criteriaCaptionId}
+                      class="overflow-x-auto rounded-lg border border-border-subtle"
+                    >
+                      <table class="w-full border-collapse text-left text-xs">
+                        <caption
+                          id={criteriaCaptionId}
+                          class="border-b border-border-subtle bg-surface-muted/40 px-3 py-2 text-left text-xs font-semibold text-text-secondary"
+                        >
+                          Acceptance Criteria Verification ({d().workItem.acceptanceCriteria.length}
+                          )
+                        </caption>
+                        <thead>
+                          <tr class="border-b border-border-subtle bg-surface-muted/60 text-xs font-semibold text-text-secondary">
+                            <th scope="col" class="px-3 py-2">
+                              Acceptance Criterion
+                            </th>
+                            <th scope="col" class="px-3 py-2">
+                              Status
+                            </th>
+                            <th scope="col" class="px-3 py-2">
+                              Evidence
+                            </th>
                           </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </section>
-              ) : null}
+                        </thead>
+                        <tbody class="divide-y divide-border-subtle">
+                          <For each={d().workItem.acceptanceCriteria}>
+                            {(criterion) => {
+                              const p = packet();
+                              const status = !p
+                                ? "blocked"
+                                : allTestsPassed() && !hasBlockingFinding()
+                                  ? "done"
+                                  : "quarantined";
+                              const label = !p
+                                ? "Pending Packet"
+                                : allTestsPassed() && !hasBlockingFinding()
+                                  ? "Pass"
+                                  : "Needs Review";
+                              const evidence = !p
+                                ? "No verification packet linked"
+                                : hasBlockingFinding()
+                                  ? "Open blocking review finding"
+                                  : `${p.testsRun.filter((t) => t.passed).length}/${p.testsRun.length} test commands passed`;
+                              return (
+                                <tr>
+                                  <th scope="row" class="px-3 py-2 font-medium text-text-primary">
+                                    {criterion}
+                                  </th>
+                                  <td class="px-3 py-2 whitespace-nowrap">
+                                    <span
+                                      class={cx(PILL_BASE, STATUS_PILL_CLASSES[status])}
+                                      data-status={status}
+                                    >
+                                      {label}
+                                    </span>
+                                  </td>
+                                  <td class="px-3 py-2 text-text-secondary">{evidence}</td>
+                                </tr>
+                              );
+                            }}
+                          </For>
+                        </tbody>
+                      </table>
+                    </section>
+                  )}
+                </Show>
 
-              {detail && detail.reviewFindings.length > 0 ? (
-                <div>
-                  <strong>Review Findings ({detail.reviewFindings.length})</strong>
-                  <ul className="findings-list">
-                    {detail.reviewFindings.map((finding) => (
-                      <li key={finding.id} className="finding-item">
-                        <div className="inbox-meta">
-                          <span className="pill pill-neutral mono">{finding.actorId}</span>
-                          <span className="pill pill-neutral">{finding.verdict}</span>
-                          <span className="pill pill-neutral">{finding.severity}</span>
-                          {finding.filePath ? (
-                            <span className="pill pill-boundary mono">
-                              {finding.filePath}
-                              {finding.lineNumber !== null ? `:${finding.lineNumber}` : ""}
-                            </span>
-                          ) : null}
-                        </div>
-                        <div>{finding.body}</div>
-                      </li>
-                    ))}
-                  </ul>
+                <Show
+                  when={(() => {
+                    const d = detail();
+                    return d && d.reviewFindings.length > 0 ? d : null;
+                  })()}
+                >
+                  {(d) => (
+                    <div class="flex flex-col gap-2">
+                      <strong class="text-xs font-semibold uppercase tracking-wider text-text-muted">
+                        Review Findings ({d().reviewFindings.length})
+                      </strong>
+                      <ul class="m-0 flex list-none flex-col gap-2 p-0">
+                        <For each={d().reviewFindings}>
+                          {(finding) => (
+                            <li class="flex flex-col gap-1.5 rounded-lg border border-border-subtle bg-canvas p-3 text-sm">
+                              <div class="flex flex-wrap items-center gap-1.5">
+                                <span class={cx(PILL_NEUTRAL, "font-mono")}>{finding.actorId}</span>
+                                <span class={PILL_NEUTRAL}>{finding.verdict}</span>
+                                <span class={PILL_NEUTRAL}>{finding.severity}</span>
+                                <Show when={finding.filePath}>
+                                  <span class={cx(PILL_BOUNDARY, "font-mono")}>
+                                    {finding.filePath}
+                                    {finding.lineNumber !== null ? `:${finding.lineNumber}` : ""}
+                                  </span>
+                                </Show>
+                              </div>
+                              <div class="text-text-primary">{finding.body}</div>
+                            </li>
+                          )}
+                        </For>
+                      </ul>
+                    </div>
+                  )}
+                </Show>
+
+                <div class="flex flex-wrap items-end gap-3 border-t border-border-subtle pt-3">
+                  <Field class="min-w-64 flex-1">
+                    <FieldLabel>Decision Note</FieldLabel>
+                    <TextInput
+                      type="text"
+                      value={notesByGateId()[gate.id] ?? ""}
+                      onValueChange={(next) =>
+                        setNotesByGateId((prev) => ({
+                          ...prev,
+                          [gate.id]: next,
+                        }))
+                      }
+                      placeholder="Optional approval or change-request rationale"
+                    />
+                  </Field>
+                  <Button
+                    variant="approve"
+                    disabled={busyId() === gate.id}
+                    onClick={() => handleGateDecision(gate.id, gate.itemKey, "approved")}
+                  >
+                    <CheckCircle2 class="size-4 shrink-0" aria-hidden="true" />
+                    <span>Approve Gate</span>
+                  </Button>
+                  <Button
+                    variant="danger"
+                    disabled={busyId() === gate.id}
+                    onClick={() => handleGateDecision(gate.id, gate.itemKey, "rejected")}
+                  >
+                    Request Changes
+                  </Button>
                 </div>
-              ) : null}
+              </article>
+            );
+          }}
+        </For>
 
-              <div className="inbox-actions">
-                <Field className="field-stack" style={{ flex: "1 1 260px" }}>
-                  <FieldLabel>Decision Note</FieldLabel>
-                  <TextInput
-                    type="text"
-                    value={notesByGateId[gate.id] ?? ""}
-                    onValueChange={(next) =>
-                      setNotesByGateId((prev) => ({
-                        ...prev,
-                        [gate.id]: next,
-                      }))
-                    }
-                    placeholder="Optional approval or change-request rationale"
-                  />
-                </Field>
-                <Button
-                  variant="approve"
-                  disabled={busyId === gate.id}
-                  onClick={() => handleGateDecision(gate.id, gate.itemKey, "approved")}
-                >
-                  Approve Gate
-                </Button>
-                <Button
-                  variant="danger"
-                  disabled={busyId === gate.id}
-                  onClick={() => handleGateDecision(gate.id, gate.itemKey, "rejected")}
-                >
-                  Request Changes
-                </Button>
-              </div>
-            </article>
-          );
-        })}
+        <For each={props.inbox.quarantinedItems}>
+          {(item) => {
+            const detail = () => detailsById()[item.id];
+            const defaultTurns = String(
+              Math.max(item.budget.maxAgentTurns * 2, item.turnsUsed + 40)
+            );
+            const defaultCost = Math.max(item.budget.maxCostUsd * 2, item.costUsdUsed + 3).toFixed(
+              2
+            );
+            const override = () =>
+              overridesByItemId()[item.id] ?? {
+                turns: defaultTurns,
+                cost: defaultCost,
+              };
 
-        {inbox.quarantinedItems.map((item) => {
-          const detail = detailsById[item.id];
-          const defaultTurns = String(
-            Math.max(item.budget.maxAgentTurns * 2, item.turnsUsed + 40)
-          );
-          const defaultCost = Math.max(
-            item.budget.maxCostUsd * 2,
-            item.costUsdUsed + 3
-          ).toFixed(2);
-          const override = overridesByItemId[item.id] ?? {
-            turns: defaultTurns,
-            cost: defaultCost,
-          };
-
-          return (
-            <article
-              key={item.id}
-              className="inbox-card"
-              data-kind="quarantine"
-              aria-labelledby={`quarantine-title-${item.id}`}
-            >
-              <div className="inbox-card-header">
-                <div>
-                  <div className="inbox-meta">
-                    <span className="pill pill-neutral mono">{item.itemKey}</span>
-                    <PriorityBadge priority={item.priority} />
-                    <StatusBadge status="quarantined" />
-                    <span className="pill pill-neutral">{item.type}</span>
+            return (
+              <article
+                class="flex flex-col gap-4 rounded-xl border border-border-subtle border-l-4 border-l-status-quarantine-fg bg-surface p-5 shadow-2xs"
+                data-kind="quarantine"
+                aria-labelledby={`quarantine-title-${item.id}`}
+              >
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                  <div class="flex min-w-0 flex-col gap-1.5">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span class={cx(PILL_NEUTRAL, "font-mono")}>{item.itemKey}</span>
+                      <PriorityBadge priority={item.priority} />
+                      <StatusBadge status="quarantined" />
+                      <span class={PILL_NEUTRAL}>{item.type}</span>
+                    </div>
+                    <h2
+                      id={`quarantine-title-${item.id}`}
+                      class="m-0 text-base font-semibold tracking-tight text-text-primary"
+                    >
+                      {item.title}
+                    </h2>
                   </div>
-                  <h2 id={`quarantine-title-${item.id}`}>{item.title}</h2>
+                  <Button size="sm" onClick={() => props.onSelectWorkItem(item.id)}>
+                    Inspect Full Context
+                  </Button>
                 </div>
-                <Button
-                  size="sm"
-                  onClick={() => onSelectWorkItem(item.id)}
-                >
-                  Inspect Full Context
-                </Button>
-              </div>
 
-              <div className="form-grid">
-                <BudgetMeter
-                  label="Attempts"
-                  used={item.attemptsUsed}
-                  max={item.budget.maxAttempts}
-                  formatValue={(v) => String(v)}
-                />
-                <BudgetMeter
-                  label="Fix Rounds"
-                  used={item.fixRoundsUsed}
-                  max={item.budget.maxFixRounds}
-                  formatValue={(v) => String(v)}
-                />
-                <BudgetMeter
-                  label="Agent Turns"
-                  used={item.turnsUsed}
-                  max={item.budget.maxAgentTurns}
-                  formatValue={(v) => String(v)}
-                />
-                <BudgetMeter
-                  label="Spend USD"
-                  used={item.costUsdUsed}
-                  max={item.budget.maxCostUsd}
-                  formatValue={(v) => `$${v.toFixed(2)}`}
-                />
-              </div>
-
-              {detail && detail.checkpoints.length > 0 ? (
-                <div>
-                  <strong>Checkpoint Runaway History ({detail.checkpoints.length})</strong>
-                  <ol className="checkpoint-list">
-                    {detail.checkpoints.map((cp) => (
-                      <li key={cp.id} className="checkpoint-item">
-                        <div className="inbox-meta">
-                          <span className="pill pill-neutral mono">{cp.actorId}</span>
-                          <span className="pill pill-boundary mono tabular">
-                            +{cp.turnsUsedDelta} turns · +${cp.costUsdDelta.toFixed(2)}
-                          </span>
-                          {cp.gitBranch ? (
-                            <span className="pill pill-neutral mono">{cp.gitBranch}</span>
-                          ) : null}
-                        </div>
-                        <strong>{cp.summary}</strong>
-                        <div className="field-hint">Next: {cp.nextStep}</div>
-                      </li>
-                    ))}
-                  </ol>
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <BudgetMeter
+                    label="Attempts"
+                    used={item.attemptsUsed}
+                    max={item.budget.maxAttempts}
+                    formatValue={(v) => String(v)}
+                  />
+                  <BudgetMeter
+                    label="Fix Rounds"
+                    used={item.fixRoundsUsed}
+                    max={item.budget.maxFixRounds}
+                    formatValue={(v) => String(v)}
+                  />
+                  <BudgetMeter
+                    label="Agent Turns"
+                    used={item.turnsUsed}
+                    max={item.budget.maxAgentTurns}
+                    formatValue={(v) => String(v)}
+                  />
+                  <BudgetMeter
+                    label="Spend USD"
+                    used={item.costUsdUsed}
+                    max={item.budget.maxCostUsd}
+                    formatValue={(v) => `$${v.toFixed(2)}`}
+                  />
                 </div>
-              ) : null}
 
-              <div className="inbox-actions">
-                <Field className="field-stack">
-                  <FieldLabel>New Max Agent Turns</FieldLabel>
-                  <TextInput
-                    type="number"
-                    min={1}
-                    max={10000}
-                    value={override.turns}
-                    onValueChange={(next) =>
-                      setOverridesByItemId((prev) => ({
-                        ...prev,
-                        [item.id]: {
-                          turns: next,
-                          cost: override.cost,
-                        },
-                      }))
-                    }
-                  />
-                </Field>
-                <Field className="field-stack">
-                  <FieldLabel>New Max Cost USD</FieldLabel>
-                  <TextInput
-                    type="number"
-                    min={0.1}
-                    step={0.5}
-                    value={override.cost}
-                    onValueChange={(next) =>
-                      setOverridesByItemId((prev) => ({
-                        ...prev,
-                        [item.id]: {
-                          turns: override.turns,
-                          cost: next,
-                        },
-                      }))
-                    }
-                  />
-                </Field>
-                <Button
-                  variant="primary"
-                  disabled={busyId === item.id}
-                  onClick={() => handleResetQuarantine(item.id, item.itemKey)}
+                <Show
+                  when={(() => {
+                    const d = detail();
+                    return d && d.checkpoints.length > 0 ? d : null;
+                  })()}
                 >
-                  Reset Quarantine Budget
-                </Button>
-              </div>
-            </article>
-          );
-        })}
+                  {(d) => (
+                    <div class="flex flex-col gap-2">
+                      <strong class="text-xs font-semibold uppercase tracking-wider text-text-muted">
+                        Checkpoint Runaway History ({d().checkpoints.length})
+                      </strong>
+                      <ol class="m-0 flex list-none flex-col gap-2 p-0">
+                        <For each={d().checkpoints}>
+                          {(cp) => (
+                            <li class="flex flex-col gap-1.5 rounded-lg border border-border-subtle bg-canvas p-3 text-sm">
+                              <div class="flex flex-wrap items-center gap-1.5">
+                                <span class={cx(PILL_NEUTRAL, "font-mono")}>{cp.actorId}</span>
+                                <span class={cx(PILL_BOUNDARY, "font-mono tabular-nums")}>
+                                  +{cp.turnsUsedDelta} turns · +${cp.costUsdDelta.toFixed(2)}
+                                </span>
+                                <Show when={cp.gitBranch}>
+                                  <span class={cx(PILL_NEUTRAL, "font-mono")}>{cp.gitBranch}</span>
+                                </Show>
+                              </div>
+                              <strong class="text-text-primary">{cp.summary}</strong>
+                              <div class="text-xs text-text-muted">Next: {cp.nextStep}</div>
+                            </li>
+                          )}
+                        </For>
+                      </ol>
+                    </div>
+                  )}
+                </Show>
+
+                <div class="flex flex-wrap items-end gap-3 border-t border-border-subtle pt-3">
+                  <Field class="min-w-44 flex-1">
+                    <FieldLabel>New Max Agent Turns</FieldLabel>
+                    <TextInput
+                      type="number"
+                      min={1}
+                      max={10000}
+                      value={override().turns}
+                      onValueChange={(next) =>
+                        setOverridesByItemId((prev) => ({
+                          ...prev,
+                          [item.id]: {
+                            turns: next,
+                            cost: override().cost,
+                          },
+                        }))
+                      }
+                    />
+                  </Field>
+                  <Field class="min-w-44 flex-1">
+                    <FieldLabel>New Max Cost USD</FieldLabel>
+                    <TextInput
+                      type="number"
+                      min={0.1}
+                      step={0.5}
+                      value={override().cost}
+                      onValueChange={(next) =>
+                        setOverridesByItemId((prev) => ({
+                          ...prev,
+                          [item.id]: {
+                            turns: override().turns,
+                            cost: next,
+                          },
+                        }))
+                      }
+                    />
+                  </Field>
+                  <Button
+                    variant="primary"
+                    disabled={busyId() === item.id}
+                    onClick={() => handleResetQuarantine(item.id, item.itemKey)}
+                  >
+                    Reset Quarantine Budget
+                  </Button>
+                </div>
+              </article>
+            );
+          }}
+        </For>
       </div>
     </section>
   );

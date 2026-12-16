@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from "react";
+import { createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 import {
   createWorkItem,
   formatProviderDisplayName,
@@ -6,7 +6,9 @@ import {
   type WorkItemRecord,
   type WorkItemType,
 } from "../api";
+import { BANNER_TONE_CLASSES } from "./StatusBadge";
 import { Button } from "./ui/Button";
+import { cx } from "./ui/classes";
 import { Dialog, DialogClose } from "./ui/Dialog";
 import {
   CheckboxRow,
@@ -18,6 +20,7 @@ import {
   TextArea,
   TextInput,
 } from "./ui/Field";
+import { AlertCircle } from "./ui/icons";
 import { Select, type SelectOption } from "./ui/Select";
 import { toast } from "./ui/Toast";
 
@@ -63,36 +66,29 @@ function isWorkItemType(value: string): value is WorkItemType {
   );
 }
 
-export function NewWorkItemDialog({
-  open,
-  projectId,
-  repositories,
-  existingItems,
-  onClose,
-  onCreated,
-}: NewWorkItemDialogProps) {
-  const formId = useId();
+export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
+  const formId = createUniqueId();
 
-  const [title, setTitle] = useState("");
-  const [type, setType] = useState<WorkItemType>("feature");
-  const [priority, setPriority] = useState(1);
-  const [status, setStatus] = useState<"ready" | "backlog">("ready");
-  const [targetRepoId, setTargetRepoId] = useState<string>("");
-  const [lane, setLane] = useState("");
-  const [isBrief, setIsBrief] = useState(false);
-  const [labelsText, setLabelsText] = useState("");
-  const [specMarkdown, setSpecMarkdown] = useState("");
-  const [criteriaText, setCriteriaText] = useState("");
-  const [maxTurns, setMaxTurns] = useState("");
-  const [maxCost, setMaxCost] = useState("");
-  const [selectedBlockers, setSelectedBlockers] = useState<string[]>([]);
-  const [titleTouched, setTitleTouched] = useState(false);
-  const [specTouched, setSpecTouched] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const [title, setTitle] = createSignal("");
+  const [type, setType] = createSignal<WorkItemType>("feature");
+  const [priority, setPriority] = createSignal(1);
+  const [status, setStatus] = createSignal<"ready" | "backlog">("ready");
+  const [targetRepoId, setTargetRepoId] = createSignal<string>("");
+  const [lane, setLane] = createSignal("");
+  const [isBrief, setIsBrief] = createSignal(false);
+  const [labelsText, setLabelsText] = createSignal("");
+  const [specMarkdown, setSpecMarkdown] = createSignal("");
+  const [criteriaText, setCriteriaText] = createSignal("");
+  const [maxTurns, setMaxTurns] = createSignal("");
+  const [maxCost, setMaxCost] = createSignal("");
+  const [selectedBlockers, setSelectedBlockers] = createSignal<string[]>([]);
+  const [titleTouched, setTitleTouched] = createSignal(false);
+  const [specTouched, setSpecTouched] = createSignal(false);
+  const [submitError, setSubmitError] = createSignal<string | null>(null);
+  const [submitting, setSubmitting] = createSignal(false);
 
-  const titleInvalid = titleTouched && title.trim().length === 0;
-  const specInvalid = specTouched && specMarkdown.trim().length === 0;
+  const titleInvalid = () => titleTouched() && title().trim().length === 0;
+  const specInvalid = () => specTouched() && specMarkdown().trim().length === 0;
 
   const resetForm = () => {
     setTitle("");
@@ -119,30 +115,30 @@ export function NewWorkItemDialog({
     );
   };
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: SubmitEvent) => {
     event.preventDefault();
     setTitleTouched(true);
     setSpecTouched(true);
 
-    if (title.trim().length === 0 || specMarkdown.trim().length === 0) {
+    if (title().trim().length === 0 || specMarkdown().trim().length === 0) {
       const msg = "Title and specification markdown are required.";
       setSubmitError(msg);
       toast.error("Missing required fields", { description: msg });
       return;
     }
 
-    const acceptanceCriteria = criteriaText
+    const acceptanceCriteria = criteriaText()
       .split("\n")
       .map((line) => line.trim())
       .filter((line) => line.length > 0);
 
-    const labels = labelsText
+    const labels = labelsText()
       .split(",")
       .map((label) => label.trim())
       .filter((label) => label.length > 0);
 
-    const parsedTurns = Number.parseInt(maxTurns.trim(), 10);
-    const parsedCost = Number.parseFloat(maxCost.trim());
+    const parsedTurns = Number.parseInt(maxTurns().trim(), 10);
+    const parsedCost = Number.parseFloat(maxCost().trim());
     const budget: { maxAgentTurns?: number; maxCostUsd?: number } = {};
     if (Number.isInteger(parsedTurns) && parsedTurns > 0) {
       budget.maxAgentTurns = parsedTurns;
@@ -154,23 +150,23 @@ export function NewWorkItemDialog({
     setSubmitting(true);
     setSubmitError(null);
     try {
-      const created = await createWorkItem(projectId, {
-        type,
-        title: title.trim(),
-        specMarkdown: specMarkdown.trim(),
+      const created = await createWorkItem(props.projectId, {
+        type: type(),
+        title: title().trim(),
+        specMarkdown: specMarkdown().trim(),
         acceptanceCriteria,
-        status,
-        priority,
-        targetRepoId: targetRepoId || null,
+        status: status(),
+        priority: priority(),
+        targetRepoId: targetRepoId() || null,
         labels,
-        lane: lane.trim() || null,
-        isBrief,
-        blockerIds: selectedBlockers,
+        lane: lane().trim() || null,
+        isBrief: isBrief(),
+        blockerIds: selectedBlockers(),
         budget: Object.keys(budget).length > 0 ? budget : undefined,
       });
       resetForm();
-      await onCreated(created);
-      onClose();
+      await props.onCreated(created);
+      props.onClose();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to create work item";
       setSubmitError(msg);
@@ -180,40 +176,50 @@ export function NewWorkItemDialog({
     }
   };
 
-  const repoOptions: SelectOption[] = [
+  const repoOptions = createMemo<SelectOption[]>(() => [
     { value: NONE_REPO_VALUE, label: "None" },
-    ...repositories.map((repo) => ({
+    ...props.repositories.map((repo) => ({
       value: repo.id,
       label: `[${formatProviderDisplayName(repo.provider)}] ${repo.owner}/${repo.repo}`,
     })),
-  ];
+  ]);
 
   return (
     <Dialog
-      open={open}
+      open={props.open}
       onOpenChange={(nextOpen) => {
         if (!nextOpen) {
-          onClose();
+          props.onClose();
         }
       }}
       title="Create Work Item"
       footer={
         <>
           <DialogClose>Cancel</DialogClose>
-          <Button type="submit" form={formId} variant="primary" disabled={submitting}>
-            {submitting ? "Creating…" : "Create Work Item"}
+          <Button type="submit" form={formId} variant="primary" disabled={submitting()}>
+            {submitting() ? "Creating…" : "Create Work Item"}
           </Button>
         </>
       }
     >
-      <form id={formId} className="dialog-form" onSubmit={handleSubmit} noValidate>
-        {submitError ? (
-          <div className="status-banner" data-tone="error" role="alert">
-            <span>{submitError}</span>
-          </div>
-        ) : null}
+      <form id={formId} class="flex flex-col gap-4" onSubmit={handleSubmit} novalidate>
+        <Show when={submitError()}>
+          {(err) => (
+            <div
+              class={cx(
+                "flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium",
+                BANNER_TONE_CLASSES.error
+              )}
+              data-tone="error"
+              role="alert"
+            >
+              <AlertCircle class="size-4 shrink-0" aria-hidden="true" />
+              <span>{err()}</span>
+            </div>
+          )}
+        </Show>
 
-        <Field name="title" invalid={titleInvalid ? true : undefined}>
+        <Field name="title" invalid={titleInvalid() ? true : undefined}>
           <FieldLabel>
             Title <span aria-hidden="true">*</span>
           </FieldLabel>
@@ -221,21 +227,21 @@ export function NewWorkItemDialog({
             type="text"
             required
             data-autofocus=""
-            value={title}
+            value={title()}
             onBlur={() => setTitleTouched(true)}
             onValueChange={setTitle}
           />
-          {titleInvalid ? (
+          <Show when={titleInvalid()}>
             <FieldError match>Enter a concise title for the work item.</FieldError>
-          ) : null}
+          </Show>
         </Field>
 
-        <div className="form-grid">
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field name="type">
             <FieldLabel>Type</FieldLabel>
             <Select
               name="type"
-              value={type}
+              value={type()}
               onValueChange={(val) => {
                 if (isWorkItemType(val)) {
                   setType(val);
@@ -249,7 +255,7 @@ export function NewWorkItemDialog({
             <FieldLabel>Priority</FieldLabel>
             <Select
               name="priority"
-              value={String(priority)}
+              value={String(priority())}
               onValueChange={(val) => {
                 const parsed = Number.parseInt(val, 10);
                 if (Number.isInteger(parsed)) {
@@ -264,7 +270,7 @@ export function NewWorkItemDialog({
             <FieldLabel>Initial Status</FieldLabel>
             <Select
               name="status"
-              value={status}
+              value={status()}
               onValueChange={(val) => setStatus(val === "backlog" ? "backlog" : "ready")}
               options={INITIAL_STATUS_OPTIONS}
             />
@@ -274,41 +280,41 @@ export function NewWorkItemDialog({
             <FieldLabel>Target Repository</FieldLabel>
             <Select
               name="targetRepoId"
-              value={targetRepoId || NONE_REPO_VALUE}
+              value={targetRepoId() || NONE_REPO_VALUE}
               onValueChange={(val) => setTargetRepoId(val === NONE_REPO_VALUE ? "" : val)}
-              options={repoOptions}
+              options={repoOptions()}
             />
           </Field>
         </div>
 
-        <Field name="specMarkdown" invalid={specInvalid ? true : undefined}>
+        <Field name="specMarkdown" invalid={specInvalid() ? true : undefined}>
           <FieldLabel>
             Specification Markdown <span aria-hidden="true">*</span>
           </FieldLabel>
           <TextArea
             required
-            value={specMarkdown}
+            value={specMarkdown()}
             onBlur={() => setSpecTouched(true)}
             onValueChange={setSpecMarkdown}
           />
-          {specInvalid ? (
+          <Show when={specInvalid()}>
             <FieldError match>
               Provide specification instructions for the executing agent.
             </FieldError>
-          ) : null}
+          </Show>
         </Field>
 
         <Field name="acceptanceCriteria">
           <FieldLabel>Acceptance Criteria (one per line)</FieldLabel>
-          <TextArea value={criteriaText} onValueChange={setCriteriaText} />
+          <TextArea value={criteriaText()} onValueChange={setCriteriaText} />
         </Field>
 
-        <div className="form-grid">
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field name="lane">
             <FieldLabel>Lane (optional)</FieldLabel>
             <TextInput
               type="text"
-              value={lane}
+              value={lane()}
               onValueChange={setLane}
               placeholder="product, platform, backend"
             />
@@ -317,7 +323,7 @@ export function NewWorkItemDialog({
             <FieldLabel>Labels (comma-separated)</FieldLabel>
             <TextInput
               type="text"
-              value={labelsText}
+              value={labelsText()}
               onValueChange={setLabelsText}
               placeholder="auth, api"
             />
@@ -328,7 +334,7 @@ export function NewWorkItemDialog({
               type="number"
               min={1}
               max={10000}
-              value={maxTurns}
+              value={maxTurns()}
               onValueChange={setMaxTurns}
             />
           </Field>
@@ -338,36 +344,34 @@ export function NewWorkItemDialog({
               type="number"
               min={0.1}
               step={0.5}
-              value={maxCost}
+              value={maxCost()}
               onValueChange={setMaxCost}
             />
           </Field>
         </div>
 
-        <CheckboxRow
-          name="isBrief"
-          checked={isBrief}
-          onCheckedChange={setIsBrief}
-        >
+        <CheckboxRow name="isBrief" checked={isBrief()} onCheckedChange={setIsBrief}>
           Lightweight brief
         </CheckboxRow>
 
-        {existingItems.length > 0 ? (
+        <Show when={props.existingItems.length > 0}>
           <FieldSet>
             <FieldLegend>Blocked By (optional)</FieldLegend>
-            <div className="checkbox-grid">
-              {existingItems.map((item) => (
-                <CheckboxRow
-                  key={item.id}
-                  checked={selectedBlockers.includes(item.id)}
-                  onCheckedChange={() => toggleBlocker(item.id)}
-                >
-                  <span className="mono">{item.itemKey}</span> {item.title}
-                </CheckboxRow>
-              ))}
+            <div class="grid max-h-44 grid-cols-1 gap-2 overflow-y-auto rounded-lg border border-border-subtle bg-canvas p-3 sm:grid-cols-2">
+              <For each={props.existingItems}>
+                {(item) => (
+                  <CheckboxRow
+                    checked={selectedBlockers().includes(item.id)}
+                    onCheckedChange={() => toggleBlocker(item.id)}
+                  >
+                    <span class="font-mono text-xs text-text-secondary">{item.itemKey}</span>{" "}
+                    <span>{item.title}</span>
+                  </CheckboxRow>
+                )}
+              </For>
             </div>
           </FieldSet>
-        ) : null}
+        </Show>
       </form>
     </Dialog>
   );

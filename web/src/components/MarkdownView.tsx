@@ -1,8 +1,10 @@
-import { Fragment, type ReactNode } from "react";
+import type { JSX } from "@solidjs/web";
+import { createMemo } from "solid-js";
+import { combineClass } from "./ui/classes";
 
 interface MarkdownViewProps {
   markdown: string;
-  className?: string;
+  class?: JSX.ClassValue;
 }
 
 type ClassifiedUrl =
@@ -211,12 +213,12 @@ function findDelimitedEnd(text: string, contentStart: number, delimiter: string)
   return -1;
 }
 
-function renderInline(text: string, keyPrefix: string, depth = 0): ReactNode[] {
+function renderInline(text: string, keyPrefix: string, depth = 0): JSX.Element[] {
   if (depth >= MAX_INLINE_DEPTH) {
     return [text];
   }
 
-  const nodes: ReactNode[] = [];
+  const nodes: JSX.Element[] = [];
   let plain = "";
   let tokenIndex = 0;
   let i = 0;
@@ -252,10 +254,15 @@ function renderInline(text: string, keyPrefix: string, depth = 0): ReactNode[] {
       if (end !== -1) {
         flushPlain();
         let code = text.slice(i + tickCount, end);
-        if (code.length >= 2 && code.startsWith(" ") && code.endsWith(" ") && code.trim().length > 0) {
+        if (
+          code.length >= 2 &&
+          code.startsWith(" ") &&
+          code.endsWith(" ") &&
+          code.trim().length > 0
+        ) {
           code = code.slice(1, -1);
         }
-        nodes.push(<code key={`${keyPrefix}-code-${tokenIndex++}`}>{code}</code>);
+        nodes.push(<code>{code}</code>);
         i = end + tickCount;
         continue;
       }
@@ -268,24 +275,18 @@ function renderInline(text: string, keyPrefix: string, depth = 0): ReactNode[] {
         const classified = classifyMarkdownUrl(link.rawUrl);
         const labelNodes = renderInline(link.label, `${keyPrefix}-lk-${tokenIndex}`, depth + 1);
         if (classified === null) {
-          nodes.push(<Fragment key={`${keyPrefix}-plain-${tokenIndex++}`}>{labelNodes}</Fragment>);
+          tokenIndex++;
+          nodes.push(labelNodes);
         } else if (classified.kind === "external") {
+          tokenIndex++;
           nodes.push(
-            <a
-              key={`${keyPrefix}-a-${tokenIndex++}`}
-              href={classified.href}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
+            <a href={classified.href} target="_blank" rel="noopener noreferrer">
               {labelNodes}
             </a>
           );
         } else {
-          nodes.push(
-            <a key={`${keyPrefix}-a-${tokenIndex++}`} href={classified.href}>
-              {labelNodes}
-            </a>
-          );
+          tokenIndex++;
+          nodes.push(<a href={classified.href}>{labelNodes}</a>);
         }
         i = link.nextIndex;
         continue;
@@ -298,8 +299,8 @@ function renderInline(text: string, keyPrefix: string, depth = 0): ReactNode[] {
         flushPlain();
         const inner = text.slice(i + 3, end);
         nodes.push(
-          <strong key={`${keyPrefix}-bi-${tokenIndex++}`}>
-            <em>{renderInline(inner, `${keyPrefix}-bi-${tokenIndex}`, depth + 1)}</em>
+          <strong>
+            <em>{renderInline(inner, `${keyPrefix}-bi-${tokenIndex++}`, depth + 1)}</em>
           </strong>
         );
         i = end + 3;
@@ -313,9 +314,7 @@ function renderInline(text: string, keyPrefix: string, depth = 0): ReactNode[] {
         flushPlain();
         const inner = text.slice(i + 2, end);
         nodes.push(
-          <strong key={`${keyPrefix}-b-${tokenIndex++}`}>
-            {renderInline(inner, `${keyPrefix}-b-${tokenIndex}`, depth + 1)}
-          </strong>
+          <strong>{renderInline(inner, `${keyPrefix}-b-${tokenIndex++}`, depth + 1)}</strong>
         );
         i = end + 2;
         continue;
@@ -328,9 +327,7 @@ function renderInline(text: string, keyPrefix: string, depth = 0): ReactNode[] {
         flushPlain();
         const inner = text.slice(i + 2, end);
         nodes.push(
-          <strong key={`${keyPrefix}-b2-${tokenIndex++}`}>
-            {renderInline(inner, `${keyPrefix}-b2-${tokenIndex}`, depth + 1)}
-          </strong>
+          <strong>{renderInline(inner, `${keyPrefix}-b2-${tokenIndex++}`, depth + 1)}</strong>
         );
         i = end + 2;
         continue;
@@ -342,11 +339,7 @@ function renderInline(text: string, keyPrefix: string, depth = 0): ReactNode[] {
       if (end !== -1) {
         flushPlain();
         const inner = text.slice(i + 1, end);
-        nodes.push(
-          <em key={`${keyPrefix}-i-${tokenIndex++}`}>
-            {renderInline(inner, `${keyPrefix}-i-${tokenIndex}`, depth + 1)}
-          </em>
-        );
+        nodes.push(<em>{renderInline(inner, `${keyPrefix}-i-${tokenIndex++}`, depth + 1)}</em>);
         i = end + 1;
         continue;
       }
@@ -357,11 +350,7 @@ function renderInline(text: string, keyPrefix: string, depth = 0): ReactNode[] {
       if (end !== -1) {
         flushPlain();
         const inner = text.slice(i + 1, end);
-        nodes.push(
-          <em key={`${keyPrefix}-i2-${tokenIndex++}`}>
-            {renderInline(inner, `${keyPrefix}-i2-${tokenIndex}`, depth + 1)}
-          </em>
-        );
+        nodes.push(<em>{renderInline(inner, `${keyPrefix}-i2-${tokenIndex++}`, depth + 1)}</em>);
         i = end + 1;
         continue;
       }
@@ -375,20 +364,20 @@ function renderInline(text: string, keyPrefix: string, depth = 0): ReactNode[] {
   return nodes;
 }
 
-function renderHeading(level: number, content: string, key: string): ReactNode {
+function renderHeading(level: number, content: string, key: string): JSX.Element {
   const mappedLevel = Math.min(6, Math.max(2, level + 1));
   const children = renderInline(content, key);
   switch (mappedLevel) {
     case 2:
-      return <h2 key={key}>{children}</h2>;
+      return <h2>{children}</h2>;
     case 3:
-      return <h3 key={key}>{children}</h3>;
+      return <h3>{children}</h3>;
     case 4:
-      return <h4 key={key}>{children}</h4>;
+      return <h4>{children}</h4>;
     case 5:
-      return <h5 key={key}>{children}</h5>;
+      return <h5>{children}</h5>;
     default:
-      return <h6 key={key}>{children}</h6>;
+      return <h6>{children}</h6>;
   }
 }
 
@@ -454,7 +443,7 @@ function parseTableAlignments(headerLine: string, sepLine: string): TableAlign[]
 interface ParsedListItem {
   text: string;
   taskChecked: boolean | null;
-  children: ReactNode[];
+  children: JSX.Element[];
 }
 
 function matchListMarker(
@@ -508,7 +497,7 @@ function parseListBlock(
   lines: readonly string[],
   startIndex: number,
   keyPrefix: string
-): { node: ReactNode; nextIndex: number } {
+): { node: JSX.Element; nextIndex: number } {
   const first = matchListMarker(lines[startIndex] ?? "");
   if (!first) {
     return { node: null, nextIndex: startIndex + 1 };
@@ -581,26 +570,21 @@ function parseListBlock(
     const itemKey = `${keyPrefix}-li-${idx}`;
     if (item.taskChecked !== null) {
       return (
-        <li
-          key={itemKey}
-          className="markdown-task-item"
-          data-checked={item.taskChecked ? "true" : "false"}
-        >
+        <li data-checked={item.taskChecked ? "true" : "false"}>
           <input
             type="checkbox"
             checked={item.taskChecked}
-            readOnly
+            readonly
             disabled
             aria-label={item.taskChecked ? "Completed task item" : "Incomplete task item"}
-            className="markdown-task-checkbox"
           />
-          <span className="markdown-task-label">{renderInline(item.text, itemKey)}</span>
+          <span>{renderInline(item.text, itemKey)}</span>
           {item.children}
         </li>
       );
     }
     return (
-      <li key={itemKey}>
+      <li>
         {renderInline(item.text, itemKey)}
         {item.children}
       </li>
@@ -609,27 +593,19 @@ function parseListBlock(
 
   if (listKind === "ol") {
     return {
-      node: (
-        <ol key={keyPrefix} start={startNumber !== 1 ? startNumber : undefined}>
-          {renderedItems}
-        </ol>
-      ),
+      node: <ol start={startNumber !== 1 ? startNumber : undefined}>{renderedItems}</ol>,
       nextIndex: i,
     };
   }
 
   return {
-    node: (
-      <ul key={keyPrefix} className={hasTaskItems ? "markdown-task-list" : undefined}>
-        {renderedItems}
-      </ul>
-    ),
+    node: <ul data-task-list={hasTaskItems ? "true" : undefined}>{renderedItems}</ul>,
     nextIndex: i,
   };
 }
 
-function renderParagraphLines(paragraphLines: readonly string[], keyPrefix: string): ReactNode[] {
-  const nodes: ReactNode[] = [];
+function renderParagraphLines(paragraphLines: readonly string[], keyPrefix: string): JSX.Element[] {
+  const nodes: JSX.Element[] = [];
   for (let idx = 0; idx < paragraphLines.length; idx++) {
     const rawLine = paragraphLines[idx] ?? "";
     const hasHardBreak = rawLine.endsWith("  ") || rawLine.endsWith("\\");
@@ -641,7 +617,7 @@ function renderParagraphLines(paragraphLines: readonly string[], keyPrefix: stri
     nodes.push(...renderInline(cleaned.trimStart(), `${keyPrefix}-ln-${idx}`));
     if (idx < paragraphLines.length - 1) {
       if (hasHardBreak) {
-        nodes.push(<br key={`${keyPrefix}-br-${idx}`} />);
+        nodes.push(<br />);
       } else {
         nodes.push(" ");
       }
@@ -650,8 +626,8 @@ function renderParagraphLines(paragraphLines: readonly string[], keyPrefix: stri
   return nodes;
 }
 
-function renderMarkdownBlocks(lines: readonly string[], keyPrefix: string): ReactNode[] {
-  const blocks: ReactNode[] = [];
+function renderMarkdownBlocks(lines: readonly string[], keyPrefix: string): JSX.Element[] {
+  const blocks: JSX.Element[] = [];
   let blockIndex = 0;
   let i = 0;
 
@@ -676,10 +652,10 @@ function renderMarkdownBlocks(lines: readonly string[], keyPrefix: string): Reac
           codeLines.push(lines[j] ?? "");
           j += 1;
         }
-        const blockKey = `${keyPrefix}-pre-${blockIndex++}`;
+        blockIndex++;
         blocks.push(
-          <pre key={blockKey} data-language={lang || undefined}>
-            <code className={lang ? `language-${lang}` : undefined}>{codeLines.join("\n")}</code>
+          <pre data-language={lang || undefined}>
+            <code class={lang ? `language-${lang}` : undefined}>{codeLines.join("\n")}</code>
           </pre>
         );
         i = j < lines.length ? j + 1 : j;
@@ -697,7 +673,7 @@ function renderMarkdownBlocks(lines: readonly string[], keyPrefix: string): Reac
     }
 
     if (HR_RE.test(line)) {
-      blocks.push(<hr key={`${keyPrefix}-hr-${blockIndex++}`} />);
+      blocks.push(<hr />);
       i += 1;
       continue;
     }
@@ -714,9 +690,7 @@ function renderMarkdownBlocks(lines: readonly string[], keyPrefix: string): Reac
         j += 1;
       }
       const blockKey = `${keyPrefix}-bq-${blockIndex++}`;
-      blocks.push(
-        <blockquote key={blockKey}>{renderMarkdownBlocks(quoteLines, blockKey)}</blockquote>
-      );
+      blocks.push(<blockquote>{renderMarkdownBlocks(quoteLines, blockKey)}</blockquote>);
       i = j;
       continue;
     }
@@ -741,15 +715,15 @@ function renderMarkdownBlocks(lines: readonly string[], keyPrefix: string): Reac
         }
         const blockKey = `${keyPrefix}-tbl-${blockIndex++}`;
         blocks.push(
-          <div key={blockKey} className="markdown-table-wrap" tabIndex={0}>
-            <table className="markdown-table">
+          <div class="my-2.5 overflow-x-auto rounded-lg border border-border-subtle" tabindex={0}>
+            <table class="w-full border-collapse text-left text-xs">
               <thead>
                 <tr>
                   {headers.map((cell, colIdx) => (
                     <th
-                      key={`${blockKey}-th-${colIdx}`}
                       scope="col"
-                      style={alignments[colIdx] ? { textAlign: alignments[colIdx] } : undefined}
+                      class="border-b border-border-subtle bg-surface-muted px-3 py-2 font-semibold text-text-secondary"
+                      style={alignments[colIdx] ? { "text-align": alignments[colIdx] } : undefined}
                     >
                       {renderInline(cell, `${blockKey}-th-${colIdx}`)}
                     </th>
@@ -759,11 +733,13 @@ function renderMarkdownBlocks(lines: readonly string[], keyPrefix: string): Reac
               {bodyRows.length > 0 ? (
                 <tbody>
                   {bodyRows.map((row, rowIdx) => (
-                    <tr key={`${blockKey}-tr-${rowIdx}`}>
+                    <tr class="border-b border-border-subtle last:border-b-0">
                       {headers.map((_, colIdx) => (
                         <td
-                          key={`${blockKey}-td-${rowIdx}-${colIdx}`}
-                          style={alignments[colIdx] ? { textAlign: alignments[colIdx] } : undefined}
+                          class="px-3 py-2 text-text-primary"
+                          style={
+                            alignments[colIdx] ? { "text-align": alignments[colIdx] } : undefined
+                          }
                         >
                           {renderInline(row[colIdx] ?? "", `${blockKey}-td-${rowIdx}-${colIdx}`)}
                         </td>
@@ -794,16 +770,38 @@ function renderMarkdownBlocks(lines: readonly string[], keyPrefix: string): Reac
       j += 1;
     }
     const blockKey = `${keyPrefix}-p-${blockIndex++}`;
-    blocks.push(<p key={blockKey}>{renderParagraphLines(paragraphLines, blockKey)}</p>);
+    blocks.push(<p>{renderParagraphLines(paragraphLines, blockKey)}</p>);
     i = j;
   }
 
   return blocks;
 }
 
-export function MarkdownView({ markdown, className }: MarkdownViewProps) {
-  const normalized = markdown.replace(/\r\n?/g, "\n");
-  const lines = normalized.split("\n");
-  const rootClassName = className ? `markdown-view ${className}` : "markdown-view";
-  return <div className={rootClassName}>{renderMarkdownBlocks(lines, "md")}</div>;
+const MARKDOWN_ROOT_CLASSES = [
+  "text-sm leading-relaxed text-text-primary [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
+  "[&_h2]:mt-5 [&_h2]:mb-2 [&_h2]:border-b [&_h2]:border-border-subtle [&_h2]:pb-1.5 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:tracking-tight [&_h2]:text-text-primary",
+  "[&_h3]:mt-4 [&_h3]:mb-1.5 [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:text-text-primary",
+  "[&_h4]:mt-3 [&_h4]:mb-1 [&_h4]:text-sm [&_h4]:font-semibold [&_h4]:text-text-secondary",
+  "[&_h5]:mt-3 [&_h5]:mb-1 [&_h5]:text-xs [&_h5]:font-semibold [&_h5]:uppercase [&_h5]:tracking-wide [&_h5]:text-text-secondary",
+  "[&_h6]:mt-3 [&_h6]:mb-1 [&_h6]:text-xs [&_h6]:font-semibold [&_h6]:text-text-muted",
+  "[&_p]:my-2 [&_p]:leading-relaxed",
+  "[&_ul]:my-2 [&_ul]:list-disc [&_ul]:space-y-1 [&_ul]:pl-5",
+  "[&_ol]:my-2 [&_ol]:list-decimal [&_ol]:space-y-1 [&_ol]:pl-5",
+  "[&_ul[data-task-list=true]]:list-none [&_ul[data-task-list=true]]:pl-0",
+  "[&_li[data-checked]]:flex [&_li[data-checked]]:list-none [&_li[data-checked]]:items-start [&_li[data-checked]]:gap-2",
+  "[&_li[data-checked]_input]:mt-1 [&_li[data-checked]_input]:size-3.5 [&_li[data-checked]_input]:shrink-0 [&_li[data-checked]_input]:accent-accent",
+  "[&_li[data-checked=true]>span]:text-text-muted [&_li[data-checked=true]>span]:line-through",
+  "[&_a]:font-medium [&_a]:text-accent [&_a]:underline [&_a]:underline-offset-2 hover:[&_a]:opacity-85",
+  "[&_:not(pre)>code]:rounded [&_:not(pre)>code]:border [&_:not(pre)>code]:border-border-subtle [&_:not(pre)>code]:bg-surface-muted [&_:not(pre)>code]:px-1.5 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[0.84em] [&_:not(pre)>code]:text-text-primary",
+  "[&_pre]:my-2.5 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:border [&_pre]:border-border-subtle [&_pre]:bg-canvas [&_pre]:p-3 [&_pre]:font-mono [&_pre]:text-xs [&_pre]:leading-relaxed [&_pre]:text-text-primary",
+  "[&_blockquote]:my-2.5 [&_blockquote]:rounded-r-md [&_blockquote]:border-l-3 [&_blockquote]:border-accent [&_blockquote]:bg-surface-muted/60 [&_blockquote]:px-3.5 [&_blockquote]:py-2 [&_blockquote]:text-text-secondary [&_blockquote>*:first-child]:mt-0 [&_blockquote>*:last-child]:mb-0",
+  "[&_hr]:my-4 [&_hr]:border-0 [&_hr]:border-t [&_hr]:border-border-subtle",
+].join(" ");
+
+export function MarkdownView(props: MarkdownViewProps) {
+  const blocks = createMemo(() => {
+    const normalized = props.markdown.replace(/\r\n?/g, "\n");
+    return renderMarkdownBlocks(normalized.split("\n"), "md");
+  });
+  return <div class={combineClass(MARKDOWN_ROOT_CLASSES, props.class)}>{blocks()}</div>;
 }

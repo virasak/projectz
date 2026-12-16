@@ -1,173 +1,114 @@
 import { z } from "zod";
 import {
-  ACTOR_ROLES,
   ACTOR_ROLE_METADATA,
+  ACTOR_ROLES,
+  type ActiveVcsProviderId,
   ActiveVcsProviderIdSchema,
+  type ActorRecord,
   ActorRecordSchema,
+  type ActorRole,
+  type ActorRoleMetadata,
   ActorRoleSchema,
+  type ActorScope,
   ActorScopeSchema,
+  type AgentCheckpoint,
   AgentCheckpointSchema,
+  type ApprovalGateRecord,
   ApprovalGateRecordSchema,
+  type AuthenticatedActor,
   AuthenticatedActorSchema,
   BOARD_EVENT_KINDS,
+  type BoardEventKind,
   BoardEventKindSchema,
+  type CreateActorInput,
   CreateActorInputSchema,
   CreateProjectInputSchema,
   CreateWorkItemInputSchema,
   DEFAULT_WORK_ITEM_BUDGET,
+  type ExternalWaitInfo,
   ExternalWaitInfoSchema,
+  type GateStatus,
   GateStatusSchema,
+  type GateType,
   GateTypeSchema,
+  type GiteaProjectConfig,
   GiteaProjectConfigSchema,
+  type GitHubProjectConfig,
   GitHubProjectConfigSchema,
+  type GitLabProjectConfig,
   GitLabProjectConfigSchema,
+  hasScope,
+  type ProjectEventRecord,
   ProjectEventRecordSchema,
+  type ProjectRecord,
   ProjectRecordSchema,
+  type ProjectRepositoryRecord,
   ProjectRepositoryRecordSchema,
+  type ProjectVcsSettingsView as ProjectVcsSettings,
   ProjectVcsSettingsViewSchema,
+  type PullRequestLinkRecord,
   PullRequestLinkRecordSchema,
   REQUIRED_SCOPES,
-  ROLE_DEFAULT_SCOPES,
-  ReviewFindingSchema,
-  ReviewGateVerdictSchema,
-  ReviewSeveritySchema,
-  ReviewVerdictRecordSchema,
-  ReviewVerdictSchema,
-  RoleMessageRecordSchema,
-  RoleMessageStatusSchema,
-  SCOPE_GROUPS,
-  UpdateActorInputSchema,
-  UpdateWorkItemInputSchema,
-  VcsConnectionTestResultSchema,
-  VcsMergeMethodSchema,
-  VcsProviderIdSchema,
-  VcsProviderMetadataSchema,
-  VerificationPacketSchema,
-  WILDCARD_SCOPES,
-  WorkerActiveJobSchema,
-  WorkerAgentRuntimeSchema,
-  WorkerClientRecordSchema,
-  WorkerClientRoleSchema,
-  WorkerClientsResponseSchema,
-  WorkerClientStatusSchema,
-  WorkerReviewTicketSchema,
-  WorkItemBudgetSchema,
-  WorkItemMediaRecordSchema,
-  WorkItemRecordSchema,
-  WorkItemStatusSchema,
-  WorkItemTypeSchema,
-  hasScope,
-  type ActiveVcsProviderId,
-  type ActorRecord,
-  type ActorRole,
-  type ActorRoleMetadata,
-  type ActorScope,
-  type AgentCheckpoint,
-  type ApprovalGateRecord,
-  type AuthenticatedActor,
-  type BoardEventKind,
-  type CreateActorInput,
-  type ExternalWaitInfo,
-  type GateStatus,
-  type GateType,
-  type GiteaProjectConfig,
-  type GitHubProjectConfig,
-  type GitLabProjectConfig,
-  type ProjectEventRecord,
-  type ProjectRecord,
-  type ProjectRepositoryRecord,
-  type ProjectVcsSettingsView as ProjectVcsSettings,
-  type PullRequestLinkRecord,
   type ReviewFinding,
+  ReviewFindingSchema,
   type ReviewGateVerdict,
+  ReviewGateVerdictSchema,
   type ReviewSeverity,
+  ReviewSeveritySchema,
   type ReviewVerdict,
   type ReviewVerdictRecord,
+  ReviewVerdictRecordSchema,
+  ReviewVerdictSchema,
+  ROLE_DEFAULT_SCOPES,
   type RoleMessageRecord,
+  RoleMessageRecordSchema,
   type RoleMessageStatus,
+  RoleMessageStatusSchema,
+  SCOPE_GROUPS,
   type ScopeGroupMetadata,
   type ScopeOptionMetadata,
   type UpdateActorInput,
+  UpdateActorInputSchema,
   type UpdateProjectVcsSettingsInput as UpdateProjectVcsSettingsPayload,
+  UpdateWorkItemInputSchema,
   type VcsConnectionTestResult,
+  VcsConnectionTestResultSchema,
   type VcsMergeMethod,
+  VcsMergeMethodSchema,
   type VcsProviderId,
+  VcsProviderIdSchema,
   type VcsProviderMetadata,
+  VcsProviderMetadataSchema,
   type VerificationPacket,
+  VerificationPacketSchema,
+  WILDCARD_SCOPES,
   type WorkerActiveJob,
+  WorkerActiveJobSchema,
   type WorkerAgentRuntime,
+  WorkerAgentRuntimeSchema,
   type WorkerClientRecord,
+  WorkerClientRecordSchema,
   type WorkerClientRole,
-  type WorkerClientsResponse,
+  WorkerClientRoleSchema,
   type WorkerClientStatus,
+  WorkerClientStatusSchema,
+  type WorkerClientsResponse,
+  WorkerClientsResponseSchema,
   type WorkerReviewTicket,
+  WorkerReviewTicketSchema,
   type WorkItemBudget,
+  WorkItemBudgetSchema,
   type WorkItemMediaRecord,
+  WorkItemMediaRecordSchema,
   type WorkItemRecord,
+  WorkItemRecordSchema,
   type WorkItemStatus,
+  WorkItemStatusSchema,
   type WorkItemType,
+  WorkItemTypeSchema,
 } from "../../src/domain/schemas";
 
 export { getTrustBoundaryMatches } from "../../src/domain/glob";
-export {
-  ACTOR_ROLES,
-  ACTOR_ROLE_METADATA,
-  ActiveVcsProviderIdSchema,
-  ActorRecordSchema,
-  ActorRoleSchema,
-  ActorScopeSchema,
-  AgentCheckpointSchema,
-  ApprovalGateRecordSchema,
-  AuthenticatedActorSchema,
-  BOARD_EVENT_KINDS,
-  BoardEventKindSchema,
-  CreateActorInputSchema,
-  CreateProjectInputSchema,
-  CreateWorkItemInputSchema,
-  DEFAULT_WORK_ITEM_BUDGET,
-  ExternalWaitInfoSchema,
-  GateStatusSchema,
-  GateTypeSchema,
-  GiteaProjectConfigSchema,
-  GitHubProjectConfigSchema,
-  GitLabProjectConfigSchema,
-  ProjectEventRecordSchema,
-  ProjectRecordSchema,
-  ProjectRepositoryRecordSchema,
-  ProjectVcsSettingsViewSchema as ProjectVcsSettingsSchema,
-  PullRequestLinkRecordSchema,
-  REQUIRED_SCOPES,
-  ROLE_DEFAULT_SCOPES,
-  ReviewFindingSchema,
-  ReviewGateVerdictSchema,
-  ReviewSeveritySchema,
-  ReviewVerdictRecordSchema,
-  ReviewVerdictSchema,
-  RoleMessageRecordSchema,
-  RoleMessageStatusSchema,
-  SCOPE_GROUPS,
-  UpdateActorInputSchema,
-  UpdateWorkItemInputSchema,
-  VcsConnectionTestResultSchema,
-  VcsMergeMethodSchema,
-  VcsProviderIdSchema,
-  VcsProviderMetadataSchema,
-  VerificationPacketSchema,
-  WILDCARD_SCOPES,
-  WorkerActiveJobSchema,
-  WorkerAgentRuntimeSchema,
-  WorkerClientRecordSchema,
-  WorkerClientRoleSchema,
-  WorkerClientsResponseSchema,
-  WorkerClientStatusSchema,
-  WorkerReviewTicketSchema,
-  WorkItemBudgetSchema,
-  WorkItemMediaRecordSchema,
-  WorkItemRecordSchema,
-  WorkItemStatusSchema,
-  WorkItemTypeSchema,
-  hasScope,
-};
 export type {
   ActiveVcsProviderId,
   ActorRecord,
@@ -210,14 +151,73 @@ export type {
   WorkerAgentRuntime,
   WorkerClientRecord,
   WorkerClientRole,
-  WorkerClientsResponse,
   WorkerClientStatus,
+  WorkerClientsResponse,
   WorkerReviewTicket,
   WorkItemBudget,
   WorkItemMediaRecord,
   WorkItemRecord,
   WorkItemStatus,
   WorkItemType,
+};
+export {
+  ACTOR_ROLE_METADATA,
+  ACTOR_ROLES,
+  ActiveVcsProviderIdSchema,
+  ActorRecordSchema,
+  ActorRoleSchema,
+  ActorScopeSchema,
+  AgentCheckpointSchema,
+  ApprovalGateRecordSchema,
+  AuthenticatedActorSchema,
+  BOARD_EVENT_KINDS,
+  BoardEventKindSchema,
+  CreateActorInputSchema,
+  CreateProjectInputSchema,
+  CreateWorkItemInputSchema,
+  DEFAULT_WORK_ITEM_BUDGET,
+  ExternalWaitInfoSchema,
+  GateStatusSchema,
+  GateTypeSchema,
+  GiteaProjectConfigSchema,
+  GitHubProjectConfigSchema,
+  GitLabProjectConfigSchema,
+  hasScope,
+  ProjectEventRecordSchema,
+  ProjectRecordSchema,
+  ProjectRepositoryRecordSchema,
+  ProjectVcsSettingsViewSchema as ProjectVcsSettingsSchema,
+  PullRequestLinkRecordSchema,
+  REQUIRED_SCOPES,
+  ReviewFindingSchema,
+  ReviewGateVerdictSchema,
+  ReviewSeveritySchema,
+  ReviewVerdictRecordSchema,
+  ReviewVerdictSchema,
+  ROLE_DEFAULT_SCOPES,
+  RoleMessageRecordSchema,
+  RoleMessageStatusSchema,
+  SCOPE_GROUPS,
+  UpdateActorInputSchema,
+  UpdateWorkItemInputSchema,
+  VcsConnectionTestResultSchema,
+  VcsMergeMethodSchema,
+  VcsProviderIdSchema,
+  VcsProviderMetadataSchema,
+  VerificationPacketSchema,
+  WILDCARD_SCOPES,
+  WorkerActiveJobSchema,
+  WorkerAgentRuntimeSchema,
+  WorkerClientRecordSchema,
+  WorkerClientRoleSchema,
+  WorkerClientStatusSchema,
+  WorkerClientsResponseSchema,
+  WorkerReviewTicketSchema,
+  WorkItemBudgetSchema,
+  WorkItemMediaRecordSchema,
+  WorkItemRecordSchema,
+  WorkItemStatusSchema,
+  WorkItemTypeSchema,
 };
 
 const ConfigResponseSchema = z.object({
@@ -411,11 +411,7 @@ export class ApiError extends Error {
   }
 }
 
-async function requestJson<T>(
-  input: string,
-  schema: z.ZodType<T>,
-  init?: RequestInit
-): Promise<T> {
+async function requestJson<T>(input: string, schema: z.ZodType<T>, init?: RequestInit): Promise<T> {
   const response = await fetch(input, {
     credentials: "same-origin",
     ...init,
@@ -437,11 +433,7 @@ async function requestJson<T>(
   if (!response.ok) {
     const errParsed = ErrorEnvelopeSchema.safeParse(parsedBody);
     if (errParsed.success) {
-      throw new ApiError(
-        response.status,
-        errParsed.data.error.code,
-        errParsed.data.error.message
-      );
+      throw new ApiError(response.status, errParsed.data.error.code, errParsed.data.error.message);
     }
     throw new ApiError(response.status, "HTTP_ERROR", `Request failed (${response.status})`);
   }
@@ -606,24 +598,15 @@ export async function deleteProjectRepository(
 }
 
 export async function fetchProjectBoard(projectId: string): Promise<ProjectBoard> {
-  return requestJson(
-    `/api/v1/projects/${encodeURIComponent(projectId)}/board`,
-    ProjectBoardSchema
-  );
+  return requestJson(`/api/v1/projects/${encodeURIComponent(projectId)}/board`, ProjectBoardSchema);
 }
 
 export async function fetchProjectDag(projectId: string): Promise<ProjectDag> {
-  return requestJson(
-    `/api/v1/projects/${encodeURIComponent(projectId)}/dag`,
-    ProjectDagSchema
-  );
+  return requestJson(`/api/v1/projects/${encodeURIComponent(projectId)}/dag`, ProjectDagSchema);
 }
 
 export async function fetchProjectInbox(projectId: string): Promise<ProjectInbox> {
-  return requestJson(
-    `/api/v1/projects/${encodeURIComponent(projectId)}/inbox`,
-    ProjectInboxSchema
-  );
+  return requestJson(`/api/v1/projects/${encodeURIComponent(projectId)}/inbox`, ProjectInboxSchema);
 }
 
 export async function fetchProjectTelemetry(projectId: string): Promise<ProjectTelemetry> {
@@ -646,17 +629,11 @@ export async function fetchProjectWorkers(
 }
 
 export async function fetchWorkItemDetail(workItemId: string): Promise<WorkItemDetail> {
-  return requestJson(
-    `/api/v1/work-items/${encodeURIComponent(workItemId)}`,
-    WorkItemDetailSchema
-  );
+  return requestJson(`/api/v1/work-items/${encodeURIComponent(workItemId)}`, WorkItemDetailSchema);
 }
 
 export async function fetchVerificationPacket(r2Key: string): Promise<VerificationPacket> {
-  return requestJson(
-    `/api/v1/artifacts/${encodeURIComponent(r2Key)}`,
-    VerificationPacketSchema
-  );
+  return requestJson(`/api/v1/artifacts/${encodeURIComponent(r2Key)}`, VerificationPacketSchema);
 }
 
 export type CreateWorkItemPayload = z.input<typeof CreateWorkItemInputSchema>;
@@ -749,7 +726,8 @@ export async function decideApprovalGate(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         decision,
-        decisionNote: decisionNote && decisionNote.trim().length > 0 ? decisionNote.trim() : undefined,
+        decisionNote:
+          decisionNote && decisionNote.trim().length > 0 ? decisionNote.trim() : undefined,
       }),
     }
   );
@@ -811,9 +789,7 @@ export const ActorMutationResponseSchema = z.object({
 
 /** Lists control-plane actors, optionally filtered by role. */
 export async function fetchActors(role?: ActorRole): Promise<ActorRecord[]> {
-  const path = role
-    ? `/api/v1/actors?role=${encodeURIComponent(role)}`
-    : "/api/v1/actors";
+  const path = role ? `/api/v1/actors?role=${encodeURIComponent(role)}` : "/api/v1/actors";
   const res = await requestJson(path, ActorsListResponseSchema);
   return res.actors;
 }
@@ -891,7 +867,6 @@ export function formatPrLabel(
   prUrl?: string
 ): string {
   const isGitLabMr =
-    provider === "gitlab" ||
-    (provider == null && Boolean(prUrl?.includes("/-/merge_requests/")));
+    provider === "gitlab" || (provider == null && Boolean(prUrl?.includes("/-/merge_requests/")));
   return isGitLabMr ? `MR !${prNumber}` : `PR #${prNumber}`;
 }

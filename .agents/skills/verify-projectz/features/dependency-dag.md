@@ -37,5 +37,5 @@ Preconditions:
 ## Gotchas
 
 - Do not remove the 5 seeded edges (`CORE-1 -> CORE-2`, `CORE-1 -> CORE-3`, `CORE-2 -> CORE-6`, `CORE-3 -> CORE-7`, `CORE-6 -> CORE-7`) unless restoring them before other recipes run. Assert against `dag-after.json` counts after mutations.
-- Both selects use custom `@ui-sdk/react/select` triggers rather than native `<select>` elements; click the trigger to open the listbox, then click the matching option.
+- Both selects use custom `@ui-sdk/solid/select` triggers rather than native `<select>` elements; click the trigger to open the listbox, then click the matching option.
 - The `Remove` button's visible text is `Remove` on every row; target it by its unique `aria-label` (`Remove blocker <BLOCKER_KEY> from <BLOCKED_KEY>`).

@@ -1,21 +1,29 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { createMemo, createSignal, createUniqueId, For, Show, untrack } from "solid-js";
 import {
   ACTOR_ROLE_METADATA,
-  CreateActorInputSchema,
-  ROLE_DEFAULT_SCOPES,
-  SCOPE_GROUPS,
-  UpdateActorInputSchema,
-  createActorToken,
-  hasScope,
-  updateActorRecord,
   type ActorRecord,
   type ActorRole,
-  type ActorRoleMetadata,
   type ActorScope,
   type CreateActorPayload,
+  createActorToken,
+  hasScope,
+  ROLE_DEFAULT_SCOPES,
+  SCOPE_GROUPS,
   type UpdateActorPayload,
+  updateActorRecord,
 } from "../api";
+import {
+  type ActorTokenFieldName,
+  type ActorTokenFormValues,
+  type ActorTokenValidationResult,
+  getRoleMeta,
+  isActorRole,
+  validateAndBuildCreateActorPayload,
+  validateAndBuildUpdateActorPayload,
+} from "../lib/actorTokenValidation";
+import { BANNER_TONE_CLASSES } from "./StatusBadge";
 import { Button } from "./ui/Button";
+import { cx } from "./ui/classes";
 import { Dialog, DialogClose } from "./ui/Dialog";
 import {
   CheckboxRow,
@@ -27,157 +35,16 @@ import {
   FieldSet,
   TextInput,
 } from "./ui/Field";
+import { AlertCircle, Info } from "./ui/icons";
 import { Select, type SelectOption } from "./ui/Select";
 
-export interface ActorTokenFormValues {
-  id: string;
-  displayName: string;
-  role: ActorRole;
-  scopes: readonly ActorScope[];
-}
-
-export type ActorTokenFieldName = "id" | "displayName" | "role" | "scopes";
-
-export interface ActorTokenValidationResult<TPayload> {
-  payload: TPayload | null;
-  fieldErrors: Partial<Record<ActorTokenFieldName, string>>;
-  firstInvalidField: ActorTokenFieldName | null;
-}
-
-const CREATE_FIELD_ORDER: readonly ActorTokenFieldName[] = ["role", "displayName", "id", "scopes"];
-const EDIT_FIELD_ORDER: readonly ActorTokenFieldName[] = ["role", "displayName", "scopes"];
-
-function isActorRole(value: string): value is ActorRole {
-  return ACTOR_ROLE_METADATA.some((meta) => meta.role === value);
-}
-
-const FALLBACK_ROLE_META: ActorRoleMetadata = {
-  role: "builder_agent",
-  label: "Builder Agent",
-  shortLabel: "Builder",
-  description:
-    "Claims ready tasks, saves checkpoints, opens pull requests, and requests approval gates.",
-  defaultScopes: ROLE_DEFAULT_SCOPES.builder_agent,
+export {
+  type ActorTokenFieldName,
+  type ActorTokenFormValues,
+  type ActorTokenValidationResult,
+  validateAndBuildCreateActorPayload,
+  validateAndBuildUpdateActorPayload,
 };
-
-function getRoleMeta(role: ActorRole): ActorRoleMetadata {
-  return ACTOR_ROLE_METADATA.find((meta) => meta.role === role) ?? FALLBACK_ROLE_META;
-}
-
-function validateSharedFields(
-  values: { displayName: string; role: ActorRole; scopes: readonly ActorScope[] },
-  fieldErrors: Partial<Record<ActorTokenFieldName, string>>
-): void {
-  const trimmedName = values.displayName.trim();
-  if (trimmedName.length === 0) {
-    fieldErrors.displayName = "Display name is required.";
-  } else if (trimmedName.length > 120) {
-    fieldErrors.displayName = "Display name must be at most 120 characters.";
-  }
-
-  if (values.scopes.length === 0) {
-    fieldErrors.scopes = "Select at least one permission scope.";
-  }
-}
-
-/** Validates form values against CreateActorInputSchema and returns a create payload. */
-export function validateAndBuildCreateActorPayload(
-  values: ActorTokenFormValues
-): ActorTokenValidationResult<CreateActorPayload> {
-  const fieldErrors: Partial<Record<ActorTokenFieldName, string>> = {};
-  validateSharedFields(values, fieldErrors);
-
-  const trimmedId = values.id.trim();
-  if (trimmedId.length > 100) {
-    fieldErrors.id = "Actor ID must be at most 100 characters.";
-  } else if (trimmedId.includes("/")) {
-    fieldErrors.id = "Actor ID must not contain '/'.";
-  }
-
-  const candidate: CreateActorPayload = {
-    ...(trimmedId.length > 0 ? { id: trimmedId } : {}),
-    displayName: values.displayName.trim(),
-    role: values.role,
-    scopes: [...values.scopes],
-  };
-
-  const parsed = CreateActorInputSchema.safeParse(candidate);
-  if (!parsed.success) {
-    for (const issue of parsed.error.issues) {
-      const firstPath = issue.path[0];
-      if (
-        (firstPath === "id" ||
-          firstPath === "displayName" ||
-          firstPath === "role" ||
-          firstPath === "scopes") &&
-        !fieldErrors[firstPath]
-      ) {
-        fieldErrors[firstPath] = issue.message;
-      }
-    }
-  }
-
-  const firstInvalidField = CREATE_FIELD_ORDER.find((f) => Boolean(fieldErrors[f])) ?? null;
-  if (firstInvalidField !== null || !parsed.success) {
-    return {
-      payload: null,
-      fieldErrors,
-      firstInvalidField,
-    };
-  }
-
-  return {
-    payload: parsed.data,
-    fieldErrors: {},
-    firstInvalidField: null,
-  };
-}
-
-/** Validates form values against UpdateActorInputSchema and returns an update payload. */
-export function validateAndBuildUpdateActorPayload(values: {
-  displayName: string;
-  role: ActorRole;
-  scopes: readonly ActorScope[];
-  isActive: boolean;
-}): ActorTokenValidationResult<UpdateActorPayload> {
-  const fieldErrors: Partial<Record<ActorTokenFieldName, string>> = {};
-  validateSharedFields(values, fieldErrors);
-
-  const candidate: UpdateActorPayload = {
-    displayName: values.displayName.trim(),
-    role: values.role,
-    scopes: [...values.scopes],
-    isActive: values.isActive,
-  };
-
-  const parsed = UpdateActorInputSchema.safeParse(candidate);
-  if (!parsed.success) {
-    for (const issue of parsed.error.issues) {
-      const firstPath = issue.path[0];
-      if (
-        (firstPath === "displayName" || firstPath === "role" || firstPath === "scopes") &&
-        !fieldErrors[firstPath]
-      ) {
-        fieldErrors[firstPath] = issue.message;
-      }
-    }
-  }
-
-  const firstInvalidField = EDIT_FIELD_ORDER.find((f) => Boolean(fieldErrors[f])) ?? null;
-  if (firstInvalidField !== null || !parsed.success) {
-    return {
-      payload: null,
-      fieldErrors,
-      firstInvalidField,
-    };
-  }
-
-  return {
-    payload: parsed.data,
-    fieldErrors: {},
-    firstInvalidField: null,
-  };
-}
 
 export interface ActorTokenDialogProps {
   open: boolean;
@@ -196,73 +63,103 @@ const ROLE_SELECT_OPTIONS: readonly SelectOption[] = ACTOR_ROLE_METADATA.map((me
 }));
 
 /** Dialog for provisioning a new role-scoped actor token or editing an existing actor. */
-export function ActorTokenDialog({
-  open,
-  mode,
-  initialRole = "builder_agent",
-  editingActor = null,
-  isSelf = false,
-  onClose,
-  onCreated,
-  onUpdated,
-}: ActorTokenDialogProps) {
-  const formId = useId();
-  const displayNameRef = useRef<HTMLInputElement>(null);
-  const idRef = useRef<HTMLInputElement>(null);
+export function ActorTokenDialog(props: ActorTokenDialogProps) {
+  const formId = createUniqueId();
+  let displayNameRef: HTMLInputElement | undefined;
+  let idRef: HTMLInputElement | undefined;
 
-  const [role, setRole] = useState<ActorRole>(initialRole);
-  const [actorId, setActorId] = useState("");
-  const [displayName, setDisplayName] = useState("");
-  const [scopes, setScopes] = useState<ActorScope[]>(() => [...ROLE_DEFAULT_SCOPES[initialRole]]);
-  const [isActive, setIsActive] = useState(true);
-  const [scopesCustomized, setScopesCustomized] = useState(false);
-  const [touched, setTouched] = useState<Partial<Record<ActorTokenFieldName, boolean>>>({});
-  const [submitted, setSubmitted] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-
-  useEffect(() => {
-    if (!open) {
-      return;
+  const sessionKey = createMemo(() => {
+    if (!props.open) {
+      return "closed";
     }
-    if (mode === "edit" && editingActor) {
-      setRole(editingActor.role);
-      setActorId(editingActor.id);
-      setDisplayName(editingActor.displayName);
-      setScopes([...editingActor.scopes]);
-      setIsActive(editingActor.isActive);
-      setScopesCustomized(true);
-    } else {
-      setRole(initialRole);
-      setActorId("");
-      setDisplayName("");
-      setScopes([...ROLE_DEFAULT_SCOPES[initialRole]]);
-      setIsActive(true);
-      setScopesCustomized(false);
+    if (props.mode === "edit" && props.editingActor) {
+      const a = props.editingActor;
+      return `edit:${a.id}:${a.displayName}:${a.role}:${a.isActive}:${a.scopes.join(",")}`;
     }
-    setTouched({});
-    setSubmitted(false);
-    setSubmitError(null);
-  }, [open, mode, initialRole, editingActor]);
+    return `create:${props.initialRole ?? "builder_agent"}`;
+  });
 
-  const validation =
-    mode === "edit"
-      ? validateAndBuildUpdateActorPayload({ displayName, role, scopes, isActive })
-      : validateAndBuildCreateActorPayload({ id: actorId, displayName, role, scopes });
+  const [role, setRole] = createSignal<ActorRole>(() => {
+    sessionKey();
+    return untrack(() =>
+      props.mode === "edit" && props.editingActor
+        ? props.editingActor.role
+        : (props.initialRole ?? "builder_agent")
+    );
+  });
+  const [actorId, setActorId] = createSignal<string>(() => {
+    sessionKey();
+    return untrack(() =>
+      props.mode === "edit" && props.editingActor ? props.editingActor.id : ""
+    );
+  });
+  const [displayName, setDisplayName] = createSignal<string>(() => {
+    sessionKey();
+    return untrack(() =>
+      props.mode === "edit" && props.editingActor ? props.editingActor.displayName : ""
+    );
+  });
+  const [scopes, setScopes] = createSignal<ActorScope[]>(() => {
+    sessionKey();
+    return untrack(() =>
+      props.mode === "edit" && props.editingActor
+        ? [...props.editingActor.scopes]
+        : [...ROLE_DEFAULT_SCOPES[props.initialRole ?? "builder_agent"]]
+    );
+  });
+  const [isActive, setIsActive] = createSignal<boolean>(() => {
+    sessionKey();
+    return untrack(() =>
+      props.mode === "edit" && props.editingActor ? props.editingActor.isActive : true
+    );
+  });
+  const [scopesCustomized, setScopesCustomized] = createSignal<boolean>(() => {
+    sessionKey();
+    return untrack(() => props.mode === "edit" && Boolean(props.editingActor));
+  });
+  const [touched, setTouched] = createSignal<Partial<Record<ActorTokenFieldName, boolean>>>(() => {
+    sessionKey();
+    return {};
+  });
+  const [submitted, setSubmitted] = createSignal<boolean>(() => {
+    sessionKey();
+    return false;
+  });
+  const [submitError, setSubmitError] = createSignal<string | null>(() => {
+    sessionKey();
+    return null;
+  });
+  const [submitting, setSubmitting] = createSignal(false);
+
+  const validation = createMemo(() =>
+    props.mode === "edit"
+      ? validateAndBuildUpdateActorPayload({
+          displayName: displayName(),
+          role: role(),
+          scopes: scopes(),
+          isActive: isActive(),
+        })
+      : validateAndBuildCreateActorPayload({
+          id: actorId(),
+          displayName: displayName(),
+          role: role(),
+          scopes: scopes(),
+        })
+  );
 
   const markTouched = (field: ActorTokenFieldName) => {
     setTouched((prev) => (prev[field] ? prev : { ...prev, [field]: true }));
   };
 
   const getFieldError = (field: ActorTokenFieldName): string | undefined =>
-    touched[field] || submitted ? validation.fieldErrors[field] : undefined;
+    touched()[field] || submitted() ? validation().fieldErrors[field] : undefined;
 
   const handleRoleChange = (nextVal: string) => {
     if (!isActorRole(nextVal)) {
       return;
     }
     setRole(nextVal);
-    if (mode === "create" && !scopesCustomized) {
+    if (props.mode === "create" && !scopesCustomized()) {
       setScopes([...ROLE_DEFAULT_SCOPES[nextVal]]);
     }
     setSubmitError(null);
@@ -281,25 +178,26 @@ export function ActorTokenDialog({
   };
 
   const handleApplyDefaults = () => {
-    setScopes([...ROLE_DEFAULT_SCOPES[role]]);
-    setScopesCustomized(mode === "edit");
+    setScopes([...ROLE_DEFAULT_SCOPES[role()]]);
+    setScopesCustomized(props.mode === "edit");
     markTouched("scopes");
     setSubmitError(null);
   };
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: SubmitEvent) => {
     event.preventDefault();
     setSubmitted(true);
 
-    if (!validation.payload) {
-      if (validation.firstInvalidField === "displayName") {
-        displayNameRef.current?.focus();
-      } else if (validation.firstInvalidField === "id") {
-        idRef.current?.focus();
+    const currentValidation = validation();
+    if (!currentValidation.payload) {
+      if (currentValidation.firstInvalidField === "displayName") {
+        displayNameRef?.focus();
+      } else if (currentValidation.firstInvalidField === "id") {
+        idRef?.focus();
       }
       const message =
-        (validation.firstInvalidField
-          ? validation.fieldErrors[validation.firstInvalidField]
+        (currentValidation.firstInvalidField
+          ? currentValidation.fieldErrors[currentValidation.firstInvalidField]
           : undefined) ?? "Please fix the highlighted fields before saving.";
       setSubmitError(message);
       return;
@@ -308,17 +206,17 @@ export function ActorTokenDialog({
     setSubmitting(true);
     setSubmitError(null);
     try {
-      if (mode === "edit" && editingActor) {
+      if (props.mode === "edit" && props.editingActor) {
         const updated = await updateActorRecord(
-          editingActor.id,
-          validation.payload as UpdateActorPayload
+          props.editingActor.id,
+          currentValidation.payload as UpdateActorPayload
         );
-        await onUpdated(updated);
-        onClose();
+        await props.onUpdated(updated);
+        props.onClose();
       } else {
-        const created = await createActorToken(validation.payload as CreateActorPayload);
-        await onCreated(created);
-        onClose();
+        const created = await createActorToken(currentValidation.payload as CreateActorPayload);
+        await props.onCreated(created);
+        props.onClose();
       }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Failed to save actor token settings";
@@ -328,100 +226,117 @@ export function ActorTokenDialog({
     }
   };
 
-  const roleMeta = getRoleMeta(role);
-  const displayNameError = getFieldError("displayName");
-  const idError = getFieldError("id");
-  const scopesError = getFieldError("scopes");
-  const hasBuilderAndReviewerOverlap =
-    role !== "human" &&
-    hasScope({ scopes }, "tasks:claim") &&
-    hasScope({ scopes }, "reviews:write");
-  const selfLacksActorsWrite = isSelf && !hasScope({ scopes }, "actors:write");
+  const roleMeta = () => getRoleMeta(role());
+  const displayNameError = () => getFieldError("displayName");
+  const idError = () => getFieldError("id");
+  const scopesError = () => getFieldError("scopes");
+  const hasBuilderAndReviewerOverlap = () =>
+    role() !== "human" &&
+    hasScope({ scopes: scopes() }, "tasks:claim") &&
+    hasScope({ scopes: scopes() }, "reviews:write");
+  const selfLacksActorsWrite = () =>
+    Boolean(props.isSelf) && !hasScope({ scopes: scopes() }, "actors:write");
 
   return (
     <Dialog
-      open={open}
+      open={props.open}
       onOpenChange={(nextOpen) => {
         if (!nextOpen) {
-          onClose();
+          props.onClose();
         }
       }}
-      title={mode === "edit" ? `Edit Actor — ${editingActor?.id ?? ""}` : "Create Role Token"}
+      title={
+        props.mode === "edit" ? `Edit Actor — ${props.editingActor?.id ?? ""}` : "Create Role Token"
+      }
       description={
-        mode === "edit"
+        props.mode === "edit"
           ? "Update display name, role classification, permission scopes, or active state."
           : "Provision a new actor with role-scoped bearer authentication."
       }
       footer={
         <>
           <DialogClose>Cancel</DialogClose>
-          <Button type="submit" form={formId} variant="primary" disabled={submitting}>
-            {submitting
-              ? mode === "edit"
+          <Button type="submit" form={formId} variant="primary" disabled={submitting()}>
+            {submitting()
+              ? props.mode === "edit"
                 ? "Saving…"
                 : "Creating…"
-              : mode === "edit"
+              : props.mode === "edit"
                 ? "Save Changes"
                 : "Create Token"}
           </Button>
         </>
       }
     >
-      <form id={formId} className="dialog-form" onSubmit={handleSubmit} noValidate>
-        {submitError ? (
-          <div className="status-banner" data-tone="error" role="alert">
-            <span>{submitError}</span>
-          </div>
-        ) : null}
+      <form id={formId} class="flex flex-col gap-4" onSubmit={handleSubmit} novalidate>
+        <Show when={submitError()}>
+          {(err) => (
+            <div
+              class={cx(
+                "flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium",
+                BANNER_TONE_CLASSES.error
+              )}
+              data-tone="error"
+              role="alert"
+            >
+              <AlertCircle class="size-4 shrink-0" aria-hidden="true" />
+              <span>{err()}</span>
+            </div>
+          )}
+        </Show>
 
-        <div className="form-grid">
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field name="role">
             <FieldLabel>Role</FieldLabel>
             <Select
               name="role"
-              value={role}
+              value={role()}
               onValueChange={handleRoleChange}
               options={ROLE_SELECT_OPTIONS}
             />
-            <FieldDescription>{roleMeta.description}</FieldDescription>
+            <FieldDescription>{roleMeta().description}</FieldDescription>
           </Field>
 
-          <Field name="displayName" invalid={displayNameError ? true : undefined}>
+          <Field name="displayName" invalid={displayNameError() ? true : undefined}>
             <FieldLabel>
               Display Name <span aria-hidden="true">*</span>
             </FieldLabel>
             <TextInput
-              ref={displayNameRef}
+              ref={(el) => {
+                displayNameRef = el;
+              }}
               type="text"
               required
-              maxLength={120}
+              maxlength={120}
               data-autofocus=""
-              placeholder={`${roleMeta.shortLabel} Agent`}
-              value={displayName}
+              placeholder={`${roleMeta().shortLabel} Agent`}
+              value={displayName()}
               onBlur={() => markTouched("displayName")}
               onValueChange={(val) => {
                 setDisplayName(val);
                 setSubmitError(null);
               }}
             />
-            {displayNameError ? <FieldError match>{displayNameError}</FieldError> : null}
+            <Show when={displayNameError()}>{(err) => <FieldError match>{err()}</FieldError>}</Show>
           </Field>
         </div>
 
-        <Field name="id" invalid={idError ? true : undefined}>
-          <FieldLabel>Actor ID {mode === "create" ? "(optional)" : ""}</FieldLabel>
+        <Field name="id" invalid={idError() ? true : undefined}>
+          <FieldLabel>Actor ID {props.mode === "create" ? "(optional)" : ""}</FieldLabel>
           <TextInput
-            ref={idRef}
+            ref={(el) => {
+              idRef = el;
+            }}
             type="text"
-            readOnly={mode === "edit"}
-            disabled={mode === "edit"}
-            maxLength={100}
-            autoCorrect="off"
-            autoCapitalize="none"
-            spellCheck={false}
+            readonly={props.mode === "edit"}
+            disabled={props.mode === "edit"}
+            maxlength={100}
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck={false}
             placeholder="Auto-generated ULID if blank (e.g. my-app-reviewer)"
-            value={actorId}
-            className="mono"
+            value={actorId()}
+            class="font-mono"
             onBlur={() => markTouched("id")}
             onValueChange={(val) => {
               setActorId(val);
@@ -429,72 +344,93 @@ export function ActorTokenDialog({
             }}
           />
           <FieldDescription>
-            {mode === "edit"
+            {props.mode === "edit"
               ? "Actor IDs are immutable after creation because checkpoints, leases, and verdicts reference them."
               : "Optional stable identifier (must not contain '/'). Leave blank for a generated ULID."}
           </FieldDescription>
-          {idError ? <FieldError match>{idError}</FieldError> : null}
+          <Show when={idError()}>{(err) => <FieldError match>{err()}</FieldError>}</Show>
         </Field>
 
         <FieldSet>
-          <div className="field-label-row">
-            <FieldLegend>Permission Scopes ({scopes.length} selected)</FieldLegend>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <FieldLegend>Permission Scopes ({scopes().length} selected)</FieldLegend>
             <Button type="button" size="sm" onClick={handleApplyDefaults}>
-              Apply {roleMeta.shortLabel} Defaults
+              Apply {roleMeta().shortLabel} Defaults
             </Button>
           </div>
 
-          {hasBuilderAndReviewerOverlap ? (
-            <div className="status-banner" data-tone="info" role="status">
+          <Show when={hasBuilderAndReviewerOverlap()}>
+            <div
+              class={cx(
+                "flex items-start gap-2 rounded-lg border px-3 py-2 text-xs leading-relaxed",
+                BANNER_TONE_CLASSES.info
+              )}
+              data-tone="info"
+              role="status"
+            >
+              <Info class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
               <span>
-                Advisory: non-human actors with both <span className="mono">tasks:claim</span> and{" "}
-                <span className="mono">reviews:write</span> are still blocked from reviewing their
+                Advisory: non-human actors with both <span class="font-mono">tasks:claim</span> and{" "}
+                <span class="font-mono">reviews:write</span> are still blocked from reviewing their
                 own builds by actor separation.
               </span>
             </div>
-          ) : null}
+          </Show>
 
-          {selfLacksActorsWrite ? (
-            <div className="status-banner" data-tone="error" role="alert">
+          <Show when={selfLacksActorsWrite()}>
+            <div
+              class={cx(
+                "flex items-start gap-2 rounded-lg border px-3 py-2 text-xs leading-relaxed",
+                BANNER_TONE_CLASSES.error
+              )}
+              data-tone="error"
+              role="alert"
+            >
+              <AlertCircle class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
               <span>
-                Your own active actor must keep <span className="mono">actors:write</span> (or{" "}
-                <span className="mono">*</span>) to avoid locking out admin access.
+                Your own active actor must keep <span class="font-mono">actors:write</span> (or{" "}
+                <span class="font-mono">*</span>) to avoid locking out admin access.
               </span>
             </div>
-          ) : null}
+          </Show>
 
-          <div className="scope-groups-grid">
-            {SCOPE_GROUPS.map((group) => (
-              <div key={group.id} className="scope-group-card">
-                <div className="scope-group-title">{group.label}</div>
-                <div className="scope-group-options">
-                  {group.scopes.map((opt) => (
-                    <CheckboxRow
-                      key={opt.scope}
-                      name={`scope-${opt.scope}`}
-                      checked={scopes.includes(opt.scope)}
-                      onCheckedChange={(checked) => handleToggleScope(opt.scope, checked)}
-                    >
-                      <span className="scope-option-label">
-                        <span className="mono">{opt.scope}</span>
-                        <span className="field-hint">{opt.description}</span>
-                      </span>
-                    </CheckboxRow>
-                  ))}
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <For each={SCOPE_GROUPS}>
+              {(group) => (
+                <div class="flex flex-col gap-2 rounded-lg border border-border-subtle bg-canvas p-3">
+                  <div class="text-xs font-semibold text-text-primary">{group.label}</div>
+                  <div class="flex flex-col gap-2">
+                    <For each={group.scopes}>
+                      {(opt) => (
+                        <CheckboxRow
+                          name={`scope-${opt.scope}`}
+                          checked={scopes().includes(opt.scope)}
+                          onCheckedChange={(checked) => handleToggleScope(opt.scope, checked)}
+                        >
+                          <span class="flex flex-col gap-0.5">
+                            <span class="font-mono text-xs font-semibold text-text-primary">
+                              {opt.scope}
+                            </span>
+                            <span class="text-xs text-text-muted">{opt.description}</span>
+                          </span>
+                        </CheckboxRow>
+                      )}
+                    </For>
+                  </div>
                 </div>
-              </div>
-            ))}
+              )}
+            </For>
           </div>
 
-          {scopesError ? <FieldError match>{scopesError}</FieldError> : null}
+          <Show when={scopesError()}>{(err) => <FieldError match>{err()}</FieldError>}</Show>
         </FieldSet>
 
-        {mode === "edit" ? (
+        <Show when={props.mode === "edit"}>
           <Field name="isActive">
             <CheckboxRow
               name="isActive"
-              checked={isActive}
-              disabled={isSelf}
+              checked={isActive()}
+              disabled={props.isSelf}
               onCheckedChange={(checked) => {
                 setIsActive(checked);
                 setSubmitError(null);
@@ -503,12 +439,12 @@ export function ActorTokenDialog({
               Actor account is active
             </CheckboxRow>
             <FieldDescription>
-              {isSelf
+              {props.isSelf
                 ? "You cannot deactivate your own currently authenticated actor."
                 : "Inactive actors immediately fail bearer, Cloudflare Access, and dev-header authentication."}
             </FieldDescription>
           </Field>
-        ) : null}
+        </Show>
       </form>
     </Dialog>
   );

@@ -1,9 +1,11 @@
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createActor, fromCallback, fromPromise, waitFor } from "xstate";
+import { createActor, createAsyncLogic, createCallbackLogic, waitFor } from "xstate";
+import { ALL_WORK_ITEM_STATUSES } from "../src/domain/state-machine";
+import type { WorkItemStatus } from "../src/domain/types";
 import {
+  type ActorRecord,
   ApiError,
+  type AuthenticatedActor,
   AuthenticatedActorSchema,
   BOARD_EVENT_KINDS,
   BoardEventSchema,
@@ -16,21 +18,6 @@ import {
   fetchProjectWorkers,
   getTrustBoundaryMatches,
   hasScope,
-  revokeActorToken,
-  rotateActorToken,
-  updateActorRecord,
-  updateProjectRepository,
-  updateProjectVcsSettings,
-  updateWorkItem,
-  WorkerActiveJobSchema,
-  WorkerAgentRuntimeSchema,
-  WorkerClientRecordSchema,
-  WorkerClientsResponseSchema,
-  WorkerClientStatusSchema,
-  WorkItemDetailSchema,
-  WorkItemRecordSchema,
-  type ActorRecord,
-  type AuthenticatedActor,
   type ProjectBoard,
   type ProjectDag,
   type ProjectInbox,
@@ -38,25 +25,31 @@ import {
   type ProjectRepositoryRecord,
   type ProjectTelemetry,
   type ProjectVcsSettings,
+  revokeActorToken,
+  rotateActorToken,
   type UpdateWorkItemPayload,
+  updateActorRecord,
+  updateProjectRepository,
+  updateProjectVcsSettings,
+  updateWorkItem,
   type VcsProviderMetadata,
   type VerificationPacket,
+  WorkerActiveJobSchema,
+  WorkerAgentRuntimeSchema,
+  WorkerClientRecordSchema,
+  WorkerClientStatusSchema,
   type WorkerClientsResponse,
+  WorkerClientsResponseSchema,
   type WorkItemBudget,
   type WorkItemDetail,
+  WorkItemDetailSchema,
   type WorkItemRecord,
+  WorkItemRecordSchema,
 } from "../web/src/api";
-import { ALL_WORK_ITEM_STATUSES } from "../src/domain/state-machine";
-import type { WorkItemStatus } from "../src/domain/types";
-import { MarkdownView } from "../web/src/components/MarkdownView";
-import {
-  NewProjectDialog,
-  validateAndBuildCreateProjectPayload,
-} from "../web/src/components/NewProjectDialog";
 import {
   validateAndBuildCreateActorPayload,
   validateAndBuildUpdateActorPayload,
-} from "../web/src/components/ActorTokenDialog";
+} from "../web/src/lib/actorTokenValidation";
 import {
   canDragWorkItem,
   getCardAllowedTargets,
@@ -65,28 +58,6 @@ import {
   KANBAN_COLUMNS,
   resolveColumnDropMode,
 } from "../web/src/lib/boardDnd";
-import { AdminTokensView } from "../web/src/views/AdminTokensView";
-import { BoardView } from "../web/src/views/BoardView";
-import { ProjectSettingsView, buildVcsSyncKey } from "../web/src/views/ProjectSettingsView";
-import { TelemetryView } from "../web/src/views/TelemetryView";
-import { copyTextToClipboard } from "../web/src/lib/clipboard";
-import {
-  ticketPageMachine,
-  type TicketBundleOutput,
-  type TicketPageEmittedEvent,
-} from "../web/src/machines/ticketPageMachine";
-import {
-  workItemDialogMachine,
-  type WorkItemDialogEmittedEvent,
-} from "../web/src/machines/workItemDialogMachine";
-import {
-  getSocketDisplayStatus,
-  workspaceMachine,
-  type BootWorkspaceOutput,
-  type ProjectDataOutput,
-  type SeedDemoOutput,
-  type WorkspaceMachineEmittedEvent,
-} from "../web/src/machines/workspaceMachine";
 import {
   ALL_LANES_VALUE,
   ALL_STATUSES_VALUE,
@@ -97,6 +68,26 @@ import {
   sortBoardListItems,
   toggleBoardListSort,
 } from "../web/src/lib/boardItems";
+import { copyTextToClipboard } from "../web/src/lib/clipboard";
+import { validateAndBuildCreateProjectPayload } from "../web/src/lib/projectValidation";
+import { buildVcsSyncKey } from "../web/src/lib/vcsSettingsSync";
+import {
+  type TicketBundleOutput,
+  type TicketPageEmittedEvent,
+  ticketPageMachine,
+} from "../web/src/machines/ticketPageMachine";
+import {
+  type WorkItemDialogEmittedEvent,
+  workItemDialogMachine,
+} from "../web/src/machines/workItemDialogMachine";
+import {
+  type BootWorkspaceOutput,
+  getSocketDisplayStatus,
+  type ProjectDataOutput,
+  type SeedDemoOutput,
+  type WorkspaceMachineEmittedEvent,
+  workspaceMachine,
+} from "../web/src/machines/workspaceMachine";
 import {
   buildAdminPath,
   buildTicketPath,
@@ -339,17 +330,21 @@ describe("workspaceMachine", () => {
 
     const machine = workspaceMachine.provide({
       actors: {
-        bootWorkspace: fromPromise(async (): Promise<BootWorkspaceOutput> => ({
-          devMode: true,
-          actor: actorUser,
-          projects: [proj1, proj2],
-        })),
-        loadProjectData: fromPromise(loadProjectData),
-        seedDemoProject: fromPromise(async (): Promise<SeedDemoOutput> => ({
-          seedRes: { ok: true, seeded: false, projectId: proj1.id },
-          projects: [proj1, proj2],
-        })),
-        projectSocket: fromCallback(() => () => {}),
+        bootWorkspace: createAsyncLogic({
+          run: async (): Promise<BootWorkspaceOutput> => ({
+            devMode: true,
+            actor: actorUser,
+            projects: [proj1, proj2],
+          }),
+        }),
+        loadProjectData: createAsyncLogic({ run: loadProjectData }),
+        seedDemoProject: createAsyncLogic({
+          run: async (): Promise<SeedDemoOutput> => ({
+            seedRes: { ok: true, seeded: false, projectId: proj1.id },
+            projects: [proj1, proj2],
+          }),
+        }),
+        projectSocket: createCallbackLogic(() => () => {}),
       },
     });
 
@@ -390,17 +385,21 @@ describe("workspaceMachine", () => {
 
     const machine = workspaceMachine.provide({
       actors: {
-        bootWorkspace: fromPromise(async (): Promise<BootWorkspaceOutput> => ({
-          devMode: false,
-          actor: makeActorUser(),
-          projects: [proj1],
-        })),
-        loadProjectData: fromPromise(loadProjectData),
-        seedDemoProject: fromPromise(async (): Promise<SeedDemoOutput> => ({
-          seedRes: { ok: true, seeded: false, projectId: proj1.id },
-          projects: [proj1],
-        })),
-        projectSocket: fromCallback(() => () => {}),
+        bootWorkspace: createAsyncLogic({
+          run: async (): Promise<BootWorkspaceOutput> => ({
+            devMode: false,
+            actor: makeActorUser(),
+            projects: [proj1],
+          }),
+        }),
+        loadProjectData: createAsyncLogic({ run: loadProjectData }),
+        seedDemoProject: createAsyncLogic({
+          run: async (): Promise<SeedDemoOutput> => ({
+            seedRes: { ok: true, seeded: false, projectId: proj1.id },
+            projects: [proj1],
+          }),
+        }),
+        projectSocket: createCallbackLogic(() => () => {}),
       },
     });
 
@@ -452,17 +451,23 @@ describe("workspaceMachine", () => {
     const proj1 = makeProject({ id: "proj-1" });
     const machine = workspaceMachine.provide({
       actors: {
-        bootWorkspace: fromPromise(async (): Promise<BootWorkspaceOutput> => ({
-          devMode: false,
-          actor: makeActorUser(),
-          projects: [proj1],
-        })),
-        loadProjectData: fromPromise(async (): Promise<ProjectDataOutput> => makeProjectData(proj1)),
-        seedDemoProject: fromPromise(async (): Promise<SeedDemoOutput> => ({
-          seedRes: { ok: true, seeded: false, projectId: proj1.id },
-          projects: [proj1],
-        })),
-        projectSocket: fromCallback(() => () => {}),
+        bootWorkspace: createAsyncLogic({
+          run: async (): Promise<BootWorkspaceOutput> => ({
+            devMode: false,
+            actor: makeActorUser(),
+            projects: [proj1],
+          }),
+        }),
+        loadProjectData: createAsyncLogic({
+          run: async (): Promise<ProjectDataOutput> => makeProjectData(proj1),
+        }),
+        seedDemoProject: createAsyncLogic({
+          run: async (): Promise<SeedDemoOutput> => ({
+            seedRes: { ok: true, seeded: false, projectId: proj1.id },
+            projects: [proj1],
+          }),
+        }),
+        projectSocket: createCallbackLogic(() => () => {}),
       },
     });
 
@@ -510,17 +515,21 @@ describe("workspaceMachine", () => {
 
     const machine = workspaceMachine.provide({
       actors: {
-        bootWorkspace: fromPromise(async (): Promise<BootWorkspaceOutput> => ({
-          devMode: true,
-          actor: makeActorUser(),
-          projects: [],
-        })),
-        loadProjectData: fromPromise(loadProjectData),
-        seedDemoProject: fromPromise(async (): Promise<SeedDemoOutput> => ({
-          seedRes: { ok: true, seeded: true, projectId: seededProject.id },
-          projects: [seededProject],
-        })),
-        projectSocket: fromCallback(() => () => {}),
+        bootWorkspace: createAsyncLogic({
+          run: async (): Promise<BootWorkspaceOutput> => ({
+            devMode: true,
+            actor: makeActorUser(),
+            projects: [],
+          }),
+        }),
+        loadProjectData: createAsyncLogic({ run: loadProjectData }),
+        seedDemoProject: createAsyncLogic({
+          run: async (): Promise<SeedDemoOutput> => ({
+            seedRes: { ok: true, seeded: true, projectId: seededProject.id },
+            projects: [seededProject],
+          }),
+        }),
+        projectSocket: createCallbackLogic(() => () => {}),
       },
     });
 
@@ -546,7 +555,8 @@ describe("workspaceMachine", () => {
     expect(loadProjectData).toHaveBeenCalledWith(
       expect.objectContaining({
         input: { projectId: seededProject.id },
-      })
+      }),
+      expect.anything()
     );
     expect(emitted).toContainEqual({
       type: "NOTIFY",
@@ -564,38 +574,38 @@ describe("workspaceMachine", () => {
     const makeTestMachine = () =>
       workspaceMachine.provide({
         actors: {
-          bootWorkspace: fromPromise(async (): Promise<BootWorkspaceOutput> => ({
-            devMode: false,
-            actor: makeActorUser(),
-            projects: [proj1, proj2],
-          })),
-          loadProjectData: fromPromise(
-            async ({ input }: { input: { projectId: string } }): Promise<ProjectDataOutput> =>
-              makeProjectData(input.projectId === proj2.id ? proj2 : proj1)
-          ),
-          seedDemoProject: fromPromise(async (): Promise<SeedDemoOutput> => ({
-            seedRes: { ok: true, seeded: false, projectId: proj1.id },
-            projects: [proj1, proj2],
-          })),
-          projectSocket: fromCallback(() => () => {}),
+          bootWorkspace: createAsyncLogic({
+            run: async (): Promise<BootWorkspaceOutput> => ({
+              devMode: false,
+              actor: makeActorUser(),
+              projects: [proj1, proj2],
+            }),
+          }),
+          loadProjectData: createAsyncLogic({
+            run: async ({ input }: { input: { projectId: string } }): Promise<ProjectDataOutput> =>
+              makeProjectData(input.projectId === proj2.id ? proj2 : proj1),
+          }),
+          seedDemoProject: createAsyncLogic({
+            run: async (): Promise<SeedDemoOutput> => ({
+              seedRes: { ok: true, seeded: false, projectId: proj1.id },
+              projects: [proj1, proj2],
+            }),
+          }),
+          projectSocket: createCallbackLogic(() => () => {}),
         },
       });
 
     const byKeyActor = createActor(makeTestMachine(), {
       input: { initialTab: "inbox", initialProjectKey: "infra" },
     }).start();
-    const byKeySnap = await waitFor(byKeyActor, (s) =>
-      s.matches({ workspace: { ready: "idle" } })
-    );
+    const byKeySnap = await waitFor(byKeyActor, (s) => s.matches({ workspace: { ready: "idle" } }));
     expect(byKeySnap.context.activeTab).toBe("inbox");
     expect(byKeySnap.context.selectedProjectId).toBe(proj2.id);
 
     const byIdActor = createActor(makeTestMachine(), {
       input: { initialTab: "dag", initialProjectKey: "proj-2" },
     }).start();
-    const byIdSnap = await waitFor(byIdActor, (s) =>
-      s.matches({ workspace: { ready: "idle" } })
-    );
+    const byIdSnap = await waitFor(byIdActor, (s) => s.matches({ workspace: { ready: "idle" } }));
     expect(byIdSnap.context.activeTab).toBe("dag");
     expect(byIdSnap.context.selectedProjectId).toBe(proj2.id);
 
@@ -643,17 +653,21 @@ describe("workspaceMachine", () => {
 
     const machine = workspaceMachine.provide({
       actors: {
-        bootWorkspace: fromPromise(async (): Promise<BootWorkspaceOutput> => ({
-          devMode: false,
-          actor: makeActorUser(),
-          projects: [],
-        })),
-        loadProjectData: fromPromise(loadProjectData),
-        seedDemoProject: fromPromise(async (): Promise<SeedDemoOutput> => ({
-          seedRes: { ok: true, seeded: false, projectId: newProject.id },
-          projects: [newProject],
-        })),
-        projectSocket: fromCallback(() => () => {}),
+        bootWorkspace: createAsyncLogic({
+          run: async (): Promise<BootWorkspaceOutput> => ({
+            devMode: false,
+            actor: makeActorUser(),
+            projects: [],
+          }),
+        }),
+        loadProjectData: createAsyncLogic({ run: loadProjectData }),
+        seedDemoProject: createAsyncLogic({
+          run: async (): Promise<SeedDemoOutput> => ({
+            seedRes: { ok: true, seeded: false, projectId: newProject.id },
+            projects: [newProject],
+          }),
+        }),
+        projectSocket: createCallbackLogic(() => () => {}),
       },
     });
 
@@ -685,7 +699,8 @@ describe("workspaceMachine", () => {
       text: "Created project ALPHA: Alpha Project",
     });
     expect(loadProjectData).toHaveBeenCalledWith(
-      expect.objectContaining({ input: { projectId: newProject.id } })
+      expect.objectContaining({ input: { projectId: newProject.id } }),
+      expect.anything()
     );
     expect(emitted).toContainEqual({
       type: "NOTIFY",
@@ -708,7 +723,9 @@ describe("workspaceMachine", () => {
     const loadProjectData = vi.fn(
       async ({ input }: { input: { projectId: string } }): Promise<ProjectDataOutput> => {
         if (input.projectId === existingProject.id) {
-          return makeProjectData(existingProject, [makeWorkItem({ projectId: existingProject.id })]);
+          return makeProjectData(existingProject, [
+            makeWorkItem({ projectId: existingProject.id }),
+          ]);
         }
         return new Promise<ProjectDataOutput>((resolve) => {
           secondLoadDeferred.resolve = resolve;
@@ -718,17 +735,21 @@ describe("workspaceMachine", () => {
 
     const machine = workspaceMachine.provide({
       actors: {
-        bootWorkspace: fromPromise(async (): Promise<BootWorkspaceOutput> => ({
-          devMode: false,
-          actor: makeActorUser(),
-          projects: [existingProject],
-        })),
-        loadProjectData: fromPromise(loadProjectData),
-        seedDemoProject: fromPromise(async (): Promise<SeedDemoOutput> => ({
-          seedRes: { ok: true, seeded: false, projectId: existingProject.id },
-          projects: [existingProject],
-        })),
-        projectSocket: fromCallback(() => () => {}),
+        bootWorkspace: createAsyncLogic({
+          run: async (): Promise<BootWorkspaceOutput> => ({
+            devMode: false,
+            actor: makeActorUser(),
+            projects: [existingProject],
+          }),
+        }),
+        loadProjectData: createAsyncLogic({ run: loadProjectData }),
+        seedDemoProject: createAsyncLogic({
+          run: async (): Promise<SeedDemoOutput> => ({
+            seedRes: { ok: true, seeded: false, projectId: existingProject.id },
+            projects: [existingProject],
+          }),
+        }),
+        projectSocket: createCallbackLogic(() => () => {}),
       },
     });
 
@@ -938,37 +959,7 @@ describe("NewProjectDialog", () => {
     expect(invalidBudgets.fieldErrors.maxCostUsd).toBeDefined();
   });
 
-  it("renders open dialog fields and omits dialog content when closed", () => {
-    const openHtml = renderToStaticMarkup(
-      createElement(NewProjectDialog, {
-        open: true,
-        onClose: () => {},
-        onCreated: () => {},
-      })
-    );
-
-    expect(openHtml).toContain("Create Project");
-    expect(openHtml).toContain("Project Key");
-    expect(openHtml).toContain("Project Name");
-    expect(openHtml).toContain("Description (optional)");
-    expect(openHtml).toContain("Trust Boundary Globs (optional)");
-    expect(openHtml).toContain("Default Work-Item Budget (optional)");
-    expect(openHtml).toContain("Max Attempts");
-    expect(openHtml).toContain("Max Fix Rounds");
-    expect(openHtml).toContain("Max Agent Turns");
-    expect(openHtml).toContain("Max Cost USD");
-    expect(openHtml).toContain("Cancel");
-
-    const closedHtml = renderToStaticMarkup(
-      createElement(NewProjectDialog, {
-        open: false,
-        onClose: () => {},
-        onCreated: () => {},
-      })
-    );
-    expect(closedHtml).not.toContain("Project Key");
-    expect(closedHtml).not.toContain("Default Work-Item Budget");
-
+  it("checks projects:write scope for writer vs viewer actors", () => {
     const writerActor: AuthenticatedActor = {
       id: "writer-1",
       displayName: "Writer",
@@ -1019,10 +1010,10 @@ describe("workItemDialogMachine", () => {
 
     const machine = workItemDialogMachine.provide({
       actors: {
-        fetchDetail: fromPromise(fetchDetail),
-        decideGate: fromPromise(decideGate),
-        resetQuarantine: fromPromise(resetQuarantine),
-        resumeExternal: fromPromise(resumeExternal),
+        fetchDetail: createAsyncLogic({ run: fetchDetail }),
+        decideGate: createAsyncLogic({ run: decideGate }),
+        resetQuarantine: createAsyncLogic({ run: resetQuarantine }),
+        resumeExternal: createAsyncLogic({ run: resumeExternal }),
       },
     });
 
@@ -1061,7 +1052,8 @@ describe("workItemDialogMachine", () => {
 
     expect(fetchDetail).toHaveBeenCalledTimes(1);
     expect(fetchDetail).toHaveBeenCalledWith(
-      expect.objectContaining({ input: { workItemId: "wi-1" } })
+      expect.objectContaining({ input: { workItemId: "wi-1" } }),
+      expect.anything()
     );
     expect(snap.context.workItemId).toBe("wi-1");
     expect(snap.context.detail).toEqual(detail);
@@ -1089,7 +1081,8 @@ describe("workItemDialogMachine", () => {
           decision: "approved",
           decisionNote: "Reviewed diff",
         },
-      })
+      }),
+      expect.anything()
     );
     expect(snap.context.decisionNote).toBe("");
     expect(snap.context.detail).toEqual(reloadedDetail);
@@ -1119,7 +1112,8 @@ describe("workItemDialogMachine", () => {
           workItemId: "wi-1",
           budgetOverride: { maxAgentTurns: 80, maxCostUsd: 12.5 },
         },
-      })
+      }),
+      expect.anything()
     );
     expect(snap.context.detail).toEqual(reloadedDetail);
     expect(emitted).toContainEqual({
@@ -1143,7 +1137,8 @@ describe("workItemDialogMachine", () => {
     expect(resumeExternal).toHaveBeenCalledWith(
       expect.objectContaining({
         input: { workItemId: "wi-1" },
-      })
+      }),
+      expect.anything()
     );
     expect(snap.context.detail).toEqual(reloadedDetail);
     expect(emitted).toContainEqual({
@@ -1258,14 +1253,15 @@ describe("boardItems", () => {
   });
 
   it("sorts items across columns and toggles sort direction", () => {
-    expect(
-      sortBoardListItems(sampleItems, DEFAULT_BOARD_LIST_SORT).map((i) => i.itemKey)
-    ).toEqual(["CORE-3", "CORE-2", "CORE-10", "CORE-4"]);
+    expect(sortBoardListItems(sampleItems, DEFAULT_BOARD_LIST_SORT).map((i) => i.itemKey)).toEqual([
+      "CORE-3",
+      "CORE-2",
+      "CORE-10",
+      "CORE-4",
+    ]);
 
     expect(
-      sortBoardListItems(sampleItems, { column: "itemKey", direction: "asc" }).map(
-        (i) => i.itemKey
-      )
+      sortBoardListItems(sampleItems, { column: "itemKey", direction: "asc" }).map((i) => i.itemKey)
     ).toEqual(["CORE-2", "CORE-3", "CORE-4", "CORE-10"]);
 
     expect(
@@ -1275,9 +1271,7 @@ describe("boardItems", () => {
     ).toEqual(["CORE-4", "CORE-3", "CORE-10", "CORE-2"]);
 
     expect(
-      sortBoardListItems(sampleItems, { column: "lane", direction: "asc" }).map(
-        (i) => i.itemKey
-      )
+      sortBoardListItems(sampleItems, { column: "lane", direction: "asc" }).map((i) => i.itemKey)
     ).toEqual(["CORE-2", "CORE-10", "CORE-4", "CORE-3"]);
 
     const flipped = toggleBoardListSort(DEFAULT_BOARD_LIST_SORT, "status");
@@ -1358,15 +1352,15 @@ describe("router", () => {
     expect(buildWorkspaceUrl({ projectKey: "CORE", tab: "settings" })).toBe(
       "/?project=CORE&tab=settings"
     );
-    expect(
-      buildWorkspaceUrl({ projectKey: "CORE", tab: "board", view: "list" })
-    ).toBe("/?project=CORE&tab=board&view=list");
-    expect(
-      buildWorkspaceUrl({ projectKey: "CORE", tab: "board", view: "board" })
-    ).toBe("/?project=CORE&tab=board");
-    expect(
-      buildWorkspaceUrl({ projectKey: "CORE", tab: "dag", view: "list" })
-    ).toBe("/?project=CORE&tab=dag");
+    expect(buildWorkspaceUrl({ projectKey: "CORE", tab: "board", view: "list" })).toBe(
+      "/?project=CORE&tab=board&view=list"
+    );
+    expect(buildWorkspaceUrl({ projectKey: "CORE", tab: "board", view: "board" })).toBe(
+      "/?project=CORE&tab=board"
+    );
+    expect(buildWorkspaceUrl({ projectKey: "CORE", tab: "dag", view: "list" })).toBe(
+      "/?project=CORE&tab=dag"
+    );
     expect(buildWorkspaceUrl({ projectKey: "  ", tab: null })).toBe("/");
 
     expect(
@@ -1524,8 +1518,12 @@ describe("api extensions", () => {
       }).success
     ).toBe(false);
 
-    const { lane: _lane, isBrief: _isBrief, externalWait: _externalWait, ...legacyWorkItem } =
-      makeWorkItem();
+    const {
+      lane: _lane,
+      isBrief: _isBrief,
+      externalWait: _externalWait,
+      ...legacyWorkItem
+    } = makeWorkItem();
     const parsedLegacyWorkItem = WorkItemRecordSchema.parse(legacyWorkItem);
     expect(parsedLegacyWorkItem.lane).toBeNull();
     expect(parsedLegacyWorkItem.isBrief).toBe(false);
@@ -1713,301 +1711,7 @@ describe("api extensions", () => {
   });
 });
 
-describe("TelemetryView", () => {
-  it("renders Connected Worker Clients empty state and populated worker rows", () => {
-    const project = makeProject();
-    const item = makeWorkItem({ projectId: project.id });
-    const data = makeProjectData(project, [item]);
-
-    const emptyHtml = renderToStaticMarkup(
-      createElement(TelemetryView, {
-        telemetry: data.telemetry,
-        fallbackItems: data.board.items,
-        workerClients: data.workerClients,
-        projectKey: project.key,
-        onSelectWorkItem: () => {},
-      })
-    );
-
-    expect(emptyHtml).toContain("Connected Workers");
-    expect(emptyHtml).toContain("Connected Worker Clients");
-    expect(emptyHtml).toContain("0 idle · 0 busy · 0 draining · 0 builder · 0 reviewer");
-    expect(emptyHtml).toContain(
-      "0 connected (0 idle · 0 busy · 0 draining) · 0 builder · 0 reviewer"
-    );
-    expect(emptyHtml).toContain(
-      "npm run worker -- --url &lt;origin&gt; --project CORE --token &lt;BUILDER_TOKEN&gt;"
-    );
-    expect(emptyHtml).toContain(
-      "npm run reviewer -- --url &lt;origin&gt; --project CORE --token &lt;REVIEWER_TOKEN&gt; --focus code"
-    );
-
-    const populatedWorkers: WorkerClientsResponse = {
-      projectId: project.id,
-      connectedCount: 4,
-      idleCount: 1,
-      busyCount: 2,
-      drainingCount: 1,
-      workers: [
-        {
-          clientId: "wrk-busy",
-          projectId: project.id,
-          actorId: "builder-1",
-          actorDisplayName: "Builder One",
-          clientName: "build-node-1",
-          hostname: "build-1.internal",
-          lane: "backend",
-          runtime: "agy",
-          maxConcurrency: 2,
-          role: "builder",
-          reviewFocus: null,
-          isAdvisory: false,
-          status: "busy",
-          connected: true,
-          activeJobs: [
-            {
-              runId: "run-12",
-              workItemId: "wi-12",
-              itemKey: "CORE-12",
-              startedAt: "2026-01-01T00:00:00.000Z",
-              fencingToken: 7,
-              pid: 1200,
-              branch: "feat/core-12",
-            },
-          ],
-          completedCount: 4,
-          failedCount: 1,
-          version: "0.1.0",
-          connectedAt: "2026-01-01T00:00:00.000Z",
-          lastHeartbeatAt: "2026-01-01T00:05:00.000Z",
-          disconnectedAt: null,
-        },
-        {
-          clientId: "wrk-rev-sec",
-          projectId: project.id,
-          actorId: "reviewer-1",
-          actorDisplayName: "Reviewer Security",
-          clientName: "review-node-sec",
-          hostname: "review-sec.internal",
-          lane: null,
-          runtime: "claude",
-          maxConcurrency: 2,
-          role: "reviewer",
-          reviewFocus: "security",
-          isAdvisory: true,
-          status: "busy",
-          connected: true,
-          activeJobs: [
-            {
-              runId: "rev-run-1",
-              workItemId: "wi-15",
-              itemKey: "CORE-15",
-              startedAt: "2026-01-01T00:02:00.000Z",
-              fencingToken: null,
-              pid: 2200,
-              branch: "feat/core-15",
-              focus: "security",
-              reviewedSha: "deadbeef",
-            },
-          ],
-          completedCount: 5,
-          failedCount: 0,
-          version: "0.1.0",
-          connectedAt: "2026-01-01T00:00:00.000Z",
-          lastHeartbeatAt: "2026-01-01T00:05:00.000Z",
-          disconnectedAt: null,
-        },
-        {
-          clientId: "wrk-idle",
-          projectId: project.id,
-          actorId: "builder-2",
-          actorDisplayName: "Builder Two",
-          clientName: "idle-node",
-          hostname: "idle.internal",
-          lane: null,
-          runtime: "claude",
-          maxConcurrency: 1,
-          role: "builder",
-          reviewFocus: null,
-          isAdvisory: false,
-          status: "idle",
-          connected: true,
-          activeJobs: [],
-          completedCount: 1,
-          failedCount: 0,
-          version: null,
-          connectedAt: "2026-01-01T00:00:00.000Z",
-          lastHeartbeatAt: "2026-01-01T00:04:00.000Z",
-          disconnectedAt: null,
-        },
-        {
-          clientId: "wrk-drain",
-          projectId: project.id,
-          actorId: "builder-3",
-          actorDisplayName: "Builder Three",
-          clientName: "drain-node",
-          hostname: "drain.internal",
-          lane: "ui",
-          runtime: "codex",
-          maxConcurrency: 1,
-          role: "builder",
-          reviewFocus: null,
-          isAdvisory: false,
-          status: "draining",
-          connected: true,
-          activeJobs: [],
-          completedCount: 2,
-          failedCount: 0,
-          version: "0.1.0",
-          connectedAt: "2026-01-01T00:00:00.000Z",
-          lastHeartbeatAt: "2026-01-01T00:03:00.000Z",
-          disconnectedAt: null,
-        },
-        {
-          clientId: "wrk-off",
-          projectId: project.id,
-          actorId: "builder-4",
-          actorDisplayName: "Builder Four",
-          clientName: "old-node",
-          hostname: "old.internal",
-          lane: null,
-          runtime: "custom",
-          maxConcurrency: 1,
-          role: "builder",
-          reviewFocus: null,
-          isAdvisory: false,
-          status: "disconnected",
-          connected: false,
-          activeJobs: [],
-          completedCount: 0,
-          failedCount: 2,
-          version: "0.1.0",
-          connectedAt: "2026-01-01T00:00:00.000Z",
-          lastHeartbeatAt: "2026-01-01T00:01:00.000Z",
-          disconnectedAt: "2026-01-01T00:02:00.000Z",
-        },
-      ],
-    };
-
-    const populatedHtml = renderToStaticMarkup(
-      createElement(TelemetryView, {
-        telemetry: data.telemetry,
-        fallbackItems: data.board.items,
-        workerClients: populatedWorkers,
-        projectKey: project.key,
-        onSelectWorkItem: () => {},
-      })
-    );
-
-    expect(populatedHtml).toContain("1 idle · 2 busy · 1 draining · 3 builder · 1 reviewer");
-    expect(populatedHtml).toContain(
-      "4 connected (1 idle · 2 busy · 1 draining) · 3 builder · 1 reviewer"
-    );
-    expect(populatedHtml).toContain("build-node-1");
-    expect(populatedHtml).toContain("build-1.internal · v0.1.0");
-    expect(populatedHtml).toContain('data-worker-status="busy"');
-    expect(populatedHtml).toContain('data-worker-status="idle"');
-    expect(populatedHtml).toContain('data-worker-status="draining"');
-    expect(populatedHtml).toContain('data-worker-status="disconnected"');
-    expect(populatedHtml).toContain('data-worker-role="reviewer"');
-    expect(populatedHtml).toContain(">reviewer<");
-    expect(populatedHtml).toContain(">security<");
-    expect(populatedHtml).toContain(">advisory<");
-    expect(populatedHtml).toContain("CORE-15 (security)");
-    expect(populatedHtml).toContain("Builder One");
-    expect(populatedHtml).toContain("all lanes");
-    expect(populatedHtml).toContain("1 / 2");
-    expect(populatedHtml).toContain("CORE-12");
-    expect(populatedHtml).toContain("4 / 1");
-    expect(populatedHtml).toContain('dateTime="2026-01-01T00:05:00.000Z"');
-  });
-});
-
-describe("ProjectSettingsView", () => {
-  it("renders VCS configuration controls, webhook copy live region, and connected repositories table", () => {
-    const project = makeProject();
-    const vcsSettings: ProjectVcsSettings = {
-      projectId: project.id,
-      provider: "github",
-      enabled: true,
-      webhookUrl: "https://pm.example.com/webhooks/projects/proj-1/github",
-      config: {
-        apiBaseUrl: "https://api.github.com",
-        appId: "42",
-        defaultInstallationId: 99,
-      },
-      secretsStatus: {
-        hasPrivateKey: true,
-        hasAccessToken: false,
-        hasWebhookSecret: true,
-      },
-      updatedAt: "2026-01-01T00:00:00.000Z",
-    };
-    const repositories: ProjectRepositoryRecord[] = [
-      {
-        id: "repo-1",
-        projectId: project.id,
-        provider: "github",
-        owner: "acme",
-        repo: "projectz",
-        defaultBranch: "main",
-        installationId: 99,
-        autoMergeEnabled: true,
-      },
-    ];
-
-    const html = renderToStaticMarkup(
-      createElement(ProjectSettingsView, {
-        project,
-        vcsSettings,
-        vcsProviders: makeVcsProviders(),
-        repositories,
-        onMutated: () => {},
-      })
-    );
-
-    expect(html).toContain("VCS Provider Configuration");
-    expect(html).toContain("Copy Webhook URL");
-    expect(html).toContain('role="status"');
-    expect(html).toContain("https://pm.example.com/webhooks/projects/proj-1/github");
-    expect(html).toContain("Clear stored webhook secret");
-    expect(html).toContain("Clear stored private key");
-    expect(html).toContain("acme/projectz");
-    expect(html).toContain("Save VCS Settings");
-    expect(html).toContain("Add Repository");
-    expect(html).toContain('aria-label="Show webhook secret"');
-    expect(html).not.toMatch(/<button[^>]*Show webhook secret[^>]*aria-pressed/);
-    expect(html).not.toMatch(/<button[^>]*aria-pressed[^>]*Show webhook secret/);
-    expect(html).toContain('aria-pressed="true" aria-label="Auto-merge for acme/projectz"');
-    expect(html).not.toContain("permanently clears stored configuration and encrypted secrets");
-
-    const disabledRepoHtml = renderToStaticMarkup(
-      createElement(ProjectSettingsView, {
-        project,
-        vcsSettings,
-        vcsProviders: makeVcsProviders(),
-        repositories: repositories.map((repo) => ({ ...repo, autoMergeEnabled: false })),
-        onMutated: () => {},
-      })
-    );
-    expect(disabledRepoHtml).toContain(
-      'aria-pressed="false" aria-label="Auto-merge for acme/projectz"'
-    );
-
-    const disableWarningHtml = renderToStaticMarkup(
-      createElement(ProjectSettingsView, {
-        project,
-        vcsSettings,
-        vcsProviders: makeVcsProviders(),
-        repositories,
-        onMutated: () => {},
-        initialSelectedProvider: "none",
-      })
-    );
-    expect(disableWarningHtml).toContain("permanently clears stored configuration and encrypted secrets");
-    expect(disableWarningHtml).toContain('data-tone="warning"');
-  });
-
+describe("ProjectSettingsView helpers", () => {
   it("keeps buildVcsSyncKey stable across cloned settings objects and validates safe PR URLs", () => {
     const baseSettings: Extract<ProjectVcsSettings, { provider: "github" }> = {
       projectId: "proj-1",
@@ -2045,60 +1749,6 @@ describe("ProjectSettingsView", () => {
     expect(isSafeHttpUrl("javascript:alert(1)")).toBe(false);
     expect(isSafeHttpUrl("data:text/html,<script>alert(1)</script>")).toBe(false);
     expect(isSafeHttpUrl("/relative/path")).toBe(false);
-  });
-});
-
-describe("MarkdownView", () => {
-  it("renders headings, lists, task items, tables, code blocks, and safe links without HTML injection", () => {
-    const md = [
-      "# Top Heading",
-      "",
-      "Paragraph with **bold**, *italic*, `work_item_id`, and [internal](/tickets/CORE-1) plus [external](https://example.com) and [mail](mailto:ops@example.com).",
-      "",
-      "Unsafe [xss](javascript:alert(1)) and [img](data:text/html,hi) and [proto](//evil.com).",
-      "",
-      "> Quoted **text**",
-      "",
-      "---",
-      "",
-      "- [x] Done task",
-      "- [ ] Open task",
-      "",
-      "1. First step",
-      "2. Second step",
-      "",
-      "| Name | Status |",
-      "| --- | ---: |",
-      "| CORE-1 | Ready |",
-      "",
-      "```ts",
-      "const x = '<script>alert(1)</script>';",
-      "```",
-    ].join("\n");
-
-    const html = renderToStaticMarkup(createElement(MarkdownView, { markdown: md }));
-
-    expect(html).not.toContain("<h1");
-    expect(html).toContain("<h2>Top Heading</h2>");
-    expect(html).toContain("<strong>bold</strong>");
-    expect(html).toContain("<em>italic</em>");
-    expect(html).toContain("<code>work_item_id</code>");
-    expect(html).toContain('<a href="/tickets/CORE-1">internal</a>');
-    expect(html).toContain(
-      '<a href="https://example.com" target="_blank" rel="noopener noreferrer">external</a>'
-    );
-    expect(html).toContain('<a href="mailto:ops@example.com">mail</a>');
-    expect(html).not.toContain("javascript:");
-    expect(html).not.toContain("data:text/html");
-    expect(html).not.toContain("//evil.com");
-    expect(html).toContain("<blockquote><p>Quoted <strong>text</strong></p></blockquote>");
-    expect(html).toContain("<hr/>");
-    expect(html).toContain('type="checkbox"');
-    expect(html).toContain("checked");
-    expect(html).toContain("<ol>");
-    expect(html).toContain("<table");
-    expect(html).toContain("text-align:right");
-    expect(html).toContain('<code class="language-ts">const x = &#x27;&lt;script&gt;');
   });
 });
 
@@ -2174,8 +1824,10 @@ describe("ticketPageMachine", () => {
 
     const missingMachine = ticketPageMachine.provide({
       actors: {
-        fetchTicketBundle: fromPromise(async (): Promise<TicketBundleOutput> => {
-          throw new ApiError(404, "NOT_FOUND", "Ticket not found");
+        fetchTicketBundle: createAsyncLogic({
+          run: async (): Promise<TicketBundleOutput> => {
+            throw new ApiError(404, "NOT_FOUND", "Ticket not found");
+          },
         }),
       },
     });
@@ -2189,8 +1841,10 @@ describe("ticketPageMachine", () => {
     const errorEmitted: TicketPageEmittedEvent[] = [];
     const errorMachine = ticketPageMachine.provide({
       actors: {
-        fetchTicketBundle: fromPromise(async (): Promise<TicketBundleOutput> => {
-          throw new ApiError(500, "SERVER_ERROR", "Database down");
+        fetchTicketBundle: createAsyncLogic({
+          run: async (): Promise<TicketBundleOutput> => {
+            throw new ApiError(500, "SERVER_ERROR", "Database down");
+          },
         }),
       },
     });
@@ -2254,11 +1908,11 @@ describe("ticketPageMachine", () => {
 
     const machine = ticketPageMachine.provide({
       actors: {
-        fetchTicketBundle: fromPromise(fetchTicketBundle),
-        updateWorkItem: fromPromise(updateWorkItemMock),
-        decideGate: fromPromise(decideGateMock),
-        resetQuarantine: fromPromise(resetQuarantineMock),
-        resumeExternal: fromPromise(resumeExternalMock),
+        fetchTicketBundle: createAsyncLogic({ run: fetchTicketBundle }),
+        updateWorkItem: createAsyncLogic({ run: updateWorkItemMock }),
+        decideGate: createAsyncLogic({ run: decideGateMock }),
+        resetQuarantine: createAsyncLogic({ run: resetQuarantineMock }),
+        resumeExternal: createAsyncLogic({ run: resumeExternalMock }),
       },
     });
 
@@ -2288,7 +1942,8 @@ describe("ticketPageMachine", () => {
             acceptanceCriteria: ["Criterion 1"],
           },
         },
-      })
+      }),
+      expect.anything()
     );
 
     actor.send({ type: "SAVE_METADATA", patch: { priority: 0, lane: "frontend" } });
@@ -2299,7 +1954,8 @@ describe("ticketPageMachine", () => {
           workItemId: "wi-1",
           patch: { priority: 0, lane: "frontend" },
         },
-      })
+      }),
+      expect.anything()
     );
 
     actor.send({ type: "SET_DECISION_NOTE", value: "LGTM" });
@@ -2308,7 +1964,8 @@ describe("ticketPageMachine", () => {
     expect(decideGateMock).toHaveBeenCalledWith(
       expect.objectContaining({
         input: { gateId: "gate-1", decision: "approved", decisionNote: "LGTM" },
-      })
+      }),
+      expect.anything()
     );
     expect(actor.getSnapshot().context.decisionNote).toBe("");
 
@@ -2322,13 +1979,15 @@ describe("ticketPageMachine", () => {
           workItemId: "wi-1",
           budgetOverride: { maxAgentTurns: 60, maxCostUsd: 10 },
         },
-      })
+      }),
+      expect.anything()
     );
 
     actor.send({ type: "RESUME_EXTERNAL" });
     await waitFor(actor, (s) => s.matches("ready") && fetchCount === 6);
     expect(resumeExternalMock).toHaveBeenCalledWith(
-      expect.objectContaining({ input: { workItemId: "wi-1" } })
+      expect.objectContaining({ input: { workItemId: "wi-1" } }),
+      expect.anything()
     );
 
     expect(emitted.filter((e) => e.type === "MUTATED")).toHaveLength(5);
@@ -2352,14 +2011,18 @@ describe("ticketPageMachine", () => {
 
     const machine = ticketPageMachine.provide({
       actors: {
-        fetchTicketBundle: fromPromise(async (): Promise<TicketBundleOutput> => {
-          if (should404) {
-            throw new ApiError(404, "NOT_FOUND", "Missing ticket");
-          }
-          return { detail, packetEntry: null };
+        fetchTicketBundle: createAsyncLogic({
+          run: async (): Promise<TicketBundleOutput> => {
+            if (should404) {
+              throw new ApiError(404, "NOT_FOUND", "Missing ticket");
+            }
+            return { detail, packetEntry: null };
+          },
         }),
-        updateWorkItem: fromPromise(async (): Promise<WorkItemRecord> => {
-          throw new ApiError(409, "CONFLICT", "Invalid transition");
+        updateWorkItem: createAsyncLogic({
+          run: async (): Promise<WorkItemRecord> => {
+            throw new ApiError(409, "CONFLICT", "Invalid transition");
+          },
         }),
       },
     });
@@ -2442,7 +2105,14 @@ describe("BoardView drag-and-drop transition rules", () => {
       },
       {
         status: "awaiting_human_approval",
-        expectedTargets: ["in_review", "changes_requested", "ready", "done", "quarantined", "canceled"],
+        expectedTargets: [
+          "in_review",
+          "changes_requested",
+          "ready",
+          "done",
+          "quarantined",
+          "canceled",
+        ],
         expectedDraggable: true,
       },
       {
@@ -2527,13 +2197,12 @@ describe("BoardView drag-and-drop transition rules", () => {
     for (const status of ALL_WORK_ITEM_STATUSES) {
       const item = makeWorkItem({
         status,
-        activeLeaseActorId: status === "leased" || status === "in_progress" ? "builder-alpha" : null,
+        activeLeaseActorId:
+          status === "leased" || status === "in_progress" ? "builder-alpha" : null,
         leaseExpiresAt: status === "leased" || status === "in_progress" ? expiredLeaseIso : null,
       });
       const allowed = getCardAllowedTargets(item, trustBoundaryGlobs, fixedNowMs);
-      const columnTargets = KANBAN_COLUMNS.flatMap((col) =>
-        getColumnDropTargets(col, allowed)
-      );
+      const columnTargets = KANBAN_COLUMNS.flatMap((col) => getColumnDropTargets(col, allowed));
       expect(columnTargets).toHaveLength(allowed.length);
       expect(new Set(columnTargets)).toEqual(new Set(allowed));
     }
@@ -2564,10 +2233,7 @@ describe("BoardView drag-and-drop transition rules", () => {
     ).toBe("multi");
     expect(getColumnDropTargets(requireColumn("review"), readyTargets)).toEqual([]);
     expect(
-      resolveColumnDropMode(
-        true,
-        getColumnDropTargets(requireColumn("review"), readyTargets)
-      )
+      resolveColumnDropMode(true, getColumnDropTargets(requireColumn("review"), readyTargets))
     ).toBe("invalid");
 
     const inReviewTargets = getCardAllowedTargets(
@@ -2621,64 +2287,20 @@ describe("BoardView drag-and-drop transition rules", () => {
     expect(isTerminalWorkItemStatus("quarantined")).toBe(false);
   });
 
-  it("renders draggable attributes according to transition eligibility and tasks:write permission", () => {
-    const futureLeaseIso = new Date(Date.now() + 15 * 60_000).toISOString();
-    const project = makeProject();
-    const items: WorkItemRecord[] = [
-      makeWorkItem({
-        id: "wi-ready",
-        itemKey: "CORE-1",
-        status: "ready",
-      }),
-      makeWorkItem({
-        id: "wi-leased",
-        itemKey: "CORE-2",
-        status: "leased",
-        activeLeaseActorId: "builder-alpha",
-        activeFencingToken: 1,
-        leaseExpiresAt: futureLeaseIso,
-      }),
-      makeWorkItem({
-        id: "wi-done",
-        itemKey: "CORE-3",
-        status: "done",
-      }),
-    ];
-    const board: ProjectBoard = {
-      project,
-      items,
-      countsByStatus: emptyStatusCounts({ ready: 1, leased: 1, done: 1 }),
-    };
-
-    const writableHtml = renderToStaticMarkup(
-      createElement(BoardView, {
-        board,
-        viewMode: "board",
-        onViewModeChange: () => {},
-        canWriteTasks: true,
-        onSelectWorkItem: () => {},
-        onOpenNewItem: () => {},
-        onMutated: () => {},
-      })
-    );
-    expect(writableHtml).toContain('data-item-key="CORE-1" data-status="ready" data-draggable="true"');
-    expect(writableHtml).toContain('data-item-key="CORE-2" data-status="leased" data-draggable="false"');
-    expect(writableHtml).toContain('data-item-key="CORE-3" data-status="done" data-draggable="false"');
-
-    const readOnlyHtml = renderToStaticMarkup(
-      createElement(BoardView, {
-        board,
-        viewMode: "board",
-        onViewModeChange: () => {},
-        canWriteTasks: false,
-        onSelectWorkItem: () => {},
-        onOpenNewItem: () => {},
-        onMutated: () => {},
-      })
-    );
-    expect(readOnlyHtml).toContain('data-item-key="CORE-1" data-status="ready" data-draggable="false"');
-    expect(readOnlyHtml).toContain('data-item-key="CORE-2" data-status="leased" data-draggable="false"');
-    expect(readOnlyHtml).toContain('data-item-key="CORE-3" data-status="done" data-draggable="false"');
+  it("computes draggable card eligibility according to transition rules and tasks:write permission", () => {
+    const now = Date.now();
+    const futureLeaseIso = new Date(now + 15 * 60_000).toISOString();
+    expect(canDragWorkItem(makeWorkItem({ status: "ready" }), true, [], now)).toBe(true);
+    expect(canDragWorkItem(makeWorkItem({ status: "ready" }), false, [], now)).toBe(false);
+    expect(
+      canDragWorkItem(
+        makeWorkItem({ status: "leased", leaseExpiresAt: futureLeaseIso }),
+        true,
+        [],
+        now
+      )
+    ).toBe(false);
+    expect(canDragWorkItem(makeWorkItem({ status: "done" }), true, [], now)).toBe(false);
   });
 });
 
@@ -2834,101 +2456,5 @@ describe("Admin Role Token Management UI, routing, and API helpers", () => {
       "/api/v1/actors/alice%40example.com/revoke-token",
       expect.objectContaining({ method: "POST" })
     );
-  });
-
-  it("renders AdminTokensView across role cards, token states, read-only, and access-denied modes", () => {
-    const actors: ActorRecord[] = [
-      {
-        id: "human-1",
-        displayName: "Operator",
-        role: "human",
-        scopes: ["*"],
-        isActive: true,
-        hasToken: true,
-        tokenPrefix: "apm_hum1",
-        tokenRotatedAt: "2026-01-01T00:00:00.000Z",
-        createdAt: "2026-01-01T00:00:00.000Z",
-        updatedAt: "2026-01-01T00:00:00.000Z",
-      },
-      {
-        id: "builder-legacy",
-        displayName: "Legacy Builder",
-        role: "builder_agent",
-        scopes: ["projects:read", "tasks:read", "tasks:claim", "tasks:write"],
-        isActive: true,
-        hasToken: true,
-        tokenPrefix: null,
-        tokenRotatedAt: null,
-        createdAt: "2026-01-01T00:00:00.000Z",
-        updatedAt: null,
-      },
-      {
-        id: "rev-revoked",
-        displayName: "Revoked Reviewer",
-        role: "reviewer_agent",
-        scopes: ["projects:read", "tasks:read", "reviews:write"],
-        isActive: false,
-        hasToken: false,
-        tokenPrefix: null,
-        tokenRotatedAt: null,
-        createdAt: "2026-01-01T00:00:00.000Z",
-        updatedAt: "2026-01-02T00:00:00.000Z",
-      },
-    ];
-
-    const adminHtml = renderToStaticMarkup(
-      createElement(AdminTokensView, {
-        currentActor: makeActorUser(),
-        projectKey: "CORE",
-        backHref: "/?project=CORE&tab=board",
-        backLabel: "Back to CORE Workspace",
-        initialActors: actors,
-      })
-    );
-    expect(adminHtml).toContain("Admin — Role Token Management");
-    expect(adminHtml).toContain("Global");
-    expect(adminHtml).toContain("Back to CORE Workspace");
-    expect(adminHtml).toContain("/?project=CORE&amp;tab=board");
-    expect(adminHtml).toContain("Human Operator");
-    expect(adminHtml).toContain("Builder Agent");
-    expect(adminHtml).toContain("Reviewer Agent");
-    expect(adminHtml).toContain("Triage / PM Agent");
-    expect(adminHtml).toContain("System Automation");
-    expect(adminHtml).toContain("apm_hum1…");
-    expect(adminHtml).toContain("Configured (legacy)");
-    expect(adminHtml).toContain("No token");
-    expect(adminHtml).toContain("New Role Token");
-    expect(adminHtml).toContain("Rotate Token");
-    expect(adminHtml).toContain("Revoke Token");
-
-    const readOnlyHtml = renderToStaticMarkup(
-      createElement(AdminTokensView, {
-        currentActor: {
-          id: "auditor-1",
-          displayName: "Auditor",
-          role: "triage_agent",
-          scopes: ["actors:read"],
-          authSource: "bearer",
-        },
-        initialActors: actors,
-      })
-    );
-    expect(readOnlyHtml).toContain("Read-only mode");
-    expect(readOnlyHtml).not.toContain("New Role Token");
-    expect(readOnlyHtml).not.toContain("Rotate Token");
-
-    const deniedHtml = renderToStaticMarkup(
-      createElement(AdminTokensView, {
-        currentActor: {
-          id: "builder-1",
-          displayName: "Builder",
-          role: "builder_agent",
-          scopes: ["tasks:read"],
-          authSource: "bearer",
-        },
-      })
-    );
-    expect(deniedHtml).toContain("Access denied");
-    expect(deniedHtml).toContain("actors:read");
   });
 });
