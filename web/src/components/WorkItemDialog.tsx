@@ -1,5 +1,13 @@
 import { useActor } from "@xstate/solid";
-import { createEffect, createMemo, For, onSettled, Show, untrack } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onSettled,
+  Show,
+  untrack,
+} from "solid-js";
 import {
   formatPrLabel,
   formatProviderDisplayName,
@@ -11,6 +19,7 @@ import { copyTextToClipboard } from "../lib/clipboard";
 import { createNowClock } from "../lib/clock";
 import { workItemDialogMachine } from "../machines/workItemDialogMachine";
 import { buildTicketPath, buildTicketPermalink, isPlainLeftClick, isSafeHttpUrl } from "../router";
+import { MarkdownView } from "./MarkdownView";
 import { StatechartInspector } from "./StatechartInspector";
 import {
   BANNER_TONE_CLASSES,
@@ -32,7 +41,15 @@ import { cx } from "./ui/classes";
 import { Dialog, DialogClose } from "./ui/Dialog";
 import { Field, FieldLabel, TextInput } from "./ui/Field";
 import { AlertCircle, ExternalLink, Link2 } from "./ui/icons";
+import { SegmentedControl, type SegmentedOption } from "./ui/SegmentedControl";
 import { toast } from "./ui/Toast";
+
+type SpecViewMode = "rendered" | "raw";
+
+const SPEC_MODE_OPTIONS: readonly SegmentedOption<SpecViewMode>[] = [
+  { value: "rendered", label: "Rendered" },
+  { value: "raw", label: "Raw" },
+];
 
 interface WorkItemDialogProps {
   workItemId: string | null;
@@ -46,6 +63,9 @@ interface WorkItemDialogProps {
 
 export function WorkItemDialog(props: WorkItemDialogProps) {
   const [snapshot, send, actorRef] = useActor(workItemDialogMachine);
+  const [specMode, setSpecMode] = createSignal<SpecViewMode>((): SpecViewMode =>
+    props.workItemId === null ? "rendered" : "rendered"
+  );
 
   const detail = () => snapshot.context.detail;
   const nowMs = createNowClock(() =>
@@ -289,12 +309,40 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                 </Show>
 
                 <section class="flex flex-col gap-2">
-                  <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
-                    Specification
-                  </h2>
-                  <pre class="m-0 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border-subtle bg-canvas p-3.5 font-mono text-xs leading-relaxed text-text-primary">
-                    {it().specMarkdown}
-                  </pre>
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
+                      Specification
+                    </h2>
+                    <Show when={it().specMarkdown.trim().length > 0}>
+                      <SegmentedControl
+                        ariaLabel="Specification view mode"
+                        value={specMode()}
+                        onValueChange={setSpecMode}
+                        options={SPEC_MODE_OPTIONS}
+                      />
+                    </Show>
+                  </div>
+                  <Show
+                    when={it().specMarkdown.trim().length > 0}
+                    fallback={
+                      <p class="m-0 text-xs text-text-muted">
+                        No specification markdown provided.
+                      </p>
+                    }
+                  >
+                    <Show
+                      when={specMode() === "rendered"}
+                      fallback={
+                        <pre class="m-0 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border-subtle bg-canvas p-3.5 font-mono text-xs leading-relaxed text-text-primary">
+                          {it().specMarkdown}
+                        </pre>
+                      }
+                    >
+                      <div class="max-h-96 overflow-auto rounded-lg border border-border-subtle bg-surface p-4">
+                        <MarkdownView markdown={it().specMarkdown} />
+                      </div>
+                    </Show>
+                  </Show>
                 </section>
 
                 <Show when={it().acceptanceCriteria.length > 0}>

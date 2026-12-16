@@ -29,6 +29,7 @@ import {
   TokenRevealDialog,
   type RevealedActorToken,
 } from "../web/src/components/TokenRevealDialog";
+import { WorkItemDialog } from "../web/src/components/WorkItemDialog";
 import { createNowClock } from "../web/src/lib/clock";
 import { createKeyedStore } from "../web/src/lib/stores";
 import { AdminTokensView } from "../web/src/views/AdminTokensView";
@@ -150,6 +151,30 @@ function makeWorkItem(overrides?: Partial<WorkItemRecord>): WorkItemRecord {
     createdAt: "2026-01-01T00:00:00.000Z",
     updatedAt: "2026-01-01T00:00:00.000Z",
     ...overrides,
+  };
+}
+
+function makeWorkItemDetail(workItem: WorkItemRecord, project = makeProject()): WorkItemDetail {
+  return {
+    workItem,
+    project,
+    parent: null,
+    children: [],
+    targetRepo: null,
+    blockers: [],
+    blockedItems: [],
+    checkpoints: [],
+    pullRequests: [],
+    reviewVerdicts: [],
+    reviewFindings: [],
+    approvalGates: [],
+    media: [],
+    artifactUris: [],
+    events: [],
+    roleMessages: [],
+    lastReviewedSha: null,
+    openBlockers: [],
+    permalink: `http://localhost/tickets/${workItem.itemKey}`,
   };
 }
 
@@ -1485,5 +1510,218 @@ describe("View state management", () => {
     flush();
     expect(host.textContent).toContain("Edit Content");
     expect(host.querySelector("h1")?.textContent).toBe("Ticket title");
+  });
+
+  it("WorkItemDialog renders specMarkdown as Markdown by default and toggles between Rendered and Raw", async () => {
+    const specMarkdown = [
+      "## Goal",
+      "",
+      "Add a portable `projectz-onboard` skill.",
+      "",
+      "## Scope and decisions",
+      "",
+      "- **Skill name and trigger:** `projectz-onboard`",
+      "",
+      "```sh",
+      "npm run check",
+      "```",
+    ].join("\n");
+
+    const detail = makeWorkItemDetail(
+      makeWorkItem({
+        id: "wi-1",
+        itemKey: "PROJZ-1",
+        title: "Add portable projectz-onboard skill",
+        specMarkdown,
+      })
+    );
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify(detail), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+    );
+
+    mountSolid(() => (
+      <WorkItemDialog
+        workItemId="wi-1"
+        refreshNonce={0}
+        onClose={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("Add portable projectz-onboard skill");
+    });
+
+    const specHeading = Array.from(document.body.querySelectorAll("h3")).find((el) =>
+      (el.textContent ?? "").includes("Goal")
+    );
+    expect(specHeading).toBeDefined();
+    expect(document.body.querySelector("strong")?.textContent).toBe("Skill name and trigger:");
+    const inlineCodes = Array.from(document.body.querySelectorAll("code")).map(
+      (el) => el.textContent
+    );
+    expect(inlineCodes).toContain("projectz-onboard");
+    expect(document.body.querySelector("ul li")).not.toBeNull();
+    expect(document.body.querySelector("pre code.language-sh")?.textContent).toContain(
+      "npm run check"
+    );
+    const rawPreBefore = Array.from(document.body.querySelectorAll("pre")).find((el) =>
+      (el.textContent ?? "").includes("## Goal")
+    );
+    expect(rawPreBefore).toBeUndefined();
+
+    const rawRadio = Array.from(document.body.querySelectorAll('[role="radio"]')).find((el) =>
+      (el.textContent ?? "").includes("Raw")
+    ) as HTMLElement | undefined;
+    expect(rawRadio).toBeDefined();
+    rawRadio?.click();
+    flush();
+
+    const rawPreAfter = Array.from(document.body.querySelectorAll("pre")).find((el) =>
+      (el.textContent ?? "").includes("## Goal")
+    );
+    expect(rawPreAfter?.textContent).toContain("**Skill name and trigger:**");
+
+    const renderedRadio = Array.from(document.body.querySelectorAll('[role="radio"]')).find((el) =>
+      (el.textContent ?? "").includes("Rendered")
+    ) as HTMLElement | undefined;
+    expect(renderedRadio).toBeDefined();
+    renderedRadio?.click();
+    flush();
+
+    expect(
+      Array.from(document.body.querySelectorAll("h3")).some((el) =>
+        (el.textContent ?? "").includes("Goal")
+      )
+    ).toBe(true);
+    expect(
+      Array.from(document.body.querySelectorAll("pre")).some((el) =>
+        (el.textContent ?? "").includes("## Goal")
+      )
+    ).toBe(false);
+  });
+
+  it("WorkItemDialog resets spec mode back to Rendered when switching work items", async () => {
+    const detailOne = makeWorkItemDetail(
+      makeWorkItem({
+        id: "wi-1",
+        itemKey: "CORE-1",
+        title: "First item",
+        specMarkdown: "## First heading\n\n**First bold**",
+      })
+    );
+    const detailTwo = makeWorkItemDetail(
+      makeWorkItem({
+        id: "wi-2",
+        itemKey: "CORE-2",
+        title: "Second item",
+        specMarkdown: "## Second heading\n\n**Second bold**",
+      })
+    );
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((input: RequestInfo | URL) => {
+        const url = String(input);
+        const payload = url.includes("wi-2") ? detailTwo : detailOne;
+        return Promise.resolve(
+          new Response(JSON.stringify(payload), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      })
+    );
+
+    const [selectedId, setSelectedId] = createSignal<string | null>("wi-1");
+    mountSolid(() => (
+      <WorkItemDialog
+        workItemId={selectedId()}
+        refreshNonce={0}
+        onClose={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("First item");
+    });
+
+    const rawRadio = Array.from(document.body.querySelectorAll('[role="radio"]')).find((el) =>
+      (el.textContent ?? "").includes("Raw")
+    ) as HTMLElement | undefined;
+    rawRadio?.click();
+    flush();
+    expect(
+      Array.from(document.body.querySelectorAll("pre")).some((el) =>
+        (el.textContent ?? "").includes("## First heading")
+      )
+    ).toBe(true);
+
+    setSelectedId("wi-2");
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("Second item");
+    });
+
+    expect(
+      Array.from(document.body.querySelectorAll("h3")).some((el) =>
+        (el.textContent ?? "").includes("Second heading")
+      )
+    ).toBe(true);
+    expect(document.body.querySelector("strong")?.textContent).toBe("Second bold");
+    expect(
+      Array.from(document.body.querySelectorAll("pre")).some((el) =>
+        (el.textContent ?? "").includes("## Second heading")
+      )
+    ).toBe(false);
+  });
+
+  it("WorkItemDialog shows fallback and hides view mode toggle when specMarkdown is blank", async () => {
+    const emptyDetail = makeWorkItemDetail(
+      makeWorkItem({
+        id: "wi-empty",
+        itemKey: "CORE-9",
+        title: "Blank spec item",
+        specMarkdown: "   \n  ",
+      })
+    );
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify(emptyDetail), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+    );
+
+    mountSolid(() => (
+      <WorkItemDialog
+        workItemId="wi-empty"
+        refreshNonce={0}
+        onClose={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("Blank spec item");
+    });
+
+    expect(document.body.textContent).toContain("No specification markdown provided.");
+    expect(
+      document.body.querySelector('[aria-label="Specification view mode"]')
+    ).toBeNull();
   });
 });
