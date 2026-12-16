@@ -1,9 +1,13 @@
+import type { JSX } from "@solidjs/web";
 import { useActor } from "@xstate/solid";
 import {
   createEffect,
   createMemo,
   createSignal,
   createUniqueId,
+  Errored,
+  Loading,
+  lazy,
   Match,
   onCleanup,
   onSettled,
@@ -51,13 +55,63 @@ import {
   isPlainLeftClick,
   parseLocation,
 } from "./router";
-import { AdminTokensView } from "./views/AdminTokensView";
 import { BoardView } from "./views/BoardView";
-import { DagView } from "./views/DagView";
-import { InboxView } from "./views/InboxView";
-import { ProjectSettingsView } from "./views/ProjectSettingsView";
-import { TelemetryView } from "./views/TelemetryView";
-import { TicketDetailView } from "./views/TicketDetailView";
+
+const AdminTokensView = lazy(() => import("./views/AdminTokensView"), {
+  export: "AdminTokensView",
+});
+const DagView = lazy(() => import("./views/DagView"), { export: "DagView" });
+const InboxView = lazy(() => import("./views/InboxView"), { export: "InboxView" });
+const ProjectSettingsView = lazy(() => import("./views/ProjectSettingsView"), {
+  export: "ProjectSettingsView",
+});
+const TelemetryView = lazy(() => import("./views/TelemetryView"), { export: "TelemetryView" });
+const TicketDetailView = lazy(() => import("./views/TicketDetailView"), {
+  export: "TicketDetailView",
+});
+
+function formatBoundaryError(raw: unknown): string {
+  if (raw instanceof Error && raw.message) {
+    return raw.message;
+  }
+  if (typeof raw === "string" && raw.length > 0) {
+    return raw;
+  }
+  return "An unexpected rendering error occurred.";
+}
+
+function ViewErrorBoundary(props: { label: string; children: JSX.Element }) {
+  return (
+    <Errored
+      fallback={(err, reset) => (
+        <section
+          role="alert"
+          class="flex flex-col items-start gap-3 rounded-xl border border-status-quarantine-border bg-status-quarantine-bg/40 p-6 text-status-quarantine-fg"
+        >
+          <div class="flex items-center gap-2">
+            <AlertCircle class="size-4 shrink-0" aria-hidden="true" />
+            <h2 class="m-0 text-base font-semibold">Failed to render {props.label}</h2>
+          </div>
+          <p class="m-0 text-sm opacity-90">{formatBoundaryError(err())}</p>
+          <Button size="sm" onClick={reset}>
+            Retry
+          </Button>
+        </section>
+      )}
+    >
+      {props.children}
+    </Errored>
+  );
+}
+
+function renderViewLoadingFallback(title: string) {
+  return (
+    <section class="rounded-xl border border-border-subtle bg-surface p-6">
+      <h1 class="m-0 text-lg font-semibold text-text-primary">{title}</h1>
+      <p class="mt-1.5 mb-0 text-sm text-text-secondary">Loading view…</p>
+    </section>
+  );
+}
 
 type ThemePreference = "system" | "light" | "dark";
 
@@ -245,62 +299,75 @@ export function App() {
   window.addEventListener("popstate", handlePopStateSync);
   onCleanup(() => window.removeEventListener("popstate", handlePopStateSync));
 
-  createEffect(
-    () => [route().kind, projects(), selectedProjectId(), activeTab(), boardView()] as const,
-    ([routeKind, projectList, selId, tab, view]) => {
-      if (routeKind !== "workspace" || projectList.length === 0) {
-        return;
-      }
-      const selectedProject = projectList.find((p) => p.id === selId);
-      if (!selectedProject) {
-        return;
-      }
-      const targetUrl = buildWorkspaceUrl({
-        projectKey: selectedProject.key,
-        tab,
-        view: tab === "board" ? view : null,
-      });
-      const currentUrl = `${window.location.pathname}${window.location.search}`;
-      if (targetUrl !== currentUrl) {
-        window.history.replaceState(null, "", targetUrl);
-      }
-    }
+  const selectedProject = createMemo(
+    () => projects().find((p) => p.id === selectedProjectId()) ?? null
   );
 
-  createEffect(
-    () => [route().kind, bootLoading(), loadedTicket(), selectedProjectId(), projects()] as const,
-    ([routeKind, isBooting, ticketMeta, selId, projectList]) => {
-      if (routeKind !== "ticket" || isBooting || !ticketMeta || ticketMeta.projectId === selId) {
-        return;
-      }
-      if (projectList.some((p) => p.id === ticketMeta.projectId)) {
-        send({ type: "SELECT_PROJECT", projectId: ticketMeta.projectId });
-      }
+  const workspaceSyncUrl = createMemo<string | null>(() => {
+    if (route().kind !== "workspace" || projects().length === 0) {
+      return null;
     }
-  );
+    const proj = selectedProject();
+    if (!proj) {
+      return null;
+    }
+    const tab = activeTab();
+    return buildWorkspaceUrl({
+      projectKey: proj.key,
+      tab,
+      view: tab === "board" ? boardView() : null,
+    });
+  });
 
-  createEffect(
-    () => [route(), activeTab(), loadedTicket()] as const,
-    ([currentRoute, tab, ticketMeta]) => {
-      if (currentRoute.kind === "workspace") {
-        document.title = `${TAB_TITLES[tab]} | Agent PM Control Plane`;
-        return;
-      }
-      if (currentRoute.kind === "admin") {
-        document.title = "Admin — Role Token Management | Agent PM Control Plane";
-        return;
-      }
-      if (
-        ticketMeta &&
-        (ticketMeta.itemKey.toLowerCase() === currentRoute.idOrKey.toLowerCase() ||
-          ticketMeta.id === currentRoute.idOrKey)
-      ) {
-        document.title = `${ticketMeta.itemKey}: ${ticketMeta.title} | Agent PM Control Plane`;
-        return;
-      }
-      document.title = `${currentRoute.idOrKey} | Agent PM Control Plane`;
+  createEffect(workspaceSyncUrl, (targetUrl) => {
+    if (!targetUrl) {
+      return;
     }
-  );
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (targetUrl !== currentUrl) {
+      window.history.replaceState(null, "", targetUrl);
+    }
+  });
+
+  const ticketAutoSelectProjectId = createMemo<string | null>(() => {
+    if (route().kind !== "ticket" || bootLoading()) {
+      return null;
+    }
+    const ticketMeta = loadedTicket();
+    if (!ticketMeta || ticketMeta.projectId === selectedProjectId()) {
+      return null;
+    }
+    return projects().some((p) => p.id === ticketMeta.projectId) ? ticketMeta.projectId : null;
+  });
+
+  createEffect(ticketAutoSelectProjectId, (projectId) => {
+    if (projectId) {
+      send({ type: "SELECT_PROJECT", projectId });
+    }
+  });
+
+  const documentTitle = createMemo<string>(() => {
+    const currentRoute = route();
+    if (currentRoute.kind === "workspace") {
+      return `${TAB_TITLES[activeTab()]} | Agent PM Control Plane`;
+    }
+    if (currentRoute.kind === "admin") {
+      return "Admin — Role Token Management | Agent PM Control Plane";
+    }
+    const ticketMeta = loadedTicket();
+    if (
+      ticketMeta &&
+      (ticketMeta.itemKey.toLowerCase() === currentRoute.idOrKey.toLowerCase() ||
+        ticketMeta.id === currentRoute.idOrKey)
+    ) {
+      return `${ticketMeta.itemKey}: ${ticketMeta.title} | Agent PM Control Plane`;
+    }
+    return `${currentRoute.idOrKey} | Agent PM Control Plane`;
+  });
+
+  createEffect(documentTitle, (title) => {
+    document.title = title;
+  });
 
   const navigateToTicket = (idOrKey: string, options?: { replace?: boolean }) => {
     const targetUrl = buildTicketPath(idOrKey);
@@ -379,18 +446,18 @@ export function App() {
     return currentActor === null || hasScope(currentActor, "actors:read");
   };
 
-  const navTabs = createMemo<readonly TabNavItem<ActiveTab>[]>(() => [
-    { value: "board", label: "Board", icon: <LayoutGrid class="size-4" /> },
-    { value: "dag", label: "Dependency DAG", icon: <GitBranch class="size-4" /> },
+  const navTabs: readonly TabNavItem<ActiveTab>[] = [
+    { value: "board", label: "Board", icon: () => <LayoutGrid class="size-4" /> },
+    { value: "dag", label: "Dependency DAG", icon: () => <GitBranch class="size-4" /> },
     {
       value: "inbox",
       label: "Approval Inbox",
-      icon: <Inbox class="size-4" />,
-      badgeCount: pendingInboxCount(),
+      icon: () => <Inbox class="size-4" />,
+      badgeCount: pendingInboxCount,
     },
-    { value: "telemetry", label: "Telemetry", icon: <Activity class="size-4" /> },
-    { value: "settings", label: "Settings", icon: <Settings class="size-4" /> },
-  ]);
+    { value: "telemetry", label: "Telemetry", icon: () => <Activity class="size-4" /> },
+    { value: "settings", label: "Settings", icon: () => <Settings class="size-4" /> },
+  ];
 
   const renderLoadingPanel = (tab: ActiveTab) => (
     <Show when={projectLoading()}>
@@ -403,9 +470,22 @@ export function App() {
     </Show>
   );
 
-  const selectedProject = createMemo(
-    () => projects().find((p) => p.id === selectedProjectId()) ?? null
-  );
+  const settingsPanelData = createMemo(() => {
+    if (activeTab() !== "settings") {
+      return null;
+    }
+    const proj = selectedProject();
+    const vcs = vcsSettings();
+    return proj && vcs ? { proj, vcs } : null;
+  });
+  const ticketIdOrKey = createMemo(() => {
+    const r = route();
+    return r.kind === "ticket" ? r.idOrKey : null;
+  });
+  const adminBackLabel = createMemo(() => {
+    const sp = selectedProject();
+    return sp ? `Back to ${sp.key} Workspace` : "Back to Workspace";
+  });
   const canCreateProject = () => {
     const currentActor = actor();
     return currentActor !== null && hasScope(currentActor, "projects:write");
@@ -639,7 +719,7 @@ export function App() {
 
           <Show when={route().kind !== "admin"}>
             <nav aria-label="Primary" class="border-t border-border-subtle/70 pt-1.5">
-              <TabsNavList ariaLabel="Control plane sections" items={navTabs()} />
+              <TabsNavList ariaLabel="Control plane sections" items={navTabs} />
             </nav>
           </Show>
         </div>
@@ -739,81 +819,112 @@ export function App() {
 
               <Show when={!bootLoading() && selectedProjectId()}>
                 <TabsPanel value="board">
-                  <Show when={board()} fallback={renderLoadingPanel("board")}>
+                  <Show
+                    when={activeTab() === "board" ? board() : null}
+                    fallback={renderLoadingPanel("board")}
+                  >
                     {(b) => (
-                      <BoardView
-                        board={b()}
-                        viewMode={boardView()}
-                        onViewModeChange={(nextView) => {
-                          setBoardView(nextView);
-                          writeStoredBoardView(nextView);
-                        }}
-                        canWriteTasks={canWriteTasks()}
-                        onSelectWorkItem={(id) => send({ type: "OPEN_WORK_ITEM", workItemId: id })}
-                        onOpenNewItem={() => send({ type: "SET_NEW_ITEM_DIALOG", open: true })}
-                        onMutated={handleMutationSuccess}
-                      />
+                      <ViewErrorBoundary label="Execution Board">
+                        <BoardView
+                          board={b()}
+                          viewMode={boardView()}
+                          onViewModeChange={(nextView) => {
+                            setBoardView(nextView);
+                            writeStoredBoardView(nextView);
+                          }}
+                          canWriteTasks={canWriteTasks()}
+                          onSelectWorkItem={(id) =>
+                            send({ type: "OPEN_WORK_ITEM", workItemId: id })
+                          }
+                          onOpenNewItem={() => send({ type: "SET_NEW_ITEM_DIALOG", open: true })}
+                          onMutated={handleMutationSuccess}
+                        />
+                      </ViewErrorBoundary>
                     )}
                   </Show>
                 </TabsPanel>
 
                 <TabsPanel value="dag">
-                  <Show when={dag()} fallback={renderLoadingPanel("dag")}>
+                  <Show
+                    when={activeTab() === "dag" ? dag() : null}
+                    fallback={renderLoadingPanel("dag")}
+                  >
                     {(d) => (
-                      <DagView
-                        dag={d()}
-                        onSelectWorkItem={(id) => send({ type: "OPEN_WORK_ITEM", workItemId: id })}
-                        onMutated={handleMutationSuccess}
-                      />
+                      <ViewErrorBoundary label="Dependency DAG">
+                        <Loading fallback={renderViewLoadingFallback(TAB_TITLES.dag)}>
+                          <DagView
+                            dag={d()}
+                            onSelectWorkItem={(id) =>
+                              send({ type: "OPEN_WORK_ITEM", workItemId: id })
+                            }
+                            onMutated={handleMutationSuccess}
+                          />
+                        </Loading>
+                      </ViewErrorBoundary>
                     )}
                   </Show>
                 </TabsPanel>
 
                 <TabsPanel value="inbox">
-                  <Show when={inbox()} fallback={renderLoadingPanel("inbox")}>
+                  <Show
+                    when={activeTab() === "inbox" ? inbox() : null}
+                    fallback={renderLoadingPanel("inbox")}
+                  >
                     {(i) => (
-                      <InboxView
-                        inbox={i()}
-                        repositories={repositories()}
-                        refreshNonce={refreshNonce()}
-                        onSelectWorkItem={(id) => send({ type: "OPEN_WORK_ITEM", workItemId: id })}
-                        onMutated={handleMutationSuccess}
-                      />
+                      <ViewErrorBoundary label="Approval Inbox">
+                        <Loading fallback={renderViewLoadingFallback(TAB_TITLES.inbox)}>
+                          <InboxView
+                            inbox={i()}
+                            repositories={repositories()}
+                            refreshNonce={refreshNonce()}
+                            onSelectWorkItem={(id) =>
+                              send({ type: "OPEN_WORK_ITEM", workItemId: id })
+                            }
+                            onMutated={handleMutationSuccess}
+                          />
+                        </Loading>
+                      </ViewErrorBoundary>
                     )}
                   </Show>
                 </TabsPanel>
 
                 <TabsPanel value="telemetry">
-                  <Show when={telemetry()} fallback={renderLoadingPanel("telemetry")}>
+                  <Show
+                    when={activeTab() === "telemetry" ? telemetry() : null}
+                    fallback={renderLoadingPanel("telemetry")}
+                  >
                     {(t) => (
-                      <TelemetryView
-                        telemetry={t()}
-                        fallbackItems={board()?.items ?? []}
-                        workerClients={workerClients()}
-                        projectKey={selectedProject()?.key ?? null}
-                        onSelectWorkItem={(id) => send({ type: "OPEN_WORK_ITEM", workItemId: id })}
-                      />
+                      <ViewErrorBoundary label="Telemetry">
+                        <Loading fallback={renderViewLoadingFallback(TAB_TITLES.telemetry)}>
+                          <TelemetryView
+                            telemetry={t()}
+                            fallbackItems={board()?.items ?? []}
+                            workerClients={workerClients()}
+                            projectKey={selectedProject()?.key ?? null}
+                            onSelectWorkItem={(id) =>
+                              send({ type: "OPEN_WORK_ITEM", workItemId: id })
+                            }
+                          />
+                        </Loading>
+                      </ViewErrorBoundary>
                     )}
                   </Show>
                 </TabsPanel>
 
                 <TabsPanel value="settings">
-                  <Show
-                    when={(() => {
-                      const proj = selectedProject();
-                      const vcs = vcsSettings();
-                      return proj && vcs ? { proj, vcs } : null;
-                    })()}
-                    fallback={renderLoadingPanel("settings")}
-                  >
+                  <Show when={settingsPanelData()} fallback={renderLoadingPanel("settings")}>
                     {(s) => (
-                      <ProjectSettingsView
-                        project={s().proj}
-                        vcsSettings={s().vcs}
-                        vcsProviders={vcsProviders()}
-                        repositories={repositories()}
-                        onMutated={handleMutationSuccess}
-                      />
+                      <ViewErrorBoundary label="Project Settings">
+                        <Loading fallback={renderViewLoadingFallback(TAB_TITLES.settings)}>
+                          <ProjectSettingsView
+                            project={s().proj}
+                            vcsSettings={s().vcs}
+                            vcsProviders={vcsProviders()}
+                            repositories={repositories()}
+                            onMutated={handleMutationSuccess}
+                          />
+                        </Loading>
+                      </ViewErrorBoundary>
                     )}
                   </Show>
                 </TabsPanel>
@@ -821,23 +932,22 @@ export function App() {
             </>
           }
         >
-          <Match
-            when={(() => {
-              const r = route();
-              return r.kind === "ticket" ? r.idOrKey : null;
-            })()}
-          >
+          <Match when={ticketIdOrKey()}>
             {(idOrKey) => (
-              <TicketDetailView
-                idOrKey={idOrKey()}
-                refreshNonce={refreshNonce()}
-                backLabel={backLabel()}
-                backHref={backHref()}
-                onNavigateWorkspace={() => navigateToWorkspace()}
-                onNavigateTicket={navigateToTicket}
-                onTicketLoaded={handleTicketLoaded}
-                onMutated={handleMutationSuccess}
-              />
+              <ViewErrorBoundary label="Ticket Detail">
+                <Loading fallback={renderViewLoadingFallback("Ticket Detail")}>
+                  <TicketDetailView
+                    idOrKey={idOrKey()}
+                    refreshNonce={refreshNonce()}
+                    backLabel={backLabel()}
+                    backHref={backHref()}
+                    onNavigateWorkspace={() => navigateToWorkspace()}
+                    onNavigateTicket={navigateToTicket}
+                    onTicketLoaded={handleTicketLoaded}
+                    onMutated={handleMutationSuccess}
+                  />
+                </Loading>
+              </ViewErrorBoundary>
             )}
           </Match>
 
@@ -855,59 +965,66 @@ export function App() {
                 </section>
               }
             >
-              <AdminTokensView
-                currentActor={actor()}
-                projectKey={selectedProject()?.key ?? null}
-                refreshNonce={refreshNonce()}
-                backHref={backHref()}
-                backLabel={(() => {
-                  const sp = selectedProject();
-                  return sp ? `Back to ${sp.key} Workspace` : "Back to Workspace";
-                })()}
-                onNavigateWorkspace={() => navigateToWorkspace()}
-                onMutated={handleMutationSuccess}
-              />
+              <ViewErrorBoundary label="Admin Role Token Management">
+                <Loading fallback={renderViewLoadingFallback("Admin — Role Token Management")}>
+                  <AdminTokensView
+                    currentActor={actor()}
+                    projectKey={selectedProject()?.key ?? null}
+                    refreshNonce={refreshNonce()}
+                    backHref={backHref()}
+                    backLabel={adminBackLabel()}
+                    onNavigateWorkspace={() => navigateToWorkspace()}
+                    onMutated={handleMutationSuccess}
+                  />
+                </Loading>
+              </ViewErrorBoundary>
             </Show>
           </Match>
         </Switch>
       </main>
 
-      <WorkItemDialog
-        workItemId={selectedWorkItemId()}
-        repositories={repositories()}
-        refreshNonce={refreshNonce()}
-        onClose={() => send({ type: "CLOSE_WORK_ITEM" })}
-        onSelectWorkItem={(id) => send({ type: "OPEN_WORK_ITEM", workItemId: id })}
-        onOpenFullPage={(itemKey) => navigateToTicket(itemKey)}
-        onMutated={handleMutationSuccess}
-      />
+      <ViewErrorBoundary label="Work Item Drawer">
+        <WorkItemDialog
+          workItemId={selectedWorkItemId()}
+          repositories={repositories()}
+          refreshNonce={refreshNonce()}
+          onClose={() => send({ type: "CLOSE_WORK_ITEM" })}
+          onSelectWorkItem={(id) => send({ type: "OPEN_WORK_ITEM", workItemId: id })}
+          onOpenFullPage={(itemKey) => navigateToTicket(itemKey)}
+          onMutated={handleMutationSuccess}
+        />
+      </ViewErrorBoundary>
 
       <Show when={selectedProjectId()}>
         {(projectId) => (
-          <NewWorkItemDialog
-            open={newItemDialogOpen()}
-            projectId={projectId()}
-            repositories={repositories()}
-            existingItems={board()?.items ?? []}
-            onClose={() => send({ type: "SET_NEW_ITEM_DIALOG", open: false })}
-            onCreated={(created) =>
-              handleMutationSuccess(`Created ${created.itemKey}: ${created.title}`)
-            }
-          />
+          <ViewErrorBoundary label="Create Work Item Dialog">
+            <NewWorkItemDialog
+              open={newItemDialogOpen()}
+              projectId={projectId()}
+              repositories={repositories()}
+              existingItems={board()?.items ?? []}
+              onClose={() => send({ type: "SET_NEW_ITEM_DIALOG", open: false })}
+              onCreated={(created) =>
+                handleMutationSuccess(`Created ${created.itemKey}: ${created.title}`)
+              }
+            />
+          </ViewErrorBoundary>
         )}
       </Show>
 
       <Show when={canCreateProject()}>
-        <NewProjectDialog
-          open={newProjectDialogOpen()}
-          onClose={() => send({ type: "SET_NEW_PROJECT_DIALOG", open: false })}
-          onCreated={(project) => {
-            send({ type: "PROJECT_CREATED", project });
-            if (route().kind !== "workspace") {
-              navigateToWorkspace({ projectKey: project.key, tab: "board" });
-            }
-          }}
-        />
+        <ViewErrorBoundary label="Create Project Dialog">
+          <NewProjectDialog
+            open={newProjectDialogOpen()}
+            onClose={() => send({ type: "SET_NEW_PROJECT_DIALOG", open: false })}
+            onCreated={(project) => {
+              send({ type: "PROJECT_CREATED", project });
+              if (route().kind !== "workspace") {
+                navigateToWorkspace({ projectKey: project.key, tab: "board" });
+              }
+            }}
+          />
+        </ViewErrorBoundary>
       </Show>
 
       <ToastRegion />

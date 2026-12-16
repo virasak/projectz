@@ -441,50 +441,122 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
 
   const serverSyncKey = createMemo(() => buildVcsSyncKey(props.project.id, props.vcsSettings));
 
-  const initialProvider = props.initialSelectedProvider ?? props.vcsSettings.provider;
-  const initialFields = getInitialProviderFields(initialProvider, props.vcsSettings);
+  const [selectedProvider, setSelectedProvider] = createSignal<VcsProviderId>((prev) => {
+    serverSyncKey();
+    return prev === undefined
+      ? untrack(() => props.initialSelectedProvider ?? props.vcsSettings.provider)
+      : untrack(() => props.vcsSettings.provider);
+  });
+  const vcsFormKey = createMemo(() => `${serverSyncKey()}:${selectedProvider()}`);
+  const providerFields = createMemo(() => {
+    vcsFormKey();
+    return getInitialProviderFields(
+      untrack(selectedProvider),
+      untrack(() => props.vcsSettings)
+    );
+  });
 
-  const [selectedProvider, setSelectedProvider] = createSignal<VcsProviderId>(initialProvider);
-  const [providerEnabled, setProviderEnabled] = createSignal<boolean>(initialFields.enabled);
-  const [appId, setAppId] = createSignal<string>(initialFields.appId);
-  const [apiBaseUrl, setApiBaseUrl] = createSignal<string>(initialFields.apiBaseUrl);
-  const [defaultInstallationId, setDefaultInstallationId] = createSignal<string>(
-    initialFields.defaultInstallationId
+  const [providerEnabled, setProviderEnabled] = createSignal<boolean>(
+    () => providerFields().enabled
   );
-  const [mergeMethod, setMergeMethod] = createSignal<VcsMergeMethod>(initialFields.mergeMethod);
+  const [appId, setAppId] = createSignal<string>(() => providerFields().appId);
+  const [apiBaseUrl, setApiBaseUrl] = createSignal<string>(() => providerFields().apiBaseUrl);
+  const [defaultInstallationId, setDefaultInstallationId] = createSignal<string>(
+    () => providerFields().defaultInstallationId
+  );
+  const [mergeMethod, setMergeMethod] = createSignal<VcsMergeMethod>(
+    () => providerFields().mergeMethod
+  );
 
-  const [webhookSecretInput, setWebhookSecretInput] = createSignal("");
-  const [showWebhookSecret, setShowWebhookSecret] = createSignal(false);
-  const [clearWebhookSecret, setClearWebhookSecret] = createSignal(false);
+  const [webhookSecretInput, setWebhookSecretInput] = createSignal(() => {
+    vcsFormKey();
+    return "";
+  });
+  const [showWebhookSecret, setShowWebhookSecret] = createSignal(() => {
+    vcsFormKey();
+    return false;
+  });
+  const [clearWebhookSecret, setClearWebhookSecret] = createSignal(() => {
+    vcsFormKey();
+    return false;
+  });
 
-  const [accessTokenInput, setAccessTokenInput] = createSignal("");
-  const [showAccessToken, setShowAccessToken] = createSignal(false);
-  const [clearAccessToken, setClearAccessToken] = createSignal(false);
+  const [accessTokenInput, setAccessTokenInput] = createSignal(() => {
+    vcsFormKey();
+    return "";
+  });
+  const [showAccessToken, setShowAccessToken] = createSignal(() => {
+    vcsFormKey();
+    return false;
+  });
+  const [clearAccessToken, setClearAccessToken] = createSignal(() => {
+    vcsFormKey();
+    return false;
+  });
 
-  const [privateKeyInput, setPrivateKeyInput] = createSignal("");
-  const [clearPrivateKey, setClearPrivateKey] = createSignal(false);
+  const [privateKeyInput, setPrivateKeyInput] = createSignal(() => {
+    vcsFormKey();
+    return "";
+  });
+  const [clearPrivateKey, setClearPrivateKey] = createSignal(() => {
+    vcsFormKey();
+    return false;
+  });
 
-  const [apiBaseUrlTouched, setApiBaseUrlTouched] = createSignal(false);
-  const [defaultInstallTouched, setDefaultInstallTouched] = createSignal(false);
-  const [vcsError, setVcsError] = createSignal<string | null>(null);
+  const [apiBaseUrlTouched, setApiBaseUrlTouched] = createSignal(() => {
+    vcsFormKey();
+    return false;
+  });
+  const [defaultInstallTouched, setDefaultInstallTouched] = createSignal(() => {
+    vcsFormKey();
+    return false;
+  });
+  const [vcsError, setVcsError] = createSignal<string | null>(() => {
+    vcsFormKey();
+    return null;
+  });
   const [savingVcs, setSavingVcs] = createSignal(false);
   const [testingVcs, setTestingVcs] = createSignal(false);
-  const [testResult, setTestResult] = createSignal<VcsConnectionTestResult | null>(null);
-  const [generatedWebhookSecret, setGeneratedWebhookSecret] = createSignal<string | null>(null);
+  const [testResult, setTestResult] = createSignal<VcsConnectionTestResult | null>(() => {
+    vcsFormKey();
+    return null;
+  });
+  const [generatedWebhookSecret, setGeneratedWebhookSecret] = createSignal<string | null>(() => {
+    props.project.id;
+    return null;
+  });
 
-  const [copyStatus, setCopyStatus] = createSignal("");
-  const [copyState, setCopyState] = createSignal<"idle" | "copied" | "failed">("idle");
+  const [copyStatus, setCopyStatus] = createSignal(() => {
+    props.project.id;
+    return "";
+  });
+  const [copyState, setCopyState] = createSignal<"idle" | "copied" | "failed">(() => {
+    props.project.id;
+    return "idle" as const;
+  });
   let copyTimer: number | null = null;
   let lastCopyAnnouncement = "";
 
-  const [repoError, setRepoError] = createSignal<string | null>(null);
+  const [repoError, setRepoError] = createSignal<string | null>(() => {
+    props.project.id;
+    return null;
+  });
   const [busyRepoId, setBusyRepoId] = createSignal<string | null>(null);
-  const [confirmRemoveRepoId, setConfirmRemoveRepoId] = createSignal<string | null>(null);
+  const [confirmRemoveRepoId, setConfirmRemoveRepoId] = createSignal<string | null>(() => {
+    props.project.id;
+    return null;
+  });
 
-  const [repoProvider, setRepoProvider] = createSignal<ActiveVcsProviderId>(
-    resolveDefaultRepoProvider(initialProvider, props.vcsSettings)
+  const defaultRepoProvider = createMemo<ActiveVcsProviderId>(() =>
+    resolveDefaultRepoProvider(selectedProvider(), props.vcsSettings)
   );
-  const [repoProviderTouched, setRepoProviderTouched] = createSignal(false);
+  const [repoProviderOverride, setRepoProviderOverride] = createSignal<ActiveVcsProviderId | null>(
+    () => {
+      props.project.id;
+      return null;
+    }
+  );
+  const repoProvider = () => repoProviderOverride() ?? defaultRepoProvider();
   const [owner, setOwner] = createSignal("");
   const [repoName, setRepoName] = createSignal("");
   const [defaultBranch, setDefaultBranch] = createSignal("main");
@@ -494,7 +566,10 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
   const [repoTouched, setRepoTouched] = createSignal(false);
   const [branchTouched, setBranchTouched] = createSignal(false);
   const [repoInstallTouched, setRepoInstallTouched] = createSignal(false);
-  const [addRepoError, setAddRepoError] = createSignal<string | null>(null);
+  const [addRepoError, setAddRepoError] = createSignal<string | null>(() => {
+    props.project.id;
+    return null;
+  });
   const [addingRepo, setAddingRepo] = createSignal(false);
 
   let apiBaseUrlInputRef: HTMLInputElement | undefined;
@@ -505,76 +580,18 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
   let repoInstallInputRef: HTMLInputElement | undefined;
   const removeButtonRefs = new Map<string, HTMLButtonElement>();
   const confirmRemoveButtonRefs = new Map<string, HTMLButtonElement>();
-  let pendingRepoFocus: { repoId: string; target: "confirm" | "remove" } | null = null;
-  let prevSyncKey = untrack(serverSyncKey);
-  let prevProjectId = props.project.id;
-
-  const resetFormForProvider = (
-    nextProvider: VcsProviderId,
-    latestSettings: ProjectVcsSettings
-  ) => {
-    const nextFields = getInitialProviderFields(nextProvider, latestSettings);
-    setProviderEnabled(nextFields.enabled);
-    setAppId(nextFields.appId);
-    setApiBaseUrl(nextFields.apiBaseUrl);
-    setDefaultInstallationId(nextFields.defaultInstallationId);
-    setMergeMethod(nextFields.mergeMethod);
-    setWebhookSecretInput("");
-    setShowWebhookSecret(false);
-    setClearWebhookSecret(false);
-    setAccessTokenInput("");
-    setShowAccessToken(false);
-    setClearAccessToken(false);
-    setPrivateKeyInput("");
-    setClearPrivateKey(false);
-    setApiBaseUrlTouched(false);
-    setDefaultInstallTouched(false);
-    setVcsError(null);
-    setTestResult(null);
-  };
-
-  createEffect(
-    () => [serverSyncKey(), props.vcsSettings] as const,
-    ([nextKey, latestSettings]) => {
-      if (prevSyncKey === nextKey) {
-        return;
-      }
-      prevSyncKey = nextKey;
-      setSelectedProvider(latestSettings.provider);
-      resetFormForProvider(latestSettings.provider, latestSettings);
-    }
-  );
-
-  createEffect(
-    () => [props.project.id, props.vcsSettings] as const,
-    ([nextProjectId, latestSettings]) => {
-      if (prevProjectId === nextProjectId) {
-        return;
-      }
-      prevProjectId = nextProjectId;
-      pendingRepoFocus = null;
-      setConfirmRemoveRepoId(null);
-      setRepoError(null);
-      setAddRepoError(null);
-      setCopyStatus("");
-      setCopyState("idle");
-      setGeneratedWebhookSecret(null);
-      setRepoProviderTouched(false);
-      setRepoProvider(resolveDefaultRepoProvider(latestSettings.provider, latestSettings));
-    }
-  );
-
-  createEffect(
-    () => [repoProviderTouched(), selectedProvider(), props.vcsSettings] as const,
-    ([touched, sel, latestSettings]) => {
-      if (!touched) {
-        setRepoProvider(resolveDefaultRepoProvider(sel, latestSettings));
-      }
-    }
-  );
+  let pendingRepoFocus: {
+    projectId: string;
+    repoId: string;
+    target: "confirm" | "remove";
+  } | null = null;
 
   createEffect(confirmRemoveRepoId, (confirmId) => {
     if (!pendingRepoFocus) {
+      return;
+    }
+    if (pendingRepoFocus.projectId !== untrack(() => props.project.id)) {
+      pendingRepoFocus = null;
       return;
     }
     if (pendingRepoFocus.target === "confirm" && confirmId === pendingRepoFocus.repoId) {
@@ -927,7 +944,7 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
       setRepoTouched(false);
       setBranchTouched(false);
       setRepoInstallTouched(false);
-      setRepoProviderTouched(false);
+      setRepoProviderOverride(null);
       await props.onMutated(`Connected repository ${created.owner}/${created.repo}`);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Failed to add repository";
@@ -1080,7 +1097,6 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
                             onChange={() => {
                               setSelectedProvider(providerMeta.id);
                               setGeneratedWebhookSecret(null);
-                              resetFormForProvider(providerMeta.id, props.vcsSettings);
                             }}
                             class="size-4 accent-accent"
                           />
@@ -1580,44 +1596,45 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-border-subtle">
-                  <For each={props.repositories}>
+                  <For each={props.repositories} keyed={(repo) => repo.id}>
                     {(repo) => {
-                      const isBusy = () => busyRepoId() === repo.id;
-                      const confirmingRemove = () => confirmRemoveRepoId() === repo.id;
+                      const repoId = untrack(() => repo().id);
+                      const isBusy = () => busyRepoId() === repoId;
+                      const confirmingRemove = () => confirmRemoveRepoId() === repoId;
                       onCleanup(() => {
-                        removeButtonRefs.delete(repo.id);
-                        confirmRemoveButtonRefs.delete(repo.id);
+                        removeButtonRefs.delete(repoId);
+                        confirmRemoveButtonRefs.delete(repoId);
                       });
                       return (
                         <tr class="transition-colors hover:bg-surface-muted/40">
                           <th scope="row" class="px-3.5 py-2.5 font-normal whitespace-nowrap">
                             <span
-                              class={cx(PILL_BASE, getProviderPillClass(repo.provider))}
-                              data-provider={repo.provider}
+                              class={cx(PILL_BASE, getProviderPillClass(repo().provider))}
+                              data-provider={repo().provider}
                             >
-                              {getProviderDisplayName(repo.provider, providers())}
+                              {getProviderDisplayName(repo().provider, providers())}
                             </span>
                           </th>
                           <td class="px-3.5 py-2.5 font-mono text-xs text-text-primary">
-                            {repo.owner}/{repo.repo}
+                            {repo().owner}/{repo().repo}
                           </td>
                           <td class="px-3.5 py-2.5 font-mono text-xs text-text-secondary">
-                            {repo.defaultBranch}
+                            {repo().defaultBranch}
                           </td>
                           <td class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
-                            {repo.provider === "github" ? repo.installationId : "—"}
+                            {repo().provider === "github" ? repo().installationId : "—"}
                           </td>
                           <td class="px-3.5 py-2.5 whitespace-nowrap">
                             <Button
                               type="button"
                               size="sm"
-                              variant={repo.autoMergeEnabled ? "approve" : "default"}
-                              aria-pressed={repo.autoMergeEnabled ? "true" : "false"}
-                              aria-label={`Auto-merge for ${repo.owner}/${repo.repo}`}
+                              variant={repo().autoMergeEnabled ? "approve" : "default"}
+                              aria-pressed={repo().autoMergeEnabled ? "true" : "false"}
+                              aria-label={`Auto-merge for ${repo().owner}/${repo().repo}`}
                               disabled={isBusy()}
-                              onClick={() => void handleToggleAutoMerge(repo)}
+                              onClick={() => void handleToggleAutoMerge(repo())}
                             >
-                              {repo.autoMergeEnabled ? "Enabled" : "Disabled"}
+                              {repo().autoMergeEnabled ? "Enabled" : "Disabled"}
                             </Button>
                           </td>
                           <td class="px-3.5 py-2.5 whitespace-nowrap">
@@ -1626,7 +1643,7 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
                               fallback={
                                 <Button
                                   ref={(el) => {
-                                    removeButtonRefs.set(repo.id, el);
+                                    removeButtonRefs.set(repoId, el);
                                   }}
                                   type="button"
                                   size="sm"
@@ -1634,17 +1651,18 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
                                   disabled={isBusy()}
                                   onClick={() => {
                                     pendingRepoFocus = {
-                                      repoId: repo.id,
+                                      projectId: props.project.id,
+                                      repoId,
                                       target: "confirm",
                                     };
-                                    setConfirmRemoveRepoId(repo.id);
+                                    setConfirmRemoveRepoId(repoId);
                                   }}
                                 >
                                   <Trash2 class="size-3.5 shrink-0" aria-hidden="true" />
                                   <span>
                                     Remove{" "}
                                     <span class="sr-only">
-                                      {repo.owner}/{repo.repo}
+                                      {repo().owner}/{repo().repo}
                                     </span>
                                   </span>
                                 </Button>
@@ -1653,18 +1671,18 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
                               <div class="flex flex-wrap items-center gap-1.5">
                                 <Button
                                   ref={(el) => {
-                                    confirmRemoveButtonRefs.set(repo.id, el);
+                                    confirmRemoveButtonRefs.set(repoId, el);
                                   }}
                                   type="button"
                                   size="sm"
                                   variant="danger"
                                   disabled={isBusy()}
-                                  onClick={() => void handleConfirmRemoveRepo(repo)}
+                                  onClick={() => void handleConfirmRemoveRepo(repo())}
                                 >
                                   {isBusy() ? "Removing…" : "Confirm Remove"}
                                   <span class="sr-only">
                                     {" "}
-                                    {repo.owner}/{repo.repo}
+                                    {repo().owner}/{repo().repo}
                                   </span>
                                 </Button>
                                 <Button
@@ -1673,7 +1691,8 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
                                   disabled={isBusy()}
                                   onClick={() => {
                                     pendingRepoFocus = {
-                                      repoId: repo.id,
+                                      projectId: props.project.id,
+                                      repoId,
                                       target: "remove",
                                     };
                                     setConfirmRemoveRepoId(null);
@@ -1727,8 +1746,7 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
                     value={repoProvider()}
                     onValueChange={(val) => {
                       if (isActiveProviderId(val)) {
-                        setRepoProvider(val);
-                        setRepoProviderTouched(true);
+                        setRepoProviderOverride(val);
                         if (addRepoError()) {
                           setAddRepoError(null);
                         }

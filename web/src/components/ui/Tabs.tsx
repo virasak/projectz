@@ -12,8 +12,8 @@ import { combineClass } from "./classes";
 export interface TabNavItem<T extends string> {
   readonly value: T;
   readonly label: JSX.Element;
-  readonly icon?: JSX.Element;
-  readonly badgeCount?: number;
+  readonly icon?: () => JSX.Element;
+  readonly badgeCount?: number | (() => number);
 }
 
 export interface TabsProps<T extends string> {
@@ -51,25 +51,33 @@ export function TabsNavList<T extends string>(props: TabsNavListProps<T>) {
       aria-label={props.ariaLabel}
       class={combineClass("relative flex flex-wrap items-center gap-1", props.class)}
     >
-      <For each={props.items}>
-        {(item) => (
-          <TabsTab
-            value={item.value}
-            class="relative z-1 inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium text-text-secondary transition-colors hover:not-data-[disabled]:bg-surface-muted/70 hover:not-data-[disabled]:text-text-primary data-[selected]:font-semibold data-[selected]:text-text-primary data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 forced-colors:data-[selected]:border forced-colors:data-[selected]:border-[Highlight]"
-          >
-            <Show when={item.icon}>
-              <span class="inline-flex shrink-0 items-center text-current" aria-hidden="true">
-                {item.icon}
-              </span>
-            </Show>
-            <span>{item.label}</span>
-            <Show when={item.badgeCount !== undefined && item.badgeCount > 0}>
-              <span class="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-status-approval-bg px-1.5 text-[11px] font-semibold tabular-nums text-status-approval-fg">
-                {item.badgeCount}
-              </span>
-            </Show>
-          </TabsTab>
-        )}
+      <For each={props.items} keyed={(item) => item.value}>
+        {(item) => {
+          const resolvedBadgeCount = () => {
+            const badge = item().badgeCount;
+            return typeof badge === "function" ? badge() : badge;
+          };
+          return (
+            <TabsTab
+              value={item().value}
+              class="relative z-1 inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium text-text-secondary transition-colors hover:not-data-[disabled]:bg-surface-muted/70 hover:not-data-[disabled]:text-text-primary data-[selected]:font-semibold data-[selected]:text-text-primary data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 forced-colors:data-[selected]:border forced-colors:data-[selected]:border-[Highlight]"
+            >
+              <Show when={item().icon}>
+                {(renderIcon) => (
+                  <span class="inline-flex shrink-0 items-center text-current" aria-hidden="true">
+                    {renderIcon()()}
+                  </span>
+                )}
+              </Show>
+              <span>{item().label}</span>
+              <Show when={(resolvedBadgeCount() ?? 0) > 0}>
+                <span class="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-status-approval-bg px-1.5 text-[11px] font-semibold tabular-nums text-status-approval-fg">
+                  {resolvedBadgeCount()}
+                </span>
+              </Show>
+            </TabsTab>
+          );
+        }}
       </For>
       <TabsIndicator class="pointer-events-none absolute top-[calc(var(--active-tab-top,0px)+var(--active-tab-height,0px)-2px)] left-[var(--active-tab-left,0px)] z-2 h-0.5 w-[var(--active-tab-width,0px)] rounded-full bg-accent transition-[left,top,width] duration-180 ease-out data-[activation-direction=none]:transition-none forced-colors:bg-[Highlight]" />
     </TabsList>

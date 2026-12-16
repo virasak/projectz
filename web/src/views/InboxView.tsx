@@ -1,4 +1,12 @@
-import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  Show,
+  untrack,
+} from "solid-js";
 import {
   decideApprovalGate,
   fetchVerificationPacket,
@@ -64,76 +72,77 @@ export function InboxView(props: InboxViewProps) {
     return Array.from(ids);
   });
 
-  createEffect(
-    () => [props.refreshNonce, uniqueItemIds()] as const,
-    ([nonce, ids]) => {
-      if (nonce < 0 || ids.length === 0) {
-        setDetailsById({});
-        setPacketsById({});
-        return;
-      }
+  const fetchKey = createMemo(() => `${props.refreshNonce}:${uniqueItemIds().join(",")}`);
 
-      let cancelled = false;
-      setLoading(true);
-
-      Promise.all(
-        ids.map(async (id) => {
-          const detail = await fetchWorkItemDetail(id);
-          const packetKey =
-            detail.pullRequests.find((pr) => pr.verificationR2Key)?.verificationR2Key ??
-            detail.artifactUris.find((u) => u.r2Key.includes("verification-"))?.r2Key ??
-            null;
-
-          let packetEntry: PacketEntry | null = null;
-          if (packetKey) {
-            try {
-              const packet = await fetchVerificationPacket(packetKey);
-              packetEntry = { key: packetKey, packet, error: null };
-            } catch (err: unknown) {
-              packetEntry = {
-                key: packetKey,
-                packet: null,
-                error: err instanceof Error ? err.message : "Failed to load verification packet",
-              };
-            }
-          }
-
-          return { id, detail, packetEntry };
-        })
-      )
-        .then((results) => {
-          if (cancelled) {
-            return;
-          }
-          const nextDetails: Record<string, WorkItemDetail> = {};
-          const nextPackets: Record<string, PacketEntry> = {};
-          for (const res of results) {
-            nextDetails[res.id] = res.detail;
-            if (res.packetEntry) {
-              nextPackets[res.id] = res.packetEntry;
-            }
-          }
-          setDetailsById(nextDetails);
-          setPacketsById(nextPackets);
-        })
-        .catch((err: unknown) => {
-          if (!cancelled) {
-            setActionError(
-              err instanceof Error ? err.message : "Failed to load inbox verification packets"
-            );
-          }
-        })
-        .finally(() => {
-          if (!cancelled) {
-            setLoading(false);
-          }
-        });
-
-      return () => {
-        cancelled = true;
-      };
+  createEffect(fetchKey, () => {
+    const nonce = untrack(() => props.refreshNonce);
+    const ids = untrack(uniqueItemIds);
+    if (nonce < 0 || ids.length === 0) {
+      setDetailsById({});
+      setPacketsById({});
+      return;
     }
-  );
+
+    let cancelled = false;
+    setLoading(true);
+
+    Promise.all(
+      ids.map(async (id) => {
+        const detail = await fetchWorkItemDetail(id);
+        const packetKey =
+          detail.pullRequests.find((pr) => pr.verificationR2Key)?.verificationR2Key ??
+          detail.artifactUris.find((u) => u.r2Key.includes("verification-"))?.r2Key ??
+          null;
+
+        let packetEntry: PacketEntry | null = null;
+        if (packetKey) {
+          try {
+            const packet = await fetchVerificationPacket(packetKey);
+            packetEntry = { key: packetKey, packet, error: null };
+          } catch (err: unknown) {
+            packetEntry = {
+              key: packetKey,
+              packet: null,
+              error: err instanceof Error ? err.message : "Failed to load verification packet",
+            };
+          }
+        }
+
+        return { id, detail, packetEntry };
+      })
+    )
+      .then((results) => {
+        if (cancelled) {
+          return;
+        }
+        const nextDetails: Record<string, WorkItemDetail> = {};
+        const nextPackets: Record<string, PacketEntry> = {};
+        for (const res of results) {
+          nextDetails[res.id] = res.detail;
+          if (res.packetEntry) {
+            nextPackets[res.id] = res.packetEntry;
+          }
+        }
+        setDetailsById(nextDetails);
+        setPacketsById(nextPackets);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setActionError(
+            err instanceof Error ? err.message : "Failed to load inbox verification packets"
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  });
 
   const handleGateDecision = async (
     gateId: string,

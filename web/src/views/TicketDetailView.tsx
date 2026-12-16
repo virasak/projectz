@@ -177,10 +177,19 @@ export function TicketDetailView(props: TicketDetailViewProps) {
   const [criteriaDraft, setCriteriaDraft] = createSignal("");
   const [titleTouched, setTitleTouched] = createSignal(false);
   const [specTouched, setSpecTouched] = createSignal(false);
-  const [laneDraft, setLaneDraft] = createSignal("");
-  const [labelsDraft, setLabelsDraft] = createSignal("");
 
   const detail = () => snapshot.context.detail;
+  const loadedItemId = createMemo(() => detail()?.workItem.id ?? "");
+  const serverLane = createMemo(() => detail()?.workItem.lane ?? "");
+  const serverLabels = createMemo(() => detail()?.workItem.labels.join(", ") ?? "");
+  const [laneDraft, setLaneDraft] = createSignal(() => {
+    loadedItemId();
+    return serverLane();
+  });
+  const [labelsDraft, setLabelsDraft] = createSignal(() => {
+    loadedItemId();
+    return serverLabels();
+  });
   const packetEntry = () => snapshot.context.packetEntry;
   const error = () => snapshot.context.error;
   const decisionNote = () => snapshot.context.decisionNote;
@@ -266,20 +275,6 @@ export function TicketDetailView(props: TicketDetailViewProps) {
         setNowMs(Date.now());
       }, 1000);
       return () => window.clearInterval(timer);
-    }
-  );
-
-  createEffect(
-    () => {
-      const item = detail()?.workItem;
-      return item ? { id: item.id, lane: item.lane ?? "", labels: item.labels.join(", ") } : null;
-    },
-    (next) => {
-      if (!next) {
-        return;
-      }
-      setLaneDraft(next.lane);
-      setLabelsDraft(next.labels);
     }
   );
 

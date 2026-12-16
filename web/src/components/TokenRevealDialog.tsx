@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 import { ACTOR_ROLE_METADATA, type ActorRecord } from "../api";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { BANNER_TONE_CLASSES, PILL_BASE, PILL_NEUTRAL, ROLE_PILL_CLASSES } from "./StatusBadge";
@@ -45,22 +45,21 @@ function buildQuickstartSnippet(
 /** Modal displaying a newly issued or rotated bearer token once for safe copying. */
 export function TokenRevealDialog(props: TokenRevealDialogProps) {
   const tokenInputId = createUniqueId();
-  const [showToken, setShowToken] = createSignal(true);
-  const [copyState, setCopyState] = createSignal<"idle" | "copied" | "failed">("idle");
-  const [snippetCopyState, setSnippetCopyState] = createSignal<"idle" | "copied" | "failed">(
-    "idle"
+  const revealKey = createMemo(() =>
+    props.open && props.revealed?.token ? props.revealed.token : null
   );
-
-  createEffect(
-    () => (props.open && props.revealed?.token ? props.revealed.token : null),
-    (tokenVal) => {
-      if (tokenVal) {
-        setShowToken(true);
-        setCopyState("idle");
-        setSnippetCopyState("idle");
-      }
-    }
-  );
+  const [showToken, setShowToken] = createSignal(() => {
+    revealKey();
+    return true;
+  });
+  const [copyState, setCopyState] = createSignal<"idle" | "copied" | "failed">(() => {
+    revealKey();
+    return "idle" as const;
+  });
+  const [snippetCopyState, setSnippetCopyState] = createSignal<"idle" | "copied" | "failed">(() => {
+    revealKey();
+    return "idle" as const;
+  });
 
   const handleCopyToken = async () => {
     const current = props.revealed;

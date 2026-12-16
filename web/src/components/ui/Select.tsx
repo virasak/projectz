@@ -95,15 +95,15 @@ export function Select(props: SelectProps) {
       </SelectTrigger>
       <SelectContent class="fixed z-100 m-0 max-h-[min(320px,var(--available-height,320px))] min-w-[max(12rem,var(--anchor-width,12rem))] max-w-[min(360px,calc(100vw-1rem))] overflow-y-auto overscroll-contain rounded-lg border border-border-strong bg-elevated p-1 text-text-primary shadow-xl outline-none opacity-100 transition-opacity duration-120 data-[starting-style]:opacity-0 data-[ending-style]:opacity-0 data-[presentation=sheet]:max-w-[calc(100vw-1rem)] data-[presentation=sheet]:pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]">
         <SelectList class="flex flex-col gap-0.5">
-          <For each={internalItems()}>
+          <For each={internalItems()} keyed={(option) => option.value}>
             {(option) => (
               <SelectItem
-                value={option.value}
-                label={option.label}
-                disabled={option.disabled}
+                value={option().value}
+                label={option().label}
+                disabled={option().disabled}
                 class="flex min-h-8 cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-sm text-text-primary select-none outline-none data-[highlighted]:bg-surface-muted data-[selected]:bg-accent-soft data-[selected]:font-semibold data-[selected]:text-accent data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50"
               >
-                <SelectItemText class="min-w-0 truncate">{option.label}</SelectItemText>
+                <SelectItemText class="min-w-0 truncate">{option().label}</SelectItemText>
                 <SelectItemIndicator class="inline-flex shrink-0 items-center">
                   <Check class="size-3.5" aria-hidden="true" />
                 </SelectItemIndicator>

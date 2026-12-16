@@ -253,8 +253,18 @@ export function BoardView(props: BoardViewProps) {
   const draggedAllowedTargets = createMemo(() => {
     const current = draggedItem();
     return current
-      ? getCardAllowedTargets(current, props.board.project.trustBoundaryGlobs, nowMs())
+      ? getCardAllowedTargets(
+          current,
+          props.board.project.trustBoundaryGlobs,
+          current.leaseExpiresAt !== null ? nowMs() : 0
+        )
       : [];
+  });
+
+  const dragPreview = createMemo(() => {
+    const item = draggedItem();
+    const ds = dragState();
+    return item && ds ? { item, ds } : null;
   });
 
   const executeStatusMove = async (item: WorkItemRecord, targetStatus: WorkItemStatus) => {
@@ -676,20 +686,21 @@ export function BoardView(props: BoardViewProps) {
                       </Show>
 
                       <ul class="m-0 flex list-none flex-col gap-2 p-0">
-                        <For each={columnItems()}>
+                        <For each={columnItems()} keyed={(item) => item.id}>
                           {(item) => {
-                            const itemAllowedTargets = createMemo(() =>
-                              getCardAllowedTargets(
-                                item,
+                            const itemAllowedTargets = createMemo(() => {
+                              const current = item();
+                              return getCardAllowedTargets(
+                                current,
                                 props.board.project.trustBoundaryGlobs,
-                                nowMs()
-                              )
-                            );
+                                current.leaseExpiresAt !== null ? nowMs() : 0
+                              );
+                            });
                             const showGrip = () =>
                               props.canWriteTasks && itemAllowedTargets().length > 0;
                             const isDraggable = () => showGrip() && movingItemId() === null;
-                            const isDragging = () => dragState()?.itemId === item.id;
-                            const isMoving = () => movingItemId() === item.id;
+                            const isDragging = () => dragState()?.itemId === item().id;
+                            const isMoving = () => movingItemId() === item().id;
 
                             return (
                               <li
@@ -699,15 +710,15 @@ export function BoardView(props: BoardViewProps) {
                                   isDragging() && "opacity-45 ring-2 ring-accent/40",
                                   isMoving() && "opacity-60"
                                 )}
-                                data-item-id={item.id}
-                                data-item-key={item.itemKey}
-                                data-status={item.status}
+                                data-item-id={item().id}
+                                data-item-key={item().itemKey}
+                                data-status={item().status}
                                 data-draggable={String(isDraggable())}
                                 data-dragging={String(isDragging())}
                                 data-moving={String(isMoving())}
                                 aria-busy={isMoving() ? "true" : undefined}
                                 onPointerDown={(event) =>
-                                  handleCardPointerDown(event, item.id, isDraggable())
+                                  handleCardPointerDown(event, item().id, isDraggable())
                                 }
                               >
                                 <div class="flex flex-wrap items-center justify-between gap-1.5">
@@ -716,18 +727,18 @@ export function BoardView(props: BoardViewProps) {
                                       <GripIcon />
                                     </Show>
                                     <span class={cx(PILL_NEUTRAL, "font-mono")}>
-                                      {item.itemKey}
+                                      {item().itemKey}
                                     </span>
                                   </div>
                                   <div class="flex flex-wrap items-center gap-1">
-                                    <Show when={item.lane}>
+                                    <Show when={item().lane}>
                                       {(lane) => <span class={PILL_LANE}>{lane()}</span>}
                                     </Show>
-                                    <Show when={item.isBrief}>
+                                    <Show when={item().isBrief}>
                                       <span class={PILL_BRIEF}>Brief</span>
                                     </Show>
-                                    <PriorityBadge priority={item.priority} />
-                                    <span class={PILL_NEUTRAL}>{item.type}</span>
+                                    <PriorityBadge priority={item().priority} />
+                                    <span class={PILL_NEUTRAL}>{item().type}</span>
                                   </div>
                                 </div>
 
@@ -739,32 +750,34 @@ export function BoardView(props: BoardViewProps) {
                                       suppressClick = false;
                                       return;
                                     }
-                                    props.onSelectWorkItem(item.id);
+                                    props.onSelectWorkItem(item().id);
                                   }}
                                 >
-                                  {item.title}
+                                  {item().title}
                                 </button>
 
                                 <div>
-                                  <StatusBadge status={item.status} />
+                                  <StatusBadge status={item().status} />
                                 </div>
-                                <LeaseCountdown
-                                  actorId={item.activeLeaseActorId}
-                                  expiresAt={item.leaseExpiresAt}
-                                  nowMs={nowMs()}
-                                />
+                                <Show when={item().activeLeaseActorId && item().leaseExpiresAt}>
+                                  <LeaseCountdown
+                                    actorId={item().activeLeaseActorId}
+                                    expiresAt={item().leaseExpiresAt}
+                                    nowMs={nowMs()}
+                                  />
+                                </Show>
 
                                 <div class="mt-0.5 flex flex-col gap-1.5">
                                   <BudgetMeter
                                     label="Turns"
-                                    used={item.turnsUsed}
-                                    max={item.budget.maxAgentTurns}
+                                    used={item().turnsUsed}
+                                    max={item().budget.maxAgentTurns}
                                     formatValue={(v) => String(v)}
                                   />
                                   <BudgetMeter
                                     label="Spend"
-                                    used={item.costUsdUsed}
-                                    max={item.budget.maxCostUsd}
+                                    used={item().costUsdUsed}
+                                    max={item().budget.maxCostUsd}
                                     formatValue={(v) => `$${v.toFixed(2)}`}
                                   />
                                 </div>
@@ -848,19 +861,19 @@ export function BoardView(props: BoardViewProps) {
                   </tr>
                 }
               >
-                <For each={sortedListItems()}>
+                <For each={sortedListItems()} keyed={(item) => item.id}>
                   {(item) => (
                     <tr
                       class="transition-colors hover:bg-surface-muted/40"
-                      data-status={item.status}
+                      data-status={item().status}
                     >
                       <th scope="row" class="px-3 py-2.5 font-normal whitespace-nowrap">
                         <button
                           type="button"
                           class="cursor-pointer border-0 bg-transparent p-0 text-left hover:opacity-85"
-                          onClick={() => props.onSelectWorkItem(item.id)}
+                          onClick={() => props.onSelectWorkItem(item().id)}
                         >
-                          <span class={cx(PILL_NEUTRAL, "font-mono")}>{item.itemKey}</span>
+                          <span class={cx(PILL_NEUTRAL, "font-mono")}>{item().itemKey}</span>
                         </button>
                       </th>
                       <td class="min-w-56 px-3 py-2.5">
@@ -868,37 +881,37 @@ export function BoardView(props: BoardViewProps) {
                           <button
                             type="button"
                             class="cursor-pointer border-0 bg-transparent p-0 text-left text-sm font-medium text-text-primary hover:text-accent hover:underline"
-                            onClick={() => props.onSelectWorkItem(item.id)}
+                            onClick={() => props.onSelectWorkItem(item().id)}
                           >
-                            {item.title}
+                            {item().title}
                           </button>
-                          <Show when={item.isBrief}>
+                          <Show when={item().isBrief}>
                             <span class={PILL_BRIEF}>Brief</span>
                           </Show>
                         </div>
                       </td>
                       <td class="px-3 py-2.5 whitespace-nowrap">
-                        <StatusBadge status={item.status} />
+                        <StatusBadge status={item().status} />
                       </td>
                       <td class="px-3 py-2.5 whitespace-nowrap">
-                        <PriorityBadge priority={item.priority} />
+                        <PriorityBadge priority={item().priority} />
                       </td>
                       <td class="px-3 py-2.5 whitespace-nowrap">
-                        <Show when={item.lane} fallback={<span class="text-text-muted">—</span>}>
+                        <Show when={item().lane} fallback={<span class="text-text-muted">—</span>}>
                           {(lane) => <span class={PILL_LANE}>{lane()}</span>}
                         </Show>
                       </td>
                       <td class="px-3 py-2.5 whitespace-nowrap">
-                        <span class={PILL_NEUTRAL}>{item.type}</span>
+                        <span class={PILL_NEUTRAL}>{item().type}</span>
                       </td>
                       <td class="px-3 py-2.5 whitespace-nowrap">
                         <Show
-                          when={item.activeLeaseActorId && item.leaseExpiresAt}
+                          when={item().activeLeaseActorId && item().leaseExpiresAt}
                           fallback={<span class="text-text-muted">—</span>}
                         >
                           <LeaseCountdown
-                            actorId={item.activeLeaseActorId}
-                            expiresAt={item.leaseExpiresAt}
+                            actorId={item().activeLeaseActorId}
+                            expiresAt={item().leaseExpiresAt}
                             nowMs={nowMs()}
                           />
                         </Show>
@@ -907,14 +920,14 @@ export function BoardView(props: BoardViewProps) {
                         <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                           <BudgetMeter
                             label="Turns"
-                            used={item.turnsUsed}
-                            max={item.budget.maxAgentTurns}
+                            used={item().turnsUsed}
+                            max={item().budget.maxAgentTurns}
                             formatValue={(v) => String(v)}
                           />
                           <BudgetMeter
                             label="Spend"
-                            used={item.costUsdUsed}
-                            max={item.budget.maxCostUsd}
+                            used={item().costUsdUsed}
+                            max={item().budget.maxCostUsd}
                             formatValue={(v) => `$${v.toFixed(2)}`}
                           />
                         </div>
@@ -928,13 +941,7 @@ export function BoardView(props: BoardViewProps) {
         </div>
       </Show>
 
-      <Show
-        when={(() => {
-          const item = draggedItem();
-          const ds = dragState();
-          return item && ds ? { item, ds } : null;
-        })()}
-      >
+      <Show when={dragPreview()}>
         {(preview) => (
           <div
             class="pointer-events-none fixed z-110 flex w-68 flex-col gap-1.5 rounded-lg border border-accent bg-elevated p-3 shadow-2xl"

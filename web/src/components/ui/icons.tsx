@@ -38,7 +38,7 @@ import {
   XCircle as XCircleNode,
   X as XNode,
 } from "lucide";
-import { For, omit } from "solid-js";
+import { omit } from "solid-js";
 
 export interface LucideIconProps extends JSX.SvgSVGAttributes<SVGSVGElement> {
   size?: number | string;
@@ -84,7 +84,7 @@ function createLucideIcon(iconNode: IconNode) {
         aria-hidden={props["aria-hidden"] ?? "true"}
         {...rest}
       >
-        <For each={iconNode}>{(entry) => renderIconElement(entry)}</For>
+        {iconNode.map(renderIconElement)}
       </svg>
     );
   };

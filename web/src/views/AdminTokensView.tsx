@@ -6,6 +6,7 @@ import {
   For,
   onCleanup,
   Show,
+  untrack,
 } from "solid-js";
 import {
   ACTOR_ROLE_METADATA,
@@ -101,10 +102,10 @@ export function AdminTokensView(props: AdminTokensViewProps) {
   const canWriteActors = () =>
     props.currentActor !== null && hasScope(props.currentActor, "actors:write");
 
-  const [actors, setActors] = createSignal<ActorRecord[]>(
-    props.initialActors ? [...props.initialActors] : []
-  );
-  const [loading, setLoading] = createSignal(props.initialActors === undefined && canReadActors());
+  const initialActors = untrack(() => props.initialActors);
+  const initialActorsProvided = initialActors !== undefined;
+  const [actors, setActors] = createSignal<ActorRecord[]>(initialActors ? [...initialActors] : []);
+  const [loading, setLoading] = createSignal(!initialActorsProvided && untrack(canReadActors));
   const [loadError, setLoadError] = createSignal<string | null>(null);
   const [actionError, setActionError] = createSignal<string | null>(null);
   const [roleFilter, setRoleFilter] = createSignal<ActorRole | "all">("all");
@@ -121,7 +122,6 @@ export function AdminTokensView(props: AdminTokensViewProps) {
   const revokeButtonRefs = new Map<string, HTMLButtonElement>();
   const confirmRevokeButtonRefs = new Map<string, HTMLButtonElement>();
   let pendingFocus: PendingFocusTarget | null = null;
-  const initialActorsProvided = props.initialActors !== undefined;
 
   const loadActors = async () => {
     if (!canReadActors()) {
@@ -140,47 +140,53 @@ export function AdminTokensView(props: AdminTokensViewProps) {
     }
   };
 
-  createEffect(
-    () => [canReadActors(), props.refreshNonce ?? 0] as const,
-    ([canRead, nonce]) => {
-      if (initialActorsProvided && nonce === 0) {
-        return;
-      }
-      if (!canRead) {
-        setLoading(false);
-        return;
-      }
-      void loadActors();
-    }
+  const actorLoadKey = createMemo(
+    () => `${canReadActors() ? "1" : "0"}:${props.refreshNonce ?? 0}`
   );
 
-  createEffect(
-    () => [confirmRotateActorId(), confirmRevokeActorId()] as const,
-    ([rotId, revId]) => {
-      if (!pendingFocus) {
-        return;
-      }
-      if (pendingFocus.action === "confirm_rotate" && rotId === pendingFocus.actorId) {
-        confirmRotateButtonRefs.get(pendingFocus.actorId)?.focus();
-        pendingFocus = null;
-        return;
-      }
-      if (pendingFocus.action === "rotate" && rotId === null) {
-        rotateButtonRefs.get(pendingFocus.actorId)?.focus();
-        pendingFocus = null;
-        return;
-      }
-      if (pendingFocus.action === "confirm_revoke" && revId === pendingFocus.actorId) {
-        confirmRevokeButtonRefs.get(pendingFocus.actorId)?.focus();
-        pendingFocus = null;
-        return;
-      }
-      if (pendingFocus.action === "revoke" && revId === null) {
-        revokeButtonRefs.get(pendingFocus.actorId)?.focus();
-        pendingFocus = null;
-      }
+  createEffect(actorLoadKey, () => {
+    const canRead = untrack(canReadActors);
+    const nonce = untrack(() => props.refreshNonce ?? 0);
+    if (initialActorsProvided && nonce === 0) {
+      return;
     }
+    if (!canRead) {
+      setLoading(false);
+      return;
+    }
+    void loadActors();
+  });
+
+  const confirmFocusKey = createMemo(
+    () => `${confirmRotateActorId() ?? ""}\0${confirmRevokeActorId() ?? ""}`
   );
+
+  createEffect(confirmFocusKey, () => {
+    const rotId = untrack(confirmRotateActorId);
+    const revId = untrack(confirmRevokeActorId);
+    if (!pendingFocus) {
+      return;
+    }
+    if (pendingFocus.action === "confirm_rotate" && rotId === pendingFocus.actorId) {
+      confirmRotateButtonRefs.get(pendingFocus.actorId)?.focus();
+      pendingFocus = null;
+      return;
+    }
+    if (pendingFocus.action === "rotate" && rotId === null) {
+      rotateButtonRefs.get(pendingFocus.actorId)?.focus();
+      pendingFocus = null;
+      return;
+    }
+    if (pendingFocus.action === "confirm_revoke" && revId === pendingFocus.actorId) {
+      confirmRevokeButtonRefs.get(pendingFocus.actorId)?.focus();
+      pendingFocus = null;
+      return;
+    }
+    if (pendingFocus.action === "revoke" && revId === null) {
+      revokeButtonRefs.get(pendingFocus.actorId)?.focus();
+      pendingFocus = null;
+    }
+  });
 
   const roleCounts = createMemo(() => {
     const map = new Map<ActorRole, { total: number; active: number; withToken: number }>();
@@ -686,19 +692,20 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                       </tr>
                     </thead>
                     <tbody class="divide-y divide-border-subtle">
-                      <For each={filteredActors()}>
+                      <For each={filteredActors()} keyed={(item) => item.id}>
                         {(item) => {
-                          const isSelf = () => props.currentActor?.id === item.id;
-                          const isBusy = () => busyActorId() === item.id;
-                          const confirmingRotate = () => confirmRotateActorId() === item.id;
-                          const confirmingRevoke = () => confirmRevokeActorId() === item.id;
+                          const actorId = untrack(() => item().id);
+                          const isSelf = () => props.currentActor?.id === actorId;
+                          const isBusy = () => busyActorId() === actorId;
+                          const confirmingRotate = () => confirmRotateActorId() === actorId;
+                          const confirmingRevoke = () => confirmRevokeActorId() === actorId;
                           const revokeDisabled = () =>
                             isBusy() || (isSelf() && props.currentActor?.authSource === "bearer");
                           onCleanup(() => {
-                            rotateButtonRefs.delete(item.id);
-                            confirmRotateButtonRefs.delete(item.id);
-                            revokeButtonRefs.delete(item.id);
-                            confirmRevokeButtonRefs.delete(item.id);
+                            rotateButtonRefs.delete(actorId);
+                            confirmRotateButtonRefs.delete(actorId);
+                            revokeButtonRefs.delete(actorId);
+                            confirmRevokeButtonRefs.delete(actorId);
                           });
 
                           return (
@@ -706,48 +713,48 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                               <th scope="row" class="px-3.5 py-2.5 font-normal">
                                 <div class="flex flex-col gap-0.5">
                                   <span class="font-medium text-text-primary">
-                                    {item.displayName}{" "}
+                                    {item().displayName}{" "}
                                     <Show when={isSelf()}>
                                       <span class={cx(PILL_BASE, STATUS_PILL_CLASSES.ready)}>
                                         You
                                       </span>
                                     </Show>
                                   </span>
-                                  <span class="font-mono text-xs text-text-muted">{item.id}</span>
+                                  <span class="font-mono text-xs text-text-muted">{item().id}</span>
                                 </div>
                               </th>
                               <td class="px-3.5 py-2.5 whitespace-nowrap">
                                 <span
-                                  class={cx(PILL_BASE, ROLE_PILL_CLASSES[item.role], "font-mono")}
-                                  data-role={item.role}
+                                  class={cx(PILL_BASE, ROLE_PILL_CLASSES[item().role], "font-mono")}
+                                  data-role={item().role}
                                 >
-                                  {item.role}
+                                  {item().role}
                                 </span>
                               </td>
                               <td class="px-3.5 py-2.5 whitespace-nowrap">
                                 <span
                                   class={
-                                    item.isActive
+                                    item().isActive
                                       ? cx(PILL_BASE, STATUS_PILL_CLASSES.done)
                                       : PILL_NEUTRAL
                                   }
-                                  data-status={item.isActive ? "done" : undefined}
+                                  data-status={item().isActive ? "done" : undefined}
                                 >
-                                  {item.isActive ? "Active" : "Inactive"}
+                                  {item().isActive ? "Active" : "Inactive"}
                                 </span>
                               </td>
                               <td class="px-3.5 py-2.5">
                                 <div class="flex flex-col gap-0.5">
                                   <Show
-                                    when={item.hasToken}
+                                    when={item().hasToken}
                                     fallback={<span class="text-xs text-text-muted">No token</span>}
                                   >
                                     <span class="font-mono text-xs text-text-primary">
-                                      {item.tokenPrefix
-                                        ? `${item.tokenPrefix}…`
+                                      {item().tokenPrefix
+                                        ? `${item().tokenPrefix}…`
                                         : "Configured (legacy)"}
                                     </span>
-                                    <Show when={item.tokenRotatedAt}>
+                                    <Show when={item().tokenRotatedAt}>
                                       {(rotatedAt) => (
                                         <span class="text-xs text-text-muted">
                                           Issued{" "}
@@ -762,7 +769,7 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                               </td>
                               <td class="px-3.5 py-2.5">
                                 <div class="flex flex-wrap gap-1">
-                                  <For each={item.scopes}>
+                                  <For each={item().scopes}>
                                     {(scope) => (
                                       <span class={cx(PILL_NEUTRAL, "font-mono text-[11px]")}>
                                         {scope}
@@ -781,10 +788,12 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                                       type="button"
                                       size="sm"
                                       disabled={isBusy()}
-                                      onClick={() => setDialogState({ mode: "edit", actor: item })}
+                                      onClick={() =>
+                                        setDialogState({ mode: "edit", actor: item() })
+                                      }
                                     >
                                       Edit
-                                      <span class="sr-only"> {item.id}</span>
+                                      <span class="sr-only"> {item().id}</span>
                                     </Button>
 
                                     <Show
@@ -792,7 +801,7 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                                       fallback={
                                         <Button
                                           ref={(el) => {
-                                            rotateButtonRefs.set(item.id, el);
+                                            rotateButtonRefs.set(actorId, el);
                                           }}
                                           type="button"
                                           size="sm"
@@ -800,36 +809,36 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                                           onClick={() => {
                                             setConfirmRevokeActorId(null);
                                             pendingFocus = {
-                                              actorId: item.id,
+                                              actorId,
                                               action: "confirm_rotate",
                                             };
-                                            setConfirmRotateActorId(item.id);
+                                            setConfirmRotateActorId(actorId);
                                           }}
                                         >
-                                          {item.hasToken ? "Rotate Token" : "Issue Token"}
-                                          <span class="sr-only"> {item.id}</span>
+                                          {item().hasToken ? "Rotate Token" : "Issue Token"}
+                                          <span class="sr-only"> {item().id}</span>
                                         </Button>
                                       }
                                     >
                                       <Button
                                         ref={(el) => {
-                                          confirmRotateButtonRefs.set(item.id, el);
+                                          confirmRotateButtonRefs.set(actorId, el);
                                         }}
                                         type="button"
                                         size="sm"
                                         variant="primary"
                                         disabled={isBusy()}
-                                        onClick={() => void handleConfirmRotate(item)}
+                                        onClick={() => void handleConfirmRotate(item())}
                                       >
                                         {isBusy() ? "Rotating…" : "Confirm Rotate"}
-                                        <span class="sr-only"> {item.id}</span>
+                                        <span class="sr-only"> {item().id}</span>
                                       </Button>
                                       <Button
                                         type="button"
                                         size="sm"
                                         disabled={isBusy()}
                                         onClick={() => {
-                                          pendingFocus = { actorId: item.id, action: "rotate" };
+                                          pendingFocus = { actorId, action: "rotate" };
                                           setConfirmRotateActorId(null);
                                         }}
                                       >
@@ -837,13 +846,13 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                                       </Button>
                                     </Show>
 
-                                    <Show when={item.hasToken}>
+                                    <Show when={item().hasToken}>
                                       <Show
                                         when={confirmingRevoke()}
                                         fallback={
                                           <Button
                                             ref={(el) => {
-                                              revokeButtonRefs.set(item.id, el);
+                                              revokeButtonRefs.set(actorId, el);
                                             }}
                                             type="button"
                                             size="sm"
@@ -858,36 +867,36 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                                             onClick={() => {
                                               setConfirmRotateActorId(null);
                                               pendingFocus = {
-                                                actorId: item.id,
+                                                actorId,
                                                 action: "confirm_revoke",
                                               };
-                                              setConfirmRevokeActorId(item.id);
+                                              setConfirmRevokeActorId(actorId);
                                             }}
                                           >
                                             Revoke Token
-                                            <span class="sr-only"> {item.id}</span>
+                                            <span class="sr-only"> {item().id}</span>
                                           </Button>
                                         }
                                       >
                                         <Button
                                           ref={(el) => {
-                                            confirmRevokeButtonRefs.set(item.id, el);
+                                            confirmRevokeButtonRefs.set(actorId, el);
                                           }}
                                           type="button"
                                           size="sm"
                                           variant="danger"
                                           disabled={revokeDisabled()}
-                                          onClick={() => void handleConfirmRevoke(item)}
+                                          onClick={() => void handleConfirmRevoke(item())}
                                         >
                                           {isBusy() ? "Revoking…" : "Confirm Revoke"}
-                                          <span class="sr-only"> {item.id}</span>
+                                          <span class="sr-only"> {item().id}</span>
                                         </Button>
                                         <Button
                                           type="button"
                                           size="sm"
                                           disabled={isBusy()}
                                           onClick={() => {
-                                            pendingFocus = { actorId: item.id, action: "revoke" };
+                                            pendingFocus = { actorId, action: "revoke" };
                                             setConfirmRevokeActorId(null);
                                           }}
                                         >
@@ -899,17 +908,17 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                                     <Button
                                       type="button"
                                       size="sm"
-                                      variant={item.isActive ? "default" : "approve"}
+                                      variant={item().isActive ? "default" : "approve"}
                                       disabled={isBusy() || isSelf()}
                                       title={
                                         isSelf()
                                           ? "Cannot deactivate your own authenticated actor"
                                           : undefined
                                       }
-                                      onClick={() => void handleToggleActive(item)}
+                                      onClick={() => void handleToggleActive(item())}
                                     >
-                                      {item.isActive ? "Deactivate" : "Activate"}
-                                      <span class="sr-only"> {item.id}</span>
+                                      {item().isActive ? "Deactivate" : "Activate"}
+                                      <span class="sr-only"> {item().id}</span>
                                     </Button>
                                   </div>
                                 </Show>

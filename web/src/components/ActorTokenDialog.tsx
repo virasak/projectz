@@ -1,12 +1,4 @@
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  createUniqueId,
-  For,
-  Show,
-  untrack,
-} from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, Show, untrack } from "solid-js";
 import {
   ACTOR_ROLE_METADATA,
   type ActorRecord,
@@ -76,50 +68,68 @@ export function ActorTokenDialog(props: ActorTokenDialogProps) {
   let displayNameRef: HTMLInputElement | undefined;
   let idRef: HTMLInputElement | undefined;
 
-  const initialRole = untrack(() => props.initialRole ?? "builder_agent");
-  const [role, setRole] = createSignal<ActorRole>(initialRole);
-  const [actorId, setActorId] = createSignal("");
-  const [displayName, setDisplayName] = createSignal("");
-  const [scopes, setScopes] = createSignal<ActorScope[]>([...ROLE_DEFAULT_SCOPES[initialRole]]);
-  const [isActive, setIsActive] = createSignal(true);
-  const [scopesCustomized, setScopesCustomized] = createSignal(false);
-  const [touched, setTouched] = createSignal<Partial<Record<ActorTokenFieldName, boolean>>>({});
-  const [submitted, setSubmitted] = createSignal(false);
-  const [submitError, setSubmitError] = createSignal<string | null>(null);
-  const [submitting, setSubmitting] = createSignal(false);
-
-  createEffect(
-    () =>
-      ({
-        open: props.open,
-        mode: props.mode,
-        initialRole: props.initialRole ?? "builder_agent",
-        editingActor: props.editingActor ?? null,
-      }) as const,
-    (next) => {
-      if (!next.open) {
-        return;
-      }
-      if (next.mode === "edit" && next.editingActor) {
-        setRole(next.editingActor.role);
-        setActorId(next.editingActor.id);
-        setDisplayName(next.editingActor.displayName);
-        setScopes([...next.editingActor.scopes]);
-        setIsActive(next.editingActor.isActive);
-        setScopesCustomized(true);
-      } else {
-        setRole(next.initialRole);
-        setActorId("");
-        setDisplayName("");
-        setScopes([...ROLE_DEFAULT_SCOPES[next.initialRole]]);
-        setIsActive(true);
-        setScopesCustomized(false);
-      }
-      setTouched({});
-      setSubmitted(false);
-      setSubmitError(null);
+  const sessionKey = createMemo(() => {
+    if (!props.open) {
+      return "closed";
     }
-  );
+    if (props.mode === "edit" && props.editingActor) {
+      const a = props.editingActor;
+      return `edit:${a.id}:${a.displayName}:${a.role}:${a.isActive}:${a.scopes.join(",")}`;
+    }
+    return `create:${props.initialRole ?? "builder_agent"}`;
+  });
+
+  const [role, setRole] = createSignal<ActorRole>(() => {
+    sessionKey();
+    return untrack(() =>
+      props.mode === "edit" && props.editingActor
+        ? props.editingActor.role
+        : (props.initialRole ?? "builder_agent")
+    );
+  });
+  const [actorId, setActorId] = createSignal<string>(() => {
+    sessionKey();
+    return untrack(() =>
+      props.mode === "edit" && props.editingActor ? props.editingActor.id : ""
+    );
+  });
+  const [displayName, setDisplayName] = createSignal<string>(() => {
+    sessionKey();
+    return untrack(() =>
+      props.mode === "edit" && props.editingActor ? props.editingActor.displayName : ""
+    );
+  });
+  const [scopes, setScopes] = createSignal<ActorScope[]>(() => {
+    sessionKey();
+    return untrack(() =>
+      props.mode === "edit" && props.editingActor
+        ? [...props.editingActor.scopes]
+        : [...ROLE_DEFAULT_SCOPES[props.initialRole ?? "builder_agent"]]
+    );
+  });
+  const [isActive, setIsActive] = createSignal<boolean>(() => {
+    sessionKey();
+    return untrack(() =>
+      props.mode === "edit" && props.editingActor ? props.editingActor.isActive : true
+    );
+  });
+  const [scopesCustomized, setScopesCustomized] = createSignal<boolean>(() => {
+    sessionKey();
+    return untrack(() => props.mode === "edit" && Boolean(props.editingActor));
+  });
+  const [touched, setTouched] = createSignal<Partial<Record<ActorTokenFieldName, boolean>>>(() => {
+    sessionKey();
+    return {};
+  });
+  const [submitted, setSubmitted] = createSignal<boolean>(() => {
+    sessionKey();
+    return false;
+  });
+  const [submitError, setSubmitError] = createSignal<string | null>(() => {
+    sessionKey();
+    return null;
+  });
+  const [submitting, setSubmitting] = createSignal(false);
 
   const validation = createMemo(() =>
     props.mode === "edit"
