@@ -9,105 +9,39 @@ import {
   toast,
   type ToastType,
 } from "@ui-sdk/react/toast";
+import { AlertTriangle, CheckCircle2, Info, X, XCircle } from "lucide-react";
 import type { ComponentProps } from "react";
+import { buttonClassName } from "./Button";
 import { cx } from "./classes";
 
 function ToastStatusIcon({ type }: { type: ToastType }) {
   switch (type) {
     case "success":
       return (
-        <svg
-          className="toast-icon"
-          viewBox="0 0 16 16"
-          width="16"
-          height="16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
+        <CheckCircle2
+          className="mt-0.5 size-4 shrink-0 text-status-done-fg"
           aria-hidden="true"
-        >
-          <circle cx="8" cy="8" r="6.5" />
-          <path d="M5.2 8.2l2 2 3.6-4" />
-        </svg>
+        />
       );
     case "error":
       return (
-        <svg
-          className="toast-icon"
-          viewBox="0 0 16 16"
-          width="16"
-          height="16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
+        <XCircle
+          className="mt-0.5 size-4 shrink-0 text-status-quarantine-fg"
           aria-hidden="true"
-        >
-          <circle cx="8" cy="8" r="6.5" />
-          <path d="M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4" />
-        </svg>
+        />
       );
     case "warning":
       return (
-        <svg
-          className="toast-icon"
-          viewBox="0 0 16 16"
-          width="16"
-          height="16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
+        <AlertTriangle
+          className="mt-0.5 size-4 shrink-0 text-status-approval-fg"
           aria-hidden="true"
-        >
-          <path d="M8 2.2l6 11H2l6-11z" />
-          <path d="M8 6.5v3" />
-          <circle cx="8" cy="11.4" r="0.6" fill="currentColor" stroke="none" />
-        </svg>
+        />
       );
     case "loading":
     case "info":
     case "default":
-      return (
-        <svg
-          className="toast-icon"
-          viewBox="0 0 16 16"
-          width="16"
-          height="16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <circle cx="8" cy="8" r="6.5" />
-          <path d="M8 7.5v3.5" />
-          <circle cx="8" cy="5.1" r="0.6" fill="currentColor" stroke="none" />
-        </svg>
-      );
+      return <Info className="mt-0.5 size-4 shrink-0 text-accent" aria-hidden="true" />;
   }
-}
-
-function CloseIcon() {
-  return (
-    <svg
-      viewBox="0 0 16 16"
-      width="14"
-      height="14"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      aria-hidden="true"
-    >
-      <path d="M4 4l8 8M12 4l-8 8" />
-    </svg>
-  );
 }
 
 export interface AppToastRegionProps
@@ -127,20 +61,26 @@ export function ToastRegion({
       side={side}
       align={align}
       aria-label="Notifications"
-      className={cx("toast-region", className)}
+      className={cx(
+        "fixed inset-auto z-120 m-4 w-[min(24rem,calc(100vw-2rem))] max-w-[calc(100vw-2rem)] overflow-visible border-0 bg-transparent p-0 data-[side=bottom]:bottom-[calc(var(--keyboard-inset,0px)+env(safe-area-inset-bottom,0px))] data-[side=top]:top-[env(safe-area-inset-top,0px)] data-[align=end]:end-[env(safe-area-inset-right,0px)] data-[align=start]:start-[env(safe-area-inset-left,0px)] data-[align=center]:left-1/2 data-[align=center]:mx-0 data-[align=center]:-translate-x-1/2 [&_[data-slot=toast-list]]:m-0 [&_[data-slot=toast-list]]:flex [&_[data-slot=toast-list]]:list-none [&_[data-slot=toast-list]]:flex-col [&_[data-slot=toast-list]]:gap-2 [&_[data-slot=toast-list]]:p-0 data-[side=bottom]:[&_[data-slot=toast-list]]:flex-col-reverse",
+        className
+      )}
     >
       {(item) => (
-        <SdkToast className="toast-item">
+        <SdkToast className="flex items-start gap-2.5 rounded-lg border border-border-strong bg-elevated p-3.5 text-sm text-text-primary shadow-xl opacity-100 [transform:translate(var(--toast-swipe-x,0px),var(--toast-swipe-y,0px))] transition-[opacity,transform] duration-150 data-[starting-style]:translate-y-2 data-[starting-style]:opacity-0 data-[ending-style]:translate-y-2 data-[ending-style]:opacity-0 data-[swiping]:transition-none data-[swiping]:select-none data-[type=success]:border-status-done-fg/50 data-[type=warning]:border-status-approval-fg/50 data-[type=error]:border-status-quarantine-fg/60 data-[type=error]:bg-status-quarantine-bg data-[type=error]:text-status-quarantine-fg">
           <ToastStatusIcon type={item.type} />
-          <div className="toast-body">
-            <ToastTitle className="toast-title" />
-            <ToastDescription className="toast-description" />
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <ToastTitle className="m-0 text-sm font-semibold" />
+            <ToastDescription className="m-0 text-xs text-text-secondary [[data-type=error]_&]:text-current" />
           </div>
           {item.action ? (
-            <ToastAction className="ui-btn" data-size="sm" />
+            <ToastAction className={buttonClassName({ size: "sm" })} />
           ) : null}
-          <ToastClose className="toast-close" aria-label="Dismiss notification">
-            <CloseIcon />
+          <ToastClose
+            className="inline-flex size-6.5 shrink-0 cursor-pointer items-center justify-center rounded-md border border-transparent bg-transparent text-text-secondary transition-colors hover:bg-surface-muted hover:text-text-primary"
+            aria-label="Dismiss notification"
+          >
+            <X className="size-3.5" aria-hidden="true" />
           </ToastClose>
         </SdkToast>
       )}

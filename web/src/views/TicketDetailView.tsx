@@ -1,4 +1,5 @@
 import { useActorRef, useSelector } from "@xstate/react";
+import { AlertCircle, ArrowLeft, CheckCircle2, Copy, Link2, Pencil, X } from "lucide-react";
 import {
   useEffect,
   useId,
@@ -25,12 +26,22 @@ import {
 import { MarkdownView } from "../components/MarkdownView";
 import { StatechartInspector } from "../components/StatechartInspector";
 import {
+  BANNER_TONE_CLASSES,
   BudgetMeter,
+  getProviderPillClass,
+  getVerdictPillClass,
   LeaseCountdown,
+  PILL_BASE,
+  PILL_BOUNDARY,
+  PILL_BRIEF,
+  PILL_LANE,
+  PILL_NEUTRAL,
   PriorityBadge,
   StatusBadge,
+  STATUS_PILL_CLASSES,
 } from "../components/StatusBadge";
 import { Button } from "../components/ui/Button";
+import { cx } from "../components/ui/classes";
 import {
   CheckboxRow,
   Field,
@@ -307,15 +318,24 @@ export function TicketDetailView({
 
   if (loading && !detail) {
     return (
-      <div className="ticket-page">
-        <div className="ticket-header-top">
-          <a href={backHref} onClick={handleWorkspaceLinkClick} className="ticket-back-link">
-            ← {backLabel}
+      <div className="flex flex-col gap-4">
+        <div>
+          <a
+            href={backHref}
+            onClick={handleWorkspaceLinkClick}
+            data-touch-target="true"
+            className="inline-flex items-center gap-1.5 rounded-md border border-border-subtle bg-surface px-3 py-1.5 text-xs font-medium text-text-secondary no-underline transition-colors hover:bg-surface-muted hover:text-text-primary"
+          >
+            <ArrowLeft className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>{backLabel}</span>
           </a>
         </div>
-        <section className="ticket-card" aria-busy="true">
-          <h1>Loading {idOrKey}…</h1>
-          <p className="field-hint">
+        <section
+          className="rounded-xl border border-border-subtle bg-surface p-6"
+          aria-busy="true"
+        >
+          <h1 className="m-0 text-lg font-semibold text-text-primary">Loading {idOrKey}…</h1>
+          <p className="mt-1.5 mb-0 text-sm text-text-muted">
             Fetching work item specification, verification packets, checkpoints, and statechart…
           </p>
         </section>
@@ -325,11 +345,15 @@ export function TicketDetailView({
 
   if (notFound) {
     return (
-      <div className="ticket-page">
-        <section className="empty-state">
-          <h1>Ticket Not Found</h1>
-          <p>
-            No work item matching <code className="mono">{idOrKey}</code> was found.
+      <div className="flex flex-col gap-4">
+        <section className="mx-auto my-8 flex w-full max-w-lg flex-col items-start gap-3 rounded-xl border border-border-subtle bg-surface p-6">
+          <h1 className="m-0 text-lg font-semibold text-text-primary">Ticket Not Found</h1>
+          <p className="m-0 text-sm text-text-secondary">
+            No work item matching{" "}
+            <code className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-xs">
+              {idOrKey}
+            </code>{" "}
+            was found.
           </p>
           <Button
             variant="primary"
@@ -344,18 +368,32 @@ export function TicketDetailView({
 
   if ((loadError || error) && !detail) {
     return (
-      <div className="ticket-page">
-        <div className="ticket-header-top">
-          <a href={backHref} onClick={handleWorkspaceLinkClick} className="ticket-back-link">
-            ← {backLabel}
+      <div className="flex flex-col gap-4">
+        <div>
+          <a
+            href={backHref}
+            onClick={handleWorkspaceLinkClick}
+            data-touch-target="true"
+            className="inline-flex items-center gap-1.5 rounded-md border border-border-subtle bg-surface px-3 py-1.5 text-xs font-medium text-text-secondary no-underline transition-colors hover:bg-surface-muted hover:text-text-primary"
+          >
+            <ArrowLeft className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>{backLabel}</span>
           </a>
         </div>
-        <section className="ticket-card">
-          <h1>Unable to Load Ticket</h1>
-          <div className="status-banner" data-tone="error" role="alert">
+        <section className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-6">
+          <h1 className="m-0 text-lg font-semibold text-text-primary">Unable to Load Ticket</h1>
+          <div
+            className={cx(
+              "flex items-center gap-2 rounded-lg border px-3.5 py-2.5 text-sm font-medium",
+              BANNER_TONE_CLASSES.error
+            )}
+            data-tone="error"
+            role="alert"
+          >
+            <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
             <span>{error ?? "Failed to load work item details"}</span>
           </div>
-          <div className="ticket-header-actions">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               variant="primary"
               onClick={() => actorRef.send({ type: "REFRESH", idOrKey })}
@@ -493,39 +531,48 @@ export function TicketDetailView({
   };
 
   return (
-    <div className="ticket-page">
-      <header className="ticket-header">
-        <div className="ticket-header-top">
-          <div className="ticket-header-nav">
-            <a href={backHref} onClick={handleWorkspaceLinkClick} className="ticket-back-link">
-              ← {backLabel}
+    <div className="flex flex-col gap-5">
+      <header className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-5 shadow-2xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <a
+              href={backHref}
+              onClick={handleWorkspaceLinkClick}
+              data-touch-target="true"
+              className="inline-flex items-center gap-1.5 rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs font-medium text-text-secondary no-underline transition-colors hover:bg-surface-muted hover:text-text-primary"
+            >
+              <ArrowLeft className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>{backLabel}</span>
             </a>
 
-            <nav aria-label="Breadcrumbs" className="ticket-breadcrumb">
-              <ol>
-                <li>
+            <nav aria-label="Breadcrumbs">
+              <ol className="m-0 flex list-none flex-wrap items-center gap-1.5 p-0 text-xs text-text-muted">
+                <li className="inline-flex items-center gap-1.5">
                   <a
                     href={buildWorkspaceUrl({ projectKey: detail.project.key })}
                     onClick={handleWorkspaceLinkClick}
+                    className="font-mono font-medium text-text-secondary no-underline hover:text-accent hover:underline"
                   >
                     {detail.project.key}
                   </a>
                 </li>
                 {parentItem ? (
-                  <li>
+                  <li className="inline-flex items-center gap-1.5 before:text-text-muted before:content-['/']">
                     <a
                       href={buildTicketPath(parentItem.itemKey)}
                       onClick={(e) => handleTicketLinkClick(e, parentItem.itemKey)}
+                      className="font-mono font-medium text-text-secondary no-underline hover:text-accent hover:underline"
                     >
                       {parentItem.itemKey}
                     </a>
                   </li>
                 ) : null}
-                <li>
+                <li className="inline-flex items-center gap-1.5 before:text-text-muted before:content-['/']">
                   <a
                     href={buildTicketPath(item.itemKey)}
                     aria-current="page"
                     onClick={(e) => handleTicketLinkClick(e, item.itemKey)}
+                    className="font-mono font-semibold text-text-primary no-underline hover:text-accent forced-colors:aria-[current=page]:underline"
                   >
                     {item.itemKey}
                   </a>
@@ -534,9 +581,10 @@ export function TicketDetailView({
             </nav>
           </div>
 
-          <div className="ticket-header-actions">
+          <div className="flex flex-wrap items-center gap-2">
             <Button type="button" size="sm" onClick={() => void handleCopyPermalink(detail)}>
-              Copy Link
+              <Link2 className="size-3.5 shrink-0" aria-hidden="true" />
+              <span>Copy Link</span>
             </Button>
             <Button
               type="button"
@@ -544,41 +592,58 @@ export function TicketDetailView({
               aria-expanded={isEditingContent}
               onClick={() => (isEditingContent ? setIsEditingContent(false) : enterEditMode())}
             >
-              {isEditingContent ? "Cancel Edit" : "Edit Content"}
+              {isEditingContent ? (
+                <X className="size-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <Pencil className="size-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>{isEditingContent ? "Cancel Edit" : "Edit Content"}</span>
             </Button>
           </div>
         </div>
 
-        <div className="work-card-badges">
-          <span className="pill pill-neutral mono">{item.itemKey}</span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className={cx(PILL_NEUTRAL, "font-mono")}>{item.itemKey}</span>
           <StatusBadge status={item.status} />
           <PriorityBadge priority={item.priority} />
-          <span className="pill pill-neutral">{item.type}</span>
-          {item.lane ? <span className="pill pill-lane">{item.lane}</span> : null}
-          {item.isBrief ? <span className="pill pill-brief">Brief</span> : null}
+          <span className={PILL_NEUTRAL}>{item.type}</span>
+          {item.lane ? <span className={PILL_LANE}>{item.lane}</span> : null}
+          {item.isBrief ? <span className={PILL_BRIEF}>Brief</span> : null}
         </div>
 
-        <h1>{item.title}</h1>
+        <h1 className="m-0 text-xl font-semibold tracking-tight text-text-primary">
+          {item.title}
+        </h1>
       </header>
 
       {error ? (
-        <div className="status-banner" data-tone="error" role="alert">
+        <div
+          className={cx(
+            "flex items-center gap-2 rounded-lg border px-3.5 py-2.5 text-sm font-medium",
+            BANNER_TONE_CLASSES.error
+          )}
+          data-tone="error"
+          role="alert"
+        >
+          <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
           <span>{error}</span>
         </div>
       ) : null}
 
-      <div className="ticket-layout">
-        <div className="ticket-main">
+      <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
+        <div className="flex min-w-0 flex-col gap-5">
           {item.activeLeaseActorId && item.leaseExpiresAt ? (
-            <section className="ticket-card ticket-lease-banner">
-              <h2>Active Lease</h2>
-              <div className="inbox-meta">
+            <section className="flex flex-col gap-2.5 rounded-xl border border-status-active-fg/30 bg-status-active-bg/30 p-4">
+              <h2 className="m-0 text-xs font-semibold uppercase tracking-wider text-status-active-fg">
+                Active Lease
+              </h2>
+              <div className="flex flex-wrap items-center gap-2">
                 <LeaseCountdown
                   actorId={item.activeLeaseActorId}
                   expiresAt={item.leaseExpiresAt}
                   nowMs={nowMs}
                 />
-                <span className="pill pill-neutral mono">
+                <span className={cx(PILL_NEUTRAL, "font-mono")}>
                   Fencing token #{item.activeFencingToken}
                 </span>
               </div>
@@ -586,36 +651,39 @@ export function TicketDetailView({
           ) : null}
 
           {item.status === "awaiting_external" && item.externalWait ? (
-            <section className="ticket-card">
-              <h2>External Wait</h2>
-              <div className="finding-item">
-                <div className="inbox-meta">
-                  <span className="pill pill-neutral mono">
+            <section className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-5">
+              <h2 className="m-0 text-base font-semibold text-text-primary">External Wait</h2>
+              <div className="flex flex-col gap-2.5 rounded-lg border border-border-subtle bg-canvas p-3.5 text-sm">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className={cx(PILL_NEUTRAL, "font-mono")}>
                     Ref: {item.externalWait.externalRef}
                   </span>
                   {item.externalWait.gitHeadSha ? (
-                    <span className="pill pill-neutral mono">
+                    <span className={cx(PILL_NEUTRAL, "font-mono")}>
                       SHA: {item.externalWait.gitHeadSha.slice(0, 9)}
                     </span>
                   ) : null}
-                  <span className="pill pill-neutral mono">
+                  <span className={cx(PILL_NEUTRAL, "font-mono")}>
                     Paused by {item.externalWait.actorId}
                   </span>
-                  <span className="field-hint">
+                  <span className="text-xs text-text-muted">
                     <Timestamp iso={item.externalWait.pausedAt} />
                   </span>
                 </div>
-                <div className="field-hint">
+                <div className="text-xs text-text-muted">
                   Check command:{" "}
-                  <code className="mono">{item.externalWait.checkCommand}</code>
+                  <code className="rounded bg-surface-muted px-1 py-0.5 font-mono text-text-primary">
+                    {item.externalWait.checkCommand}
+                  </code>
                 </div>
-                <div>
+                <div className="text-text-primary">
                   <strong>Remaining work:</strong> {item.externalWait.remainingWork}
                 </div>
-                <div className="inbox-actions">
+                <div className="flex flex-wrap gap-2">
                   <Button
                     type="button"
                     variant="primary"
+                    size="sm"
                     disabled={actionBusy}
                     onClick={() => actorRef.send({ type: "RESUME_EXTERNAL" })}
                   >
@@ -626,9 +694,11 @@ export function TicketDetailView({
             </section>
           ) : null}
 
-          <section className="ticket-card">
-            <div className="ticket-card-header">
-              <h2>Specification &amp; Acceptance Criteria</h2>
+          <section className="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-3">
+              <h2 className="m-0 text-base font-semibold text-text-primary">
+                Specification &amp; Acceptance Criteria
+              </h2>
               {!isEditingContent ? (
                 <SegmentedControl
                   ariaLabel="Specification view mode"
@@ -640,7 +710,7 @@ export function TicketDetailView({
             </div>
 
             {isEditingContent ? (
-              <form className="dialog-form" onSubmit={handleSaveContent} noValidate>
+              <form className="flex flex-col gap-4" onSubmit={handleSaveContent} noValidate>
                 <Field name="title" invalid={titleInvalid ? true : undefined}>
                   <FieldLabel>
                     Title <span aria-hidden="true">*</span>
@@ -686,7 +756,7 @@ export function TicketDetailView({
                   />
                 </Field>
 
-                <div className="ticket-edit-actions">
+                <div className="flex flex-wrap items-center gap-2">
                   <Button type="submit" variant="primary" disabled={actionBusy}>
                     {savingContent ? "Saving…" : "Save Changes"}
                   </Button>
@@ -702,35 +772,48 @@ export function TicketDetailView({
             ) : (
               <>
                 {item.specMarkdown.trim().length === 0 ? (
-                  <p className="field-hint">No specification markdown provided.</p>
+                  <p className="m-0 text-xs text-text-muted">No specification markdown provided.</p>
                 ) : specMode === "rendered" ? (
-                  <MarkdownView markdown={item.specMarkdown} className="markdown-body" />
+                  <MarkdownView markdown={item.specMarkdown} />
                 ) : (
-                  <pre className="spec-block">{item.specMarkdown}</pre>
+                  <pre className="m-0 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border-subtle bg-canvas p-3.5 font-mono text-xs leading-relaxed text-text-primary">
+                    {item.specMarkdown}
+                  </pre>
                 )}
 
-                <div className="ticket-subsection">
-                  <h3>Acceptance Criteria ({item.acceptanceCriteria.length})</h3>
+                <div className="flex flex-col gap-2 border-t border-border-subtle pt-4">
+                  <h3 className="m-0 text-sm font-semibold text-text-primary">
+                    Acceptance Criteria ({item.acceptanceCriteria.length})
+                  </h3>
                   {item.acceptanceCriteria.length === 0 ? (
-                    <p className="field-hint">No acceptance criteria specified.</p>
+                    <p className="m-0 text-xs text-text-muted">No acceptance criteria specified.</p>
                   ) : packet ? (
                     <section
                       tabIndex={0}
                       aria-labelledby={criteriaCaptionId}
-                      className="table-wrapper"
+                      className="overflow-x-auto rounded-lg border border-border-subtle"
                     >
-                      <table className="criteria-table">
-                        <caption id={criteriaCaptionId}>
+                      <table className="w-full border-collapse text-left text-xs">
+                        <caption
+                          id={criteriaCaptionId}
+                          className="border-b border-border-subtle bg-surface-muted/40 px-3 py-2 text-left text-xs font-semibold text-text-secondary"
+                        >
                           Acceptance Criteria Verification ({item.acceptanceCriteria.length})
                         </caption>
                         <thead>
-                          <tr>
-                            <th scope="col">Acceptance Criterion</th>
-                            <th scope="col">Status</th>
-                            <th scope="col">Evidence</th>
+                          <tr className="border-b border-border-subtle bg-surface-muted/60 text-xs font-semibold text-text-secondary">
+                            <th scope="col" className="px-3 py-2">
+                              Acceptance Criterion
+                            </th>
+                            <th scope="col" className="px-3 py-2">
+                              Status
+                            </th>
+                            <th scope="col" className="px-3 py-2">
+                              Evidence
+                            </th>
                           </tr>
                         </thead>
-                        <tbody>
+                        <tbody className="divide-y divide-border-subtle">
                           {item.acceptanceCriteria.map((criterion, idx) => {
                             const status =
                               allTestsPassed && !hasBlockingFinding ? "done" : "quarantined";
@@ -741,13 +824,18 @@ export function TicketDetailView({
                               : `${packet.testsRun.filter((t) => t.passed).length}/${packet.testsRun.length} test commands passed`;
                             return (
                               <tr key={`${idx}-${criterion}`}>
-                                <th scope="row">{criterion}</th>
-                                <td>
-                                  <span className="pill pill-status" data-status={status}>
+                                <th scope="row" className="px-3 py-2 font-medium text-text-primary">
+                                  {criterion}
+                                </th>
+                                <td className="px-3 py-2 whitespace-nowrap">
+                                  <span
+                                    className={cx(PILL_BASE, STATUS_PILL_CLASSES[status])}
+                                    data-status={status}
+                                  >
                                     {label}
                                   </span>
                                 </td>
-                                <td>{evidence}</td>
+                                <td className="px-3 py-2 text-text-secondary">{evidence}</td>
                               </tr>
                             );
                           })}
@@ -755,7 +843,7 @@ export function TicketDetailView({
                       </table>
                     </section>
                   ) : (
-                    <ul className="ticket-criteria-list">
+                    <ul className="m-0 list-disc space-y-1 pl-5 text-sm text-text-primary">
                       {item.acceptanceCriteria.map((criterion, idx) => (
                         <li key={`${idx}-${criterion}`}>{criterion}</li>
                       ))}
@@ -767,67 +855,93 @@ export function TicketDetailView({
           </section>
 
           {packetEntry !== null || detail.artifactUris.length > 0 ? (
-            <section className="ticket-card">
-              <h2>Verification Packet &amp; Artifacts</h2>
+            <section className="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-5">
+              <h2 className="m-0 text-base font-semibold text-text-primary">
+                Verification Packet &amp; Artifacts
+              </h2>
 
               {packetEntry?.error ? (
-                <div className="status-banner" data-tone="error" role="alert">
+                <div
+                  className={cx(
+                    "flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium",
+                    BANNER_TONE_CLASSES.error
+                  )}
+                  data-tone="error"
+                  role="alert"
+                >
+                  <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
                   <span>Failed to load R2 verification packet: {packetEntry.error}</span>
                 </div>
               ) : null}
 
               {packet ? (
-                <div className="ticket-subsection-stack">
-                  <div className="inbox-meta">
-                    <span className="pill pill-neutral mono">{packet.actorId}</span>
-                    <span className="pill pill-neutral mono">
+                <div className="flex flex-col gap-3">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className={cx(PILL_NEUTRAL, "font-mono")}>{packet.actorId}</span>
+                    <span className={cx(PILL_NEUTRAL, "font-mono")}>
                       token #{packet.fencingToken}
                     </span>
-                    <span className="field-hint">
+                    <span className="text-xs text-text-muted">
                       <Timestamp iso={packet.createdAt} />
                     </span>
                   </div>
 
-                  <div>
+                  <div className="text-sm text-text-primary">
                     <strong>Summary:</strong> {packet.summary}
                     {packet.diffSummary ? (
-                      <div className="field-hint">{packet.diffSummary}</div>
+                      <div className="mt-0.5 text-xs text-text-muted">{packet.diffSummary}</div>
                     ) : null}
                   </div>
 
                   <section
                     tabIndex={0}
                     aria-labelledby={commandsCaptionId}
-                    className="table-wrapper"
+                    className="overflow-x-auto rounded-lg border border-border-subtle"
                   >
-                    <table className="commands-table">
-                      <caption id={commandsCaptionId}>
+                    <table className="w-full border-collapse text-left text-xs">
+                      <caption
+                        id={commandsCaptionId}
+                        className="border-b border-border-subtle bg-surface-muted/40 px-3 py-2 text-left text-xs font-semibold text-text-secondary"
+                      >
                         Commands Executed ({packet.testsRun.length})
                       </caption>
                       <thead>
-                        <tr>
-                          <th scope="col">Command</th>
-                          <th scope="col">Exit Code</th>
-                          <th scope="col">Summary</th>
+                        <tr className="border-b border-border-subtle bg-surface-muted/60 text-xs font-semibold text-text-secondary">
+                          <th scope="col" className="px-3 py-2">
+                            Command
+                          </th>
+                          <th scope="col" className="px-3 py-2">
+                            Exit Code
+                          </th>
+                          <th scope="col" className="px-3 py-2">
+                            Summary
+                          </th>
                         </tr>
                       </thead>
-                      <tbody>
+                      <tbody className="divide-y divide-border-subtle">
                         {packet.testsRun.map((run, idx) => {
                           const exitCode = run.exitCode ?? (run.passed ? 0 : 1);
+                          const statusKey = run.passed ? "done" : "quarantined";
                           return (
                             <tr key={`${idx}-${run.command}`}>
-                              <th scope="row" className="mono">
+                              <th scope="row" className="px-3 py-2 font-mono font-medium text-text-primary">
                                 {run.command}
                               </th>
-                              <td>
+                              <td className="px-3 py-2 whitespace-nowrap">
                                 <span
-                                  className="pill pill-status mono"
-                                  data-status={run.passed ? "done" : "quarantined"}
+                                  className={cx(
+                                    PILL_BASE,
+                                    STATUS_PILL_CLASSES[statusKey],
+                                    "font-mono tabular-nums"
+                                  )}
+                                  data-status={statusKey}
                                 >
                                   {run.passed ? "PASS" : "FAIL"} (exit {exitCode})
                                 </span>
                               </td>
-                              <td>{run.outputSummary ?? "—"}</td>
+                              <td className="px-3 py-2 text-text-secondary">
+                                {run.outputSummary ?? "—"}
+                              </td>
                             </tr>
                           );
                         })}
@@ -836,17 +950,20 @@ export function TicketDetailView({
                   </section>
 
                   {packet.filesChanged.length > 0 ? (
-                    <div>
-                      <div className="field-hint">Files Changed ({packet.filesChanged.length})</div>
-                      <ul className="inline-list">
+                    <div className="flex flex-col gap-1.5">
+                      <div className="text-xs font-medium text-text-muted">
+                        Files Changed ({packet.filesChanged.length})
+                      </div>
+                      <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0">
                         {packet.filesChanged.map((file) => (
                           <li key={file}>
                             <span
-                              className={`pill mono ${
+                              className={cx(
+                                "font-mono",
                                 packetBoundarySet.has(file.replace(/^\.\//, ""))
-                                  ? "pill-boundary"
-                                  : "pill-neutral"
-                              }`}
+                                  ? PILL_BOUNDARY
+                                  : PILL_NEUTRAL
+                              )}
                             >
                               {file}
                             </span>
@@ -859,16 +976,21 @@ export function TicketDetailView({
               ) : null}
 
               {detail.artifactUris.length > 0 ? (
-                <div className="ticket-subsection">
-                  <h3>Artifact URIs ({detail.artifactUris.length})</h3>
-                  <ul className="activity-list">
+                <div className="flex flex-col gap-2 border-t border-border-subtle pt-4">
+                  <h3 className="m-0 text-sm font-semibold text-text-primary">
+                    Artifact URIs ({detail.artifactUris.length})
+                  </h3>
+                  <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
                     {detail.artifactUris.map((artifact) => (
-                      <li key={artifact.r2Key} className="activity-item">
+                      <li
+                        key={artifact.r2Key}
+                        className="rounded-md border border-border-subtle bg-canvas px-3 py-2"
+                      >
                         <a
                           href={artifact.uri || toArtifactHref(artifact.r2Key)}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="mono"
+                          className="font-mono text-xs text-accent underline underline-offset-2"
                         >
                           {artifact.r2Key}
                         </a>
@@ -881,48 +1003,55 @@ export function TicketDetailView({
           ) : null}
 
           {detail.pullRequests.length > 0 ? (
-            <section className="ticket-card">
-              <h2>Pull Requests ({detail.pullRequests.length})</h2>
-              <ul className="findings-list">
+            <section className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-5">
+              <h2 className="m-0 text-base font-semibold text-text-primary">
+                Pull Requests ({detail.pullRequests.length})
+              </h2>
+              <ul className="m-0 flex list-none flex-col gap-2 p-0">
                 {detail.pullRequests.map((pr) => {
                   const prProvider =
                     detail.targetRepo?.id === pr.repoId ? detail.targetRepo.provider : null;
                   const prLabel = formatPrLabel(pr.prNumber, prProvider, pr.prUrl);
+                  const ciStatusKey =
+                    pr.ciStatus === "success"
+                      ? "done"
+                      : pr.ciStatus === "failure"
+                        ? "quarantined"
+                        : "in_progress";
                   return (
-                    <li key={pr.id} className="finding-item">
-                      <div className="inbox-meta">
+                    <li
+                      key={pr.id}
+                      className="rounded-lg border border-border-subtle bg-canvas p-3 text-sm"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
                         {isSafeHttpUrl(pr.prUrl) ? (
                           <a
                             href={pr.prUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="mono"
+                            className="font-mono text-xs font-semibold text-accent underline underline-offset-2"
                           >
                             {prLabel}
                           </a>
                         ) : (
-                          <span className="mono">{prLabel}</span>
+                          <span className="font-mono text-xs font-semibold">{prLabel}</span>
                         )}
-                        <span className="pill pill-neutral">{pr.prState}</span>
-                      <span
-                        className="pill pill-status"
-                        data-status={
-                          pr.ciStatus === "success"
-                            ? "done"
-                            : pr.ciStatus === "failure"
-                              ? "quarantined"
-                              : "in_progress"
-                        }
-                      >
-                        CI: {pr.ciStatus}
-                      </span>
-                      <span className="pill pill-neutral mono">{pr.branchName}</span>
-                      <span className="pill pill-neutral mono">{pr.headSha.slice(0, 8)}</span>
-                      <span className="field-hint">
-                        Synced <Timestamp iso={pr.lastSyncedAt} />
-                      </span>
-                    </div>
-                  </li>
+                        <span className={PILL_NEUTRAL}>{pr.prState}</span>
+                        <span
+                          className={cx(PILL_BASE, STATUS_PILL_CLASSES[ciStatusKey])}
+                          data-status={ciStatusKey}
+                        >
+                          CI: {pr.ciStatus}
+                        </span>
+                        <span className={cx(PILL_NEUTRAL, "font-mono")}>{pr.branchName}</span>
+                        <span className={cx(PILL_NEUTRAL, "font-mono")}>
+                          {pr.headSha.slice(0, 8)}
+                        </span>
+                        <span className="text-xs text-text-muted">
+                          Synced <Timestamp iso={pr.lastSyncedAt} />
+                        </span>
+                      </div>
+                    </li>
                   );
                 })}
               </ul>
@@ -930,62 +1059,71 @@ export function TicketDetailView({
           ) : null}
 
           {detail.reviewVerdicts.length > 0 || detail.reviewFindings.length > 0 ? (
-            <section className="ticket-card">
-              <div className="ticket-card-header">
-                <h2>
+            <section className="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-3">
+                <h2 className="m-0 text-base font-semibold text-text-primary">
                   Review Verdicts &amp; Findings ({detail.reviewVerdicts.length} verdict
                   {detail.reviewVerdicts.length === 1 ? "" : "s"} · {detail.reviewFindings.length}{" "}
                   finding{detail.reviewFindings.length === 1 ? "" : "s"})
                 </h2>
                 {detail.lastReviewedSha ? (
-                  <span className="pill pill-neutral mono">
+                  <span className={cx(PILL_NEUTRAL, "font-mono")}>
                     Last reviewed SHA: {detail.lastReviewedSha.slice(0, 9)}
                   </span>
                 ) : null}
               </div>
 
               {detail.reviewVerdicts.length > 0 ? (
-                <ul className="findings-list">
+                <ul className="m-0 flex list-none flex-col gap-3 p-0">
                   {detail.reviewVerdicts.map((v) => {
                     const groupedFindings = findingsByVerdictId.get(v.id) ?? [];
                     const providerModel = [v.provider, v.model].filter(Boolean).join(" / ");
                     return (
-                      <li key={v.id} className="finding-item">
-                        <div className="inbox-meta">
-                          <span className="pill pill-verdict" data-verdict={v.verdict}>
+                      <li
+                        key={v.id}
+                        className="flex flex-col gap-2 rounded-lg border border-border-subtle bg-canvas p-3.5 text-sm"
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={cx(PILL_BASE, getVerdictPillClass(v.verdict))}
+                            data-verdict={v.verdict}
+                          >
                             {v.verdict.toUpperCase()}
                           </span>
-                          <span className="pill pill-neutral">{v.focus}</span>
-                          {v.isAdvisory ? (
-                            <span className="pill pill-neutral">Advisory</span>
-                          ) : null}
-                          <span className="pill pill-neutral mono">
+                          <span className={PILL_NEUTRAL}>{v.focus}</span>
+                          {v.isAdvisory ? <span className={PILL_NEUTRAL}>Advisory</span> : null}
+                          <span className={cx(PILL_NEUTRAL, "font-mono")}>
                             {v.reviewedSha.slice(0, 9)}
                           </span>
                           {providerModel ? (
-                            <span className="pill pill-neutral mono">{providerModel}</span>
+                            <span className={cx(PILL_NEUTRAL, "font-mono")}>{providerModel}</span>
                           ) : null}
-                          <span className="field-hint">
+                          <span className="text-xs text-text-muted">
                             <Timestamp iso={v.createdAt} />
                           </span>
                         </div>
-                        {v.summary ? <div>{v.summary}</div> : null}
+                        {v.summary ? <div className="text-text-primary">{v.summary}</div> : null}
                         {v.errorMessage ? (
-                          <div className="field-error">{v.errorMessage}</div>
+                          <div className="text-xs font-medium text-status-quarantine-fg">
+                            {v.errorMessage}
+                          </div>
                         ) : null}
                         {groupedFindings.length > 0 ? (
-                          <ul className="findings-list">
+                          <ul className="m-0 flex list-none flex-col gap-2 border-t border-border-subtle pt-2 p-0">
                             {groupedFindings.map((finding) => (
-                              <li key={finding.id} className="finding-item">
-                                <div className="inbox-meta">
-                                  <span className="pill pill-neutral">{finding.severity}</span>
+                              <li
+                                key={finding.id}
+                                className="flex flex-col gap-1.5 rounded-md border border-border-subtle bg-surface p-2.5 text-xs"
+                              >
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className={PILL_NEUTRAL}>{finding.severity}</span>
                                   {finding.ruleName ? (
-                                    <span className="pill pill-neutral mono">
+                                    <span className={cx(PILL_NEUTRAL, "font-mono")}>
                                       {finding.ruleName}
                                     </span>
                                   ) : null}
                                   {finding.filePath ? (
-                                    <span className="pill pill-boundary mono">
+                                    <span className={cx(PILL_BOUNDARY, "font-mono")}>
                                       {finding.filePath}
                                       {finding.lineNumber !== null
                                         ? `:${finding.lineNumber}`
@@ -993,10 +1131,10 @@ export function TicketDetailView({
                                     </span>
                                   ) : null}
                                   {finding.isResolved ? (
-                                    <span className="pill pill-neutral">Resolved</span>
+                                    <span className={PILL_NEUTRAL}>Resolved</span>
                                   ) : null}
                                 </div>
-                                <div>{finding.body}</div>
+                                <div className="text-sm text-text-primary">{finding.body}</div>
                               </li>
                             ))}
                           </ul>
@@ -1008,33 +1146,38 @@ export function TicketDetailView({
               ) : null}
 
               {ungroupedFindings.length > 0 ? (
-                <div className="ticket-subsection">
-                  <h3>
+                <div className="flex flex-col gap-2 border-t border-border-subtle pt-4">
+                  <h3 className="m-0 text-sm font-semibold text-text-primary">
                     {detail.reviewVerdicts.length > 0
                       ? "Additional Review Findings"
                       : "Review Findings"}
                   </h3>
-                  <ul className="findings-list">
+                  <ul className="m-0 flex list-none flex-col gap-2 p-0">
                     {ungroupedFindings.map((finding) => (
-                      <li key={finding.id} className="finding-item">
-                        <div className="inbox-meta">
-                          <span className="pill pill-neutral mono">{finding.actorId}</span>
-                          <span className="pill pill-neutral">{finding.verdict}</span>
-                          <span className="pill pill-neutral">{finding.severity}</span>
+                      <li
+                        key={finding.id}
+                        className="flex flex-col gap-1.5 rounded-lg border border-border-subtle bg-canvas p-3 text-sm"
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className={cx(PILL_NEUTRAL, "font-mono")}>{finding.actorId}</span>
+                          <span className={PILL_NEUTRAL}>{finding.verdict}</span>
+                          <span className={PILL_NEUTRAL}>{finding.severity}</span>
                           {finding.ruleName ? (
-                            <span className="pill pill-neutral mono">{finding.ruleName}</span>
+                            <span className={cx(PILL_NEUTRAL, "font-mono")}>
+                              {finding.ruleName}
+                            </span>
                           ) : null}
                           {finding.filePath ? (
-                            <span className="pill pill-boundary mono">
+                            <span className={cx(PILL_BOUNDARY, "font-mono")}>
                               {finding.filePath}
                               {finding.lineNumber !== null ? `:${finding.lineNumber}` : ""}
                             </span>
                           ) : null}
                           {finding.isResolved ? (
-                            <span className="pill pill-neutral">Resolved</span>
+                            <span className={PILL_NEUTRAL}>Resolved</span>
                           ) : null}
                         </div>
-                        <div>{finding.body}</div>
+                        <div className="text-text-primary">{finding.body}</div>
                       </li>
                     ))}
                   </ul>
@@ -1044,37 +1187,42 @@ export function TicketDetailView({
           ) : null}
 
           {detail.media.length > 0 ? (
-            <section className="ticket-card">
-              <h2>Screenshots &amp; Media ({detail.media.length})</h2>
-              <div className="media-grid">
+            <section className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-5">
+              <h2 className="m-0 text-base font-semibold text-text-primary">
+                Screenshots &amp; Media ({detail.media.length})
+              </h2>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 {detail.media.map((m) => {
                   const pairBadge = [m.pairGroup, m.pairRole].filter(Boolean).join(" · ");
                   return (
-                    <figure key={m.id} className="media-card">
+                    <figure
+                      key={m.id}
+                      className="m-0 flex flex-col overflow-hidden rounded-lg border border-border-subtle bg-canvas"
+                    >
                       <a
                         href={m.url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="media-thumb-link"
+                        className="block aspect-video overflow-hidden bg-surface-muted"
                       >
                         <img
                           src={m.url}
                           alt={m.label}
                           loading="lazy"
-                          className="media-thumb"
+                          className="h-full w-full object-cover"
                         />
                       </a>
-                      <figcaption className="media-caption">
-                        <div className="media-label">{m.label}</div>
-                        <div className="inbox-meta">
+                      <figcaption className="flex flex-col gap-1.5 p-2.5">
+                        <div className="text-xs font-medium text-text-primary">{m.label}</div>
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
                           {pairBadge ? (
-                            <span className="pill pill-neutral mono">{pairBadge}</span>
+                            <span className={cx(PILL_NEUTRAL, "font-mono")}>{pairBadge}</span>
                           ) : null}
                           <a
                             href={m.url}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="media-open-link"
+                            className="text-xs font-medium text-accent underline underline-offset-2"
                           >
                             Open in new tab
                           </a>
@@ -1087,12 +1235,14 @@ export function TicketDetailView({
             </section>
           ) : null}
 
-          <section className="ticket-card">
-            <h2>Checkpoint Timeline ({detail.checkpoints.length})</h2>
+          <section className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-5">
+            <h2 className="m-0 text-base font-semibold text-text-primary">
+              Checkpoint Timeline ({detail.checkpoints.length})
+            </h2>
             {detail.checkpoints.length === 0 ? (
-              <p className="field-hint">No checkpoints recorded yet.</p>
+              <p className="m-0 text-xs text-text-muted">No checkpoints recorded yet.</p>
             ) : (
-              <ol className="checkpoint-list">
+              <ol className="m-0 flex list-none flex-col gap-2.5 p-0">
                 {detail.checkpoints.map((cp) => {
                   const boundarySet = new Set(
                     getTrustBoundaryMatches(cp.filesTouched, detail.project.trustBoundaryGlobs)
@@ -1101,43 +1251,49 @@ export function TicketDetailView({
                     ? (artifactUriByKey.get(cp.artifactR2Key) ?? toArtifactHref(cp.artifactR2Key))
                     : null;
                   return (
-                    <li key={cp.id} className="checkpoint-item">
-                      <div className="inbox-meta">
-                        <span className="field-hint">
+                    <li
+                      key={cp.id}
+                      className="flex flex-col gap-2 rounded-lg border border-border-subtle bg-canvas p-3.5 text-sm"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs text-text-muted">
                           <Timestamp iso={cp.createdAt} />
                         </span>
-                        <span className="pill pill-neutral mono">{cp.actorId}</span>
-                        <span className="pill pill-neutral mono">token #{cp.fencingToken}</span>
-                        <span className="pill pill-neutral mono tabular">
+                        <span className={cx(PILL_NEUTRAL, "font-mono")}>{cp.actorId}</span>
+                        <span className={cx(PILL_NEUTRAL, "font-mono")}>
+                          token #{cp.fencingToken}
+                        </span>
+                        <span className={cx(PILL_NEUTRAL, "font-mono tabular-nums")}>
                           +{cp.turnsUsedDelta} turns · +${cp.costUsdDelta.toFixed(2)}
                         </span>
                         {cp.gitBranch ? (
-                          <span className="pill pill-neutral mono">{cp.gitBranch}</span>
+                          <span className={cx(PILL_NEUTRAL, "font-mono")}>{cp.gitBranch}</span>
                         ) : null}
                         {cp.gitHeadSha ? (
-                          <span className="pill pill-neutral mono">
+                          <span className={cx(PILL_NEUTRAL, "font-mono")}>
                             {cp.gitHeadSha.slice(0, 8)}
                           </span>
                         ) : null}
                       </div>
-                      <strong>{cp.summary}</strong>
+                      <strong className="font-semibold text-text-primary">{cp.summary}</strong>
                       {cp.decisions.length > 0 ? (
-                        <ul>
+                        <ul className="m-0 list-disc space-y-0.5 pl-5 text-xs text-text-secondary">
                           {cp.decisions.map((decision, i) => (
                             <li key={`${cp.id}-d-${i}`}>{decision}</li>
                           ))}
                         </ul>
                       ) : null}
                       {cp.filesTouched.length > 0 ? (
-                        <ul className="inline-list">
+                        <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0">
                           {cp.filesTouched.map((file) => (
                             <li key={file}>
                               <span
-                                className={`pill mono ${
+                                className={cx(
+                                  "font-mono",
                                   boundarySet.has(file.replace(/^\.\//, ""))
-                                    ? "pill-boundary"
-                                    : "pill-neutral"
-                                }`}
+                                    ? PILL_BOUNDARY
+                                    : PILL_NEUTRAL
+                                )}
                               >
                                 {file}
                               </span>
@@ -1145,15 +1301,15 @@ export function TicketDetailView({
                           ))}
                         </ul>
                       ) : null}
-                      <div className="field-hint">Next: {cp.nextStep}</div>
+                      <div className="text-xs text-text-muted">Next: {cp.nextStep}</div>
                       {cp.artifactR2Key && cpArtifactHref ? (
-                        <div className="field-hint">
+                        <div className="text-xs text-text-muted">
                           Artifact:{" "}
                           <a
                             href={cpArtifactHref}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="mono"
+                            className="font-mono text-accent underline underline-offset-2"
                           >
                             {cp.artifactR2Key}
                           </a>
@@ -1167,27 +1323,37 @@ export function TicketDetailView({
           </section>
 
           {detail.approvalGates.length > 0 ? (
-            <section className="ticket-card">
-              <h2>Approval Gate History ({detail.approvalGates.length})</h2>
+            <section className="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-5">
+              <h2 className="m-0 text-base font-semibold text-text-primary">
+                Approval Gate History ({detail.approvalGates.length})
+              </h2>
 
               {pendingGates.length > 0 ? (
-                <div className="ticket-subsection-stack">
-                  <h3>Pending Approval Gates ({pendingGates.length})</h3>
+                <div className="flex flex-col gap-2.5">
+                  <h3 className="m-0 text-sm font-semibold text-text-primary">
+                    Pending Approval Gates ({pendingGates.length})
+                  </h3>
                   {pendingGates.map((gate) => (
-                    <div key={gate.id} className="finding-item">
-                      <div className="inbox-meta">
-                        <span className="pill pill-status" data-status="awaiting_human_approval">
+                    <div
+                      key={gate.id}
+                      className="flex flex-col gap-3 rounded-lg border border-status-approval-fg/30 bg-status-approval-bg/20 p-3.5 text-sm"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={cx(PILL_BASE, STATUS_PILL_CLASSES.awaiting_human_approval)}
+                          data-status="awaiting_human_approval"
+                        >
                           Pending
                         </span>
-                        <span className="pill pill-boundary">{gate.gateType}</span>
-                        <span className="pill pill-neutral mono">
+                        <span className={PILL_BOUNDARY}>{gate.gateType}</span>
+                        <span className={cx(PILL_NEUTRAL, "font-mono")}>
                           Requested by {gate.requestedBy}
                         </span>
-                        <span className="field-hint">
+                        <span className="text-xs text-text-muted">
                           <Timestamp iso={gate.createdAt} />
                         </span>
                       </div>
-                      <p>{gate.reason}</p>
+                      <p className="m-0 text-text-primary">{gate.reason}</p>
                       <Field>
                         <FieldLabel>Decision Note</FieldLabel>
                         <TextInput
@@ -1199,7 +1365,7 @@ export function TicketDetailView({
                           placeholder="Rationale for approval or requested changes"
                         />
                       </Field>
-                      <div className="inbox-actions">
+                      <div className="flex flex-wrap gap-2">
                         <Button
                           type="button"
                           variant="approve"
@@ -1212,7 +1378,8 @@ export function TicketDetailView({
                             })
                           }
                         >
-                          Approve Gate
+                          <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
+                          <span>Approve Gate</span>
                         </Button>
                         <Button
                           type="button"
@@ -1235,95 +1402,117 @@ export function TicketDetailView({
               ) : null}
 
               {decidedGates.length > 0 ? (
-                <div className="ticket-subsection">
-                  <h3>Decided Gates ({decidedGates.length})</h3>
-                  <ul className="gate-history-list">
-                    {decidedGates.map((gate) => (
-                      <li key={gate.id} className="finding-item">
-                        <div className="inbox-meta">
-                          <span
-                            className="pill pill-status"
-                            data-status={GATE_STATUS_STYLE[gate.status]}
-                          >
-                            {gate.status}
-                          </span>
-                          <span className="pill pill-boundary">{gate.gateType}</span>
-                          <span className="pill pill-neutral mono">
-                            Requested by {gate.requestedBy}
-                          </span>
-                          {gate.decidedBy ? (
-                            <span className="pill pill-neutral mono">
-                              Decided by {gate.decidedBy}
+                <div className="flex flex-col gap-2 border-t border-border-subtle pt-4">
+                  <h3 className="m-0 text-sm font-semibold text-text-primary">
+                    Decided Gates ({decidedGates.length})
+                  </h3>
+                  <ul className="m-0 flex list-none flex-col gap-2 p-0">
+                    {decidedGates.map((gate) => {
+                      const gateStyle = GATE_STATUS_STYLE[gate.status];
+                      return (
+                        <li
+                          key={gate.id}
+                          className="flex flex-col gap-1.5 rounded-lg border border-border-subtle bg-canvas p-3 text-sm"
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={cx(PILL_BASE, STATUS_PILL_CLASSES[gateStyle])}
+                              data-status={gateStyle}
+                            >
+                              {gate.status}
                             </span>
+                            <span className={PILL_BOUNDARY}>{gate.gateType}</span>
+                            <span className={cx(PILL_NEUTRAL, "font-mono")}>
+                              Requested by {gate.requestedBy}
+                            </span>
+                            {gate.decidedBy ? (
+                              <span className={cx(PILL_NEUTRAL, "font-mono")}>
+                                Decided by {gate.decidedBy}
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="text-text-primary">{gate.reason}</div>
+                          {gate.decisionNote ? (
+                            <div className="text-xs text-text-muted">Note: {gate.decisionNote}</div>
                           ) : null}
-                        </div>
-                        <div>{gate.reason}</div>
-                        {gate.decisionNote ? (
-                          <div className="field-hint">Note: {gate.decisionNote}</div>
-                        ) : null}
-                        <div className="inbox-meta field-hint">
-                          <span>
-                            Created <Timestamp iso={gate.createdAt} />
-                          </span>
-                          {gate.decidedAt ? (
+                          <div className="flex flex-wrap gap-2 text-xs text-text-muted">
                             <span>
-                              · Decided <Timestamp iso={gate.decidedAt} />
+                              Created <Timestamp iso={gate.createdAt} />
                             </span>
-                          ) : null}
-                        </div>
-                      </li>
-                    ))}
+                            {gate.decidedAt ? (
+                              <span>
+                                · Decided <Timestamp iso={gate.decidedAt} />
+                              </span>
+                            ) : null}
+                          </div>
+                        </li>
+                      );
+                    })}
                   </ul>
                 </div>
               ) : null}
             </section>
           ) : null}
 
-          <section className="ticket-card">
-            <h2>Activity &amp; Role Messages</h2>
+          <section className="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-5">
+            <h2 className="m-0 text-base font-semibold text-text-primary">
+              Activity &amp; Role Messages
+            </h2>
 
-            <div className="ticket-subsection">
-              <h3>Project Events ({detail.events.length})</h3>
+            <div className="flex flex-col gap-2">
+              <h3 className="m-0 text-sm font-semibold text-text-primary">
+                Project Events ({detail.events.length})
+              </h3>
               {detail.events.length === 0 ? (
-                <p className="field-hint">No project events recorded for this ticket.</p>
+                <p className="m-0 text-xs text-text-muted">
+                  No project events recorded for this ticket.
+                </p>
               ) : (
-                <ul className="activity-list">
+                <ul className="m-0 flex list-none flex-col gap-2 p-0">
                   {detail.events.map((ev) => (
-                    <li key={`${ev.projectId}-${ev.seq}`} className="activity-item">
-                      <div className="inbox-meta">
-                        <span className="pill pill-neutral mono">#{ev.seq}</span>
-                        <span className="pill pill-neutral">{ev.source}</span>
-                        <span className="pill pill-lane mono">{ev.eventType}</span>
-                        <span className="field-hint">
+                    <li
+                      key={`${ev.projectId}-${ev.seq}`}
+                      className="flex flex-col gap-1 rounded-lg border border-border-subtle bg-canvas p-3 text-sm"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className={cx(PILL_NEUTRAL, "font-mono")}>#{ev.seq}</span>
+                        <span className={PILL_NEUTRAL}>{ev.source}</span>
+                        <span className={cx(PILL_LANE, "font-mono")}>{ev.eventType}</span>
+                        <span className="text-xs text-text-muted">
                           <Timestamp iso={ev.createdAt} />
                         </span>
                       </div>
-                      <div>{ev.eventLine}</div>
+                      <div className="text-text-primary">{ev.eventLine}</div>
                     </li>
                   ))}
                 </ul>
               )}
             </div>
 
-            <div className="ticket-subsection">
-              <h3>Linked Role Messages ({detail.roleMessages.length})</h3>
+            <div className="flex flex-col gap-2 border-t border-border-subtle pt-4">
+              <h3 className="m-0 text-sm font-semibold text-text-primary">
+                Linked Role Messages ({detail.roleMessages.length})
+              </h3>
               {detail.roleMessages.length === 0 ? (
-                <p className="field-hint">No linked role messages.</p>
+                <p className="m-0 text-xs text-text-muted">No linked role messages.</p>
               ) : (
-                <ul className="activity-list">
+                <ul className="m-0 flex list-none flex-col gap-2 p-0">
                   {detail.roleMessages.map((msg) => (
-                    <li key={msg.id} className="activity-item">
-                      <div className="inbox-meta">
-                        <span className="pill pill-neutral mono">
+                    <li
+                      key={msg.id}
+                      className="flex flex-col gap-1 rounded-lg border border-border-subtle bg-canvas p-3 text-sm"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className={cx(PILL_NEUTRAL, "font-mono")}>
                           {msg.fromRole} → {msg.toRole}
                         </span>
-                        <span className="pill pill-neutral">{msg.status}</span>
-                        <span className="field-hint">
+                        <span className={PILL_NEUTRAL}>{msg.status}</span>
+                        <span className="text-xs text-text-muted">
                           <Timestamp iso={msg.createdAt} />
                         </span>
                       </div>
-                      <strong>{msg.subject}</strong>
-                      <div>{msg.body}</div>
+                      <strong className="font-semibold text-text-primary">{msg.subject}</strong>
+                      <div className="text-text-secondary">{msg.body}</div>
                     </li>
                   ))}
                 </ul>
@@ -1332,11 +1521,16 @@ export function TicketDetailView({
           </section>
         </div>
 
-        <aside className="ticket-sidebar" aria-label="Ticket details and triage controls">
+        <aside
+          className="flex flex-col gap-4 lg:sticky lg:top-28"
+          aria-label="Ticket details and triage controls"
+        >
           {item.status === "quarantined" ? (
-            <section className="ticket-card">
-              <h2>Operational Actions</h2>
-              <div className="ticket-triage-stack">
+            <section className="flex flex-col gap-3 rounded-xl border border-status-quarantine-fg/30 bg-surface p-4">
+              <h2 className="m-0 text-sm font-semibold text-status-quarantine-fg">
+                Operational Actions
+              </h2>
+              <div className="flex flex-col gap-3">
                 <Field>
                   <FieldLabel>New Max Agent Turns</FieldLabel>
                   <TextInput
@@ -1369,9 +1563,9 @@ export function TicketDetailView({
             </section>
           ) : null}
 
-          <section className="ticket-card">
-            <h2>Triage Controls</h2>
-            <div className="ticket-triage-stack">
+          <section className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4">
+            <h2 className="m-0 text-sm font-semibold text-text-primary">Triage Controls</h2>
+            <div className="flex flex-col gap-3">
               <Field>
                 <FieldLabel htmlFor={statusSelectId}>Status</FieldLabel>
                 <Select
@@ -1427,7 +1621,7 @@ export function TicketDetailView({
 
               <Field>
                 <FieldLabel htmlFor={laneInputId}>Lane</FieldLabel>
-                <div className="ticket-inline-apply">
+                <div className="flex items-center gap-2">
                   <TextInput
                     id={laneInputId}
                     type="text"
@@ -1442,7 +1636,7 @@ export function TicketDetailView({
                     disabled={actionBusy}
                     onClick={handleApplyLane}
                   >
-                    Apply <span className="visually-hidden">lane</span>
+                    Apply <span className="sr-only">lane</span>
                   </Button>
                 </div>
               </Field>
@@ -1450,17 +1644,17 @@ export function TicketDetailView({
               <Field>
                 <FieldLabel htmlFor={labelsInputId}>Labels</FieldLabel>
                 {item.labels.length > 0 ? (
-                  <ul className="inline-list">
+                  <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0">
                     {item.labels.map((label) => (
                       <li key={label}>
-                        <span className="pill pill-neutral">{label}</span>
+                        <span className={PILL_NEUTRAL}>{label}</span>
                       </li>
                     ))}
                   </ul>
                 ) : (
-                  <p className="field-hint">No labels</p>
+                  <p className="m-0 text-xs text-text-muted">No labels</p>
                 )}
-                <div className="ticket-inline-apply">
+                <div className="flex items-center gap-2">
                   <TextInput
                     id={labelsInputId}
                     type="text"
@@ -1475,23 +1669,24 @@ export function TicketDetailView({
                     disabled={actionBusy}
                     onClick={handleApplyLabels}
                   >
-                    Apply <span className="visually-hidden">labels</span>
+                    Apply <span className="sr-only">labels</span>
                   </Button>
                 </div>
               </Field>
             </div>
           </section>
 
-          <section className="ticket-card">
-            <h2>Details &amp; Hierarchy</h2>
-            <dl className="ticket-meta-list">
-              <div className="ticket-meta-item">
-                <dt>Permanent Link</dt>
-                <dd className="ticket-inline-apply">
+          <section className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4">
+            <h2 className="m-0 text-sm font-semibold text-text-primary">Details &amp; Hierarchy</h2>
+            <dl className="m-0 flex flex-col gap-3 text-xs">
+              <div className="flex flex-col gap-1">
+                <dt className="font-medium text-text-muted">Permanent Link</dt>
+                <dd className="m-0 flex items-center gap-2">
                   <a
                     href={buildTicketPath(item.itemKey)}
                     onClick={(e) => handleTicketLinkClick(e, item.itemKey)}
-                    className="ticket-link-pill mono"
+                    data-touch-target="true"
+                    className="inline-flex min-w-0 flex-1 items-center truncate rounded-md border border-border-subtle bg-canvas px-2.5 py-1 font-mono text-xs text-accent no-underline hover:border-border-strong forced-colors:border-[ButtonBorder]"
                   >
                     {buildTicketPath(item.itemKey)}
                   </a>
@@ -1500,25 +1695,28 @@ export function TicketDetailView({
                     size="sm"
                     onClick={() => void handleCopyPermalink(detail)}
                   >
-                    Copy <span className="visually-hidden">permanent link</span>
+                    <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      Copy <span className="sr-only">permanent link</span>
+                    </span>
                   </Button>
                 </dd>
               </div>
 
               {detail.targetRepo ? (
-                <div className="ticket-meta-item">
-                  <dt>Target Repo</dt>
-                  <dd className="inbox-meta">
+                <div className="flex flex-col gap-1">
+                  <dt className="font-medium text-text-muted">Target Repo</dt>
+                  <dd className="m-0 flex flex-wrap items-center gap-1.5">
                     <span
-                      className="pill pill-provider"
+                      className={cx(PILL_BASE, getProviderPillClass(detail.targetRepo.provider))}
                       data-provider={detail.targetRepo.provider}
                     >
                       {formatProviderDisplayName(detail.targetRepo.provider)}
                     </span>
-                    <span className="mono">
+                    <span className="font-mono text-text-primary">
                       {detail.targetRepo.owner}/{detail.targetRepo.repo}
                     </span>
-                    <span className="pill pill-neutral mono">
+                    <span className={cx(PILL_NEUTRAL, "font-mono")}>
                       {detail.targetRepo.defaultBranch}
                     </span>
                   </dd>
@@ -1526,38 +1724,40 @@ export function TicketDetailView({
               ) : null}
 
               {parentItem ? (
-                <div className="ticket-meta-item">
-                  <dt>Parent Ticket</dt>
-                  <dd>
+                <div className="flex flex-col gap-1">
+                  <dt className="font-medium text-text-muted">Parent Ticket</dt>
+                  <dd className="m-0">
                     <a
                       href={buildTicketPath(parentItem.itemKey)}
                       onClick={(e) => handleTicketLinkClick(e, parentItem.itemKey)}
-                      className="ticket-link-pill"
+                      data-touch-target="true"
+                      className="flex flex-wrap items-center gap-1.5 rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-text-primary no-underline hover:border-border-strong forced-colors:border-[ButtonBorder]"
                     >
-                      <span className="mono">{parentItem.itemKey}</span>
-                      <span>{parentItem.title}</span>
+                      <span className="font-mono font-semibold">{parentItem.itemKey}</span>
+                      <span className="min-w-0 flex-1 truncate">{parentItem.title}</span>
                       <StatusBadge status={parentItem.status} />
                     </a>
                   </dd>
                 </div>
               ) : null}
 
-              <div className="ticket-meta-item">
-                <dt>Sub-items ({detail.children.length})</dt>
-                <dd>
+              <div className="flex flex-col gap-1">
+                <dt className="font-medium text-text-muted">Sub-items ({detail.children.length})</dt>
+                <dd className="m-0">
                   {detail.children.length === 0 ? (
-                    <span className="field-hint">No sub-items</span>
+                    <span className="text-text-muted">No sub-items</span>
                   ) : (
-                    <ul className="ticket-rel-list">
+                    <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
                       {detail.children.map((child) => (
                         <li key={child.id}>
                           <a
                             href={buildTicketPath(child.itemKey)}
                             onClick={(e) => handleTicketLinkClick(e, child.itemKey)}
-                            className="ticket-link-pill"
+                            data-touch-target="true"
+                            className="flex flex-wrap items-center gap-1.5 rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-text-primary no-underline hover:border-border-strong forced-colors:border-[ButtonBorder]"
                           >
-                            <span className="mono">{child.itemKey}</span>
-                            <span>{child.title}</span>
+                            <span className="font-mono font-semibold">{child.itemKey}</span>
+                            <span className="min-w-0 flex-1 truncate">{child.title}</span>
                             <StatusBadge status={child.status} />
                           </a>
                         </li>
@@ -1567,35 +1767,35 @@ export function TicketDetailView({
                 </dd>
               </div>
 
-              <div className="ticket-meta-item">
-                <dt>Creator</dt>
-                <dd className="mono">{item.createdBy}</dd>
+              <div className="flex flex-col gap-0.5">
+                <dt className="font-medium text-text-muted">Creator</dt>
+                <dd className="m-0 font-mono text-text-primary">{item.createdBy}</dd>
               </div>
 
-              <div className="ticket-meta-item">
-                <dt>Created</dt>
-                <dd>
+              <div className="flex flex-col gap-0.5">
+                <dt className="font-medium text-text-muted">Created</dt>
+                <dd className="m-0 text-text-secondary">
                   <Timestamp iso={item.createdAt} />
                 </dd>
               </div>
 
-              <div className="ticket-meta-item">
-                <dt>Updated</dt>
-                <dd>
+              <div className="flex flex-col gap-0.5">
+                <dt className="font-medium text-text-muted">Updated</dt>
+                <dd className="m-0 text-text-secondary">
                   <Timestamp iso={item.updatedAt} />
                 </dd>
               </div>
 
-              <div className="ticket-meta-item">
-                <dt>Internal ID</dt>
-                <dd className="mono">{item.id}</dd>
+              <div className="flex flex-col gap-0.5">
+                <dt className="font-medium text-text-muted">Internal ID</dt>
+                <dd className="m-0 break-all font-mono text-text-secondary">{item.id}</dd>
               </div>
             </dl>
           </section>
 
-          <section className="ticket-card">
-            <h2>Budget Utilization</h2>
-            <div className="ticket-triage-stack">
+          <section className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4">
+            <h2 className="m-0 text-sm font-semibold text-text-primary">Budget Utilization</h2>
+            <div className="flex flex-col gap-3">
               <BudgetMeter
                 label="Attempts"
                 used={item.attemptsUsed}
@@ -1623,24 +1823,25 @@ export function TicketDetailView({
             </div>
           </section>
 
-          <section className="ticket-card">
-            <h2>Dependencies</h2>
-            <div className="ticket-triage-stack">
-              <div>
-                <div className="field-hint">Blocked By</div>
+          <section className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4">
+            <h2 className="m-0 text-sm font-semibold text-text-primary">Dependencies</h2>
+            <div className="flex flex-col gap-3">
+              <div className="flex flex-col gap-1.5">
+                <div className="text-xs font-medium text-text-muted">Blocked By</div>
                 {detail.blockers.length === 0 ? (
-                  <p className="field-hint">No blockers</p>
+                  <p className="m-0 text-xs text-text-muted">No blockers</p>
                 ) : (
-                  <ul className="ticket-rel-list">
+                  <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
                     {detail.blockers.map((blocker) => (
                       <li key={blocker.id}>
                         <a
                           href={buildTicketPath(blocker.itemKey)}
                           onClick={(e) => handleTicketLinkClick(e, blocker.itemKey)}
-                          className="ticket-link-pill"
+                          data-touch-target="true"
+                          className="flex flex-wrap items-center gap-1.5 rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary no-underline hover:border-border-strong forced-colors:border-[ButtonBorder]"
                         >
-                          <span className="mono">{blocker.itemKey}</span>
-                          <span>{blocker.title}</span>
+                          <span className="font-mono font-semibold">{blocker.itemKey}</span>
+                          <span className="min-w-0 flex-1 truncate">{blocker.title}</span>
                           <StatusBadge status={blocker.status} />
                         </a>
                       </li>
@@ -1649,21 +1850,22 @@ export function TicketDetailView({
                 )}
               </div>
 
-              <div>
-                <div className="field-hint">Unlocks</div>
+              <div className="flex flex-col gap-1.5">
+                <div className="text-xs font-medium text-text-muted">Unlocks</div>
                 {detail.blockedItems.length === 0 ? (
-                  <p className="field-hint">No downstream items</p>
+                  <p className="m-0 text-xs text-text-muted">No downstream items</p>
                 ) : (
-                  <ul className="ticket-rel-list">
+                  <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
                     {detail.blockedItems.map((dep) => (
                       <li key={dep.id}>
                         <a
                           href={buildTicketPath(dep.itemKey)}
                           onClick={(e) => handleTicketLinkClick(e, dep.itemKey)}
-                          className="ticket-link-pill"
+                          data-touch-target="true"
+                          className="flex flex-wrap items-center gap-1.5 rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary no-underline hover:border-border-strong forced-colors:border-[ButtonBorder]"
                         >
-                          <span className="mono">{dep.itemKey}</span>
-                          <span>{dep.title}</span>
+                          <span className="font-mono font-semibold">{dep.itemKey}</span>
+                          <span className="min-w-0 flex-1 truncate">{dep.title}</span>
                           <StatusBadge status={dep.status} />
                         </a>
                       </li>
@@ -1674,9 +1876,7 @@ export function TicketDetailView({
             </div>
           </section>
 
-          <div className="ticket-card">
-            <StatechartInspector detail={detail} />
-          </div>
+          <StatechartInspector detail={detail} />
         </aside>
       </div>
     </div>

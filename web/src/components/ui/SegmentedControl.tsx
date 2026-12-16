@@ -38,15 +38,18 @@ export function SegmentedControl<T extends string>({
         }
       }}
       disabled={disabled}
-      className={cx("theme-toggle", className)}
+      className={cx(
+        "relative isolate inline-flex items-stretch gap-0.5 rounded-md border border-border-subtle bg-surface-muted p-0.5",
+        className
+      )}
     >
-      <SegmentedControlIndicator className="theme-toggle-indicator" />
+      <SegmentedControlIndicator className="pointer-events-none absolute top-[var(--segmented-control-indicator-top)] left-[var(--segmented-control-indicator-left)] z-0 h-[var(--segmented-control-indicator-height)] w-[var(--segmented-control-indicator-width)] rounded-[5px] border border-border-subtle bg-surface shadow-2xs transition-[left,top,width,height] duration-150 ease-out data-[activation-direction=none]:transition-none" />
       {options.map((option) => (
         <SegmentedControlItem
           key={option.value}
           value={option.value}
           disabled={option.disabled}
-          className="theme-toggle-item"
+          className="relative z-1 inline-flex min-h-7 cursor-pointer items-center justify-center rounded-[5px] border-0 bg-transparent px-2.5 py-1 text-xs font-medium whitespace-nowrap text-text-secondary select-none transition-colors hover:not-data-[disabled]:text-text-primary data-[checked]:font-semibold data-[checked]:text-text-primary data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 forced-colors:data-[checked]:outline-2 forced-colors:data-[checked]:-outline-offset-2 forced-colors:data-[checked]:outline-[Highlight]"
         >
           {option.label}
         </SegmentedControlItem>

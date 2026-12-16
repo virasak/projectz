@@ -1,3 +1,4 @@
+import { AlertCircle, Plus, Trash2 } from "lucide-react";
 import { useId, useMemo, useState, type FormEvent, type KeyboardEvent } from "react";
 import {
   addDependency,
@@ -6,8 +7,9 @@ import {
   type ProjectDag,
   type WorkItemStatus,
 } from "../api";
-import { formatStatusLabel, StatusBadge } from "../components/StatusBadge";
+import { BANNER_TONE_CLASSES, formatStatusLabel, PILL_NEUTRAL, StatusBadge } from "../components/StatusBadge";
 import { Button } from "../components/ui/Button";
+import { cx } from "../components/ui/classes";
 import { Field, FieldLabel } from "../components/ui/Field";
 import { Select } from "../components/ui/Select";
 import { toast } from "../components/ui/Toast";
@@ -284,22 +286,28 @@ export function DagView({ dag, onSelectWorkItem, onMutated }: DagViewProps) {
     .filter((key): key is string => key !== undefined);
 
   return (
-    <section aria-labelledby="dag-heading">
-      <div className="page-header">
+    <section aria-labelledby="dag-heading" className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 id="dag-heading">Dependency DAG</h1>
-          <p className="page-subtitle">
-            {dag.nodes.length} items · {dag.edges.length} edges · Critical path:{" "}
-            <span className="mono">
+          <h1
+            id="dag-heading"
+            className="m-0 text-xl font-semibold tracking-tight text-text-primary"
+          >
+            Dependency DAG
+          </h1>
+          <p className="mt-0.5 mb-0 text-xs text-text-secondary">
+            <span className="tabular-nums">{dag.nodes.length}</span> items ·{" "}
+            <span className="tabular-nums">{dag.edges.length}</span> edges · Critical path:{" "}
+            <span className="font-mono text-text-primary">
               {criticalKeys.length > 0 ? criticalKeys.join(" -> ") : "None"}
             </span>
           </p>
         </div>
       </div>
 
-      <div className="dag-svg-wrap">
+      <div className="overflow-x-auto rounded-xl border border-border-subtle bg-surface p-3 shadow-2xs">
         <svg
-          className="dag-svg"
+          className="block max-w-none font-sans"
           role="img"
           width={layout.width}
           height={layout.height}
@@ -374,7 +382,7 @@ export function DagView({ dag, onSelectWorkItem, onMutated }: DagViewProps) {
               /* biome-ignore lint/a11y/useSemanticElements: SVG node group requires role="button" */
               <g
                 key={entry.node.id}
-                className="dag-node"
+                className="cursor-pointer focus:outline-none [&:hover_rect:first-child]:stroke-accent [&:focus-visible_rect:first-child]:stroke-accent"
                 role="button"
                 tabIndex={0}
                 aria-label={`${entry.node.itemKey}: ${entry.node.title}, ${statusText}, unlocks ${entry.unlocks} items`}
@@ -425,7 +433,7 @@ export function DagView({ dag, onSelectWorkItem, onMutated }: DagViewProps) {
                   fontSize="10"
                   fontWeight="700"
                   textAnchor="middle"
-                  fill={palette.stroke}
+                  fill={palette.badgeFill}
                 >
                   Unlocks {entry.unlocks}
                 </text>
@@ -443,7 +451,7 @@ export function DagView({ dag, onSelectWorkItem, onMutated }: DagViewProps) {
                   y={entry.y + 66}
                   fontSize="11"
                   fontWeight="600"
-                  fill={palette.stroke}
+                  fill={palette.badgeFill}
                 >
                   {statusText}
                   {entry.isCritical ? " · Critical Path" : ""}
@@ -454,15 +462,26 @@ export function DagView({ dag, onSelectWorkItem, onMutated }: DagViewProps) {
         </svg>
       </div>
 
-      <div className="section-card">
-        <h2>Manage Dependencies</h2>
+      <div className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4">
+        <h2 className="m-0 text-sm font-semibold text-text-primary">Manage Dependencies</h2>
         {error ? (
-          <div className="status-banner" data-tone="error" role="alert">
+          <div
+            className={cx(
+              "flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium",
+              BANNER_TONE_CLASSES.error
+            )}
+            data-tone="error"
+            role="alert"
+          >
+            <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
             <span>{error}</span>
           </div>
         ) : null}
-        <form className="dag-edge-controls" onSubmit={handleAddEdge}>
-          <Field className="field-stack">
+        <form
+          className="grid grid-cols-1 items-end gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"
+          onSubmit={handleAddEdge}
+        >
+          <Field>
             <FieldLabel>Blocker (must finish first)</FieldLabel>
             <Select
               value={blockerId || null}
@@ -471,7 +490,7 @@ export function DagView({ dag, onSelectWorkItem, onMutated }: DagViewProps) {
               placeholder="Select blocker…"
             />
           </Field>
-          <Field className="field-stack">
+          <Field>
             <FieldLabel>Blocked Item</FieldLabel>
             <Select
               value={blockedId || null}
@@ -481,7 +500,8 @@ export function DagView({ dag, onSelectWorkItem, onMutated }: DagViewProps) {
             />
           </Field>
           <Button type="submit" variant="primary" disabled={busy}>
-            Add Dependency
+            <Plus className="size-4 shrink-0" aria-hidden="true" />
+            <span>Add Dependency</span>
           </Button>
         </form>
       </div>
@@ -489,62 +509,92 @@ export function DagView({ dag, onSelectWorkItem, onMutated }: DagViewProps) {
       <section
         tabIndex={0}
         aria-labelledby={tableCaptionId}
-        className="table-wrapper"
+        className="overflow-x-auto rounded-xl border border-border-subtle bg-surface"
       >
-        <table className="dag-table">
-          <caption id={tableCaptionId}>
+        <table className="w-full border-collapse text-left text-sm">
+          <caption
+            id={tableCaptionId}
+            className="border-b border-border-subtle bg-surface-muted/40 px-4 py-2.5 text-left text-xs font-semibold text-text-secondary"
+          >
             Topological dependency table ({sortedNodes.length} items)
           </caption>
           <thead>
-            <tr>
-              <th scope="col">Item</th>
-              <th scope="col">Layer</th>
-              <th scope="col">Status</th>
-              <th scope="col">Critical Path</th>
-              <th scope="col">Unlocks</th>
-              <th scope="col">Blockers</th>
+            <tr className="border-b border-border-subtle bg-surface-muted/60 text-xs font-semibold text-text-secondary">
+              <th scope="col" className="px-3.5 py-2.5">
+                Item
+              </th>
+              <th scope="col" className="px-3.5 py-2.5">
+                Layer
+              </th>
+              <th scope="col" className="px-3.5 py-2.5">
+                Status
+              </th>
+              <th scope="col" className="px-3.5 py-2.5">
+                Critical Path
+              </th>
+              <th scope="col" className="px-3.5 py-2.5">
+                Unlocks
+              </th>
+              <th scope="col" className="px-3.5 py-2.5">
+                Blockers
+              </th>
             </tr>
           </thead>
-          <tbody>
+          <tbody className="divide-y divide-border-subtle">
             {sortedNodes.map((node) => {
               const blockers = blockersByNode.get(node.id) ?? [];
               const layer = dag.metrics.layers[node.id] ?? 0;
               const unlocks = dag.metrics.unlockImpact[node.id] ?? 0;
               const isCritical = criticalSet.has(node.id);
               return (
-                <tr key={node.id}>
-                  <th scope="row">
+                <tr key={node.id} className="transition-colors hover:bg-surface-muted/40">
+                  <th scope="row" className="px-3.5 py-2.5 font-normal">
                     <button
                       type="button"
-                      className="card-trigger"
+                      className="cursor-pointer border-0 bg-transparent p-0 text-left text-sm font-medium text-text-primary hover:text-accent hover:underline"
                       onClick={() => onSelectWorkItem(node.id)}
                     >
-                      <span className="mono">{node.itemKey}</span> — {node.title}
+                      <span className="font-mono text-xs text-text-secondary">
+                        {node.itemKey}
+                      </span>{" "}
+                      — {node.title}
                     </button>
                   </th>
-                  <td className="mono tabular">L{layer}</td>
-                  <td>
+                  <td className="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                    L{layer}
+                  </td>
+                  <td className="px-3.5 py-2.5 whitespace-nowrap">
                     <StatusBadge status={node.status} />
                   </td>
-                  <td>{isCritical ? "Yes" : "No"}</td>
-                  <td className="mono tabular">{unlocks}</td>
-                  <td>
-                    {blockers.length === 0 ? (
-                      <span className="field-hint">None</span>
+                  <td className="px-3.5 py-2.5 text-xs">
+                    {isCritical ? (
+                      <span className="font-semibold text-accent">Yes</span>
                     ) : (
-                      <ul className="inline-list">
+                      <span className="text-text-muted">No</span>
+                    )}
+                  </td>
+                  <td className="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-primary">
+                    {unlocks}
+                  </td>
+                  <td className="px-3.5 py-2.5">
+                    {blockers.length === 0 ? (
+                      <span className="text-xs text-text-muted">None</span>
+                    ) : (
+                      <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0">
                         {blockers.map((blocker) => (
-                          <li key={blocker.id} className="inbox-meta">
-                            <span className="pill pill-neutral mono">
+                          <li key={blocker.id} className="flex items-center gap-1.5">
+                            <span className={cx(PILL_NEUTRAL, "font-mono")}>
                               {blocker.itemKey}
                             </span>
                             <Button
                               size="sm"
+                              variant="ghost"
                               disabled={busy}
                               aria-label={`Remove blocker ${blocker.itemKey} from ${node.itemKey}`}
                               onClick={() => handleRemoveEdge(node.id, blocker.id)}
                             >
-                              Remove
+                              <Trash2 className="size-3" aria-hidden="true" />
+                              <span>Remove</span>
                             </Button>
                           </li>
                         ))}

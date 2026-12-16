@@ -10,8 +10,12 @@ import {
 import { Input } from "@ui-sdk/react/input";
 import { Label as SdkLabel } from "@ui-sdk/react/label";
 import { Textarea } from "@ui-sdk/react/textarea";
+import { Check } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 import { cx } from "./classes";
+
+export const INPUT_BASE_CLASS =
+  "w-full min-h-9 rounded-md border border-border-subtle bg-surface px-3 py-1.5 text-sm text-text-primary placeholder:text-text-muted shadow-2xs transition-colors focus:border-accent focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring disabled:opacity-60 disabled:bg-surface-muted aria-invalid:border-status-quarantine-fg data-[invalid]:border-status-quarantine-fg";
 
 function combineClassName<State>(
   base: string,
@@ -23,21 +27,15 @@ function combineClassName<State>(
   return cx(base, className);
 }
 
-export function Field({
-  className,
-  ...props
-}: ComponentProps<typeof SdkField>) {
-  return <SdkField {...props} className={combineClassName("field-stack", className)} />;
+export function Field({ className, ...props }: ComponentProps<typeof SdkField>) {
+  return <SdkField {...props} className={combineClassName("flex min-w-0 flex-col gap-1.5", className)} />;
 }
 
-export function FieldLabel({
-  className,
-  ...props
-}: ComponentProps<typeof SdkFieldLabel>) {
+export function FieldLabel({ className, ...props }: ComponentProps<typeof SdkFieldLabel>) {
   return (
     <SdkFieldLabel
       {...props}
-      className={combineClassName("ui-field-label", className)}
+      className={combineClassName("text-xs font-medium text-text-secondary", className)}
     />
   );
 }
@@ -49,83 +47,60 @@ export function FieldDescription({
   return (
     <SdkFieldDescription
       {...props}
-      className={combineClassName("field-hint", className)}
+      className={combineClassName("text-xs leading-relaxed text-text-muted", className)}
     />
   );
 }
 
-export function FieldError({
-  className,
-  ...props
-}: ComponentProps<typeof SdkFieldError>) {
+export function FieldError({ className, ...props }: ComponentProps<typeof SdkFieldError>) {
   return (
     <SdkFieldError
       {...props}
-      className={combineClassName("field-error", className)}
+      className={combineClassName("text-xs font-medium text-status-quarantine-fg", className)}
     />
   );
 }
 
-export function FieldSet({
-  className,
-  ...props
-}: ComponentProps<typeof SdkFieldSet>) {
+export function FieldSet({ className, ...props }: ComponentProps<typeof SdkFieldSet>) {
   return (
     <SdkFieldSet
       {...props}
-      className={combineClassName("field-stack", className)}
+      className={combineClassName("m-0 flex min-w-0 flex-col gap-2 border-0 p-0", className)}
     />
   );
 }
 
-export function FieldLegend({
-  className,
-  ...props
-}: ComponentProps<typeof SdkFieldLegend>) {
+export function FieldLegend({ className, ...props }: ComponentProps<typeof SdkFieldLegend>) {
   return (
     <SdkFieldLegend
       {...props}
-      className={combineClassName("ui-field-legend", className)}
+      className={combineClassName("p-0 text-xs font-semibold text-text-primary", className)}
     />
   );
 }
 
-export function Label({
-  className,
-  ...props
-}: ComponentProps<typeof SdkLabel>) {
-  return <SdkLabel {...props} className={combineClassName("ui-label", className)} />;
-}
-
-export function TextInput({
-  className,
-  ...props
-}: ComponentProps<typeof Input>) {
-  return <Input {...props} className={combineClassName("ui-input", className)} />;
-}
-
-export function TextArea({
-  className,
-  ...props
-}: ComponentProps<typeof Textarea>) {
-  return <Textarea {...props} className={combineClassName("ui-textarea", className)} />;
-}
-
-function CheckboxCheckIcon() {
+export function Label({ className, ...props }: ComponentProps<typeof SdkLabel>) {
   return (
-    <svg
-      viewBox="0 0 14 14"
-      width="11"
-      height="11"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2.2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M2.5 7.5l3 3 6-6.5" />
-    </svg>
+    <SdkLabel
+      {...props}
+      className={combineClassName("text-xs font-medium text-text-secondary", className)}
+    />
+  );
+}
+
+export function TextInput({ className, ...props }: ComponentProps<typeof Input>) {
+  return <Input {...props} className={combineClassName(INPUT_BASE_CLASS, className)} />;
+}
+
+export function TextArea({ className, ...props }: ComponentProps<typeof Textarea>) {
+  return (
+    <Textarea
+      {...props}
+      className={combineClassName(
+        cx(INPUT_BASE_CLASS, "min-h-24 py-2 font-mono text-[13px] leading-relaxed"),
+        className
+      )}
+    />
   );
 }
 
@@ -151,7 +126,13 @@ export function CheckboxRow({
   children,
 }: CheckboxRowProps) {
   return (
-    <SdkLabel className={cx("checkbox-row", className)}>
+    <SdkLabel
+      className={cx(
+        "inline-flex min-h-8 cursor-pointer items-center gap-2.5 text-sm text-text-primary select-none",
+        disabled && "cursor-not-allowed opacity-60",
+        className
+      )}
+    >
       <Checkbox
         id={id}
         name={name}
@@ -159,13 +140,13 @@ export function CheckboxRow({
         checked={checked}
         onCheckedChange={(next) => onCheckedChange(next === true)}
         disabled={disabled}
-        className="ui-checkbox"
+        className="inline-flex size-4 shrink-0 items-center justify-center rounded border border-border-strong bg-surface text-white transition-colors data-[checked]:border-accent-solid data-[checked]:bg-accent-solid data-[disabled]:cursor-not-allowed data-[disabled]:opacity-55 forced-colors:data-[checked]:border-[Highlight] forced-colors:data-[checked]:bg-[Highlight] forced-colors:data-[checked]:text-[HighlightText]"
       >
-        <CheckboxIndicator className="ui-checkbox-indicator">
-          <CheckboxCheckIcon />
+        <CheckboxIndicator className="inline-flex items-center justify-center">
+          <Check className="size-3 stroke-[2.5]" aria-hidden="true" />
         </CheckboxIndicator>
       </Checkbox>
-      <span className="checkbox-row-label">{children}</span>
+      <span className="min-w-0 leading-snug">{children}</span>
     </SdkLabel>
   );
 }

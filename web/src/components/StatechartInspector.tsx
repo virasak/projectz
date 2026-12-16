@@ -1,3 +1,4 @@
+import { CheckCircle2, Lock } from "lucide-react";
 import {
   createSnapshotFromWorkItem,
   getAvailableEventSummaries,
@@ -7,7 +8,8 @@ import {
   type BudgetHealthStatus,
 } from "../../../src/domain/state-machine";
 import type { WorkItemDetail } from "../api";
-import { StatusBadge } from "./StatusBadge";
+import { PILL_BASE, PILL_LANE, PILL_NEUTRAL, StatusBadge } from "./StatusBadge";
+import { cx } from "./ui/classes";
 
 interface StatechartInspectorProps {
   detail: WorkItemDetail;
@@ -18,6 +20,13 @@ const BUDGET_HEALTH_LABELS: Record<BudgetHealthStatus, string> = {
   warning: "Budget Warning",
   breached: "Budget Breached",
   final: "Terminal",
+};
+
+const BUDGET_HEALTH_CLASSES: Record<BudgetHealthStatus, string> = {
+  within_budget: "bg-status-done-bg text-status-done-fg",
+  warning: "bg-status-approval-bg text-status-approval-fg",
+  breached: "bg-status-quarantine-bg text-status-quarantine-fg",
+  final: "bg-status-muted-bg text-status-muted-fg",
 };
 
 export function StatechartInspector({ detail }: StatechartInspectorProps) {
@@ -53,65 +62,92 @@ export function StatechartInspector({ detail }: StatechartInspectorProps) {
   });
 
   return (
-    <section className="dialog-section statechart-inspector">
-      <h2>Statechart Inspector</h2>
+    <section className="flex flex-col gap-3 rounded-lg border border-border-subtle bg-surface p-4">
+      <h2 className="m-0 text-sm font-semibold text-text-primary">Statechart Inspector</h2>
 
-      <div className="statechart-grid">
-        <div className="statechart-card">
-          <div className="field-hint">Active State Path</div>
-          <div className="inbox-meta">
-            <code className="pill pill-neutral mono">{lifecyclePath}</code>
-            <span className="pill statechart-health" data-health={budgetHealth}>
+      <div className="grid grid-cols-1 gap-3">
+        <div className="flex min-w-0 flex-col gap-2 rounded-md border border-border-subtle bg-canvas p-3">
+          <div className="text-xs font-medium text-text-muted">Active State Path</div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <code className={cx(PILL_NEUTRAL, "max-w-full break-all font-mono")}>
+              {lifecyclePath}
+            </code>
+            <span
+              className={cx(PILL_BASE, BUDGET_HEALTH_CLASSES[budgetHealth])}
+              data-health={budgetHealth}
+            >
               {BUDGET_HEALTH_LABELS[budgetHealth]}
             </span>
           </div>
-          <p className="statechart-description">{meta.description}</p>
+          <p className="m-0 text-xs leading-relaxed text-text-secondary">{meta.description}</p>
         </div>
 
-        <div className="statechart-card">
-          <div className="field-hint">Active Tags</div>
+        <div className="flex min-w-0 flex-col gap-2 rounded-md border border-border-subtle bg-canvas p-3">
+          <div className="text-xs font-medium text-text-muted">Active Tags</div>
           {tags.length > 0 ? (
-            <div className="work-card-badges">
+            <div className="flex flex-wrap gap-1.5">
               {tags.map((tag) => (
-                <span key={tag} className="pill pill-lane mono">
+                <span key={tag} className={cx(PILL_LANE, "font-mono")}>
                   {tag}
                 </span>
               ))}
             </div>
           ) : (
-            <p className="field-hint">No active tags</p>
+            <p className="m-0 text-xs text-text-muted">No active tags</p>
           )}
         </div>
       </div>
 
-      <div className="statechart-transitions-wrap">
-        <div className="field-hint">Next Transitions ({summaries.length})</div>
+      <div className="flex flex-col gap-2">
+        <div className="text-xs font-medium text-text-muted">
+          Next Transitions ({summaries.length})
+        </div>
         {summaries.length === 0 ? (
-          <p className="field-hint">Terminal state — no further transitions available.</p>
+          <p className="m-0 text-xs text-text-muted">
+            Terminal state — no further transitions available.
+          </p>
         ) : (
-          <ul className="statechart-transitions">
+          <ul className="m-0 flex list-none flex-col gap-2 p-0">
             {summaries.map((summary) => (
               <li
                 key={summary.eventType}
-                className="statechart-transition-item"
+                className={cx(
+                  "flex flex-col gap-1.5 rounded-md border p-2.5 text-xs transition-colors",
+                  summary.enabled
+                    ? "border-border-subtle bg-canvas"
+                    : "border-border-subtle/70 bg-surface-muted/40 opacity-85"
+                )}
                 data-enabled={String(summary.enabled)}
               >
-                <div className="statechart-transition-head">
-                  <div className="work-card-badges">
-                    <strong>{summary.label}</strong>
-                    <code className="pill pill-neutral mono">{summary.eventType}</code>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <strong className="font-semibold text-text-primary">{summary.label}</strong>
+                    <code className={cx(PILL_NEUTRAL, "font-mono text-[11px]")}>
+                      {summary.eventType}
+                    </code>
                   </div>
                   <span
-                    className="pill statechart-gate"
+                    className={cx(
+                      PILL_BASE,
+                      "text-[11px]",
+                      summary.enabled
+                        ? "bg-status-done-bg text-status-done-fg"
+                        : "bg-status-muted-bg text-status-muted-fg"
+                    )}
                     data-enabled={String(summary.enabled)}
                   >
+                    {summary.enabled ? (
+                      <CheckCircle2 className="size-3" aria-hidden="true" />
+                    ) : (
+                      <Lock className="size-3" aria-hidden="true" />
+                    )}
                     {summary.enabled ? "Enabled" : "Guarded"}
                   </span>
                 </div>
 
                 {summary.targetStatuses.length > 0 ? (
-                  <div className="statechart-targets">
-                    <span className="field-hint">Targets:</span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-text-muted">Targets:</span>
                     {summary.targetStatuses.map((target) => (
                       <StatusBadge key={target} status={target} />
                     ))}
@@ -119,7 +155,7 @@ export function StatechartInspector({ detail }: StatechartInspectorProps) {
                 ) : null}
 
                 {!summary.enabled && summary.reason ? (
-                  <div className="statechart-reason">{summary.reason}</div>
+                  <div className="text-xs text-text-secondary">{summary.reason}</div>
                 ) : null}
               </li>
             ))}

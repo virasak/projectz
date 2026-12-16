@@ -1,3 +1,4 @@
+import { AlertCircle, Info } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import {
   ACTOR_ROLE_METADATA,
@@ -15,7 +16,9 @@ import {
   type CreateActorPayload,
   type UpdateActorPayload,
 } from "../api";
+import { BANNER_TONE_CLASSES } from "./StatusBadge";
 import { Button } from "./ui/Button";
+import { cx } from "./ui/classes";
 import { Dialog, DialogClose } from "./ui/Dialog";
 import {
   CheckboxRow,
@@ -367,14 +370,22 @@ export function ActorTokenDialog({
         </>
       }
     >
-      <form id={formId} className="dialog-form" onSubmit={handleSubmit} noValidate>
+      <form id={formId} className="flex flex-col gap-4" onSubmit={handleSubmit} noValidate>
         {submitError ? (
-          <div className="status-banner" data-tone="error" role="alert">
+          <div
+            className={cx(
+              "flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium",
+              BANNER_TONE_CLASSES.error
+            )}
+            data-tone="error"
+            role="alert"
+          >
+            <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
             <span>{submitError}</span>
           </div>
         ) : null}
 
-        <div className="form-grid">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field name="role">
             <FieldLabel>Role</FieldLabel>
             <Select
@@ -421,7 +432,7 @@ export function ActorTokenDialog({
             spellCheck={false}
             placeholder="Auto-generated ULID if blank (e.g. my-app-reviewer)"
             value={actorId}
-            className="mono"
+            className="font-mono"
             onBlur={() => markTouched("id")}
             onValueChange={(val) => {
               setActorId(val);
@@ -437,7 +448,7 @@ export function ActorTokenDialog({
         </Field>
 
         <FieldSet>
-          <div className="field-label-row">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <FieldLegend>Permission Scopes ({scopes.length} selected)</FieldLegend>
             <Button type="button" size="sm" onClick={handleApplyDefaults}>
               Apply {roleMeta.shortLabel} Defaults
@@ -445,29 +456,48 @@ export function ActorTokenDialog({
           </div>
 
           {hasBuilderAndReviewerOverlap ? (
-            <div className="status-banner" data-tone="info" role="status">
+            <div
+              className={cx(
+                "flex items-start gap-2 rounded-lg border px-3 py-2 text-xs leading-relaxed",
+                BANNER_TONE_CLASSES.info
+              )}
+              data-tone="info"
+              role="status"
+            >
+              <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
               <span>
-                Advisory: non-human actors with both <span className="mono">tasks:claim</span> and{" "}
-                <span className="mono">reviews:write</span> are still blocked from reviewing their
-                own builds by actor separation.
+                Advisory: non-human actors with both <span className="font-mono">tasks:claim</span>{" "}
+                and <span className="font-mono">reviews:write</span> are still blocked from
+                reviewing their own builds by actor separation.
               </span>
             </div>
           ) : null}
 
           {selfLacksActorsWrite ? (
-            <div className="status-banner" data-tone="error" role="alert">
+            <div
+              className={cx(
+                "flex items-start gap-2 rounded-lg border px-3 py-2 text-xs leading-relaxed",
+                BANNER_TONE_CLASSES.error
+              )}
+              data-tone="error"
+              role="alert"
+            >
+              <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
               <span>
-                Your own active actor must keep <span className="mono">actors:write</span> (or{" "}
-                <span className="mono">*</span>) to avoid locking out admin access.
+                Your own active actor must keep <span className="font-mono">actors:write</span> (or{" "}
+                <span className="font-mono">*</span>) to avoid locking out admin access.
               </span>
             </div>
           ) : null}
 
-          <div className="scope-groups-grid">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {SCOPE_GROUPS.map((group) => (
-              <div key={group.id} className="scope-group-card">
-                <div className="scope-group-title">{group.label}</div>
-                <div className="scope-group-options">
+              <div
+                key={group.id}
+                className="flex flex-col gap-2 rounded-lg border border-border-subtle bg-canvas p-3"
+              >
+                <div className="text-xs font-semibold text-text-primary">{group.label}</div>
+                <div className="flex flex-col gap-2">
                   {group.scopes.map((opt) => (
                     <CheckboxRow
                       key={opt.scope}
@@ -475,9 +505,11 @@ export function ActorTokenDialog({
                       checked={scopes.includes(opt.scope)}
                       onCheckedChange={(checked) => handleToggleScope(opt.scope, checked)}
                     >
-                      <span className="scope-option-label">
-                        <span className="mono">{opt.scope}</span>
-                        <span className="field-hint">{opt.description}</span>
+                      <span className="flex flex-col gap-0.5">
+                        <span className="font-mono text-xs font-semibold text-text-primary">
+                          {opt.scope}
+                        </span>
+                        <span className="text-xs text-text-muted">{opt.description}</span>
                       </span>
                     </CheckboxRow>
                   ))}

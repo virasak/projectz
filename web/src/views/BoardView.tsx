@@ -1,4 +1,13 @@
 import {
+  ArrowDown,
+  ArrowRight,
+  ArrowUp,
+  ArrowUpDown,
+  GripVertical,
+  Plus,
+  Search,
+} from "lucide-react";
+import {
   type PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
@@ -17,10 +26,16 @@ import {
   BudgetMeter,
   formatStatusLabel,
   LeaseCountdown,
+  PILL_BASE,
+  PILL_BRIEF,
+  PILL_LANE,
+  PILL_NEUTRAL,
   PriorityBadge,
   StatusBadge,
+  STATUS_PILL_CLASSES,
 } from "../components/StatusBadge";
 import { Button } from "../components/ui/Button";
+import { cx } from "../components/ui/classes";
 import { Dialog, DialogClose } from "../components/ui/Dialog";
 import { Label, TextInput } from "../components/ui/Field";
 import {
@@ -141,21 +156,9 @@ function resolveHitDropTarget(
 
 function GripIcon() {
   return (
-    <svg
-      className="work-card-grip"
-      width="12"
-      height="16"
-      viewBox="0 0 12 16"
-      fill="currentColor"
-      aria-hidden="true"
-    >
-      <circle cx="3.5" cy="3" r="1.25" />
-      <circle cx="8.5" cy="3" r="1.25" />
-      <circle cx="3.5" cy="8" r="1.25" />
-      <circle cx="8.5" cy="8" r="1.25" />
-      <circle cx="3.5" cy="13" r="1.25" />
-      <circle cx="8.5" cy="13" r="1.25" />
-    </svg>
+    <span className="inline-flex shrink-0 text-text-muted" aria-hidden="true">
+      <GripVertical className="size-3.5" />
+    </span>
   );
 }
 
@@ -488,35 +491,45 @@ export function BoardView({
   return (
     <section
       aria-labelledby="board-heading"
-      className={draggedItem ? "board-dragging" : undefined}
+      className={cx("flex flex-col gap-4", draggedItem && "select-none")}
     >
-      <div className="page-header">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 id="board-heading">Execution Board</h1>
-          <p className="page-subtitle">
-            {board.project.key} · {board.project.name} ({board.items.length} work items)
+          <h1
+            id="board-heading"
+            className="m-0 text-xl font-semibold tracking-tight text-text-primary"
+          >
+            Execution Board
+          </h1>
+          <p className="mt-0.5 mb-0 text-xs text-text-secondary">
+            <span className="font-mono">{board.project.key}</span> · {board.project.name} (
+            <span className="tabular-nums">{board.items.length}</span> work items)
           </p>
         </div>
-        <div className="page-header-actions">
+        <div className="flex flex-wrap items-center gap-2">
           <SegmentedControl
             ariaLabel="Board display mode"
             value={viewMode}
             onValueChange={onViewModeChange}
             options={VIEW_MODE_OPTIONS}
-            className="board-view-toggle"
           />
           <Button variant="primary" onClick={onOpenNewItem}>
-            New Work Item
+            <Plus className="size-4 shrink-0" aria-hidden="true" />
+            <span>New Work Item</span>
           </Button>
         </div>
       </div>
 
-      <div className="board-toolbar">
-        <div className="board-toolbar-filters">
-          <search>
-            <Label htmlFor={searchInputId} className="visually-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border-subtle bg-surface px-3 py-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <search className="relative flex items-center">
+            <Label htmlFor={searchInputId} className="sr-only">
               Filter work items
             </Label>
+            <Search
+              className="pointer-events-none absolute left-2.5 size-3.5 text-text-muted"
+              aria-hidden="true"
+            />
             <TextInput
               id={searchInputId}
               type="search"
@@ -526,64 +539,68 @@ export function BoardView({
               autoCorrect="off"
               autoCapitalize="none"
               spellCheck={false}
+              className="w-64 pl-8 sm:w-72"
             />
           </search>
-          <div className="field-inline">
-            <Label htmlFor={laneFilterId} className="visually-hidden">
+          <div className="flex items-center">
+            <Label htmlFor={laneFilterId} className="sr-only">
               Filter by lane
             </Label>
             <Select
               id={laneFilterId}
               ariaLabel="Filter by lane"
-              className="lane-filter-select"
+              className="w-40"
               value={effectiveLane}
               onValueChange={setSelectedLane}
               options={laneOptions}
             />
           </div>
-          <div className="field-inline">
-            <Label htmlFor={statusFilterId} className="visually-hidden">
+          <div className="flex items-center">
+            <Label htmlFor={statusFilterId} className="sr-only">
               Filter by status
             </Label>
             <Select
               id={statusFilterId}
               ariaLabel="Filter by status"
-              className="status-filter-select"
+              className="w-44"
               value={selectedStatus}
               onValueChange={setSelectedStatus}
               options={statusOptions}
             />
           </div>
         </div>
-        <div className="inbox-meta">
-          <span className="pill pill-neutral tabular">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className={cx(PILL_NEUTRAL, "tabular-nums")}>
             Ready: {board.countsByStatus.ready}
           </span>
-          <span className="pill pill-neutral tabular">
+          <span className={cx(PILL_NEUTRAL, "tabular-nums")}>
             Active: {board.countsByStatus.leased + board.countsByStatus.in_progress}
           </span>
           {board.countsByStatus.awaiting_external > 0 ? (
-            <span className="pill pill-status tabular" data-status="awaiting_external">
+            <span
+              className={cx(PILL_BASE, STATUS_PILL_CLASSES.awaiting_external, "tabular-nums")}
+              data-status="awaiting_external"
+            >
               Awaiting External: {board.countsByStatus.awaiting_external}
             </span>
           ) : null}
-          <span className="pill pill-neutral tabular">
+          <span className={cx(PILL_NEUTRAL, "tabular-nums")}>
             Blocked: {board.countsByStatus.blocked}
           </span>
-          <span className="pill pill-neutral tabular">
+          <span className={cx(PILL_NEUTRAL, "tabular-nums")}>
             Done: {board.countsByStatus.done}
           </span>
         </div>
       </div>
 
       {viewMode === "list" ? (
-        <div className="table-wrapper board-list-wrapper">
-          <table className="board-list-table">
-            <caption className="visually-hidden">
+        <div className="overflow-x-auto rounded-xl border border-border-subtle bg-surface">
+          <table className="w-full border-collapse text-left text-sm">
+            <caption className="sr-only">
               Work items list ({sortedListItems.length} of {board.items.length})
             </caption>
             <thead>
-              <tr>
+              <tr className="border-b border-border-subtle bg-surface-muted/60 text-xs font-semibold text-text-secondary">
                 {SORTABLE_COLUMNS.map((col) => {
                   const isSorted = listSort.column === col.id;
                   const ariaSort = isSorted
@@ -592,79 +609,94 @@ export function BoardView({
                       : "descending"
                     : "none";
                   return (
-                    <th key={col.id} scope="col" aria-sort={ariaSort}>
+                    <th key={col.id} scope="col" aria-sort={ariaSort} className="px-3 py-2.5">
                       <button
                         type="button"
-                        className="table-sort-button"
+                        className={cx(
+                          "inline-flex items-center gap-1 bg-transparent p-0 text-xs font-semibold transition-colors hover:text-text-primary",
+                          isSorted ? "text-accent" : "text-text-secondary"
+                        )}
                         data-sorted={String(isSorted)}
                         onClick={() =>
                           setListSort((current) => toggleBoardListSort(current, col.id))
                         }
                       >
                         <span>{col.label}</span>
-                        <span className="table-sort-indicator" aria-hidden="true">
-                          {isSorted ? (listSort.direction === "asc" ? "↑" : "↓") : "↕"}
+                        <span className="inline-flex items-center" aria-hidden="true">
+                          {isSorted ? (
+                            listSort.direction === "asc" ? (
+                              <ArrowUp className="size-3.5" />
+                            ) : (
+                              <ArrowDown className="size-3.5" />
+                            )
+                          ) : (
+                            <ArrowUpDown className="size-3 opacity-60" />
+                          )}
                         </span>
                       </button>
                     </th>
                   );
                 })}
-                <th scope="col">Lease / Agent</th>
-                <th scope="col">Budget</th>
+                <th scope="col" className="px-3 py-2.5">
+                  Lease / Agent
+                </th>
+                <th scope="col" className="px-3 py-2.5">
+                  Budget
+                </th>
               </tr>
             </thead>
-            <tbody>
+            <tbody className="divide-y divide-border-subtle">
               {sortedListItems.length === 0 ? (
-                <tr className="board-list-empty-row">
-                  <td colSpan={8}>No work items match the current filters.</td>
+                <tr>
+                  <td colSpan={8} className="px-4 py-8 text-center text-sm text-text-muted">
+                    No work items match the current filters.
+                  </td>
                 </tr>
               ) : (
                 sortedListItems.map((item) => (
                   <tr
                     key={item.id}
-                    className="board-list-row"
+                    className="transition-colors hover:bg-surface-muted/40"
                     data-status={item.status}
                   >
-                    <th scope="row" className="board-list-key-cell">
+                    <th scope="row" className="px-3 py-2.5 font-normal whitespace-nowrap">
                       <button
                         type="button"
-                        className="board-list-key-trigger"
+                        className="cursor-pointer border-0 bg-transparent p-0 text-left hover:opacity-85"
                         onClick={() => onSelectWorkItem(item.id)}
                       >
-                        <span className="pill pill-neutral mono">{item.itemKey}</span>
+                        <span className={cx(PILL_NEUTRAL, "font-mono")}>{item.itemKey}</span>
                       </button>
                     </th>
-                    <td className="board-list-title-cell">
-                      <div className="board-list-title-wrap">
+                    <td className="min-w-56 px-3 py-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
-                          className="card-trigger board-list-title-trigger"
+                          className="cursor-pointer border-0 bg-transparent p-0 text-left text-sm font-medium text-text-primary hover:text-accent hover:underline"
                           onClick={() => onSelectWorkItem(item.id)}
                         >
                           {item.title}
                         </button>
-                        {item.isBrief ? (
-                          <span className="pill pill-brief">Brief</span>
-                        ) : null}
+                        {item.isBrief ? <span className={PILL_BRIEF}>Brief</span> : null}
                       </div>
                     </td>
-                    <td>
+                    <td className="px-3 py-2.5 whitespace-nowrap">
                       <StatusBadge status={item.status} />
                     </td>
-                    <td>
+                    <td className="px-3 py-2.5 whitespace-nowrap">
                       <PriorityBadge priority={item.priority} />
                     </td>
-                    <td>
+                    <td className="px-3 py-2.5 whitespace-nowrap">
                       {item.lane ? (
-                        <span className="pill pill-lane">{item.lane}</span>
+                        <span className={PILL_LANE}>{item.lane}</span>
                       ) : (
-                        <span className="board-list-muted">—</span>
+                        <span className="text-text-muted">—</span>
                       )}
                     </td>
-                    <td>
-                      <span className="pill pill-neutral">{item.type}</span>
+                    <td className="px-3 py-2.5 whitespace-nowrap">
+                      <span className={PILL_NEUTRAL}>{item.type}</span>
                     </td>
-                    <td className="board-list-lease-cell">
+                    <td className="px-3 py-2.5 whitespace-nowrap">
                       {item.activeLeaseActorId && item.leaseExpiresAt ? (
                         <LeaseCountdown
                           actorId={item.activeLeaseActorId}
@@ -672,11 +704,11 @@ export function BoardView({
                           nowMs={nowMs}
                         />
                       ) : (
-                        <span className="board-list-muted">—</span>
+                        <span className="text-text-muted">—</span>
                       )}
                     </td>
-                    <td className="board-list-budget-cell">
-                      <div className="budget-meters board-list-budget-meters">
+                    <td className="min-w-44 px-3 py-2.5">
+                      <div className="flex flex-col gap-1.5">
                         <BudgetMeter
                           label="Turns"
                           used={item.turnsUsed}
@@ -700,16 +732,20 @@ export function BoardView({
       ) : (
         <>
           {draggedItem ? (
-            <div className="board-drag-hint" role="status" aria-live="polite">
+            <div
+              className="flex items-center gap-2 rounded-lg border border-accent/40 bg-accent-soft px-3.5 py-2 text-xs font-medium text-accent"
+              role="status"
+              aria-live="polite"
+            >
               <span>
-                Moving <strong className="mono">{draggedItem.itemKey}</strong> from{" "}
+                Moving <strong className="font-mono">{draggedItem.itemKey}</strong> from{" "}
                 <strong>{formatStatusLabel(draggedItem.status)}</strong> — drop on a highlighted
                 status target.
               </span>
             </div>
           ) : null}
 
-          <div className="kanban-grid">
+          <div className="grid grid-flow-col auto-cols-[minmax(272px,1fr)] gap-3.5 overflow-x-auto pb-2">
             {KANBAN_COLUMNS.map((column) => {
               const columnItems = sortColumnItems(
                 column.id,
@@ -728,7 +764,16 @@ export function BoardView({
               return (
                 <section
                   key={column.id}
-                  className="kanban-column"
+                  className={cx(
+                    "flex min-h-64 flex-col gap-2.5 rounded-xl border p-2.5 transition-colors",
+                    dropMode === "invalid"
+                      ? "border-border-subtle/50 bg-surface-muted/35 opacity-60"
+                      : isSingleDropOver
+                        ? "border-accent bg-accent-soft/45 ring-2 ring-accent/50"
+                        : dropMode === "single" || dropMode === "multi"
+                          ? "border-accent/45 bg-surface-muted/70"
+                          : "border-border-subtle bg-surface-muted/55"
+                  )}
                   aria-labelledby={`col-${column.id}`}
                   data-column-id={column.id}
                   data-drop-state={dropMode}
@@ -736,23 +781,33 @@ export function BoardView({
                   data-drop-column-id={singleTarget ? column.id : undefined}
                   data-drop-target-status={singleTarget}
                 >
-                  <header className="kanban-column-header">
-                    <h2 id={`col-${column.id}`}>{column.title}</h2>
-                    <span className="pill pill-neutral tabular">{columnItems.length}</span>
+                  <header className="flex items-center justify-between gap-2 px-1 pt-0.5">
+                    <h2
+                      id={`col-${column.id}`}
+                      className="m-0 text-xs font-semibold uppercase tracking-wider text-text-secondary"
+                    >
+                      {column.title}
+                    </h2>
+                    <span className={cx(PILL_NEUTRAL, "tabular-nums")}>{columnItems.length}</span>
                   </header>
 
                   {singleTarget ? (
-                    <div className="kanban-drop-zones">
+                    <div className="flex flex-col gap-1.5">
                       <div
-                        className="kanban-drop-zone"
+                        className={cx(
+                          "flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-dashed px-2.5 py-2 text-xs transition-colors",
+                          isSingleDropOver
+                            ? "border-accent bg-accent-soft text-accent"
+                            : "border-border-strong bg-surface/80 text-text-secondary"
+                        )}
                         data-target-status={singleTarget}
                         data-terminal={String(isTerminalWorkItemStatus(singleTarget))}
                         data-drop-over={String(isSingleDropOver)}
                       >
-                        <span className="kanban-drop-zone-label">Drop to move to</span>
+                        <span className="font-medium">Drop to move to</span>
                         <StatusBadge status={singleTarget} />
                         {isTerminalWorkItemStatus(singleTarget) ? (
-                          <span className="kanban-drop-zone-note">Confirm</span>
+                          <span className="text-[11px] font-medium text-text-muted">Confirm</span>
                         ) : null}
                       </div>
                     </div>
@@ -760,7 +815,7 @@ export function BoardView({
 
                   {dropMode === "multi" ? (
                     <fieldset
-                      className="kanban-drop-zones"
+                      className="m-0 flex flex-col gap-1.5 border-0 p-0"
                       aria-label={`Drop targets in ${column.title}`}
                     >
                       {columnTargets.map((targetStatus) => {
@@ -771,7 +826,12 @@ export function BoardView({
                         return (
                           <section
                             key={targetStatus}
-                            className="kanban-drop-zone"
+                            className={cx(
+                              "flex items-center justify-between gap-2 rounded-lg border border-dashed px-2.5 py-2 text-xs transition-colors",
+                              isZoneOver
+                                ? "border-accent bg-accent-soft ring-2 ring-accent/40"
+                                : "border-border-strong bg-surface/80"
+                            )}
                             aria-label={`Drop to move to ${formatStatusLabel(targetStatus)}`}
                             data-target-status={targetStatus}
                             data-drop-column-id={column.id}
@@ -781,7 +841,9 @@ export function BoardView({
                           >
                             <StatusBadge status={targetStatus} />
                             {isTerminal ? (
-                              <span className="kanban-drop-zone-note">Confirm</span>
+                              <span className="text-[11px] font-medium text-text-muted">
+                                Confirm
+                              </span>
                             ) : null}
                           </section>
                         );
@@ -789,7 +851,7 @@ export function BoardView({
                     </fieldset>
                   ) : null}
 
-                  <ul className="kanban-list">
+                  <ul className="m-0 flex list-none flex-col gap-2 p-0">
                     {columnItems.map((item) => {
                       const itemAllowedTargets = getCardAllowedTargets(
                         item,
@@ -804,7 +866,12 @@ export function BoardView({
                       return (
                         <li
                           key={item.id}
-                          className="work-card"
+                          className={cx(
+                            "flex flex-col gap-2 rounded-lg border border-border-subtle bg-surface p-3 shadow-2xs transition-[border-color,box-shadow,opacity]",
+                            isDraggable && "cursor-grab hover:border-border-strong",
+                            isDragging && "opacity-45 ring-2 ring-accent/40",
+                            isMoving && "opacity-60"
+                          )}
                           data-item-id={item.id}
                           data-item-key={item.itemKey}
                           data-status={item.status}
@@ -816,22 +883,22 @@ export function BoardView({
                             handleCardPointerDown(event, item.id, isDraggable)
                           }
                         >
-                          <div className="work-card-top">
-                            <div className="work-card-key-group">
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <div className="flex items-center gap-1">
                               {showGrip ? <GripIcon /> : null}
-                              <span className="pill pill-neutral mono">{item.itemKey}</span>
+                              <span className={cx(PILL_NEUTRAL, "font-mono")}>{item.itemKey}</span>
                             </div>
-                            <div className="work-card-badges">
-                              {item.lane ? <span className="pill pill-lane">{item.lane}</span> : null}
-                              {item.isBrief ? <span className="pill pill-brief">Brief</span> : null}
+                            <div className="flex flex-wrap items-center gap-1">
+                              {item.lane ? <span className={PILL_LANE}>{item.lane}</span> : null}
+                              {item.isBrief ? <span className={PILL_BRIEF}>Brief</span> : null}
                               <PriorityBadge priority={item.priority} />
-                              <span className="pill pill-neutral">{item.type}</span>
+                              <span className={PILL_NEUTRAL}>{item.type}</span>
                             </div>
                           </div>
 
                           <button
                             type="button"
-                            className="card-trigger"
+                            className="cursor-pointer border-0 bg-transparent p-0 text-left text-sm font-medium leading-snug text-text-primary hover:text-accent hover:underline"
                             onClick={() => {
                               if (suppressClickRef.current) {
                                 suppressClickRef.current = false;
@@ -846,27 +913,27 @@ export function BoardView({
                           <div>
                             <StatusBadge status={item.status} />
                           </div>
-                      <LeaseCountdown
-                        actorId={item.activeLeaseActorId}
-                        expiresAt={item.leaseExpiresAt}
-                        nowMs={nowMs}
-                      />
+                          <LeaseCountdown
+                            actorId={item.activeLeaseActorId}
+                            expiresAt={item.leaseExpiresAt}
+                            nowMs={nowMs}
+                          />
 
-                      <div className="budget-meters">
-                        <BudgetMeter
-                          label="Turns"
-                          used={item.turnsUsed}
-                          max={item.budget.maxAgentTurns}
-                          formatValue={(v) => String(v)}
-                        />
-                        <BudgetMeter
-                          label="Spend"
-                          used={item.costUsdUsed}
-                          max={item.budget.maxCostUsd}
-                          formatValue={(v) => `$${v.toFixed(2)}`}
-                        />
-                      </div>
-                    </li>
+                          <div className="mt-0.5 flex flex-col gap-1.5">
+                            <BudgetMeter
+                              label="Turns"
+                              used={item.turnsUsed}
+                              max={item.budget.maxAgentTurns}
+                              formatValue={(v) => String(v)}
+                            />
+                            <BudgetMeter
+                              label="Spend"
+                              used={item.costUsdUsed}
+                              max={item.budget.maxCostUsd}
+                              formatValue={(v) => `$${v.toFixed(2)}`}
+                            />
+                          </div>
+                        </li>
                       );
                     })}
                   </ul>
@@ -879,15 +946,15 @@ export function BoardView({
 
       {draggedItem && dragState ? (
         <div
-          className="work-card-drag-preview"
+          className="pointer-events-none fixed z-110 flex w-68 flex-col gap-1.5 rounded-lg border border-accent bg-elevated p-3 shadow-2xl"
           style={{ left: dragState.x + 14, top: dragState.y + 14 }}
           aria-hidden="true"
         >
-          <div className="work-card-top">
-            <span className="pill pill-neutral mono">{draggedItem.itemKey}</span>
+          <div className="flex items-center justify-between gap-2">
+            <span className={cx(PILL_NEUTRAL, "font-mono")}>{draggedItem.itemKey}</span>
             <StatusBadge status={draggedItem.status} />
           </div>
-          <div className="work-card-drag-preview-title">{draggedItem.title}</div>
+          <div className="truncate text-sm font-medium text-text-primary">{draggedItem.title}</div>
         </div>
       ) : null}
 
@@ -898,7 +965,7 @@ export function BoardView({
             setPendingTerminalMove(null);
           }
         }}
-        className="terminal-confirm-dialog"
+        className="max-w-lg"
         title={
           pendingTerminalMove
             ? `Move ${pendingTerminalMove.item.itemKey} to ${formatStatusLabel(pendingTerminalMove.toStatus)}?`
@@ -931,14 +998,14 @@ export function BoardView({
         }
       >
         {pendingTerminalMove ? (
-          <div className="dialog-section">
-            <p>
-              <strong className="mono">{pendingTerminalMove.item.itemKey}</strong> ·{" "}
+          <div className="flex flex-col gap-3">
+            <p className="m-0 text-sm text-text-primary">
+              <strong className="font-mono">{pendingTerminalMove.item.itemKey}</strong> ·{" "}
               {pendingTerminalMove.item.title}
             </p>
-            <div className="terminal-transition-preview">
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border-subtle bg-canvas p-3">
               <StatusBadge status={pendingTerminalMove.item.status} />
-              <span aria-hidden="true">→</span>
+              <ArrowRight className="size-4 text-text-muted" aria-hidden="true" />
               <StatusBadge status={pendingTerminalMove.toStatus} />
             </div>
           </div>

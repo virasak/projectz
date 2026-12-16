@@ -1,3 +1,4 @@
+import { AlertCircle } from "lucide-react";
 import { useId, useRef, useState, type FormEvent, type RefObject } from "react";
 import {
   CreateProjectInputSchema,
@@ -6,7 +7,9 @@ import {
   type CreateProjectPayload,
   type ProjectRecord,
 } from "../api";
+import { BANNER_TONE_CLASSES } from "./StatusBadge";
 import { Button } from "./ui/Button";
+import { cx } from "./ui/classes";
 import { Dialog, DialogClose } from "./ui/Dialog";
 import {
   Field,
@@ -311,9 +314,17 @@ export function NewProjectDialog({ open, onClose, onCreated }: NewProjectDialogP
         </>
       }
     >
-      <form id={formId} className="dialog-form" onSubmit={handleSubmit} noValidate>
+      <form id={formId} className="flex flex-col gap-4" onSubmit={handleSubmit} noValidate>
         {submitError ? (
-          <div className="status-banner" data-tone="error" role="alert">
+          <div
+            className={cx(
+              "flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium",
+              BANNER_TONE_CLASSES.error
+            )}
+            data-tone="error"
+            role="alert"
+          >
+            <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
             <span>{submitError}</span>
           </div>
         ) : null}
@@ -398,14 +409,14 @@ export function NewProjectDialog({ open, onClose, onCreated }: NewProjectDialogP
             }}
           />
           <FieldDescription>
-            One glob per line (for example, <span className="mono">src/auth/**</span>) requiring
+            One glob per line (for example, <span className="font-mono">src/auth/**</span>) requiring
             human approval when modified.
           </FieldDescription>
         </Field>
 
         <FieldSet>
           <FieldLegend>Default Work-Item Budget (optional)</FieldLegend>
-          <div className="form-grid">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field name="maxAttempts" invalid={maxAttemptsError ? true : undefined}>
               <FieldLabel>Max Attempts</FieldLabel>
               <TextInput

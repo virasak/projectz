@@ -1,3 +1,4 @@
+import { AlertCircle } from "lucide-react";
 import { useId, useState, type FormEvent } from "react";
 import {
   createWorkItem,
@@ -6,7 +7,9 @@ import {
   type WorkItemRecord,
   type WorkItemType,
 } from "../api";
+import { BANNER_TONE_CLASSES } from "./StatusBadge";
 import { Button } from "./ui/Button";
+import { cx } from "./ui/classes";
 import { Dialog, DialogClose } from "./ui/Dialog";
 import {
   CheckboxRow,
@@ -206,9 +209,17 @@ export function NewWorkItemDialog({
         </>
       }
     >
-      <form id={formId} className="dialog-form" onSubmit={handleSubmit} noValidate>
+      <form id={formId} className="flex flex-col gap-4" onSubmit={handleSubmit} noValidate>
         {submitError ? (
-          <div className="status-banner" data-tone="error" role="alert">
+          <div
+            className={cx(
+              "flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium",
+              BANNER_TONE_CLASSES.error
+            )}
+            data-tone="error"
+            role="alert"
+          >
+            <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
             <span>{submitError}</span>
           </div>
         ) : null}
@@ -230,7 +241,7 @@ export function NewWorkItemDialog({
           ) : null}
         </Field>
 
-        <div className="form-grid">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field name="type">
             <FieldLabel>Type</FieldLabel>
             <Select
@@ -303,7 +314,7 @@ export function NewWorkItemDialog({
           <TextArea value={criteriaText} onValueChange={setCriteriaText} />
         </Field>
 
-        <div className="form-grid">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field name="lane">
             <FieldLabel>Lane (optional)</FieldLabel>
             <TextInput
@@ -355,14 +366,15 @@ export function NewWorkItemDialog({
         {existingItems.length > 0 ? (
           <FieldSet>
             <FieldLegend>Blocked By (optional)</FieldLegend>
-            <div className="checkbox-grid">
+            <div className="grid max-h-44 grid-cols-1 gap-2 overflow-y-auto rounded-lg border border-border-subtle bg-canvas p-3 sm:grid-cols-2">
               {existingItems.map((item) => (
                 <CheckboxRow
                   key={item.id}
                   checked={selectedBlockers.includes(item.id)}
                   onCheckedChange={() => toggleBlocker(item.id)}
                 >
-                  <span className="mono">{item.itemKey}</span> {item.title}
+                  <span className="font-mono text-xs text-text-secondary">{item.itemKey}</span>{" "}
+                  <span>{item.title}</span>
                 </CheckboxRow>
               ))}
             </div>

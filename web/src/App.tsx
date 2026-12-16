@@ -1,9 +1,25 @@
 import { useActorRef, useSelector } from "@xstate/react";
+import {
+  Activity,
+  AlertCircle,
+  CheckCircle2,
+  Cpu,
+  GitBranch,
+  Inbox,
+  Info,
+  LayoutGrid,
+  Plus,
+  Settings,
+  Shield,
+  Sparkles,
+} from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { hasScope, type WorkItemDetail } from "./api";
 import { NewProjectDialog } from "./components/NewProjectDialog";
 import { NewWorkItemDialog } from "./components/NewWorkItemDialog";
+import { BANNER_TONE_CLASSES } from "./components/StatusBadge";
 import { Button } from "./components/ui/Button";
+import { cx } from "./components/ui/classes";
 import { Label } from "./components/ui/Field";
 import {
   SegmentedControl,
@@ -391,22 +407,25 @@ export function App() {
 
   const canReadActors = actor === null || hasScope(actor, "actors:read");
   const navTabs: readonly TabNavItem<ActiveTab>[] = [
-    { value: "board", label: "Board" },
-    { value: "dag", label: "Dependency DAG" },
+    { value: "board", label: "Board", icon: <LayoutGrid className="size-4" /> },
+    { value: "dag", label: "Dependency DAG", icon: <GitBranch className="size-4" /> },
     {
       value: "inbox",
       label: "Approval Inbox",
+      icon: <Inbox className="size-4" />,
       badgeCount: pendingInboxCount,
     },
-    { value: "telemetry", label: "Telemetry" },
-    { value: "settings", label: "Settings" },
+    { value: "telemetry", label: "Telemetry", icon: <Activity className="size-4" /> },
+    { value: "settings", label: "Settings", icon: <Settings className="size-4" /> },
   ];
 
   const renderLoadingPanel = (tab: ActiveTab) =>
     projectLoading ? (
-      <section>
-        <h1>{TAB_TITLES[tab]}</h1>
-        <p>Loading project telemetry and work items…</p>
+      <section className="rounded-xl border border-border-subtle bg-surface p-6">
+        <h1 className="m-0 text-lg font-semibold text-text-primary">{TAB_TITLES[tab]}</h1>
+        <p className="mt-1.5 mb-0 text-sm text-text-secondary">
+          Loading project telemetry and work items…
+        </p>
       </section>
     ) : null;
 
@@ -448,165 +467,218 @@ export function App() {
           navigateToWorkspace({ tab });
         }
       }}
-      className="app-shell"
+      className="flex min-h-dvh flex-col bg-canvas text-text-primary"
     >
-      <a href="#main-content" className="skip-link visually-hidden">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-1000 focus:rounded-md focus:bg-accent-solid focus:px-4 focus:py-2.5 focus:text-sm focus:font-semibold focus:text-accent-contrast focus:no-underline"
+      >
         Skip to main content
       </a>
 
-      <header className="top-header">
-        <div className="header-row">
-          <div className="brand-group">
-            <a
-              href={backHref}
-              className="brand-mark brand-link"
-              onClick={(event) => {
-                if (route.kind === "workspace" || !isPlainLeftClick(event)) {
-                  if (route.kind === "workspace" && isPlainLeftClick(event)) {
-                    event.preventDefault();
-                  }
-                  return;
-                }
-                event.preventDefault();
-                navigateToWorkspace();
-              }}
-            >
-              <span className="brand-dot" aria-hidden="true" />
-              <span>Agent PM Control Plane</span>
-            </a>
-
-            {projects.length > 0 ? (
-              <>
-                <div className="field-inline">
-                  <Label id={projectLabelId} htmlFor={projectSelectId}>
-                    Project
-                  </Label>
-                  <Select
-                    id={projectSelectId}
-                    ariaLabelledBy={projectLabelId}
-                    value={selectedProjectId}
-                    onValueChange={(next) => {
-                      const nextId = next || null;
-                      actorRef.send({ type: "SELECT_PROJECT", projectId: nextId });
-                      if (route.kind !== "workspace") {
-                        const nextProj = projects.find((p) => p.id === nextId);
-                        navigateToWorkspace({
-                          projectKey: nextProj?.key ?? nextId,
-                          tab: activeTab,
-                        });
-                      }
-                    }}
-                    options={projectOptions}
-                    placeholder="Select project…"
-                    className="project-select"
-                  />
-                </div>
-                {canCreateProject ? (
-                  <Button
-                    size="sm"
-                    onClick={() => actorRef.send({ type: "SET_NEW_PROJECT_DIALOG", open: true })}
-                  >
-                    New Project
-                  </Button>
-                ) : null}
-              </>
-            ) : null}
-          </div>
-
-          <div className="header-controls">
-            {canReadActors ? (
+      <header className="sticky top-0 z-40 border-b border-border-subtle bg-surface/90 backdrop-blur-md">
+        <div className="mx-auto flex w-full max-w-[1680px] flex-col gap-2.5 px-4 pt-3 pb-2 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <a
-                href={buildAdminPath()}
-                className="global-nav-link"
-                aria-current={route.kind === "admin" ? "page" : undefined}
+                href={backHref}
+                className="inline-flex items-center gap-2 text-sm font-semibold tracking-tight text-text-primary no-underline hover:text-accent"
                 onClick={(event) => {
-                  if (!isPlainLeftClick(event)) {
+                  if (route.kind === "workspace" || !isPlainLeftClick(event)) {
+                    if (route.kind === "workspace" && isPlainLeftClick(event)) {
+                      event.preventDefault();
+                    }
                     return;
                   }
                   event.preventDefault();
-                  navigateToAdmin();
+                  navigateToWorkspace();
                 }}
               >
-                Admin
+                <span
+                  className="inline-flex size-2.5 rounded-full bg-accent-solid ring-4 ring-accent-soft"
+                  aria-hidden="true"
+                />
+                <span>Agent PM Control Plane</span>
               </a>
-            ) : null}
 
-            {devMode ? (
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={seeding}
-                onClick={() => actorRef.send({ type: "SEED_DEMO" })}
+              {projects.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-2">
+                    <Label id={projectLabelId} htmlFor={projectSelectId} className="sr-only sm:not-sr-only">
+                      Project
+                    </Label>
+                    <Select
+                      id={projectSelectId}
+                      ariaLabelledBy={projectLabelId}
+                      value={selectedProjectId}
+                      onValueChange={(next) => {
+                        const nextId = next || null;
+                        actorRef.send({ type: "SELECT_PROJECT", projectId: nextId });
+                        if (route.kind !== "workspace") {
+                          const nextProj = projects.find((p) => p.id === nextId);
+                          navigateToWorkspace({
+                            projectKey: nextProj?.key ?? nextId,
+                            tab: activeTab,
+                          });
+                        }
+                      }}
+                      options={projectOptions}
+                      placeholder="Select project…"
+                      className="w-56 sm:w-64"
+                    />
+                  </div>
+                  {canCreateProject ? (
+                    <Button
+                      size="sm"
+                      onClick={() => actorRef.send({ type: "SET_NEW_PROJECT_DIALOG", open: true })}
+                    >
+                      <Plus className="size-3.5 shrink-0" aria-hidden="true" />
+                      <span>New Project</span>
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {canReadActors ? (
+                <a
+                  href={buildAdminPath()}
+                  data-touch-target="true"
+                  className={cx(
+                    "inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium no-underline transition-colors forced-colors:aria-[current=page]:border-[Highlight] forced-colors:aria-[current=page]:outline-2 forced-colors:aria-[current=page]:-outline-offset-2 forced-colors:aria-[current=page]:outline-[Highlight]",
+                    route.kind === "admin"
+                      ? "border-accent bg-accent-soft text-accent"
+                      : "border-border-subtle bg-surface text-text-secondary hover:bg-surface-muted hover:text-text-primary"
+                  )}
+                  aria-current={route.kind === "admin" ? "page" : undefined}
+                  onClick={(event) => {
+                    if (!isPlainLeftClick(event)) {
+                      return;
+                    }
+                    event.preventDefault();
+                    navigateToAdmin();
+                  }}
+                >
+                  <Shield className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Admin</span>
+                </a>
+              ) : null}
+
+              {devMode ? (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={seeding}
+                  onClick={() => actorRef.send({ type: "SEED_DEMO" })}
+                >
+                  <Sparkles className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>{seeding ? "Loading Demo…" : "Load Demo Data"}</span>
+                </Button>
+              ) : null}
+
+              <span
+                className={cx(
+                  "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium",
+                  socketStatus === "connected"
+                    ? "border-transparent bg-status-done-bg text-status-done-fg"
+                    : socketStatus === "reconnecting"
+                      ? "border-transparent bg-status-active-bg text-status-active-fg"
+                      : "border-border-subtle bg-surface-muted text-text-secondary"
+                )}
+                data-state={socketStatus}
               >
-                {seeding ? "Loading Demo…" : "Load Demo Data"}
-              </Button>
-            ) : null}
-
-            <span className="ws-badge" data-state={socketStatus}>
-              <span className="ws-dot" aria-hidden="true" />
-              <span>
-                {socketStatus === "connected"
-                  ? "Live WS"
-                  : socketStatus === "reconnecting"
-                    ? "Reconnecting"
-                    : "Offline"}
+                <span
+                  className={cx(
+                    "size-2 rounded-full",
+                    socketStatus === "connected"
+                      ? "bg-status-done-fg animate-pulse"
+                      : socketStatus === "reconnecting"
+                        ? "bg-status-active-fg"
+                        : "bg-status-muted-fg"
+                  )}
+                  aria-hidden="true"
+                />
+                <span>
+                  {socketStatus === "connected"
+                    ? "Live WS"
+                    : socketStatus === "reconnecting"
+                      ? "Reconnecting"
+                      : "Offline"}
+                </span>
               </span>
-            </span>
 
-            {selectedProject ? (
-              <button
-                type="button"
-                className="workers-badge"
-                data-state={connectedWorkers > 0 ? "active" : "idle"}
-                aria-label={workersAriaLabel}
-                onClick={() => {
-                  actorRef.send({ type: "SET_TAB", tab: "telemetry" });
-                  if (route.kind !== "workspace") {
-                    navigateToWorkspace({ tab: "telemetry" });
-                  }
-                }}
-              >
-                <span className="workers-dot" aria-hidden="true" />
-                <span>{workersLabel}</span>
-              </button>
-            ) : null}
+              {selectedProject ? (
+                <button
+                  type="button"
+                  className={cx(
+                    "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors forced-colors:data-[state=active]:border-[Highlight]",
+                    connectedWorkers > 0
+                      ? "border-accent/50 bg-accent-soft text-accent hover:border-accent"
+                      : "border-border-subtle bg-surface-muted text-text-secondary hover:border-border-strong hover:text-text-primary"
+                  )}
+                  data-state={connectedWorkers > 0 ? "active" : "idle"}
+                  aria-label={workersAriaLabel}
+                  onClick={() => {
+                    actorRef.send({ type: "SET_TAB", tab: "telemetry" });
+                    if (route.kind !== "workspace") {
+                      navigateToWorkspace({ tab: "telemetry" });
+                    }
+                  }}
+                >
+                  <Cpu className="size-3 shrink-0" aria-hidden="true" />
+                  <span className="tabular-nums">{workersLabel}</span>
+                </button>
+              ) : null}
 
-            {actor ? (
-              <span className="actor-pill mono">
-                {actor.displayName} ({actor.role})
-              </span>
-            ) : null}
+              {actor ? (
+                <span className="hidden h-7 items-center rounded-full border border-border-subtle bg-surface-muted px-2.5 font-mono text-xs font-medium text-text-secondary xl:inline-flex">
+                  {actor.displayName} ({actor.role})
+                </span>
+              ) : null}
 
-            <SegmentedControl
-              ariaLabel="Color theme"
-              value={theme}
-              onValueChange={setTheme}
-              options={THEME_OPTIONS}
-              className="theme-toggle"
-            />
+              <SegmentedControl
+                ariaLabel="Color theme"
+                value={theme}
+                onValueChange={setTheme}
+                options={THEME_OPTIONS}
+              />
+            </div>
           </div>
-        </div>
 
-        {route.kind !== "admin" ? (
-          <nav aria-label="Primary" className="primary-nav">
-            <TabsNavList
-              ariaLabel="Control plane sections"
-              items={navTabs}
-              className="primary-nav-list"
-            />
-          </nav>
-        ) : null}
+          {route.kind !== "admin" ? (
+            <nav aria-label="Primary" className="border-t border-border-subtle/70 pt-1.5">
+              <TabsNavList ariaLabel="Control plane sections" items={navTabs} />
+            </nav>
+          ) : null}
+        </div>
       </header>
 
-      <main id="main-content" className="main-container" tabIndex={-1}>
+      <main
+        id="main-content"
+        className="mx-auto flex w-full max-w-[1680px] flex-1 flex-col gap-4 px-4 py-5 outline-none sm:px-6"
+        tabIndex={-1}
+      >
         {banner ? (
           <div
-            className="status-banner"
+            className={cx(
+              "flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-sm font-medium",
+              BANNER_TONE_CLASSES[banner.tone]
+            )}
             data-tone={banner.tone}
             role={banner.tone === "error" ? "alert" : "status"}
             aria-live={banner.tone === "error" ? "assertive" : "polite"}
           >
-            <span>{banner.text}</span>
+            <div className="flex items-center gap-2">
+              {banner.tone === "error" ? (
+                <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
+              ) : banner.tone === "success" ? (
+                <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
+              ) : (
+                <Info className="size-4 shrink-0" aria-hidden="true" />
+              )}
+              <span>{banner.text}</span>
+            </div>
             <Button size="sm" onClick={() => actorRef.send({ type: "DISMISS_BANNER" })}>
               Dismiss
             </Button>
@@ -626,9 +698,13 @@ export function App() {
           />
         ) : route.kind === "admin" ? (
           bootLoading ? (
-            <section>
-              <h1>Admin — Role Token Management</h1>
-              <p>Connecting to control plane…</p>
+            <section className="rounded-xl border border-border-subtle bg-surface p-6">
+              <h1 className="m-0 text-lg font-semibold text-text-primary">
+                Admin — Role Token Management
+              </h1>
+              <p className="mt-1.5 mb-0 text-sm text-text-secondary">
+                Connecting to control plane…
+              </p>
             </section>
           ) : (
             <AdminTokensView
@@ -646,46 +722,56 @@ export function App() {
         ) : (
           <>
             {bootLoading ? (
-              <section>
-                <h1>Control Plane Workspace</h1>
-                <p>Connecting to control plane…</p>
+              <section className="rounded-xl border border-border-subtle bg-surface p-6">
+                <h1 className="m-0 text-lg font-semibold text-text-primary">
+                  Control Plane Workspace
+                </h1>
+                <p className="mt-1.5 mb-0 text-sm text-text-secondary">
+                  Connecting to control plane…
+                </p>
               </section>
             ) : null}
 
             {!bootLoading && projects.length === 0 ? (
-              <section className="empty-state">
-                <h1>No Projects Found</h1>
+              <section className="mx-auto my-8 flex w-full max-w-xl flex-col items-start gap-3 rounded-xl border border-border-subtle bg-surface p-6 shadow-xs">
+                <h1 className="m-0 text-lg font-semibold tracking-tight text-text-primary">
+                  No Projects Found
+                </h1>
                 {canCreateProject ? (
                   <>
-                    <p>
+                    <p className="m-0 text-sm leading-relaxed text-text-secondary">
                       {devMode
                         ? "Create your first project to start coordinating agent execution, or click Load Demo Data to explore the seeded CORE workspace."
                         : "Create your first project to start coordinating agent execution across your repositories."}
                     </p>
-                    <div className="empty-state-actions">
+                    <div className="mt-1 flex flex-wrap items-center gap-2">
                       <Button
                         variant="primary"
                         onClick={() =>
                           actorRef.send({ type: "SET_NEW_PROJECT_DIALOG", open: true })
                         }
                       >
-                        Create Project
+                        <Plus className="size-4 shrink-0" aria-hidden="true" />
+                        <span>Create Project</span>
                       </Button>
                       {devMode ? (
                         <Button
                           disabled={seeding}
                           onClick={() => actorRef.send({ type: "SEED_DEMO" })}
                         >
-                          {seeding ? "Loading Demo Data…" : "Load Demo Data"}
+                          <Sparkles className="size-4 shrink-0" aria-hidden="true" />
+                          <span>{seeding ? "Loading Demo Data…" : "Load Demo Data"}</span>
                         </Button>
                       ) : null}
                     </div>
                   </>
                 ) : (
-                  <p>
+                  <p className="m-0 text-sm text-text-secondary">
                     No projects exist yet. An administrator with{" "}
-                    <span className="mono">projects:write</span> access can create the first
-                    project.
+                    <span className="rounded bg-surface-muted px-1 py-0.5 font-mono text-xs">
+                      projects:write
+                    </span>{" "}
+                    access can create the first project.
                   </p>
                 )}
               </section>
@@ -693,7 +779,7 @@ export function App() {
 
             {!bootLoading && selectedProjectId ? (
               <>
-                <TabsPanel value="board" className="tabs-panel">
+                <TabsPanel value="board">
                   {board ? (
                     <BoardView
                       board={board}
@@ -716,7 +802,7 @@ export function App() {
                   )}
                 </TabsPanel>
 
-                <TabsPanel value="dag" className="tabs-panel">
+                <TabsPanel value="dag">
                   {dag ? (
                     <DagView
                       dag={dag}
@@ -730,7 +816,7 @@ export function App() {
                   )}
                 </TabsPanel>
 
-                <TabsPanel value="inbox" className="tabs-panel">
+                <TabsPanel value="inbox">
                   {inbox ? (
                     <InboxView
                       inbox={inbox}
@@ -746,7 +832,7 @@ export function App() {
                   )}
                 </TabsPanel>
 
-                <TabsPanel value="telemetry" className="tabs-panel">
+                <TabsPanel value="telemetry">
                   {telemetry ? (
                     <TelemetryView
                       telemetry={telemetry}
@@ -762,7 +848,7 @@ export function App() {
                   )}
                 </TabsPanel>
 
-                <TabsPanel value="settings" className="tabs-panel">
+                <TabsPanel value="settings">
                   {selectedProject && vcsSettings ? (
                     <ProjectSettingsView
                       key={selectedProject.id}

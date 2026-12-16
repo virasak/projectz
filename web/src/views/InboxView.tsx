@@ -1,3 +1,4 @@
+import { AlertCircle, CheckCircle2, ExternalLink, Inbox } from "lucide-react";
 import { useEffect, useId, useMemo, useState } from "react";
 import {
   decideApprovalGate,
@@ -11,8 +12,18 @@ import {
   type VerificationPacket,
   type WorkItemDetail,
 } from "../api";
-import { BudgetMeter, PriorityBadge, StatusBadge } from "../components/StatusBadge";
+import {
+  BANNER_TONE_CLASSES,
+  BudgetMeter,
+  PILL_BASE,
+  PILL_BOUNDARY,
+  PILL_NEUTRAL,
+  PriorityBadge,
+  StatusBadge,
+  STATUS_PILL_CLASSES,
+} from "../components/StatusBadge";
 import { Button } from "../components/ui/Button";
+import { cx } from "../components/ui/classes";
 import { Field, FieldLabel, TextInput } from "../components/ui/Field";
 import { toast } from "../components/ui/Toast";
 
@@ -190,27 +201,44 @@ export function InboxView({
   const totalCount = inbox.pendingGates.length + inbox.quarantinedItems.length;
 
   return (
-    <section aria-labelledby={headingId}>
-      <div className="page-header">
+    <section aria-labelledby={headingId} className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 id={headingId}>Human Review &amp; Approval Inbox</h1>
-          <p className="page-subtitle">
-            {inbox.pendingGates.length} pending approval gate(s) ·{" "}
-            {inbox.quarantinedItems.length} quarantined item(s)
+          <h1
+            id={headingId}
+            className="m-0 text-xl font-semibold tracking-tight text-text-primary"
+          >
+            Human Review &amp; Approval Inbox
+          </h1>
+          <p className="mt-0.5 mb-0 text-xs text-text-secondary">
+            <span className="tabular-nums">{inbox.pendingGates.length}</span> pending approval
+            gate(s) · <span className="tabular-nums">{inbox.quarantinedItems.length}</span>{" "}
+            quarantined item(s)
           </p>
         </div>
       </div>
 
       {actionError ? (
-        <div className="status-banner" data-tone="error" role="alert">
+        <div
+          className={cx(
+            "flex items-center gap-2 rounded-lg border px-3.5 py-2.5 text-sm font-medium",
+            BANNER_TONE_CLASSES.error
+          )}
+          data-tone="error"
+          role="alert"
+        >
+          <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
           <span>{actionError}</span>
         </div>
       ) : null}
 
       {totalCount === 0 ? (
-        <div className="empty-state">
-          <h2>Inbox Clear</h2>
-          <p>
+        <div className="flex flex-col items-start gap-2 rounded-xl border border-border-subtle bg-surface p-6">
+          <div className="inline-flex size-9 items-center justify-center rounded-lg bg-surface-muted text-text-secondary">
+            <Inbox className="size-4" aria-hidden="true" />
+          </div>
+          <h2 className="m-0 text-base font-semibold text-text-primary">Inbox Clear</h2>
+          <p className="m-0 text-sm text-text-secondary">
             No work items are currently awaiting human approval or quarantined for budget
             breaches.
           </p>
@@ -218,10 +246,12 @@ export function InboxView({
       ) : null}
 
       {loading && Object.keys(detailsById).length === 0 ? (
-        <p>Loading verification packets and review findings…</p>
+        <p className="m-0 text-sm text-text-secondary">
+          Loading verification packets and review findings…
+        </p>
       ) : null}
 
-      <div className="inbox-grid">
+      <div className="flex flex-col gap-4">
         {inbox.pendingGates.map((gate) => {
           const detail = detailsById[gate.workItemId];
           const packetEntry = packetsById[gate.workItemId];
@@ -249,29 +279,40 @@ export function InboxView({
                   f.severity === "error" ||
                   f.severity === "critical")
             ) ?? false;
+          const primaryPrCiStatus =
+            primaryPr?.ciStatus === "success"
+              ? "done"
+              : primaryPr?.ciStatus === "failure"
+                ? "quarantined"
+                : "in_progress";
 
           return (
             <article
               key={gate.id}
-              className="inbox-card"
+              className="flex flex-col gap-4 rounded-xl border border-border-subtle border-l-4 border-l-status-approval-fg bg-surface p-5 shadow-2xs"
               data-kind="approval"
               aria-labelledby={`gate-title-${gate.id}`}
             >
-              <div className="inbox-card-header">
-                <div>
-                  <div className="inbox-meta">
-                    <span className="pill pill-neutral mono">{gate.itemKey}</span>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex min-w-0 flex-col gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className={cx(PILL_NEUTRAL, "font-mono")}>{gate.itemKey}</span>
                     {detail ? (
                       <PriorityBadge priority={detail.workItem.priority} />
                     ) : null}
                     <StatusBadge status="awaiting_human_approval" />
-                    <span className="pill pill-boundary">{gate.gateType}</span>
-                    <span className="pill pill-neutral mono">
+                    <span className={PILL_BOUNDARY}>{gate.gateType}</span>
+                    <span className={cx(PILL_NEUTRAL, "font-mono tabular-nums")}>
                       Blast radius: {uniqueFiles.length} file(s) · {boundaryMatches.length}{" "}
                       trust-boundary
                     </span>
                   </div>
-                  <h2 id={`gate-title-${gate.id}`}>{gate.workItemTitle}</h2>
+                  <h2
+                    id={`gate-title-${gate.id}`}
+                    className="m-0 text-base font-semibold tracking-tight text-text-primary"
+                  >
+                    {gate.workItemTitle}
+                  </h2>
                 </div>
                 <Button
                   size="sm"
@@ -281,18 +322,20 @@ export function InboxView({
                 </Button>
               </div>
 
-              <div>
+              <div className="text-sm text-text-primary">
                 <strong>Gate Reason:</strong> {gate.reason}{" "}
-                <span className="field-hint">(Requested by {gate.requestedBy})</span>
+                <span className="text-xs text-text-muted">(Requested by {gate.requestedBy})</span>
               </div>
 
               {boundaryMatches.length > 0 ? (
-                <div>
-                  <div className="field-hint">Trust-Boundary Matched Files</div>
-                  <ul className="inline-list">
+                <div className="flex flex-col gap-1.5">
+                  <div className="text-xs font-medium text-text-muted">
+                    Trust-Boundary Matched Files
+                  </div>
+                  <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0">
                     {boundaryMatches.map((file) => (
                       <li key={file}>
-                        <span className="pill pill-boundary mono">{file}</span>
+                        <span className={cx(PILL_BOUNDARY, "font-mono")}>{file}</span>
                       </li>
                     ))}
                   </ul>
@@ -300,7 +343,7 @@ export function InboxView({
               ) : null}
 
               {primaryPr ? (
-                <div className="inbox-meta">
+                <div className="flex flex-wrap items-center gap-2">
                   <Button
                     size="sm"
                     render={
@@ -311,30 +354,27 @@ export function InboxView({
                       />
                     }
                   >
-                    Open{" "}
-                    {formatPrLabel(
-                      primaryPr.prNumber,
-                      repositories?.find((r) => r.id === primaryPr.repoId)?.provider ??
-                        (detail?.targetRepo?.id === primaryPr.repoId
-                          ? detail.targetRepo.provider
-                          : null),
-                      primaryPr.prUrl
-                    )}{" "}
-                    Diff
+                    <ExternalLink className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      Open{" "}
+                      {formatPrLabel(
+                        primaryPr.prNumber,
+                        repositories?.find((r) => r.id === primaryPr.repoId)?.provider ??
+                          (detail?.targetRepo?.id === primaryPr.repoId
+                            ? detail.targetRepo.provider
+                            : null),
+                        primaryPr.prUrl
+                      )}{" "}
+                      Diff
+                    </span>
                   </Button>
-                  <span className="pill pill-neutral mono">{primaryPr.branchName}</span>
-                  <span className="pill pill-neutral mono">
+                  <span className={cx(PILL_NEUTRAL, "font-mono")}>{primaryPr.branchName}</span>
+                  <span className={cx(PILL_NEUTRAL, "font-mono")}>
                     {primaryPr.headSha.slice(0, 8)}
                   </span>
                   <span
-                    className="pill pill-status"
-                    data-status={
-                      primaryPr.ciStatus === "success"
-                        ? "done"
-                        : primaryPr.ciStatus === "failure"
-                          ? "quarantined"
-                          : "in_progress"
-                    }
+                    className={cx(PILL_BASE, STATUS_PILL_CLASSES[primaryPrCiStatus])}
+                    data-status={primaryPrCiStatus}
                   >
                     CI: {primaryPr.ciStatus}
                   </span>
@@ -342,57 +382,82 @@ export function InboxView({
               ) : null}
 
               {packetEntry?.error ? (
-                <div className="status-banner" data-tone="error">
+                <div
+                  className={cx(
+                    "flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium",
+                    BANNER_TONE_CLASSES.error
+                  )}
+                  data-tone="error"
+                >
+                  <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
                   <span>Failed to load R2 verification packet: {packetEntry.error}</span>
                 </div>
               ) : null}
 
               {!packetEntry ? (
-                <p className="field-hint">No R2 verification packet attached to this gate.</p>
+                <p className="m-0 text-xs text-text-muted">
+                  No R2 verification packet attached to this gate.
+                </p>
               ) : null}
 
               {packet ? (
                 <>
-                  <div>
+                  <div className="text-sm text-text-primary">
                     <strong>Verification Packet Summary:</strong> {packet.summary}
                     {packet.diffSummary ? (
-                      <span className="field-hint"> ({packet.diffSummary})</span>
+                      <span className="text-xs text-text-muted"> ({packet.diffSummary})</span>
                     ) : null}
                   </div>
 
                   <section
                     tabIndex={0}
                     aria-labelledby={commandsCaptionId}
-                    className="table-wrapper"
+                    className="overflow-x-auto rounded-lg border border-border-subtle"
                   >
-                    <table className="commands-table">
-                      <caption id={commandsCaptionId}>
+                    <table className="w-full border-collapse text-left text-xs">
+                      <caption
+                        id={commandsCaptionId}
+                        className="border-b border-border-subtle bg-surface-muted/40 px-3 py-2 text-left text-xs font-semibold text-text-secondary"
+                      >
                         Commands Executed ({packet.testsRun.length})
                       </caption>
                       <thead>
-                        <tr>
-                          <th scope="col">Command</th>
-                          <th scope="col">Exit Code</th>
-                          <th scope="col">Summary</th>
+                        <tr className="border-b border-border-subtle bg-surface-muted/60 text-xs font-semibold text-text-secondary">
+                          <th scope="col" className="px-3 py-2">
+                            Command
+                          </th>
+                          <th scope="col" className="px-3 py-2">
+                            Exit Code
+                          </th>
+                          <th scope="col" className="px-3 py-2">
+                            Summary
+                          </th>
                         </tr>
                       </thead>
-                      <tbody>
+                      <tbody className="divide-y divide-border-subtle">
                         {packet.testsRun.map((run, idx) => {
                           const exitCode = run.exitCode ?? (run.passed ? 0 : 1);
+                          const statusKey = run.passed ? "done" : "quarantined";
                           return (
                             <tr key={`${idx}-${run.command}`}>
-                              <th scope="row" className="mono">
+                              <th scope="row" className="px-3 py-2 font-mono font-medium text-text-primary">
                                 {run.command}
                               </th>
-                              <td>
+                              <td className="px-3 py-2 whitespace-nowrap">
                                 <span
-                                  className="pill pill-status mono"
-                                  data-status={run.passed ? "done" : "quarantined"}
+                                  className={cx(
+                                    PILL_BASE,
+                                    STATUS_PILL_CLASSES[statusKey],
+                                    "font-mono tabular-nums"
+                                  )}
+                                  data-status={statusKey}
                                 >
                                   {run.passed ? "PASS" : "FAIL"} (exit {exitCode})
                                 </span>
                               </td>
-                              <td>{run.outputSummary ?? "—"}</td>
+                              <td className="px-3 py-2 text-text-secondary">
+                                {run.outputSummary ?? "—"}
+                              </td>
                             </tr>
                           );
                         })}
@@ -406,20 +471,29 @@ export function InboxView({
                 <section
                   tabIndex={0}
                   aria-labelledby={criteriaCaptionId}
-                  className="table-wrapper"
+                  className="overflow-x-auto rounded-lg border border-border-subtle"
                 >
-                  <table className="criteria-table">
-                    <caption id={criteriaCaptionId}>
+                  <table className="w-full border-collapse text-left text-xs">
+                    <caption
+                      id={criteriaCaptionId}
+                      className="border-b border-border-subtle bg-surface-muted/40 px-3 py-2 text-left text-xs font-semibold text-text-secondary"
+                    >
                       Acceptance Criteria Verification ({detail.workItem.acceptanceCriteria.length})
                     </caption>
                     <thead>
-                      <tr>
-                        <th scope="col">Acceptance Criterion</th>
-                        <th scope="col">Status</th>
-                        <th scope="col">Evidence</th>
+                      <tr className="border-b border-border-subtle bg-surface-muted/60 text-xs font-semibold text-text-secondary">
+                        <th scope="col" className="px-3 py-2">
+                          Acceptance Criterion
+                        </th>
+                        <th scope="col" className="px-3 py-2">
+                          Status
+                        </th>
+                        <th scope="col" className="px-3 py-2">
+                          Evidence
+                        </th>
                       </tr>
                     </thead>
-                    <tbody>
+                    <tbody className="divide-y divide-border-subtle">
                       {detail.workItem.acceptanceCriteria.map((criterion, idx) => {
                         const status = !packet
                           ? "blocked"
@@ -438,13 +512,18 @@ export function InboxView({
                             : `${packet.testsRun.filter((t) => t.passed).length}/${packet.testsRun.length} test commands passed`;
                         return (
                           <tr key={`${idx}-${criterion}`}>
-                            <th scope="row">{criterion}</th>
-                            <td>
-                              <span className="pill pill-status" data-status={status}>
+                            <th scope="row" className="px-3 py-2 font-medium text-text-primary">
+                              {criterion}
+                            </th>
+                            <td className="px-3 py-2 whitespace-nowrap">
+                              <span
+                                className={cx(PILL_BASE, STATUS_PILL_CLASSES[status])}
+                                data-status={status}
+                              >
                                 {label}
                               </span>
                             </td>
-                            <td>{evidence}</td>
+                            <td className="px-3 py-2 text-text-secondary">{evidence}</td>
                           </tr>
                         );
                       })}
@@ -454,31 +533,36 @@ export function InboxView({
               ) : null}
 
               {detail && detail.reviewFindings.length > 0 ? (
-                <div>
-                  <strong>Review Findings ({detail.reviewFindings.length})</strong>
-                  <ul className="findings-list">
+                <div className="flex flex-col gap-2">
+                  <strong className="text-xs font-semibold uppercase tracking-wider text-text-muted">
+                    Review Findings ({detail.reviewFindings.length})
+                  </strong>
+                  <ul className="m-0 flex list-none flex-col gap-2 p-0">
                     {detail.reviewFindings.map((finding) => (
-                      <li key={finding.id} className="finding-item">
-                        <div className="inbox-meta">
-                          <span className="pill pill-neutral mono">{finding.actorId}</span>
-                          <span className="pill pill-neutral">{finding.verdict}</span>
-                          <span className="pill pill-neutral">{finding.severity}</span>
+                      <li
+                        key={finding.id}
+                        className="flex flex-col gap-1.5 rounded-lg border border-border-subtle bg-canvas p-3 text-sm"
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className={cx(PILL_NEUTRAL, "font-mono")}>{finding.actorId}</span>
+                          <span className={PILL_NEUTRAL}>{finding.verdict}</span>
+                          <span className={PILL_NEUTRAL}>{finding.severity}</span>
                           {finding.filePath ? (
-                            <span className="pill pill-boundary mono">
+                            <span className={cx(PILL_BOUNDARY, "font-mono")}>
                               {finding.filePath}
                               {finding.lineNumber !== null ? `:${finding.lineNumber}` : ""}
                             </span>
                           ) : null}
                         </div>
-                        <div>{finding.body}</div>
+                        <div className="text-text-primary">{finding.body}</div>
                       </li>
                     ))}
                   </ul>
                 </div>
               ) : null}
 
-              <div className="inbox-actions">
-                <Field className="field-stack" style={{ flex: "1 1 260px" }}>
+              <div className="flex flex-wrap items-end gap-3 border-t border-border-subtle pt-3">
+                <Field className="min-w-64 flex-1">
                   <FieldLabel>Decision Note</FieldLabel>
                   <TextInput
                     type="text"
@@ -497,7 +581,8 @@ export function InboxView({
                   disabled={busyId === gate.id}
                   onClick={() => handleGateDecision(gate.id, gate.itemKey, "approved")}
                 >
-                  Approve Gate
+                  <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
+                  <span>Approve Gate</span>
                 </Button>
                 <Button
                   variant="danger"
@@ -528,19 +613,24 @@ export function InboxView({
           return (
             <article
               key={item.id}
-              className="inbox-card"
+              className="flex flex-col gap-4 rounded-xl border border-border-subtle border-l-4 border-l-status-quarantine-fg bg-surface p-5 shadow-2xs"
               data-kind="quarantine"
               aria-labelledby={`quarantine-title-${item.id}`}
             >
-              <div className="inbox-card-header">
-                <div>
-                  <div className="inbox-meta">
-                    <span className="pill pill-neutral mono">{item.itemKey}</span>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex min-w-0 flex-col gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className={cx(PILL_NEUTRAL, "font-mono")}>{item.itemKey}</span>
                     <PriorityBadge priority={item.priority} />
                     <StatusBadge status="quarantined" />
-                    <span className="pill pill-neutral">{item.type}</span>
+                    <span className={PILL_NEUTRAL}>{item.type}</span>
                   </div>
-                  <h2 id={`quarantine-title-${item.id}`}>{item.title}</h2>
+                  <h2
+                    id={`quarantine-title-${item.id}`}
+                    className="m-0 text-base font-semibold tracking-tight text-text-primary"
+                  >
+                    {item.title}
+                  </h2>
                 </div>
                 <Button
                   size="sm"
@@ -550,7 +640,7 @@ export function InboxView({
                 </Button>
               </div>
 
-              <div className="form-grid">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 <BudgetMeter
                   label="Attempts"
                   used={item.attemptsUsed}
@@ -578,30 +668,35 @@ export function InboxView({
               </div>
 
               {detail && detail.checkpoints.length > 0 ? (
-                <div>
-                  <strong>Checkpoint Runaway History ({detail.checkpoints.length})</strong>
-                  <ol className="checkpoint-list">
+                <div className="flex flex-col gap-2">
+                  <strong className="text-xs font-semibold uppercase tracking-wider text-text-muted">
+                    Checkpoint Runaway History ({detail.checkpoints.length})
+                  </strong>
+                  <ol className="m-0 flex list-none flex-col gap-2 p-0">
                     {detail.checkpoints.map((cp) => (
-                      <li key={cp.id} className="checkpoint-item">
-                        <div className="inbox-meta">
-                          <span className="pill pill-neutral mono">{cp.actorId}</span>
-                          <span className="pill pill-boundary mono tabular">
+                      <li
+                        key={cp.id}
+                        className="flex flex-col gap-1.5 rounded-lg border border-border-subtle bg-canvas p-3 text-sm"
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className={cx(PILL_NEUTRAL, "font-mono")}>{cp.actorId}</span>
+                          <span className={cx(PILL_BOUNDARY, "font-mono tabular-nums")}>
                             +{cp.turnsUsedDelta} turns · +${cp.costUsdDelta.toFixed(2)}
                           </span>
                           {cp.gitBranch ? (
-                            <span className="pill pill-neutral mono">{cp.gitBranch}</span>
+                            <span className={cx(PILL_NEUTRAL, "font-mono")}>{cp.gitBranch}</span>
                           ) : null}
                         </div>
-                        <strong>{cp.summary}</strong>
-                        <div className="field-hint">Next: {cp.nextStep}</div>
+                        <strong className="text-text-primary">{cp.summary}</strong>
+                        <div className="text-xs text-text-muted">Next: {cp.nextStep}</div>
                       </li>
                     ))}
                   </ol>
                 </div>
               ) : null}
 
-              <div className="inbox-actions">
-                <Field className="field-stack">
+              <div className="flex flex-wrap items-end gap-3 border-t border-border-subtle pt-3">
+                <Field className="min-w-44 flex-1">
                   <FieldLabel>New Max Agent Turns</FieldLabel>
                   <TextInput
                     type="number"
@@ -619,7 +714,7 @@ export function InboxView({
                     }
                   />
                 </Field>
-                <Field className="field-stack">
+                <Field className="min-w-44 flex-1">
                   <FieldLabel>New Max Cost USD</FieldLabel>
                   <TextInput
                     type="number"

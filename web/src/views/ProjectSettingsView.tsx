@@ -1,3 +1,4 @@
+import { AlertCircle, AlertTriangle, CheckCircle2, Copy, Eye, EyeOff, Plus, PlugZap, Trash2 } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -25,13 +26,22 @@ import {
   type VcsProviderId,
   type VcsProviderMetadata,
 } from "../api";
+import {
+  BANNER_TONE_CLASSES,
+  getProviderPillClass,
+  PILL_BASE,
+  PILL_NEUTRAL,
+  STATUS_PILL_CLASSES,
+} from "../components/StatusBadge";
 import { Button } from "../components/ui/Button";
+import { cx } from "../components/ui/classes";
 import {
   CheckboxRow,
   Field,
   FieldDescription,
   FieldError,
   FieldLabel,
+  INPUT_BASE_CLASS,
   TextArea,
   TextInput,
 } from "../components/ui/Field";
@@ -397,19 +407,21 @@ function SecretInputField({
   extraAction,
 }: SecretInputFieldProps) {
   return (
-    <div className="field-stack">
-      <div className="field-label-row">
-        <label htmlFor={inputId} className="ui-field-label">
+    <div className="flex flex-col gap-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <label htmlFor={inputId} className="text-xs font-medium text-text-secondary">
           {label}
         </label>
         <span
-          className={hasStored ? "pill pill-status" : "pill pill-neutral"}
+          className={
+            hasStored ? cx(PILL_BASE, STATUS_PILL_CLASSES.done) : PILL_NEUTRAL
+          }
           data-status={hasStored ? "done" : undefined}
         >
           {hasStored ? "Configured" : "Not set"}
         </span>
       </div>
-      <div className="secret-input-row">
+      <div className="flex flex-wrap items-center gap-2">
         <input
           id={inputId}
           name={name}
@@ -428,7 +440,7 @@ function SecretInputField({
               onClearChange(false);
             }
           }}
-          className="ui-input mono"
+          className={cx(INPUT_BASE_CLASS, "min-w-0 flex-1 font-mono")}
         />
         <Button
           type="button"
@@ -437,11 +449,16 @@ function SecretInputField({
           aria-label={showAriaLabel}
           onClick={onToggleShow}
         >
-          {show ? "Hide" : "Show"}
+          {show ? (
+            <EyeOff className="size-3.5 shrink-0" aria-hidden="true" />
+          ) : (
+            <Eye className="size-3.5 shrink-0" aria-hidden="true" />
+          )}
+          <span>{show ? "Hide" : "Show"}</span>
         </Button>
         {extraAction}
       </div>
-      <span id={helpId} className="field-hint">
+      <span id={helpId} className="text-xs leading-relaxed text-text-muted">
         {helpText}
       </span>
       {hasStored ? (
@@ -994,22 +1011,33 @@ export function ProjectSettingsView({
   }));
 
   return (
-    <section aria-labelledby={pageHeadingId}>
-      <div className="page-header">
+    <section aria-labelledby={pageHeadingId} className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 id={pageHeadingId}>Project Settings</h1>
-          <p className="page-subtitle">
-            {project.key} · {project.name} — Configure VCS integration and connected repositories.
+          <h1
+            id={pageHeadingId}
+            className="m-0 text-xl font-semibold tracking-tight text-text-primary"
+          >
+            Project Settings
+          </h1>
+          <p className="mt-0.5 mb-0 text-xs text-text-secondary">
+            <span className="font-mono">{project.key}</span> · {project.name} — Configure VCS
+            integration and connected repositories.
           </p>
         </div>
       </div>
 
-      <div className="settings-layout">
-        <section className="settings-card" aria-labelledby={vcsHeadingId}>
-          <div className="ticket-card-header">
-            <h2 id={vcsHeadingId}>VCS Provider Configuration</h2>
+      <div className="flex flex-col gap-5">
+        <section
+          className="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-5"
+          aria-labelledby={vcsHeadingId}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-3">
+            <h2 id={vcsHeadingId} className="m-0 text-base font-semibold text-text-primary">
+              VCS Provider Configuration
+            </h2>
             {vcsSettings.updatedAt ? (
-              <span className="field-hint">
+              <span className="text-xs text-text-muted">
                 Updated{" "}
                 <time dateTime={vcsSettings.updatedAt}>
                   {formatUpdatedAt(vcsSettings.updatedAt)}
@@ -1020,22 +1048,42 @@ export function ProjectSettingsView({
 
           <form
             aria-labelledby={vcsHeadingId}
-            className="settings-form"
+            className="flex flex-col gap-4"
             onSubmit={handleSaveVcs}
             noValidate
           >
             {vcsError ? (
-              <div className="status-banner" data-tone="error" role="alert">
+              <div
+                className={cx(
+                  "flex items-center gap-2 rounded-lg border px-3.5 py-2.5 text-sm font-medium",
+                  BANNER_TONE_CLASSES.error
+                )}
+                data-tone="error"
+                role="alert"
+              >
+                <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
                 <span>{vcsError}</span>
               </div>
             ) : null}
 
             {generatedWebhookSecret ? (
-              <div className="status-banner" data-tone="success" role="status">
-                <span>
-                  Generated webhook secret (shown once):{" "}
-                  <code className="mono">{generatedWebhookSecret}</code>
-                </span>
+              <div
+                className={cx(
+                  "flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-2.5 text-sm font-medium",
+                  BANNER_TONE_CLASSES.success
+                )}
+                data-tone="success"
+                role="status"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    Generated webhook secret (shown once):{" "}
+                    <code className="rounded bg-surface px-1.5 py-0.5 font-mono text-xs text-text-primary">
+                      {generatedWebhookSecret}
+                    </code>
+                  </span>
+                </div>
                 <Button
                   type="button"
                   size="sm"
@@ -1048,17 +1096,27 @@ export function ProjectSettingsView({
 
             {testResult ? (
               <div
-                className="status-banner"
+                className={cx(
+                  "flex items-center gap-2 rounded-lg border px-3.5 py-2.5 text-sm font-medium",
+                  testResult.ok ? BANNER_TONE_CLASSES.success : BANNER_TONE_CLASSES.error
+                )}
                 data-tone={testResult.ok ? "success" : "error"}
                 role={testResult.ok ? "status" : "alert"}
               >
+                {testResult.ok ? (
+                  <CheckCircle2 className="size-4 shrink-0" aria-hidden="true" />
+                ) : (
+                  <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
+                )}
                 <span>{testResult.message}</span>
               </div>
             ) : null}
 
-            <fieldset className="settings-fieldset">
-              <legend className="ui-field-legend">VCS Provider</legend>
-              <div className="provider-radio-grid">
+            <fieldset className="m-0 flex flex-col gap-2.5 border-0 p-0">
+              <legend className="p-0 text-xs font-semibold text-text-primary">
+                VCS Provider
+              </legend>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
                 {providers.map((providerMeta) => {
                   const radioId = `vcs-provider-${project.id}-${providerMeta.id}`;
                   const isSelected = selectedProvider === providerMeta.id;
@@ -1066,10 +1124,15 @@ export function ProjectSettingsView({
                     <label
                       key={providerMeta.id}
                       htmlFor={radioId}
-                      className="provider-radio-card"
+                      className={cx(
+                        "flex cursor-pointer flex-col gap-2 rounded-lg border p-3.5 transition-colors forced-colors:data-[selected=true]:border-[Highlight] forced-colors:data-[selected=true]:outline-2 forced-colors:data-[selected=true]:-outline-offset-2 forced-colors:data-[selected=true]:outline-[Highlight]",
+                        isSelected
+                          ? "border-accent bg-accent-soft/45"
+                          : "border-border-subtle bg-canvas hover:border-border-strong"
+                      )}
                       data-selected={isSelected ? "true" : undefined}
                     >
-                      <span className="provider-radio-header">
+                      <span className="flex items-center gap-2">
                         <input
                           id={radioId}
                           type="radio"
@@ -1081,25 +1144,27 @@ export function ProjectSettingsView({
                             setGeneratedWebhookSecret(null);
                             resetFormForProvider(providerMeta.id, vcsSettings);
                           }}
-                          className="provider-radio-input"
+                          className="size-4 accent-accent"
                         />
-                        <span className="provider-radio-title">{providerMeta.displayName}</span>
+                        <span className="text-sm font-semibold text-text-primary">
+                          {providerMeta.displayName}
+                        </span>
                       </span>
-                      <span className="provider-radio-description">
+                      <span className="text-xs leading-relaxed text-text-secondary">
                         {providerMeta.description}
                       </span>
                       {providerMeta.supportsWebhooks ||
                       providerMeta.supportsPrComments ||
                       providerMeta.supportsAutoMerge ? (
-                        <span className="provider-capability-list">
+                        <span className="mt-auto flex flex-wrap gap-1 pt-1">
                           {providerMeta.supportsWebhooks ? (
-                            <span className="pill pill-neutral">Webhooks</span>
+                            <span className={PILL_NEUTRAL}>Webhooks</span>
                           ) : null}
                           {providerMeta.supportsPrComments ? (
-                            <span className="pill pill-neutral">PR Comments</span>
+                            <span className={PILL_NEUTRAL}>PR Comments</span>
                           ) : null}
                           {providerMeta.supportsAutoMerge ? (
-                            <span className="pill pill-neutral">Auto-Merge</span>
+                            <span className={PILL_NEUTRAL}>Auto-Merge</span>
                           ) : null}
                         </span>
                       ) : null}
@@ -1110,7 +1175,15 @@ export function ProjectSettingsView({
             </fieldset>
 
             {vcsSettings.provider !== "none" && selectedProvider === "none" ? (
-              <div className="status-banner" data-tone="warning" role="status">
+              <div
+                className={cx(
+                  "flex items-start gap-2.5 rounded-lg border px-3.5 py-2.5 text-sm font-medium",
+                  BANNER_TONE_CLASSES.warning
+                )}
+                data-tone="warning"
+                role="status"
+              >
+                <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                 <span>
                   Warning: Saving &quot;None (Disabled)&quot; disables VCS integration and
                   permanently clears stored configuration and encrypted secrets.
@@ -1119,7 +1192,7 @@ export function ProjectSettingsView({
             ) : null}
 
             {selectedProvider !== "none" ? (
-              <div className="settings-fields-stack">
+              <div className="flex flex-col gap-4 rounded-lg border border-border-subtle bg-canvas p-4">
                 <CheckboxRow
                   name="providerEnabled"
                   checked={providerEnabled}
@@ -1131,11 +1204,11 @@ export function ProjectSettingsView({
                   Enable {activeDisplayName} integration
                 </CheckboxRow>
 
-                <div className="field-stack">
-                  <label htmlFor={webhookInputId} className="ui-field-label">
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor={webhookInputId} className="text-xs font-medium text-text-secondary">
                     Project Webhook URL
                   </label>
-                  <div className="webhook-url-row">
+                  <div className="flex flex-wrap items-center gap-2">
                     <input
                       id={webhookInputId}
                       name="webhookUrl"
@@ -1143,7 +1216,7 @@ export function ProjectSettingsView({
                       readOnly
                       value={resolvedWebhookUrl}
                       aria-describedby={webhookHelpId}
-                      className="ui-input mono"
+                      className={cx(INPUT_BASE_CLASS, "min-w-0 flex-1 font-mono text-xs")}
                     />
                     <Button
                       type="button"
@@ -1151,22 +1224,32 @@ export function ProjectSettingsView({
                       data-copy-state={copyState === "idle" ? undefined : copyState}
                       onClick={() => void handleCopyWebhookUrl()}
                     >
-                      Copy Webhook URL
+                      <Copy className="size-3.5 shrink-0" aria-hidden="true" />
+                      <span>Copy Webhook URL</span>
                     </Button>
                     <span
-                      className="copy-feedback-status"
+                      className={cx(
+                        "text-xs font-medium",
+                        copyState === "copied"
+                          ? "text-status-done-fg"
+                          : copyState === "failed"
+                            ? "text-status-quarantine-fg"
+                            : "text-text-muted"
+                      )}
                       role="status"
                       data-state={copyState === "idle" ? undefined : copyState}
                     >
                       {copyStatus}
                     </span>
                   </div>
-                  <span id={webhookHelpId} className="field-hint">
+                  <span id={webhookHelpId} className="text-xs leading-relaxed text-text-muted">
                     Subscribe to {activeDisplayName} webhook events:{" "}
                     {WEBHOOK_EVENT_HINTS[selectedProvider].map((eventName, index) => (
                       <span key={eventName}>
                         {index > 0 ? ", " : ""}
-                        <code className="mono">{eventName}</code>
+                        <code className="rounded bg-surface-muted px-1 py-0.5 font-mono text-[11px] text-text-primary">
+                          {eventName}
+                        </code>
                       </span>
                     ))}
                     .
@@ -1205,7 +1288,7 @@ export function ProjectSettingsView({
 
                 {selectedProvider === "github" ? (
                   <>
-                    <div className="form-grid">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <Field name="appId">
                         <FieldLabel>GitHub App ID</FieldLabel>
                         <TextInput
@@ -1256,12 +1339,14 @@ export function ProjectSettingsView({
                     </div>
 
                     <Field name="privateKeyPem">
-                      <div className="field-label-row">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <FieldLabel htmlFor={privateKeyInputId}>
                           GitHub App Private Key (PEM)
                         </FieldLabel>
                         <span
-                          className={hasPrivateKey ? "pill pill-status" : "pill pill-neutral"}
+                          className={
+                            hasPrivateKey ? cx(PILL_BASE, STATUS_PILL_CLASSES.done) : PILL_NEUTRAL
+                          }
                           data-status={hasPrivateKey ? "done" : undefined}
                         >
                           {hasPrivateKey ? "Configured" : "Not set"}
@@ -1269,7 +1354,7 @@ export function ProjectSettingsView({
                       </div>
                       <TextArea
                         id={privateKeyInputId}
-                        className="mono"
+                        className="font-mono"
                         rows={5}
                         spellCheck={false}
                         autoCorrect="off"
@@ -1362,7 +1447,7 @@ export function ProjectSettingsView({
                   </>
                 ) : (
                   <>
-                    <div className="form-grid">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <Field name="apiBaseUrl" invalid={apiBaseUrlInvalid ? true : undefined}>
                         <FieldLabel>{activeDisplayName} API Base URL</FieldLabel>
                         <TextInput
@@ -1436,7 +1521,7 @@ export function ProjectSettingsView({
               </div>
             ) : null}
 
-            <div className="settings-form-actions">
+            <div className="flex flex-wrap items-center gap-2 pt-1">
               <Button type="submit" variant="primary" disabled={savingVcs || testingVcs}>
                 {savingVcs ? "Saving…" : "Save VCS Settings"}
               </Button>
@@ -1446,24 +1531,38 @@ export function ProjectSettingsView({
                   disabled={savingVcs || testingVcs}
                   onClick={() => void handleTestConnection()}
                 >
-                  {testingVcs ? "Testing…" : "Test Connection"}
+                  <PlugZap className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>{testingVcs ? "Testing…" : "Test Connection"}</span>
                 </Button>
               ) : null}
             </div>
           </form>
         </section>
 
-        <section className="settings-card" aria-labelledby={repoSectionHeadingId}>
-          <h2 id={repoSectionHeadingId}>Connected Repositories</h2>
+        <section
+          className="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-5"
+          aria-labelledby={repoSectionHeadingId}
+        >
+          <h2 id={repoSectionHeadingId} className="m-0 text-base font-semibold text-text-primary">
+            Connected Repositories
+          </h2>
 
           {repoError ? (
-            <div className="status-banner" data-tone="error" role="alert">
+            <div
+              className={cx(
+                "flex items-center gap-2 rounded-lg border px-3.5 py-2.5 text-sm font-medium",
+                BANNER_TONE_CLASSES.error
+              )}
+              data-tone="error"
+              role="alert"
+            >
+              <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
               <span>{repoError}</span>
             </div>
           ) : null}
 
           {repositories.length === 0 ? (
-            <p className="field-hint">
+            <p className="m-0 text-xs text-text-muted">
               No repositories connected to this project yet. Add one below to link pull requests
               and work items.
             </p>
@@ -1471,41 +1570,61 @@ export function ProjectSettingsView({
             <section
               tabIndex={0}
               aria-labelledby={reposCaptionId}
-              className="table-wrapper"
+              className="overflow-x-auto rounded-lg border border-border-subtle"
             >
-              <table className="repo-table">
-                <caption id={reposCaptionId}>
+              <table className="w-full border-collapse text-left text-sm">
+                <caption
+                  id={reposCaptionId}
+                  className="border-b border-border-subtle bg-surface-muted/40 px-4 py-2.5 text-left text-xs font-semibold text-text-secondary"
+                >
                   Connected Repositories ({repositories.length})
                 </caption>
                 <thead>
-                  <tr>
-                    <th scope="col">Provider</th>
-                    <th scope="col">Repository</th>
-                    <th scope="col">Default Branch</th>
-                    <th scope="col">Installation ID</th>
-                    <th scope="col">Auto-Merge</th>
-                    <th scope="col">Actions</th>
+                  <tr className="border-b border-border-subtle bg-surface-muted/60 text-xs font-semibold text-text-secondary">
+                    <th scope="col" className="px-3.5 py-2.5">
+                      Provider
+                    </th>
+                    <th scope="col" className="px-3.5 py-2.5">
+                      Repository
+                    </th>
+                    <th scope="col" className="px-3.5 py-2.5">
+                      Default Branch
+                    </th>
+                    <th scope="col" className="px-3.5 py-2.5">
+                      Installation ID
+                    </th>
+                    <th scope="col" className="px-3.5 py-2.5">
+                      Auto-Merge
+                    </th>
+                    <th scope="col" className="px-3.5 py-2.5">
+                      Actions
+                    </th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody className="divide-y divide-border-subtle">
                   {repositories.map((repo) => {
                     const isBusy = busyRepoId === repo.id;
                     const confirmingRemove = confirmRemoveRepoId === repo.id;
                     return (
-                      <tr key={repo.id}>
-                        <th scope="row">
-                          <span className="pill pill-provider" data-provider={repo.provider}>
+                      <tr key={repo.id} className="transition-colors hover:bg-surface-muted/40">
+                        <th scope="row" className="px-3.5 py-2.5 font-normal whitespace-nowrap">
+                          <span
+                            className={cx(PILL_BASE, getProviderPillClass(repo.provider))}
+                            data-provider={repo.provider}
+                          >
                             {getProviderDisplayName(repo.provider, providers)}
                           </span>
                         </th>
-                        <td className="mono">
+                        <td className="px-3.5 py-2.5 font-mono text-xs text-text-primary">
                           {repo.owner}/{repo.repo}
                         </td>
-                        <td className="mono">{repo.defaultBranch}</td>
-                        <td className="mono tabular">
+                        <td className="px-3.5 py-2.5 font-mono text-xs text-text-secondary">
+                          {repo.defaultBranch}
+                        </td>
+                        <td className="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
                           {repo.provider === "github" ? repo.installationId : "—"}
                         </td>
-                        <td>
+                        <td className="px-3.5 py-2.5 whitespace-nowrap">
                           <Button
                             type="button"
                             size="sm"
@@ -1518,9 +1637,9 @@ export function ProjectSettingsView({
                             {repo.autoMergeEnabled ? "Enabled" : "Disabled"}
                           </Button>
                         </td>
-                        <td>
+                        <td className="px-3.5 py-2.5 whitespace-nowrap">
                           {confirmingRemove ? (
-                            <div className="inline-actions">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <Button
                                 ref={(el) => {
                                   if (el) {
@@ -1536,7 +1655,7 @@ export function ProjectSettingsView({
                                 onClick={() => void handleConfirmRemoveRepo(repo)}
                               >
                                 {isBusy ? "Removing…" : "Confirm Remove"}
-                                <span className="visually-hidden">
+                                <span className="sr-only">
                                   {" "}
                                   {repo.owner}/{repo.repo}
                                 </span>
@@ -1577,9 +1696,12 @@ export function ProjectSettingsView({
                                 setConfirmRemoveRepoId(repo.id);
                               }}
                             >
-                              Remove{" "}
-                              <span className="visually-hidden">
-                                {repo.owner}/{repo.repo}
+                              <Trash2 className="size-3.5 shrink-0" aria-hidden="true" />
+                              <span>
+                                Remove{" "}
+                                <span className="sr-only">
+                                  {repo.owner}/{repo.repo}
+                                </span>
                               </span>
                             </Button>
                           )}
@@ -1592,21 +1714,31 @@ export function ProjectSettingsView({
             </section>
           )}
 
-          <div className="settings-subsection">
-            <h3 id={addRepoHeadingId}>Add Repository</h3>
+          <div className="flex flex-col gap-3 border-t border-border-subtle pt-4">
+            <h3 id={addRepoHeadingId} className="m-0 text-sm font-semibold text-text-primary">
+              Add Repository
+            </h3>
             <form
               aria-labelledby={addRepoHeadingId}
-              className="settings-form"
+              className="flex flex-col gap-4"
               onSubmit={handleAddRepo}
               noValidate
             >
               {addRepoError ? (
-                <div className="status-banner" data-tone="error" role="alert">
+                <div
+                  className={cx(
+                    "flex items-center gap-2 rounded-lg border px-3.5 py-2.5 text-sm font-medium",
+                    BANNER_TONE_CLASSES.error
+                  )}
+                  data-tone="error"
+                  role="alert"
+                >
+                  <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
                   <span>{addRepoError}</span>
                 </div>
               ) : null}
 
-              <div className="form-grid">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 <Field name="repoProvider">
                   <FieldLabel>Provider</FieldLabel>
                   <Select
@@ -1743,9 +1875,10 @@ export function ProjectSettingsView({
                 Enable auto-merge when CI passes
               </CheckboxRow>
 
-              <div className="settings-form-actions">
+              <div className="flex flex-wrap items-center gap-2 pt-1">
                 <Button type="submit" variant="primary" disabled={addingRepo}>
-                  {addingRepo ? "Adding…" : "Add Repository"}
+                  <Plus className="size-4 shrink-0" aria-hidden="true" />
+                  <span>{addingRepo ? "Adding…" : "Add Repository"}</span>
                 </Button>
               </div>
             </form>

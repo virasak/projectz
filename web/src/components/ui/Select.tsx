@@ -8,6 +8,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@ui-sdk/react/select";
+import { Check, ChevronDown } from "lucide-react";
 import { cx } from "./classes";
 
 const EMPTY_VALUE_SENTINEL = "__ui_sdk_empty_option__";
@@ -30,44 +31,6 @@ export interface SelectProps {
   disabled?: boolean;
   required?: boolean;
   className?: string;
-}
-
-function ChevronDownIcon() {
-  return (
-    <svg
-      className="select-chevron"
-      viewBox="0 0 16 16"
-      width="16"
-      height="16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.75"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M4 6l4 4 4-4" />
-    </svg>
-  );
-}
-
-function CheckIcon() {
-  return (
-    <svg
-      className="select-check"
-      viewBox="0 0 16 16"
-      width="14"
-      height="14"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M3.5 8.5l3 3 6-6.5" />
-    </svg>
-  );
 }
 
 export function Select({
@@ -126,24 +89,33 @@ export function Select({
         id={id}
         aria-label={ariaLabel}
         aria-labelledby={ariaLabelledBy}
-        className={cx("ui-select-trigger", className)}
+        className={cx(
+          "group inline-flex h-9 w-full min-w-0 items-center justify-between gap-2 rounded-md border border-border-subtle bg-surface px-3 text-sm text-text-primary shadow-2xs transition-colors hover:border-border-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-55",
+          className
+        )}
       >
-        <SelectValue placeholder={placeholder} className="ui-select-value" />
-        <ChevronDownIcon />
+        <SelectValue
+          placeholder={placeholder}
+          className="min-w-0 truncate text-left data-[placeholder]:text-text-muted"
+        />
+        <ChevronDown
+          className="size-4 shrink-0 text-text-muted transition-transform duration-150 group-data-[open]:rotate-180"
+          aria-hidden="true"
+        />
       </SelectTrigger>
-      <SelectContent className="ui-select-content">
-        <SelectList className="ui-select-list">
+      <SelectContent className="fixed z-100 m-0 max-h-[min(320px,var(--available-height,320px))] min-w-[max(12rem,var(--anchor-width,12rem))] max-w-[min(360px,calc(100vw-1rem))] overflow-y-auto overscroll-contain rounded-lg border border-border-strong bg-elevated p-1 text-text-primary shadow-xl outline-none opacity-100 transition-opacity duration-120 data-[starting-style]:opacity-0 data-[ending-style]:opacity-0 data-[presentation=sheet]:max-w-[calc(100vw-1rem)] data-[presentation=sheet]:pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]">
+        <SelectList className="flex flex-col gap-0.5">
           {internalItems.map((option) => (
             <SelectItem
               key={option.value}
               value={option.value}
               label={option.label}
               disabled={option.disabled}
-              className="ui-select-item"
+              className="flex min-h-8 cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-sm text-text-primary select-none outline-none data-[highlighted]:bg-surface-muted data-[selected]:bg-accent-soft data-[selected]:font-semibold data-[selected]:text-accent data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50"
             >
-              <SelectItemText className="ui-select-item-text">{option.label}</SelectItemText>
-              <SelectItemIndicator className="ui-select-item-indicator">
-                <CheckIcon />
+              <SelectItemText className="min-w-0 truncate">{option.label}</SelectItemText>
+              <SelectItemIndicator className="inline-flex shrink-0 items-center">
+                <Check className="size-3.5" aria-hidden="true" />
               </SelectItemIndicator>
             </SelectItem>
           ))}

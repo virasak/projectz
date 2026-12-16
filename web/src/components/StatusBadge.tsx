@@ -1,6 +1,103 @@
+import { Clock } from "lucide-react";
 import { WORK_ITEM_STATUS_META } from "../../../src/domain/state-machine";
-import type { WorkItemStatus } from "../api";
+import type { ActorRole, WorkItemStatus } from "../api";
+import { cx } from "./ui/classes";
 import { Meter, type MeterLevel } from "./ui/Meter";
+
+export const PILL_BASE =
+  "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium leading-tight whitespace-nowrap";
+
+export const PILL_NEUTRAL =
+  "inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface-muted px-2 py-0.5 text-xs font-medium text-text-secondary leading-tight";
+
+export const PILL_LANE =
+  "inline-flex items-center gap-1 rounded-md bg-accent-soft px-2 py-0.5 text-xs font-medium text-accent leading-tight";
+
+export const PILL_BRIEF =
+  "inline-flex items-center gap-1 rounded-md bg-status-review-bg px-2 py-0.5 text-xs font-medium text-status-review-fg leading-tight";
+
+export const PILL_BOUNDARY =
+  "inline-flex items-center gap-1 rounded-md border border-status-approval-fg/25 bg-status-approval-bg px-2 py-0.5 text-xs font-medium text-status-approval-fg leading-tight";
+
+export const STATUS_PILL_CLASSES: Record<WorkItemStatus, string> = {
+  done: "bg-status-done-bg text-status-done-fg",
+  ready: "bg-status-ready-bg text-status-ready-fg",
+  leased: "bg-status-active-bg text-status-active-fg",
+  in_progress: "bg-status-active-bg text-status-active-fg",
+  in_review: "bg-status-review-bg text-status-review-fg",
+  awaiting_external: "bg-status-review-bg text-status-review-fg",
+  awaiting_human_approval: "bg-status-approval-bg text-status-approval-fg",
+  changes_requested: "bg-status-approval-bg text-status-approval-fg",
+  quarantined: "bg-status-quarantine-bg text-status-quarantine-fg",
+  blocked: "bg-status-muted-bg text-status-muted-fg",
+  backlog: "bg-status-muted-bg text-status-muted-fg",
+  canceled: "bg-status-muted-bg text-status-muted-fg",
+};
+
+const STATUS_DOT_CLASSES: Record<WorkItemStatus, string> = {
+  done: "bg-status-done-fg",
+  ready: "bg-status-ready-fg",
+  leased: "bg-status-active-fg",
+  in_progress: "bg-status-active-fg",
+  in_review: "bg-status-review-fg",
+  awaiting_external: "bg-status-review-fg",
+  awaiting_human_approval: "bg-status-approval-fg",
+  changes_requested: "bg-status-approval-fg",
+  quarantined: "bg-status-quarantine-fg",
+  blocked: "bg-status-muted-fg",
+  backlog: "bg-status-muted-fg",
+  canceled: "bg-status-muted-fg",
+};
+
+const PRIORITY_PILL_CLASSES: Record<number, string> = {
+  0: "bg-status-quarantine-bg text-status-quarantine-fg",
+  1: "bg-status-approval-bg text-status-approval-fg",
+  2: "bg-status-active-bg text-status-active-fg",
+};
+
+export const ROLE_PILL_CLASSES: Record<ActorRole, string> = {
+  human: "bg-status-approval-bg text-status-approval-fg",
+  builder_agent: "bg-status-ready-bg text-status-ready-fg",
+  reviewer_agent: "bg-status-review-bg text-status-review-fg",
+  triage_agent: "bg-status-done-bg text-status-done-fg",
+  system: "bg-status-active-bg text-status-active-fg",
+};
+
+export function getVerdictPillClass(verdict: string): string {
+  switch (verdict.toUpperCase()) {
+    case "PASS":
+      return "bg-status-done-bg text-status-done-fg";
+    case "BLOCK":
+    case "ERROR":
+      return "bg-status-quarantine-bg text-status-quarantine-fg";
+    case "CHANGES_REQUESTED":
+      return "bg-status-approval-bg text-status-approval-fg";
+    default:
+      return "bg-status-muted-bg text-status-muted-fg";
+  }
+}
+
+export function getProviderPillClass(provider: string | null | undefined): string {
+  switch (provider) {
+    case "github":
+      return "bg-status-ready-bg text-status-ready-fg";
+    case "gitlab":
+      return "bg-status-approval-bg text-status-approval-fg";
+    case "gitea":
+      return "bg-status-done-bg text-status-done-fg";
+    case "forgejo":
+      return "bg-status-review-bg text-status-review-fg";
+    default:
+      return "bg-status-muted-bg text-status-muted-fg";
+  }
+}
+
+export const BANNER_TONE_CLASSES: Record<"info" | "success" | "warning" | "error", string> = {
+  info: "border-status-ready-fg/30 bg-status-ready-bg text-status-ready-fg",
+  success: "border-status-done-fg/30 bg-status-done-bg text-status-done-fg",
+  warning: "border-status-approval-fg/30 bg-status-approval-bg text-status-approval-fg",
+  error: "border-status-quarantine-fg/35 bg-status-quarantine-bg text-status-quarantine-fg",
+};
 
 export function formatStatusLabel(status: WorkItemStatus): string {
   return WORK_ITEM_STATUS_META[status].label;
@@ -8,7 +105,11 @@ export function formatStatusLabel(status: WorkItemStatus): string {
 
 export function StatusBadge({ status }: { status: WorkItemStatus }) {
   return (
-    <span className="pill pill-status" data-status={status}>
+    <span
+      className={cx(PILL_BASE, STATUS_PILL_CLASSES[status])}
+      data-status={status}
+    >
+      <span className={cx("size-1.5 rounded-full shrink-0", STATUS_DOT_CLASSES[status])} aria-hidden="true" />
       {formatStatusLabel(status)}
     </span>
   );
@@ -16,7 +117,13 @@ export function StatusBadge({ status }: { status: WorkItemStatus }) {
 
 export function PriorityBadge({ priority }: { priority: number }) {
   return (
-    <span className="pill pill-priority mono" data-priority={String(priority)}>
+    <span
+      className={cx(
+        "inline-flex items-center rounded-md px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums leading-tight",
+        PRIORITY_PILL_CLASSES[priority] ?? "bg-status-muted-bg text-status-muted-fg"
+      )}
+      data-priority={String(priority)}
+    >
       P{priority}
     </span>
   );
@@ -56,9 +163,18 @@ export function LeaseCountdown({
   }
   const countdown = formatCountdown(expiresAt, nowMs);
   return (
-    <div className="lease-row">
-      <span className="pill pill-neutral mono">{actorId}</span>
-      <span className="lease-countdown" data-expired={String(countdown.expired)}>
+    <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs">
+      <span className={cx(PILL_NEUTRAL, "font-mono")}>{actorId}</span>
+      <span
+        className={cx(
+          "inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums",
+          countdown.expired
+            ? "bg-status-quarantine-bg text-status-quarantine-fg"
+            : "bg-status-active-bg text-status-active-fg"
+        )}
+        data-expired={String(countdown.expired)}
+      >
+        <Clock className="size-3 shrink-0" aria-hidden="true" />
         {countdown.label}
       </span>
     </div>

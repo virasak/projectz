@@ -1,3 +1,4 @@
+import { AlertCircle, ArrowLeft, Info, Plus, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ACTOR_ROLE_METADATA,
@@ -11,8 +12,16 @@ import {
   type AuthenticatedActor,
 } from "../api";
 import { ActorTokenDialog } from "../components/ActorTokenDialog";
+import {
+  BANNER_TONE_CLASSES,
+  PILL_BASE,
+  PILL_NEUTRAL,
+  ROLE_PILL_CLASSES,
+  STATUS_PILL_CLASSES,
+} from "../components/StatusBadge";
 import { TokenRevealDialog, type RevealedActorToken } from "../components/TokenRevealDialog";
 import { Button } from "../components/ui/Button";
+import { cx } from "../components/ui/classes";
 import { TextInput } from "../components/ui/Field";
 import { Select, type SelectOption } from "../components/ui/Select";
 import { isPlainLeftClick } from "../router";
@@ -293,10 +302,11 @@ export function AdminTokensView({
   };
 
   const backNavigation = backHref ? (
-    <div className="admin-back-row">
+    <div>
       <a
         href={backHref}
-        className="ticket-back-link"
+        data-touch-target="true"
+        className="inline-flex items-center gap-1.5 rounded-md border border-border-subtle bg-surface px-3 py-1.5 text-xs font-medium text-text-secondary no-underline transition-colors hover:bg-surface-muted hover:text-text-primary"
         onClick={(event) => {
           if (!onNavigateWorkspace || !isPlainLeftClick(event)) {
             return;
@@ -305,30 +315,44 @@ export function AdminTokensView({
           onNavigateWorkspace();
         }}
       >
-        ← {backLabel}
+        <ArrowLeft className="size-3.5 shrink-0" aria-hidden="true" />
+        <span>{backLabel}</span>
       </a>
     </div>
   ) : null;
 
   if (currentActor && !canReadActors) {
     return (
-      <section aria-labelledby={headingId} className="settings-layout">
+      <section aria-labelledby={headingId} className="flex flex-col gap-4">
         {backNavigation}
-        <div className="page-header">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <div className="admin-title-row">
-              <h1 id={headingId}>Admin — Role Token Management</h1>
-              <span className="pill pill-neutral">Global</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1
+                id={headingId}
+                className="m-0 text-xl font-semibold tracking-tight text-text-primary"
+              >
+                Admin — Role Token Management
+              </h1>
+              <span className={PILL_NEUTRAL}>Global</span>
             </div>
-            <p className="page-subtitle">
+            <p className="mt-0.5 mb-0 text-xs text-text-secondary">
               Manage role-scoped actors and SHA-256 bearer credentials.
             </p>
           </div>
         </div>
-        <div className="status-banner" data-tone="error" role="alert">
+        <div
+          className={cx(
+            "flex items-center gap-2 rounded-lg border px-3.5 py-2.5 text-sm font-medium",
+            BANNER_TONE_CLASSES.error
+          )}
+          data-tone="error"
+          role="alert"
+        >
+          <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
           <span>
-            Access denied: actor <span className="mono">{currentActor.id}</span> lacks the{" "}
-            <span className="mono">actors:read</span> scope required to inspect role tokens.
+            Access denied: actor <span className="font-mono">{currentActor.id}</span> lacks the{" "}
+            <span className="font-mono">actors:read</span> scope required to inspect role tokens.
           </span>
         </div>
       </section>
@@ -336,27 +360,33 @@ export function AdminTokensView({
   }
 
   return (
-    <section aria-labelledby={headingId} className="admin-tokens-layout">
+    <section aria-labelledby={headingId} className="flex flex-col gap-5">
       {backNavigation}
-      <div className="page-header">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <div className="admin-title-row">
-            <h1 id={headingId}>Admin — Role Token Management</h1>
-            <span className="pill pill-neutral">Global</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1
+              id={headingId}
+              className="m-0 text-xl font-semibold tracking-tight text-text-primary"
+            >
+              Admin — Role Token Management
+            </h1>
+            <span className={PILL_NEUTRAL}>Global</span>
           </div>
-          <p className="page-subtitle">
+          <p className="mt-0.5 mb-0 text-xs text-text-secondary">
             Issue, rotate, scope, and revoke SHA-256 bearer tokens for each control-plane role.
             Separate builder and reviewer actors enforce actor separation.
           </p>
         </div>
 
-        <div className="inline-actions">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"
             onClick={() => void loadActors()}
             disabled={loading}
           >
-            {loading ? "Refreshing…" : "Refresh"}
+            <RefreshCw className={cx("size-3.5 shrink-0", loading && "animate-spin")} aria-hidden="true" />
+            <span>{loading ? "Refreshing…" : "Refresh"}</span>
           </Button>
           {canWriteActors ? (
             <Button
@@ -369,82 +399,124 @@ export function AdminTokensView({
                 })
               }
             >
-              New Role Token
+              <Plus className="size-4 shrink-0" aria-hidden="true" />
+              <span>New Role Token</span>
             </Button>
           ) : null}
         </div>
       </div>
 
       {currentActor && !canWriteActors ? (
-        <div className="status-banner" data-tone="info" role="status">
+        <div
+          className={cx(
+            "flex items-center gap-2 rounded-lg border px-3.5 py-2.5 text-sm font-medium",
+            BANNER_TONE_CLASSES.info
+          )}
+          data-tone="info"
+          role="status"
+        >
+          <Info className="size-4 shrink-0" aria-hidden="true" />
           <span>
-            Read-only mode: actor <span className="mono">{currentActor.id}</span> has{" "}
-            <span className="mono">actors:read</span> without{" "}
-            <span className="mono">actors:write</span>.
+            Read-only mode: actor <span className="font-mono">{currentActor.id}</span> has{" "}
+            <span className="font-mono">actors:read</span> without{" "}
+            <span className="font-mono">actors:write</span>.
           </span>
         </div>
       ) : null}
 
       {loadError ? (
-        <div className="status-banner" data-tone="error" role="alert">
+        <div
+          className={cx(
+            "flex items-center gap-2 rounded-lg border px-3.5 py-2.5 text-sm font-medium",
+            BANNER_TONE_CLASSES.error
+          )}
+          data-tone="error"
+          role="alert"
+        >
+          <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
           <span>{loadError}</span>
         </div>
       ) : null}
 
       {actionError ? (
-        <div className="status-banner" data-tone="error" role="alert">
-          <span>{actionError}</span>
+        <div
+          className={cx(
+            "flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-2.5 text-sm font-medium",
+            BANNER_TONE_CLASSES.error
+          )}
+          data-tone="error"
+          role="alert"
+        >
+          <div className="flex items-center gap-2">
+            <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
+            <span>{actionError}</span>
+          </div>
           <Button size="sm" onClick={() => setActionError(null)}>
             Dismiss
           </Button>
         </div>
       ) : null}
 
-      <section aria-labelledby={rolesHeadingId} className="settings-card">
-        <div className="field-label-row">
-          <h2 id={rolesHeadingId}>Control-Plane Roles</h2>
-          <span className="field-hint">
+      <section
+        aria-labelledby={rolesHeadingId}
+        className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 id={rolesHeadingId} className="m-0 text-sm font-semibold text-text-primary">
+            Control-Plane Roles
+          </h2>
+          <span className="text-xs text-text-muted tabular-nums">
             {actors.length} total actor(s) · {actors.filter((a) => a.hasToken).length} active/issued
             token(s)
           </span>
         </div>
 
-        <div className="role-cards-grid">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
           {ACTOR_ROLE_METADATA.map((meta) => {
             const stats = roleCounts.get(meta.role) ?? { total: 0, active: 0, withToken: 0 };
             const isSelected = roleFilter === meta.role;
             return (
               <article
                 key={meta.role}
-                className="role-card"
+                className={cx(
+                  "flex min-w-0 flex-col gap-2.5 rounded-lg border p-3.5 transition-colors forced-colors:data-[selected=true]:border-[Highlight] forced-colors:data-[selected=true]:outline-2 forced-colors:data-[selected=true]:-outline-offset-2 forced-colors:data-[selected=true]:outline-[Highlight]",
+                  isSelected
+                    ? "border-accent bg-accent-soft/45"
+                    : "border-border-subtle bg-canvas"
+                )}
                 data-selected={isSelected ? "true" : "false"}
               >
-                <div className="role-card-header">
-                  <div>
-                    <h3>{meta.label}</h3>
-                    <span className="pill pill-role mono" data-role={meta.role}>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="flex flex-col gap-1">
+                    <h3 className="m-0 text-sm font-semibold text-text-primary">{meta.label}</h3>
+                    <span
+                      className={cx(PILL_BASE, ROLE_PILL_CLASSES[meta.role], "w-fit font-mono")}
+                      data-role={meta.role}
+                    >
                       {meta.role}
                     </span>
                   </div>
                 </div>
 
-                <p className="role-card-description">{meta.description}</p>
+                <p className="m-0 text-xs leading-relaxed text-text-secondary">
+                  {meta.description}
+                </p>
 
-                <div className="role-card-stats tabular">
+                <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs font-medium tabular-nums text-text-secondary">
                   <span>{stats.total} actor(s)</span>
                   <span>{stats.active} active</span>
                   <span>{stats.withToken} token(s)</span>
                 </div>
 
-                <div className="scope-pills">
+                <div className="flex flex-wrap gap-1">
                   {meta.defaultScopes.map((scope) => (
-                    <span key={scope} className="pill pill-neutral mono">
+                    <span key={scope} className={cx(PILL_NEUTRAL, "font-mono text-[11px]")}>
                       {scope}
                     </span>
                   ))}
                 </div>
 
-                <div className="role-card-actions">
+                <div className="mt-auto flex flex-wrap items-center gap-2 pt-1.5">
                   <Button
                     type="button"
                     size="sm"
@@ -474,10 +546,10 @@ export function AdminTokensView({
         </div>
       </section>
 
-      <section className="settings-card">
-        <div className="tokens-toolbar">
-          <fieldset className="tokens-filter-chips">
-            <legend className="visually-hidden">Filter by actor role</legend>
+      <section className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <fieldset className="m-0 flex min-w-0 flex-wrap items-center gap-1.5 border-0 p-0">
+            <legend className="sr-only">Filter by actor role</legend>
             <Button
               type="button"
               size="sm"
@@ -505,17 +577,19 @@ export function AdminTokensView({
             })}
           </fieldset>
 
-          <div className="tokens-toolbar-inputs">
-            <Select
-              ariaLabel="Filter by token status"
-              value={statusFilter}
-              onValueChange={(next) => {
-                if (isStatusFilter(next)) {
-                  setStatusFilter(next);
-                }
-              }}
-              options={STATUS_FILTER_OPTIONS}
-            />
+          <div className="flex flex-1 basis-72 flex-wrap items-center justify-end gap-2">
+            <div className="w-40">
+              <Select
+                ariaLabel="Filter by token status"
+                value={statusFilter}
+                onValueChange={(next) => {
+                  if (isStatusFilter(next)) {
+                    setStatusFilter(next);
+                  }
+                }}
+                options={STATUS_FILTER_OPTIONS}
+              />
+            </div>
 
             <TextInput
               id={searchInputId}
@@ -524,55 +598,74 @@ export function AdminTokensView({
               placeholder="Filter by actor ID, display name, role, or scope…"
               value={searchQuery}
               onValueChange={setSearchQuery}
-              className="tokens-search-input"
+              className="min-w-56 flex-1 sm:max-w-80"
             />
           </div>
         </div>
 
         {loading && actors.length === 0 ? (
-          <p className="field-hint">Loading actors and role tokens…</p>
+          <p className="m-0 text-xs text-text-muted">Loading actors and role tokens…</p>
         ) : actors.length === 0 ? (
-          <div className="workers-empty-hint">
-            <p className="workers-empty-title">No actors provisioned yet.</p>
-            <p className="field-hint">
+          <div className="rounded-lg border border-dashed border-border-strong bg-canvas p-5">
+            <p className="m-0 text-sm font-semibold text-text-primary">No actors provisioned yet.</p>
+            <p className="mt-1 mb-0 text-xs text-text-muted">
               Create your first role-scoped token for a builder, reviewer, triage, human, or
               system actor.
             </p>
           </div>
         ) : filteredActors.length === 0 ? (
-          <div className="workers-empty-hint">
-            <p className="workers-empty-title">No actors match the current filter.</p>
-            <div className="inline-actions">
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => {
-                  setRoleFilter("all");
-                  setStatusFilter("all");
-                  setSearchQuery("");
-                }}
-              >
-                Clear Filters
-              </Button>
-            </div>
+          <div className="flex flex-col items-start gap-2 rounded-lg border border-dashed border-border-strong bg-canvas p-5">
+            <p className="m-0 text-sm font-semibold text-text-primary">
+              No actors match the current filter.
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => {
+                setRoleFilter("all");
+                setStatusFilter("all");
+                setSearchQuery("");
+              }}
+            >
+              Clear Filters
+            </Button>
           </div>
         ) : (
-          <section tabIndex={0} aria-labelledby={tableCaptionId} className="table-wrapper">
-            <table className="tokens-table">
-              <caption id={tableCaptionId}>
+          <section
+            tabIndex={0}
+            aria-labelledby={tableCaptionId}
+            className="overflow-x-auto rounded-lg border border-border-subtle"
+          >
+            <table className="w-full border-collapse text-left text-sm">
+              <caption
+                id={tableCaptionId}
+                className="border-b border-border-subtle bg-surface-muted/40 px-4 py-2.5 text-left text-xs font-semibold text-text-secondary"
+              >
                 Role Actors &amp; Bearer Tokens ({filteredActors.length})
               </caption>
               <thead>
-                <tr>
-                  <th scope="col">Actor</th>
-                  <th scope="col">Role</th>
-                  <th scope="col">Status</th>
-                  <th scope="col">Token</th>
-                  <th scope="col">Scopes</th>
-                  <th scope="col">Actions</th>
+                <tr className="border-b border-border-subtle bg-surface-muted/60 text-xs font-semibold text-text-secondary">
+                  <th scope="col" className="px-3.5 py-2.5">
+                    Actor
+                  </th>
+                  <th scope="col" className="px-3.5 py-2.5">
+                    Role
+                  </th>
+                  <th scope="col" className="px-3.5 py-2.5">
+                    Status
+                  </th>
+                  <th scope="col" className="px-3.5 py-2.5">
+                    Token
+                  </th>
+                  <th scope="col" className="px-3.5 py-2.5">
+                    Scopes
+                  </th>
+                  <th scope="col" className="px-3.5 py-2.5">
+                    Actions
+                  </th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody className="divide-y divide-border-subtle">
                 {filteredActors.map((item) => {
                   const isSelf = currentActor?.id === item.id;
                   const isBusy = busyActorId === item.id;
@@ -582,40 +675,49 @@ export function AdminTokensView({
                     isBusy || (isSelf && currentActor?.authSource === "bearer");
 
                   return (
-                    <tr key={item.id}>
-                      <th scope="row">
-                        <div className="worker-actor">
-                          <span className="worker-name">
+                    <tr key={item.id} className="transition-colors hover:bg-surface-muted/40">
+                      <th scope="row" className="px-3.5 py-2.5 font-normal">
+                        <div className="flex flex-col gap-0.5">
+                          <span className="font-medium text-text-primary">
                             {item.displayName}{" "}
-                            {isSelf ? <span className="pill pill-ready">You</span> : null}
+                            {isSelf ? (
+                              <span className={cx(PILL_BASE, STATUS_PILL_CLASSES.ready)}>You</span>
+                            ) : null}
                           </span>
-                          <span className="worker-meta mono">{item.id}</span>
+                          <span className="font-mono text-xs text-text-muted">{item.id}</span>
                         </div>
                       </th>
-                      <td>
-                        <span className="pill pill-role mono" data-role={item.role}>
+                      <td className="px-3.5 py-2.5 whitespace-nowrap">
+                        <span
+                          className={cx(PILL_BASE, ROLE_PILL_CLASSES[item.role], "font-mono")}
+                          data-role={item.role}
+                        >
                           {item.role}
                         </span>
                       </td>
-                      <td>
+                      <td className="px-3.5 py-2.5 whitespace-nowrap">
                         <span
-                          className={item.isActive ? "pill pill-status" : "pill pill-neutral"}
+                          className={
+                            item.isActive
+                              ? cx(PILL_BASE, STATUS_PILL_CLASSES.done)
+                              : PILL_NEUTRAL
+                          }
                           data-status={item.isActive ? "done" : undefined}
                         >
                           {item.isActive ? "Active" : "Inactive"}
                         </span>
                       </td>
-                      <td>
-                        <div className="worker-actor">
+                      <td className="px-3.5 py-2.5">
+                        <div className="flex flex-col gap-0.5">
                           {item.hasToken ? (
                             <>
-                              <span className="mono">
+                              <span className="font-mono text-xs text-text-primary">
                                 {item.tokenPrefix
                                   ? `${item.tokenPrefix}…`
                                   : "Configured (legacy)"}
                               </span>
                               {item.tokenRotatedAt ? (
-                                <span className="worker-meta">
+                                <span className="text-xs text-text-muted">
                                   Issued{" "}
                                   <time
                                     dateTime={item.tokenRotatedAt}
@@ -627,22 +729,22 @@ export function AdminTokensView({
                               ) : null}
                             </>
                           ) : (
-                            <span className="worker-meta">No token</span>
+                            <span className="text-xs text-text-muted">No token</span>
                           )}
                         </div>
                       </td>
-                      <td>
-                        <div className="scope-pills">
+                      <td className="px-3.5 py-2.5">
+                        <div className="flex flex-wrap gap-1">
                           {item.scopes.map((scope) => (
-                            <span key={scope} className="pill pill-neutral mono">
+                            <span key={scope} className={cx(PILL_NEUTRAL, "font-mono text-[11px]")}>
                               {scope}
                             </span>
                           ))}
                         </div>
                       </td>
-                      <td>
+                      <td className="px-3.5 py-2.5">
                         {canWriteActors ? (
-                          <div className="inline-actions">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <Button
                               type="button"
                               size="sm"
@@ -650,7 +752,7 @@ export function AdminTokensView({
                               onClick={() => setDialogState({ mode: "edit", actor: item })}
                             >
                               Edit
-                              <span className="visually-hidden"> {item.id}</span>
+                              <span className="sr-only"> {item.id}</span>
                             </Button>
 
                             {confirmingRotate ? (
@@ -670,7 +772,7 @@ export function AdminTokensView({
                                   onClick={() => void handleConfirmRotate(item)}
                                 >
                                   {isBusy ? "Rotating…" : "Confirm Rotate"}
-                                  <span className="visually-hidden"> {item.id}</span>
+                                  <span className="sr-only"> {item.id}</span>
                                 </Button>
                                 <Button
                                   type="button"
@@ -709,7 +811,7 @@ export function AdminTokensView({
                                 }}
                               >
                                 {item.hasToken ? "Rotate Token" : "Issue Token"}
-                                <span className="visually-hidden"> {item.id}</span>
+                                <span className="sr-only"> {item.id}</span>
                               </Button>
                             )}
 
@@ -731,7 +833,7 @@ export function AdminTokensView({
                                     onClick={() => void handleConfirmRevoke(item)}
                                   >
                                     {isBusy ? "Revoking…" : "Confirm Revoke"}
-                                    <span className="visually-hidden"> {item.id}</span>
+                                    <span className="sr-only"> {item.id}</span>
                                   </Button>
                                   <Button
                                     type="button"
@@ -776,7 +878,7 @@ export function AdminTokensView({
                                   }}
                                 >
                                   Revoke Token
-                                  <span className="visually-hidden"> {item.id}</span>
+                                  <span className="sr-only"> {item.id}</span>
                                 </Button>
                               )
                             ) : null}
@@ -794,11 +896,11 @@ export function AdminTokensView({
                               onClick={() => void handleToggleActive(item)}
                             >
                               {item.isActive ? "Deactivate" : "Activate"}
-                              <span className="visually-hidden"> {item.id}</span>
+                              <span className="sr-only"> {item.id}</span>
                             </Button>
                           </div>
                         ) : (
-                          <span className="field-hint">Read-only</span>
+                          <span className="text-xs text-text-muted">Read-only</span>
                         )}
                       </td>
                     </tr>

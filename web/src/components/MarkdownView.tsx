@@ -1,4 +1,5 @@
 import { Fragment, type ReactNode } from "react";
+import { cx } from "./ui/classes";
 
 interface MarkdownViewProps {
   markdown: string;
@@ -583,7 +584,6 @@ function parseListBlock(
       return (
         <li
           key={itemKey}
-          className="markdown-task-item"
           data-checked={item.taskChecked ? "true" : "false"}
         >
           <input
@@ -592,9 +592,8 @@ function parseListBlock(
             readOnly
             disabled
             aria-label={item.taskChecked ? "Completed task item" : "Incomplete task item"}
-            className="markdown-task-checkbox"
           />
-          <span className="markdown-task-label">{renderInline(item.text, itemKey)}</span>
+          <span>{renderInline(item.text, itemKey)}</span>
           {item.children}
         </li>
       );
@@ -620,7 +619,7 @@ function parseListBlock(
 
   return {
     node: (
-      <ul key={keyPrefix} className={hasTaskItems ? "markdown-task-list" : undefined}>
+      <ul key={keyPrefix} data-task-list={hasTaskItems ? "true" : undefined}>
         {renderedItems}
       </ul>
     ),
@@ -741,14 +740,19 @@ function renderMarkdownBlocks(lines: readonly string[], keyPrefix: string): Reac
         }
         const blockKey = `${keyPrefix}-tbl-${blockIndex++}`;
         blocks.push(
-          <div key={blockKey} className="markdown-table-wrap" tabIndex={0}>
-            <table className="markdown-table">
+          <div
+            key={blockKey}
+            className="my-2.5 overflow-x-auto rounded-lg border border-border-subtle"
+            tabIndex={0}
+          >
+            <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr>
                   {headers.map((cell, colIdx) => (
                     <th
                       key={`${blockKey}-th-${colIdx}`}
                       scope="col"
+                      className="border-b border-border-subtle bg-surface-muted px-3 py-2 font-semibold text-text-secondary"
                       style={alignments[colIdx] ? { textAlign: alignments[colIdx] } : undefined}
                     >
                       {renderInline(cell, `${blockKey}-th-${colIdx}`)}
@@ -759,10 +763,11 @@ function renderMarkdownBlocks(lines: readonly string[], keyPrefix: string): Reac
               {bodyRows.length > 0 ? (
                 <tbody>
                   {bodyRows.map((row, rowIdx) => (
-                    <tr key={`${blockKey}-tr-${rowIdx}`}>
+                    <tr key={`${blockKey}-tr-${rowIdx}`} className="border-b border-border-subtle last:border-b-0">
                       {headers.map((_, colIdx) => (
                         <td
                           key={`${blockKey}-td-${rowIdx}-${colIdx}`}
+                          className="px-3 py-2 text-text-primary"
                           style={alignments[colIdx] ? { textAlign: alignments[colIdx] } : undefined}
                         >
                           {renderInline(row[colIdx] ?? "", `${blockKey}-td-${rowIdx}-${colIdx}`)}
@@ -801,9 +806,29 @@ function renderMarkdownBlocks(lines: readonly string[], keyPrefix: string): Reac
   return blocks;
 }
 
+const MARKDOWN_ROOT_CLASSES = [
+  "text-sm leading-relaxed text-text-primary [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
+  "[&_h2]:mt-5 [&_h2]:mb-2 [&_h2]:border-b [&_h2]:border-border-subtle [&_h2]:pb-1.5 [&_h2]:text-base [&_h2]:font-semibold [&_h2]:tracking-tight [&_h2]:text-text-primary",
+  "[&_h3]:mt-4 [&_h3]:mb-1.5 [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:text-text-primary",
+  "[&_h4]:mt-3 [&_h4]:mb-1 [&_h4]:text-sm [&_h4]:font-semibold [&_h4]:text-text-secondary",
+  "[&_h5]:mt-3 [&_h5]:mb-1 [&_h5]:text-xs [&_h5]:font-semibold [&_h5]:uppercase [&_h5]:tracking-wide [&_h5]:text-text-secondary",
+  "[&_h6]:mt-3 [&_h6]:mb-1 [&_h6]:text-xs [&_h6]:font-semibold [&_h6]:text-text-muted",
+  "[&_p]:my-2 [&_p]:leading-relaxed",
+  "[&_ul]:my-2 [&_ul]:list-disc [&_ul]:space-y-1 [&_ul]:pl-5",
+  "[&_ol]:my-2 [&_ol]:list-decimal [&_ol]:space-y-1 [&_ol]:pl-5",
+  "[&_ul[data-task-list=true]]:list-none [&_ul[data-task-list=true]]:pl-0",
+  "[&_li[data-checked]]:flex [&_li[data-checked]]:list-none [&_li[data-checked]]:items-start [&_li[data-checked]]:gap-2",
+  "[&_li[data-checked]_input]:mt-1 [&_li[data-checked]_input]:size-3.5 [&_li[data-checked]_input]:shrink-0 [&_li[data-checked]_input]:accent-accent",
+  "[&_li[data-checked=true]>span]:text-text-muted [&_li[data-checked=true]>span]:line-through",
+  "[&_a]:font-medium [&_a]:text-accent [&_a]:underline [&_a]:underline-offset-2 hover:[&_a]:opacity-85",
+  "[&_:not(pre)>code]:rounded [&_:not(pre)>code]:border [&_:not(pre)>code]:border-border-subtle [&_:not(pre)>code]:bg-surface-muted [&_:not(pre)>code]:px-1.5 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[0.84em] [&_:not(pre)>code]:text-text-primary",
+  "[&_pre]:my-2.5 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:border [&_pre]:border-border-subtle [&_pre]:bg-canvas [&_pre]:p-3 [&_pre]:font-mono [&_pre]:text-xs [&_pre]:leading-relaxed [&_pre]:text-text-primary",
+  "[&_blockquote]:my-2.5 [&_blockquote]:rounded-r-md [&_blockquote]:border-l-3 [&_blockquote]:border-accent [&_blockquote]:bg-surface-muted/60 [&_blockquote]:px-3.5 [&_blockquote]:py-2 [&_blockquote]:text-text-secondary [&_blockquote>*:first-child]:mt-0 [&_blockquote>*:last-child]:mb-0",
+  "[&_hr]:my-4 [&_hr]:border-0 [&_hr]:border-t [&_hr]:border-border-subtle",
+].join(" ");
+
 export function MarkdownView({ markdown, className }: MarkdownViewProps) {
   const normalized = markdown.replace(/\r\n?/g, "\n");
   const lines = normalized.split("\n");
-  const rootClassName = className ? `markdown-view ${className}` : "markdown-view";
-  return <div className={rootClassName}>{renderMarkdownBlocks(lines, "md")}</div>;
+  return <div className={cx(MARKDOWN_ROOT_CLASSES, className)}>{renderMarkdownBlocks(lines, "md")}</div>;
 }
