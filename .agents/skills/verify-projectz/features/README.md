@@ -36,11 +36,12 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 
 ## Features
 
-- [Execution board](./execution-board.md) covers empty-state demo seeding, live card filtering, creating work items, dialog inspection, and reload persistence.
+- [Execution board](./execution-board.md) covers empty-state demo seeding, UI project creation, Board/List display modes, status filtering, transition-driven drag-and-drop, live card filtering, creating work items, dialog inspection, and reload persistence.
 - [Full-detail ticket page](./ticket-detail-page.md) covers `/tickets/:idOrKey` routing, `Copy Link`, inline `Edit Content`, Statechart Inspector, grouped review verdicts, and R2 media pairs.
 - [Dependency DAG](./dependency-dag.md) covers graph rendering, adding blocking edges, cycle rejection alerts, and removing edges.
 - [Approval inbox](./approval-inbox.md) covers trust-boundary gate inspection, R2 verification packet tables, gate decisions, and quarantine budget resets.
 - [Telemetry dashboard](./telemetry-dashboard.md) covers KPI cards, Connected Worker Clients, actor role breakdowns, per-item budget utilization, and REST cross-checks.
 - [Project settings](./project-settings.md) covers multi-VCS provider configuration, generated webhook secrets, `Test Connection`, and Connected Repositories CRUD.
+- [Admin role tokens](./admin-tokens.md) covers `/admin` role cards, actor/token provisioning, one-time reveal, scope editing, two-step rotation/revocation, activation toggles, and self-lockout protection.
 - [MCP agent lifecycle](./mcp-agent-lifecycle.md) covers Bearer-token actor provisioning, `/mcp` Streamable HTTP calls for all 20 tools, task leases, checkpoints, review submission, and actor separation.
 - [Worker and reviewer daemons](./worker-reviewer-daemons.md) covers `/ws/projects/:projectId/worker` presence, `review_leases`, `list_review_tasks`, and `ACTOR_SEPARATION_VIOLATION` on review claim.

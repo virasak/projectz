@@ -50,18 +50,19 @@ For shared vocabulary and state-machine rules, see the [Glossary of terms](gloss
 
 ## Explore the human oversight UI
 
-Open `http://localhost:8787` in your browser to switch across the five workspace tabs and open full-page ticket links.
+Open `http://localhost:8787` in your browser to create projects with **+ New Project**, switch across the five workspace tabs, open full-page ticket permalinks, and manage role tokens on `/admin`.
 
-- **Execution Board.** Displays Kanban columns synchronized over `/ws/projects/:projectId`, transition-driven card drag-and-drop backed by `getAllowedUpdateStatuses` (with per-status drop zones in grouped columns, active-lease locking, and confirmation for terminal moves), work-item inspection drawers with checkpoints and verification packets, **Open full page** links to `/tickets/:itemKey`, and the **+ New Work Item** dialog.
+- **Execution Board.** Supports both **Board** (six Kanban columns synchronized over `/ws/projects/:projectId`) and **List** (`/?project=<KEY>&tab=board&view=list`, sortable 8-column table for Key, Title, Status, Priority, Lane, Type, Lease / Agent, and Budget) display modes. Includes live search (`Filter by key, title, agent, lane, or label…`), lane filter, **Status filter** (`All statuses`, `Open only`, and all 12 lifecycle statuses with live counts), transition-driven card drag-and-drop backed by `getAllowedUpdateStatuses` (with per-status drop zones in grouped columns, active-lease locking, and confirmation for terminal moves), work-item inspection drawers with checkpoints and verification packets, **Open full page** links to `/tickets/:itemKey`, and the **+ New Work Item** dialog.
 - **Dependency DAG.** Visualizes upstream and downstream blocking edges, highlights the critical path, displays `Unlocks N` impact badges, and lets operators add or remove edges.
 - **Approval Inbox.** Lists pending `trust_boundary`, `budget_override`, `production_action`, and `pr_merge` gates alongside `quarantined` items waiting for a human budget reset.
 - **Telemetry & Budget.** Tracks per-project and per-actor turn consumption, USD spend against each item's `WorkItemBudget` limits, and live **Connected Worker Clients** (linked from the header's connected-worker badge).
 - **Settings.** Configures the project's VCS integration (select `none`, `github`, `gitlab`, `gitea`, or `forgejo`, generate or set the webhook secret, configure GitHub App/PAT or GitLab/Gitea/Forgejo API token credentials, and run **Test Connection**) and manages connected repositories (`provider`, `owner`, `repo`, `defaultBranch`, `installationId`, `autoMergeEnabled`).
 - **Full-Detail Ticket Page (`/tickets/:itemKey`).** Permanent link view with inline **Edit Content** (title, specification, acceptance criteria), **Copy Link**, XState **Statechart Inspector**, grouped review verdicts and findings, R2 media pairs, and checkpoint timeline.
+- **Admin — Role Token Management (`/admin`).** Global header view (`/admin` or `/admin/tokens`, requiring `actors:read` to inspect and `actors:write` to mutate) displaying five **Control-Plane Roles** overview cards, role/status/text filters, **New Role Token** (`ActorTokenDialog`), one-time token reveal (`TokenRevealDialog`) retaining only `tokenPrefix`, two-step **Rotate** and **Revoke** actions, and **Activate / Deactivate** toggles with self-lockout protection.
 
 ## Create a project, repository, and work item
 
-To set up a workspace from scratch via the REST API, create a project, attach a repository (`github`, `gitlab`, `gitea`, or `forgejo`), and add your first `ready` work item.
+Admins with `projects:write` scope can click **+ New Project** in the top header (`Create Project` dialog) to create a project directly in the Web UI, or use the REST API below to create a project, attach a repository (`github`, `gitlab`, `gitea`, or `forgejo`), and add your first `ready` work item.
 
 1. Create a project with an uppercase `key` and default guardrails.
 
@@ -202,7 +203,7 @@ Builder and reviewer agents must run under separate actor identities. If the sam
      }'
    ```
 
-Store each returned `token` immediately. The server hashes bearer tokens with SHA-256 into `actors.token_hash` and never returns the raw token again.
+Store each returned `token` immediately. The server hashes bearer tokens with SHA-256 into `actors.token_hash` (storing only `tokenPrefix` and `tokenRotatedAt` metadata) and never returns the raw token again. Admins with `actors:write` can also create, edit scopes, rotate, revoke, and activate/deactivate role tokens visually on **`/admin`** (`Admin — Role Token Management`) or via `PATCH /api/v1/actors/:actorId`, `POST /api/v1/actors/:actorId/rotate-token`, and `POST /api/v1/actors/:actorId/revoke-token`.
 
 During local development with `DEV_BYPASS_AUTH=true`, HTTP callers without an `Authorization` header default to `dev-human` or can pass `X-Dev-Actor-Id: builder-alpha` to test role behavior. Bearer tokens take precedence whenever an `Authorization` header is present.
 
@@ -332,7 +333,7 @@ The one-line GitHub Release installer above extracts all five `projectz` workflo
 
 ## Run tests and verification locally
 
-Run Biome linting, TypeScript checks across Worker, test, web, and worker-client configs, the `workerd` and Node worker-client test suites, and packaging verification.
+Run Biome linting, TypeScript checks across Worker, test, web, and worker-client configs, the `workerd`, Node worker-client, and Solid 2 web test suites, and packaging verification.
 
 ```bash
 npm run check

@@ -33,7 +33,7 @@ Read these files in order from `origin/<default>`:
 
 ## Agents and actor separation
 
-- Configure three separate MCP server entries pointing to the same `<PM_BASE_URL>/mcp` URL with distinct role tokens (for example via `onboard-helper.sh configure-mcp --harness all --slug <slug>`):
+- Configure three separate MCP server entries pointing to the same `<PM_BASE_URL>/mcp` URL with distinct role tokens (for example via `projectz-onboard configure-mcp --harness all --slug <slug>` when installed from GitHub Releases, or `onboard-helper.sh configure-mcp --harness all --slug <slug>` from a local checkout):
   - `<prefix>-triage` (default `projectz-triage`, `triage_agent` role) -> `projectz-pm` skill (`get_boot_report`, `search_work_items`, `create_work_item`, `update_work_item`, `poll_lane_events`, `send_role_message`).
   - `<prefix>-builder` (default `projectz-builder`, `builder_agent` role) -> `projectz-worker` skill / `projectz-worker` daemon (`claim_task`, `get_task_context`, `save_checkpoint`, `pause_for_external`, `submit_for_review`).
   - `<prefix>-reviewer` (default `projectz-reviewer`, `reviewer_agent` role) -> `projectz-review-gate` skill / `projectz-reviewer` daemon (`list_review_tasks`, `submit_review_verdict`). Never share the builder token with the reviewer.
