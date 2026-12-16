@@ -308,6 +308,7 @@ export function DagView(props: DagViewProps) {
         <svg
           class="block max-w-none font-sans"
           role="img"
+          aria-label="Project dependency graph"
           width={layout().width}
           height={layout().height}
           viewBox={`0 0 ${layout().width} ${layout().height}`}

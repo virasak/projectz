@@ -98,6 +98,17 @@ terminate_pgid() {
   sleep 0.25
 }
 
+list_port_listen_pids() {
+  local port="$1"
+  if command -v lsof >/dev/null 2>&1; then
+    lsof -nP -iTCP:"$port" -sTCP:LISTEN -Fp 2>/dev/null | sed -n 's/^p//p' || true
+    return
+  fi
+  if command -v ss >/dev/null 2>&1; then
+    ss -H -ltnp "sport = :$port" 2>/dev/null | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u || true
+  fi
+}
+
 json_check() {
   local expr="$1"
   python3 -c "import json, sys; d = json.load(sys.stdin); sys.exit(0 if ($expr) else 1)"
@@ -297,7 +308,7 @@ cmd_doctor() {
   fi
 
   local listen_pids=""
-  listen_pids="$(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -Fp 2>/dev/null | sed -n 's/^p//p' || true)"
+  listen_pids="$(list_port_listen_pids "$PORT")"
   local port_ok=0
   local matched_lpid=""
   local lpid lpgid lppid
@@ -377,7 +388,7 @@ cmd_stop() {
   terminate_pgid "$PGID" "$PID"
 
   local remaining=""
-  remaining="$(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -Fp 2>/dev/null || true)"
+  remaining="$(list_port_listen_pids "$PORT")"
   if [[ -n "$remaining" ]]; then
     die "Port $PORT is still bound after stop: $remaining"
   fi

@@ -536,6 +536,7 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
   });
   let copyTimer: number | null = null;
   let lastCopyAnnouncement = "";
+  let lastGeneratedWebhookSecret: string | null = null;
 
   const [repoError, setRepoError] = createSignal<string | null>(() => {
     props.project.id;
@@ -686,8 +687,11 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
   };
 
   const handleGenerateWebhookSecret = () => {
+    const secret = generateHexSecret(32);
+    lastGeneratedWebhookSecret = secret;
     setClearWebhookSecret(false);
-    setWebhookSecretInput(generateHexSecret(32));
+    setWebhookSecretInput(secret);
+    setShowWebhookSecret(true);
     clearTransientVcsFeedback();
   };
 
@@ -824,9 +828,16 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
       }
     }
 
+    const generatedSecretCandidate =
+      nextWebhookSecret && nextWebhookSecret === lastGeneratedWebhookSecret
+        ? nextWebhookSecret
+        : null;
+
     setSavingVcs(true);
     try {
       const response = await updateProjectVcsSettings(props.project.id, payload);
+      const savedGeneratedSecret = response.generatedWebhookSecret ?? generatedSecretCandidate;
+      lastGeneratedWebhookSecret = null;
       setWebhookSecretInput("");
       setAccessTokenInput("");
       setPrivateKeyInput("");
@@ -834,8 +845,8 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
       setClearAccessToken(false);
       setClearPrivateKey(false);
       await props.onMutated(`Updated VCS settings for ${props.project.key}`);
-      if (response.generatedWebhookSecret) {
-        setGeneratedWebhookSecret(response.generatedWebhookSecret);
+      if (savedGeneratedSecret) {
+        setGeneratedWebhookSecret(savedGeneratedSecret);
       }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Failed to update VCS settings";
@@ -954,6 +965,11 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
       setAddingRepo(false);
     }
   };
+
+  const activeProvider = createMemo(() => {
+    const sel = selectedProvider();
+    return sel !== "none" ? sel : null;
+  });
 
   const activeDisplayName = () => {
     const sel = selectedProvider();
@@ -1095,6 +1111,7 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
                             value={providerMeta.id}
                             checked={isSelected()}
                             onChange={() => {
+                              lastGeneratedWebhookSecret = null;
                               setSelectedProvider(providerMeta.id);
                               setGeneratedWebhookSecret(null);
                             }}
@@ -1150,12 +1167,7 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
               </div>
             </Show>
 
-            <Show
-              when={(() => {
-                const sel = selectedProvider();
-                return sel !== "none" ? sel : null;
-              })()}
-            >
+            <Show when={activeProvider()}>
               {(activeProvider) => (
                 <div class="flex flex-col gap-4 rounded-lg border border-border-subtle bg-canvas p-4">
                   <CheckboxRow
@@ -1231,6 +1243,7 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
                     hasStored={hasWebhookSecret()}
                     value={webhookSecretInput()}
                     onValueChange={(val) => {
+                      lastGeneratedWebhookSecret = null;
                       setWebhookSecretInput(val);
                       clearTransientVcsFeedback();
                     }}
@@ -1241,6 +1254,9 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
                     }
                     clear={clearWebhookSecret()}
                     onClearChange={(checked) => {
+                      if (checked) {
+                        lastGeneratedWebhookSecret = null;
+                      }
                       setClearWebhookSecret(checked);
                       clearTransientVcsFeedback();
                     }}
