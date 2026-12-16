@@ -94,7 +94,7 @@
             &times;
           </button>
         </div>
-        <div id="toc-search-status" class="search-status" aria-live="polite">11 chapters</div>
+        <div id="toc-search-status" class="search-status" aria-live="polite">12 chapters</div>
       </div>
 
       <nav class="toc-nav" aria-label="Table of contents">
@@ -107,11 +107,17 @@
             </ol>
           </li>
           <li class="toc-chapter">
-            <a class="toc-link" href="#ch-app-shell"><span class="toc-num">02</span><span>App Shell &amp; Navigation</span></a>
+            <a class="toc-link" href="#ch-app-shell"><span class="toc-num">02</span><span>App Shell &amp; Project Creation</span></a>
+            <ol class="toc-sublist">
+              <li><a class="toc-sublink" href="#sec-shell-controls">Global Header &amp; Navigation</a></li>
+              <li><a class="toc-sublink" href="#sec-new-project">Creating Projects from UI</a></li>
+            </ol>
           </li>
           <li class="toc-chapter">
-            <a class="toc-link" href="#ch-board"><span class="toc-num">03</span><span>Execution Board &amp; Lanes</span></a>
+            <a class="toc-link" href="#ch-board"><span class="toc-num">03</span><span>Execution Board, List View &amp; Lanes</span></a>
             <ol class="toc-sublist">
+              <li><a class="toc-sublink" href="#sec-board-kanban">Kanban Board &amp; Drag-and-Drop</a></li>
+              <li><a class="toc-sublink" href="#sec-board-list-view">List View &amp; Status Filter</a></li>
               <li><a class="toc-sublink" href="#sec-kanban-columns">Kanban Columns &amp; Status Mapping</a></li>
             </ol>
           </li>
@@ -152,17 +158,24 @@
             </ol>
           </li>
           <li class="toc-chapter">
-            <a class="toc-link" href="#ch-daemons"><span class="toc-num">10</span><span>Worker &amp; Reviewer Daemons</span></a>
+            <a class="toc-link" href="#ch-admin"><span class="toc-num">10</span><span>Global Admin &amp; Role Tokens</span></a>
             <ol class="toc-sublist">
-              <li><a class="toc-sublink" href="#sec-daemon-cli">CLI Modes, Flags &amp; Runtimes</a></li>
+              <li><a class="toc-sublink" href="#sec-admin-roles">Control-Plane Roles &amp; Filters</a></li>
+              <li><a class="toc-sublink" href="#sec-admin-tokens">One-Time Reveal, Rotation &amp; Guards</a></li>
+            </ol>
+          </li>
+          <li class="toc-chapter">
+            <a class="toc-link" href="#ch-daemons"><span class="toc-num">11</span><span>Worker &amp; Reviewer Daemons</span></a>
+            <ol class="toc-sublist">
+              <li><a class="toc-sublink" href="#sec-daemon-cli">Installer, CLI Modes &amp; Runtimes</a></li>
               <li><a class="toc-sublink" href="#sec-daemon-reviewer">Reviewer Mode, Leases &amp; Isolation</a></li>
             </ol>
           </li>
           <li class="toc-chapter">
-            <a class="toc-link" href="#ch-lifecycle"><span class="toc-num">11</span><span>Agent Lifecycle &amp; Troubleshooting</span></a>
+            <a class="toc-link" href="#ch-lifecycle"><span class="toc-num">12</span><span>Agent Lifecycle &amp; Troubleshooting</span></a>
             <ol class="toc-sublist">
               <li><a class="toc-sublink" href="#sec-e2e-workflow">End-to-End Agent Workflow</a></li>
-              <li><a class="toc-sublink" href="#sec-skills-mcp">Portable Skills &amp; 20 MCP Tools</a></li>
+              <li><a class="toc-sublink" href="#sec-skills-mcp">5 Portable Skills &amp; 20 MCP Tools</a></li>
               <li><a class="toc-sublink" href="#sec-troubleshooting">Troubleshooting Matrix</a></li>
             </ol>
           </li>
@@ -176,20 +189,21 @@
           <div class="hero-eyebrow">Operator &amp; Agent Handbook</div>
           <h1>Agent PM Control Plane Visual User Manual</h1>
           <p>
-            Operate deterministic work items, atomic leases, dependency graphs, multi-VCS webhooks, worker and reviewer daemons, R2 verification packets, and human trust-boundary gates from one control plane. Click any screenshot to zoom, toggle numbered pins, or switch between System, Light, and Dark themes.
+            Operate deterministic work items, atomic leases, dependency graphs, multi-VCS webhooks, global role tokens, worker and reviewer daemons, R2 verification packets, and human trust-boundary gates from one control plane. Click any screenshot to zoom, toggle numbered pins, or switch between System, Light, and Dark themes.
           </p>
           <div class="hero-meta-row">
             <span class="pill pill-accent">100% Offline Ready</span>
-            <span class="pill pill-neutral">5 Tabs + Ticket Permalinks</span>
-            <span class="pill pill-neutral">12 XState v5 Lifecycle States</span>
+            <span class="pill pill-neutral">Solid 2 + Tailwind v4</span>
+            <span class="pill pill-neutral">5 Tabs + Ticket &amp; Admin Pages</span>
+            <span class="pill pill-neutral">12 XState v6 Lifecycle States</span>
             <span class="pill pill-neutral">20 Streamable HTTP MCP Tools</span>
-            <span class="pill pill-neutral">17 D1 &amp; 5 DO SQLite Tables</span>
+            <span class="pill pill-neutral">17 D1 (5 Migrations) &amp; 5 DO Tables</span>
             <span class="pill pill-neutral">10 Domain Error Codes</span>
           </div>
         </section>
 
         <!-- Chapter 1 -->
-        <section id="ch-overview" class="manual-chapter" data-toc-section data-keywords="architecture overview durable object projectcoordinatordo d1 r2 queue workflow react xstate mcp multi-vcs github gitlab gitea forgejo worker reviewer">
+        <section id="ch-overview" class="manual-chapter" data-toc-section data-keywords="architecture overview durable object projectcoordinatordo d1 r2 queue workflow solid 2 xstate v6 tailwind mcp multi-vcs github gitlab gitea forgejo worker reviewer admin">
           <header class="chapter-header">
             <span class="chapter-badge">Chapter 01</span>
             <h2>Overview &amp; Architecture</h2>
@@ -198,16 +212,16 @@
             Agent PM Control Plane replaces informal issue comments and memory files with a single-writer Durable Object coordinator. Every project isolates its leases, fencing tokens, dependency checks, worker presence, review leases, and budget counters inside Cloudflare Workers.
           </p>
 
-          <div id="sec-system-architecture" data-toc-section data-keywords="workers hono projectcoordinatordo d1 r2 queues prreconciliationworkflow websocket webhooks github gitlab gitea forgejo worker_clients review_leases">
+          <div id="sec-system-architecture" data-toc-section data-keywords="workers hono projectcoordinatordo d1 r2 queues prreconciliationworkflow websocket webhooks github gitlab gitea forgejo worker_clients review_leases admin tokens cf_authorization">
             <h3>System Architecture</h3>
             <p>
-              Human operators use a React 19 and XState v5 web application spanning five workspace tabs (<code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code>, <code>Telemetry</code>, and <code>Settings</code>) plus direct ticket permalinks at <code>/tickets/:itemKey</code>. Autonomous agents call 20 tools over Streamable HTTP at <code>/mcp</code>, builder and reviewer CLI daemons stream push updates over <code>/ws/projects/:projectId/worker</code>, and project-scoped webhooks at <code>/webhooks/projects/:projectId/:provider</code> reconcile GitHub, GitLab, Gitea, and Forgejo events through <code>VCS_EVENTS_QUEUE</code> and <code>PrReconciliationWorkflow</code>. State persists across 17 Cloudflare D1 tables (migrations <code>0001</code> through <code>0004</code>), 5 <code>ProjectCoordinatorDO</code> SQLite tables, and Cloudflare R2.
+              Human operators use a Solid 2, <code>@ui-sdk/solid</code>, Tailwind CSS v4, and XState v6 web application spanning five workspace tabs (<code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code>, <code>Telemetry</code>, and <code>Settings</code>), direct ticket permalinks at <code>/tickets/:itemKey</code>, and global role token management at <code>/admin</code> (authenticating via Cloudflare Access <code>Cf-Access-Jwt-Assertion</code> or <code>CF_Authorization</code> cookie with same-origin CSRF checks). Autonomous agents call 20 tools over Streamable HTTP at <code>/mcp</code>, builder and reviewer CLI daemons (installed via GitHub Releases or built from <code>worker-client/</code>) stream push updates over <code>/ws/projects/:projectId/worker</code>, and project-scoped webhooks at <code>/webhooks/projects/:projectId/:provider</code> reconcile GitHub, GitLab, Gitea, and Forgejo events through <code>VCS_EVENTS_QUEUE</code> and <code>PrReconciliationWorkflow</code>. State persists across 17 Cloudflare D1 tables (migrations <code>0001</code> through <code>0005</code>), 5 <code>ProjectCoordinatorDO</code> SQLite tables, and Cloudflare R2.
             </p>
 
             <div class="diagram-card">
               <div class="diagram-header">
                 <span class="diagram-title">Figure 1.1 · Edge Control Plane Architecture</span>
-                <span class="diagram-subtitle">Single-writer ProjectCoordinatorDO backed by 17 D1 tables, 5 DO tables, R2, Queues, and Workflows</span>
+                <span class="diagram-subtitle">Single-writer ProjectCoordinatorDO backed by 17 D1 tables (5 migrations), 5 DO tables, R2, Queues, and Workflows</span>
               </div>
               <div class="diagram-svg-wrap">
                 <svg class="diagram-svg" viewBox="0 0 960 440" role="img" aria-label="Agent PM Control Plane system architecture diagram">
@@ -224,14 +238,14 @@
                   <!-- Column 1: External Actors & Multi-VCS -->
                   <rect x="16" y="24" width="224" height="106" rx="10" fill="var(--bg-surface-muted)" stroke="var(--accent)" stroke-width="1.8" />
                   <text x="32" y="50" font-size="13" font-weight="700" fill="var(--text-primary)">Human Operator</text>
-                  <text x="32" y="70" font-size="11.5" fill="var(--text-secondary)">Web UI (React 19 + XState v5)</text>
-                  <text x="32" y="90" font-size="11" fill="var(--text-secondary)">5 workspace tabs + /tickets/:itemKey</text>
-                  <text x="32" y="110" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">CF Access JWT / Dev Bypass</text>
+                  <text x="32" y="70" font-size="11.5" fill="var(--text-secondary)">Web UI (Solid 2 + XState v6)</text>
+                  <text x="32" y="90" font-size="11" fill="var(--text-secondary)">5 tabs + /tickets/* + /admin</text>
+                  <text x="32" y="110" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">CF Access JWT / Cookie</text>
 
                   <rect x="16" y="158" width="224" height="114" rx="10" fill="var(--bg-surface-muted)" stroke="var(--status-active-fg)" stroke-width="1.6" />
                   <text x="32" y="184" font-size="13" font-weight="700" fill="var(--text-primary)">Agents &amp; CLI Daemons</text>
-                  <text x="32" y="204" font-size="11" fill="var(--text-secondary)">projectz-worker &amp; projectz-reviewer</text>
-                  <text x="32" y="224" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">Bearer Token + /mcp (20 tools)</text>
+                  <text x="32" y="204" font-size="11" fill="var(--text-secondary)">worker · reviewer · onboard CLIs</text>
+                  <text x="32" y="224" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">Per-role /mcp (20 tools)</text>
                   <text x="32" y="244" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">/ws/projects/:projectId/worker</text>
 
                   <rect x="16" y="300" width="224" height="114" rx="10" fill="var(--bg-surface-muted)" stroke="var(--border-strong)" stroke-width="1.6" />
@@ -269,7 +283,7 @@
                   <text x="558" y="106" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-secondary)">• work_item_state, dag_edges</text>
                   <text x="558" y="126" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-secondary)">• counters, worker_clients</text>
                   <text x="558" y="146" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-secondary)">• review_leases (SHA-keyed)</text>
-                  <text x="558" y="170" font-size="11" fill="var(--text-secondary)">• XState v5 &amp; DFS cycle guard</text>
+                  <text x="558" y="170" font-size="11" fill="var(--text-secondary)">• XState v6 &amp; DFS cycle guard</text>
                   <text x="558" y="190" font-size="11" fill="var(--text-secondary)">• Fencing tokens &amp; alarm expiry</text>
                   <text x="558" y="210" font-size="11" fill="var(--text-secondary)">• Hibernatable board/worker WS</text>
                   <text x="558" y="230" font-size="11" fill="var(--text-secondary)">• Actor separation enforcement</text>
@@ -286,9 +300,9 @@
                   <text x="818" y="76" font-size="12.5" font-weight="700" fill="var(--text-primary)">Cloudflare D1</text>
                   <text x="818" y="96" font-size="10.5" font-family="var(--font-mono)" fill="var(--accent)">DB (agent-pm-db)</text>
                   <text x="818" y="118" font-size="10.5" fill="var(--text-secondary)">17 tables across</text>
-                  <text x="818" y="134" font-size="10.5" fill="var(--text-secondary)">migrations 0001-0004</text>
-                  <text x="818" y="152" font-size="10.5" fill="var(--text-secondary)">AES-256-GCM VCS</text>
-                  <text x="818" y="167" font-size="10.5" fill="var(--text-secondary)">secrets &amp; telemetry</text>
+                  <text x="818" y="134" font-size="10.5" fill="var(--text-secondary)">migrations 0001-0005</text>
+                  <text x="818" y="152" font-size="10.5" fill="var(--text-secondary)">AES-256-GCM VCS &amp;</text>
+                  <text x="818" y="167" font-size="10.5" fill="var(--text-secondary)">token prefix metadata</text>
 
                   <rect x="804" y="210" width="140" height="118" rx="10" fill="var(--bg-surface)" stroke="var(--border-strong)" stroke-width="1.6" />
                   <text x="818" y="238" font-size="12.5" font-weight="700" fill="var(--text-primary)">Cloudflare R2</text>
@@ -315,7 +329,7 @@
           <div id="sec-lifecycle-statechart" data-toc-section data-keywords="statechart lifecycle backlog ready leased in_progress awaiting_external in_review changes_requested awaiting_human_approval blocked quarantined done canceled">
             <h3>Interactive Work Item Lifecycle Statechart</h3>
             <p>
-              Every work item runs inside an XState v5 machine with 12 domain statuses and an orthogonal budget health region. Select any state node to inspect its description, XState path, active tags, outgoing events, guards, and responsible roles.
+              Every work item runs inside an XState v6 machine with 12 domain statuses and an orthogonal budget health region. Select any state node to inspect its description, XState path, active tags, outgoing events, guards, and responsible roles.
             </p>
 
             <div class="diagram-card">
@@ -481,105 +495,195 @@
         </section>
 
         <!-- Chapter 2 -->
-        <section id="ch-app-shell" class="manual-chapter" data-toc-section data-keywords="app shell navigation project switcher load demo data live ws websocket connected workers builder reviewer actor role theme switcher tabs settings">
+        <section id="ch-app-shell" class="manual-chapter" data-toc-section data-keywords="app shell navigation project switcher new project create project admin load demo data live ws websocket connected workers builder reviewer actor role theme switcher tabs settings">
           <header class="chapter-header">
             <span class="chapter-badge">Chapter 02</span>
-            <h2>App Shell &amp; Navigation</h2>
+            <h2>App Shell &amp; Project Creation</h2>
           </header>
           <p>
-            The top header keeps project context, WebSocket status, live worker daemon presence, actor identity, and theme controls pinned across all five workspace tabs (<code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code>, <code>Telemetry</code>, and <code>Settings</code>) as well as dedicated ticket pages at <code>/tickets/:itemKey</code>.
+            The top header keeps project context, project creation (<code>+ New Project</code>), global role token management (<code>Admin</code>), WebSocket status, live worker daemon presence, and theme controls pinned across all five workspace tabs (<code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code>, <code>Telemetry</code>, and <code>Settings</code>), ticket pages at <code>/tickets/:itemKey</code>, and <code>/admin</code>.
           </p>
 
-          <figure class="annotated-figure" data-figure="fig-2-1">
-            <div class="figure-toolbar">
-              <span class="figure-title">Figure 2.1 · App Shell &amp; Global Controls</span>
-              <div class="figure-actions">
-                <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
-                <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+          <div id="sec-shell-controls" data-toc-section data-keywords="header navigation project switcher admin load demo data live ws connected workers theme switcher tabs">
+            <h3>Global Header &amp; Navigation</h3>
+            <figure class="annotated-figure" data-figure="fig-2-1">
+              <div class="figure-toolbar">
+                <span class="figure-title">Figure 2.1 · App Shell &amp; Global Controls</span>
+                <div class="figure-actions">
+                  <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+                  <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+                </div>
               </div>
-            </div>
-            <div class="figure-stage">
-              <img
-                class="annotated-img"
-                src="assets/board-light.png"
-                data-light="assets/board-light.png"
-                data-dark="assets/board-dark.png"
-                alt="App shell top bar showing project switcher, Load Demo Data button, Live WS badge, Connected Workers pill, actor role pill, theme switcher, and five primary navigation tabs"
-                loading="lazy"
-              />
-              <ol class="callout-pins" aria-label="Screenshot callout pins">
-                <li><button type="button" class="callout-pin" data-callout="1" style="left: 26.5%; top: 3.6%;" aria-label="Callout 1: Project switcher">1</button></li>
-                <li><button type="button" class="callout-pin" data-callout="2" style="left: 51.2%; top: 3.6%;" aria-label="Callout 2: Load Demo Data">2</button></li>
-                <li><button type="button" class="callout-pin" data-callout="3" style="left: 59.0%; top: 3.6%;" aria-label="Callout 3: Live WS indicator">3</button></li>
-                <li><button type="button" class="callout-pin" data-callout="4" style="left: 67.2%; top: 3.6%;" aria-label="Callout 4: Connected Workers badge">4</button></li>
-                <li><button type="button" class="callout-pin" data-callout="5" style="left: 79.0%; top: 3.6%;" aria-label="Callout 5: Actor identity and role pill">5</button></li>
-                <li><button type="button" class="callout-pin" data-callout="6" style="left: 92.5%; top: 3.6%;" aria-label="Callout 6: Theme switcher">6</button></li>
-                <li><button type="button" class="callout-pin" data-callout="7" style="left: 22.0%; top: 10.2%;" aria-label="Callout 7: Control plane tabs">7</button></li>
-              </ol>
-            </div>
-            <figcaption>
-              <ol class="callout-legend">
-                <li data-callout="1"><div><strong>Project switcher.</strong> Selects the active workspace such as <code>CORE — Agent PM Core</code>, reloads board, telemetry, and settings views, and reconnects the WebSocket stream.</div></li>
-                <li data-callout="2"><div><strong>Load Demo Data.</strong> Appears when <code>DEV_BYPASS_AUTH=true</code> is active. Calls <code>POST /api/v1/dev/seed</code> to populate sample work items, a dependency DAG, an R2 packet, and a quarantined item.</div></li>
-                <li data-callout="3"><div><strong>Live WS indicator.</strong> Displays <code>Live WS</code>, <code>Reconnecting</code>, or <code>Offline</code> for the hibernatable WebSocket connected to <code>/ws/projects/:projectId</code>.</div></li>
-                <li data-callout="4"><div><strong>Connected Workers badge.</strong> Shows live daemon count (<code>2 Workers (1B/1R)</code> when both builder and reviewer daemons are connected, plus busy counts when active). Clicking jumps to the <code>Telemetry</code> tab.</div></li>
-                <li data-callout="5"><div><strong>Actor identity &amp; role pill.</strong> Displays your authenticated name and role, such as <code>Local Developer (human)</code>, resolved from Bearer tokens, Cloudflare Access, or dev bypass.</div></li>
-                <li data-callout="6"><div><strong>Theme switcher.</strong> Switches between <code>System</code>, <code>Light</code>, and <code>Dark</code> modes and stores the choice in <code>localStorage</code> under <code>agent-pm-theme</code>.</div></li>
-                <li data-callout="7"><div><strong>Control plane tabs.</strong> Switches across all five workspace views, <code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code> (with its live badge count), <code>Telemetry</code>, and <code>Settings</code>.</div></li>
-              </ol>
-            </figcaption>
-          </figure>
+              <div class="figure-stage">
+                <img
+                  class="annotated-img"
+                  src="assets/board-light.png"
+                  data-light="assets/board-light.png"
+                  data-dark="assets/board-dark.png"
+                  alt="App shell top bar showing project switcher, New Project button, Admin link, Load Demo Data button, Live WS badge, Connected Workers pill, theme switcher, and five primary navigation tabs"
+                  loading="lazy"
+                />
+                <ol class="callout-pins" aria-label="Screenshot callout pins">
+                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 38.0%; top: 4.5%;" aria-label="Callout 1: Project switcher">1</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 56.5%; top: 4.5%;" aria-label="Callout 2: New Project button">2</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 6.0%; top: 11.8%;" aria-label="Callout 3: Admin role tokens link">3</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="4" style="left: 17.5%; top: 11.8%;" aria-label="Callout 4: Load Demo Data">4</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="5" style="left: 36.0%; top: 11.8%;" aria-label="Callout 5: Live WS and Connected Workers badges">5</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="6" style="left: 57.5%; top: 11.8%;" aria-label="Callout 6: Theme switcher">6</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="7" style="left: 36.0%; top: 20.0%;" aria-label="Callout 7: Control plane tabs">7</button></li>
+                </ol>
+              </div>
+              <figcaption>
+                <ol class="callout-legend">
+                  <li data-callout="1"><div><strong>Project switcher.</strong> Selects the active workspace such as <code>CORE — Agent PM Core</code>, reloads board, telemetry, and settings views, and reconnects the WebSocket stream.</div></li>
+                  <li data-callout="2"><div><strong><code>+ New Project</code> button.</strong> Visible to actors with <code>projects:write</code> scope; opens the <code>Create Project</code> modal directly from the header.</div></li>
+                  <li data-callout="3"><div><strong><code>Admin</code> link (<code>/admin</code>).</strong> Visible to actors with <code>actors:read</code> scope; navigates to the global <code>Admin — Role Token Management</code> page.</div></li>
+                  <li data-callout="4"><div><strong><code>Load Demo Data</code>.</strong> Appears when <code>DEV_BYPASS_AUTH=true</code> is active. Calls <code>POST /api/v1/dev/seed</code> to populate sample work items, a dependency DAG, an R2 packet, and a quarantined item.</div></li>
+                  <li data-callout="5"><div><strong><code>Live WS</code> &amp; <code>Connected Workers</code> badges.</strong> Displays hibernatable WebSocket status on <code>/ws/projects/:projectId</code> alongside live daemon counts (<code>2 Workers (1B/1R)</code>), linking directly to <code>Telemetry</code>.</div></li>
+                  <li data-callout="6"><div><strong>Theme switcher.</strong> Switches between <code>System</code>, <code>Light</code>, and <code>Dark</code> modes and stores the choice in <code>localStorage</code> under <code>agent-pm-theme</code>.</div></li>
+                  <li data-callout="7"><div><strong>Control plane tabs.</strong> Switches across all five workspace views: <code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code> (with its live badge count), <code>Telemetry</code>, and <code>Settings</code>.</div></li>
+                </ol>
+              </figcaption>
+            </figure>
+          </div>
+
+          <div id="sec-new-project" data-toc-section data-keywords="new project create project dialog key trust boundary globs default budget">
+            <h3>Creating Projects from the Web UI</h3>
+            <p>
+              Operators with <code>projects:write</code> scope can click <code>+ New Project</code> in the header (or from the empty-state prompt) to open <code>Create Project</code> (<code>NewProjectDialog</code>). The form validates uppercase project keys (<code>^[A-Z][A-Z0-9_]{1,15}$</code>), trust-boundary globs, and default execution budgets before selecting the newly created project automatically.
+            </p>
+
+            <figure class="annotated-figure" data-figure="fig-2-2">
+              <div class="figure-toolbar">
+                <span class="figure-title">Figure 2.2 · Create Project Dialog (<code>+ New Project</code>)</span>
+                <div class="figure-actions">
+                  <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+                  <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+                </div>
+              </div>
+              <div class="figure-stage">
+                <img
+                  class="annotated-img"
+                  src="assets/new-project-light.png"
+                  data-light="assets/new-project-light.png"
+                  data-dark="assets/new-project-dark.png"
+                  alt="Create Project modal showing Project Key, Project Name, Description, Trust Boundary Globs, and Create Project submit button"
+                  loading="lazy"
+                />
+                <ol class="callout-pins" aria-label="Screenshot callout pins">
+                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 20.0%; top: 24.5%;" aria-label="Callout 1: Project Key">1</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 22.0%; top: 40.5%;" aria-label="Callout 2: Project Name">2</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 35.0%; top: 55.0%;" aria-label="Callout 3: Description">3</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="4" style="left: 25.0%; top: 75.0%;" aria-label="Callout 4: Trust Boundary Globs">4</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="5" style="left: 81.0%; top: 89.0%;" aria-label="Callout 5: Create Project button">5</button></li>
+                </ol>
+              </div>
+              <figcaption>
+                <ol class="callout-legend">
+                  <li data-callout="1"><div><strong><code>Project Key *</code>.</strong> Auto-uppercases input and enforces 2–16 characters starting with <code>A–Z</code> (used as the prefix for <code>&lt;KEY&gt;-&lt;N&gt;</code> item keys).</div></li>
+                  <li data-callout="2"><div><strong><code>Project Name *</code>.</strong> Required human-readable workspace title shown in the header combobox.</div></li>
+                  <li data-callout="3"><div><strong><code>Description (optional)</code>.</strong> Summarizes repository scope and control-plane purpose.</div></li>
+                  <li data-callout="4"><div><strong><code>Trust Boundary Globs (optional)</code>.</strong> Line-separated paths (such as <code>src/auth/**</code> and <code>src/migrations/**</code>) that trigger human approval gates on review, paired with default budget fields below.</div></li>
+                  <li data-callout="5"><div><strong><code>Create Project</code> button.</strong> Calls <code>POST /api/v1/projects</code>, switches the active workspace to the new project, and displays a confirmation banner.</div></li>
+                </ol>
+              </figcaption>
+            </figure>
+          </div>
         </section>
 
         <!-- Chapter 3 -->
-        <section id="ch-board" class="manual-chapter" data-toc-section data-keywords="execution board kanban columns lanes filter search brief awaiting external quarantined done">
+        <section id="ch-board" class="manual-chapter" data-toc-section data-keywords="execution board kanban list view status filter drag and drop columns lanes search brief awaiting external quarantined done">
           <header class="chapter-header">
             <span class="chapter-badge">Chapter 03</span>
-            <h2>Execution Board &amp; Lanes</h2>
+            <h2>Execution Board, List View &amp; Lanes</h2>
           </header>
           <p>
-            The <code>Board</code> tab arranges all 12 work item statuses into six actionable columns. Cards display live lease countdowns, lane tags, priority pills, and turn or USD budget meters. Operators with <code>tasks:write</code> scope can drag unleased, non-terminal cards to valid target statuses derived from <code>getAllowedUpdateStatuses</code>: invalid columns dim, single-target columns accept drops directly, grouped columns with multiple valid targets reveal per-status drop zones, and terminal drops (<code>done</code> or <code>canceled</code>) prompt for confirmation.
+            The <code>Board</code> tab switches seamlessly between a six-column Kanban view and a sortable 8-column <code>List</code> view (<code>?view=list</code>), backed by live search, lane filtering, and a <code>Status</code> filter covering <code>All statuses</code>, <code>Open only</code>, and all 12 lifecycle states. Operators with <code>tasks:write</code> scope can drag unleased, non-terminal cards to valid target statuses derived from <code>getAllowedUpdateStatuses</code>: invalid columns dim, single-target columns accept drops directly, grouped columns with multiple valid targets reveal per-status drop zones, and terminal drops (<code>done</code> or <code>canceled</code>) prompt for confirmation.
           </p>
 
-          <figure class="annotated-figure" data-figure="fig-3-1">
-            <div class="figure-toolbar">
-              <span class="figure-title">Figure 3.1 · Execution Board &amp; Kanban Columns</span>
-              <div class="figure-actions">
-                <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
-                <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+          <div id="sec-board-kanban" data-toc-section data-keywords="kanban board columns drag and drop grip handles brief awaiting external quarantined done">
+            <h3>Kanban Board &amp; Transition-Driven Drag-and-Drop</h3>
+            <figure class="annotated-figure" data-figure="fig-3-1">
+              <div class="figure-toolbar">
+                <span class="figure-title">Figure 3.1 · Execution Board &amp; Kanban Columns</span>
+                <div class="figure-actions">
+                  <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+                  <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+                </div>
               </div>
-            </div>
-            <div class="figure-stage">
-              <img
-                class="annotated-img"
-                src="assets/board-light.png"
-                data-light="assets/board-light.png"
-                data-dark="assets/board-dark.png"
-                alt="Execution Board view with New Work Item button, search filter, lane filter, status summary pills, and six Kanban columns"
-                loading="lazy"
-              />
-              <ol class="callout-pins" aria-label="Screenshot callout pins">
-                <li><button type="button" class="callout-pin" data-callout="1" style="left: 94.0%; top: 19.0%;" aria-label="Callout 1: New Work Item button">1</button></li>
-                <li><button type="button" class="callout-pin" data-callout="2" style="left: 7.5%; top: 26.0%;" aria-label="Callout 2: Live search box">2</button></li>
-                <li><button type="button" class="callout-pin" data-callout="3" style="left: 19.5%; top: 26.0%;" aria-label="Callout 3: Lane dropdown filter">3</button></li>
-                <li><button type="button" class="callout-pin" data-callout="4" style="left: 83.0%; top: 26.0%;" aria-label="Callout 4: Status summary pills">4</button></li>
-                <li><button type="button" class="callout-pin" data-callout="5" style="left: 25.5%; top: 43.2%;" aria-label="Callout 5: Ready column and CORE-9 Brief badge">5</button></li>
-                <li><button type="button" class="callout-pin" data-callout="6" style="left: 42.5%; top: 56.5%;" aria-label="Callout 6: Active / Waiting column and CORE-10 Awaiting External card">6</button></li>
-                <li><button type="button" class="callout-pin" data-callout="7" style="left: 92.5%; top: 56.0%;" aria-label="Callout 7: Quarantined / Done column and CORE-8 breached meter">7</button></li>
-              </ol>
-            </div>
-            <figcaption>
-              <ol class="callout-legend">
-                <li data-callout="1"><div><strong>New Work Item button.</strong> Opens the <code>Create Work Item</code> modal to register a full specification or lightweight brief.</div></li>
-                <li data-callout="2"><div><strong>Live search box.</strong> Filters cards instantly across item key, title, type, status, lane, active lease actor, and labels using the placeholder <code>Filter by key, title, agent, lane, or label…</code>.</div></li>
-                <li data-callout="3"><div><strong>Lane dropdown filter.</strong> Filters the board from <code>All lanes</code> down to one execution lane such as <code>infra</code>, <code>auth</code>, <code>mcp</code>, or <code>ui</code>.</div></li>
-                <li data-callout="4"><div><strong>Status summary pills.</strong> Displays live counts for <code>Ready</code>, <code>Active</code>, <code>Awaiting External</code> when greater than zero, <code>Blocked</code>, and <code>Done</code>.</div></li>
-                <li data-callout="5"><div><strong>Ready column &amp; Brief badge.</strong> Lists claimable <code>ready</code> and <code>changes_requested</code> items sorted by priority. The <code>Brief</code> pill on <code>CORE-9</code> marks a lightweight brief.</div></li>
-                <li data-callout="6"><div><strong>Active / Waiting column &amp; Awaiting External card.</strong> Groups leased, in-progress, and external-wait items. Dashed card styling highlights <code>CORE-10</code> in <code>Awaiting External</code> status.</div></li>
-                <li data-callout="7"><div><strong>Quarantined / Done column &amp; breached budget meter.</strong> Sorts <code>quarantined</code> items above <code>done</code> and <code>canceled</code> so breached turn or spend meters like <code>CORE-8</code> appear first.</div></li>
-              </ol>
-            </figcaption>
-          </figure>
+              <div class="figure-stage">
+                <img
+                  class="annotated-img"
+                  src="assets/board-light.png"
+                  data-light="assets/board-light.png"
+                  data-dark="assets/board-dark.png"
+                  alt="Execution Board view with Board/List toggle, New Work Item button, search filter, lane filter, status filter, status summary pills, grip drag handles, and Kanban columns"
+                  loading="lazy"
+                />
+                <ol class="callout-pins" aria-label="Screenshot callout pins">
+                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 82.0%; top: 29.0%;" aria-label="Callout 1: Board/List toggle and New Work Item button">1</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 16.0%; top: 38.0%;" aria-label="Callout 2: Live search box">2</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 48.0%; top: 38.0%;" aria-label="Callout 3: Lane and Status dropdown filters">3</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="4" style="left: 30.0%; top: 44.5%;" aria-label="Callout 4: Status summary pills">4</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="5" style="left: 50.0%; top: 61.0%;" aria-label="Callout 5: Ready column and CORE-9 Brief badge">5</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="6" style="left: 82.0%; top: 61.0%;" aria-label="Callout 6: Active / Waiting column and CORE-10 Awaiting External card">6</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="7" style="left: 4.5%; top: 58.0%;" aria-label="Callout 7: Drag grip handle on unleased cards">7</button></li>
+                </ol>
+              </div>
+              <figcaption>
+                <ol class="callout-legend">
+                  <li data-callout="1"><div><strong><code>Board | List</code> toggle &amp; <code>+ New Work Item</code>.</strong> Switches between Kanban cards and the sortable List table, or opens <code>Create Work Item</code>.</div></li>
+                  <li data-callout="2"><div><strong>Live search box.</strong> Filters items instantly across item key, title, type, status, lane, active lease actor, and labels using placeholder <code>Filter by key, title, agent, lane, or label…</code>.</div></li>
+                  <li data-callout="3"><div><strong><code>All lanes</code> &amp; <code>All statuses</code> filters.</strong> Narrows items by execution lane or by status (<code>All statuses</code>, <code>Open only</code>, or any of the 12 statuses with live counts).</div></li>
+                  <li data-callout="4"><div><strong>Status summary pills.</strong> Displays live counts for <code>Ready</code>, <code>Active</code>, <code>Awaiting External</code> when greater than zero, <code>Blocked</code>, and <code>Done</code>.</div></li>
+                  <li data-callout="5"><div><strong>Ready column &amp; <code>Brief</code> badge.</strong> Lists claimable <code>ready</code> and <code>changes_requested</code> items sorted by priority. The <code>Brief</code> pill on <code>CORE-9</code> marks a lightweight brief.</div></li>
+                  <li data-callout="6"><div><strong>Active / Waiting column &amp; <code>Awaiting External</code> card.</strong> Groups leased, in-progress, and external-wait items. Dashed/purple styling highlights <code>CORE-10</code> in <code>Awaiting External</code> status alongside leased <code>CORE-4</code> with live countdown.</div></li>
+                  <li data-callout="7"><div><strong>Drag grip handles.</strong> Appears on unleased, non-terminal cards when the actor holds <code>tasks:write</code> scope. Leased items like <code>CORE-4</code> omit the grip until the lease releases or expires.</div></li>
+                </ol>
+              </figcaption>
+            </figure>
+          </div>
+
+          <div id="sec-board-list-view" data-toc-section data-keywords="list view ?view=list sortable table status filter open only priority lane type lease budget">
+            <h3>List View &amp; Status Filter</h3>
+            <p>
+              Selecting <code>List</code> in the <code>Board display mode</code> segmented control updates the URL to <code>/?project=&lt;KEY&gt;&amp;tab=board&amp;view=list</code> and renders an 8-column work-items table. Operators can sort ascending or descending across <code>Key</code>, <code>Title</code>, <code>Status</code>, <code>Priority</code>, <code>Lane</code>, and <code>Type</code> while keeping the lane, status, and search filters active.
+            </p>
+
+            <figure class="annotated-figure" data-figure="fig-3-2">
+              <div class="figure-toolbar">
+                <span class="figure-title">Figure 3.2 · Execution Board List View (<code>?view=list</code>) &amp; Status Filter</span>
+                <div class="figure-actions">
+                  <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+                  <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+                </div>
+              </div>
+              <div class="figure-stage">
+                <img
+                  class="annotated-img"
+                  src="assets/board-list-light.png"
+                  data-light="assets/board-list-light.png"
+                  data-dark="assets/board-list-dark.png"
+                  alt="Execution Board in List mode showing Board/List segmented control, Status filter dropdown, sortable table columns, and per-row status, priority, lane, lease, and budget meters"
+                  loading="lazy"
+                />
+                <ol class="callout-pins" aria-label="Screenshot callout pins">
+                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 77.5%; top: 29.0%;" aria-label="Callout 1: List display mode selected">1</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 57.0%; top: 38.0%;" aria-label="Callout 2: Status filter dropdown">2</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 36.5%; top: 55.0%;" aria-label="Callout 3: Sortable column headers">3</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="4" style="left: 38.0%; top: 82.0%;" aria-label="Callout 4: Work item row with Brief and Lease info">4</button></li>
+                </ol>
+              </div>
+              <figcaption>
+                <ol class="callout-legend">
+                  <li data-callout="1"><div><strong><code>List</code> display mode.</strong> Persists <code>view=list</code> in the URL so bookmarked filtered views reload directly into table mode.</div></li>
+                  <li data-callout="2"><div><strong><code>Filter by status</code> dropdown.</strong> Offers <code>All statuses</code>, <code>Open only (N)</code> (excluding terminal <code>done</code> and <code>canceled</code>), and each of the 12 statuses with live counts.</div></li>
+                  <li data-callout="3"><div><strong>Sortable column headers.</strong> Click <code>Key</code>, <code>Title</code>, <code>Status</code>, <code>Priority</code>, <code>Lane</code>, or <code>Type</code> to toggle ascending/descending sort with accessible <code>aria-sort</code> state.</div></li>
+                  <li data-callout="4"><div><strong>Dense operational rows.</strong> Clicking any item key or title opens <code>WorkItemDialog</code>, while active lease countdowns and turn/USD meters update live over WebSocket.</div></li>
+                </ol>
+              </figcaption>
+            </figure>
+          </div>
 
           <div id="sec-kanban-columns" class="table-wrap" data-toc-section data-keywords="kanban columns status mapping backlog blocked ready changes_requested leased in_progress awaiting_external in_review awaiting_human_approval quarantined done canceled">
             <table>
@@ -655,13 +759,11 @@
                 loading="lazy"
               />
               <ol class="callout-pins" aria-label="Screenshot callout pins">
-                <li><button type="button" class="callout-pin" data-callout="1" style="left: 42.0%; top: 21.3%;" aria-label="Callout 1: Title">1</button></li>
-                <li><button type="button" class="callout-pin" data-callout="2" style="left: 42.0%; top: 31.2%;" aria-label="Callout 2: Metadata grid">2</button></li>
-                <li><button type="button" class="callout-pin" data-callout="3" style="left: 42.0%; top: 43.5%;" aria-label="Callout 3: Specification Markdown">3</button></li>
-                <li><button type="button" class="callout-pin" data-callout="4" style="left: 42.0%; top: 59.8%;" aria-label="Callout 4: Acceptance Criteria">4</button></li>
-                <li><button type="button" class="callout-pin" data-callout="5" style="left: 42.0%; top: 72.5%;" aria-label="Callout 5: Lane, Labels, Max Agent Turns, Max Cost USD">5</button></li>
-                <li><button type="button" class="callout-pin" data-callout="6" style="left: 26.0%; top: 78.6%;" aria-label="Callout 6: Lightweight brief and Blocked By">6</button></li>
-                <li><button type="button" class="callout-pin" data-callout="7" style="left: 74.6%; top: 89.8%;" aria-label="Callout 7: Create Work Item submit button">7</button></li>
+                <li><button type="button" class="callout-pin" data-callout="1" style="left: 25.0%; top: 25.0%;" aria-label="Callout 1: Title">1</button></li>
+                <li><button type="button" class="callout-pin" data-callout="2" style="left: 48.0%; top: 41.0%;" aria-label="Callout 2: Metadata grid">2</button></li>
+                <li><button type="button" class="callout-pin" data-callout="3" style="left: 35.0%; top: 60.0%;" aria-label="Callout 3: Specification Markdown">3</button></li>
+                <li><button type="button" class="callout-pin" data-callout="4" style="left: 35.0%; top: 80.0%;" aria-label="Callout 4: Acceptance Criteria">4</button></li>
+                <li><button type="button" class="callout-pin" data-callout="5" style="left: 80.0%; top: 89.0%;" aria-label="Callout 5: Create Work Item submit button">5</button></li>
               </ol>
             </div>
             <figcaption>
@@ -669,10 +771,8 @@
                 <li data-callout="1"><div><strong><code>Title *</code>.</strong> Required concise summary shown on board cards, DAG nodes, and Approval Inbox headers.</div></li>
                 <li data-callout="2"><div><strong>Metadata grid.</strong> Sets <code>Type</code> (<code>Feature</code>, <code>Bug</code>, <code>Chore</code>, <code>Spike</code>, <code>Epic</code>), <code>Priority</code> (<code>P0</code> through <code>P4</code>), <code>Initial Status</code> (<code>Ready</code> or <code>Backlog</code>), and <code>Target Repository</code>.</div></li>
                 <li data-callout="3"><div><strong><code>Specification Markdown *</code>.</strong> Required technical instructions delivered to agents via <code>get_task_context</code>.</div></li>
-                <li data-callout="4"><div><strong><code>Acceptance Criteria (one per line)</code>.</strong> Line-separated checklist items verified by reviewers and cross-checked in the Approval Inbox.</div></li>
-                <li data-callout="5"><div><strong><code>Lane</code>, <code>Labels</code>, <code>Max Agent Turns</code>, <code>Max Cost USD</code>.</strong> Assigns an optional lane, comma-separated labels, and custom turn or USD overrides above project defaults.</div></li>
-                <li data-callout="6"><div><strong><code>Lightweight brief</code> &amp; <code>Blocked By (optional)</code>.</strong> Checks <code>isBrief</code> for streamlined tasks and picks upstream blockers that prevent claim until they reach <code>done</code>.</div></li>
-                <li data-callout="7"><div><strong><code>Create Work Item</code> submit button.</strong> Validates required fields and persists the item. Any unfinished selected blocker moves initial status automatically to <code>blocked</code>.</div></li>
+                <li data-callout="4"><div><strong><code>Acceptance Criteria (one per line)</code>.</strong> Line-separated checklist items verified by reviewers and cross-checked in the Approval Inbox, followed below by <code>Lane</code>, <code>Labels</code>, budget overrides, <code>Lightweight brief</code>, and <code>Blocked By</code>.</div></li>
+                <li data-callout="5"><div><strong><code>Create Work Item</code> submit button.</strong> Validates required fields and persists the item. Any unfinished selected blocker moves initial status automatically to <code>blocked</code>.</div></li>
               </ol>
             </figcaption>
           </figure>
@@ -708,10 +808,10 @@
                   loading="lazy"
                 />
                 <ol class="callout-pins" aria-label="Screenshot callout pins">
-                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 30.5%; top: 9.8%;" aria-label="Callout 1: Header badges">1</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 45.0%; top: 28.0%;" aria-label="Callout 2: Specification">2</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 45.0%; top: 47.0%;" aria-label="Callout 3: Acceptance Criteria">3</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="4" style="left: 45.0%; top: 64.5%;" aria-label="Callout 4: Budget Utilization">4</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 38.0%; top: 5.0%;" aria-label="Callout 1: Header badges">1</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 48.0%; top: 26.0%;" aria-label="Callout 2: Specification">2</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 48.0%; top: 51.0%;" aria-label="Callout 3: Acceptance Criteria">3</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="4" style="left: 48.0%; top: 72.0%;" aria-label="Callout 4: Budget Utilization">4</button></li>
                 </ol>
               </div>
               <figcaption>
@@ -745,9 +845,9 @@
                   loading="lazy"
                 />
                 <ol class="callout-pins" aria-label="Screenshot callout pins">
-                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 42.0%; top: 24.5%;" aria-label="Callout 1: SHA-bound Review Verdicts">1</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 42.0%; top: 42.0%;" aria-label="Callout 2: Review Findings">2</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 40.0%; top: 67.5%;" aria-label="Callout 3: Screenshots and Media gallery">3</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 48.0%; top: 15.0%;" aria-label="Callout 1: SHA-bound Review Verdicts">1</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 48.0%; top: 34.0%;" aria-label="Callout 2: Review Findings">2</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 48.0%; top: 66.0%;" aria-label="Callout 3: Screenshots and Media gallery">3</button></li>
                 </ol>
               </div>
               <figcaption>
@@ -780,9 +880,9 @@
                   loading="lazy"
                 />
                 <ol class="callout-pins" aria-label="Screenshot callout pins">
-                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 33.0%; top: 29.0%;" aria-label="Callout 1: Active State Path and Budget Health">1</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 60.0%; top: 29.0%;" aria-label="Callout 2: Active Tags">2</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 48.0%; top: 53.0%;" aria-label="Callout 3: Next Transitions">3</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 44.0%; top: 28.5%;" aria-label="Callout 1: Active State Path and Budget Health">1</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 31.0%; top: 45.5%;" aria-label="Callout 2: Active Tags">2</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 48.0%; top: 63.0%;" aria-label="Callout 3: Next Transitions">3</button></li>
                 </ol>
               </div>
               <figcaption>
@@ -838,22 +938,18 @@
                   loading="lazy"
                 />
                 <ol class="callout-pins" aria-label="Screenshot callout pins">
-                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 15.0%; top: 19.5%;" aria-label="Callout 1: Back link and breadcrumbs">1</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 90.5%; top: 19.5%;" aria-label="Callout 2: Copy Link and Edit Content buttons">2</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 68.0%; top: 37.2%;" aria-label="Callout 3: Rendered or Raw specification toggle and verification table">3</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="4" style="left: 85.0%; top: 50.0%;" aria-label="Callout 4: Triage Controls">4</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="5" style="left: 25.0%; top: 91.5%;" aria-label="Callout 5: Verification Packet and Artifacts">5</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="6" style="left: 85.0%; top: 92.5%;" aria-label="Callout 6: Permanent Link and Target Repo">6</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 18.0%; top: 33.5%;" aria-label="Callout 1: Back link and breadcrumbs">1</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 84.0%; top: 33.5%;" aria-label="Callout 2: Copy Link and Edit Content buttons">2</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 49.0%; top: 59.5%;" aria-label="Callout 3: Rendered or Raw specification toggle and verification table">3</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="4" style="left: 80.0%; top: 66.0%;" aria-label="Callout 4: Triage Controls">4</button></li>
                 </ol>
               </div>
               <figcaption>
                 <ol class="callout-legend">
                   <li data-callout="1"><div><strong>Back link &amp; breadcrumbs.</strong> Returns to the active workspace tab via <code>← Back to Execution Board</code> or navigates project and parent-epic links (<code>CORE / CORE-3</code>).</div></li>
                   <li data-callout="2"><div><strong><code>Copy Link</code> &amp; <code>Edit Content</code>.</strong> Copies the full ticket permalink to the clipboard or opens inline editors for <code>Title</code>, <code>Specification Markdown</code>, and <code>Acceptance Criteria</code>.</div></li>
-                  <li data-callout="3"><div><strong><code>Rendered</code> / <code>Raw</code> toggle &amp; criteria verification.</strong> Switches specification display between formatted Markdown and raw text above the <code>Acceptance Criteria Verification</code> status table.</div></li>
-                  <li data-callout="4"><div><strong><code>Triage Controls</code>.</strong> Updates <code>Status</code> (constrained by <code>getAllowedUpdateStatuses</code> and locked while an active lease is held), <code>Priority</code>, <code>Brief</code> checkbox, <code>Lane</code>, and comma-separated <code>Labels</code>.</div></li>
-                  <li data-callout="5"><div><strong><code>Verification Packet &amp; Artifacts</code>.</strong> Shows the immutable R2 packet summary, test commands, changed files, and artifact links, with grouped verdicts, checkpoints, and <code>Statechart Inspector</code> below.</div></li>
-                  <li data-callout="6"><div><strong><code>Permanent Link</code> &amp; <code>Target Repo</code>.</strong> Displays the canonical <code>/tickets/CORE-3</code> path with a <code>Copy</code> button alongside target repository provider, owner/repo, and default branch badges.</div></li>
+                  <li data-callout="3"><div><strong><code>Rendered</code> / <code>Raw</code> toggle &amp; criteria verification.</strong> Switches specification display between formatted Markdown and raw text above the <code>Acceptance Criteria Verification</code> table, R2 packet, grouped verdicts, checkpoints, and <code>Statechart Inspector</code>.</div></li>
+                  <li data-callout="4"><div><strong><code>Triage Controls</code> &amp; <code>Permanent Link</code>.</strong> Updates <code>Status</code> (constrained by <code>getAllowedUpdateStatuses</code> and locked while an active lease is held), <code>Priority</code>, <code>Brief</code> checkbox, <code>Lane</code>, and comma-separated <code>Labels</code>, with canonical <code>/tickets/CORE-3</code> copy and target repository badges below.</div></li>
                 </ol>
               </figcaption>
             </figure>
@@ -890,10 +986,10 @@
                   loading="lazy"
                 />
                 <ol class="callout-pins" aria-label="Screenshot callout pins">
-                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 22.0%; top: 23.2%;" aria-label="Callout 1: Summary and critical path">1</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 12.5%; top: 36.5%;" aria-label="Callout 2: CORE-1 root node">2</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 55.0%; top: 36.5%;" aria-label="Callout 3: Critical path chain">3</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="4" style="left: 12.5%; top: 64.0%;" aria-label="Callout 4: Parallel and L0 nodes">4</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 25.0%; top: 33.5%;" aria-label="Callout 1: Summary and critical path">1</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 16.0%; top: 49.0%;" aria-label="Callout 2: CORE-1 root node">2</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 55.0%; top: 49.0%;" aria-label="Callout 3: Critical path chain">3</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="4" style="left: 16.0%; top: 71.0%;" aria-label="Callout 4: Parallel and L0 nodes">4</button></li>
                 </ol>
               </div>
               <figcaption>
@@ -927,10 +1023,10 @@
                   loading="lazy"
                 />
                 <ol class="callout-pins" aria-label="Screenshot callout pins">
-                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 17.0%; top: 22.8%;" aria-label="Callout 1: Blocker and Blocked selectors">1</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 37.5%; top: 22.8%;" aria-label="Callout 2: Add Dependency DFS cycle guard">2</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 55.0%; top: 44.0%;" aria-label="Callout 3: Topological dependency table">3</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="4" style="left: 87.0%; top: 94.0%;" aria-label="Callout 4: Edge Remove buttons">4</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 35.0%; top: 37.5%;" aria-label="Callout 1: Blocker and Blocked selectors">1</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 86.0%; top: 37.5%;" aria-label="Callout 2: Add Dependency DFS cycle guard">2</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 38.0%; top: 55.0%;" aria-label="Callout 3: Topological dependency table">3</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="4" style="left: 61.0%; top: 67.0%;" aria-label="Callout 4: Critical Path, Unlocks, and edge Remove controls">4</button></li>
                 </ol>
               </div>
               <figcaption>
@@ -938,7 +1034,7 @@
                   <li data-callout="1"><div><strong><code>Blocker</code> &amp; <code>Blocked Item</code> selectors.</strong> Selects an upstream prerequisite and a downstream work item to link.</div></li>
                   <li data-callout="2"><div><strong><code>Add Dependency</code> DFS cycle guard.</strong> Runs a depth-first reachability check inside <code>ProjectCoordinatorDO</code> and rejects self-loops or cycles with <code>409 CYCLE_DETECTED</code>.</div></li>
                   <li data-callout="3"><div><strong><code>Topological dependency table</code>.</strong> Displays every item ordered by topological layer (<code>L0</code>, <code>L1</code>, and deeper) with <code>Status</code>, <code>Critical Path</code>, <code>Unlocks</code>, and <code>Blockers</code>.</div></li>
-                  <li data-callout="4"><div><strong>Edge <code>Remove</code> buttons.</strong> Deletes a dependency edge and dispatches <code>DEPENDENCY_REMOVED</code>, automatically promoting the item to <code>ready</code> when no blockers remain.</div></li>
+                  <li data-callout="4"><div><strong><code>Critical Path</code>, <code>Unlocks</code> &amp; edge <code>Remove</code> buttons.</strong> Highlights critical-path items, shows downstream impact counts, and lets operators delete blocker edges (automatically promoting downstream items to <code>ready</code> when no blockers remain).</div></li>
                 </ol>
               </figcaption>
             </figure>
@@ -975,22 +1071,18 @@
                   loading="lazy"
                 />
                 <ol class="callout-pins" aria-label="Screenshot callout pins">
-                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 22.0%; top: 4.5%;" aria-label="Callout 1: Trust-boundary matched paths and PR/CI pills">1</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 30.0%; top: 12.8%;" aria-label="Callout 2: R2 Verification Packet Summary">2</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 35.0%; top: 31.0%;" aria-label="Callout 3: Commands Executed">3</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="4" style="left: 35.0%; top: 58.0%;" aria-label="Callout 4: Acceptance Criteria Verification">4</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="5" style="left: 35.0%; top: 80.5%;" aria-label="Callout 5: Review Findings">5</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="6" style="left: 80.5%; top: 94.5%;" aria-label="Callout 6: Decision Note and Approve Gate or Request Changes">6</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 38.0%; top: 42.0%;" aria-label="Callout 1: CORE-2 trust-boundary gate header">1</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 24.0%; top: 65.0%;" aria-label="Callout 2: Trust-boundary matched files and PR/CI pills">2</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 35.0%; top: 76.5%;" aria-label="Callout 3: R2 Verification Packet Summary">3</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="4" style="left: 42.0%; top: 92.0%;" aria-label="Callout 4: Commands Executed table">4</button></li>
                 </ol>
               </div>
               <figcaption>
                 <ol class="callout-legend">
-                  <li data-callout="1"><div><strong>Trust-boundary matched paths &amp; PR/CI pills.</strong> Highlights matched file globs such as <code>src/auth/**</code>, blast-radius counts, <code>Open PR #N Diff</code>, branch, SHA, and <code>CI</code> status.</div></li>
-                  <li data-callout="2"><div><strong>R2 <code>Verification Packet Summary</code>.</strong> Displays the immutable JSON verification summary and diff notes fetched from Cloudflare R2.</div></li>
-                  <li data-callout="3"><div><strong><code>Commands Executed</code>.</strong> Shows every test or build command from <code>testsRun</code> with <code>PASS</code> or <code>FAIL</code> status, exit code, and output summary.</div></li>
-                  <li data-callout="4"><div><strong><code>Acceptance Criteria Verification</code>.</strong> Computes <code>Pass</code>, <code>Needs Review</code>, or <code>Pending Packet</code> per criterion from test runs and open findings.</div></li>
-                  <li data-callout="5"><div><strong><code>Review Findings</code>.</strong> Lists independent reviewer annotations with actor ID, verdict, severity, and file-line tags.</div></li>
-                  <li data-callout="6"><div><strong><code>Decision Note</code> + <code>Approve Gate</code> / <code>Request Changes</code>.</strong> Human-only controls (<code>role === "human"</code>) that return the item to <code>in_review</code> on approval or <code>changes_requested</code> on rejection.</div></li>
+                  <li data-callout="1"><div><strong>Trust-boundary header &amp; blast radius.</strong> Flags <code>CORE-2</code> with <code>trust_boundary</code>, blast-radius counts (<code>4 file(s) · 3 trust-boundary</code>), and <code>Inspect Full Context</code>.</div></li>
+                  <li data-callout="2"><div><strong>Matched paths &amp; PR/CI pills.</strong> Highlights matched file globs such as <code>src/auth/**</code> alongside <code>Open PR #101 Diff</code>, branch, SHA, and <code>CI: success</code>.</div></li>
+                  <li data-callout="3"><div><strong>R2 <code>Verification Packet Summary</code>.</strong> Displays the immutable JSON verification summary and diff notes fetched from Cloudflare R2.</div></li>
+                  <li data-callout="4"><div><strong><code>Commands Executed</code>, Criteria &amp; Gate controls.</strong> Shows every test/build command with <code>PASS (exit 0)</code> or <code>FAIL</code>, followed below by <code>Acceptance Criteria Verification</code>, <code>Review Findings</code>, and human-only <code>Approve Gate</code> / <code>Request Changes</code> controls.</div></li>
                 </ol>
               </figcaption>
             </figure>
@@ -1016,10 +1108,10 @@
                   loading="lazy"
                 />
                 <ol class="callout-pins" aria-label="Screenshot callout pins">
-                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 91.0%; top: 43.2%;" aria-label="Callout 1: Quarantined header and Inspect Full Context">1</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 65.0%; top: 50.8%;" aria-label="Callout 2: Breached budget meters">2</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 35.0%; top: 64.0%;" aria-label="Callout 3: Checkpoint Runaway History">3</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="4" style="left: 37.5%; top: 93.0%;" aria-label="Callout 4: Reset Quarantine Budget controls">4</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 87.5%; top: 32.0%;" aria-label="Callout 1: Quarantined header and Inspect Full Context">1</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 68.0%; top: 42.0%;" aria-label="Callout 2: Breached budget meters">2</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 35.0%; top: 60.0%;" aria-label="Callout 3: Checkpoint Runaway History">3</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="4" style="left: 72.0%; top: 92.0%;" aria-label="Callout 4: Reset Quarantine Budget controls">4</button></li>
                 </ol>
               </div>
               <figcaption>
@@ -1062,18 +1154,16 @@
                 loading="lazy"
               />
               <ol class="callout-pins" aria-label="Screenshot callout pins">
-                <li><button type="button" class="callout-pin" data-callout="1" style="left: 30.0%; top: 31.0%;" aria-label="Callout 1: Four throughput and budget KPI cards">1</button></li>
-                <li><button type="button" class="callout-pin" data-callout="2" style="left: 89.5%; top: 31.0%;" aria-label="Callout 2: Connected Workers KPI card">2</button></li>
-                <li><button type="button" class="callout-pin" data-callout="3" style="left: 48.0%; top: 56.0%;" aria-label="Callout 3: Connected Worker Clients table">3</button></li>
-                <li><button type="button" class="callout-pin" data-callout="4" style="left: 48.0%; top: 88.0%;" aria-label="Callout 4: Actor Role Breakdown and Per-Item Budget Utilization tables">4</button></li>
+                <li><button type="button" class="callout-pin" data-callout="1" style="left: 35.0%; top: 48.0%;" aria-label="Callout 1: Four throughput and budget KPI cards">1</button></li>
+                <li><button type="button" class="callout-pin" data-callout="2" style="left: 88.0%; top: 48.0%;" aria-label="Callout 2: Connected Workers KPI card">2</button></li>
+                <li><button type="button" class="callout-pin" data-callout="3" style="left: 45.0%; top: 80.0%;" aria-label="Callout 3: Connected Worker Clients table">3</button></li>
               </ol>
             </div>
             <figcaption>
               <ol class="callout-legend">
-                <li data-callout="1"><div><strong>Efficiency &amp; spend KPI cards.</strong> Reports <code>Pass Rate</code>, <code>Avg Fix Rounds</code>, <code>Quarantine Rate</code>, and <code>Total Spend &amp; Turns</code> across the project.</div></li>
+                <li data-callout="1"><div><strong>Efficiency &amp; spend KPI cards.</strong> Reports <code>Pass Rate</code> (<code>50.0%</code>), <code>Avg Fix Rounds</code> (<code>0.00</code>), <code>Quarantine Rate</code> (<code>10.0%</code>), and <code>Total Spend &amp; Turns</code> (<code>$5.23</code> / <code>115 turns</code>) across the project.</div></li>
                 <li data-callout="2"><div><strong><code>Connected Workers</code> KPI card.</strong> Counts live WebSocket worker daemons and breaks them down across <code>idle</code>, <code>busy</code>, <code>draining</code>, <code>builder</code>, and <code>reviewer</code> states.</div></li>
-                <li data-callout="3"><div><strong><code>Connected Worker Clients</code> table.</strong> Shows each registered daemon (such as <code>reviewer-omega-sec</code> and <code>builder-alpha-local</code>), its status, actor, role, review focus, optional <code>advisory</code> badge, runtime, lane filter, active job chips, completed/failed counts, and last heartbeat.</div></li>
-                <li data-callout="4"><div><strong><code>Actor Role Breakdown</code> &amp; <code>Per-Item Budget Utilization</code>.</strong> Aggregates active leases, checkpoints, turns used, spend USD, review findings, and decided approvals by <code>ActorRole</code>, followed below by per-item budget meters.</div></li>
+                <li data-callout="3"><div><strong><code>Connected Worker Clients</code>, Role Breakdown &amp; Budget tables.</strong> Lists each registered daemon (such as <code>reviewer-omega-sec</code> and <code>builder-alpha-local</code>), status, actor, role, focus, runtime, lane, active jobs, and heartbeat, followed below by <code>Actor Role Breakdown</code> and <code>Per-Item Budget Utilization</code>.</div></li>
               </ol>
             </figcaption>
           </figure>
@@ -1113,18 +1203,16 @@
                   loading="lazy"
                 />
                 <ol class="callout-pins" aria-label="Screenshot callout pins">
-                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 36.5%; top: 43.0%;" aria-label="Callout 1: VCS Provider cards">1</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 14.0%; top: 71.8%;" aria-label="Callout 2: Enable integration checkbox">2</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 59.5%; top: 80.2%;" aria-label="Callout 3: Project Webhook URL and Copy button">3</button></li>
-                  <li><button type="button" class="callout-pin" data-callout="4" style="left: 66.0%; top: 91.2%;" aria-label="Callout 4: Webhook Secret with Show and Generate">4</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 25.0%; top: 42.5%;" aria-label="Callout 1: VCS Provider Configuration header">1</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 49.0%; top: 62.0%;" aria-label="Callout 2: Five VCS Provider cards">2</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 46.0%; top: 74.5%;" aria-label="Callout 3: Provider capability badges">3</button></li>
                 </ol>
               </div>
               <figcaption>
                 <ol class="callout-legend">
-                  <li data-callout="1"><div><strong><code>VCS Provider</code> selector.</strong> Picks <code>None (Disabled)</code>, <code>GitHub</code>, <code>GitLab</code>, <code>Gitea</code>, or <code>Forgejo</code> and displays capability pills (<code>Webhooks</code>, <code>PR Comments</code>, <code>Auto-Merge</code>).</div></li>
-                  <li data-callout="2"><div><strong><code>Enable</code> integration checkbox.</strong> Pauses or resumes webhook ingestion and outbound PR/MR actions without deleting stored encrypted credentials.</div></li>
-                  <li data-callout="3"><div><strong><code>Project Webhook URL</code> &amp; <code>Copy Webhook URL</code>.</strong> Exposes the project-scoped route <code>/webhooks/projects/:projectId/:provider</code> alongside provider-specific webhook event hints.</div></li>
-                  <li data-callout="4"><div><strong><code>Webhook Secret</code> (<code>Show</code> &amp; <code>Generate</code>).</strong> Shows a <code>Configured</code> status badge when stored. Clicking <code>Generate</code> inserts a random 64-hex-character secret shown once as <code>generatedWebhookSecret</code> after saving.</div></li>
+                  <li data-callout="1"><div><strong><code>VCS Provider Configuration</code> header.</strong> Displays the current configuration timestamp and manages per-project webhook/API integration without restarting the Worker.</div></li>
+                  <li data-callout="2"><div><strong><code>VCS Provider</code> selector.</strong> Picks <code>None (Disabled)</code>, <code>GitHub</code>, <code>GitLab</code>, <code>Gitea</code>, or <code>Forgejo</code>, revealing the <code>Enable</code> toggle, project webhook URL (<code>/webhooks/projects/:projectId/:provider</code>), and encrypted credential inputs below.</div></li>
+                  <li data-callout="3"><div><strong>Capability pills &amp; <code>Generate</code> / <code>Test Connection</code>.</strong> Shows supported capabilities (<code>Webhooks</code>, <code>PR Comments</code>, <code>Auto-Merge</code>), lets operators generate a random 64-hex webhook secret (returned once as <code>generatedWebhookSecret</code>), and runs <code>POST /api/v1/projects/:projectId/vcs/test</code>.</div></li>
                 </ol>
               </figcaption>
             </figure>
@@ -1200,29 +1288,96 @@
         </section>
 
         <!-- Chapter 10 -->
-        <section id="ch-daemons" class="manual-chapter" data-toc-section data-keywords="worker client daemon projectz-worker projectz-reviewer websocket /ws/projects/ review_leases actor_separation_violation agy claude codex custom claim-mode focus advisory base-branch worktree-dir">
+        <section id="ch-admin" class="manual-chapter" data-toc-section data-keywords="admin role token management /admin /admin/tokens actors:read actors:write tokenprefix tokenrotatedat rotate revoke activate deactivate self lockout">
           <header class="chapter-header">
             <span class="chapter-badge">Chapter 10</span>
-            <h2>Worker &amp; Reviewer Client Daemons</h2>
+            <h2>Global Admin &amp; Role Token Management</h2>
           </header>
           <p>
-            The standalone Node CLI package (<code>worker-client/</code>) ships two binaries, <code>projectz-worker</code> and <code>projectz-reviewer</code>. Both connect over <code>GET /ws/projects/:projectId/worker</code> to register presence in <code>ProjectCoordinatorDO</code>, receive instant push notifications, manage task or review leases, and spawn headless coding agents inside isolated git worktrees.
+            Clicking <code>Admin</code> in the global header (or visiting <code>/admin</code> or <code>/admin/tokens</code>) opens <code>AdminTokensView</code>. Operators with <code>actors:read</code> can inspect control-plane identities, while admins holding <code>actors:write</code> can provision, scope, rotate, revoke, and activate or deactivate SHA-256 Bearer credentials.
           </p>
 
-          <div id="sec-daemon-cli" data-toc-section data-keywords="projectz-worker projectz-reviewer npm run build:worker agy claude codex custom claim-mode lane concurrency worktree-dir env">
-            <h3>CLI Modes, Flags &amp; Agent Runtimes</h3>
+          <div id="sec-admin-roles" data-toc-section data-keywords="control-plane roles human builder_agent reviewer_agent triage_agent system filter role status">
+            <h3>Control-Plane Roles Overview &amp; Filtering</h3>
             <p>
-              Build both bundles with <code>npm run build:worker</code>, then run either daemon against a project with a scoped actor token (or <code>--dev-actor-id</code> when <code>DEV_BYPASS_AUTH=true</code>). Every option can also be passed through <code>PROJECTZ_*</code> environment variables.
+              Five <code>Control-Plane Roles</code> cards summarize actor counts, active accounts, issued tokens, and default scopes for <code>human</code>, <code>builder_agent</code>, <code>reviewer_agent</code>, <code>triage_agent</code>, and <code>system</code>. Clicking <code>Filter Role</code> scopes the <code>Role Actors &amp; Bearer Tokens</code> table below alongside status filters (<code>All Statuses</code>, <code>Active</code>, <code>Inactive</code>, <code>No Token</code>) and search.
             </p>
 
-            <pre class="code-block"><code># Build worker-client/dist/cli.js and worker-client/dist/reviewer-cli.js
-npm run build:worker
+            <figure class="annotated-figure" data-figure="fig-10-1">
+              <div class="figure-toolbar">
+                <span class="figure-title">Figure 10.1 · Global Admin — Role Token Management (<code>/admin</code>)</span>
+                <div class="figure-actions">
+                  <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+                  <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+                </div>
+              </div>
+              <div class="figure-stage">
+                <img
+                  class="annotated-img"
+                  src="assets/admin-tokens-light.png"
+                  data-light="assets/admin-tokens-light.png"
+                  data-dark="assets/admin-tokens-dark.png"
+                  alt="Admin Role Token Management page showing Admin header button, Back to Workspace link, Refresh and New Role Token buttons, and Control-Plane Roles overview cards"
+                  loading="lazy"
+                />
+                <ol class="callout-pins" aria-label="Screenshot callout pins">
+                  <li><button type="button" class="callout-pin" data-callout="1" style="left: 6.5%; top: 11.8%;" aria-label="Callout 1: Admin header link and Back link">1</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="2" style="left: 21.0%; top: 38.0%;" aria-label="Callout 2: Refresh and New Role Token buttons">2</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="3" style="left: 65.0%; top: 62.0%;" aria-label="Callout 3: Control-Plane Roles overview cards">3</button></li>
+                  <li><button type="button" class="callout-pin" data-callout="4" style="left: 65.0%; top: 86.5%;" aria-label="Callout 4: Filter Role and New Role Token card actions">4</button></li>
+                </ol>
+              </div>
+              <figcaption>
+                <ol class="callout-legend">
+                  <li data-callout="1"><div><strong>Global <code>Admin</code> route (<code>/admin</code>).</strong> Accessible from any workspace view when <code>actors:read</code> is present, with a one-click <code>← Back to &lt;KEY&gt; Workspace</code> link.</div></li>
+                  <li data-callout="2"><div><strong><code>Refresh</code> &amp; <code>+ New Role Token</code>.</strong> Reloads actors from <code>GET /api/v1/actors</code> or opens <code>Create Role Token</code> (<code>ActorTokenDialog</code>) pre-filled with role default scopes.</div></li>
+                  <li data-callout="3"><div><strong><code>Control-Plane Roles</code> cards.</strong> Displays live actor, active, and token counts plus default scopes (<code>ROLE_DEFAULT_SCOPES</code>) for each role; non-human actors with overlapping <code>tasks:claim</code> and <code>reviews:write</code> display an advisory warning.</div></li>
+                  <li data-callout="4"><div><strong>Per-role filter &amp; provisioning actions.</strong> Click <code>Filter Role</code> or <code>+ New &lt;Role&gt; Token</code> on a card, or manage individual rows below via <code>Edit</code>, <code>Rotate Token</code>, <code>Revoke Token</code>, and <code>Activate / Deactivate</code>.</div></li>
+                </ol>
+              </figcaption>
+            </figure>
+          </div>
+
+          <div id="sec-admin-tokens" data-toc-section data-keywords="tokenrevealDialog tokenprefix tokenrotatedat rotate-token revoke-token cache-control no-store self-lockout">
+            <h3>One-Time Token Reveal, Rotation &amp; Self-Lockout Guards</h3>
+            <div class="card-grid">
+              <div class="info-card">
+                <h4>One-Time <code>TokenRevealDialog</code></h4>
+                <p>Creating (<code>POST /api/v1/actors</code>) or rotating (<code>POST /api/v1/actors/:actorId/rotate-token</code>) returns <code>Cache-Control: no-store</code> and shows the <code>apm_...</code> secret once alongside a ready-to-run daemon or <code>curl</code> snippet. Migration <code>0005_actor_token_metadata.sql</code> retains only the 8-character <code>tokenPrefix</code> and <code>tokenRotatedAt</code>.</p>
+              </div>
+              <div class="info-card">
+                <h4>Two-Step Rotate, Revoke &amp; Self-Guards</h4>
+                <p>Rotating or revoking requires two clicks (<code>Rotate Token</code> → <code>Confirm Rotate</code>, <code>Revoke Token</code> → <code>Confirm Revoke</code>). Admins cannot deactivate their own actor, remove their own <code>actors:write</code> scope, or revoke the active Bearer token they are currently authenticated with.</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Chapter 11 -->
+        <section id="ch-daemons" class="manual-chapter" data-toc-section data-keywords="worker client daemon projectz-worker projectz-reviewer projectz-onboard install.sh github releases websocket /ws/projects/ review_leases actor_separation_violation agy claude codex custom claim-mode focus advisory base-branch worktree-dir mcp-server version">
+          <header class="chapter-header">
+            <span class="chapter-badge">Chapter 11</span>
+            <h2>Worker, Reviewer &amp; Onboarding CLIs</h2>
+          </header>
+          <p>
+            The standalone Node CLI package (<code>worker-client/</code>) ships <code>projectz-worker</code>, <code>projectz-reviewer</code>, and <code>projectz-onboard</code> via GitHub Releases (<code>scripts/install.sh</code>) or local builds. Builder and reviewer daemons connect over <code>GET /ws/projects/:projectId/worker</code> to register presence in <code>ProjectCoordinatorDO</code>, receive instant push notifications, manage task or review leases, and spawn headless coding agents inside isolated git worktrees.
+          </p>
+
+          <div id="sec-daemon-cli" data-toc-section data-keywords="install.sh projectz-worker projectz-reviewer projectz-onboard npm run build:worker agy claude codex custom claim-mode lane concurrency worktree-dir mcp-server version env">
+            <h3>Release Installer, CLI Modes &amp; Agent Runtimes</h3>
+            <p>
+              Install prebuilt binaries and all five portable skills in one command (Node.js 22+, <code>curl</code>, <code>tar</code>, and <code>sha256sum</code>/<code>shasum</code>), or build locally with <code>npm run build:worker</code>. Every connection option can also be passed through <code>PROJECTZ_*</code> environment variables.
+            </p>
+
+            <pre class="code-block"><code># Install prebuilt CLIs (projectz-worker, projectz-reviewer, projectz-onboard) + 5 skills
+curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash
+projectz-worker --version
 
 # Start a builder daemon on the ui lane using agy and per-ticket worktrees
-npx projectz-worker --url https://projectz.virasak.com --project CORE --token &lt;BUILDER_TOKEN&gt; --lane ui --worktree-dir ../worktrees
+projectz-worker --url https://projectz.virasak.com --project CORE --token &lt;BUILDER_TOKEN&gt; --lane ui --worktree-dir ../worktrees
 
 # Start a post-submit reviewer daemon watching the code focus
-npx projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;REVIEWER_TOKEN&gt; --focus code</code></pre>
+projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;REVIEWER_TOKEN&gt; --focus code</code></pre>
 
             <p>
               In the default <code>--claim-mode client</code>, the daemon pre-claims each ticket via <code>POST /api/v1/work-items/:id/claim</code>, injects <code>PROJECTZ_FENCING_TOKEN</code> into the child process, and renews the lease on a timer. With <code>--claim-mode agent</code>, the daemon omits <code>PROJECTZ_FENCING_TOKEN</code> and the spawned agent calls <code>claim_task</code> itself. Supported runtimes are <code>agy</code> (default), <code>claude</code>, <code>codex</code>, and <code>custom</code> (using <code>--custom-cmd</code> with placeholders <code>{prompt}</code>, <code>{workItemId}</code>, <code>{itemKey}</code>, <code>{projectId}</code>, <code>{projectKey}</code>, <code>{branch}</code>, <code>{repoDir}</code>, and <code>{fencingToken}</code>).
@@ -1230,7 +1385,7 @@ npx projectz-reviewer --url https://projectz.virasak.com --project CORE --token 
 
             <div class="table-wrap">
               <table>
-                <caption>Table 10.1 · Key Worker &amp; Reviewer CLI Flags and Environment Variables</caption>
+                <caption>Table 11.1 · Key Worker &amp; Reviewer CLI Flags and Environment Variables</caption>
                 <thead>
                   <tr>
                     <th scope="col">CLI Flag</th>
@@ -1270,6 +1425,11 @@ npx projectz-reviewer --url https://projectz.virasak.com --project CORE --token 
                     <td>Selects <code>agy</code> (default), <code>claude</code>, <code>codex</code>, or <code>custom</code> (paired with <code>--custom-cmd</code>, <code>--model</code>, and <code>--effort</code>).</td>
                   </tr>
                   <tr>
+                    <th scope="row"><code>--mcp-server &lt;name&gt;</code></th>
+                    <td><code>PROJECTZ_MCP_SERVER</code></td>
+                    <td>Overrides the role MCP server passed to the spawned agent (defaults to <code>projectz-builder</code> or <code>projectz-reviewer</code>).</td>
+                  </tr>
+                  <tr>
                     <th scope="row"><code>--claim-mode &lt;client|agent&gt;</code></th>
                     <td><code>PROJECTZ_CLAIM_MODE</code></td>
                     <td><code>client</code> (default) pre-claims task or review leases and renews automatically; <code>agent</code> lets the spawned agent claim.</td>
@@ -1285,9 +1445,9 @@ npx projectz-reviewer --url https://projectz.virasak.com --project CORE --token 
                     <td>Creates isolated per-ticket git worktrees under <code>&lt;path&gt;</code> instead of modifying <code>--repo-dir</code> in place.</td>
                   </tr>
                   <tr>
-                    <th scope="row"><code>--once</code>, <code>--dry-run</code></th>
+                    <th scope="row"><code>--once</code>, <code>--dry-run</code>, <code>--version</code></th>
                     <td>—</td>
-                    <td><code>--once</code> executes at most one ticket or exits immediately; <code>--dry-run</code> prints resolved spawn commands without claiming.</td>
+                    <td><code>--once</code> executes at most one ticket; <code>--dry-run</code> prints resolved spawn commands; <code>--version</code> prints the installed CLI release tag.</td>
                   </tr>
                 </tbody>
               </table>
@@ -1321,14 +1481,14 @@ npx projectz-reviewer --url https://projectz.virasak.com --project CORE --token 
           </div>
         </section>
 
-        <!-- Chapter 11 -->
-        <section id="ch-lifecycle" class="manual-chapter" data-toc-section data-keywords="end-to-end lifecycle skills projectz-pm projectz-worker projectz-review-gate projectz-upload-screenshot 20 mcp tools list_connected_workers list_review_tasks troubleshooting error recovery">
+        <!-- Chapter 12 -->
+        <section id="ch-lifecycle" class="manual-chapter" data-toc-section data-keywords="end-to-end lifecycle skills projectz-onboard projectz-pm projectz-worker projectz-review-gate projectz-upload-screenshot 20 mcp tools list_connected_workers list_review_tasks troubleshooting error recovery cf_authorization">
           <header class="chapter-header">
-            <span class="chapter-badge">Chapter 11</span>
+            <span class="chapter-badge">Chapter 12</span>
             <h2>End-to-End Agent Lifecycle &amp; Quick Troubleshooting Matrix</h2>
           </header>
           <p>
-            Autonomous runs coordinate across four portable skills, builder and reviewer CLI daemons, and 20 MCP tools while preserving actor separation, lease fencing, and human trust-boundary review.
+            Autonomous runs coordinate across five portable skills, per-role MCP server entries (<code>projectz-triage</code>, <code>projectz-builder</code>, <code>projectz-reviewer</code>), builder and reviewer CLI daemons, and 20 MCP tools while preserving actor separation, lease fencing, and human trust-boundary review.
           </p>
 
           <div id="sec-e2e-workflow" data-toc-section data-keywords="workflow pm builder screenshot upload projectz-reviewer daemon human gate multi-vcs merge">
@@ -1417,28 +1577,33 @@ npx projectz-reviewer --url https://projectz.virasak.com --project CORE --token 
             </div>
           </div>
 
-          <div id="sec-skills-mcp" data-toc-section data-keywords="skills mcp tools list_ready_tasks search_work_items get_task_context get_boot_report poll_lane_events list_connected_workers list_review_tasks create_work_item update_work_item create_subtask claim_task renew_lease save_checkpoint pause_for_external submit_for_review record_review_finding submit_review_verdict request_human_approval send_role_message ack_role_message">
-            <h3>Portable Skills &amp; 20 MCP Tools</h3>
+          <div id="sec-skills-mcp" data-toc-section data-keywords="skills mcp tools list_ready_tasks search_work_items get_task_context get_boot_report poll_lane_events list_connected_workers list_review_tasks create_work_item update_work_item create_subtask claim_task renew_lease save_checkpoint pause_for_external submit_for_review record_review_finding submit_review_verdict request_human_approval send_role_message ack_role_message projectz-onboard">
+            <h3>5 Portable Skills &amp; 20 MCP Tools</h3>
 
             <div class="table-wrap">
               <table>
-                <caption>Table 11.1 · Portable Projectz Skills (<code>skills/</code>)</caption>
+                <caption>Table 12.1 · Five Portable Projectz Skills (<code>skills/</code>) &amp; Per-Role MCP Servers</caption>
                 <thead>
                   <tr>
                     <th scope="col">Skill</th>
-                    <th scope="col">Actor Role</th>
+                    <th scope="col">Actor Role / MCP Server</th>
                     <th scope="col">Responsibility</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr>
+                    <th scope="row"><code>projectz-onboard</code></th>
+                    <td><code>human</code> (CLI + setup)</td>
+                    <td>Inspects target repo, links project &amp; VCS, provisions secret-safe role tokens under <code>~/.config/projectz/</code>, writes <code>.agent/</code> rules, configures per-role MCP entries via <code>configure-mcp</code>, and verifies with <code>smoke-mcp</code>.</td>
+                  </tr>
+                  <tr>
                     <th scope="row"><code>projectz-pm</code></th>
-                    <td><code>triage_agent</code> / <code>human</code></td>
+                    <td><code>triage_agent</code> (<code>projectz-triage</code>)</td>
                     <td>Boots with <code>get_boot_report</code>, searches work items with <code>search_work_items</code>, creates and updates tasks, sends role messages, and monitors <code>poll_lane_events</code>.</td>
                   </tr>
                   <tr>
                     <th scope="row"><code>projectz-worker</code></th>
-                    <td><code>builder_agent</code></td>
+                    <td><code>builder_agent</code> (<code>projectz-builder</code>)</td>
                     <td>Claims ready items (or reads <code>PROJECTZ_FENCING_TOKEN</code> in daemon <code>client</code> claim mode), builds in an isolated git worktree, saves checkpoints, pauses on external waits, and calls <code>submit_for_review</code>.</td>
                   </tr>
                   <tr>
@@ -1448,7 +1613,7 @@ npx projectz-reviewer --url https://projectz.virasak.com --project CORE --token 
                   </tr>
                   <tr>
                     <th scope="row"><code>projectz-review-gate</code></th>
-                    <td><code>reviewer_agent</code></td>
+                    <td><code>reviewer_agent</code> (<code>projectz-reviewer</code>)</td>
                     <td>Lists eligible work with <code>list_review_tasks</code>, loads context via <code>get_task_context</code>, inspects the SHA-bound delta in a detached worktree, and submits <code>pass</code>, <code>block</code>, or <code>error</code> verdicts via <code>submit_review_verdict</code>.</td>
                   </tr>
                 </tbody>
@@ -1457,7 +1622,7 @@ npx projectz-reviewer --url https://projectz.virasak.com --project CORE --token 
 
             <div class="table-wrap">
               <table>
-                <caption>Table 11.2 · All 20 MCP Tools Grouped by Lifecycle Phase (<code>/mcp</code>)</caption>
+                <caption>Table 12.2 · All 20 MCP Tools Grouped by Lifecycle Phase (<code>/mcp</code>)</caption>
                 <thead>
                   <tr>
                     <th scope="col">Phase</th>
@@ -1583,7 +1748,7 @@ npx projectz-reviewer --url https://projectz.virasak.com --project CORE --token 
             <h3>Quick Troubleshooting &amp; Error Recovery Matrix</h3>
             <div class="table-wrap">
               <table>
-                <caption>Table 11.3 · Domain Error Codes, VCS Checks &amp; Daemon Recovery</caption>
+                <caption>Table 12.3 · Domain Error Codes, Auth, VCS &amp; Daemon Recovery</caption>
                 <thead>
                   <tr>
                     <th scope="col">Code / Symptom</th>
@@ -1608,8 +1773,8 @@ npx projectz-reviewer --url https://projectz.virasak.com --project CORE --token 
                   <tr>
                     <th scope="row"><code>FORBIDDEN</code></th>
                     <td><code>403</code></td>
-                    <td>Actor lacks the required scope or attempted a human-only action.</td>
-                    <td>Use an actor token with the needed scope or switch to a <code>human</code> session for gates and resets.</td>
+                    <td>Actor lacks the required scope, attempted a human-only action, failed self-lockout protection in <code>/admin</code>, or sent a cross-origin <code>CF_Authorization</code> cookie mutation/WS request.</td>
+                    <td>Use an authorized role token or same-origin Web UI session; admins cannot deactivate themselves, drop their own <code>actors:write</code>, or revoke their own active Bearer token.</td>
                   </tr>
                   <tr>
                     <th scope="row"><code>ACTOR_SEPARATION_VIOLATION</code></th>

@@ -67,7 +67,7 @@ curl -fsS -H "Authorization: Bearer ${PM_ADMIN_TOKEN}" "${PM_BASE_URL}/api/v1/me
 
 ## Step 2. Create the project
 
-Choose a short uppercase `key` matching `^[A-Z][A-Z0-9_]*$` (`2` to `16` characters, such as `PAYMENTS` or `WEBAPP`), define `trustBoundaryGlobs` for sensitive files that must trigger a `trust_boundary` approval gate before review passes, and set default execution budgets.
+Admins with `projects:write` scope can click **+ New Project** in the Web UI header (`Create Project` dialog) or call `POST /api/v1/projects`. Choose a short uppercase `key` matching `^[A-Z][A-Z0-9_]*$` (`2` to `16` characters, such as `PAYMENTS` or `WEBAPP`), define `trustBoundaryGlobs` for sensitive files that must trigger a `trust_boundary` approval gate before review passes, and set default execution budgets.
 
 ```bash
 PROJECT_JSON=$(curl -fsS -X POST "${PM_BASE_URL}/api/v1/projects" \
@@ -139,7 +139,7 @@ After saving credentials, click **Test Connection** in the **Settings** tab (or 
 
 Actor separation requires distinct actor IDs for implementation and review. Any non-human actor that attempts `claim-review`, `submit_review_verdict`, or `record_review_finding` on a work item it previously built or leased fails with `403 ACTOR_SEPARATION_VIOLATION`.
 
-Provision `builder_agent`, `reviewer_agent`, and `triage_agent` identities and save their one-time plaintext tokens into `~/.config/projectz/${PROJECT_SLUG}-tokens.json` with `0600` permissions (never inside a git repository).
+Provision `builder_agent`, `reviewer_agent`, and `triage_agent` identities (via the global `/admin` Web UI or `POST /api/v1/actors`, plus `PATCH /api/v1/actors/:actorId`, `rotate-token`, and `revoke-token` for lifecycle management) and save their one-time plaintext tokens into `~/.config/projectz/${PROJECT_SLUG}-tokens.json` with `0600` permissions (never inside a git repository).
 
 ```bash
 BUILDER_RES=$(curl -fsS -X POST "${PM_BASE_URL}/api/v1/actors" \

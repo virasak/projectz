@@ -13,7 +13,7 @@ This system replaces GitHub Issues and GitHub Projects as the system of record f
 | Relational database | Cloudflare D1 (`DB`) | `migrations/`, `src/services/work-items.ts`, `src/vcs/settings.ts` | Stores projects, repositories, encrypted per-project VCS settings, work items, dependencies, checkpoints, PR links, review findings, approval gates, webhook delivery IDs, and actors |
 | Artifact store | Cloudflare R2 (`ARTIFACTS_BUCKET`) | `src/services/artifacts.ts` | Stores immutable `VerificationPacket` and execution log blobs under `artifacts/<workItemId>/<prefix>-<ulid>.json` and streams reads through `GET /api/v1/artifacts/*` |
 | Async webhook pipeline | Queues (`VCS_EVENTS_QUEUE`) + Workflows (`PrReconciliationWorkflow`) | `src/vcs/webhook.ts`, `src/vcs/providers/` (`github`, `gitlab`, `gitea`), `src/workflows/PrReconciliationWorkflow.ts`, `src/workflows/reconcile.ts` | Verifies per-project webhook signatures, deduplicates `(project_id, provider, delivery_id)`, and reconciles PR/MR, review, and CI check events |
-| Human-on-the-loop UI | Solid 2 + Vite SPA | `web/src/` | Execution Board, Dependency DAG view, Approval Inbox, Telemetry & Budget dashboard (with Connected Workers), Project Settings (VCS & repositories), and Full-Detail Ticket Page (`/tickets/:idOrKey`) |
+| Human-on-the-loop UI | Solid 2 + Vite SPA | `web/src/` | Execution Board (Kanban & List views, status/lane filters, transition-driven drag-and-drop), UI Project Creation (`+ New Project`), Dependency DAG view, Approval Inbox, Telemetry & Budget dashboard (with Connected Workers), Project Settings (VCS & repositories), Full-Detail Ticket Page (`/tickets/:idOrKey`), and Global Admin Role Token Management (`/admin`) |
 | Builder & reviewer daemons | Node CLI (`worker-client/`) | `worker-client/src/`, `src/domain/worker-protocol.ts` | Connects over `/ws/projects/:projectId/worker`, claims task or review leases, prepares isolated worktrees, and spawns `agy`, `claude`, `codex`, or `custom` agents |
 
 ## Local development
@@ -46,13 +46,13 @@ Prerequisites are Node.js 24 or newer and `npm`.
    curl -X POST http://localhost:8787/api/v1/dev/seed
    ```
 
-5. Run linting, typechecking, the `workerd` and Node worker-client test suites, and packaging verification.
+5. Run linting, typechecking, the `workerd`, Node worker-client, and Solid 2 web test suites, and packaging verification.
 
    ```bash
    npm run check
    ```
 
-   Or run individual gates during development (`npm run lint`, `npm run typecheck`, `npm test`, `npm run test:worker`, `npm run build:worker`, and `npm run dry-run`).
+   Or run individual gates during development (`npm run lint`, `npm run typecheck`, `npm test`, `npm run test:worker`, `npm run test:web`, `npm run build:worker`, and `npm run dry-run`).
 
 ## Remote MCP server
 
@@ -186,7 +186,7 @@ Running `projectz-reviewer` (or `projectz-worker --role reviewer`) runs the daem
 
 ## REST API and WebSockets
 
-- **Health and auth.** `GET /api/v1/health`, `GET /api/v1/config`, `GET /api/v1/me`, `GET/POST /api/v1/actors`, and dev-only `POST /api/v1/dev/seed` (returns `404` unless `DEV_BYPASS_AUTH=true`).
+- **Health and auth.** `GET /api/v1/health`, `GET /api/v1/config`, `GET /api/v1/me`, `GET/POST /api/v1/actors`, `PATCH /api/v1/actors/:actorId`, `POST /api/v1/actors/:actorId/rotate-token`, `POST /api/v1/actors/:actorId/revoke-token`, and dev-only `POST /api/v1/dev/seed` (returns `404` unless `DEV_BYPASS_AUTH=true`).
 - **Projects, VCS settings, and repositories.** `GET/POST /api/v1/projects`, `GET /api/v1/vcs/providers`, `GET/PUT /api/v1/projects/:projectId/vcs`, `POST /api/v1/projects/:projectId/vcs/test`, `GET/POST /api/v1/projects/:projectId/repositories`, `PATCH/DELETE /api/v1/projects/:projectId/repositories/:repoId`, and project-scoped webhook ingress `POST /webhooks/projects/:projectId/:provider`.
 - **Boards, DAG, inbox, and telemetry.** `GET /api/v1/projects/:projectId/board`, `ready-tasks`, `review-tasks`, `dag`, `inbox`, `telemetry`, `workers`, and `GET/POST /api/v1/projects/:projectId/work-items`.
 - **Work item lifecycle.** `GET /api/v1/work-items/:id`, `PATCH /api/v1/work-items/:id`, `GET /api/v1/work-items/:id/context`, `POST/DELETE /api/v1/work-items/:id/dependencies`, and `POST` actions for `claim`, `renew`, `checkpoint`, `pause-external`, `resume-external`, `submit-review`, `claim-review`, `renew-review`, `release-review`, `review-findings`, `review-verdicts`, `media`, `request-approval`, `block`, and `reset-quarantine`.
@@ -212,7 +212,7 @@ Non-secret configuration lives in `wrangler.jsonc`. Sensitive values belong in `
 | :--- | :--- | :--- |
 | `DEV_BYPASS_AUTH` | No (leave unset) | Enables local human dev bypass and `POST /api/v1/dev/seed` when set to `true` |
 | `SETTINGS_ENCRYPTION_KEY` | Yes (for VCS credentials) | Master key used to derive AES-256-GCM keys (`src/lib/secret-box.ts`) for encrypting per-project VCS credentials in D1 |
-| `CF_ACCESS_TEAM_DOMAIN` | For human UI auth | Cloudflare Access team domain (`<team>.cloudflareaccess.com`) for `Cf-Access-Jwt-Assertion` verification |
+| `CF_ACCESS_TEAM_DOMAIN` | For human UI auth | Cloudflare Access team domain (`<team>.cloudflareaccess.com`) for `Cf-Access-Jwt-Assertion` header and `CF_Authorization` cookie verification (with same-origin `Origin` CSRF guard on mutating requests and WebSocket upgrades) |
 | `CF_ACCESS_AUD` | For human UI auth | Cloudflare Access application audience tag |
 | `ALERT_WEBHOOK_URL` | No | Optional webhook notified when a work item enters `awaiting_human_approval` or `quarantined` |
 | `READY_TASK_WEBHOOK_URL` | No | Optional webhook notified when a work item becomes `ready` |
@@ -361,11 +361,11 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 
 ## Documentation
 
-- [Visual user manual](docs/manual/index.html) interactive offline guide (11 chapters) covering every Web UI view, Full-Detail Ticket Page, Project Settings, Worker & Reviewer Daemons, annotated Light/Dark screenshots, interactive lifecycle statechart, 20 MCP tools, and troubleshooting matrix.
+- [Visual user manual](docs/manual/index.html) interactive offline guide (12 chapters) covering every Web UI view, Board List View & Drag-and-Drop, UI Project Creation, Full-Detail Ticket Page, Project Settings, Global Admin Role Token Management (`/admin`), Worker & Reviewer Daemons, GitHub Releases installer & `projectz-onboard`, annotated Light/Dark screenshots, interactive lifecycle statechart, 20 MCP tools, and troubleshooting matrix.
 - [Getting started](docs/getting-started.md) step-by-step setup for local development, Remote MCP agent onboarding, worker/reviewer daemons, and Cloudflare deployment.
 - [Onboarding a project](docs/onboarding-project.md) runbook for registering a repository (`github`, `gitlab`, `gitea`, or `forgejo`), provisioning agent tokens, and verifying Remote MCP on a live deployment.
 - [Glossary of terms](docs/glossary.md) for human operators and coding agents (states, fencing tokens, DAG rules, scopes, review leases, and error codes).
-- [Interactive slide deck](docs/slides/index.html) walking through architecture, 20 MCP tools, worker/reviewer daemons, and every Web UI view across 15 slides.
+- [Interactive slide deck](docs/slides/index.html) walking through architecture, 20 MCP tools, worker/reviewer daemons, `/admin` role token management, and every Web UI view across 16 slides.
 
 ## Scripts and repository layout
 
@@ -399,12 +399,13 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── glossary.md            Term definitions for users and coding agents
 │   ├── manual/                Offline interactive visual user manual with Light/Dark screenshots
 │   ├── onboarding-project.md  Runbook for onboarding repositories onto a live deployment
-│   └── slides/                Offline 15-slide feature and UI walkthrough deck
+│   └── slides/                Offline 16-slide feature and UI walkthrough deck
 ├── migrations/
 │   ├── 0001_initial.sql
 │   ├── 0002_agent_skills_workflow.sql
 │   ├── 0003_project_vcs_providers.sql
-│   └── 0004_multi_git_providers.sql
+│   ├── 0004_multi_git_providers.sql
+│   └── 0005_actor_token_metadata.sql
 ├── scripts/
 │   ├── install.sh              GitHub Release installer and uninstaller for CLI daemons and skills
 │   └── package-cli.sh          Builds release tarball and SHA256SUMS.txt
@@ -427,8 +428,9 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── vcs/            VCS provider registry, encrypted per-project settings, webhook ingress, and providers/ (github, gitlab, gitea)
 │   └── workflows/      PrReconciliationWorkflow and event reconciliation
 ├── test/               Vitest + workerd unit, integration, guardrail, and concurrent soak suites
+├── vitest.web.config.ts
 ├── vitest.worker.config.ts
-├── web/                Solid 2 + Vite human oversight SPA (Tailwind CSS v4 in `web/src/styles.css`)
+├── web/                Solid 2 + Vite human oversight SPA (Tailwind CSS v4 + XState v6 + Lucide icons)
 ├── worker-client/      Standalone Node CLI builder and reviewer daemons (`projectz-worker`, `projectz-reviewer`)
 └── wrangler.jsonc
 ```
