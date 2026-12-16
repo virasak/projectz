@@ -1,4 +1,4 @@
-import { createMemo, createSignal, createUniqueId, Show } from "solid-js";
+import { createMemo, createStore, createUniqueId, Show } from "solid-js";
 import { createProject, DEFAULT_WORK_ITEM_BUDGET, type ProjectRecord } from "../api";
 import {
   type NewProjectFieldName,
@@ -35,6 +35,33 @@ export interface NewProjectDialogProps {
   onCreated: (project: ProjectRecord) => Promise<void> | void;
 }
 
+interface NewProjectDialogState {
+  values: NewProjectFormValues;
+  touched: Partial<Record<NewProjectFieldName, boolean>>;
+  submitted: boolean;
+  submitError: string | null;
+  submitting: boolean;
+}
+
+function createInitialProjectForm(): NewProjectDialogState {
+  return {
+    values: {
+      key: "",
+      name: "",
+      description: "",
+      trustBoundaryGlobsText: "",
+      maxAttempts: "",
+      maxFixRounds: "",
+      maxAgentTurns: "",
+      maxCostUsd: "",
+    },
+    touched: {},
+    submitted: false,
+    submitError: null,
+    submitting: false,
+  };
+}
+
 /** Modal dialog for creating a new control-plane project. */
 export function NewProjectDialog(props: NewProjectDialogProps) {
   const formId = createUniqueId();
@@ -48,51 +75,31 @@ export function NewProjectDialog(props: NewProjectDialogProps) {
   let maxAgentTurnsRef: HTMLInputElement | undefined;
   let maxCostUsdRef: HTMLInputElement | undefined;
 
-  const [key, setKey] = createSignal("");
-  const [name, setName] = createSignal("");
-  const [description, setDescription] = createSignal("");
-  const [trustBoundaryGlobsText, setTrustBoundaryGlobsText] = createSignal("");
-  const [maxAttempts, setMaxAttempts] = createSignal("");
-  const [maxFixRounds, setMaxFixRounds] = createSignal("");
-  const [maxAgentTurns, setMaxAgentTurns] = createSignal("");
-  const [maxCostUsd, setMaxCostUsd] = createSignal("");
-  const [touched, setTouched] = createSignal<Partial<Record<NewProjectFieldName, boolean>>>({});
-  const [submitted, setSubmitted] = createSignal(false);
-  const [submitError, setSubmitError] = createSignal<string | null>(null);
-  const [submitting, setSubmitting] = createSignal(false);
+  const [form, setForm] = createStore<NewProjectDialogState>(createInitialProjectForm());
 
-  const validation = createMemo(() =>
-    validateAndBuildCreateProjectPayload({
-      key: key(),
-      name: name(),
-      description: description(),
-      trustBoundaryGlobsText: trustBoundaryGlobsText(),
-      maxAttempts: maxAttempts(),
-      maxFixRounds: maxFixRounds(),
-      maxAgentTurns: maxAgentTurns(),
-      maxCostUsd: maxCostUsd(),
-    })
-  );
+  const validation = createMemo(() => validateAndBuildCreateProjectPayload(form.values));
 
   const markTouched = (field: NewProjectFieldName) => {
-    setTouched((prev) => (prev[field] ? prev : { ...prev, [field]: true }));
+    setForm((draft) => {
+      draft.touched[field] = true;
+    });
+  };
+
+  const updateField = <K extends keyof NewProjectFormValues>(
+    field: K,
+    value: NewProjectFormValues[K]
+  ) => {
+    setForm((draft) => {
+      draft.values[field] = value;
+      draft.submitError = null;
+    });
   };
 
   const getFieldError = (field: NewProjectFieldName): string | undefined =>
-    touched()[field] || submitted() ? validation().fieldErrors[field] : undefined;
+    form.touched[field] || form.submitted ? validation().fieldErrors[field] : undefined;
 
   const resetForm = () => {
-    setKey("");
-    setName("");
-    setDescription("");
-    setTrustBoundaryGlobsText("");
-    setMaxAttempts("");
-    setMaxFixRounds("");
-    setMaxAgentTurns("");
-    setMaxCostUsd("");
-    setTouched({});
-    setSubmitted(false);
-    setSubmitError(null);
+    setForm(() => createInitialProjectForm());
   };
 
   const handleClose = () => {
@@ -118,7 +125,9 @@ export function NewProjectDialog(props: NewProjectDialogProps) {
 
   const handleSubmit = async (event: SubmitEvent) => {
     event.preventDefault();
-    setSubmitted(true);
+    setForm((draft) => {
+      draft.submitted = true;
+    });
 
     const currentValidation = validation();
     if (!currentValidation.payload) {
@@ -129,12 +138,16 @@ export function NewProjectDialog(props: NewProjectDialogProps) {
       const message =
         (firstField ? currentValidation.fieldErrors[firstField] : undefined) ??
         "Please fix the highlighted fields before creating the project.";
-      setSubmitError(message);
+      setForm((draft) => {
+        draft.submitError = message;
+      });
       return;
     }
 
-    setSubmitting(true);
-    setSubmitError(null);
+    setForm((draft) => {
+      draft.submitting = true;
+      draft.submitError = null;
+    });
     try {
       const project = await createProject(currentValidation.payload);
       resetForm();
@@ -142,9 +155,13 @@ export function NewProjectDialog(props: NewProjectDialogProps) {
       props.onClose();
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Failed to create project";
-      setSubmitError(message);
+      setForm((draft) => {
+        draft.submitError = message;
+      });
     } finally {
-      setSubmitting(false);
+      setForm((draft) => {
+        draft.submitting = false;
+      });
     }
   };
 
@@ -168,14 +185,14 @@ export function NewProjectDialog(props: NewProjectDialogProps) {
       footer={
         <>
           <DialogClose>Cancel</DialogClose>
-          <Button type="submit" form={formId} variant="primary" disabled={submitting()}>
-            {submitting() ? "Creating…" : "Create Project"}
+          <Button type="submit" form={formId} variant="primary" disabled={form.submitting}>
+            {form.submitting ? "Creating…" : "Create Project"}
           </Button>
         </>
       }
     >
       <form id={formId} class="flex flex-col gap-4" onSubmit={handleSubmit} novalidate>
-        <Show when={submitError()}>
+        <Show when={form.submitError}>
           {(err) => (
             <div
               class={cx(
@@ -211,12 +228,9 @@ export function NewProjectDialog(props: NewProjectDialogProps) {
             enterkeyhint="next"
             data-autofocus=""
             placeholder="CORE"
-            value={key()}
+            value={form.values.key}
             onBlur={() => markTouched("key")}
-            onValueChange={(val) => {
-              setKey(val.toUpperCase());
-              setSubmitError(null);
-            }}
+            onValueChange={(val) => updateField("key", val.toUpperCase())}
           />
           <FieldDescription>
             2–16 uppercase letters, digits, or underscores, starting with A–Z.
@@ -237,12 +251,9 @@ export function NewProjectDialog(props: NewProjectDialogProps) {
             maxlength={120}
             enterkeyhint="next"
             placeholder="Agent PM Core"
-            value={name()}
+            value={form.values.name}
             onBlur={() => markTouched("name")}
-            onValueChange={(val) => {
-              setName(val);
-              setSubmitError(null);
-            }}
+            onValueChange={(val) => updateField("name", val)}
           />
           <Show when={nameError()}>{(err) => <FieldError match>{err()}</FieldError>}</Show>
         </Field>
@@ -255,12 +266,9 @@ export function NewProjectDialog(props: NewProjectDialogProps) {
             }}
             maxlength={2000}
             placeholder="Control plane workspace for autonomous build and review agents."
-            value={description()}
+            value={form.values.description}
             onBlur={() => markTouched("description")}
-            onValueChange={(val) => {
-              setDescription(val);
-              setSubmitError(null);
-            }}
+            onValueChange={(val) => updateField("description", val)}
           />
           <Show when={descriptionError()}>{(err) => <FieldError match>{err()}</FieldError>}</Show>
         </Field>
@@ -272,11 +280,8 @@ export function NewProjectDialog(props: NewProjectDialogProps) {
               globsRef = el;
             }}
             placeholder={"src/auth/**\nsrc/migrations/**"}
-            value={trustBoundaryGlobsText()}
-            onValueChange={(val) => {
-              setTrustBoundaryGlobsText(val);
-              setSubmitError(null);
-            }}
+            value={form.values.trustBoundaryGlobsText}
+            onValueChange={(val) => updateField("trustBoundaryGlobsText", val)}
           />
           <FieldDescription>
             One glob per line (for example, <span class="font-mono">src/auth/**</span>) requiring
@@ -299,12 +304,9 @@ export function NewProjectDialog(props: NewProjectDialogProps) {
                 max={100}
                 step={1}
                 placeholder={String(DEFAULT_WORK_ITEM_BUDGET.maxAttempts)}
-                value={maxAttempts()}
+                value={form.values.maxAttempts}
                 onBlur={() => markTouched("maxAttempts")}
-                onValueChange={(val) => {
-                  setMaxAttempts(val);
-                  setSubmitError(null);
-                }}
+                onValueChange={(val) => updateField("maxAttempts", val)}
               />
               <Show when={maxAttemptsError()}>
                 {(err) => <FieldError match>{err()}</FieldError>}
@@ -323,12 +325,9 @@ export function NewProjectDialog(props: NewProjectDialogProps) {
                 max={100}
                 step={1}
                 placeholder={String(DEFAULT_WORK_ITEM_BUDGET.maxFixRounds)}
-                value={maxFixRounds()}
+                value={form.values.maxFixRounds}
                 onBlur={() => markTouched("maxFixRounds")}
-                onValueChange={(val) => {
-                  setMaxFixRounds(val);
-                  setSubmitError(null);
-                }}
+                onValueChange={(val) => updateField("maxFixRounds", val)}
               />
               <Show when={maxFixRoundsError()}>
                 {(err) => <FieldError match>{err()}</FieldError>}
@@ -347,12 +346,9 @@ export function NewProjectDialog(props: NewProjectDialogProps) {
                 max={10000}
                 step={1}
                 placeholder={String(DEFAULT_WORK_ITEM_BUDGET.maxAgentTurns)}
-                value={maxAgentTurns()}
+                value={form.values.maxAgentTurns}
                 onBlur={() => markTouched("maxAgentTurns")}
-                onValueChange={(val) => {
-                  setMaxAgentTurns(val);
-                  setSubmitError(null);
-                }}
+                onValueChange={(val) => updateField("maxAgentTurns", val)}
               />
               <Show when={maxAgentTurnsError()}>
                 {(err) => <FieldError match>{err()}</FieldError>}
@@ -371,12 +367,9 @@ export function NewProjectDialog(props: NewProjectDialogProps) {
                 max={10000}
                 step={0.5}
                 placeholder={String(DEFAULT_WORK_ITEM_BUDGET.maxCostUsd)}
-                value={maxCostUsd()}
+                value={form.values.maxCostUsd}
                 onBlur={() => markTouched("maxCostUsd")}
-                onValueChange={(val) => {
-                  setMaxCostUsd(val);
-                  setSubmitError(null);
-                }}
+                onValueChange={(val) => updateField("maxCostUsd", val)}
               />
               <Show when={maxCostUsdError()}>
                 {(err) => <FieldError match>{err()}</FieldError>}

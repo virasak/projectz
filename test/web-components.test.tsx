@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { render } from "@solidjs/web";
 import { useActor } from "@xstate/solid";
-import { flush } from "solid-js";
+import { createRoot, createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMachine } from "xstate";
 import {
@@ -9,21 +9,35 @@ import {
   type ActorRecord,
   type AuthenticatedActor,
   type ProjectBoard,
+  type ProjectDag,
+  type ProjectInbox,
   type ProjectRecord,
   type ProjectRepositoryRecord,
   type ProjectTelemetry,
   type ProjectVcsSettings,
   type VcsProviderMetadata,
   type WorkerClientsResponse,
+  type WorkItemDetail,
   type WorkItemRecord,
   type WorkItemStatus,
 } from "../web/src/api";
+import { ActorTokenDialog } from "../web/src/components/ActorTokenDialog";
 import { MarkdownView } from "../web/src/components/MarkdownView";
 import { NewProjectDialog } from "../web/src/components/NewProjectDialog";
+import { NewWorkItemDialog } from "../web/src/components/NewWorkItemDialog";
+import {
+  TokenRevealDialog,
+  type RevealedActorToken,
+} from "../web/src/components/TokenRevealDialog";
+import { createNowClock } from "../web/src/lib/clock";
+import { createKeyedStore } from "../web/src/lib/stores";
 import { AdminTokensView } from "../web/src/views/AdminTokensView";
 import { BoardView } from "../web/src/views/BoardView";
+import { DagView } from "../web/src/views/DagView";
+import { InboxView } from "../web/src/views/InboxView";
 import { ProjectSettingsView } from "../web/src/views/ProjectSettingsView";
 import { TelemetryView } from "../web/src/views/TelemetryView";
+import { TicketDetailView } from "../web/src/views/TicketDetailView";
 
 const disposers: Array<() => void> = [];
 
@@ -47,8 +61,21 @@ function cleanupAll() {
 
 afterEach(() => {
   cleanupAll();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
+
+function setInputValue(el: HTMLInputElement | HTMLTextAreaElement, value: string): void {
+  el.value = value;
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function findButtonByText(root: ParentNode, text: string): HTMLButtonElement | undefined {
+  return Array.from(root.querySelectorAll("button")).find((btn) =>
+    (btn.textContent ?? "").includes(text)
+  );
+}
 
 function makeCountsByStatus(
   overrides?: Partial<Record<WorkItemStatus, number>>
@@ -783,5 +810,680 @@ describe("@xstate/solid v6 integration", () => {
     flush();
     expect(host.textContent).toContain("Active State");
     expect(host.querySelector('[data-state="active"]')).not.toBeNull();
+  });
+});
+
+describe("Shared reactive primitives", () => {
+  it("createKeyedStore renders synchronously, retains local writes, and resets when key changes", () => {
+    const api = createRoot((dispose) => {
+      disposers.push(dispose);
+      const [key, setKey] = createSignal("alpha");
+      const [prefix, setPrefix] = createSignal("init");
+
+      const [state, setState] = createKeyedStore(key, () => ({
+        label: `${prefix()}-${key()}`,
+        nested: { count: 0, flag: false },
+        touched: {} as Record<string, boolean>,
+        tags: ["one"],
+      }));
+
+      return { state, setState, setKey, setPrefix };
+    });
+
+    expect(api.state.label).toBe("init-alpha");
+    expect(api.state.nested.count).toBe(0);
+    expect(api.state.touched.name).toBeUndefined();
+    expect(api.state.tags).toEqual(["one"]);
+
+    api.setState((draft) => {
+      draft.label = "edited";
+      draft.nested.count = 42;
+      draft.nested.flag = true;
+      draft.touched.name = true;
+      draft.tags.push("two");
+    });
+    flush();
+    expect(api.state.label).toBe("edited");
+    expect(api.state.nested.count).toBe(42);
+    expect(api.state.nested.flag).toBe(true);
+    expect(api.state.touched.name).toBe(true);
+    expect(api.state.tags).toEqual(["one", "two"]);
+
+    // Untracked reads inside createInitial must not reset local edits
+    api.setPrefix("ignored");
+    flush();
+    expect(api.state.label).toBe("edited");
+    expect(api.state.nested.count).toBe(42);
+    expect(api.state.touched.name).toBe(true);
+
+    // Changing key() synchronously resets all nested fields, records, and arrays
+    api.setKey("beta");
+    flush();
+    expect(api.state.label).toBe("ignored-beta");
+    expect(api.state.nested.count).toBe(0);
+    expect(api.state.nested.flag).toBe(false);
+    expect(api.state.touched.name).toBeUndefined();
+    expect(api.state.tags).toEqual(["one"]);
+  });
+
+  it("createNowClock ticks only while active and cleans up its interval", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+    const clearIntervalSpy = vi.spyOn(window, "clearInterval");
+
+    const clock = createRoot((dispose) => {
+      disposers.push(dispose);
+      const [active, setActive] = createSignal(false);
+      const nowMs = createNowClock(active, 1000);
+      return { nowMs, setActive };
+    });
+    flush();
+
+    const initial = clock.nowMs();
+    vi.advanceTimersByTime(3000);
+    flush();
+    expect(clock.nowMs()).toBe(initial);
+
+    clock.setActive(true);
+    flush();
+    const activatedAt = clock.nowMs();
+    expect(activatedAt).toBe(Date.parse("2026-01-01T00:00:03.000Z"));
+
+    vi.advanceTimersByTime(2000);
+    flush();
+    expect(clock.nowMs()).toBe(activatedAt + 2000);
+
+    clock.setActive(false);
+    flush();
+    expect(clearIntervalSpy).toHaveBeenCalled();
+    const pausedAt = clock.nowMs();
+    vi.advanceTimersByTime(3000);
+    flush();
+    expect(clock.nowMs()).toBe(pausedAt);
+  });
+});
+
+describe("Dialog state management", () => {
+  it("NewProjectDialog uppercases key, validates on blur/submit, and resets when closed", () => {
+    const [open, setOpen] = createSignal(true);
+    mountSolid(() => (
+      <NewProjectDialog open={open()} onClose={() => setOpen(false)} onCreated={vi.fn()} />
+    ));
+
+    const keyInput = document.body.querySelector('input[placeholder="CORE"]') as HTMLInputElement;
+    setInputValue(keyInput, "core_2");
+    flush();
+    expect(keyInput.value).toBe("CORE_2");
+
+    setInputValue(keyInput, "x");
+    keyInput.dispatchEvent(new Event("blur", { bubbles: true }));
+    flush();
+    expect(document.body.textContent).toContain("Project key must be 2–16 characters.");
+
+    const form = document.body.querySelector("form") as HTMLFormElement;
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    flush();
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
+      "Project key must be 2–16 characters."
+    );
+
+    const cancelBtn = findButtonByText(document.body, "Cancel");
+    cancelBtn?.click();
+    flush();
+    expect(open()).toBe(false);
+
+    setOpen(true);
+    flush();
+    const reopenedKeyInput = document.body.querySelector(
+      'input[placeholder="CORE"]'
+    ) as HTMLInputElement;
+    expect(reopenedKeyInput.value).toBe("");
+    expect(document.body.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("NewWorkItemDialog toggles blockers, validates required fields, and resets on submit", async () => {
+    const existing = [
+      makeWorkItem({ id: "wi-10", itemKey: "CORE-10", title: "Prerequisite task" }),
+    ];
+    const createdItem = makeWorkItem({ id: "wi-11", itemKey: "CORE-11", title: "New task" });
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ workItem: createdItem }), {
+        status: 201,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const onCreated = vi.fn();
+    const onClose = vi.fn();
+    mountSolid(() => (
+      <NewWorkItemDialog
+        open={true}
+        projectId="proj-1"
+        repositories={[]}
+        existingItems={existing}
+        onClose={onClose}
+        onCreated={onCreated}
+      />
+    ));
+
+    const form = document.body.querySelector("form") as HTMLFormElement;
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    flush();
+    expect(document.body.textContent).toContain("Title and specification markdown are required.");
+
+    const titleInput = document.body.querySelector("input[required]") as HTMLInputElement;
+    const specTextarea = document.body.querySelector("textarea[required]") as HTMLTextAreaElement;
+    setInputValue(titleInput, "Implement new dashboard");
+    setInputValue(specTextarea, "Detailed markdown spec");
+
+    const checkboxes = document.body.querySelectorAll('[role="checkbox"]');
+    const blockerCheckbox = checkboxes[1] as HTMLElement;
+    blockerCheckbox.click();
+    flush();
+
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => {
+      expect(onCreated).toHaveBeenCalledWith(createdItem);
+    });
+    expect(onClose).toHaveBeenCalled();
+
+    const reqInit = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
+    expect(reqInit).toBeDefined();
+    const bodyJson = JSON.parse(String(reqInit?.body ?? "{}")) as {
+      title: string;
+      blockerIds: string[];
+    };
+    expect(bodyJson.title).toBe("Implement new dashboard");
+    expect(bodyJson.blockerIds).toEqual(["wi-10"]);
+    expect(titleInput.value).toBe("");
+    expect(specTextarea.value).toBe("");
+  });
+
+  it("ActorTokenDialog populates from props and resets when switching edited actor", () => {
+    const actorA: ActorRecord = {
+      id: "actor-a",
+      displayName: "Builder Alpha",
+      role: "builder_agent",
+      scopes: ["tasks:claim", "tasks:read"],
+      isActive: true,
+      hasToken: true,
+      tokenPrefix: "apm_a",
+      tokenRotatedAt: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const actorB: ActorRecord = {
+      id: "actor-b",
+      displayName: "Reviewer Beta",
+      role: "reviewer_agent",
+      scopes: ["reviews:write"],
+      isActive: false,
+      hasToken: false,
+      tokenPrefix: null,
+      tokenRotatedAt: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+
+    const [editing, setEditing] = createSignal<ActorRecord>(actorA);
+    mountSolid(() => (
+      <ActorTokenDialog
+        open={true}
+        mode="edit"
+        editingActor={editing()}
+        onClose={vi.fn()}
+        onCreated={vi.fn()}
+        onUpdated={vi.fn()}
+      />
+    ));
+
+    const displayNameInput = document.body.querySelector("input[required]") as HTMLInputElement;
+    expect(displayNameInput.value).toBe("Builder Alpha");
+    expect(document.body.textContent).toContain("Permission Scopes (2 selected)");
+
+    setInputValue(displayNameInput, "Mutated Draft Name");
+    flush();
+    expect(displayNameInput.value).toBe("Mutated Draft Name");
+
+    setEditing(actorB);
+    flush();
+    expect(displayNameInput.value).toBe("Reviewer Beta");
+    expect(document.body.textContent).toContain("Permission Scopes (1 selected)");
+  });
+
+  it("TokenRevealDialog toggles visibility, tracks copy state, and resets on new token", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+
+    const actor = {
+      id: "builder-1",
+      displayName: "Builder One",
+      role: "builder_agent" as const,
+      scopes: ["tasks:claim" as const],
+      isActive: true,
+      hasToken: true,
+      tokenPrefix: "apm_1111",
+      tokenRotatedAt: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+
+    const [revealed, setRevealed] = createSignal<RevealedActorToken>({
+      actor,
+      token: "apm_secret_first_token",
+      mode: "created",
+    });
+
+    mountSolid(() => (
+      <TokenRevealDialog open={true} revealed={revealed()} projectKey="CORE" onClose={vi.fn()} />
+    ));
+
+    const tokenInput = document.body.querySelector(
+      'input[aria-label="Plaintext bearer token"]'
+    ) as HTMLInputElement;
+    expect(tokenInput.type).toBe("text");
+
+    findButtonByText(document.body, "Hide")?.click();
+    flush();
+    expect(tokenInput.type).toBe("password");
+
+    findButtonByText(document.body, "Copy Token")?.click();
+    await vi.waitFor(() => {
+      expect(document.body.querySelector('[data-state="copied"]')).not.toBeNull();
+    });
+    expect(writeText).toHaveBeenCalledWith("apm_secret_first_token");
+
+    setRevealed({ actor, token: "apm_secret_second_token", mode: "rotated" });
+    flush();
+    expect(tokenInput.type).toBe("text");
+    expect(tokenInput.value).toBe("apm_secret_second_token");
+    expect(document.body.querySelector('[data-state="copied"]')).toBeNull();
+  });
+});
+
+describe("View state management", () => {
+  it("ProjectSettingsView resets VCS fields on provider switch, toggles secret visibility, validates Add Repo, and confirms removal", () => {
+    const project = makeProject();
+    const providers = makeVcsProviders();
+    const vcsSettings: ProjectVcsSettings = {
+      projectId: project.id,
+      provider: "github",
+      enabled: true,
+      config: {
+        apiBaseUrl: "https://api.github.com",
+        appId: "998877",
+        defaultInstallationId: 12345,
+      },
+      secretsStatus: {
+        hasPrivateKey: true,
+        hasAccessToken: false,
+        hasWebhookSecret: true,
+      },
+      webhookUrl: "https://control.example/webhooks/projects/proj-1/github",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const repos: ProjectRepositoryRecord[] = [
+      {
+        id: "repo-1",
+        projectId: project.id,
+        provider: "github",
+        owner: "acme",
+        repo: "projectz",
+        defaultBranch: "main",
+        installationId: 12345,
+        autoMergeEnabled: true,
+      },
+    ];
+
+    const host = mountSolid(() => (
+      <ProjectSettingsView
+        project={project}
+        vcsSettings={vcsSettings}
+        vcsProviders={providers}
+        repositories={repos}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    const generateBtn = findButtonByText(host, "Generate");
+    generateBtn?.click();
+    flush();
+    const webhookSecretInput = host.querySelector(
+      'input[name="webhookSecret"]'
+    ) as HTMLInputElement;
+    expect(webhookSecretInput.type).toBe("text");
+    expect(webhookSecretInput.value.length).toBe(64);
+
+    // Switch provider to None and back to GitHub — transient secret input resets
+    const noneRadio = host.querySelector('input[type="radio"][value="none"]') as HTMLInputElement;
+    noneRadio.checked = true;
+    noneRadio.dispatchEvent(new Event("change", { bubbles: true }));
+    flush();
+    expect(host.textContent).toContain("permanently clears stored configuration");
+
+    const githubRadio = host.querySelector(
+      'input[type="radio"][value="github"]'
+    ) as HTMLInputElement;
+    githubRadio.checked = true;
+    githubRadio.dispatchEvent(new Event("change", { bubbles: true }));
+    flush();
+    const resetSecretInput = host.querySelector('input[name="webhookSecret"]') as HTMLInputElement;
+    expect(resetSecretInput.value).toBe("");
+    expect(resetSecretInput.type).toBe("password");
+
+    // Add Repository validation + clearing error on input
+    const addRepoForm = host.querySelectorAll("form")[1] as HTMLFormElement;
+    addRepoForm.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    flush();
+    expect(host.textContent).toContain("Repository owner is required.");
+
+    const ownerInput = host.querySelector('input[placeholder="acme"]') as HTMLInputElement;
+    setInputValue(ownerInput, "acme");
+    flush();
+    expect(host.textContent).not.toContain("Repository owner is required.");
+
+    // Remove repository confirmation toggle
+    findButtonByText(host, "Remove")?.click();
+    flush();
+    expect(host.textContent).toContain("Confirm Remove");
+    findButtonByText(host, "Cancel")?.click();
+    flush();
+    expect(host.textContent).not.toContain("Confirm Remove");
+  });
+
+  it("AdminTokensView filters by role/search, clears filters, and keeps rotate/revoke confirmations mutually exclusive", () => {
+    const actors: ActorRecord[] = [
+      {
+        id: "builder-1",
+        displayName: "Primary Builder",
+        role: "builder_agent",
+        scopes: ["tasks:claim"],
+        isActive: true,
+        hasToken: true,
+        tokenPrefix: "apm_bld",
+        tokenRotatedAt: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "reviewer-1",
+        displayName: "Primary Reviewer",
+        role: "reviewer_agent",
+        scopes: ["reviews:write"],
+        isActive: false,
+        hasToken: true,
+        tokenPrefix: "apm_rev",
+        tokenRotatedAt: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+    ];
+
+    const host = mountSolid(() => (
+      <AdminTokensView
+        currentActor={makeActorUser({ scopes: ["actors:read", "actors:write"] })}
+        projectKey="CORE"
+        initialActors={actors}
+      />
+    ));
+
+    // Mutually exclusive rotate -> revoke confirmation
+    findButtonByText(host, "Rotate Token")?.click();
+    flush();
+    expect(host.textContent).toContain("Confirm Rotate");
+    findButtonByText(host, "Revoke Token")?.click();
+    flush();
+    expect(host.textContent).not.toContain("Confirm Rotate");
+    expect(host.textContent).toContain("Confirm Revoke");
+
+    // Search filter + Clear Filters
+    const searchInput = host.querySelector(
+      'input[aria-label="Filter actors and tokens"]'
+    ) as HTMLInputElement;
+    setInputValue(searchInput, "Primary Reviewer");
+    flush();
+    expect(host.textContent).toContain("reviewer-1");
+    expect(host.textContent).not.toContain("builder-1");
+
+    setInputValue(searchInput, "nonexistent-actor");
+    flush();
+    expect(host.textContent).toContain("No actors match the current filter.");
+    findButtonByText(host, "Clear Filters")?.click();
+    flush();
+    expect(host.textContent).toContain("builder-1");
+    expect(host.textContent).toContain("reviewer-1");
+  });
+
+  it("BoardView filters items by search query and toggles list column sort", () => {
+    const project = makeProject();
+    const board: ProjectBoard = {
+      project,
+      countsByStatus: makeCountsByStatus({ ready: 2 }),
+      items: [
+        makeWorkItem({ id: "wi-1", itemKey: "CORE-1", title: "Alpha auth flow", priority: 2 }),
+        makeWorkItem({ id: "wi-2", itemKey: "CORE-2", title: "Beta metrics view", priority: 1 }),
+      ],
+    };
+
+    const host = mountSolid(() => (
+      <BoardView
+        board={board}
+        viewMode="list"
+        onViewModeChange={vi.fn()}
+        canWriteTasks={true}
+        onSelectWorkItem={vi.fn()}
+        onOpenNewItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    const sortKeyBtn = findButtonByText(host, "Key");
+    expect(sortKeyBtn?.getAttribute("data-sorted")).toBe("false");
+    sortKeyBtn?.click();
+    flush();
+    expect(sortKeyBtn?.getAttribute("data-sorted")).toBe("true");
+    expect(sortKeyBtn?.closest("th")?.getAttribute("aria-sort")).toBe("ascending");
+
+    sortKeyBtn?.click();
+    flush();
+    expect(sortKeyBtn?.closest("th")?.getAttribute("aria-sort")).toBe("descending");
+
+    const searchInput = host.querySelector('input[type="search"]') as HTMLInputElement;
+    setInputValue(searchInput, "Beta");
+    flush();
+    expect(host.textContent).toContain("CORE-2");
+    expect(host.textContent).not.toContain("CORE-1");
+  });
+
+  it("DagView shows validation alert when submitting without selecting blocker and blocked items", () => {
+    const dag: ProjectDag = {
+      projectId: "proj-1",
+      nodes: [
+        {
+          id: "wi-1",
+          itemKey: "CORE-1",
+          title: "First item",
+          status: "ready",
+          priority: 1,
+          type: "feature",
+        },
+        {
+          id: "wi-2",
+          itemKey: "CORE-2",
+          title: "Second item",
+          status: "blocked",
+          priority: 1,
+          type: "feature",
+        },
+      ],
+      edges: [],
+      metrics: {
+        layers: { "wi-1": 0, "wi-2": 1 },
+        criticalPathIds: ["wi-1", "wi-2"],
+        unlockImpact: { "wi-1": 1, "wi-2": 0 },
+      },
+    };
+
+    const host = mountSolid(() => (
+      <DagView dag={dag} onSelectWorkItem={vi.fn()} onMutated={vi.fn()} />
+    ));
+
+    const form = host.querySelector("form") as HTMLFormElement;
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    flush();
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+      "Select both a blocker item and a blocked item."
+    );
+  });
+
+  it("InboxView maintains independent per-gate notes and per-item quarantine budget drafts", () => {
+    const inbox: ProjectInbox = {
+      projectId: "proj-1",
+      trustBoundaryGlobs: [],
+      pendingGates: [
+        {
+          id: "gate-1",
+          workItemId: "wi-1",
+          itemKey: "CORE-1",
+          workItemTitle: "First gated item",
+          gateType: "trust_boundary",
+          status: "pending",
+          reason: "Touched auth",
+          requestedBy: "builder-1",
+          decidedBy: null,
+          decisionNote: null,
+          decidedAt: null,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        },
+        {
+          id: "gate-2",
+          workItemId: "wi-2",
+          itemKey: "CORE-2",
+          workItemTitle: "Second gated item",
+          gateType: "trust_boundary",
+          status: "pending",
+          reason: "Touched migrations",
+          requestedBy: "builder-2",
+          decidedBy: null,
+          decisionNote: null,
+          decidedAt: null,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+      quarantinedItems: [
+        makeWorkItem({
+          id: "wi-3",
+          itemKey: "CORE-3",
+          title: "Quarantined item",
+          status: "quarantined",
+          turnsUsed: 20,
+          costUsdUsed: 4.0,
+        }),
+      ],
+    };
+
+    const host = mountSolid(() => (
+      <InboxView inbox={inbox} refreshNonce={-1} onSelectWorkItem={vi.fn()} onMutated={vi.fn()} />
+    ));
+
+    const noteInputs = host.querySelectorAll(
+      'input[placeholder="Optional approval or change-request rationale"]'
+    );
+    expect(noteInputs.length).toBe(2);
+    setInputValue(noteInputs[0] as HTMLInputElement, "Note for gate 1");
+    setInputValue(noteInputs[1] as HTMLInputElement, "Note for gate 2");
+    flush();
+    expect((noteInputs[0] as HTMLInputElement).value).toBe("Note for gate 1");
+    expect((noteInputs[1] as HTMLInputElement).value).toBe("Note for gate 2");
+
+    const numberInputs = host.querySelectorAll('input[type="number"]');
+    expect(numberInputs.length).toBe(2);
+    setInputValue(numberInputs[0] as HTMLInputElement, "120");
+    setInputValue(numberInputs[1] as HTMLInputElement, "15.50");
+    flush();
+    expect((numberInputs[0] as HTMLInputElement).value).toBe("120");
+    expect((numberInputs[1] as HTMLInputElement).value).toBe("15.50");
+  });
+
+  it("TicketDetailView toggles rendered/raw spec mode and enters/cancels content edit mode", async () => {
+    const project = makeProject();
+    const item = makeWorkItem({
+      id: "wi-1",
+      itemKey: "CORE-1",
+      title: "Ticket title",
+      specMarkdown: "**Bold spec text**",
+      acceptanceCriteria: ["Criterion 1"],
+    });
+    const detail: WorkItemDetail = {
+      workItem: item,
+      project,
+      parent: null,
+      children: [],
+      targetRepo: null,
+      blockers: [],
+      blockedItems: [],
+      checkpoints: [],
+      pullRequests: [],
+      reviewVerdicts: [],
+      reviewFindings: [],
+      approvalGates: [],
+      media: [],
+      artifactUris: [],
+      events: [],
+      roleMessages: [],
+      lastReviewedSha: null,
+      openBlockers: [],
+      permalink: "http://localhost/tickets/CORE-1",
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify(detail), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+    );
+
+    const host = mountSolid(() => (
+      <TicketDetailView
+        idOrKey="CORE-1"
+        refreshNonce={0}
+        backLabel="Back to Board"
+        backHref="/?project=CORE&tab=board"
+        onNavigateWorkspace={vi.fn()}
+        onNavigateTicket={vi.fn()}
+        onTicketLoaded={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("Ticket title");
+    });
+
+    expect(host.querySelector("strong")?.textContent).toBe("Bold spec text");
+    const rawTab = Array.from(host.querySelectorAll('[role="radio"]')).find((el) =>
+      (el.textContent ?? "").includes("Raw")
+    ) as HTMLElement | undefined;
+    rawTab?.click();
+    flush();
+    expect(host.querySelector("pre")?.textContent).toContain("**Bold spec text**");
+
+    findButtonByText(host, "Edit Content")?.click();
+    flush();
+    expect(host.textContent).toContain("Cancel Edit");
+    const titleInput = host.querySelector("input[required]") as HTMLInputElement;
+    expect(titleInput.value).toBe("Ticket title");
+    setInputValue(titleInput, "Edited title draft");
+    flush();
+    expect(titleInput.value).toBe("Edited title draft");
+
+    findButtonByText(host, "Cancel Edit")?.click();
+    flush();
+    expect(host.textContent).toContain("Edit Content");
+    expect(host.querySelector("h1")?.textContent).toBe("Ticket title");
   });
 });

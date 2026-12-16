@@ -1,4 +1,4 @@
-import { createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
+import { createMemo, createStore, createUniqueId, For, Show } from "solid-js";
 import {
   addDependency,
   type DagNode,
@@ -112,13 +112,22 @@ function truncateText(text: string, maxLen: number): string {
   return `${text.slice(0, maxLen - 1)}…`;
 }
 
+interface EdgeFormState {
+  blockerId: string;
+  blockedId: string;
+  busy: boolean;
+  error: string | null;
+}
+
 export function DagView(props: DagViewProps) {
   const tableCaptionId = createUniqueId();
 
-  const [blockerId, setBlockerId] = createSignal("");
-  const [blockedId, setBlockedId] = createSignal("");
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal<string | null>(null);
+  const [edgeForm, setEdgeForm] = createStore<EdgeFormState>({
+    blockerId: "",
+    blockedId: "",
+    busy: false,
+    error: null,
+  });
 
   const criticalSet = createMemo(() => new Set(props.dag.metrics.criticalPathIds));
 
@@ -238,35 +247,47 @@ export function DagView(props: DagViewProps) {
 
   const handleAddEdge = async (event: SubmitEvent) => {
     event.preventDefault();
-    const curBlocker = blockerId();
-    const curBlocked = blockedId();
+    const curBlocker = edgeForm.blockerId;
+    const curBlocked = edgeForm.blockedId;
     if (!curBlocker || !curBlocked) {
       const message = "Select both a blocker item and a blocked item.";
-      setError(message);
+      setEdgeForm((draft) => {
+        draft.error = message;
+      });
       toast.error("Cannot add dependency", { description: message });
       return;
     }
-    setBusy(true);
-    setError(null);
+    setEdgeForm((draft) => {
+      draft.busy = true;
+      draft.error = null;
+    });
     try {
       await addDependency(curBlocked, curBlocker);
       const blockerKey = nodeById().get(curBlocker)?.itemKey ?? curBlocker;
       const blockedKey = nodeById().get(curBlocked)?.itemKey ?? curBlocked;
-      setBlockerId("");
-      setBlockedId("");
+      setEdgeForm((draft) => {
+        draft.blockerId = "";
+        draft.blockedId = "";
+      });
       await props.onMutated(`Added dependency ${blockerKey} -> ${blockedKey}`);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Failed to add dependency";
-      setError(message);
+      setEdgeForm((draft) => {
+        draft.error = message;
+      });
       toast.error("Failed to add dependency", { description: message });
     } finally {
-      setBusy(false);
+      setEdgeForm((draft) => {
+        draft.busy = false;
+      });
     }
   };
 
   const handleRemoveEdge = async (targetBlockedId: string, targetBlockerId: string) => {
-    setBusy(true);
-    setError(null);
+    setEdgeForm((draft) => {
+      draft.busy = true;
+      draft.error = null;
+    });
     try {
       await removeDependency(targetBlockedId, targetBlockerId);
       const blockerKey = nodeById().get(targetBlockerId)?.itemKey ?? targetBlockerId;
@@ -274,10 +295,14 @@ export function DagView(props: DagViewProps) {
       await props.onMutated(`Removed dependency ${blockerKey} -> ${blockedKey}`);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Failed to remove dependency";
-      setError(message);
+      setEdgeForm((draft) => {
+        draft.error = message;
+      });
       toast.error("Failed to remove dependency", { description: message });
     } finally {
-      setBusy(false);
+      setEdgeForm((draft) => {
+        draft.busy = false;
+      });
     }
   };
 
@@ -470,7 +495,7 @@ export function DagView(props: DagViewProps) {
 
       <div class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4">
         <h2 class="m-0 text-sm font-semibold text-text-primary">Manage Dependencies</h2>
-        <Show when={error()}>
+        <Show when={edgeForm.error}>
           {(err) => (
             <div
               class={cx(
@@ -492,8 +517,12 @@ export function DagView(props: DagViewProps) {
           <Field>
             <FieldLabel>Blocker (must finish first)</FieldLabel>
             <Select
-              value={blockerId() || null}
-              onValueChange={setBlockerId}
+              value={edgeForm.blockerId || null}
+              onValueChange={(val) =>
+                setEdgeForm((draft) => {
+                  draft.blockerId = val;
+                })
+              }
               options={nodeOptions()}
               placeholder="Select blocker…"
             />
@@ -501,13 +530,17 @@ export function DagView(props: DagViewProps) {
           <Field>
             <FieldLabel>Blocked Item</FieldLabel>
             <Select
-              value={blockedId() || null}
-              onValueChange={setBlockedId}
+              value={edgeForm.blockedId || null}
+              onValueChange={(val) =>
+                setEdgeForm((draft) => {
+                  draft.blockedId = val;
+                })
+              }
               options={nodeOptions()}
               placeholder="Select blocked item…"
             />
           </Field>
-          <Button type="submit" variant="primary" disabled={busy()}>
+          <Button type="submit" variant="primary" disabled={edgeForm.busy}>
             <Plus class="size-4 shrink-0" aria-hidden="true" />
             <span>Add Dependency</span>
           </Button>
@@ -594,7 +627,7 @@ export function DagView(props: DagViewProps) {
                                 <Button
                                   size="sm"
                                   variant="ghost"
-                                  disabled={busy()}
+                                  disabled={edgeForm.busy}
                                   aria-label={`Remove blocker ${blocker.itemKey} from ${node.itemKey}`}
                                   onClick={() => handleRemoveEdge(node.id, blocker.id)}
                                 >

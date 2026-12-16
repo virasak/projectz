@@ -1,4 +1,4 @@
-import { createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
+import { createMemo, createStore, createUniqueId, For, Show } from "solid-js";
 import {
   createWorkItem,
   formatProviderDisplayName,
@@ -31,6 +31,52 @@ interface NewWorkItemDialogProps {
   existingItems: readonly WorkItemRecord[];
   onClose: () => void;
   onCreated: (item: WorkItemRecord) => Promise<void> | void;
+}
+
+interface NewWorkItemFormState {
+  title: string;
+  type: WorkItemType;
+  priority: number;
+  status: "ready" | "backlog";
+  targetRepoId: string;
+  lane: string;
+  isBrief: boolean;
+  labelsText: string;
+  specMarkdown: string;
+  criteriaText: string;
+  maxTurns: string;
+  maxCost: string;
+  selectedBlockers: string[];
+  touched: {
+    title: boolean;
+    specMarkdown: boolean;
+  };
+  submitError: string | null;
+  submitting: boolean;
+}
+
+function createInitialWorkItemForm(): NewWorkItemFormState {
+  return {
+    title: "",
+    type: "feature",
+    priority: 1,
+    status: "ready",
+    targetRepoId: "",
+    lane: "",
+    isBrief: false,
+    labelsText: "",
+    specMarkdown: "",
+    criteriaText: "",
+    maxTurns: "",
+    maxCost: "",
+    selectedBlockers: [],
+    touched: {
+      title: false,
+      specMarkdown: false,
+    },
+    submitError: null,
+    submitting: false,
+  };
 }
 
 const NONE_REPO_VALUE = "__none__";
@@ -68,77 +114,54 @@ function isWorkItemType(value: string): value is WorkItemType {
 
 export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
   const formId = createUniqueId();
+  const [form, setForm] = createStore<NewWorkItemFormState>(createInitialWorkItemForm());
 
-  const [title, setTitle] = createSignal("");
-  const [type, setType] = createSignal<WorkItemType>("feature");
-  const [priority, setPriority] = createSignal(1);
-  const [status, setStatus] = createSignal<"ready" | "backlog">("ready");
-  const [targetRepoId, setTargetRepoId] = createSignal<string>("");
-  const [lane, setLane] = createSignal("");
-  const [isBrief, setIsBrief] = createSignal(false);
-  const [labelsText, setLabelsText] = createSignal("");
-  const [specMarkdown, setSpecMarkdown] = createSignal("");
-  const [criteriaText, setCriteriaText] = createSignal("");
-  const [maxTurns, setMaxTurns] = createSignal("");
-  const [maxCost, setMaxCost] = createSignal("");
-  const [selectedBlockers, setSelectedBlockers] = createSignal<string[]>([]);
-  const [titleTouched, setTitleTouched] = createSignal(false);
-  const [specTouched, setSpecTouched] = createSignal(false);
-  const [submitError, setSubmitError] = createSignal<string | null>(null);
-  const [submitting, setSubmitting] = createSignal(false);
-
-  const titleInvalid = () => titleTouched() && title().trim().length === 0;
-  const specInvalid = () => specTouched() && specMarkdown().trim().length === 0;
+  const titleInvalid = () => form.touched.title && form.title.trim().length === 0;
+  const specInvalid = () => form.touched.specMarkdown && form.specMarkdown.trim().length === 0;
 
   const resetForm = () => {
-    setTitle("");
-    setType("feature");
-    setPriority(1);
-    setStatus("ready");
-    setTargetRepoId("");
-    setLane("");
-    setIsBrief(false);
-    setLabelsText("");
-    setSpecMarkdown("");
-    setCriteriaText("");
-    setMaxTurns("");
-    setMaxCost("");
-    setSelectedBlockers([]);
-    setTitleTouched(false);
-    setSpecTouched(false);
-    setSubmitError(null);
+    setForm(() => createInitialWorkItemForm());
   };
 
   const toggleBlocker = (id: string) => {
-    setSelectedBlockers((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
-    );
+    setForm((draft) => {
+      const idx = draft.selectedBlockers.indexOf(id);
+      if (idx >= 0) {
+        draft.selectedBlockers.splice(idx, 1);
+      } else {
+        draft.selectedBlockers.push(id);
+      }
+    });
   };
 
   const handleSubmit = async (event: SubmitEvent) => {
     event.preventDefault();
-    setTitleTouched(true);
-    setSpecTouched(true);
+    setForm((draft) => {
+      draft.touched.title = true;
+      draft.touched.specMarkdown = true;
+    });
 
-    if (title().trim().length === 0 || specMarkdown().trim().length === 0) {
+    if (form.title.trim().length === 0 || form.specMarkdown.trim().length === 0) {
       const msg = "Title and specification markdown are required.";
-      setSubmitError(msg);
+      setForm((draft) => {
+        draft.submitError = msg;
+      });
       toast.error("Missing required fields", { description: msg });
       return;
     }
 
-    const acceptanceCriteria = criteriaText()
+    const acceptanceCriteria = form.criteriaText
       .split("\n")
       .map((line) => line.trim())
       .filter((line) => line.length > 0);
 
-    const labels = labelsText()
+    const labels = form.labelsText
       .split(",")
       .map((label) => label.trim())
       .filter((label) => label.length > 0);
 
-    const parsedTurns = Number.parseInt(maxTurns().trim(), 10);
-    const parsedCost = Number.parseFloat(maxCost().trim());
+    const parsedTurns = Number.parseInt(form.maxTurns.trim(), 10);
+    const parsedCost = Number.parseFloat(form.maxCost.trim());
     const budget: { maxAgentTurns?: number; maxCostUsd?: number } = {};
     if (Number.isInteger(parsedTurns) && parsedTurns > 0) {
       budget.maxAgentTurns = parsedTurns;
@@ -147,21 +170,23 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
       budget.maxCostUsd = parsedCost;
     }
 
-    setSubmitting(true);
-    setSubmitError(null);
+    setForm((draft) => {
+      draft.submitting = true;
+      draft.submitError = null;
+    });
     try {
       const created = await createWorkItem(props.projectId, {
-        type: type(),
-        title: title().trim(),
-        specMarkdown: specMarkdown().trim(),
+        type: form.type,
+        title: form.title.trim(),
+        specMarkdown: form.specMarkdown.trim(),
         acceptanceCriteria,
-        status: status(),
-        priority: priority(),
-        targetRepoId: targetRepoId() || null,
+        status: form.status,
+        priority: form.priority,
+        targetRepoId: form.targetRepoId || null,
         labels,
-        lane: lane().trim() || null,
-        isBrief: isBrief(),
-        blockerIds: selectedBlockers(),
+        lane: form.lane.trim() || null,
+        isBrief: form.isBrief,
+        blockerIds: [...form.selectedBlockers],
         budget: Object.keys(budget).length > 0 ? budget : undefined,
       });
       resetForm();
@@ -169,10 +194,14 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
       props.onClose();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to create work item";
-      setSubmitError(msg);
+      setForm((draft) => {
+        draft.submitError = msg;
+      });
       toast.error("Create work item failed", { description: msg });
     } finally {
-      setSubmitting(false);
+      setForm((draft) => {
+        draft.submitting = false;
+      });
     }
   };
 
@@ -196,14 +225,14 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
       footer={
         <>
           <DialogClose>Cancel</DialogClose>
-          <Button type="submit" form={formId} variant="primary" disabled={submitting()}>
-            {submitting() ? "Creating…" : "Create Work Item"}
+          <Button type="submit" form={formId} variant="primary" disabled={form.submitting}>
+            {form.submitting ? "Creating…" : "Create Work Item"}
           </Button>
         </>
       }
     >
       <form id={formId} class="flex flex-col gap-4" onSubmit={handleSubmit} novalidate>
-        <Show when={submitError()}>
+        <Show when={form.submitError}>
           {(err) => (
             <div
               class={cx(
@@ -227,9 +256,17 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
             type="text"
             required
             data-autofocus=""
-            value={title()}
-            onBlur={() => setTitleTouched(true)}
-            onValueChange={setTitle}
+            value={form.title}
+            onBlur={() =>
+              setForm((draft) => {
+                draft.touched.title = true;
+              })
+            }
+            onValueChange={(val) =>
+              setForm((draft) => {
+                draft.title = val;
+              })
+            }
           />
           <Show when={titleInvalid()}>
             <FieldError match>Enter a concise title for the work item.</FieldError>
@@ -241,10 +278,12 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
             <FieldLabel>Type</FieldLabel>
             <Select
               name="type"
-              value={type()}
+              value={form.type}
               onValueChange={(val) => {
                 if (isWorkItemType(val)) {
-                  setType(val);
+                  setForm((draft) => {
+                    draft.type = val;
+                  });
                 }
               }}
               options={WORK_ITEM_TYPE_OPTIONS}
@@ -255,11 +294,13 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
             <FieldLabel>Priority</FieldLabel>
             <Select
               name="priority"
-              value={String(priority())}
+              value={String(form.priority)}
               onValueChange={(val) => {
                 const parsed = Number.parseInt(val, 10);
                 if (Number.isInteger(parsed)) {
-                  setPriority(parsed);
+                  setForm((draft) => {
+                    draft.priority = parsed;
+                  });
                 }
               }}
               options={PRIORITY_OPTIONS}
@@ -270,8 +311,12 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
             <FieldLabel>Initial Status</FieldLabel>
             <Select
               name="status"
-              value={status()}
-              onValueChange={(val) => setStatus(val === "backlog" ? "backlog" : "ready")}
+              value={form.status}
+              onValueChange={(val) =>
+                setForm((draft) => {
+                  draft.status = val === "backlog" ? "backlog" : "ready";
+                })
+              }
               options={INITIAL_STATUS_OPTIONS}
             />
           </Field>
@@ -280,8 +325,12 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
             <FieldLabel>Target Repository</FieldLabel>
             <Select
               name="targetRepoId"
-              value={targetRepoId() || NONE_REPO_VALUE}
-              onValueChange={(val) => setTargetRepoId(val === NONE_REPO_VALUE ? "" : val)}
+              value={form.targetRepoId || NONE_REPO_VALUE}
+              onValueChange={(val) =>
+                setForm((draft) => {
+                  draft.targetRepoId = val === NONE_REPO_VALUE ? "" : val;
+                })
+              }
               options={repoOptions()}
             />
           </Field>
@@ -293,9 +342,17 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
           </FieldLabel>
           <TextArea
             required
-            value={specMarkdown()}
-            onBlur={() => setSpecTouched(true)}
-            onValueChange={setSpecMarkdown}
+            value={form.specMarkdown}
+            onBlur={() =>
+              setForm((draft) => {
+                draft.touched.specMarkdown = true;
+              })
+            }
+            onValueChange={(val) =>
+              setForm((draft) => {
+                draft.specMarkdown = val;
+              })
+            }
           />
           <Show when={specInvalid()}>
             <FieldError match>
@@ -306,7 +363,14 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
 
         <Field name="acceptanceCriteria">
           <FieldLabel>Acceptance Criteria (one per line)</FieldLabel>
-          <TextArea value={criteriaText()} onValueChange={setCriteriaText} />
+          <TextArea
+            value={form.criteriaText}
+            onValueChange={(val) =>
+              setForm((draft) => {
+                draft.criteriaText = val;
+              })
+            }
+          />
         </Field>
 
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -314,8 +378,12 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
             <FieldLabel>Lane (optional)</FieldLabel>
             <TextInput
               type="text"
-              value={lane()}
-              onValueChange={setLane}
+              value={form.lane}
+              onValueChange={(val) =>
+                setForm((draft) => {
+                  draft.lane = val;
+                })
+              }
               placeholder="product, platform, backend"
             />
           </Field>
@@ -323,8 +391,12 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
             <FieldLabel>Labels (comma-separated)</FieldLabel>
             <TextInput
               type="text"
-              value={labelsText()}
-              onValueChange={setLabelsText}
+              value={form.labelsText}
+              onValueChange={(val) =>
+                setForm((draft) => {
+                  draft.labelsText = val;
+                })
+              }
               placeholder="auth, api"
             />
           </Field>
@@ -334,8 +406,12 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
               type="number"
               min={1}
               max={10000}
-              value={maxTurns()}
-              onValueChange={setMaxTurns}
+              value={form.maxTurns}
+              onValueChange={(val) =>
+                setForm((draft) => {
+                  draft.maxTurns = val;
+                })
+              }
             />
           </Field>
           <Field name="maxCostUsd">
@@ -344,13 +420,25 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
               type="number"
               min={0.1}
               step={0.5}
-              value={maxCost()}
-              onValueChange={setMaxCost}
+              value={form.maxCost}
+              onValueChange={(val) =>
+                setForm((draft) => {
+                  draft.maxCost = val;
+                })
+              }
             />
           </Field>
         </div>
 
-        <CheckboxRow name="isBrief" checked={isBrief()} onCheckedChange={setIsBrief}>
+        <CheckboxRow
+          name="isBrief"
+          checked={form.isBrief}
+          onCheckedChange={(checked) =>
+            setForm((draft) => {
+              draft.isBrief = checked;
+            })
+          }
+        >
           Lightweight brief
         </CheckboxRow>
 
@@ -361,7 +449,7 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
               <For each={props.existingItems}>
                 {(item) => (
                   <CheckboxRow
-                    checked={selectedBlockers().includes(item.id)}
+                    checked={form.selectedBlockers.includes(item.id)}
                     onCheckedChange={() => toggleBlocker(item.id)}
                   >
                     <span class="font-mono text-xs text-text-secondary">{item.itemKey}</span>{" "}

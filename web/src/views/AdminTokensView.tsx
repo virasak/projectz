@@ -1,7 +1,7 @@
 import {
   createEffect,
   createMemo,
-  createSignal,
+  createStore,
   createUniqueId,
   For,
   onCleanup,
@@ -50,6 +50,28 @@ type StatusFilter = "all" | "active" | "inactive" | "no_token";
 
 type DialogState =
   { mode: "create"; initialRole: ActorRole } | { mode: "edit"; actor: ActorRecord } | null;
+
+type ConfirmActorAction = { kind: "rotate" | "revoke"; actorId: string } | null;
+
+interface AdminTokensDataState {
+  actors: ActorRecord[];
+  loading: boolean;
+  loadError: string | null;
+  actionError: string | null;
+  busyActorId: string | null;
+}
+
+interface AdminTokensFilterState {
+  role: ActorRole | "all";
+  status: StatusFilter;
+  query: string;
+}
+
+interface AdminTokensUiState {
+  dialog: DialogState;
+  revealedToken: RevealedActorToken | null;
+  confirmAction: ConfirmActorAction;
+}
 
 type PendingFocusTarget = {
   actorId: string;
@@ -104,18 +126,23 @@ export function AdminTokensView(props: AdminTokensViewProps) {
 
   const initialActors = untrack(() => props.initialActors);
   const initialActorsProvided = initialActors !== undefined;
-  const [actors, setActors] = createSignal<ActorRecord[]>(initialActors ? [...initialActors] : []);
-  const [loading, setLoading] = createSignal(!initialActorsProvided && untrack(canReadActors));
-  const [loadError, setLoadError] = createSignal<string | null>(null);
-  const [actionError, setActionError] = createSignal<string | null>(null);
-  const [roleFilter, setRoleFilter] = createSignal<ActorRole | "all">("all");
-  const [statusFilter, setStatusFilter] = createSignal<StatusFilter>("all");
-  const [searchQuery, setSearchQuery] = createSignal("");
-  const [dialogState, setDialogState] = createSignal<DialogState>(null);
-  const [revealedToken, setRevealedToken] = createSignal<RevealedActorToken | null>(null);
-  const [confirmRotateActorId, setConfirmRotateActorId] = createSignal<string | null>(null);
-  const [confirmRevokeActorId, setConfirmRevokeActorId] = createSignal<string | null>(null);
-  const [busyActorId, setBusyActorId] = createSignal<string | null>(null);
+  const [data, setData] = createStore<AdminTokensDataState>({
+    actors: initialActors ? [...initialActors] : [],
+    loading: !initialActorsProvided && untrack(canReadActors),
+    loadError: null,
+    actionError: null,
+    busyActorId: null,
+  });
+  const [filters, setFilters] = createStore<AdminTokensFilterState>({
+    role: "all",
+    status: "all",
+    query: "",
+  });
+  const [ui, setUi] = createStore<AdminTokensUiState>({
+    dialog: null,
+    revealedToken: null,
+    confirmAction: null,
+  });
 
   const rotateButtonRefs = new Map<string, HTMLButtonElement>();
   const confirmRotateButtonRefs = new Map<string, HTMLButtonElement>();
@@ -125,18 +152,29 @@ export function AdminTokensView(props: AdminTokensViewProps) {
 
   const loadActors = async () => {
     if (!canReadActors()) {
-      setLoading(false);
+      setData((draft) => {
+        draft.loading = false;
+      });
       return;
     }
-    setLoading(true);
-    setLoadError(null);
+    setData((draft) => {
+      draft.loading = true;
+      draft.loadError = null;
+    });
     try {
       const list = await fetchActors();
-      setActors(list);
+      setData((draft) => {
+        draft.actors = list;
+      });
     } catch (err: unknown) {
-      setLoadError(err instanceof Error ? err.message : "Failed to load role actors");
+      const msg = err instanceof Error ? err.message : "Failed to load role actors";
+      setData((draft) => {
+        draft.loadError = msg;
+      });
     } finally {
-      setLoading(false);
+      setData((draft) => {
+        draft.loading = false;
+      });
     }
   };
 
@@ -151,38 +189,48 @@ export function AdminTokensView(props: AdminTokensViewProps) {
       return;
     }
     if (!canRead) {
-      setLoading(false);
+      setData((draft) => {
+        draft.loading = false;
+      });
       return;
     }
     void loadActors();
   });
 
-  const confirmFocusKey = createMemo(
-    () => `${confirmRotateActorId() ?? ""}\0${confirmRevokeActorId() ?? ""}`
+  const confirmFocusKey = createMemo(() =>
+    ui.confirmAction ? `${ui.confirmAction.kind}\0${ui.confirmAction.actorId}` : ""
   );
 
   createEffect(confirmFocusKey, () => {
-    const rotId = untrack(confirmRotateActorId);
-    const revId = untrack(confirmRevokeActorId);
+    const currentKind = untrack(() => ui.confirmAction?.kind ?? null);
+    const currentActorId = untrack(() => ui.confirmAction?.actorId ?? null);
     if (!pendingFocus) {
       return;
     }
-    if (pendingFocus.action === "confirm_rotate" && rotId === pendingFocus.actorId) {
+    if (
+      pendingFocus.action === "confirm_rotate" &&
+      currentKind === "rotate" &&
+      currentActorId === pendingFocus.actorId
+    ) {
       confirmRotateButtonRefs.get(pendingFocus.actorId)?.focus();
       pendingFocus = null;
       return;
     }
-    if (pendingFocus.action === "rotate" && rotId === null) {
+    if (pendingFocus.action === "rotate" && currentKind !== "rotate") {
       rotateButtonRefs.get(pendingFocus.actorId)?.focus();
       pendingFocus = null;
       return;
     }
-    if (pendingFocus.action === "confirm_revoke" && revId === pendingFocus.actorId) {
+    if (
+      pendingFocus.action === "confirm_revoke" &&
+      currentKind === "revoke" &&
+      currentActorId === pendingFocus.actorId
+    ) {
       confirmRevokeButtonRefs.get(pendingFocus.actorId)?.focus();
       pendingFocus = null;
       return;
     }
-    if (pendingFocus.action === "revoke" && revId === null) {
+    if (pendingFocus.action === "revoke" && currentKind !== "revoke") {
       revokeButtonRefs.get(pendingFocus.actorId)?.focus();
       pendingFocus = null;
     }
@@ -193,7 +241,7 @@ export function AdminTokensView(props: AdminTokensViewProps) {
     for (const meta of ACTOR_ROLE_METADATA) {
       map.set(meta.role, { total: 0, active: 0, withToken: 0 });
     }
-    for (const item of actors()) {
+    for (const item of data.actors) {
       const stats = map.get(item.role);
       if (stats) {
         stats.total += 1;
@@ -209,10 +257,10 @@ export function AdminTokensView(props: AdminTokensViewProps) {
   });
 
   const filteredActors = createMemo(() => {
-    const needle = searchQuery().trim().toLowerCase();
-    const curRole = roleFilter();
-    const curStatus = statusFilter();
-    return actors().filter((item) => {
+    const needle = filters.query.trim().toLowerCase();
+    const curRole = filters.role;
+    const curStatus = filters.status;
+    return data.actors.filter((item) => {
       if (curRole !== "all" && item.role !== curRole) {
         return false;
       }
@@ -242,12 +290,16 @@ export function AdminTokensView(props: AdminTokensViewProps) {
   });
 
   const handleCreated = async (result: { actor: ActorRecord; token: string }) => {
-    setActors((prev) => upsertActorInList(prev, result.actor));
-    setActionError(null);
-    setRevealedToken({
-      actor: result.actor,
-      token: result.token,
-      mode: "created",
+    setData((draft) => {
+      draft.actors = upsertActorInList(draft.actors, result.actor);
+      draft.actionError = null;
+    });
+    setUi((draft) => {
+      draft.revealedToken = {
+        actor: result.actor,
+        token: result.token,
+        mode: "created",
+      };
     });
     await props.onMutated?.(
       `Created ${getRoleShortLabel(result.actor.role)} token for ${result.actor.id}`
@@ -255,59 +307,92 @@ export function AdminTokensView(props: AdminTokensViewProps) {
   };
 
   const handleUpdated = async (updated: ActorRecord) => {
-    setActors((prev) => upsertActorInList(prev, updated));
-    setActionError(null);
+    setData((draft) => {
+      draft.actors = upsertActorInList(draft.actors, updated);
+      draft.actionError = null;
+    });
     await props.onMutated?.(`Updated actor ${updated.id}`);
   };
 
   const handleConfirmRotate = async (target: ActorRecord) => {
-    setBusyActorId(target.id);
-    setActionError(null);
+    setData((draft) => {
+      draft.busyActorId = target.id;
+      draft.actionError = null;
+    });
     try {
       const rotated = await rotateActorToken(target.id);
-      setActors((prev) => upsertActorInList(prev, rotated.actor));
-      setConfirmRotateActorId(null);
-      setRevealedToken({
-        actor: rotated.actor,
-        token: rotated.token,
-        mode: "rotated",
+      setData((draft) => {
+        draft.actors = upsertActorInList(draft.actors, rotated.actor);
+      });
+      setUi((draft) => {
+        draft.confirmAction = null;
+        draft.revealedToken = {
+          actor: rotated.actor,
+          token: rotated.token,
+          mode: "rotated",
+        };
       });
       await props.onMutated?.(`Rotated bearer token for ${target.id}`);
     } catch (err: unknown) {
-      setActionError(err instanceof Error ? err.message : "Failed to rotate token");
+      const msg = err instanceof Error ? err.message : "Failed to rotate token";
+      setData((draft) => {
+        draft.actionError = msg;
+      });
     } finally {
-      setBusyActorId(null);
+      setData((draft) => {
+        draft.busyActorId = null;
+      });
     }
   };
 
   const handleConfirmRevoke = async (target: ActorRecord) => {
-    setBusyActorId(target.id);
-    setActionError(null);
+    setData((draft) => {
+      draft.busyActorId = target.id;
+      draft.actionError = null;
+    });
     try {
       const updated = await revokeActorToken(target.id);
-      setActors((prev) => upsertActorInList(prev, updated));
-      setConfirmRevokeActorId(null);
+      setData((draft) => {
+        draft.actors = upsertActorInList(draft.actors, updated);
+      });
+      setUi((draft) => {
+        draft.confirmAction = null;
+      });
       await props.onMutated?.(`Revoked bearer token for ${target.id}`);
     } catch (err: unknown) {
-      setActionError(err instanceof Error ? err.message : "Failed to revoke token");
+      const msg = err instanceof Error ? err.message : "Failed to revoke token";
+      setData((draft) => {
+        draft.actionError = msg;
+      });
     } finally {
-      setBusyActorId(null);
+      setData((draft) => {
+        draft.busyActorId = null;
+      });
     }
   };
 
   const handleToggleActive = async (target: ActorRecord) => {
-    setBusyActorId(target.id);
-    setActionError(null);
+    setData((draft) => {
+      draft.busyActorId = target.id;
+      draft.actionError = null;
+    });
     try {
       const updated = await updateActorRecord(target.id, { isActive: !target.isActive });
-      setActors((prev) => upsertActorInList(prev, updated));
+      setData((draft) => {
+        draft.actors = upsertActorInList(draft.actors, updated);
+      });
       await props.onMutated?.(
         `${updated.isActive ? "Activated" : "Deactivated"} actor ${updated.id}`
       );
     } catch (err: unknown) {
-      setActionError(err instanceof Error ? err.message : "Failed to update actor status");
+      const msg = err instanceof Error ? err.message : "Failed to update actor status";
+      setData((draft) => {
+        draft.actionError = msg;
+      });
     } finally {
-      setBusyActorId(null);
+      setData((draft) => {
+        draft.busyActorId = null;
+      });
     }
   };
 
@@ -390,22 +475,24 @@ export function AdminTokensView(props: AdminTokensViewProps) {
           </div>
 
           <div class="flex flex-wrap items-center gap-2">
-            <Button type="button" onClick={() => void loadActors()} disabled={loading()}>
+            <Button type="button" onClick={() => void loadActors()} disabled={data.loading}>
               <RefreshCw
-                class={cx("size-3.5 shrink-0", loading() && "animate-spin")}
+                class={cx("size-3.5 shrink-0", data.loading && "animate-spin")}
                 aria-hidden="true"
               />
-              <span>{loading() ? "Refreshing…" : "Refresh"}</span>
+              <span>{data.loading ? "Refreshing…" : "Refresh"}</span>
             </Button>
             <Show when={canWriteActors()}>
               <Button
                 type="button"
                 variant="primary"
                 onClick={() => {
-                  const rf = roleFilter();
-                  setDialogState({
-                    mode: "create",
-                    initialRole: rf === "all" ? "builder_agent" : rf,
+                  const rf = filters.role;
+                  setUi((draft) => {
+                    draft.dialog = {
+                      mode: "create",
+                      initialRole: rf === "all" ? "builder_agent" : rf,
+                    };
                   });
                 }}
               >
@@ -434,7 +521,7 @@ export function AdminTokensView(props: AdminTokensViewProps) {
           </div>
         </Show>
 
-        <Show when={loadError()}>
+        <Show when={data.loadError}>
           {(err) => (
             <div
               class={cx(
@@ -450,7 +537,7 @@ export function AdminTokensView(props: AdminTokensViewProps) {
           )}
         </Show>
 
-        <Show when={actionError()}>
+        <Show when={data.actionError}>
           {(err) => (
             <div
               class={cx(
@@ -464,7 +551,14 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                 <AlertCircle class="size-4 shrink-0" aria-hidden="true" />
                 <span>{err()}</span>
               </div>
-              <Button size="sm" onClick={() => setActionError(null)}>
+              <Button
+                size="sm"
+                onClick={() =>
+                  setData((draft) => {
+                    draft.actionError = null;
+                  })
+                }
+              >
                 Dismiss
               </Button>
             </div>
@@ -480,7 +574,7 @@ export function AdminTokensView(props: AdminTokensViewProps) {
               Control-Plane Roles
             </h2>
             <span class="text-xs text-text-muted tabular-nums">
-              {actors().length} total actor(s) · {actors().filter((a) => a.hasToken).length}{" "}
+              {data.actors.length} total actor(s) · {data.actors.filter((a) => a.hasToken).length}{" "}
               active/issued token(s)
             </span>
           </div>
@@ -490,7 +584,7 @@ export function AdminTokensView(props: AdminTokensViewProps) {
               {(meta) => {
                 const stats = () =>
                   roleCounts().get(meta.role) ?? { total: 0, active: 0, withToken: 0 };
-                const isSelected = () => roleFilter() === meta.role;
+                const isSelected = () => filters.role === meta.role;
                 return (
                   <article
                     class={cx(
@@ -538,7 +632,9 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                         variant={isSelected() ? "primary" : "default"}
                         aria-pressed={isSelected() ? "true" : "false"}
                         onClick={() =>
-                          setRoleFilter((prev) => (prev === meta.role ? "all" : meta.role))
+                          setFilters((draft) => {
+                            draft.role = draft.role === meta.role ? "all" : meta.role;
+                          })
                         }
                       >
                         {isSelected() ? "Showing Role" : "Filter Role"}
@@ -547,7 +643,11 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                         <Button
                           type="button"
                           size="sm"
-                          onClick={() => setDialogState({ mode: "create", initialRole: meta.role })}
+                          onClick={() =>
+                            setUi((draft) => {
+                              draft.dialog = { mode: "create", initialRole: meta.role };
+                            })
+                          }
                         >
                           + New {meta.shortLabel} Token
                         </Button>
@@ -567,23 +667,31 @@ export function AdminTokensView(props: AdminTokensViewProps) {
               <Button
                 type="button"
                 size="sm"
-                variant={roleFilter() === "all" ? "primary" : "default"}
-                aria-pressed={roleFilter() === "all" ? "true" : "false"}
-                onClick={() => setRoleFilter("all")}
+                variant={filters.role === "all" ? "primary" : "default"}
+                aria-pressed={filters.role === "all" ? "true" : "false"}
+                onClick={() =>
+                  setFilters((draft) => {
+                    draft.role = "all";
+                  })
+                }
               >
-                All Roles ({actors().length})
+                All Roles ({data.actors.length})
               </Button>
               <For each={ACTOR_ROLE_METADATA}>
                 {(meta) => {
                   const count = () => roleCounts().get(meta.role)?.total ?? 0;
-                  const selected = () => roleFilter() === meta.role;
+                  const selected = () => filters.role === meta.role;
                   return (
                     <Button
                       type="button"
                       size="sm"
                       variant={selected() ? "primary" : "default"}
                       aria-pressed={selected() ? "true" : "false"}
-                      onClick={() => setRoleFilter(meta.role)}
+                      onClick={() =>
+                        setFilters((draft) => {
+                          draft.role = meta.role;
+                        })
+                      }
                     >
                       {meta.shortLabel} ({count()})
                     </Button>
@@ -596,10 +704,12 @@ export function AdminTokensView(props: AdminTokensViewProps) {
               <div class="w-40">
                 <Select
                   ariaLabel="Filter by token status"
-                  value={statusFilter()}
+                  value={filters.status}
                   onValueChange={(next) => {
                     if (isStatusFilter(next)) {
-                      setStatusFilter(next);
+                      setFilters((draft) => {
+                        draft.status = next;
+                      });
                     }
                   }}
                   options={STATUS_FILTER_OPTIONS}
@@ -611,19 +721,23 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                 type="search"
                 aria-label="Filter actors and tokens"
                 placeholder="Filter by actor ID, display name, role, or scope…"
-                value={searchQuery()}
-                onValueChange={setSearchQuery}
+                value={filters.query}
+                onValueChange={(val) =>
+                  setFilters((draft) => {
+                    draft.query = val;
+                  })
+                }
                 class="min-w-56 flex-1 sm:max-w-80"
               />
             </div>
           </div>
 
           <Show
-            when={!(loading() && actors().length === 0)}
+            when={!(data.loading && data.actors.length === 0)}
             fallback={<p class="m-0 text-xs text-text-muted">Loading actors and role tokens…</p>}
           >
             <Show
-              when={actors().length > 0}
+              when={data.actors.length > 0}
               fallback={
                 <div class="rounded-lg border border-dashed border-border-strong bg-canvas p-5">
                   <p class="m-0 text-sm font-semibold text-text-primary">
@@ -647,9 +761,11 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                       type="button"
                       size="sm"
                       onClick={() => {
-                        setRoleFilter("all");
-                        setStatusFilter("all");
-                        setSearchQuery("");
+                        setFilters((draft) => {
+                          draft.role = "all";
+                          draft.status = "all";
+                          draft.query = "";
+                        });
                       }}
                     >
                       Clear Filters
@@ -696,9 +812,13 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                         {(item) => {
                           const actorId = untrack(() => item().id);
                           const isSelf = () => props.currentActor?.id === actorId;
-                          const isBusy = () => busyActorId() === actorId;
-                          const confirmingRotate = () => confirmRotateActorId() === actorId;
-                          const confirmingRevoke = () => confirmRevokeActorId() === actorId;
+                          const isBusy = () => data.busyActorId === actorId;
+                          const confirmingRotate = () =>
+                            ui.confirmAction?.kind === "rotate" &&
+                            ui.confirmAction.actorId === actorId;
+                          const confirmingRevoke = () =>
+                            ui.confirmAction?.kind === "revoke" &&
+                            ui.confirmAction.actorId === actorId;
                           const revokeDisabled = () =>
                             isBusy() || (isSelf() && props.currentActor?.authSource === "bearer");
                           onCleanup(() => {
@@ -789,7 +909,9 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                                       size="sm"
                                       disabled={isBusy()}
                                       onClick={() =>
-                                        setDialogState({ mode: "edit", actor: item() })
+                                        setUi((draft) => {
+                                          draft.dialog = { mode: "edit", actor: item() };
+                                        })
                                       }
                                     >
                                       Edit
@@ -807,12 +929,13 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                                           size="sm"
                                           disabled={isBusy()}
                                           onClick={() => {
-                                            setConfirmRevokeActorId(null);
                                             pendingFocus = {
                                               actorId,
                                               action: "confirm_rotate",
                                             };
-                                            setConfirmRotateActorId(actorId);
+                                            setUi((draft) => {
+                                              draft.confirmAction = { kind: "rotate", actorId };
+                                            });
                                           }}
                                         >
                                           {item().hasToken ? "Rotate Token" : "Issue Token"}
@@ -839,7 +962,9 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                                         disabled={isBusy()}
                                         onClick={() => {
                                           pendingFocus = { actorId, action: "rotate" };
-                                          setConfirmRotateActorId(null);
+                                          setUi((draft) => {
+                                            draft.confirmAction = null;
+                                          });
                                         }}
                                       >
                                         Cancel
@@ -865,12 +990,13 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                                                 : undefined
                                             }
                                             onClick={() => {
-                                              setConfirmRotateActorId(null);
                                               pendingFocus = {
                                                 actorId,
                                                 action: "confirm_revoke",
                                               };
-                                              setConfirmRevokeActorId(actorId);
+                                              setUi((draft) => {
+                                                draft.confirmAction = { kind: "revoke", actorId };
+                                              });
                                             }}
                                           >
                                             Revoke Token
@@ -897,7 +1023,9 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                                           disabled={isBusy()}
                                           onClick={() => {
                                             pendingFocus = { actorId, action: "revoke" };
-                                            setConfirmRevokeActorId(null);
+                                            setUi((draft) => {
+                                              draft.confirmAction = null;
+                                            });
                                           }}
                                         >
                                           Cancel
@@ -936,34 +1064,42 @@ export function AdminTokensView(props: AdminTokensViewProps) {
         </section>
 
         <ActorTokenDialog
-          open={dialogState() !== null}
-          mode={dialogState()?.mode ?? "create"}
+          open={ui.dialog !== null}
+          mode={ui.dialog?.mode ?? "create"}
           initialRole={(() => {
-            const ds = dialogState();
+            const ds = ui.dialog;
             return ds?.mode === "create" ? ds.initialRole : undefined;
           })()}
           editingActor={(() => {
-            const ds = dialogState();
+            const ds = ui.dialog;
             return ds?.mode === "edit" ? ds.actor : null;
           })()}
           isSelf={(() => {
-            const ds = dialogState();
+            const ds = ui.dialog;
             return (
               ds?.mode === "edit" &&
               props.currentActor !== null &&
               ds.actor.id === props.currentActor.id
             );
           })()}
-          onClose={() => setDialogState(null)}
+          onClose={() =>
+            setUi((draft) => {
+              draft.dialog = null;
+            })
+          }
           onCreated={handleCreated}
           onUpdated={handleUpdated}
         />
 
         <TokenRevealDialog
-          open={revealedToken() !== null}
-          revealed={revealedToken()}
+          open={ui.revealedToken !== null}
+          revealed={ui.revealedToken}
           projectKey={props.projectKey}
-          onClose={() => setRevealedToken(null)}
+          onClose={() =>
+            setUi((draft) => {
+              draft.revealedToken = null;
+            })
+          }
         />
       </section>
     </Show>
