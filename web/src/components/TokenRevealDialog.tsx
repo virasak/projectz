@@ -1,6 +1,7 @@
-import { createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
+import { createMemo, createUniqueId, For, Show } from "solid-js";
 import { ACTOR_ROLE_METADATA, type ActorRecord } from "../api";
-import { copyTextToClipboard } from "../lib/clipboard";
+import { type CopyFeedbackState, copyTextToClipboard } from "../lib/clipboard";
+import { createKeyedStore } from "../lib/stores";
 import { BANNER_TONE_CLASSES, PILL_BASE, PILL_NEUTRAL, ROLE_PILL_CLASSES } from "./StatusBadge";
 import { Button } from "./ui/Button";
 import { cx } from "./ui/classes";
@@ -20,6 +21,12 @@ export interface TokenRevealDialogProps {
   revealed: RevealedActorToken | null;
   projectKey?: string | null;
   onClose: () => void;
+}
+
+interface TokenRevealState {
+  showToken: boolean;
+  copyState: CopyFeedbackState;
+  snippetCopyState: CopyFeedbackState;
 }
 
 function getRoleLabel(role: ActorRecord["role"]): string {
@@ -48,18 +55,12 @@ export function TokenRevealDialog(props: TokenRevealDialogProps) {
   const revealKey = createMemo(() =>
     props.open && props.revealed?.token ? props.revealed.token : null
   );
-  const [showToken, setShowToken] = createSignal(() => {
-    revealKey();
-    return true;
-  });
-  const [copyState, setCopyState] = createSignal<"idle" | "copied" | "failed">(() => {
-    revealKey();
-    return "idle" as const;
-  });
-  const [snippetCopyState, setSnippetCopyState] = createSignal<"idle" | "copied" | "failed">(() => {
-    revealKey();
-    return "idle" as const;
-  });
+
+  const [revealUi, setRevealUi] = createKeyedStore<TokenRevealState>(revealKey, () => ({
+    showToken: true,
+    copyState: "idle",
+    snippetCopyState: "idle",
+  }));
 
   const handleCopyToken = async () => {
     const current = props.revealed;
@@ -67,13 +68,14 @@ export function TokenRevealDialog(props: TokenRevealDialogProps) {
       return;
     }
     const ok = await copyTextToClipboard(current.token);
+    setRevealUi((draft) => {
+      draft.copyState = ok ? "copied" : "failed";
+    });
     if (ok) {
-      setCopyState("copied");
       toast.success("Token copied", {
         description: `Copied bearer token for ${current.actor.id}.`,
       });
     } else {
-      setCopyState("failed");
       toast.error("Copy failed", {
         description: "Select the token field and copy it manually.",
       });
@@ -82,13 +84,14 @@ export function TokenRevealDialog(props: TokenRevealDialogProps) {
 
   const handleCopySnippet = async (snippetValue: string) => {
     const ok = await copyTextToClipboard(snippetValue);
+    setRevealUi((draft) => {
+      draft.snippetCopyState = ok ? "copied" : "failed";
+    });
     if (ok) {
-      setSnippetCopyState("copied");
       toast.success("Command copied", {
         description: "Copied quickstart command to clipboard.",
       });
     } else {
-      setSnippetCopyState("failed");
       toast.error("Copy failed", {
         description: "Select the command snippet and copy it manually.",
       });
@@ -174,7 +177,7 @@ export function TokenRevealDialog(props: TokenRevealDialogProps) {
               <div class="flex flex-wrap items-center gap-2">
                 <input
                   id={tokenInputId}
-                  type={showToken() ? "text" : "password"}
+                  type={revealUi.showToken ? "text" : "password"}
                   readonly
                   value={rev().token}
                   aria-label="Plaintext bearer token"
@@ -185,12 +188,19 @@ export function TokenRevealDialog(props: TokenRevealDialogProps) {
                   type="button"
                   size="sm"
                   aria-controls={tokenInputId}
-                  onClick={() => setShowToken((prev) => !prev)}
+                  onClick={() =>
+                    setRevealUi((draft) => {
+                      draft.showToken = !draft.showToken;
+                    })
+                  }
                 >
-                  <Show when={showToken()} fallback={<Eye class="size-3.5" aria-hidden="true" />}>
+                  <Show
+                    when={revealUi.showToken}
+                    fallback={<Eye class="size-3.5" aria-hidden="true" />}
+                  >
                     <EyeOff class="size-3.5" aria-hidden="true" />
                   </Show>
-                  <span>{showToken() ? "Hide" : "Show"}</span>
+                  <span>{revealUi.showToken ? "Hide" : "Show"}</span>
                 </Button>
                 <Button
                   type="button"
@@ -199,24 +209,26 @@ export function TokenRevealDialog(props: TokenRevealDialogProps) {
                   onClick={() => void handleCopyToken()}
                 >
                   <Show
-                    when={copyState() === "copied"}
+                    when={revealUi.copyState === "copied"}
                     fallback={<Copy class="size-3.5" aria-hidden="true" />}
                   >
                     <Check class="size-3.5" aria-hidden="true" />
                   </Show>
                   <span>Copy Token</span>
                 </Button>
-                <Show when={copyState() !== "idle"}>
+                <Show when={revealUi.copyState !== "idle"}>
                   <span
                     class={cx(
                       "text-xs font-medium",
-                      copyState() === "copied" ? "text-status-done-fg" : "text-status-quarantine-fg"
+                      revealUi.copyState === "copied"
+                        ? "text-status-done-fg"
+                        : "text-status-quarantine-fg"
                     )}
-                    data-state={copyState()}
+                    data-state={revealUi.copyState}
                     role="status"
                     aria-live="polite"
                   >
-                    {copyState() === "copied" ? "Copied" : "Copy failed"}
+                    {revealUi.copyState === "copied" ? "Copied" : "Copy failed"}
                   </span>
                 </Show>
               </div>
@@ -228,26 +240,26 @@ export function TokenRevealDialog(props: TokenRevealDialogProps) {
                 <div class="flex items-center gap-2">
                   <Button type="button" size="sm" onClick={() => void handleCopySnippet(snippet())}>
                     <Show
-                      when={snippetCopyState() === "copied"}
+                      when={revealUi.snippetCopyState === "copied"}
                       fallback={<Copy class="size-3.5" aria-hidden="true" />}
                     >
                       <Check class="size-3.5" aria-hidden="true" />
                     </Show>
                     <span>Copy Command</span>
                   </Button>
-                  <Show when={snippetCopyState() !== "idle"}>
+                  <Show when={revealUi.snippetCopyState !== "idle"}>
                     <span
                       class={cx(
                         "text-xs font-medium",
-                        snippetCopyState() === "copied"
+                        revealUi.snippetCopyState === "copied"
                           ? "text-status-done-fg"
                           : "text-status-quarantine-fg"
                       )}
-                      data-state={snippetCopyState()}
+                      data-state={revealUi.snippetCopyState}
                       role="status"
                       aria-live="polite"
                     >
-                      {snippetCopyState() === "copied" ? "Copied" : "Copy failed"}
+                      {revealUi.snippetCopyState === "copied" ? "Copied" : "Copy failed"}
                     </span>
                   </Show>
                 </div>

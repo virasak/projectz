@@ -1,5 +1,5 @@
 import { useActor } from "@xstate/solid";
-import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
+import { createEffect, createMemo, For, onSettled, Show, untrack } from "solid-js";
 import {
   formatPrLabel,
   formatProviderDisplayName,
@@ -8,6 +8,7 @@ import {
   type ReviewFinding,
 } from "../api";
 import { copyTextToClipboard } from "../lib/clipboard";
+import { createNowClock } from "../lib/clock";
 import { workItemDialogMachine } from "../machines/workItemDialogMachine";
 import { buildTicketPath, buildTicketPermalink, isPlainLeftClick, isSafeHttpUrl } from "../router";
 import { StatechartInspector } from "./StatechartInspector";
@@ -45,9 +46,11 @@ interface WorkItemDialogProps {
 
 export function WorkItemDialog(props: WorkItemDialogProps) {
   const [snapshot, send, actorRef] = useActor(workItemDialogMachine);
-  const [nowMs, setNowMs] = createSignal(Date.now());
 
   const detail = () => snapshot.context.detail;
+  const nowMs = createNowClock(() =>
+    Boolean(props.workItemId && detail()?.workItem.leaseExpiresAt)
+  );
   const error = () => snapshot.context.error;
   const decisionNote = () => snapshot.context.decisionNote;
   const maxTurnsInput = () => snapshot.context.maxTurnsInput;
@@ -89,20 +92,6 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
       if (props.workItemId !== null) {
         send({ type: "REFRESH", workItemId: props.workItemId });
       }
-    }
-  );
-
-  createEffect(
-    () => (props.workItemId ? (detail()?.workItem.leaseExpiresAt ?? null) : null),
-    (leaseExpiresAt) => {
-      if (!leaseExpiresAt) {
-        return;
-      }
-      setNowMs(Date.now());
-      const timer = window.setInterval(() => {
-        setNowMs(Date.now());
-      }, 1000);
-      return () => window.clearInterval(timer);
     }
   );
 

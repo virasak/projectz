@@ -1,12 +1,4 @@
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  createUniqueId,
-  For,
-  onCleanup,
-  Show,
-} from "solid-js";
+import { createMemo, createStore, createUniqueId, For, onCleanup, Show } from "solid-js";
 import {
   type ProjectBoard,
   updateWorkItem,
@@ -59,6 +51,7 @@ import {
   sortBoardListItems,
   toggleBoardListSort,
 } from "../lib/boardItems";
+import { createNowClock } from "../lib/clock";
 import type { BoardViewMode } from "../router";
 
 interface BoardViewProps {
@@ -105,6 +98,23 @@ interface ActiveDragState {
 interface DropTargetHit {
   columnId: string;
   status: WorkItemStatus;
+}
+
+interface BoardFilterState {
+  query: string;
+  lane: string;
+  status: string;
+  sort: BoardListSort;
+}
+
+interface BoardDndState {
+  drag: ActiveDragState | null;
+  dropTarget: DropTargetHit | null;
+  movingItemId: string | null;
+  pendingTerminalMove: {
+    item: WorkItemRecord;
+    toStatus: "done" | "canceled";
+  } | null;
 }
 
 const DRAG_THRESHOLD_PX = 6;
@@ -163,18 +173,18 @@ export function BoardView(props: BoardViewProps) {
   const searchInputId = createUniqueId();
   const laneFilterId = createUniqueId();
   const statusFilterId = createUniqueId();
-  const [query, setQuery] = createSignal("");
-  const [selectedLane, setSelectedLane] = createSignal(ALL_LANES_VALUE);
-  const [selectedStatus, setSelectedStatus] = createSignal(ALL_STATUSES_VALUE);
-  const [listSort, setListSort] = createSignal<BoardListSort>(DEFAULT_BOARD_LIST_SORT);
-  const [nowMs, setNowMs] = createSignal(Date.now());
-  const [dragState, setDragState] = createSignal<ActiveDragState | null>(null);
-  const [activeDropTarget, setActiveDropTarget] = createSignal<DropTargetHit | null>(null);
-  const [movingItemId, setMovingItemId] = createSignal<string | null>(null);
-  const [pendingTerminalMove, setPendingTerminalMove] = createSignal<{
-    item: WorkItemRecord;
-    toStatus: "done" | "canceled";
-  } | null>(null);
+  const [filters, setFilters] = createStore<BoardFilterState>({
+    query: "",
+    lane: ALL_LANES_VALUE,
+    status: ALL_STATUSES_VALUE,
+    sort: DEFAULT_BOARD_LIST_SORT,
+  });
+  const [dnd, setDnd] = createStore<BoardDndState>({
+    drag: null,
+    dropTarget: null,
+    movingItemId: null,
+    pendingTerminalMove: null,
+  });
 
   let pendingDrag: PendingPointerDrag | null = null;
   let suppressClick = false;
@@ -190,15 +200,7 @@ export function BoardView(props: BoardViewProps) {
     )
   );
 
-  createEffect(hasActiveLeases, (active) => {
-    if (!active) {
-      return;
-    }
-    const timer = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, 1000);
-    return () => window.clearInterval(timer);
-  });
+  const nowMs = createNowClock(hasActiveLeases);
 
   onCleanup(() => {
     cleanupListeners?.();
@@ -222,7 +224,7 @@ export function BoardView(props: BoardViewProps) {
   });
 
   const effectiveLane = createMemo(() => {
-    const lane = selectedLane();
+    const lane = filters.lane;
     if (lane === ALL_LANES_VALUE) {
       return ALL_LANES_VALUE;
     }
@@ -235,16 +237,16 @@ export function BoardView(props: BoardViewProps) {
 
   const filteredItems = createMemo(() =>
     filterBoardItems(props.board.items, {
-      query: query(),
+      query: filters.query,
       lane: effectiveLane(),
-      statusFilter: selectedStatus(),
+      statusFilter: filters.status,
     })
   );
 
-  const sortedListItems = createMemo(() => sortBoardListItems(filteredItems(), listSort()));
+  const sortedListItems = createMemo(() => sortBoardListItems(filteredItems(), filters.sort));
 
   const draggedItem = createMemo(() => {
-    const currentDrag = dragState();
+    const currentDrag = dnd.drag;
     return currentDrag
       ? (props.board.items.find((item) => item.id === currentDrag.itemId) ?? null)
       : null;
@@ -263,30 +265,38 @@ export function BoardView(props: BoardViewProps) {
 
   const dragPreview = createMemo(() => {
     const item = draggedItem();
-    const ds = dragState();
+    const ds = dnd.drag;
     return item && ds ? { item, ds } : null;
   });
 
   const executeStatusMove = async (item: WorkItemRecord, targetStatus: WorkItemStatus) => {
-    setMovingItemId(item.id);
+    setDnd((draft) => {
+      draft.movingItemId = item.id;
+    });
     try {
       const updated = await updateWorkItem(item.id, { status: targetStatus });
-      setPendingTerminalMove(null);
+      setDnd((draft) => {
+        draft.pendingTerminalMove = null;
+      });
       props.onMutated(`Moved ${updated.itemKey} to ${formatStatusLabel(updated.status)}`);
     } catch (error) {
       toast.error("Status move failed", {
         description: error instanceof Error ? error.message : "Failed to update work item status",
       });
     } finally {
-      setMovingItemId(null);
+      setDnd((draft) => {
+        draft.movingItemId = null;
+      });
     }
   };
 
   const handleDropOnStatus = (item: WorkItemRecord, targetStatus: WorkItemStatus) => {
-    setDragState(null);
-    setActiveDropTarget(null);
+    setDnd((draft) => {
+      draft.drag = null;
+      draft.dropTarget = null;
+    });
 
-    if (!props.canWriteTasks || movingItemId() !== null) {
+    if (!props.canWriteTasks || dnd.movingItemId !== null) {
       return;
     }
 
@@ -303,7 +313,9 @@ export function BoardView(props: BoardViewProps) {
     }
 
     if (isTerminalWorkItemStatus(targetStatus)) {
-      setPendingTerminalMove({ item, toStatus: targetStatus });
+      setDnd((draft) => {
+        draft.pendingTerminalMove = { item, toStatus: targetStatus };
+      });
       return;
     }
 
@@ -335,8 +347,10 @@ export function BoardView(props: BoardViewProps) {
     const cancelDrag = () => {
       detachListeners();
       pendingDrag = null;
-      setDragState(null);
-      setActiveDropTarget(null);
+      setDnd((draft) => {
+        draft.drag = null;
+        draft.dropTarget = null;
+      });
       window.setTimeout(() => {
         suppressClick = false;
       }, 0);
@@ -361,10 +375,12 @@ export function BoardView(props: BoardViewProps) {
         window.getSelection()?.removeAllRanges();
       }
 
-      setDragState({
-        itemId: pending.itemId,
-        x: moveEvent.clientX,
-        y: moveEvent.clientY,
+      setDnd((draft) => {
+        draft.drag = {
+          itemId: pending.itemId,
+          x: moveEvent.clientX,
+          y: moveEvent.clientY,
+        };
       });
 
       const currentItem = props.board.items.find((entry) => entry.id === pending.itemId);
@@ -379,11 +395,14 @@ export function BoardView(props: BoardViewProps) {
         nowMs()
       );
       const hitTarget = resolveHitDropTarget(moveEvent.clientX, moveEvent.clientY, allowed);
-      setActiveDropTarget((prev) => {
-        if (prev?.columnId === hitTarget?.columnId && prev?.status === hitTarget?.status) {
-          return prev;
+      setDnd((draft) => {
+        if (
+          draft.dropTarget?.columnId === hitTarget?.columnId &&
+          draft.dropTarget?.status === hitTarget?.status
+        ) {
+          return;
         }
-        return hitTarget;
+        draft.dropTarget = hitTarget;
       });
     };
 
@@ -400,7 +419,7 @@ export function BoardView(props: BoardViewProps) {
       }
 
       const currentItem = props.board.items.find((entry) => entry.id === pending.itemId);
-      const fallbackTarget = activeDropTarget();
+      const fallbackTarget = dnd.dropTarget;
       let hitTarget: DropTargetHit | null = null;
       if (currentItem) {
         const allowed = getCardAllowedTargets(
@@ -413,8 +432,10 @@ export function BoardView(props: BoardViewProps) {
           (fallbackTarget && allowed.includes(fallbackTarget.status) ? fallbackTarget : null);
       }
 
-      setDragState(null);
-      setActiveDropTarget(null);
+      setDnd((draft) => {
+        draft.drag = null;
+        draft.dropTarget = null;
+      });
       window.setTimeout(() => {
         suppressClick = false;
       }, 0);
@@ -487,8 +508,12 @@ export function BoardView(props: BoardViewProps) {
             <TextInput
               id={searchInputId}
               type="search"
-              value={query()}
-              onValueChange={setQuery}
+              value={filters.query}
+              onValueChange={(val) =>
+                setFilters((draft) => {
+                  draft.query = val;
+                })
+              }
               placeholder="Filter by key, title, agent, lane, or label…"
               autocorrect="off"
               autocapitalize="none"
@@ -505,7 +530,11 @@ export function BoardView(props: BoardViewProps) {
               ariaLabel="Filter by lane"
               class="w-40"
               value={effectiveLane()}
-              onValueChange={setSelectedLane}
+              onValueChange={(val) =>
+                setFilters((draft) => {
+                  draft.lane = val;
+                })
+              }
               options={laneOptions()}
             />
           </div>
@@ -517,8 +546,12 @@ export function BoardView(props: BoardViewProps) {
               id={statusFilterId}
               ariaLabel="Filter by status"
               class="w-44"
-              value={selectedStatus()}
-              onValueChange={setSelectedStatus}
+              value={filters.status}
+              onValueChange={(val) =>
+                setFilters((draft) => {
+                  draft.status = val;
+                })
+              }
               options={statusOptions()}
             />
           </div>
@@ -586,7 +619,7 @@ export function BoardView(props: BoardViewProps) {
                     dropMode() === "single" ? columnTargets()[0] : undefined;
                   const isSingleDropOver = () => {
                     const target = singleTarget();
-                    const hit = activeDropTarget();
+                    const hit = dnd.dropTarget;
                     return (
                       target !== undefined && hit?.columnId === column.id && hit.status === target
                     );
@@ -653,7 +686,7 @@ export function BoardView(props: BoardViewProps) {
                           <For each={columnTargets()}>
                             {(targetStatus) => {
                               const isZoneOver = () => {
-                                const hit = activeDropTarget();
+                                const hit = dnd.dropTarget;
                                 return hit?.columnId === column.id && hit.status === targetStatus;
                               };
                               const isTerminal = isTerminalWorkItemStatus(targetStatus);
@@ -698,9 +731,9 @@ export function BoardView(props: BoardViewProps) {
                             });
                             const showGrip = () =>
                               props.canWriteTasks && itemAllowedTargets().length > 0;
-                            const isDraggable = () => showGrip() && movingItemId() === null;
-                            const isDragging = () => dragState()?.itemId === item().id;
-                            const isMoving = () => movingItemId() === item().id;
+                            const isDraggable = () => showGrip() && dnd.movingItemId === null;
+                            const isDragging = () => dnd.drag?.itemId === item().id;
+                            const isMoving = () => dnd.movingItemId === item().id;
 
                             return (
                               <li
@@ -803,10 +836,10 @@ export function BoardView(props: BoardViewProps) {
               <tr class="border-b border-border-subtle bg-surface-muted/60 text-xs font-semibold text-text-secondary">
                 <For each={SORTABLE_COLUMNS}>
                   {(col) => {
-                    const isSorted = () => listSort().column === col.id;
+                    const isSorted = () => filters.sort.column === col.id;
                     const ariaSort = () =>
                       isSorted()
-                        ? listSort().direction === "asc"
+                        ? filters.sort.direction === "asc"
                           ? "ascending"
                           : "descending"
                         : "none";
@@ -820,7 +853,9 @@ export function BoardView(props: BoardViewProps) {
                           )}
                           data-sorted={String(isSorted())}
                           onClick={() =>
-                            setListSort((current) => toggleBoardListSort(current, col.id))
+                            setFilters((draft) => {
+                              draft.sort = toggleBoardListSort(draft.sort, col.id);
+                            })
                           }
                         >
                           <span>{col.label}</span>
@@ -830,7 +865,7 @@ export function BoardView(props: BoardViewProps) {
                               fallback={<ArrowUpDown class="size-3 opacity-60" />}
                             >
                               <Show
-                                when={listSort().direction === "asc"}
+                                when={filters.sort.direction === "asc"}
                                 fallback={<ArrowDown class="size-3.5" />}
                               >
                                 <ArrowUp class="size-3.5" />
@@ -961,32 +996,34 @@ export function BoardView(props: BoardViewProps) {
       </Show>
 
       <Dialog
-        open={pendingTerminalMove() !== null}
+        open={dnd.pendingTerminalMove !== null}
         onOpenChange={(open) => {
-          if (!open && movingItemId() === null) {
-            setPendingTerminalMove(null);
+          if (!open && dnd.movingItemId === null) {
+            setDnd((draft) => {
+              draft.pendingTerminalMove = null;
+            });
           }
         }}
         class="max-w-lg"
         title={(() => {
-          const pending = pendingTerminalMove();
+          const pending = dnd.pendingTerminalMove;
           return pending
             ? `Move ${pending.item.itemKey} to ${formatStatusLabel(pending.toStatus)}?`
             : "";
         })()}
         description="Terminal states cannot be reverted from the board or detail view."
         footer={
-          <Show when={pendingTerminalMove()}>
+          <Show when={dnd.pendingTerminalMove}>
             {(pending) => (
               <>
-                <DialogClose disabled={movingItemId() !== null}>Cancel</DialogClose>
+                <DialogClose disabled={dnd.movingItemId !== null}>Cancel</DialogClose>
                 <Button
                   type="button"
                   variant={pending().toStatus === "canceled" ? "danger" : "approve"}
-                  disabled={movingItemId() !== null}
+                  disabled={dnd.movingItemId !== null}
                   onClick={() => void executeStatusMove(pending().item, pending().toStatus)}
                 >
-                  {movingItemId() !== null
+                  {dnd.movingItemId !== null
                     ? "Updating…"
                     : pending().toStatus === "done"
                       ? "Mark as Done"
@@ -997,7 +1034,7 @@ export function BoardView(props: BoardViewProps) {
           </Show>
         }
       >
-        <Show when={pendingTerminalMove()}>
+        <Show when={dnd.pendingTerminalMove}>
           {(pending) => (
             <div class="flex flex-col gap-3">
               <p class="m-0 text-sm text-text-primary">

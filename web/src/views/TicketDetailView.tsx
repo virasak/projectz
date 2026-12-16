@@ -2,7 +2,7 @@ import { useActor } from "@xstate/solid";
 import {
   createEffect,
   createMemo,
-  createSignal,
+  createStore,
   createUniqueId,
   For,
   Match,
@@ -67,6 +67,8 @@ import { SegmentedControl, type SegmentedOption } from "../components/ui/Segment
 import { Select, type SelectOption } from "../components/ui/Select";
 import { toast } from "../components/ui/Toast";
 import { copyTextToClipboard } from "../lib/clipboard";
+import { createNowClock } from "../lib/clock";
+import { createKeyedStore } from "../lib/stores";
 import { ticketPageMachine } from "../machines/ticketPageMachine";
 import {
   buildTicketPath,
@@ -88,6 +90,23 @@ export interface TicketDetailViewProps {
 }
 
 type SpecViewMode = "rendered" | "raw";
+
+interface TicketEditorState {
+  specMode: SpecViewMode;
+  editing: boolean;
+  title: string;
+  spec: string;
+  criteria: string;
+  touched: {
+    title: boolean;
+    spec: boolean;
+  };
+}
+
+interface TicketMetadataDraftState {
+  lane: string;
+  labels: string;
+}
 
 const SPEC_MODE_OPTIONS: readonly SegmentedOption<SpecViewMode>[] = [
   { value: "rendered", label: "Rendered" },
@@ -169,27 +188,31 @@ export function TicketDetailView(props: TicketDetailViewProps) {
   const laneInputId = createUniqueId();
   const labelsInputId = createUniqueId();
 
-  const [nowMs, setNowMs] = createSignal(Date.now());
-  const [specMode, setSpecMode] = createSignal<SpecViewMode>("rendered");
-  const [isEditingContent, setIsEditingContent] = createSignal(false);
-  const [titleDraft, setTitleDraft] = createSignal("");
-  const [specDraft, setSpecDraft] = createSignal("");
-  const [criteriaDraft, setCriteriaDraft] = createSignal("");
-  const [titleTouched, setTitleTouched] = createSignal(false);
-  const [specTouched, setSpecTouched] = createSignal(false);
+  const [editor, setEditor] = createStore<TicketEditorState>({
+    specMode: "rendered",
+    editing: false,
+    title: "",
+    spec: "",
+    criteria: "",
+    touched: {
+      title: false,
+      spec: false,
+    },
+  });
 
   const detail = () => snapshot.context.detail;
+  const nowMs = createNowClock(() => Boolean(detail()?.workItem.leaseExpiresAt));
   const loadedItemId = createMemo(() => detail()?.workItem.id ?? "");
   const serverLane = createMemo(() => detail()?.workItem.lane ?? "");
   const serverLabels = createMemo(() => detail()?.workItem.labels.join(", ") ?? "");
-  const [laneDraft, setLaneDraft] = createSignal(() => {
-    loadedItemId();
-    return serverLane();
-  });
-  const [labelsDraft, setLabelsDraft] = createSignal(() => {
-    loadedItemId();
-    return serverLabels();
-  });
+  const metadataKey = createMemo(() => `${loadedItemId()}\0${serverLane()}\0${serverLabels()}`);
+  const [metadataDraft, setMetadataDraft] = createKeyedStore<TicketMetadataDraftState>(
+    metadataKey,
+    () => ({
+      lane: serverLane(),
+      labels: serverLabels(),
+    })
+  );
   const packetEntry = () => snapshot.context.packetEntry;
   const error = () => snapshot.context.error;
   const decisionNote = () => snapshot.context.decisionNote;
@@ -216,11 +239,15 @@ export function TicketDetailView(props: TicketDetailViewProps) {
       props.onTicketLoaded(event.detail);
       if (pendingContentSave) {
         pendingContentSave = false;
-        setIsEditingContent(false);
+        setEditor((draft) => {
+          draft.editing = false;
+        });
       }
       if (loadedWorkItemId !== null && loadedWorkItemId !== event.detail.workItem.id) {
-        setIsEditingContent(false);
-        setSpecMode("rendered");
+        setEditor((draft) => {
+          draft.editing = false;
+          draft.specMode = "rendered";
+        });
       }
       loadedWorkItemId = event.detail.workItem.id;
       if (props.idOrKey !== event.detail.workItem.itemKey) {
@@ -244,9 +271,11 @@ export function TicketDetailView(props: TicketDetailViewProps) {
   createEffect(
     () => props.idOrKey,
     (idOrKey) => {
-      const loadedItem = detail()?.workItem;
+      const loadedItem = untrack(() => detail()?.workItem);
       if (loadedItem && loadedItem.itemKey !== idOrKey && loadedItem.id !== idOrKey) {
-        setIsEditingContent(false);
+        setEditor((draft) => {
+          draft.editing = false;
+        });
       }
       send({ type: "LOAD", idOrKey });
     }
@@ -261,20 +290,6 @@ export function TicketDetailView(props: TicketDetailViewProps) {
       }
       prevRefreshNonce = nonce;
       send({ type: "REFRESH", idOrKey: props.idOrKey });
-    }
-  );
-
-  createEffect(
-    () => detail()?.workItem.leaseExpiresAt ?? null,
-    (leaseExpiresAt) => {
-      if (!leaseExpiresAt) {
-        return;
-      }
-      setNowMs(Date.now());
-      const timer = window.setInterval(() => {
-        setNowMs(Date.now());
-      }, 1000);
-      return () => window.clearInterval(timer);
     }
   );
 
@@ -385,27 +400,31 @@ export function TicketDetailView(props: TicketDetailViewProps) {
     };
   });
 
-  const titleInvalid = () => titleTouched() && titleDraft().trim().length === 0;
-  const specInvalid = () => specTouched() && specDraft().trim().length === 0;
+  const titleInvalid = () => editor.touched.title && editor.title.trim().length === 0;
+  const specInvalid = () => editor.touched.spec && editor.spec.trim().length === 0;
 
   const enterEditMode = () => {
     const item = detail()?.workItem;
     if (!item) return;
-    setTitleDraft(item.title);
-    setSpecDraft(item.specMarkdown);
-    setCriteriaDraft(item.acceptanceCriteria.join("\n"));
-    setTitleTouched(false);
-    setSpecTouched(false);
-    setIsEditingContent(true);
+    setEditor((draft) => {
+      draft.title = item.title;
+      draft.spec = item.specMarkdown;
+      draft.criteria = item.acceptanceCriteria.join("\n");
+      draft.touched.title = false;
+      draft.touched.spec = false;
+      draft.editing = true;
+    });
   };
 
   const handleSaveContent = (event: SubmitEvent) => {
     event.preventDefault();
-    setTitleTouched(true);
-    setSpecTouched(true);
+    setEditor((draft) => {
+      draft.touched.title = true;
+      draft.touched.spec = true;
+    });
 
-    const trimmedTitle = titleDraft().trim();
-    const trimmedSpec = specDraft().trim();
+    const trimmedTitle = editor.title.trim();
+    const trimmedSpec = editor.spec.trim();
     if (trimmedTitle.length === 0) {
       titleInputRef?.focus();
       return;
@@ -415,7 +434,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
       return;
     }
 
-    const acceptanceCriteria = criteriaDraft()
+    const acceptanceCriteria = editor.criteria
       .split("\n")
       .map((line) => line.trim())
       .filter((line) => line.length > 0);
@@ -430,7 +449,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
   };
 
   const handleApplyLane = () => {
-    const trimmed = laneDraft().trim();
+    const trimmed = metadataDraft.lane.trim();
     send({
       type: "SAVE_METADATA",
       patch: { lane: trimmed.length > 0 ? trimmed : null },
@@ -438,7 +457,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
   };
 
   const handleApplyLabels = () => {
-    const labels = labelsDraft()
+    const labels = metadataDraft.labels
       .split(",")
       .map((label) => label.trim())
       .filter((label) => label.length > 0);
@@ -610,18 +629,22 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                     <Button
                       type="button"
                       size="sm"
-                      aria-expanded={isEditingContent() ? "true" : "false"}
+                      aria-expanded={editor.editing ? "true" : "false"}
                       onClick={() =>
-                        isEditingContent() ? setIsEditingContent(false) : enterEditMode()
+                        editor.editing
+                          ? setEditor((draft) => {
+                              draft.editing = false;
+                            })
+                          : enterEditMode()
                       }
                     >
                       <Show
-                        when={isEditingContent()}
+                        when={editor.editing}
                         fallback={<Pencil class="size-3.5 shrink-0" aria-hidden="true" />}
                       >
                         <X class="size-3.5 shrink-0" aria-hidden="true" />
                       </Show>
-                      <span>{isEditingContent() ? "Cancel Edit" : "Edit Content"}</span>
+                      <span>{editor.editing ? "Cancel Edit" : "Edit Content"}</span>
                     </Button>
                   </div>
                 </div>
@@ -733,18 +756,22 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                       <h2 class="m-0 text-base font-semibold text-text-primary">
                         Specification &amp; Acceptance Criteria
                       </h2>
-                      <Show when={!isEditingContent()}>
+                      <Show when={!editor.editing}>
                         <SegmentedControl
                           ariaLabel="Specification view mode"
-                          value={specMode()}
-                          onValueChange={setSpecMode}
+                          value={editor.specMode}
+                          onValueChange={(mode) =>
+                            setEditor((draft) => {
+                              draft.specMode = mode;
+                            })
+                          }
                           options={SPEC_MODE_OPTIONS}
                         />
                       </Show>
                     </div>
 
                     <Show
-                      when={isEditingContent()}
+                      when={editor.editing}
                       fallback={
                         <>
                           <Show
@@ -756,7 +783,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                             }
                           >
                             <Show
-                              when={specMode() === "rendered"}
+                              when={editor.specMode === "rendered"}
                               fallback={
                                 <pre class="m-0 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border-subtle bg-canvas p-3.5 font-mono text-xs leading-relaxed text-text-primary">
                                   {item().specMarkdown}
@@ -878,9 +905,17 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                             }}
                             type="text"
                             required
-                            value={titleDraft()}
-                            onBlur={() => setTitleTouched(true)}
-                            onValueChange={setTitleDraft}
+                            value={editor.title}
+                            onBlur={() =>
+                              setEditor((draft) => {
+                                draft.touched.title = true;
+                              })
+                            }
+                            onValueChange={(val) =>
+                              setEditor((draft) => {
+                                draft.title = val;
+                              })
+                            }
                           />
                           <Show when={titleInvalid()}>
                             <FieldError match>Enter a concise title for the work item.</FieldError>
@@ -897,9 +932,17 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                             }}
                             required
                             rows={10}
-                            value={specDraft()}
-                            onBlur={() => setSpecTouched(true)}
-                            onValueChange={setSpecDraft}
+                            value={editor.spec}
+                            onBlur={() =>
+                              setEditor((draft) => {
+                                draft.touched.spec = true;
+                              })
+                            }
+                            onValueChange={(val) =>
+                              setEditor((draft) => {
+                                draft.spec = val;
+                              })
+                            }
                           />
                           <Show when={specInvalid()}>
                             <FieldError match>
@@ -912,8 +955,12 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                           <FieldLabel>Acceptance Criteria (one per line)</FieldLabel>
                           <TextArea
                             rows={5}
-                            value={criteriaDraft()}
-                            onValueChange={setCriteriaDraft}
+                            value={editor.criteria}
+                            onValueChange={(val) =>
+                              setEditor((draft) => {
+                                draft.criteria = val;
+                              })
+                            }
                           />
                         </Field>
 
@@ -924,7 +971,11 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                           <Button
                             type="button"
                             disabled={actionBusy()}
-                            onClick={() => setIsEditingContent(false)}
+                            onClick={() =>
+                              setEditor((draft) => {
+                                draft.editing = false;
+                              })
+                            }
                           >
                             Cancel
                           </Button>
@@ -1773,10 +1824,14 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                           <TextInput
                             id={laneInputId}
                             type="text"
-                            value={laneDraft()}
+                            value={metadataDraft.lane}
                             disabled={actionBusy()}
                             placeholder="e.g. backend, platform"
-                            onValueChange={setLaneDraft}
+                            onValueChange={(val) =>
+                              setMetadataDraft((draft) => {
+                                draft.lane = val;
+                              })
+                            }
                           />
                           <Button
                             type="button"
@@ -1809,10 +1864,14 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                           <TextInput
                             id={labelsInputId}
                             type="text"
-                            value={labelsDraft()}
+                            value={metadataDraft.labels}
                             disabled={actionBusy()}
                             placeholder="comma-separated labels"
-                            onValueChange={setLabelsDraft}
+                            onValueChange={(val) =>
+                              setMetadataDraft((draft) => {
+                                draft.labels = val;
+                              })
+                            }
                           />
                           <Button
                             type="button"

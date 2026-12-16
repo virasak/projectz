@@ -1,7 +1,7 @@
 import {
   createEffect,
   createMemo,
-  createSignal,
+  createStore,
   createUniqueId,
   For,
   Show,
@@ -49,17 +49,32 @@ interface PacketEntry {
   error: string | null;
 }
 
+interface InboxDataState {
+  detailsById: Record<string, WorkItemDetail>;
+  packetsById: Record<string, PacketEntry>;
+  loading: boolean;
+  busyId: string | null;
+  actionError: string | null;
+}
+
+interface InboxDraftState {
+  notesByGateId: Record<string, string>;
+  overridesByItemId: Record<string, { turns: string; cost: string }>;
+}
+
 export function InboxView(props: InboxViewProps) {
   const headingId = createUniqueId();
-  const [detailsById, setDetailsById] = createSignal<Record<string, WorkItemDetail>>({});
-  const [packetsById, setPacketsById] = createSignal<Record<string, PacketEntry>>({});
-  const [loading, setLoading] = createSignal(false);
-  const [notesByGateId, setNotesByGateId] = createSignal<Record<string, string>>({});
-  const [overridesByItemId, setOverridesByItemId] = createSignal<
-    Record<string, { turns: string; cost: string }>
-  >({});
-  const [busyId, setBusyId] = createSignal<string | null>(null);
-  const [actionError, setActionError] = createSignal<string | null>(null);
+  const [inboxData, setInboxData] = createStore<InboxDataState>({
+    detailsById: {},
+    packetsById: {},
+    loading: false,
+    busyId: null,
+    actionError: null,
+  });
+  const [drafts, setDrafts] = createStore<InboxDraftState>({
+    notesByGateId: {},
+    overridesByItemId: {},
+  });
 
   const uniqueItemIds = createMemo(() => {
     const ids = new Set<string>();
@@ -78,13 +93,17 @@ export function InboxView(props: InboxViewProps) {
     const nonce = untrack(() => props.refreshNonce);
     const ids = untrack(uniqueItemIds);
     if (nonce < 0 || ids.length === 0) {
-      setDetailsById({});
-      setPacketsById({});
+      setInboxData((draft) => {
+        draft.detailsById = {};
+        draft.packetsById = {};
+      });
       return;
     }
 
     let cancelled = false;
-    setLoading(true);
+    setInboxData((draft) => {
+      draft.loading = true;
+    });
 
     Promise.all(
       ids.map(async (id) => {
@@ -123,19 +142,25 @@ export function InboxView(props: InboxViewProps) {
             nextPackets[res.id] = res.packetEntry;
           }
         }
-        setDetailsById(nextDetails);
-        setPacketsById(nextPackets);
+        setInboxData((draft) => {
+          draft.detailsById = nextDetails;
+          draft.packetsById = nextPackets;
+        });
       })
       .catch((err: unknown) => {
         if (!cancelled) {
-          setActionError(
-            err instanceof Error ? err.message : "Failed to load inbox verification packets"
-          );
+          const msg =
+            err instanceof Error ? err.message : "Failed to load inbox verification packets";
+          setInboxData((draft) => {
+            draft.actionError = msg;
+          });
         }
       })
       .finally(() => {
         if (!cancelled) {
-          setLoading(false);
+          setInboxData((draft) => {
+            draft.loading = false;
+          });
         }
       });
 
@@ -149,10 +174,12 @@ export function InboxView(props: InboxViewProps) {
     itemKey: string,
     decision: "approved" | "rejected"
   ) => {
-    setBusyId(gateId);
-    setActionError(null);
+    setInboxData((draft) => {
+      draft.busyId = gateId;
+      draft.actionError = null;
+    });
     try {
-      const note = notesByGateId()[gateId];
+      const note = drafts.notesByGateId[gateId];
       await decideApprovalGate(gateId, decision, note);
       await props.onMutated(
         decision === "approved"
@@ -161,16 +188,20 @@ export function InboxView(props: InboxViewProps) {
       );
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Failed to decide gate";
-      setActionError(message);
+      setInboxData((draft) => {
+        draft.actionError = message;
+      });
       toast.error("Gate decision failed", { description: message });
     } finally {
-      setBusyId(null);
+      setInboxData((draft) => {
+        draft.busyId = null;
+      });
     }
   };
 
   const handleResetQuarantine = async (workItemId: string, itemKey: string) => {
     const item = props.inbox.quarantinedItems.find((entry) => entry.id === workItemId);
-    const override = overridesByItemId()[workItemId];
+    const override = drafts.overridesByItemId[workItemId];
     const defaultTurns = item ? Math.max(item.budget.maxAgentTurns * 2, item.turnsUsed + 40) : 100;
     const defaultCost = item ? Math.max(item.budget.maxCostUsd * 2, item.costUsdUsed + 3) : 10;
 
@@ -184,17 +215,23 @@ export function InboxView(props: InboxViewProps) {
       budgetOverride.maxCostUsd = costVal;
     }
 
-    setBusyId(workItemId);
-    setActionError(null);
+    setInboxData((draft) => {
+      draft.busyId = workItemId;
+      draft.actionError = null;
+    });
     try {
       await resetQuarantine(workItemId, budgetOverride);
       await props.onMutated(`Reset quarantine budget and requeued ${itemKey}`);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Failed to reset quarantine";
-      setActionError(message);
+      setInboxData((draft) => {
+        draft.actionError = message;
+      });
       toast.error("Failed to reset quarantine", { description: message });
     } finally {
-      setBusyId(null);
+      setInboxData((draft) => {
+        draft.busyId = null;
+      });
     }
   };
 
@@ -215,7 +252,7 @@ export function InboxView(props: InboxViewProps) {
         </div>
       </div>
 
-      <Show when={actionError()}>
+      <Show when={inboxData.actionError}>
         {(err) => (
           <div
             class={cx(
@@ -243,7 +280,7 @@ export function InboxView(props: InboxViewProps) {
         </div>
       </Show>
 
-      <Show when={loading() && Object.keys(detailsById()).length === 0}>
+      <Show when={inboxData.loading && Object.keys(inboxData.detailsById).length === 0}>
         <p class="m-0 text-sm text-text-secondary">
           Loading verification packets and review findings…
         </p>
@@ -252,8 +289,8 @@ export function InboxView(props: InboxViewProps) {
       <div class="flex flex-col gap-4">
         <For each={props.inbox.pendingGates}>
           {(gate) => {
-            const detail = () => detailsById()[gate.workItemId];
-            const packetEntry = () => packetsById()[gate.workItemId];
+            const detail = () => inboxData.detailsById[gate.workItemId];
+            const packetEntry = () => inboxData.packetsById[gate.workItemId];
             const packet = () => packetEntry()?.packet ?? null;
             const globs = () =>
               props.inbox.trustBoundaryGlobs ?? detail()?.project.trustBoundaryGlobs ?? [];
@@ -597,19 +634,18 @@ export function InboxView(props: InboxViewProps) {
                     <FieldLabel>Decision Note</FieldLabel>
                     <TextInput
                       type="text"
-                      value={notesByGateId()[gate.id] ?? ""}
+                      value={drafts.notesByGateId[gate.id] ?? ""}
                       onValueChange={(next) =>
-                        setNotesByGateId((prev) => ({
-                          ...prev,
-                          [gate.id]: next,
-                        }))
+                        setDrafts((draft) => {
+                          draft.notesByGateId[gate.id] = next;
+                        })
                       }
                       placeholder="Optional approval or change-request rationale"
                     />
                   </Field>
                   <Button
                     variant="approve"
-                    disabled={busyId() === gate.id}
+                    disabled={inboxData.busyId === gate.id}
                     onClick={() => handleGateDecision(gate.id, gate.itemKey, "approved")}
                   >
                     <CheckCircle2 class="size-4 shrink-0" aria-hidden="true" />
@@ -617,7 +653,7 @@ export function InboxView(props: InboxViewProps) {
                   </Button>
                   <Button
                     variant="danger"
-                    disabled={busyId() === gate.id}
+                    disabled={inboxData.busyId === gate.id}
                     onClick={() => handleGateDecision(gate.id, gate.itemKey, "rejected")}
                   >
                     Request Changes
@@ -630,7 +666,7 @@ export function InboxView(props: InboxViewProps) {
 
         <For each={props.inbox.quarantinedItems}>
           {(item) => {
-            const detail = () => detailsById()[item.id];
+            const detail = () => inboxData.detailsById[item.id];
             const defaultTurns = String(
               Math.max(item.budget.maxAgentTurns * 2, item.turnsUsed + 40)
             );
@@ -638,7 +674,7 @@ export function InboxView(props: InboxViewProps) {
               2
             );
             const override = () =>
-              overridesByItemId()[item.id] ?? {
+              drafts.overridesByItemId[item.id] ?? {
                 turns: defaultTurns,
                 cost: defaultCost,
               };
@@ -739,13 +775,12 @@ export function InboxView(props: InboxViewProps) {
                       max={10000}
                       value={override().turns}
                       onValueChange={(next) =>
-                        setOverridesByItemId((prev) => ({
-                          ...prev,
-                          [item.id]: {
+                        setDrafts((draft) => {
+                          draft.overridesByItemId[item.id] = {
                             turns: next,
                             cost: override().cost,
-                          },
-                        }))
+                          };
+                        })
                       }
                     />
                   </Field>
@@ -757,19 +792,18 @@ export function InboxView(props: InboxViewProps) {
                       step={0.5}
                       value={override().cost}
                       onValueChange={(next) =>
-                        setOverridesByItemId((prev) => ({
-                          ...prev,
-                          [item.id]: {
+                        setDrafts((draft) => {
+                          draft.overridesByItemId[item.id] = {
                             turns: override().turns,
                             cost: next,
-                          },
-                        }))
+                          };
+                        })
                       }
                     />
                   </Field>
                   <Button
                     variant="primary"
-                    disabled={busyId() === item.id}
+                    disabled={inboxData.busyId === item.id}
                     onClick={() => handleResetQuarantine(item.id, item.itemKey)}
                   >
                     Reset Quarantine Budget
