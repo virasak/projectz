@@ -10,6 +10,7 @@ import {
   type WorkerClientRole,
   WorkerClientRoleSchema,
 } from "../../src/domain/worker-protocol";
+import { type ResolveProjectzConfigCliOverrides, resolveProjectzConfig } from "./project-config";
 
 export const CLIENT_ID_REGEX = /^[a-zA-Z0-9._:-]{2,80}$/;
 
@@ -156,14 +157,23 @@ export type ParsedWorkerCliResult =
   | { help: true; usage: string }
   | { help: false; config: WorkerClientConfig };
 
+export interface ParseWorkerCliOptions {
+  cwd?: string;
+  configDir?: string;
+}
+
 export function formatUsage(): string {
   return [
-    "Usage: projectz-worker --url <url> --project <idOrKey> [options]",
-    "       projectz-reviewer --url <url> --project <idOrKey> [options]",
+    "Usage: projectz-worker [options]",
+    "       projectz-reviewer [options]",
     "",
     "Options:",
     "  --url <url>                Control plane base URL (env: PROJECTZ_URL)",
     "  --project <idOrKey>        Project ID or key (env: PROJECTZ_PROJECT)",
+    "  --slug <slug>              Config slug for ~/.config/projectz/<slug>-tokens.json (env: PROJECTZ_SLUG)",
+    "  --token-file <path>        Path to projectz tokens JSON file (env: PROJECTZ_TOKEN_FILE)",
+    "  --config-dir <dir>         Override config directory (default: ~/.config/projectz, env: PROJECTZ_CONFIG_DIR)",
+    "  --actor <id>               Select actor ID from token file (env: PROJECTZ_ACTOR)",
     "  --token <token>            Bearer auth token (env: PROJECTZ_TOKEN)",
     "  --dev-actor-id <actorId>   Dev bypass actor header (env: PROJECTZ_DEV_ACTOR_ID)",
     "  --client-id <id>           Worker client ID (env: PROJECTZ_CLIENT_ID)",
@@ -193,6 +203,12 @@ export function formatUsage(): string {
     "  --dry-run                  Preview ready tickets and commands without claiming or spawning",
     "  -v, --version              Show CLI version",
     "  -h, --help                 Show this help text",
+    "",
+    "Configuration (auto-resolved when omitted):",
+    "  Project files (walked up from --repo-dir / cwd, stopping at .git):",
+    "    .projectz.json, .agent/projectz.json, .agent/orchestrate.md",
+    "  Global config (under --config-dir / PROJECTZ_CONFIG_DIR / ~/.config/projectz):",
+    "    config.json and matched <slug>-tokens.json (builder_agent / reviewer_agent)",
   ].join("\n");
 }
 
@@ -224,51 +240,13 @@ function parseBooleanFlag(raw: string, flagName: string): boolean {
 
 export function parseWorkerCliArgs(
   argv: readonly string[],
-  env: Record<string, string | undefined> = process.env
+  env?: Record<string, string | undefined>,
+  options?: ParseWorkerCliOptions
 ): ParsedWorkerCliResult {
   const agentArgs: string[] = [];
-  const raw: Record<string, unknown> = {
-    url: nonEmpty(env.PROJECTZ_URL),
-    project: nonEmpty(env.PROJECTZ_PROJECT),
-    token: nonEmpty(env.PROJECTZ_TOKEN),
-    devActorId: nonEmpty(env.PROJECTZ_DEV_ACTOR_ID),
-    clientId: nonEmpty(env.PROJECTZ_CLIENT_ID),
-    name: nonEmpty(env.PROJECTZ_WORKER_NAME) ?? nonEmpty(env.PROJECTZ_NAME),
-    hostname: nonEmpty(env.PROJECTZ_HOSTNAME),
-    lane: nonEmpty(env.PROJECTZ_LANE),
-    role: nonEmpty(env.PROJECTZ_ROLE) ?? nonEmpty(env.PROJECTZ_DEFAULT_ROLE),
-    reviewFocus: nonEmpty(env.PROJECTZ_REVIEW_FOCUS),
-    baseBranch: nonEmpty(env.PROJECTZ_BASE_BRANCH),
-    runtime: nonEmpty(env.PROJECTZ_RUNTIME),
-    agentBin: nonEmpty(env.PROJECTZ_AGENT_BIN),
+  const cli: ResolveProjectzConfigCliOverrides = {
     agentArgs,
-    customCmd: nonEmpty(env.PROJECTZ_CUSTOM_CMD),
-    model: nonEmpty(env.PROJECTZ_MODEL),
-    effort: nonEmpty(env.PROJECTZ_EFFORT),
-    skill: nonEmpty(env.PROJECTZ_SKILL),
-    skillPath: nonEmpty(env.PROJECTZ_SKILL_PATH),
-    mcpServer: nonEmpty(env.PROJECTZ_MCP_SERVER),
-    repoDir: nonEmpty(env.PROJECTZ_REPO_DIR),
-    worktreeDir: nonEmpty(env.PROJECTZ_WORKTREE_DIR),
-    claimMode: nonEmpty(env.PROJECTZ_CLAIM_MODE),
-    once: false,
-    dryRun: false,
-    help: false,
   };
-
-  const advisoryEnv = nonEmpty(env.PROJECTZ_REVIEW_ADVISORY);
-  if (advisoryEnv !== undefined) {
-    raw.isAdvisory = parseBooleanFlag(advisoryEnv, "PROJECTZ_REVIEW_ADVISORY");
-  }
-  if (env.PROJECTZ_CONCURRENCY !== undefined && env.PROJECTZ_CONCURRENCY.trim() !== "") {
-    raw.maxConcurrency = parseStrictInt(env.PROJECTZ_CONCURRENCY, "PROJECTZ_CONCURRENCY");
-  }
-  if (env.PROJECTZ_LEASE_TTL !== undefined && env.PROJECTZ_LEASE_TTL.trim() !== "") {
-    raw.leaseTtlSeconds = parseStrictInt(env.PROJECTZ_LEASE_TTL, "PROJECTZ_LEASE_TTL");
-  }
-  if (env.PROJECTZ_POLL_FALLBACK_MS !== undefined && env.PROJECTZ_POLL_FALLBACK_MS.trim() !== "") {
-    raw.pollFallbackMs = parseStrictInt(env.PROJECTZ_POLL_FALLBACK_MS, "PROJECTZ_POLL_FALLBACK_MS");
-  }
 
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
@@ -279,11 +257,11 @@ export function parseWorkerCliArgs(
       return { help: true, usage: formatUsage() };
     }
     if (token === "--once") {
-      raw.once = true;
+      cli.once = true;
       continue;
     }
     if (token === "--dry-run") {
-      raw.dryRun = true;
+      cli.dryRun = true;
       continue;
     }
 
@@ -309,105 +287,175 @@ export function parseWorkerCliArgs(
 
     switch (flag) {
       case "--url":
-        raw.url = readValue();
+        cli.url = readValue();
         break;
       case "--project":
-        raw.project = readValue();
+        cli.project = readValue();
+        break;
+      case "--slug":
+        cli.slug = readValue();
+        break;
+      case "--token-file":
+        cli.tokenFile = readValue();
+        break;
+      case "--config-dir":
+        cli.configDir = readValue();
+        break;
+      case "--actor":
+        cli.actor = readValue();
         break;
       case "--token":
-        raw.token = readValue();
+        cli.token = readValue();
         break;
       case "--dev-actor-id":
-        raw.devActorId = readValue();
+        cli.devActorId = readValue();
         break;
       case "--client-id":
-        raw.clientId = readValue();
+        cli.clientId = readValue();
         break;
       case "--name":
-        raw.name = readValue();
+        cli.name = readValue();
         break;
       case "--hostname":
-        raw.hostname = readValue();
+        cli.hostname = readValue();
         break;
       case "--lane":
-        raw.lane = readValue();
+        cli.lane = readValue();
         break;
       case "--role":
-        raw.role = readValue();
+        cli.role = readValue();
         break;
       case "--focus":
-        raw.reviewFocus = readValue();
+        cli.reviewFocus = readValue();
         break;
       case "--advisory":
-        raw.isAdvisory =
+        cli.isAdvisory =
           inlineValue !== undefined ? parseBooleanFlag(inlineValue, "--advisory") : true;
         break;
       case "--base-branch":
-        raw.baseBranch = readValue();
+        cli.baseBranch = readValue();
         break;
       case "--runtime":
-        raw.runtime = readValue();
+        cli.runtime = readValue();
         break;
       case "--agent-bin":
-        raw.agentBin = readValue();
+        cli.agentBin = readValue();
         break;
       case "--agent-arg":
         agentArgs.push(readValue());
         break;
       case "--custom-cmd":
-        raw.customCmd = readValue();
+        cli.customCmd = readValue();
         break;
       case "--model":
-        raw.model = readValue();
+        cli.model = readValue();
         break;
       case "--effort":
-        raw.effort = readValue();
+        cli.effort = readValue();
         break;
       case "--skill":
-        raw.skill = readValue();
+        cli.skill = readValue();
         break;
       case "--skill-path":
-        raw.skillPath = readValue();
+        cli.skillPath = readValue();
         break;
       case "--mcp-server":
-        raw.mcpServer = readValue();
+        cli.mcpServer = readValue();
         break;
       case "--repo-dir":
-        raw.repoDir = readValue();
+        cli.repoDir = readValue();
         break;
       case "--worktree-dir":
-        raw.worktreeDir = readValue();
+        cli.worktreeDir = readValue();
         break;
       case "--concurrency":
-        raw.maxConcurrency = parseStrictInt(readValue(), "--concurrency");
+        cli.maxConcurrency = parseStrictInt(readValue(), "--concurrency");
         break;
       case "--claim-mode":
-        raw.claimMode = readValue();
+        cli.claimMode = readValue();
         break;
       case "--lease-ttl":
-        raw.leaseTtlSeconds = parseStrictInt(readValue(), "--lease-ttl");
+        cli.leaseTtlSeconds = parseStrictInt(readValue(), "--lease-ttl");
         break;
       case "--poll-fallback-ms":
-        raw.pollFallbackMs = parseStrictInt(readValue(), "--poll-fallback-ms");
+        cli.pollFallbackMs = parseStrictInt(readValue(), "--poll-fallback-ms");
         break;
       default:
         throw new Error(`Unknown option: '${flag}'`);
     }
   }
 
+  const activeEnv = env ?? process.env;
+  const cwd = path.resolve(options?.cwd ?? process.cwd());
+  const useHostHomeFallback = env === undefined || env === process.env;
+
+  const resolved = resolveProjectzConfig({
+    cli: {
+      ...cli,
+      configDir: cli.configDir ?? options?.configDir,
+    },
+    env: activeEnv,
+    cwd,
+    useHostHomeFallback,
+  });
+
+  const raw: Record<string, unknown> = {
+    url: cli.url !== undefined && cli.url.trim() === "" ? cli.url : resolved.url,
+    project:
+      cli.project !== undefined && cli.project.trim() === "" ? cli.project : resolved.project,
+    token: resolved.token,
+    devActorId: resolved.devActorId,
+    clientId: resolved.clientId,
+    name: resolved.name,
+    hostname: resolved.hostname,
+    lane: resolved.lane,
+    role: resolved.role,
+    reviewFocus: resolved.reviewFocus,
+    isAdvisory: resolved.isAdvisory,
+    baseBranch: resolved.baseBranch,
+    runtime: resolved.runtime,
+    agentBin: resolved.agentBin,
+    agentArgs: resolved.agentArgs,
+    customCmd: resolved.customCmd,
+    model: resolved.model,
+    effort: resolved.effort,
+    skill: resolved.skill,
+    skillPath:
+      cli.skillPath !== undefined && cli.skillPath.trim() === ""
+        ? cli.skillPath
+        : resolved.skillPath,
+    mcpServer: resolved.mcpServer,
+    repoDir: resolved.repoDir,
+    worktreeDir: resolved.worktreeDir,
+    maxConcurrency: resolved.maxConcurrency,
+    claimMode: resolved.claimMode,
+    leaseTtlSeconds: resolved.leaseTtlSeconds,
+    pollFallbackMs: resolved.pollFallbackMs,
+    once: resolved.once,
+    dryRun: resolved.dryRun,
+    help: false,
+  };
+
   const parsed = WorkerClientConfigSchema.safeParse(raw);
   if (!parsed.success) {
     const details = parsed.error.issues
       .map((issue) => `${issue.path.join(".") || "config"}: ${issue.message}`)
       .join("; ");
-    throw new Error(`Invalid worker client configuration: ${details}`);
+    const missingUrlOrProject = parsed.error.issues.some(
+      (issue) => issue.path[0] === "url" || issue.path[0] === "project"
+    );
+    const hint = missingUrlOrProject
+      ? " (set via CLI flags, environment variables, .projectz.json, .agent/orchestrate.md, or ~/.config/projectz/)"
+      : "";
+    throw new Error(`Invalid worker client configuration: ${details}${hint}`);
   }
 
+  const detectEnv = useHostHomeFallback ? undefined : activeEnv;
   const config: WorkerClientConfig =
-    raw.skillPath === undefined
+    resolved.skillPath === undefined
       ? {
           ...parsed.data,
-          skillPath: detectSkillPath(parsed.data.repoDir, parsed.data.skill, { env }),
+          skillPath: detectSkillPath(parsed.data.repoDir, parsed.data.skill, { env: detectEnv }),
         }
       : parsed.data;
 

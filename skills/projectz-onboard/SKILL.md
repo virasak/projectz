@@ -26,6 +26,19 @@ Once installed on `PATH`, you can run `projectz-onboard <subcommand>` directly i
 skill_dir="$(cd "$(dirname "<path-to-this-skill>/SKILL.md")" && pwd)"
 ```
 
+### Automatic config resolution and `show-config`
+
+All `projectz-onboard` subcommands resolve configuration automatically in precedence order: CLI flags, `PROJECTZ_*` environment variables, explicit `--slug` or `--token-file`, matching entries under `projects` in `~/.config/projectz/config.json`, repository `.projectz.json` or `.agent/projectz.json`, repository `.agent/orchestrate.md`, top-level defaults in `~/.config/projectz/config.json`, and auto-matched `*-tokens.json` files under `--config-dir` (`PROJECTZ_CONFIG_DIR` or `~/.config/projectz`).
+
+Inspect resolved non-secret settings and discovered file paths at any time:
+
+```sh
+projectz-onboard show-config
+projectz-onboard show-config --json
+```
+
+**Security rule:** Never put plaintext `token` keys in repository `.projectz.json` or `.agent/projectz.json` files (top-level or under `worker` / `reviewer`). Helper commands and worker daemons reject repo configs that contain plaintext tokens. Keep all tokens under `~/.config/projectz/<slug>-tokens.json` or `~/.config/projectz/config.json`.
+
 ## Phase 1: Inspect the target repository
 
 Before mutating any control-plane state or writing repository files, inspect the target repository root and summarize your findings:
@@ -42,10 +55,12 @@ Wait for the user to confirm the proposed project metadata, lanes, and `trustBou
 
 ## Phase 2: Verify control plane, link project, and configure VCS
 
-1. Confirm the target `projectz` deployment (`PM_BASE_URL`, e.g. `https://projectz.virasak.com` or `http://localhost:8787`) is healthy and check whether `devMode` is enabled:
+1. Confirm the target `projectz` deployment (`PM_BASE_URL`, e.g. `https://projectz.virasak.com` or `http://localhost:8787`) is healthy and check whether `devMode` is enabled (`--url` is optional when resolved from repo or global config):
 
    ```sh
-   bash "$skill_dir/onboard-helper.sh" check --url "$PM_BASE_URL"
+   projectz-onboard check --url "$PM_BASE_URL"
+   # Or zero-argument inside an already-configured repository:
+   # projectz-onboard check
    ```
 
 2. **Attach or create the project:**
@@ -76,21 +91,29 @@ Wait for the user to confirm the proposed project metadata, lanes, and `trustBou
 
 **Security rule:** Never write plaintext tokens, `upload-screenshot.env`, or `mcp_config.json` secrets inside any git repository, and never print tokens to stdout/stderr. All secrets live under `~/.config/projectz/` (`0700` dir, `0600` files).
 
-- **Option A: Provision new scoped actors** (idempotent: existing actors in `~/.config/projectz/<slug>-tokens.json` are preserved; passing `--force` only re-provisions when those actor IDs do not already exist on the server, such as after a DB reset, or to overwrite `upload-screenshot.env`, because `POST /api/v1/actors` rejects existing actor IDs with HTTP `409` rather than rotating tokens):
+- **Option A: Provision new scoped actors** (idempotent: existing actors in `~/.config/projectz/<slug>-tokens.json` are preserved; passing `--force` only re-provisions when those actor IDs do not already exist on the server, such as after a DB reset, or to overwrite `upload-screenshot.env`, because `POST /api/v1/actors` rejects existing actor IDs with HTTP `409` rather than rotating tokens). When `--url`, `--project-id`, `--repo-id`, or `--slug` are omitted, `provision-actors` resolves them from repo/global config (deriving the default slug from `projectKey` or the repository directory name). When `PM_ADMIN_TOKEN` and `--admin-token-file` are omitted, it falls back to `~/.config/projectz/admin-token.json` only if its `baseUrl` matches the target URL (or is omitted):
 
   ```sh
+  # Zero-argument when repo config and ~/.config/projectz/admin-token.json are present:
+  projectz-onboard provision-actors
+
+  # Or pass explicit flags and PM_ADMIN_TOKEN:
   export PM_ADMIN_TOKEN="<admin-token>"
-  bash "$skill_dir/onboard-helper.sh" provision-actors \
+  projectz-onboard provision-actors \
     --url "$PM_BASE_URL" \
     --slug "$PROJECT_SLUG" \
     --project-id "$PROJECT_ID" \
     --repo-id "$REPO_ID"
   ```
 
-- **Option B: Wire pre-existing actor tokens** (reads `PROJECTZ_TRIAGE_TOKEN`, `PROJECTZ_BUILDER_TOKEN`, and `PROJECTZ_REVIEWER_TOKEN` from environment variables; never pass tokens as CLI flags):
+- **Option B: Wire pre-existing actor tokens** (reads `PROJECTZ_TRIAGE_TOKEN`, `PROJECTZ_BUILDER_TOKEN`, and `PROJECTZ_REVIEWER_TOKEN` from environment variables; never pass tokens as CLI flags; resolves `--url`, `--slug`, `--project-id`, and `--repo-id` from config when omitted):
 
   ```sh
-  bash "$skill_dir/onboard-helper.sh" wire-tokens \
+  # Zero-argument when repo/global config provides url, slug, and projectId:
+  projectz-onboard wire-tokens
+
+  # Or pass explicit overrides:
+  projectz-onboard wire-tokens \
     --url "$PM_BASE_URL" \
     --slug "$PROJECT_SLUG" \
     --project-id "$PROJECT_ID" \
@@ -114,18 +137,26 @@ Create or update both files in the target repository based on the confirmed Phas
 
 2. **`.agent/review-checklist.md`:** Tailor sections to the target repository covering architecture invariants, boundary validation and secret handling, actor separation, exact verification commands, documentation/skill sync rules, and UI screenshot requirements.
 
+3. **Optional `.projectz.json` or `.agent/projectz.json` and `~/.config/projectz/config.json`:**
+   - Optionally commit `.projectz.json` or `.agent/projectz.json` with non-secret project settings (`url`, `projectId`, `projectKey`, `repoId`, `slug`, `harness`, `serverPrefix`, `roles`, `actors`, and `worker` / `reviewer` daemon options such as `runtime`, `lane`, `baseBranch`, `worktreeDir`, `maxConcurrency`, `reviewFocus`, and `isAdvisory`). Never place plaintext `token` keys in `.projectz.json` or `.agent/projectz.json`.
+   - Optionally use `~/.config/projectz/config.json` for user-wide defaults (`url`, `runtime`, `harness`, `worktreeDir`) and per-repo overrides under `projects`.
+
 ## Phase 5: Configure agent harness and verify live `/mcp`
 
-1. **Link portable `projectz-*` skills** into the chosen harness directory (`antigravity`, `claude`, `codex`, or `all`):
+1. **Link portable `projectz-*` skills** into the chosen harness directory (`antigravity`, `claude`, `codex`, or `all`; `--harness` defaults to config or `all`):
 
    ```sh
-   bash "$skill_dir/onboard-helper.sh" link-skills --harness all
+   projectz-onboard link-skills
+   # Or target a specific harness:
+   # projectz-onboard link-skills --harness all
    ```
 
-2. **Configure per-role Streamable HTTP `/mcp` servers** so each role uses its own MCP server entry pointing to the same `${PM_BASE_URL}/mcp` URL with its distinct scoped Bearer token from `~/.config/projectz/<slug>-tokens.json` (never commit tokens into repo config, and never share one token across roles):
+2. **Configure per-role Streamable HTTP `/mcp` servers** so each role uses its own MCP server entry pointing to the same `${PM_BASE_URL}/mcp` URL with its distinct scoped Bearer token from `~/.config/projectz/<slug>-tokens.json` (never commit tokens into repo config, and never share one token across roles). `--harness` defaults to config or `all`, and `--slug` / `--token-file` are resolved from repo/global config when omitted:
 
    ```sh
-   bash "$skill_dir/onboard-helper.sh" configure-mcp --harness all --slug "$PROJECT_SLUG"
+   projectz-onboard configure-mcp
+   # Or pass explicit flags:
+   # projectz-onboard configure-mcp --harness all --slug "$PROJECT_SLUG"
    ```
 
    Pass `--harness antigravity`, `claude`, or `codex` to target a single harness, and optionally `--server-prefix "$PROJECT_SLUG"` when onboarding multiple separate control-plane instances on one machine (defaults to `projectz-triage`, `projectz-builder`, and `projectz-reviewer`, and removes any stale single-token `projectz` entry pointing at the same URL unless `--keep-legacy` is set).
@@ -185,10 +216,12 @@ Create or update both files in the target repository based on the confirmed Phas
      ```
    - **Pi and other MCP clients:** Configure three separate MCP server entries (`projectz-triage`, `projectz-builder`, `projectz-reviewer`) pointing at `<PM_BASE_URL>/mcp` using Streamable HTTP transport (`Accept: application/json, text/event-stream`, `MCP-Protocol-Version: 2025-03-26`) with each role's distinct `Authorization: Bearer <TOKEN>` from `~/.config/projectz/<slug>-tokens.json`, and load the `skills/projectz-*` skill directories.
 
-3. **Run the live multi-role `/mcp` smoke test** (verifies `/api/v1/me` role & scopes, distinct actor IDs, `initialize`, and role-appropriate `tools/call` across all configured role servers without printing secrets):
+3. **Run the live multi-role `/mcp` smoke test** (verifies `/api/v1/me` role & scopes, distinct actor IDs, `initialize`, and role-appropriate `tools/call` across all configured role servers without printing secrets; `--slug` and `--project-id` auto-resolve inside a configured repo):
 
    ```sh
-   bash "$skill_dir/onboard-helper.sh" smoke-mcp --slug "$PROJECT_SLUG" --project-id "$PROJECT_ID" --harness all
+   projectz-onboard smoke-mcp --harness all
+   # Or pass explicit overrides:
+   # projectz-onboard smoke-mcp --slug "$PROJECT_SLUG" --project-id "$PROJECT_ID" --harness all
    ```
 
    Omit `--harness` to verify the tokens in `~/.config/projectz/<slug>-tokens.json` directly, or pass `--harness antigravity|claude|codex` for a single harness. For local `DEV_BYPASS_AUTH=true` instances without token files, pass `--url "$PM_BASE_URL" --project-id "$PROJECT_ID" --dev-bypass`.

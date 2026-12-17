@@ -13,6 +13,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import http from "node:http";
+import type net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -36,6 +37,201 @@ const EXPECTED_SKILLS = [
 interface StaticServerHandle {
   baseUrl: string;
   close: () => Promise<void>;
+}
+
+interface MockWorkerControlPlaneHandle {
+  baseUrl: string;
+  projectRequests: Array<{ method: string; path: string; authorization: string | undefined }>;
+  wsUpgrades: Array<{
+    path: string;
+    role: string | null;
+    authorization: string | undefined;
+  }>;
+  close: () => Promise<void>;
+}
+
+function encodeWsTextFrame(text: string): Buffer {
+  const payload = Buffer.from(text, "utf8");
+  if (payload.length < 126) {
+    return Buffer.concat([Buffer.from([0x81, payload.length]), payload]);
+  }
+  if (payload.length <= 0xffff) {
+    const header = Buffer.alloc(4);
+    header[0] = 0x81;
+    header[1] = 126;
+    header.writeUInt16BE(payload.length, 2);
+    return Buffer.concat([header, payload]);
+  }
+  const header = Buffer.alloc(10);
+  header[0] = 0x81;
+  header[1] = 127;
+  header.writeBigUInt64BE(BigInt(payload.length), 2);
+  return Buffer.concat([header, payload]);
+}
+
+async function startMockWorkerControlPlane(options: {
+  projectId: string;
+  projectKey: string;
+  projectName: string;
+  builderActorId: string;
+  builderToken: string;
+  reviewerActorId: string;
+  reviewerToken: string;
+}): Promise<MockWorkerControlPlaneHandle> {
+  const projectRequests: MockWorkerControlPlaneHandle["projectRequests"] = [];
+  const wsUpgrades: MockWorkerControlPlaneHandle["wsUpgrades"] = [];
+  const activeSockets = new Set<net.Socket>();
+
+  const server = http.createServer((req, res) => {
+    const reqUrl = (req.url ?? "/").split("?")[0] ?? "/";
+    const method = req.method ?? "GET";
+
+    if (method === "GET" && reqUrl === "/api/v1/health") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, service: "agent-pm-control-plane" }));
+      return;
+    }
+
+    if (method === "GET" && reqUrl === "/api/v1/config") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ devMode: false }));
+      return;
+    }
+
+    if (method === "GET" && reqUrl === "/api/v1/projects") {
+      const authHeader = req.headers.authorization;
+      projectRequests.push({ method, path: reqUrl, authorization: authHeader });
+      const valid =
+        authHeader === `Bearer ${options.builderToken}` ||
+        authHeader === `Bearer ${options.reviewerToken}`;
+      if (!valid) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: { code: "UNAUTHORIZED", message: "Invalid token" } }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          projects: [
+            {
+              id: options.projectId,
+              key: options.projectKey,
+              name: options.projectName,
+            },
+          ],
+        })
+      );
+      return;
+    }
+
+    res.writeHead(404, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: { code: "NOT_FOUND", message: "Not found" } }));
+  });
+
+  server.on("upgrade", (req, socket) => {
+    const netSocket = socket as net.Socket;
+    activeSockets.add(netSocket);
+    netSocket.on("close", () => {
+      activeSockets.delete(netSocket);
+    });
+
+    const parsedUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    const expectedPath = `/ws/projects/${encodeURIComponent(options.projectId)}/worker`;
+    if (parsedUrl.pathname !== expectedPath) {
+      netSocket.write("HTTP/1.1 404 Not Found\r\n\r\n");
+      netSocket.destroy();
+      return;
+    }
+
+    const role = parsedUrl.searchParams.get("role");
+    const clientId = parsedUrl.searchParams.get("clientId") ?? "client-1";
+    const reviewFocus = parsedUrl.searchParams.get("reviewFocus");
+    const authHeader = req.headers.authorization;
+    wsUpgrades.push({ path: parsedUrl.pathname, role, authorization: authHeader });
+
+    const expectedToken = role === "reviewer" ? options.reviewerToken : options.builderToken;
+    if (authHeader !== `Bearer ${expectedToken}`) {
+      netSocket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+      netSocket.destroy();
+      return;
+    }
+
+    const wsKeyHeader = req.headers["sec-websocket-key"];
+    const wsKey = typeof wsKeyHeader === "string" ? wsKeyHeader : "";
+    const accept = createHash("sha1")
+      .update(`${wsKey}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest("base64");
+
+    netSocket.write(
+      [
+        "HTTP/1.1 101 Switching Protocols",
+        "Upgrade: websocket",
+        "Connection: Upgrade",
+        `Sec-WebSocket-Accept: ${accept}`,
+        "",
+        "",
+      ].join("\r\n")
+    );
+
+    const effectiveRole = role === "reviewer" ? "reviewer" : "builder";
+    const actorId = effectiveRole === "reviewer" ? options.reviewerActorId : options.builderActorId;
+    const registeredPayload = {
+      kind: "worker_registered",
+      projectId: options.projectId,
+      clientId,
+      actorId,
+      serverTime: new Date().toISOString(),
+      heartbeatIntervalMs: 30000,
+      heartbeatTimeoutMs: 90000,
+      role: effectiveRole,
+      reviewFocus: effectiveRole === "reviewer" ? (reviewFocus ?? "code") : null,
+      readyTickets: [],
+      reviewTickets: [],
+    };
+    netSocket.write(encodeWsTextFrame(JSON.stringify(registeredPayload)));
+
+    netSocket.on("data", (chunk: Buffer) => {
+      const firstByte = chunk[0];
+      if (firstByte !== undefined && (firstByte & 0x0f) === 0x08) {
+        netSocket.write(Buffer.from([0x88, 0x00]));
+        netSocket.end();
+      }
+    });
+  });
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const addr = server.address();
+  if (!addr || typeof addr === "string") {
+    throw new Error("Expected numeric listen port");
+  }
+
+  return {
+    baseUrl: `http://127.0.0.1:${addr.port}`,
+    projectRequests,
+    wsUpgrades,
+    close: async () => {
+      for (const s of activeSockets) {
+        s.destroy();
+      }
+      await new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+      });
+    },
+  };
+}
+
+function buildInstalledCliEnv(fakeHome: string, binDir: string): NodeJS.ProcessEnv {
+  const clean: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v !== undefined && !k.startsWith("PROJECTZ_") && k !== "PM_ADMIN_TOKEN") {
+      clean[k] = v;
+    }
+  }
+  clean.HOME = fakeHome;
+  clean.PATH = `${binDir}:${process.env.PATH ?? "/usr/bin:/bin"}`;
+  return clean;
 }
 
 async function startStaticDirServer(rootDir: string): Promise<StaticServerHandle> {
@@ -637,4 +833,149 @@ describe("projectz CLI packaging and GitHub Release installer", () => {
     );
     expect(repoCliVersion.stdout.trim()).toBe(`v${pkg.version}`);
   });
+
+  it("runs installed projectz-onboard, projectz-worker, and projectz-reviewer with zero config args from a nested repo subdir", async () => {
+    const sandbox = await mkdtemp(path.join(os.tmpdir(), "projectz-zero-arg-e2e-"));
+    cleanupDirs.push(sandbox);
+
+    const fakeHome = path.join(sandbox, "home");
+    const binDir = path.join(sandbox, "bin");
+    const installDir = path.join(sandbox, "share/projectz");
+    const targetRepo = path.join(sandbox, "target-repo");
+    const nestedSubDir = path.join(targetRepo, "sub/dir");
+    const configDir = path.join(fakeHome, ".config/projectz");
+
+    await mkdir(fakeHome, { recursive: true });
+    await mkdir(configDir, { recursive: true });
+    await mkdir(path.join(targetRepo, ".git"), { recursive: true });
+    await mkdir(path.join(targetRepo, ".agent"), { recursive: true });
+    await mkdir(nestedSubDir, { recursive: true });
+
+    const builderToken = "apm_e2e_builder_tok_123";
+    const reviewerToken = "apm_e2e_reviewer_tok_456";
+    const mockControlPlane = await startMockWorkerControlPlane({
+      projectId: "proj_e2e_1",
+      projectKey: "E2E",
+      projectName: "E2E Demo Project",
+      builderActorId: "e2e-builder",
+      builderToken,
+      reviewerActorId: "e2e-reviewer",
+      reviewerToken,
+    });
+    activeServers.push(mockControlPlane);
+
+    const releaseServer = await startStaticDirServer(releaseV1Dir);
+    activeServers.push(releaseServer);
+
+    const cliEnv = buildInstalledCliEnv(fakeHome, binDir);
+
+    const installRes = await runBashWithStdin(
+      installScriptContent,
+      [
+        "--version",
+        "v0.1.0-test.1",
+        "--base-url",
+        releaseServer.baseUrl,
+        "--bin-dir",
+        binDir,
+        "--install-dir",
+        installDir,
+        "--harness",
+        "none",
+      ],
+      { env: cliEnv, cwd: sandbox }
+    );
+    expect(installRes.code, installRes.stderr).toBe(0);
+
+    await writeFile(
+      path.join(targetRepo, ".agent/orchestrate.md"),
+      [
+        `- Projectz URL: \`${mockControlPlane.baseUrl}\``,
+        "- Projectz project ID: `proj_e2e_1`",
+        "- Projectz project key: `E2E`",
+        "- Projectz slug: `e2e-demo`",
+        "- Default branch: `main`",
+      ].join("\n"),
+      "utf8"
+    );
+
+    await writeFile(
+      path.join(configDir, "e2e-demo-tokens.json"),
+      JSON.stringify(
+        {
+          baseUrl: mockControlPlane.baseUrl,
+          projectId: "proj_e2e_1",
+          actors: {
+            "e2e-triage": { id: "e2e-triage", role: "triage_agent", token: "apm_e2e_triage_tok" },
+            "e2e-builder": { id: "e2e-builder", role: "builder_agent", token: builderToken },
+            "e2e-reviewer": { id: "e2e-reviewer", role: "reviewer_agent", token: reviewerToken },
+          },
+        },
+        null,
+        2
+      ),
+      { mode: 0o600 }
+    );
+
+    const showCfgRes = await execFileAsync(
+      path.join(binDir, "projectz-onboard"),
+      ["show-config", "--json"],
+      { cwd: nestedSubDir, env: cliEnv }
+    );
+    const parsedShowCfg = z
+      .object({
+        url: z.string(),
+        projectId: z.string(),
+        slug: z.string(),
+        repoDir: z.string(),
+        hasBuilderToken: z.boolean(),
+        hasReviewerToken: z.boolean(),
+      })
+      .parse(JSON.parse(showCfgRes.stdout));
+    expect(parsedShowCfg.url).toBe(mockControlPlane.baseUrl);
+    expect(parsedShowCfg.projectId).toBe("proj_e2e_1");
+    expect(parsedShowCfg.slug).toBe("e2e-demo");
+    expect(parsedShowCfg.repoDir).toBe(targetRepo);
+    expect(parsedShowCfg.hasBuilderToken).toBe(true);
+    expect(parsedShowCfg.hasReviewerToken).toBe(true);
+
+    const checkRes = await execFileAsync(path.join(binDir, "projectz-onboard"), ["check"], {
+      cwd: nestedSubDir,
+      env: cliEnv,
+    });
+    expect(checkRes.stdout.trim()).toBe("health=ok service=agent-pm-control-plane devMode=false");
+
+    const workerRes = await execFileAsync(
+      path.join(binDir, "projectz-worker"),
+      ["--dry-run", "--once", "--poll-fallback-ms", "0"],
+      { cwd: nestedSubDir, env: cliEnv }
+    );
+    expect(workerRes.stdout).toContain('"event":"worker_registered"');
+    expect(workerRes.stdout).toContain('"actorId":"e2e-builder"');
+
+    const reviewerRes = await execFileAsync(
+      path.join(binDir, "projectz-reviewer"),
+      ["--dry-run", "--once", "--poll-fallback-ms", "0"],
+      { cwd: nestedSubDir, env: cliEnv }
+    );
+    expect(reviewerRes.stdout).toContain('"event":"worker_registered"');
+    expect(reviewerRes.stdout).toContain('"actorId":"e2e-reviewer"');
+
+    expect(mockControlPlane.projectRequests).toEqual([
+      { method: "GET", path: "/api/v1/projects", authorization: `Bearer ${builderToken}` },
+      { method: "GET", path: "/api/v1/projects", authorization: `Bearer ${reviewerToken}` },
+    ]);
+    expect(mockControlPlane.wsUpgrades).toEqual([
+      {
+        path: "/ws/projects/proj_e2e_1/worker",
+        role: "builder",
+        authorization: `Bearer ${builderToken}`,
+      },
+      {
+        path: "/ws/projects/proj_e2e_1/worker",
+        role: "reviewer",
+        authorization: `Bearer ${reviewerToken}`,
+      },
+    ]);
+  }, 60_000);
 });

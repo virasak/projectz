@@ -12,10 +12,19 @@ Include a screenshot in every PR or MR that changes rendered UI. Upload only syn
 
 ## Configuration
 
-Set these environment variables (or place them in `~/.config/projectz/upload-screenshot.env` as `KEY=VALUE` lines):
+When run inside an onboarded checkout, [`upload-screenshot.sh`](upload-screenshot.sh) resolves `PROJECTZ_URL` and a `builder_agent` token automatically without extra environment setup. It reads repository configuration (`.projectz.json`, `.agent/projectz.json`, and `.agent/orchestrate.md` walked up from `PROJECTZ_REPO_DIR` or the working directory), `~/.config/projectz/config.json`, and the matched `*-tokens.json` file under `~/.config/projectz` (`PROJECTZ_CONFIG_DIR`), falling back to `<config-dir>/upload-screenshot.env`.
 
-- `PROJECTZ_URL` (for example `https://projectz.virasak.com` or `http://localhost:8787`)
-- `PROJECTZ_TOKEN` (Bearer token for an actor with `tasks:write` scope; optional only when local `DEV_BYPASS_AUTH=true`)
+Resolution rules and optional overrides:
+
+- `PROJECTZ_URL`: Control plane base URL (environment override; otherwise resolved from project or global config, matched `*-tokens.json`, or `<config-dir>/upload-screenshot.env`).
+- `PROJECTZ_TOKEN`: Bearer token with `tasks:write` scope (optional when local `DEV_BYPASS_AUTH=true`; otherwise selects the `builder_agent` token from the matched `*-tokens.json`, global config, or `upload-screenshot.env`).
+- `PROJECTZ_CONFIG_DIR`: Global config directory (default: `~/.config/projectz`).
+- `PROJECTZ_REPO_DIR`: Repository directory for project discovery (default: current working directory).
+- `PROJECTZ_SLUG`: Optional token profile slug (`<config-dir>/<slug>-tokens.json`).
+- `PROJECTZ_TOKEN_FILE`: Optional explicit `*-tokens.json` file path.
+- `PROJECTZ_ACTOR`: Optional builder actor ID override inside the matched token file.
+
+Fallback to `<config-dir>/upload-screenshot.env` is origin-isolated: if `PROJECTZ_URL` is already resolved from environment, repo config, or global config, a token in `upload-screenshot.env` is only used when its `PROJECTZ_URL` matches the resolved URL (or is unset).
 
 ## Usage
 

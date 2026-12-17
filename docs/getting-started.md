@@ -263,7 +263,15 @@ Instead of polling `/mcp` manually, you can run the standalone builder and revie
 
    Pass `--version <vX.Y.Z>`, `--harness <antigravity|claude|codex|all|none>`, `--bin-dir <dir>`, `--install-dir <dir>`, or `--uninstall` after `bash -s --` to customize installation.
 
-2. Start a builder daemon and a separate reviewer daemon against your server (`DEV_BYPASS_AUTH=true` accepts `--dev-actor-id`; production requires `--token`):
+2. Inside an onboarded repository (`.projectz.json`, `.agent/projectz.json`, or `.agent/orchestrate.md` paired with `~/.config/projectz/<slug>-tokens.json` or `~/.config/projectz/config.json`), start both daemons without connection flags:
+
+   ```bash
+   # Auto-resolves URL, project, and builder_agent / reviewer_agent tokens
+   projectz-worker
+   projectz-reviewer
+   ```
+
+   Pass explicit flags to override any resolved value or target a local `DEV_BYPASS_AUTH=true` instance (`--dev-actor-id` instead of `--token`):
 
    ```bash
    # Builder daemon using isolated per-ticket git worktrees
@@ -281,7 +289,7 @@ Instead of polling `/mcp` manually, you can run the standalone builder and revie
      --focus code
    ```
 
-   > **Contributor fallback (local repo checkout):** Run `npm run build:worker`, then launch via `npm run worker -- ...` and `npm run reviewer -- ...`.
+   > **Contributor fallback (local repo checkout):** Run `npm run build:worker`, then launch via `npm run worker` and `npm run reviewer` (with zero arguments inside an onboarded repo, or `-- ...` to pass flags).
 
 3. Use `--advisory` on a reviewer daemon for non-blocking checks (such as `security` or `docs` advisory runs), `--dry-run` to preview eligible items without claiming leases, `--once` to execute a single task and exit, and `--version` to print the installed release version. Live builder and reviewer status appears in the workspace header badge and **Telemetry** tab.
 
