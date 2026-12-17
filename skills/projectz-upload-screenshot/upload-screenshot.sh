@@ -19,30 +19,591 @@ Options:
   -h, --help    Show this help message and exit
 
 Environment:
-  PROJECTZ_URL     Base URL (required; loaded from ~/.config/projectz/upload-screenshot.env if unset)
-  PROJECTZ_TOKEN   Bearer token with tasks:write scope (optional when DEV_BYPASS_AUTH=true)
+  PROJECTZ_URL         Base URL (resolved from env > project/global config > <config-dir>/upload-screenshot.env)
+  PROJECTZ_TOKEN       Bearer token with tasks:write scope (optional when DEV_BYPASS_AUTH=true)
+  PROJECTZ_CONFIG_DIR  Config directory (default: ~/.config/projectz)
+  PROJECTZ_REPO_DIR    Repository directory for project discovery (default: pwd)
+  PROJECTZ_SLUG        Optional token profile slug (<config-dir>/<slug>-tokens.json)
+  PROJECTZ_TOKEN_FILE  Optional explicit token JSON file path
+  PROJECTZ_ACTOR       Optional builder actor ID override
 EOF
 }
 
+resolve_from_project_and_global_config() {
+  local default_config_dir="$1"
+  local resolved_vals
+  resolved_vals=$(
+    node -e '
+      const fs = require("fs");
+      const os = require("os");
+      const path = require("path");
+
+      const env = process.env;
+      const cwd = path.resolve(process.cwd());
+      const homeDir = (env.HOME && env.HOME.trim()) || os.homedir() || "";
+
+      function nonEmpty(value) {
+        if (typeof value !== "string") return undefined;
+        const trimmed = value.trim();
+        return trimmed.length > 0 ? trimmed : undefined;
+      }
+
+      function isPlainObject(value) {
+        return typeof value === "object" && value !== null && !Array.isArray(value);
+      }
+
+      function isExistingFile(filePath) {
+        try {
+          return fs.existsSync(filePath) && fs.statSync(filePath).isFile();
+        } catch {
+          return false;
+        }
+      }
+
+      function fail(message) {
+        console.error(`Error: ${message}`);
+        process.exit(1);
+      }
+
+      function readJsonFile(filePath, label) {
+        let content;
+        try {
+          content = fs.readFileSync(filePath, "utf8");
+        } catch (err) {
+          fail(`Failed to read ${label} ${filePath}: ${err.message}`);
+        }
+        try {
+          return JSON.parse(content);
+        } catch (err) {
+          fail(`Invalid JSON in ${filePath}: ${err.message}`);
+        }
+      }
+
+      function expandHomePath(rawPath) {
+        if (!homeDir) return rawPath;
+        if (rawPath === "~") return homeDir;
+        if (rawPath.startsWith("~/")) return path.join(homeDir, rawPath.slice(2));
+        return rawPath;
+      }
+
+      function resolvePathFromBase(rawPath, baseDir) {
+        return path.resolve(baseDir, expandHomePath(rawPath));
+      }
+
+      function tryRealpath(targetPath) {
+        try {
+          return fs.realpathSync(targetPath);
+        } catch {
+          return path.resolve(targetPath);
+        }
+      }
+
+      function normalizeUrl(raw) {
+        const cleaned = nonEmpty(raw);
+        if (!cleaned) return undefined;
+        const normalized = cleaned.replace(/\/+$/, "");
+        return /^https?:\/\/\S+$/i.test(normalized) ? normalized : undefined;
+      }
+
+      function pickFirst(...values) {
+        for (const v of values) {
+          if (v !== undefined) return v;
+        }
+        return undefined;
+      }
+
+      function findProjectFiles(startDir) {
+        let dir = path.resolve(startDir);
+        while (true) {
+          const dotProjectz = path.join(dir, ".projectz.json");
+          const agentProjectz = path.join(dir, ".agent", "projectz.json");
+          const orchestrate = path.join(dir, ".agent", "orchestrate.md");
+
+          const hasDot = isExistingFile(dotProjectz);
+          const hasAgent = isExistingFile(agentProjectz);
+          const hasOrch = isExistingFile(orchestrate);
+
+          if (hasDot || hasAgent || hasOrch) {
+            return {
+              projectRoot: dir,
+              projectJsonPath: hasDot ? dotProjectz : hasAgent ? agentProjectz : undefined,
+              orchestratePath: hasOrch ? orchestrate : undefined,
+            };
+          }
+          if (fs.existsSync(path.join(dir, ".git"))) {
+            return { gitRoot: dir };
+          }
+          const parent = path.dirname(dir);
+          if (parent === dir) return {};
+          dir = parent;
+        }
+      }
+
+      function cleanMarkdownValue(raw) {
+        let value = raw.trim();
+        if (value.startsWith("`") && value.endsWith("`") && value.length >= 2) {
+          value = value.slice(1, -1).trim();
+        }
+        if (!value || value.includes("<") || value.includes(">")) return undefined;
+        return value;
+      }
+
+      function parseOrchestrateMarkdown(content) {
+        const result = {};
+        let inFence = false;
+        for (const rawLine of content.split(/\r?\n/)) {
+          const trimmed = rawLine.trim();
+          if (trimmed.startsWith("```")) {
+            inFence = !inFence;
+            continue;
+          }
+          if (inFence || !trimmed.startsWith("-")) continue;
+          let m;
+          if ((m = /^-\s*Projectz\s+URL\s*:\s*(.+)$/i.exec(trimmed))) {
+            const val = cleanMarkdownValue(m[1]);
+            if (val && /^https?:\/\/\S+$/i.test(val)) result.url = val.replace(/\/+$/, "");
+          } else if ((m = /^-\s*Projectz\s+project\s+ID\s*:\s*(.+)$/i.exec(trimmed))) {
+            const val = cleanMarkdownValue(m[1]);
+            if (val) result.projectId = val;
+          } else if ((m = /^-\s*Projectz\s+project\s+key\s*:\s*(.+)$/i.exec(trimmed))) {
+            const val = cleanMarkdownValue(m[1]);
+            if (val) result.projectKey = val;
+          } else if ((m = /^-\s*Projectz\s+slug\s*:\s*(.+)$/i.exec(trimmed))) {
+            const val = cleanMarkdownValue(m[1]);
+            if (val && val !== "." && val !== ".." && /^[a-zA-Z0-9._-]+$/.test(val)) result.slug = val;
+          }
+        }
+        return result;
+      }
+
+      function assertNoRepoPlaintextToken(raw, filePath) {
+        if (!isPlainObject(raw)) return;
+        const hasTop = "token" in raw;
+        const hasWorker = isPlainObject(raw.worker) && "token" in raw.worker;
+        const hasReviewer = isPlainObject(raw.reviewer) && "token" in raw.reviewer;
+        if (hasTop || hasWorker || hasReviewer) {
+          fail(`Plaintext "token" is not allowed in repository config (${filePath}). Store tokens in ~/.config/projectz/<slug>-tokens.json or ~/.config/projectz/config.json instead.`);
+        }
+      }
+
+      function loadProjectFileConfig(filePath) {
+        const raw = readJsonFile(filePath, "repository config");
+        assertNoRepoPlaintextToken(raw, filePath);
+        if (!isPlainObject(raw)) fail(`Invalid repository config in ${filePath}: expected JSON object`);
+        return raw;
+      }
+
+      function loadGlobalFileConfig(configDir) {
+        const filePath = path.join(configDir, "config.json");
+        if (!isExistingFile(filePath)) return undefined;
+        const raw = readJsonFile(filePath, "global config");
+        if (!isPlainObject(raw)) fail(`Invalid global config in ${filePath}: expected JSON object`);
+        return raw;
+      }
+
+      function parseTokensObject(raw) {
+        if (!isPlainObject(raw)) return undefined;
+        const out = { actors: isPlainObject(raw.actors) ? raw.actors : {} };
+        const baseUrl = normalizeUrl(raw.baseUrl);
+        if (baseUrl) out.baseUrl = baseUrl;
+        const projectId = nonEmpty(raw.projectId);
+        if (projectId) out.projectId = projectId;
+        return out;
+      }
+
+      function loadTokensFile(filePath, slug) {
+        const raw = readJsonFile(filePath, "tokens file");
+        const data = parseTokensObject(raw);
+        if (!data) fail(`Invalid tokens file ${filePath}`);
+        return { slug, filePath, data };
+      }
+
+      function listTokenProfiles(configDir) {
+        if (!configDir || !fs.existsSync(configDir)) return [];
+        let entries;
+        try {
+          entries = fs.readdirSync(configDir);
+        } catch {
+          return [];
+        }
+        const profiles = [];
+        for (const fileName of entries.filter((n) => n.endsWith("-tokens.json")).sort()) {
+          const slug = fileName.slice(0, -"-tokens.json".length);
+          if (slug === "." || slug === ".." || !/^[a-zA-Z0-9._-]+$/.test(slug)) continue;
+          const filePath = path.join(configDir, fileName);
+          if (!isExistingFile(filePath)) continue;
+          try {
+            const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
+            const data = parseTokensObject(raw);
+            if (data) profiles.push({ slug, filePath, data });
+          } catch {}
+        }
+        return profiles;
+      }
+
+      function looksLikePathKey(key) {
+        return key === "~" || key.startsWith("~/") || key.startsWith("/") || key.startsWith("./") || key.startsWith("../") || key.includes(path.sep);
+      }
+
+      function matchGlobalProjectEntry(globalConfig, criteria, configDir) {
+        const projects = globalConfig && isPlainObject(globalConfig.projects) ? globalConfig.projects : undefined;
+        if (!projects || !configDir) return undefined;
+
+        const normalizedRepoPaths = new Set();
+        for (const repoPath of criteria.repoPaths) {
+          normalizedRepoPaths.add(path.resolve(repoPath));
+          normalizedRepoPaths.add(tryRealpath(repoPath));
+        }
+
+        const entries = Object.entries(projects).filter(([, e]) => isPlainObject(e));
+        for (const [key, entry] of entries) {
+          if (!looksLikePathKey(key)) continue;
+          const resolvedKey = resolvePathFromBase(key, configDir);
+          if (normalizedRepoPaths.has(resolvedKey) || normalizedRepoPaths.has(tryRealpath(resolvedKey))) {
+            return { key, entry };
+          }
+        }
+
+        const keyCandidates = [criteria.projectId, criteria.projectKey, criteria.project, criteria.slug].filter((v) => v !== undefined);
+        for (const candidateKey of keyCandidates) {
+          if (isPlainObject(projects[candidateKey])) return { key: candidateKey, entry: projects[candidateKey] };
+        }
+
+        for (const [key, entry] of entries) {
+          if (criteria.projectId !== undefined && nonEmpty(entry.projectId) === criteria.projectId) return { key, entry };
+        }
+        for (const [key, entry] of entries) {
+          if (criteria.projectKey !== undefined && nonEmpty(entry.projectKey) === criteria.projectKey) return { key, entry };
+        }
+        for (const [key, entry] of entries) {
+          if (criteria.project !== undefined && nonEmpty(entry.project) === criteria.project) return { key, entry };
+        }
+        for (const [key, entry] of entries) {
+          if (criteria.slug !== undefined && nonEmpty(entry.slug) === criteria.slug) return { key, entry };
+        }
+        return undefined;
+      }
+
+      function autoDiscoverTokenProfile(configDir, knownUrl, targetProjectId) {
+        if (!configDir) return undefined;
+        const candidates = listTokenProfiles(configDir);
+        if (candidates.length === 0) return undefined;
+
+        const compatible = candidates.filter(
+          (c) => knownUrl === undefined || c.data.baseUrl === undefined || c.data.baseUrl === knownUrl
+        );
+
+        if (targetProjectId !== undefined) {
+          const byProject = compatible.filter((c) => c.data.projectId === targetProjectId);
+          if (byProject.length === 1) return byProject[0];
+          if (byProject.length > 1) {
+            fail(`Multiple token files in ${configDir} match projectId "${targetProjectId}". Set PROJECTZ_SLUG or configure slug.`);
+          }
+        }
+        if (knownUrl !== undefined) {
+          const byUrl = compatible.filter((c) => c.data.baseUrl === knownUrl);
+          if (byUrl.length === 1) return byUrl[0];
+          if (byUrl.length > 1) {
+            fail(`Multiple token files in ${configDir} match URL "${knownUrl}". Set PROJECTZ_SLUG or configure slug.`);
+          }
+        }
+        if (knownUrl === undefined && targetProjectId === undefined && compatible.length === 1) {
+          return compatible[0];
+        }
+        return undefined;
+      }
+
+      function resolveTokenFileForSlug(slug, configDir, required) {
+        if (!configDir) return undefined;
+        const expectedPath = path.join(configDir, `${slug}-tokens.json`);
+        if (!isExistingFile(expectedPath)) {
+          if (required) fail(`Token file not found for slug "${slug}": ${expectedPath}`);
+          return undefined;
+        }
+        return loadTokensFile(expectedPath, slug);
+      }
+
+      function resolveExplicitTokenFile(filePath) {
+        if (!isExistingFile(filePath)) fail(`Token file not found: ${filePath}`);
+        const baseName = path.basename(filePath);
+        const slugCandidate = baseName.endsWith("-tokens.json") ? baseName.slice(0, -"-tokens.json".length) : undefined;
+        const validSlug = slugCandidate && slugCandidate !== "." && slugCandidate !== ".." && /^[a-zA-Z0-9._-]+$/.test(slugCandidate)
+          ? slugCandidate
+          : undefined;
+        return loadTokensFile(filePath, validSlug);
+      }
+
+      function selectBuilderToken(profile, preferredActorId) {
+        const actors = profile.data.actors || {};
+        if (preferredActorId !== undefined) {
+          const entry = actors[preferredActorId];
+          const tok = isPlainObject(entry) ? nonEmpty(entry.token) : undefined;
+          if (!entry || !tok) {
+            fail(`Actor "${preferredActorId}" with a valid token was not found in ${profile.filePath}`);
+          }
+          if (entry.role !== undefined && entry.role !== "builder_agent") {
+            fail(`Actor "${preferredActorId}" in ${profile.filePath} has role "${entry.role}", expected "builder_agent"`);
+          }
+          return tok;
+        }
+        if (profile.slug !== undefined) {
+          const conv = actors[`${profile.slug}-builder`];
+          const convTok = isPlainObject(conv) ? nonEmpty(conv.token) : undefined;
+          if (conv && convTok && (conv.role === undefined || conv.role === "builder_agent")) {
+            return convTok;
+          }
+        }
+        const matches = [];
+        for (const [aid, entry] of Object.entries(actors)) {
+          const tok = isPlainObject(entry) ? nonEmpty(entry.token) : undefined;
+          if (isPlainObject(entry) && entry.role === "builder_agent" && tok !== undefined) {
+            matches.push({ aid, tok });
+          }
+        }
+        if (matches.length === 1) return matches[0].tok;
+        if (matches.length > 1) {
+          fail(`Multiple builder_agent actors found in ${profile.filePath} (${matches.map((m) => m.aid).join(", ")}). Set PROJECTZ_ACTOR or configure actors.builder.`);
+        }
+        return undefined;
+      }
+
+      const rawConfigDir = nonEmpty(env.PROJECTZ_CONFIG_DIR);
+      const configDir = rawConfigDir
+        ? resolvePathFromBase(rawConfigDir, cwd)
+        : (homeDir ? path.join(homeDir, ".config", "projectz") : "");
+
+      const explicitRepoDir = nonEmpty(env.PROJECTZ_REPO_DIR);
+      const startDir = explicitRepoDir ? resolvePathFromBase(explicitRepoDir, cwd) : cwd;
+      const projectFiles = findProjectFiles(startDir);
+      const repoDir = explicitRepoDir ? startDir : (projectFiles.projectRoot || projectFiles.gitRoot || startDir);
+
+      const projectConfig = projectFiles.projectJsonPath ? loadProjectFileConfig(projectFiles.projectJsonPath) : undefined;
+      const orchestrate = projectFiles.orchestratePath ? parseOrchestrateMarkdown(fs.readFileSync(projectFiles.orchestratePath, "utf8")) : undefined;
+      const globalConfig = configDir ? loadGlobalFileConfig(configDir) : undefined;
+
+      const envUrl = normalizeUrl(env.PROJECTZ_URL);
+      const envToken = nonEmpty(env.PROJECTZ_TOKEN);
+      const envTokenFile = nonEmpty(env.PROJECTZ_TOKEN_FILE);
+      const envSlug = nonEmpty(env.PROJECTZ_SLUG);
+      const envProject = nonEmpty(env.PROJECTZ_PROJECT);
+
+      let preliminaryTokenProfile;
+      if (envTokenFile !== undefined) {
+        preliminaryTokenProfile = resolveExplicitTokenFile(resolvePathFromBase(envTokenFile, cwd));
+      } else {
+        const prelimSlug = pickFirst(envSlug, projectConfig && nonEmpty(projectConfig.slug), orchestrate && orchestrate.slug);
+        if (prelimSlug && configDir) {
+          const cand = path.join(configDir, `${prelimSlug}-tokens.json`);
+          if (isExistingFile(cand)) preliminaryTokenProfile = loadTokensFile(cand, prelimSlug);
+        }
+      }
+
+      const matchedGlobal = matchGlobalProjectEntry(
+        globalConfig,
+        {
+          repoPaths: [repoDir, projectFiles.projectRoot, projectFiles.gitRoot].filter((p) => p !== undefined),
+          projectId: pickFirst(
+            preliminaryTokenProfile && preliminaryTokenProfile.data.projectId,
+            projectConfig && nonEmpty(projectConfig.projectId),
+            orchestrate && orchestrate.projectId
+          ),
+          projectKey: pickFirst(projectConfig && nonEmpty(projectConfig.projectKey), orchestrate && orchestrate.projectKey),
+          project: pickFirst(envProject, projectConfig && nonEmpty(projectConfig.project)),
+          slug: pickFirst(envSlug, projectConfig && nonEmpty(projectConfig.slug), orchestrate && orchestrate.slug),
+        },
+        configDir
+      );
+      const globalProject = matchedGlobal ? matchedGlobal.entry : undefined;
+
+      const knownUrlForDiscovery = pickFirst(
+        envUrl,
+        globalProject && normalizeUrl(globalProject.url),
+        projectConfig && normalizeUrl(projectConfig.url),
+        orchestrate && orchestrate.url,
+        globalConfig && normalizeUrl(globalConfig.url)
+      );
+
+      const repoProjectIdCandidates = new Set([
+        globalProject && nonEmpty(globalProject.projectId),
+        globalProject && nonEmpty(globalProject.projectKey),
+        globalProject && nonEmpty(globalProject.project),
+        projectConfig && nonEmpty(projectConfig.projectId),
+        projectConfig && nonEmpty(projectConfig.projectKey),
+        projectConfig && nonEmpty(projectConfig.project),
+        orchestrate && orchestrate.projectId,
+        orchestrate && orchestrate.projectKey,
+      ].filter((v) => v !== undefined));
+
+      const targetProjectIdForDiscovery = pickFirst(
+        envProject !== undefined && !repoProjectIdCandidates.has(envProject) ? envProject : undefined,
+        globalProject && nonEmpty(globalProject.projectId),
+        projectConfig && nonEmpty(projectConfig.projectId),
+        orchestrate && orchestrate.projectId,
+        globalConfig && nonEmpty(globalConfig.projectId),
+        envProject
+      );
+
+      let tokenProfile;
+      let tokenSourceLayer = "auto";
+      if (envTokenFile !== undefined) {
+        tokenProfile = resolveExplicitTokenFile(resolvePathFromBase(envTokenFile, cwd));
+        tokenSourceLayer = "cli_env";
+      } else if (envSlug !== undefined) {
+        tokenProfile = resolveTokenFileForSlug(envSlug, configDir, envToken === undefined);
+        tokenSourceLayer = "cli_env";
+      } else if (globalProject && nonEmpty(globalProject.tokenFile) && configDir) {
+        tokenProfile = resolveExplicitTokenFile(resolvePathFromBase(nonEmpty(globalProject.tokenFile), configDir));
+        tokenSourceLayer = "global_project";
+      } else if (globalProject && nonEmpty(globalProject.slug)) {
+        tokenProfile = resolveTokenFileForSlug(nonEmpty(globalProject.slug), configDir, false);
+        tokenSourceLayer = "global_project";
+      } else if (projectConfig && nonEmpty(projectConfig.tokenFile) && projectFiles.projectRoot) {
+        tokenProfile = resolveExplicitTokenFile(resolvePathFromBase(nonEmpty(projectConfig.tokenFile), projectFiles.projectRoot));
+        tokenSourceLayer = "project_json";
+      } else if (projectConfig && nonEmpty(projectConfig.slug)) {
+        tokenProfile = resolveTokenFileForSlug(nonEmpty(projectConfig.slug), configDir, false);
+        tokenSourceLayer = "project_json";
+      } else if (orchestrate && orchestrate.slug) {
+        tokenProfile = resolveTokenFileForSlug(orchestrate.slug, configDir, false);
+        tokenSourceLayer = "orchestrate";
+      } else if (globalConfig && nonEmpty(globalConfig.tokenFile) && configDir) {
+        tokenProfile = resolveExplicitTokenFile(resolvePathFromBase(nonEmpty(globalConfig.tokenFile), configDir));
+        tokenSourceLayer = "global_defaults";
+      } else if (globalConfig && nonEmpty(globalConfig.slug)) {
+        tokenProfile = resolveTokenFileForSlug(nonEmpty(globalConfig.slug), configDir, false);
+        tokenSourceLayer = "global_defaults";
+      } else {
+        tokenProfile = autoDiscoverTokenProfile(configDir, knownUrlForDiscovery, targetProjectIdForDiscovery);
+        tokenSourceLayer = "auto";
+      }
+
+      const envTokenUrl = tokenSourceLayer === "cli_env" && tokenProfile ? tokenProfile.data.baseUrl : undefined;
+      const globalProjectTokenUrl = tokenSourceLayer === "global_project" && tokenProfile ? tokenProfile.data.baseUrl : undefined;
+      const projectTokenUrl = (tokenSourceLayer === "project_json" || tokenSourceLayer === "orchestrate") && tokenProfile
+        ? tokenProfile.data.baseUrl
+        : undefined;
+      const fallbackTokenUrl = (tokenSourceLayer === "global_defaults" || tokenSourceLayer === "auto") && tokenProfile
+        ? tokenProfile.data.baseUrl
+        : undefined;
+
+      const resolvedUrl = pickFirst(
+        envUrl,
+        envTokenUrl,
+        globalProject && normalizeUrl(globalProject.url),
+        globalProjectTokenUrl,
+        projectConfig && normalizeUrl(projectConfig.url),
+        orchestrate && orchestrate.url,
+        projectTokenUrl,
+        globalConfig && normalizeUrl(globalConfig.url),
+        fallbackTokenUrl
+      );
+
+      const tokenMatchesOrigin = tokenProfile !== undefined && (
+        resolvedUrl === undefined ||
+        tokenProfile.data.baseUrl === undefined ||
+        tokenProfile.data.baseUrl === resolvedUrl
+      );
+
+      const preferredActor = pickFirst(
+        nonEmpty(env.PROJECTZ_ACTOR),
+        globalProject && isPlainObject(globalProject.actors) ? nonEmpty(globalProject.actors.builder) : undefined,
+        globalProject && isPlainObject(globalProject.worker) ? nonEmpty(globalProject.worker.actor) : undefined,
+        globalProject && nonEmpty(globalProject.actor),
+        projectConfig && isPlainObject(projectConfig.actors) ? nonEmpty(projectConfig.actors.builder) : undefined,
+        projectConfig && isPlainObject(projectConfig.worker) ? nonEmpty(projectConfig.worker.actor) : undefined,
+        projectConfig && nonEmpty(projectConfig.actor),
+        globalConfig && isPlainObject(globalConfig.actors) ? nonEmpty(globalConfig.actors.builder) : undefined,
+        globalConfig && isPlainObject(globalConfig.worker) ? nonEmpty(globalConfig.worker.actor) : undefined,
+        globalConfig && nonEmpty(globalConfig.actor)
+      );
+
+      let resolvedToken;
+      if (envToken === undefined) {
+        if (tokenMatchesOrigin && tokenProfile !== undefined) {
+          resolvedToken = selectBuilderToken(tokenProfile, preferredActor);
+        }
+        if (resolvedToken === undefined && globalProject) {
+          const gpUrl = normalizeUrl(globalProject.url);
+          if (gpUrl === undefined || resolvedUrl === undefined || gpUrl === resolvedUrl) {
+            resolvedToken = pickFirst(
+              isPlainObject(globalProject.worker) ? nonEmpty(globalProject.worker.token) : undefined,
+              nonEmpty(globalProject.token)
+            );
+          }
+        }
+        if (resolvedToken === undefined && globalConfig) {
+          const gcUrl = normalizeUrl(globalConfig.url);
+          if (gcUrl === undefined || resolvedUrl === undefined || gcUrl === resolvedUrl) {
+            resolvedToken = pickFirst(
+              isPlainObject(globalConfig.worker) ? nonEmpty(globalConfig.worker.token) : undefined,
+              nonEmpty(globalConfig.token)
+            );
+          }
+        }
+      }
+
+      const outConfigDir = configDir || "";
+      const outUrl = resolvedUrl || "";
+      const outToken = resolvedToken || "";
+      if (/[\x1f\r\n]/.test(outConfigDir) || /[\x1f\r\n]/.test(outUrl) || /[\x1f\r\n]/.test(outToken)) {
+        fail("Resolved upload config contains invalid control characters");
+      }
+      process.stdout.write(`${outConfigDir}\x1f${outUrl}\x1f${outToken}\x1fEND\n`);
+    '
+  )
+
+  local res_config_dir="" res_url="" res_token="" _end=""
+  IFS=$'\x1f' read -r res_config_dir res_url res_token _end <<< "$resolved_vals"
+
+  if [[ -n "$res_config_dir" ]]; then
+    RESOLVED_CONFIG_DIR="$res_config_dir"
+  else
+    RESOLVED_CONFIG_DIR="$default_config_dir"
+  fi
+  if [[ -z "${PROJECTZ_URL:-}" && -n "$res_url" ]]; then
+    PROJECTZ_URL="$res_url"
+  fi
+  if [[ -z "${PROJECTZ_TOKEN:-}" && -n "$res_token" ]]; then
+    PROJECTZ_TOKEN="$res_token"
+  fi
+}
+
 load_env_file() {
-  local env_file="${HOME}/.config/projectz/upload-screenshot.env"
+  local config_dir="$1"
+  local env_file="${config_dir}/upload-screenshot.env"
   [[ -f "$env_file" ]] || return 0
 
-  local url_was_set="${PROJECTZ_URL+x}"
   local saved_url="${PROJECTZ_URL-}"
-  local token_was_set="${PROJECTZ_TOKEN+x}"
   local saved_token="${PROJECTZ_TOKEN-}"
 
-  set -a
-  # shellcheck disable=SC1090
-  source "$env_file"
-  set +a
+  local env_vals
+  env_vals=$(
+    set -e
+    unset PROJECTZ_URL PROJECTZ_TOKEN
+    set -a
+    # shellcheck disable=SC1090
+    source "$env_file"
+    set +a
+    printf '%s\x1f%s\x1fEND\n' "${PROJECTZ_URL-}" "${PROJECTZ_TOKEN-}"
+  )
 
-  if [[ -n "$url_was_set" ]]; then
+  local file_url="" file_token="" _end=""
+  IFS=$'\x1f' read -r file_url file_token _end <<< "$env_vals"
+
+  if [[ -n "$saved_url" ]]; then
     PROJECTZ_URL="$saved_url"
-  fi
-  if [[ -n "$token_was_set" ]]; then
-    PROJECTZ_TOKEN="$saved_token"
+    if [[ -z "$saved_token" && -n "$file_token" ]]; then
+      if [[ -z "$file_url" || "${file_url%/}" == "${saved_url%/}" ]]; then
+        PROJECTZ_TOKEN="$file_token"
+      fi
+    fi
+  else
+    if [[ -n "$file_url" ]]; then
+      PROJECTZ_URL="$file_url"
+    fi
+    if [[ -z "$saved_token" && -n "$file_token" ]]; then
+      PROJECTZ_TOKEN="$file_token"
+    fi
   fi
 }
 
@@ -244,12 +805,22 @@ main() {
     exit 1
   fi
 
-  load_env_file
+  local config_dir="${PROJECTZ_CONFIG_DIR:-${HOME}/.config/projectz}"
+  RESOLVED_CONFIG_DIR="$config_dir"
+
+  if [[ -z "${PROJECTZ_URL:-}" || -z "${PROJECTZ_TOKEN:-}" ]] && command -v node >/dev/null 2>&1; then
+    resolve_from_project_and_global_config "$config_dir"
+    config_dir="$RESOLVED_CONFIG_DIR"
+  fi
+
+  if [[ -z "${PROJECTZ_URL:-}" || -z "${PROJECTZ_TOKEN:-}" ]]; then
+    load_env_file "$config_dir"
+  fi
 
   if [[ "$mode" == "single" ]]; then
     validate_file "$image_file"
     if [[ -z "${PROJECTZ_URL:-}" ]]; then
-      echo "Error: PROJECTZ_URL is required (export PROJECTZ_URL or set it in ~/.config/projectz/upload-screenshot.env)" >&2
+      echo "Error: PROJECTZ_URL is required (export PROJECTZ_URL, configure project/global config, or set it in ${config_dir}/upload-screenshot.env)" >&2
       exit 1
     fi
     upload_one "$work_item_id" "$image_file" "$label" "single"
@@ -266,7 +837,7 @@ main() {
     fi
 
     if [[ -z "${PROJECTZ_URL:-}" ]]; then
-      echo "Error: PROJECTZ_URL is required (export PROJECTZ_URL or set it in ~/.config/projectz/upload-screenshot.env)" >&2
+      echo "Error: PROJECTZ_URL is required (export PROJECTZ_URL, configure project/global config, or set it in ${config_dir}/upload-screenshot.env)" >&2
       exit 1
     fi
 

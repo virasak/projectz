@@ -311,9 +311,18 @@ describe("worker-client config", () => {
     }
   });
 
-  it("rejects missing required flags, invalid bounds, and custom runtime without --custom-cmd", () => {
-    expect(() => parseWorkerCliArgs(["--project", "PROJ"], {})).toThrow(/url/i);
-    expect(() => parseWorkerCliArgs(["--url", "https://example.com"], {})).toThrow(/project/i);
+  it("rejects missing required flags, invalid bounds, and custom runtime without --custom-cmd", async () => {
+    const emptyCwd = await mkdtemp(path.join(os.tmpdir(), "projectz-empty-cwd-"));
+    try {
+      expect(() => parseWorkerCliArgs(["--project", "PROJ"], {}, { cwd: emptyCwd })).toThrow(
+        /url/i
+      );
+      expect(() =>
+        parseWorkerCliArgs(["--url", "https://example.com"], {}, { cwd: emptyCwd })
+      ).toThrow(/project/i);
+    } finally {
+      await rm(emptyCwd, { recursive: true, force: true });
+    }
     expect(() =>
       parseWorkerCliArgs(
         ["--url", "https://example.com", "--project", "PROJ", "--runtime", "custom"],

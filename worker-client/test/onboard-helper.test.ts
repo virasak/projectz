@@ -1,11 +1,12 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { lstat, mkdtemp, readFile, readlink, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readlink, rm, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 
 const execFileAsync = promisify(execFile);
 
@@ -255,7 +256,8 @@ async function startMockControlPlane(options?: {
 
 async function runHelper(
   args: string[],
-  envOverrides: Record<string, string | undefined>
+  envOverrides: Record<string, string | undefined>,
+  options?: { cwd?: string }
 ): Promise<{ stdout: string; stderr: string }> {
   const cleanEnv: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
@@ -270,15 +272,16 @@ async function runHelper(
       cleanEnv[k] = v;
     }
   }
-  return execFileAsync("bash", [HELPER_PATH, ...args], { env: cleanEnv });
+  return execFileAsync("bash", [HELPER_PATH, ...args], { env: cleanEnv, cwd: options?.cwd });
 }
 
 async function runHelperExpectFail(
   args: string[],
-  envOverrides: Record<string, string | undefined>
+  envOverrides: Record<string, string | undefined>,
+  options?: { cwd?: string }
 ): Promise<{ stderr: string; stdout: string }> {
   try {
-    const res = await runHelper(args, envOverrides);
+    const res = await runHelper(args, envOverrides, options);
     throw new Error(`Expected command to fail, succeeded with: ${res.stdout}`);
   } catch (err) {
     const execErr = err as { stdout?: string; stderr?: string; code?: number };
@@ -391,23 +394,19 @@ describe("onboard-helper.sh", () => {
     );
 
     const rerunProv = await runHelper(
-      [
-        "provision-actors",
-        "--url",
-        server.baseUrl,
-        "--slug",
-        "demo-app",
-        "--project-id",
-        "proj_1",
-      ],
+      ["provision-actors", "--url", server.baseUrl, "--slug", "demo-app", "--project-id", "proj_1"],
       {
         ...sandbox.env,
         PM_ADMIN_TOKEN: "apm_admin_secret_token_001",
       }
     );
     expect(rerunProv.stdout).toContain("actor=demo-app-triage role=triage_agent status=preserved");
-    expect(rerunProv.stdout).toContain("actor=demo-app-builder role=builder_agent status=preserved");
-    expect(rerunProv.stdout).toContain("actor=demo-app-reviewer role=reviewer_agent status=preserved");
+    expect(rerunProv.stdout).toContain(
+      "actor=demo-app-builder role=builder_agent status=preserved"
+    );
+    expect(rerunProv.stdout).toContain(
+      "actor=demo-app-reviewer role=reviewer_agent status=preserved"
+    );
 
     const linkRes = await runHelper(["link-skills", "--harness", "all"], sandbox.env);
     expect(linkRes.stdout).toContain("status=created");
@@ -604,7 +603,9 @@ describe("onboard-helper.sh", () => {
       ["smoke-mcp", "--slug", "demo-app", "--project-id", "proj_1"],
       sandbox.env
     );
-    expect(tokenSmoke.stdout).toContain("actor=demo-app-triage role=triage_agent tool=list_ready_tasks");
+    expect(tokenSmoke.stdout).toContain(
+      "actor=demo-app-triage role=triage_agent tool=list_ready_tasks"
+    );
     expect(tokenSmoke.stdout).toContain(
       "actor=demo-app-builder role=builder_agent tool=list_ready_tasks"
     );
@@ -618,15 +619,9 @@ describe("onboard-helper.sh", () => {
       ["smoke-mcp", "--slug", "demo-app", "--project-id", "proj_1", "--harness", "all"],
       sandbox.env
     );
-    expect(harnessSmoke.stdout).toContain(
-      "harness=antigravity server=projectz-triage"
-    );
-    expect(harnessSmoke.stdout).toContain(
-      "harness=claude server=projectz-builder"
-    );
-    expect(harnessSmoke.stdout).toContain(
-      "harness=codex server=projectz-reviewer"
-    );
+    expect(harnessSmoke.stdout).toContain("harness=antigravity server=projectz-triage");
+    expect(harnessSmoke.stdout).toContain("harness=claude server=projectz-builder");
+    expect(harnessSmoke.stdout).toContain("harness=codex server=projectz-reviewer");
     expect(harnessSmoke.stdout).toContain("role=reviewer_agent tool=list_review_tasks");
     expect(harnessSmoke.stdout).not.toContain("apm_minted_");
 
@@ -725,19 +720,11 @@ describe("onboard-helper.sh", () => {
     expect(codexToml).toContain('bearer_token_env_var = "MY_APP_REVIEWER_TOKEN"');
 
     const smokeRes = await runHelper(
-      [
-        "smoke-mcp",
-        "--slug",
-        "my.app",
-        "--harness",
-        "codex",
-        "--server-prefix",
-        "my.app",
-      ],
+      ["smoke-mcp", "--slug", "my.app", "--harness", "codex", "--server-prefix", "my.app"],
       sandbox.env
     );
-    expect(smokeRes.stdout).toContain('harness=codex server=my.app-triage');
-    expect(smokeRes.stdout).toContain('harness=codex server=my.app-reviewer');
+    expect(smokeRes.stdout).toContain("harness=codex server=my.app-triage");
+    expect(smokeRes.stdout).toContain("harness=codex server=my.app-reviewer");
 
     // Verify --keep-legacy preserves existing "projectz" entry
     await runHelper(["link-skills", "--harness", "antigravity"], sandbox.env);
@@ -785,15 +772,7 @@ describe("onboard-helper.sh", () => {
     const sandbox = await createSandbox();
 
     await runHelper(
-      [
-        "provision-actors",
-        "--url",
-        server.baseUrl,
-        "--slug",
-        "dup-app",
-        "--project-id",
-        "proj_3",
-      ],
+      ["provision-actors", "--url", server.baseUrl, "--slug", "dup-app", "--project-id", "proj_3"],
       {
         ...sandbox.env,
         PM_ADMIN_TOKEN: "apm_admin_secret_token_001",
@@ -802,15 +781,7 @@ describe("onboard-helper.sh", () => {
 
     // Duplicate token across roles in wire-tokens -> configure-mcp rejects
     const wireSharedRes = await runHelper(
-      [
-        "wire-tokens",
-        "--url",
-        server.baseUrl,
-        "--slug",
-        "shared-app",
-        "--project-id",
-        "proj_3",
-      ],
+      ["wire-tokens", "--url", server.baseUrl, "--slug", "shared-app", "--project-id", "proj_3"],
       {
         ...sandbox.env,
         PROJECTZ_TRIAGE_TOKEN: "apm_same_token",
@@ -818,7 +789,9 @@ describe("onboard-helper.sh", () => {
         PROJECTZ_REVIEWER_TOKEN: "apm_other_token",
       }
     );
-    expect(wireSharedRes.stdout).toContain("actor=shared-app-triage role=triage_agent status=wired");
+    expect(wireSharedRes.stdout).toContain(
+      "actor=shared-app-triage role=triage_agent status=wired"
+    );
 
     const cfgDupFail = await runHelperExpectFail(
       ["configure-mcp", "--harness", "antigravity", "--slug", "shared-app"],
@@ -827,7 +800,10 @@ describe("onboard-helper.sh", () => {
     expect(cfgDupFail.stderr).toContain("share the same Bearer token");
 
     // Configure valid harness, then swap builder and reviewer tokens to verify smoke-mcp catches role mismatch
-    await runHelper(["configure-mcp", "--harness", "antigravity", "--slug", "dup-app"], sandbox.env);
+    await runHelper(
+      ["configure-mcp", "--harness", "antigravity", "--slug", "dup-app"],
+      sandbox.env
+    );
     const agyPath = path.join(sandbox.homeDir, ".gemini/config/mcp_config.json");
     const agyCfg = JSON.parse(await readFile(agyPath, "utf8")) as {
       mcpServers: Record<string, { url: string; headers: { Authorization: string } }>;
@@ -880,5 +856,290 @@ describe("onboard-helper.sh", () => {
     expect(res.stdout.trim()).toBe(
       `mcp=ok url=${server.baseUrl}/mcp project_id=proj_dev actor=dev-bypass role=dev_bypass tool=list_ready_tasks count=0`
     );
+  });
+
+  it("runs show-config (text and --json) with zero args from a nested repo subdirectory without printing tokens", async () => {
+    const sandbox = await createSandbox();
+    const repoRoot = path.join(path.dirname(sandbox.homeDir), "repo");
+    const subDir = path.join(repoRoot, "packages/web/src");
+    await mkdir(path.join(repoRoot, ".git"), { recursive: true });
+    await mkdir(path.join(repoRoot, ".agent"), { recursive: true });
+    await mkdir(subDir, { recursive: true });
+    await mkdir(sandbox.configDir, { recursive: true });
+
+    const secretTriage = "apm_secret_show_triage";
+    const secretBuilder = "apm_secret_show_builder";
+    const secretReviewer = "apm_secret_show_reviewer";
+
+    await writeFile(
+      path.join(repoRoot, ".agent/orchestrate.md"),
+      [
+        "- Projectz URL: `https://show.example.com`",
+        "- Projectz project ID: `proj_show_1`",
+        "- Projectz project key: `SHOW`",
+        "- Projectz slug: `show-app`",
+        "- Default branch: `main`",
+      ].join("\n"),
+      "utf8"
+    );
+    await writeFile(
+      path.join(repoRoot, ".agent/projectz.json"),
+      JSON.stringify({ baseBranch: "develop" }, null, 2),
+      "utf8"
+    );
+    await writeFile(
+      path.join(sandbox.configDir, "show-app-tokens.json"),
+      JSON.stringify(
+        {
+          baseUrl: "https://show.example.com",
+          projectId: "proj_show_1",
+          actors: {
+            "show-app-triage": { role: "triage_agent", token: secretTriage },
+            "show-app-builder": { role: "builder_agent", token: secretBuilder },
+            "show-app-reviewer": { role: "reviewer_agent", token: secretReviewer },
+          },
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+
+    const textRes = await runHelper(["show-config"], sandbox.env, { cwd: subDir });
+    expect(textRes.stdout).toContain("url=https://show.example.com");
+    expect(textRes.stdout).toContain("project_id=proj_show_1");
+    expect(textRes.stdout).toContain("project_key=SHOW");
+    expect(textRes.stdout).toContain("slug=show-app");
+    expect(textRes.stdout).toContain("has_triage_token=true");
+    expect(textRes.stdout).toContain("has_builder_token=true");
+    expect(textRes.stdout).toContain("has_reviewer_token=true");
+    expect(textRes.stdout).toContain(
+      `orchestrate_md=${path.join(repoRoot, ".agent/orchestrate.md")}`
+    );
+    expect(textRes.stdout).toContain(`project_json=${path.join(repoRoot, ".agent/projectz.json")}`);
+    expect(textRes.stdout).not.toContain(secretTriage);
+    expect(textRes.stdout).not.toContain(secretBuilder);
+    expect(textRes.stdout).not.toContain(secretReviewer);
+
+    const jsonRes = await runHelper(["show-config", "--json"], sandbox.env, { cwd: subDir });
+    const ShowJsonSchema = z.object({
+      url: z.string(),
+      projectId: z.string(),
+      projectKey: z.string(),
+      slug: z.string(),
+      hasTriageToken: z.boolean(),
+      hasBuilderToken: z.boolean(),
+      hasReviewerToken: z.boolean(),
+      baseBranch: z.string(),
+      repoDir: z.string(),
+      sources: z.object({
+        projectJsonPath: z.string(),
+        orchestratePath: z.string(),
+      }),
+    });
+    const parsed = ShowJsonSchema.parse(JSON.parse(jsonRes.stdout));
+    expect(parsed.url).toBe("https://show.example.com");
+    expect(parsed.projectId).toBe("proj_show_1");
+    expect(parsed.projectKey).toBe("SHOW");
+    expect(parsed.slug).toBe("show-app");
+    expect(parsed.hasTriageToken).toBe(true);
+    expect(parsed.hasBuilderToken).toBe(true);
+    expect(parsed.hasReviewerToken).toBe(true);
+    expect(parsed.baseBranch).toBe("develop");
+    expect(parsed.repoDir).toBe(repoRoot);
+    expect(parsed.sources.orchestratePath).toBe(path.join(repoRoot, ".agent/orchestrate.md"));
+    expect(parsed.sources.projectJsonPath).toBe(path.join(repoRoot, ".agent/projectz.json"));
+    expect(jsonRes.stdout).not.toContain(secretTriage);
+    expect(jsonRes.stdout).not.toContain(secretBuilder);
+    expect(jsonRes.stdout).not.toContain(secretReviewer);
+  });
+
+  it("provisions actors with zero CLI args using .agent/orchestrate.md + admin-token.json and rejects origin mismatch", async () => {
+    const server = await startMockControlPlane();
+    cleanups.push(() => server.close());
+    const sandbox = await createSandbox();
+    const repoRoot = path.join(path.dirname(sandbox.homeDir), "prov-repo");
+    const subDir = path.join(repoRoot, "apps/api");
+    await mkdir(path.join(repoRoot, ".git"), { recursive: true });
+    await mkdir(path.join(repoRoot, ".agent"), { recursive: true });
+    await mkdir(subDir, { recursive: true });
+    await mkdir(sandbox.configDir, { recursive: true });
+
+    await writeFile(
+      path.join(repoRoot, ".agent/orchestrate.md"),
+      [
+        `- Projectz URL: \`${server.baseUrl}\``,
+        "- Projectz project ID: `proj_prov_zero`",
+        "- Projectz project key: `ZeroApp`",
+      ].join("\n"),
+      "utf8"
+    );
+
+    const adminTokenJsonPath = path.join(sandbox.configDir, "admin-token.json");
+    await writeFile(
+      adminTokenJsonPath,
+      JSON.stringify(
+        {
+          baseUrl: "https://wrong-origin.example",
+          token: "apm_admin_secret_token_001",
+        },
+        null,
+        2
+      ),
+      { mode: 0o600 }
+    );
+
+    const mismatchFail = await runHelperExpectFail(["provision-actors"], sandbox.env, {
+      cwd: subDir,
+    });
+    expect(mismatchFail.stderr).toContain("does not match target URL");
+
+    await writeFile(
+      adminTokenJsonPath,
+      JSON.stringify(
+        {
+          baseUrl: server.baseUrl,
+          token: "apm_admin_secret_token_001",
+        },
+        null,
+        2
+      ),
+      { mode: 0o600 }
+    );
+
+    const provRes = await runHelper(["provision-actors"], sandbox.env, { cwd: subDir });
+    expect(provRes.stdout).toContain("actor=zeroapp-triage role=triage_agent status=created");
+    expect(provRes.stdout).toContain("actor=zeroapp-builder role=builder_agent status=created");
+    expect(provRes.stdout).toContain("actor=zeroapp-reviewer role=reviewer_agent status=created");
+    expect(provRes.stdout).not.toContain("apm_minted_");
+    expect(existsSync(path.join(sandbox.configDir, "zeroapp-tokens.json"))).toBe(true);
+  });
+
+  it("runs check, wire-tokens, link-skills, configure-mcp, and smoke-mcp with zero required flags from a nested repo subdirectory", async () => {
+    const server = await startMockControlPlane({ sseMcp: true });
+    cleanups.push(() => server.close());
+    const sandbox = await createSandbox();
+    const repoRoot = path.join(path.dirname(sandbox.homeDir), "zero-cli-repo");
+    const subDir = path.join(repoRoot, "packages/worker/src");
+    await mkdir(path.join(repoRoot, ".git"), { recursive: true });
+    await mkdir(path.join(repoRoot, ".agent"), { recursive: true });
+    await mkdir(subDir, { recursive: true });
+    await mkdir(sandbox.configDir, { recursive: true });
+
+    await writeFile(
+      path.join(repoRoot, ".agent/orchestrate.md"),
+      [
+        `- Projectz URL: \`${server.baseUrl}\``,
+        "- Projectz project ID: `proj_zero_flow`",
+        "- Projectz project key: `ZERO`",
+        "- Projectz slug: `zero-app`",
+      ].join("\n"),
+      "utf8"
+    );
+
+    const roles: Array<{ id: string; role: string; scopes: string[]; token: string }> = [
+      {
+        id: "zero-app-triage",
+        role: "triage_agent",
+        scopes: ["projects:read", "tasks:read", "tasks:create", "tasks:write"],
+        token: "apm_zero_triage_tok",
+      },
+      {
+        id: "zero-app-builder",
+        role: "builder_agent",
+        scopes: ["projects:read", "tasks:read", "tasks:claim", "tasks:write"],
+        token: "apm_zero_builder_tok",
+      },
+      {
+        id: "zero-app-reviewer",
+        role: "reviewer_agent",
+        scopes: ["projects:read", "tasks:read", "reviews:write"],
+        token: "apm_zero_reviewer_tok",
+      },
+    ];
+    for (const r of roles) {
+      server.actorsById.set(r.id, { ...r, displayName: r.id });
+      server.actorsByToken.set(r.token, { ...r, displayName: r.id });
+    }
+
+    const checkRes = await runHelper(["check"], sandbox.env, { cwd: subDir });
+    expect(checkRes.stdout.trim()).toBe("health=ok service=agent-pm-control-plane devMode=false");
+
+    const wireRes = await runHelper(
+      ["wire-tokens"],
+      {
+        ...sandbox.env,
+        PROJECTZ_TRIAGE_TOKEN: "apm_zero_triage_tok",
+        PROJECTZ_BUILDER_TOKEN: "apm_zero_builder_tok",
+        PROJECTZ_REVIEWER_TOKEN: "apm_zero_reviewer_tok",
+      },
+      { cwd: subDir }
+    );
+    expect(wireRes.stdout).toContain("actor=zero-app-triage role=triage_agent status=wired");
+    expect(wireRes.stdout).toContain("actor=zero-app-builder role=builder_agent status=wired");
+    expect(wireRes.stdout).toContain("actor=zero-app-reviewer role=reviewer_agent status=wired");
+    expect(existsSync(path.join(sandbox.configDir, "zero-app-tokens.json"))).toBe(true);
+
+    // Without configured harness, link-skills defaults to all harnesses
+    const linkAllRes = await runHelper(["link-skills"], sandbox.env, { cwd: subDir });
+    expect(linkAllRes.stdout).toContain("harness=antigravity");
+    expect(linkAllRes.stdout).toContain("harness=claude");
+    expect(linkAllRes.stdout).toContain("harness=codex");
+
+    // With configured harness in .projectz.json, link-skills honors it
+    const configuredRepo = path.join(path.dirname(sandbox.homeDir), "configured-harness-repo");
+    const configuredSub = path.join(configuredRepo, "nested");
+    await mkdir(path.join(configuredRepo, ".git"), { recursive: true });
+    await mkdir(configuredSub, { recursive: true });
+    await writeFile(
+      path.join(configuredRepo, ".projectz.json"),
+      JSON.stringify({ harness: "claude" }, null, 2),
+      "utf8"
+    );
+    const linkClaudeRes = await runHelper(["link-skills"], sandbox.env, { cwd: configuredSub });
+    expect(linkClaudeRes.stdout).toContain("harness=claude");
+    expect(linkClaudeRes.stdout).not.toContain("harness=antigravity");
+    expect(linkClaudeRes.stdout).not.toContain("harness=codex");
+
+    // configure-mcp defaults --harness all and discovers zero-app-tokens.json
+    const cfgRes = await runHelper(["configure-mcp"], sandbox.env, { cwd: subDir });
+    expect(cfgRes.stdout).toContain("harness=antigravity");
+    expect(cfgRes.stdout).toContain("harness=claude");
+    expect(cfgRes.stdout).toContain("harness=codex");
+    expect(cfgRes.stdout).toContain("actor=zero-app-builder");
+
+    // smoke-mcp resolves projectId and token file with zero flags
+    const smokeRes = await runHelper(["smoke-mcp"], sandbox.env, { cwd: subDir });
+    expect(smokeRes.stdout).toContain(
+      "actor=zero-app-triage role=triage_agent tool=list_ready_tasks"
+    );
+    expect(smokeRes.stdout).toContain(
+      "actor=zero-app-builder role=builder_agent tool=list_ready_tasks"
+    );
+    expect(smokeRes.stdout).toContain(
+      "actor=zero-app-reviewer role=reviewer_agent tool=list_review_tasks"
+    );
+  });
+
+  it("fails onboard-helper.sh show-config with security error when plaintext token is in .projectz.json", async () => {
+    const sandbox = await createSandbox();
+    const repoRoot = path.join(path.dirname(sandbox.homeDir), "bad-repo");
+    await mkdir(path.join(repoRoot, ".git"), { recursive: true });
+    await writeFile(
+      path.join(repoRoot, ".projectz.json"),
+      JSON.stringify(
+        {
+          url: "https://bad.example.com",
+          projectId: "proj_bad",
+          token: "plaintext_should_fail",
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+
+    const failRes = await runHelperExpectFail(["show-config"], sandbox.env, { cwd: repoRoot });
+    expect(failRes.stderr).toContain('Plaintext "token" is not allowed in repository config');
   });
 });

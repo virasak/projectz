@@ -119,10 +119,12 @@ projectz-worker --version
 projectz-reviewer --version
 projectz-onboard --version
 
-# Connect a builder daemon to a project with a builder actor token
-projectz-worker --url https://projectz.virasak.com --project CORE --token <BUILDER_TOKEN>
+# Inside an onboarded repository (auto-resolves URL, project, and role token)
+projectz-worker
+projectz-reviewer
 
-# Connect a reviewer daemon (defaults to --role reviewer --focus code)
+# Or pass explicit connection overrides
+projectz-worker --url https://projectz.virasak.com --project CORE --token <BUILDER_TOKEN>
 projectz-reviewer --url https://projectz.virasak.com --project CORE --token <REVIEWER_TOKEN> --focus code
 ```
 
@@ -141,15 +143,36 @@ npm run build:worker
 # Package a release tarball + SHA256SUMS.txt into dist/
 npm run package:cli
 
-# Run directly from a local checkout
+# Run directly from a local checkout (zero-arg inside an onboarded repo, or with flags)
 npm run worker -- --url https://projectz.virasak.com --project CORE --token <BUILDER_TOKEN>
 npm run reviewer -- --url https://projectz.virasak.com --project CORE --token <REVIEWER_TOKEN> --focus code
 ```
 
-For local `DEV_BYPASS_AUTH=true` development, pass `--dev-actor-id <actorId>` instead of `--token`. Every connection option can also be supplied via `PROJECTZ_*` environment variables (`PROJECTZ_URL`, `PROJECTZ_PROJECT`, `PROJECTZ_TOKEN`, `PROJECTZ_LANE`, `PROJECTZ_RUNTIME`, `PROJECTZ_CONCURRENCY`, `PROJECTZ_ROLE`, `PROJECTZ_REVIEW_FOCUS`, `PROJECTZ_REVIEW_ADVISORY`, and `PROJECTZ_BASE_BRANCH`).
+For local `DEV_BYPASS_AUTH=true` development, pass `--dev-actor-id <actorId>` instead of `--token`. Connection options can also be supplied via `PROJECTZ_*` environment variables (`PROJECTZ_URL`, `PROJECTZ_PROJECT`, `PROJECTZ_SLUG`, `PROJECTZ_TOKEN_FILE`, `PROJECTZ_CONFIG_DIR`, `PROJECTZ_ACTOR`, `PROJECTZ_TOKEN`, `PROJECTZ_LANE`, `PROJECTZ_RUNTIME`, `PROJECTZ_CONCURRENCY`, `PROJECTZ_ROLE`, `PROJECTZ_REVIEW_FOCUS`, `PROJECTZ_REVIEW_ADVISORY`, and `PROJECTZ_BASE_BRANCH`).
+
+### Automatic configuration resolution
+
+When `--url`, `--project`, `--token`, or daemon flags are omitted, `projectz-worker` and `projectz-reviewer` walk upward from `--repo-dir` (or the current working directory) to the git root and resolve settings in this order:
+
+1. CLI flags
+2. `PROJECTZ_*` environment variables
+3. Explicit `--slug` or `--token-file` (or `PROJECTZ_SLUG` / `PROJECTZ_TOKEN_FILE`)
+4. Matching entry under `projects` in `~/.config/projectz/config.json`
+5. Repository `.projectz.json` or `.agent/projectz.json`
+6. Repository `.agent/orchestrate.md`
+7. Top-level defaults in `~/.config/projectz/config.json`
+8. Auto-matched `*-tokens.json` under `--config-dir` (`PROJECTZ_CONFIG_DIR` or `~/.config/projectz`)
+
+Role-scoped actor tokens are selected from the resolved `<slug>-tokens.json` file by daemon role. `projectz-worker` (`builder` role) selects a `builder_agent` actor (checking `--actor` or `PROJECTZ_ACTOR`, then `<slug>-builder`, then a single `builder_agent` entry), and `projectz-reviewer` (`reviewer` role) selects a `reviewer_agent` actor (checking `--actor` or `PROJECTZ_ACTOR`, then `<slug>-reviewer`, then a single `reviewer_agent` entry).
+
+**Security rule:** Never place credentials in repository config files. Plaintext `token` keys in `.projectz.json` or `.agent/projectz.json` (top-level, `worker.token`, or `reviewer.token`) are rejected with an error. Store tokens in `~/.config/projectz/<slug>-tokens.json` or `~/.config/projectz/config.json`.
 
 ### Runtimes and options
 
+- **`--slug <slug>`**: Selects `~/.config/projectz/<slug>-tokens.json` (env: `PROJECTZ_SLUG`).
+- **`--token-file <path>`**: Uses an explicit `*-tokens.json` file path (env: `PROJECTZ_TOKEN_FILE`).
+- **`--config-dir <dir>`**: Overrides the global config directory (default: `~/.config/projectz`, env: `PROJECTZ_CONFIG_DIR`).
+- **`--actor <id>`**: Selects a specific actor ID from the resolved token file (env: `PROJECTZ_ACTOR`).
 - **`--role <builder|reviewer>`**: Selects daemon mode: `builder` (default, executes `ready`/`changes_requested` tickets) or `reviewer` (evaluates `in_review` work items). `projectz-reviewer` / `npm run reviewer` defaults `--role` to `reviewer` (`PROJECTZ_ROLE`).
 - **`--focus <name>`**: Review focus filter in reviewer mode (default: `code`, env: `PROJECTZ_REVIEW_FOCUS`).
 - **`--advisory`**: Marks reviewer verdicts as advisory (`isAdvisory: true`) so findings do not transition status or count against `maxFixRounds` (env: `PROJECTZ_REVIEW_ADVISORY`).

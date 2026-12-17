@@ -268,14 +268,24 @@ Always create work items through `POST /api/v1/projects/${PROJECT_ID}/work-items
 
 ## Step 6. Connect coding agents over Remote MCP or worker daemons
 
-Configure three separate MCP server entries (`projectz-triage`, `projectz-builder`, and `projectz-reviewer`) pointing to the same `${PM_BASE_URL}/mcp` URL, each with its own role Bearer token stored in `~/.config/projectz/${PROJECT_SLUG}-tokens.json`, and link the five `skills/projectz-*` skills:
+Configure three separate MCP server entries (`projectz-triage`, `projectz-builder`, and `projectz-reviewer`) pointing to the same `${PM_BASE_URL}/mcp` URL, each with its own role Bearer token stored in `~/.config/projectz/${PROJECT_SLUG}-tokens.json`, and link the five `skills/projectz-*` skills.
+
+Inside an onboarded repository (`.projectz.json`, `.agent/projectz.json`, or `.agent/orchestrate.md`), `projectz-onboard` resolves `--url`, `--project-id`, and `--slug` automatically (`provision-actors` also falls back to `~/.config/projectz/admin-token.json` for matching `baseUrl` origins when `PM_ADMIN_TOKEN` is unset, and `link-skills` / `configure-mcp` default `--harness` to `all`):
 
 ```bash
-# Installed via GitHub Releases (install.sh already links skills for --harness all)
+# Inspect auto-resolved config (never prints tokens)
+projectz-onboard show-config
+
+# Zero-argument usage inside an onboarded repository
+projectz-onboard link-skills
+projectz-onboard configure-mcp
+
+# Or pass explicit flags to override config or target a specific slug/harness
 projectz-onboard link-skills --harness all
 projectz-onboard configure-mcp --harness all --slug "${PROJECT_SLUG}"
 
 # Contributor fallback from a local projectz repo checkout:
+# bash skills/projectz-onboard/onboard-helper.sh show-config
 # bash skills/projectz-onboard/onboard-helper.sh link-skills --harness all
 # bash skills/projectz-onboard/onboard-helper.sh configure-mcp --harness all --slug "${PROJECT_SLUG}"
 ```
@@ -315,17 +325,27 @@ When opening pull requests or merge requests against the onboarded repository, a
 To run automated builder and reviewer daemons instead of manual MCP sessions, run the installed `projectz-worker` and `projectz-reviewer` binaries over `/ws/projects/:projectId/worker`:
 
 ```bash
+# Zero-argument inside an onboarded repository (auto-resolves URL, project, and role token)
+projectz-worker
+projectz-reviewer
+
+# Or pass explicit flags to override config
 projectz-worker --url "${PM_BASE_URL}" --project "${PROJECT_ID}" --token "${BUILDER_TOKEN}" --worktree-dir ../worktrees
 projectz-reviewer --url "${PM_BASE_URL}" --project "${PROJECT_ID}" --token "${REVIEWER_TOKEN}" --focus code
 ```
 
-From a local `projectz` repository checkout, build first with `npm run build:worker` and run `npx projectz-worker ...` / `npx projectz-reviewer ...` (or `npm run worker -- ...` / `npm run reviewer -- ...`).
+From a local `projectz` repository checkout, build first with `npm run build:worker` and run `npx projectz-worker` / `npx projectz-reviewer` (or `npm run worker` / `npm run reviewer`).
 
 ## Step 7. Verify board, DAG, and live Remote MCP
 
-Confirm the REST board columns, DAG edges, Remote MCP per-role connections (`projectz-triage`, `projectz-builder`, `projectz-reviewer`), and worker/review endpoints return matching state (with blocked items excluded from the ready queue). Run the automated multi-role `/mcp` smoke test across all configured harnesses:
+Confirm the REST board columns, DAG edges, Remote MCP per-role connections (`projectz-triage`, `projectz-builder`, `projectz-reviewer`), and worker/review endpoints return matching state (with blocked items excluded from the ready queue). Run the automated multi-role `/mcp` smoke test (from an onboarded repo, `projectz-onboard smoke-mcp` resolves `--slug` and `--project-id` automatically):
 
 ```bash
+# Auto-resolved inside an onboarded repository (tests token file directly, or pass --harness all)
+projectz-onboard smoke-mcp
+projectz-onboard smoke-mcp --harness all
+
+# Or pass explicit overrides
 projectz-onboard smoke-mcp \
   --slug "${PROJECT_SLUG}" \
   --project-id "${PROJECT_ID}" \

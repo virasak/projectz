@@ -17,56 +17,85 @@ trap cleanup EXIT
 usage() {
   cat <<'EOF'
 Usage:
-  onboard-helper.sh check --url <base-url>
-  onboard-helper.sh provision-actors --url <base-url> --slug <slug> --project-id <project-id> [options]
-  onboard-helper.sh wire-tokens --url <base-url> --slug <slug> --project-id <project-id> [options]
-  onboard-helper.sh link-skills --harness <antigravity|claude|codex|all> [--skills-src <dir>] [--force]
-  onboard-helper.sh configure-mcp --harness <antigravity|claude|codex|all> [options]
+  onboard-helper.sh show-config [options]
+  onboard-helper.sh check [--url <base-url>] [options]
+  onboard-helper.sh provision-actors [options]
+  onboard-helper.sh wire-tokens [options]
+  onboard-helper.sh link-skills [--harness <antigravity|claude|codex|all>] [options]
+  onboard-helper.sh configure-mcp [options]
   onboard-helper.sh smoke-mcp [options]
 
+Config Resolution:
+  All subcommands resolve configuration automatically in precedence order:
+    CLI flags > environment variables (PROJECTZ_*) > explicit token profile
+    > ~/.config/projectz/config.json#projects[match]
+    > .projectz.json / .agent/projectz.json
+    > .agent/orchestrate.md
+    > ~/.config/projectz/config.json defaults
+    > auto-matched <config-dir>/*-tokens.json
+
 Subcommands:
+  show-config
+    --repo-dir <path>            Repository directory for project discovery (default: pwd)
+    --config-dir <dir>           Config directory (default: PROJECTZ_CONFIG_DIR or ~/.config/projectz)
+    --slug <slug>                Override config slug
+    --token-file <path>          Override explicit token JSON file path
+    --json                       Print resolved non-secret config as JSON
+
   check
-    --url <base-url>             Control plane base URL
+    --url <base-url>             Control plane base URL (optional if resolved from config)
+    --slug <slug>                Config slug for <config-dir>/<slug>-tokens.json
+    --token-file <path>          Explicit token JSON file path
+    --repo-dir <path>            Repository directory for project discovery
+    --config-dir <dir>           Config directory
 
   provision-actors
-    --url <base-url>             Control plane base URL
-    --slug <slug>                Actor/config slug ([a-zA-Z0-9._-]+)
-    --project-id <project-id>    Target project ID
+    --url <base-url>             Control plane base URL (optional if resolved from config)
+    --slug <slug>                Actor/config slug ([a-zA-Z0-9._-]+; defaults from config/projectKey/repo)
+    --project-id <project-id>    Target project ID (optional if resolved from config)
     --repo-id <repo-id>          Optional repository ID
     --admin-token-env <VAR>      Admin token env var (default: PM_ADMIN_TOKEN)
-    --admin-token-file <path>    Read admin token from file
+    --admin-token-file <path>    Read admin token from file (fallback: <config-dir>/admin-token.json)
+    --repo-dir <path>            Repository directory for project discovery
+    --config-dir <dir>           Config directory
     --force                      Retry provisioning locally cached IDs (only succeeds if absent on server) / overwrite upload env
     --no-upload-env              Skip writing upload-screenshot.env
 
   wire-tokens
-    --url <base-url>             Control plane base URL
-    --slug <slug>                Config slug ([a-zA-Z0-9._-]+)
-    --project-id <project-id>    Target project ID
+    --url <base-url>             Control plane base URL (optional if resolved from config)
+    --slug <slug>                Config slug ([a-zA-Z0-9._-]+; optional if resolved from config)
+    --project-id <project-id>    Target project ID (optional if resolved from config)
     --repo-id <repo-id>          Optional repository ID
-    --triage-actor <id>          Override triage actor ID (default: <slug>-triage)
-    --builder-actor <id>         Override builder actor ID (default: <slug>-builder)
-    --reviewer-actor <id>        Override reviewer actor ID (default: <slug>-reviewer)
+    --triage-actor <id>          Override triage actor ID (default: config or <slug>-triage)
+    --builder-actor <id>         Override builder actor ID (default: config or <slug>-builder)
+    --reviewer-actor <id>        Override reviewer actor ID (default: config or <slug>-reviewer)
+    --repo-dir <path>            Repository directory for project discovery
+    --config-dir <dir>           Config directory
     --force                      Overwrite existing actor entries / upload env
     --no-upload-env              Skip writing upload-screenshot.env
 
   link-skills
-    --harness <name>             antigravity | claude | codex | all
+    --harness <name>             antigravity | claude | codex | all (default: config or all)
     --skills-src <dir>           Source skills directory (default: script parent dir)
+    --repo-dir <path>            Repository directory for project discovery
+    --config-dir <dir>           Config directory
     --force                      Replace non-symlink targets at destination
 
   configure-mcp
-    --harness <name>             antigravity | claude | codex | all
+    --harness <name>             antigravity | claude | codex | all (default: config or all)
     --slug <slug>                Config slug for <config-dir>/<slug>-tokens.json
     --token-file <path>          Explicit token JSON file path
     --url <base-url>             Control plane base URL (overrides token file)
-    --server-prefix <prefix>     MCP server name prefix (default: projectz -> projectz-{triage,builder,reviewer})
-    --triage-actor <id>          Override triage actor ID from token file
-    --builder-actor <id>         Override builder actor ID from token file
-    --reviewer-actor <id>        Override reviewer actor ID from token file
-    --roles <csv>                Comma-separated roles: triage,builder,reviewer (default: triage,builder,reviewer)
+    --server-prefix <prefix>     MCP server name prefix (default: config or projectz)
+    --triage-actor <id>          Override triage actor ID from config / token file
+    --builder-actor <id>         Override builder actor ID from config / token file
+    --reviewer-actor <id>        Override reviewer actor ID from config / token file
+    --roles <csv>                Comma-separated roles: triage,builder,reviewer (default: config or triage,builder,reviewer)
     --keep-legacy                Keep any existing legacy 'projectz' entry with the same /mcp URL
     --codex-env-file <path>      Override Codex env file path (default: <config-dir>/<slug>-mcp.env)
     --no-codex-env               Skip writing the 0600 Codex env file
+    --repo-dir <path>            Repository directory for project discovery
+    --config-dir <dir>           Config directory
 
   smoke-mcp
     --url <base-url>             Control plane base URL (overrides token file / harness config)
@@ -75,9 +104,11 @@ Subcommands:
     --project-id <project-id>    Project ID (overrides token file)
     --token-file <path>          Explicit token JSON file path
     --harness <name>             Verify configured harness MCP servers (antigravity | claude | codex | all)
-    --server-prefix <prefix>     MCP server name prefix to verify (default: projectz)
-    --roles <csv>                Comma-separated roles to verify (default: triage,builder,reviewer)
+    --server-prefix <prefix>     MCP server name prefix to verify (default: config or projectz)
+    --roles <csv>                Comma-separated roles to verify (default: config or triage,builder,reviewer)
     --codex-env-file <path>      Env file to read unset Codex bearer_token_env_var values from
+    --repo-dir <path>            Repository directory for project discovery
+    --config-dir <dir>           Config directory
     --dev-bypass                 Omit Bearer auth for local DEV_BYPASS_AUTH=true
 
 Options:
@@ -86,6 +117,13 @@ Options:
 
 Environment:
   PROJECTZ_CONFIG_DIR            Config directory (default: ~/.config/projectz)
+  PROJECTZ_REPO_DIR              Repository directory for project discovery (default: pwd)
+  PROJECTZ_URL                   Control plane base URL
+  PROJECTZ_PROJECT               Project ID, key, or name
+  PROJECTZ_SLUG                  Token profile slug
+  PROJECTZ_TOKEN_FILE            Explicit token JSON file path
+  PROJECTZ_HARNESS               Default harness (antigravity | claude | codex | all)
+  PROJECTZ_BASE_BRANCH           Default base branch
   PM_ADMIN_TOKEN                 Default admin token env var for provision-actors
   PROJECTZ_TRIAGE_TOKEN          Triage token for wire-tokens
   PROJECTZ_BUILDER_TOKEN         Builder token for wire-tokens
@@ -206,6 +244,971 @@ emit_curl_auth_from_tokens_json() {
   '
 }
 
+emit_curl_auth_from_admin_token_json() {
+  local admin_json="$1"
+  PZ_ADMIN_JSON="$admin_json" node -e '
+    const fs = require("fs");
+    const data = JSON.parse(fs.readFileSync(process.env.PZ_ADMIN_JSON, "utf8"));
+    const token = data && typeof data.token === "string" ? data.token : "";
+    if (!token) {
+      console.error("Error: admin token JSON missing token");
+      process.exit(1);
+    }
+    if (/[\r\n\0"\\]/.test(token)) {
+      console.error("Error: admin token contains invalid control, quote, or backslash characters");
+      process.exit(1);
+    }
+    process.stdout.write(`header = "Authorization: Bearer ${token}"\n`);
+  '
+}
+
+resolve_projectz_config() {
+  node -e '
+    const fs = require("fs");
+    const os = require("os");
+    const path = require("path");
+
+    const env = process.env;
+    const cwd = path.resolve(process.cwd());
+    const ALLOWED_HARNESSES = new Set(["antigravity", "claude", "codex", "all"]);
+    const ALLOWED_ROLES = new Set(["triage", "builder", "reviewer"]);
+    const DAEMON_KEYS = new Set([
+      "runtime", "agentBin", "agentArgs", "customCmd", "model", "effort",
+      "lane", "baseBranch", "skill", "skillPath", "mcpServer", "worktreeDir",
+      "maxConcurrency", "claimMode", "leaseTtlSeconds", "pollFallbackMs",
+      "clientId", "name", "hostname", "reviewFocus", "isAdvisory", "actor", "devActorId",
+    ]);
+    const BASE_KEYS = new Set([
+      "url", "project", "projectId", "projectKey", "repoId", "slug",
+      "tokenFile", "harness", "serverPrefix", "roles", "actors",
+      ...DAEMON_KEYS,
+    ]);
+    const PROJECT_KEYS = new Set([...BASE_KEYS, "worker", "reviewer"]);
+    const GLOBAL_ENTRY_KEYS = new Set([...BASE_KEYS, "token", "worker", "reviewer"]);
+    const GLOBAL_ROOT_KEYS = new Set([...GLOBAL_ENTRY_KEYS, "projects"]);
+
+    function nonEmpty(value) {
+      if (typeof value !== "string") return undefined;
+      const trimmed = value.trim();
+      return trimmed.length > 0 ? trimmed : undefined;
+    }
+
+    function isPlainObject(value) {
+      return typeof value === "object" && value !== null && !Array.isArray(value);
+    }
+
+    function isExistingFile(filePath) {
+      try {
+        return fs.existsSync(filePath) && fs.statSync(filePath).isFile();
+      } catch {
+        return false;
+      }
+    }
+
+    function fail(message) {
+      console.error(`Error: ${message}`);
+      process.exit(1);
+    }
+
+    function readJsonFile(filePath, label) {
+      let content;
+      try {
+        content = fs.readFileSync(filePath, "utf8");
+      } catch (err) {
+        fail(`Failed to read ${label} ${filePath}: ${err.message}`);
+      }
+      try {
+        return JSON.parse(content);
+      } catch (err) {
+        fail(`Invalid JSON in ${filePath}: ${err.message}`);
+      }
+    }
+
+    function normalizeUrl(raw, label) {
+      const cleaned = nonEmpty(raw);
+      if (cleaned === undefined) return undefined;
+      const normalized = cleaned.replace(/\/+$/, "");
+      if (!/^https?:\/\/\S+$/i.test(normalized)) {
+        fail(`invalid ${label} "${raw}" (expected http:// or https:// URL without whitespace)`);
+      }
+      return normalized;
+    }
+
+    function validateSlug(raw, label) {
+      const cleaned = nonEmpty(raw);
+      if (cleaned === undefined) return undefined;
+      if (cleaned === "." || cleaned === ".." || !/^[a-zA-Z0-9._-]+$/.test(cleaned)) {
+        fail(`invalid ${label} "${raw}" (must match ^[a-zA-Z0-9._-]+$ and not be "." or "..")`);
+      }
+      return cleaned;
+    }
+
+    function validateHarness(raw, label) {
+      const cleaned = nonEmpty(raw);
+      if (cleaned === undefined) return undefined;
+      if (!ALLOWED_HARNESSES.has(cleaned)) {
+        fail(`invalid ${label} "${raw}" (expected antigravity, claude, codex, or all)`);
+      }
+      return cleaned;
+    }
+
+    function validateRolesArray(raw, label) {
+      if (raw === undefined) return undefined;
+      if (!Array.isArray(raw) || raw.length === 0) {
+        fail(`invalid ${label}: roles must be a non-empty array`);
+      }
+      const out = [];
+      for (const item of raw) {
+        if (typeof item !== "string" || !ALLOWED_ROLES.has(item)) {
+          fail(`invalid role "${item}" in ${label}`);
+        }
+        out.push(item);
+      }
+      return out;
+    }
+
+    function parseRolesCsv(raw, label) {
+      const cleaned = nonEmpty(raw);
+      if (cleaned === undefined) return undefined;
+      const seen = new Set();
+      for (const part of cleaned.split(",")) {
+        const role = part.trim();
+        if (!ALLOWED_ROLES.has(role)) {
+          fail(`invalid role "${role}" in ${label} (expected triage, builder, reviewer)`);
+        }
+        seen.add(role);
+      }
+      return ["triage", "builder", "reviewer"].filter((r) => seen.has(r));
+    }
+
+    function expandHomePath(rawPath, homeDir) {
+      if (!homeDir) return rawPath;
+      if (rawPath === "~") return homeDir;
+      if (rawPath.startsWith("~/")) return path.join(homeDir, rawPath.slice(2));
+      return rawPath;
+    }
+
+    function resolvePathFromBase(rawPath, baseDir, homeDir) {
+      return path.resolve(baseDir, expandHomePath(rawPath, homeDir));
+    }
+
+    function tryRealpath(targetPath) {
+      try {
+        return fs.realpathSync(targetPath);
+      } catch {
+        return path.resolve(targetPath);
+      }
+    }
+
+    function pickFirst(...values) {
+      for (const v of values) {
+        if (v !== undefined) return v;
+      }
+      return undefined;
+    }
+
+    function findProjectFiles(startDir) {
+      let dir = path.resolve(startDir);
+      while (true) {
+        const dotProjectz = path.join(dir, ".projectz.json");
+        const agentProjectz = path.join(dir, ".agent", "projectz.json");
+        const orchestrate = path.join(dir, ".agent", "orchestrate.md");
+
+        const hasDotProjectz = isExistingFile(dotProjectz);
+        const hasAgentProjectz = isExistingFile(agentProjectz);
+        const hasOrchestrate = isExistingFile(orchestrate);
+
+        if (hasDotProjectz || hasAgentProjectz || hasOrchestrate) {
+          return {
+            projectRoot: dir,
+            projectJsonPath: hasDotProjectz ? dotProjectz : hasAgentProjectz ? agentProjectz : undefined,
+            orchestratePath: hasOrchestrate ? orchestrate : undefined,
+          };
+        }
+
+        if (fs.existsSync(path.join(dir, ".git"))) {
+          return { gitRoot: dir };
+        }
+
+        const parent = path.dirname(dir);
+        if (parent === dir) return {};
+        dir = parent;
+      }
+    }
+
+    function cleanMarkdownValue(raw) {
+      let value = raw.trim();
+      if (value.startsWith("`") && value.endsWith("`") && value.length >= 2) {
+        value = value.slice(1, -1).trim();
+      }
+      if (value.length === 0 || value.includes("<") || value.includes(">")) {
+        return undefined;
+      }
+      return value;
+    }
+
+    function inferServerPrefix(mcpServers) {
+      const prefixes = [];
+      for (const role of ["triage", "builder", "reviewer"]) {
+        const serverName = mcpServers[role];
+        if (serverName === undefined) continue;
+        const suffix = `-${role}`;
+        if (!serverName.endsWith(suffix) || serverName.length <= suffix.length) {
+          return undefined;
+        }
+        prefixes.push(serverName.slice(0, -suffix.length));
+      }
+      if (prefixes.length === 0) return undefined;
+      const first = prefixes[0];
+      return prefixes.every((p) => p === first) ? first : undefined;
+    }
+
+    function parseOrchestrateMarkdown(content) {
+      const result = {};
+      const mcpServers = {};
+      let inFence = false;
+
+      for (const rawLine of content.split(/\r?\n/)) {
+        const trimmed = rawLine.trim();
+        if (trimmed.startsWith("```")) {
+          inFence = !inFence;
+          continue;
+        }
+        if (inFence || !trimmed.startsWith("-")) continue;
+
+        let m;
+        if ((m = /^-\s*Projectz\s+URL\s*:\s*(.+)$/i.exec(trimmed))) {
+          const val = cleanMarkdownValue(m[1]);
+          if (val && /^https?:\/\/\S+$/i.test(val)) result.url = val.replace(/\/+$/, "");
+        } else if ((m = /^-\s*Projectz\s+project\s+ID\s*:\s*(.+)$/i.exec(trimmed))) {
+          const val = cleanMarkdownValue(m[1]);
+          if (val) result.projectId = val;
+        } else if ((m = /^-\s*Projectz\s+project\s+key\s*:\s*(.+)$/i.exec(trimmed))) {
+          const val = cleanMarkdownValue(m[1]);
+          if (val) result.projectKey = val;
+        } else if ((m = /^-\s*Projectz\s+slug\s*:\s*(.+)$/i.exec(trimmed))) {
+          const val = cleanMarkdownValue(m[1]);
+          if (val && val !== "." && val !== ".." && /^[a-zA-Z0-9._-]+$/.test(val)) {
+            result.slug = val;
+          }
+        } else if ((m = /^-\s*Default\s+branch\s*:\s*(.+)$/i.exec(trimmed))) {
+          const val = cleanMarkdownValue(m[1]);
+          if (val) result.baseBranch = val;
+        } else if ((m = /^-\s*`([^`\n]+)`\s*\([^)]*`(triage|builder|reviewer)_agent`(?:\s+role)?\)/.exec(trimmed))) {
+          const candidateServer = cleanMarkdownValue(m[1]);
+          const role = m[2];
+          if (candidateServer && ALLOWED_ROLES.has(role) && candidateServer !== "." && candidateServer !== ".." && /^[a-zA-Z0-9._-]+$/.test(candidateServer)) {
+            mcpServers[role] = candidateServer;
+          }
+        }
+      }
+
+      if (mcpServers.triage || mcpServers.builder || mcpServers.reviewer) {
+        result.mcpServers = mcpServers;
+        const prefix = inferServerPrefix(mcpServers);
+        if (prefix !== undefined) result.serverPrefix = prefix;
+      }
+      return result;
+    }
+
+    function assertNoRepoPlaintextToken(raw, filePath) {
+      if (!isPlainObject(raw)) return;
+      const hasTopLevelToken = "token" in raw;
+      const hasWorkerToken = isPlainObject(raw.worker) && "token" in raw.worker;
+      const hasReviewerToken = isPlainObject(raw.reviewer) && "token" in raw.reviewer;
+      if (hasTopLevelToken || hasWorkerToken || hasReviewerToken) {
+        fail(`Plaintext "token" is not allowed in repository config (${filePath}). Store tokens in ~/.config/projectz/<slug>-tokens.json or ~/.config/projectz/config.json instead.`);
+      }
+    }
+
+    function validateDaemonSection(raw, label, allowToken) {
+      if (raw === undefined) return undefined;
+      if (!isPlainObject(raw)) fail(`Invalid config in ${label}: expected object`);
+      for (const key of Object.keys(raw)) {
+        if (!DAEMON_KEYS.has(key) && !(allowToken && key === "token")) {
+          fail(`Invalid config in ${label}: unrecognized key "${key}"`);
+        }
+      }
+      const out = { ...raw };
+      if (raw.actor !== undefined) {
+        const a = nonEmpty(raw.actor);
+        if (!a) fail(`Invalid config in ${label}: actor must be non-empty string`);
+        out.actor = a;
+      }
+      if (raw.baseBranch !== undefined) {
+        const b = nonEmpty(raw.baseBranch);
+        if (!b) fail(`Invalid config in ${label}: baseBranch must be non-empty string`);
+        out.baseBranch = b;
+      }
+      return out;
+    }
+
+    function validateActorsMap(raw, label) {
+      if (raw === undefined) return undefined;
+      if (!isPlainObject(raw)) fail(`Invalid config in ${label}: actors must be an object`);
+      const out = {};
+      for (const [k, v] of Object.entries(raw)) {
+        if (!ALLOWED_ROLES.has(k)) fail(`Invalid config in ${label}: unrecognized actor role "${k}"`);
+        const cleaned = nonEmpty(v);
+        if (!cleaned) fail(`Invalid config in ${label}: actors.${k} must be a non-empty string`);
+        out[k] = cleaned;
+      }
+      return out;
+    }
+
+    function normalizeConfigEntry(raw, label, allowedKeys, allowToken) {
+      if (!isPlainObject(raw)) fail(`Invalid config in ${label}: expected JSON object`);
+      for (const key of Object.keys(raw)) {
+        if (!allowedKeys.has(key)) {
+          fail(`Invalid config in ${label}: unrecognized key "${key}"`);
+        }
+      }
+      const out = { ...raw };
+      if (raw.url !== undefined) out.url = normalizeUrl(raw.url, `${label}.url`);
+      for (const strKey of ["project", "projectId", "projectKey", "repoId", "tokenFile", "baseBranch", "actor", "devActorId"]) {
+        if (raw[strKey] !== undefined) {
+          const val = nonEmpty(raw[strKey]);
+          if (!val) fail(`Invalid config in ${label}: ${strKey} must be a non-empty string`);
+          out[strKey] = val;
+        }
+      }
+      if (raw.slug !== undefined) out.slug = validateSlug(raw.slug, `${label}.slug`);
+      if (raw.harness !== undefined) out.harness = validateHarness(raw.harness, `${label}.harness`);
+      if (raw.serverPrefix !== undefined) out.serverPrefix = validateSlug(raw.serverPrefix, `${label}.serverPrefix`);
+      if (raw.roles !== undefined) out.roles = validateRolesArray(raw.roles, `${label}.roles`);
+      if (raw.actors !== undefined) out.actors = validateActorsMap(raw.actors, label);
+      if (raw.worker !== undefined) out.worker = validateDaemonSection(raw.worker, `${label}.worker`, allowToken);
+      if (raw.reviewer !== undefined) out.reviewer = validateDaemonSection(raw.reviewer, `${label}.reviewer`, allowToken);
+      return out;
+    }
+
+    function loadProjectFileConfig(filePath) {
+      const raw = readJsonFile(filePath, "repository config");
+      assertNoRepoPlaintextToken(raw, filePath);
+      return normalizeConfigEntry(raw, filePath, PROJECT_KEYS, false);
+    }
+
+    function loadGlobalFileConfig(configDir) {
+      const filePath = path.join(configDir, "config.json");
+      if (!isExistingFile(filePath)) return undefined;
+      const raw = readJsonFile(filePath, "global config");
+      const out = normalizeConfigEntry(raw, filePath, GLOBAL_ROOT_KEYS, true);
+      if (raw.projects !== undefined) {
+        if (!isPlainObject(raw.projects)) {
+          fail(`Invalid global config in ${filePath}: projects must be an object`);
+        }
+        const projects = {};
+        for (const [k, v] of Object.entries(raw.projects)) {
+          projects[k] = normalizeConfigEntry(v, `${filePath}#projects[${k}]`, GLOBAL_ENTRY_KEYS, true);
+        }
+        out.projects = projects;
+      }
+      return { filePath, data: out };
+    }
+
+    function parseTokensObject(raw, filePath, strict) {
+      if (!isPlainObject(raw)) {
+        if (strict) fail(`Invalid tokens file ${filePath}: expected JSON object`);
+        return undefined;
+      }
+      const out = {};
+      if (raw.baseUrl !== undefined) {
+        const cleaned = nonEmpty(raw.baseUrl);
+        if (!cleaned || !/^https?:\/\/\S+$/i.test(cleaned)) {
+          if (strict) fail(`Invalid tokens file ${filePath}: invalid baseUrl`);
+          return undefined;
+        }
+        out.baseUrl = cleaned.replace(/\/+$/, "");
+      }
+      if (raw.projectId !== undefined) {
+        const p = nonEmpty(raw.projectId);
+        if (p) out.projectId = p;
+      }
+      if (raw.repoId !== undefined) {
+        const r = nonEmpty(raw.repoId);
+        if (r) out.repoId = r;
+      }
+      if (raw.actors !== undefined) {
+        if (!isPlainObject(raw.actors)) {
+          if (strict) fail(`Invalid tokens file ${filePath}: actors must be an object`);
+          return undefined;
+        }
+        out.actors = raw.actors;
+      } else {
+        out.actors = {};
+      }
+      return out;
+    }
+
+    function loadTokensFile(filePath, slug) {
+      const raw = readJsonFile(filePath, "tokens file");
+      const data = parseTokensObject(raw, filePath, true);
+      return { slug, filePath, data };
+    }
+
+    function listTokenProfiles(configDir) {
+      if (!configDir || !fs.existsSync(configDir)) return [];
+      let entries;
+      try {
+        entries = fs.readdirSync(configDir);
+      } catch {
+        return [];
+      }
+      const profiles = [];
+      for (const fileName of entries.filter((n) => n.endsWith("-tokens.json")).sort()) {
+        const slug = fileName.slice(0, -"-tokens.json".length);
+        if (slug === "." || slug === ".." || !/^[a-zA-Z0-9._-]+$/.test(slug)) continue;
+        const filePath = path.join(configDir, fileName);
+        if (!isExistingFile(filePath)) continue;
+        try {
+          const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
+          const data = parseTokensObject(raw, filePath, false);
+          if (data) profiles.push({ slug, filePath, data });
+        } catch {}
+      }
+      return profiles;
+    }
+
+    function looksLikePathKey(key) {
+      return key === "~" || key.startsWith("~/") || key.startsWith("/") || key.startsWith("./") || key.startsWith("../") || key.includes(path.sep);
+    }
+
+    function matchGlobalProjectEntry(globalConfig, criteria, configDir, homeDir) {
+      const projects = globalConfig && globalConfig.projects;
+      if (!projects || !configDir) return undefined;
+
+      const normalizedRepoPaths = new Set();
+      for (const repoPath of criteria.repoPaths) {
+        normalizedRepoPaths.add(path.resolve(repoPath));
+        normalizedRepoPaths.add(tryRealpath(repoPath));
+      }
+
+      const entries = Object.entries(projects);
+      for (const [key, entry] of entries) {
+        if (!looksLikePathKey(key)) continue;
+        const resolvedKey = resolvePathFromBase(key, configDir, homeDir);
+        if (normalizedRepoPaths.has(resolvedKey) || normalizedRepoPaths.has(tryRealpath(resolvedKey))) {
+          return { key, entry };
+        }
+      }
+
+      const keyCandidates = [criteria.projectId, criteria.projectKey, criteria.project, criteria.slug].filter((v) => v !== undefined);
+      for (const candidateKey of keyCandidates) {
+        if (projects[candidateKey] !== undefined) {
+          return { key: candidateKey, entry: projects[candidateKey] };
+        }
+      }
+
+      for (const [key, entry] of entries) {
+        if (criteria.projectId !== undefined && entry.projectId === criteria.projectId) return { key, entry };
+      }
+      for (const [key, entry] of entries) {
+        if (criteria.projectKey !== undefined && entry.projectKey === criteria.projectKey) return { key, entry };
+      }
+      for (const [key, entry] of entries) {
+        if (criteria.project !== undefined && entry.project === criteria.project) return { key, entry };
+      }
+      for (const [key, entry] of entries) {
+        if (criteria.slug !== undefined && entry.slug === criteria.slug) return { key, entry };
+      }
+      return undefined;
+    }
+
+    function autoDiscoverTokenProfile(configDir, knownUrl, targetProjectId) {
+      if (!configDir) return undefined;
+      const candidates = listTokenProfiles(configDir);
+      if (candidates.length === 0) return undefined;
+
+      const compatible = candidates.filter(
+        (c) => knownUrl === undefined || c.data.baseUrl === undefined || c.data.baseUrl === knownUrl
+      );
+
+      if (targetProjectId !== undefined) {
+        const byProject = compatible.filter((c) => c.data.projectId === targetProjectId);
+        if (byProject.length === 1) return byProject[0];
+        if (byProject.length > 1) {
+          fail(`Multiple token files in ${configDir} match projectId "${targetProjectId}": ${byProject.map((m) => m.slug || path.basename(m.filePath)).join(", ")}. Pass --slug <slug> or set slug in config.`);
+        }
+      }
+
+      if (knownUrl !== undefined) {
+        const byUrl = compatible.filter((c) => c.data.baseUrl === knownUrl);
+        if (byUrl.length === 1) return byUrl[0];
+        if (byUrl.length > 1) {
+          fail(`Multiple token files in ${configDir} match URL "${knownUrl}": ${byUrl.map((m) => m.slug || path.basename(m.filePath)).join(", ")}. Pass --slug <slug> or set slug in config.`);
+        }
+      }
+
+      if (knownUrl === undefined && targetProjectId === undefined && compatible.length === 1) {
+        return compatible[0];
+      }
+      return undefined;
+    }
+
+    function resolveTokenFileForSlug(slug, configDir, required) {
+      if (!configDir) {
+        if (required) {
+          fail(`Cannot resolve token file for slug "${slug}": no config directory (set --config-dir, PROJECTZ_CONFIG_DIR, or HOME).`);
+        }
+        return undefined;
+      }
+      const expectedPath = path.join(configDir, `${slug}-tokens.json`);
+      if (!isExistingFile(expectedPath)) {
+        if (required) {
+          fail(`Token file not found for slug "${slug}": ${expectedPath}`);
+        }
+        return undefined;
+      }
+      return loadTokensFile(expectedPath, slug);
+    }
+
+    function resolveExplicitTokenFile(filePath) {
+      if (!isExistingFile(filePath)) {
+        fail(`Token file not found: ${filePath}`);
+      }
+      const baseName = path.basename(filePath);
+      const slugCandidate = baseName.endsWith("-tokens.json") ? baseName.slice(0, -"-tokens.json".length) : undefined;
+      const validSlug = slugCandidate && slugCandidate !== "." && slugCandidate !== ".." && /^[a-zA-Z0-9._-]+$/.test(slugCandidate)
+        ? slugCandidate
+        : undefined;
+      return loadTokensFile(filePath, validSlug);
+    }
+
+    function hasRoleToken(tokenProfile, shortRole, actorRole, preferredActorId, resolvedSlug) {
+      if (!tokenProfile || !tokenProfile.data || !isPlainObject(tokenProfile.data.actors)) return false;
+      const actors = tokenProfile.data.actors;
+      const hasValidToken = (entry) => isPlainObject(entry) && typeof entry.token === "string" && entry.token.trim().length > 0;
+      if (preferredActorId !== undefined) {
+        const entry = actors[preferredActorId];
+        return hasValidToken(entry) && (entry.role === undefined || entry.role === actorRole);
+      }
+      const slugCandidate = tokenProfile.slug || resolvedSlug;
+      if (slugCandidate !== undefined) {
+        const conv = actors[`${slugCandidate}-${shortRole}`];
+        if (hasValidToken(conv) && (conv.role === undefined || conv.role === actorRole)) {
+          return true;
+        }
+      }
+      return Object.values(actors).some((entry) => isPlainObject(entry) && entry.role === actorRole && hasValidToken(entry));
+    }
+
+    const homeDir = nonEmpty(env.HOME) || nonEmpty(os.homedir());
+    const cliConfigDir = nonEmpty(env.PZ_CLI_CONFIG_DIR);
+    const envConfigDir = nonEmpty(env.PROJECTZ_CONFIG_DIR);
+    const configDir = cliConfigDir !== undefined
+      ? resolvePathFromBase(cliConfigDir, cwd, homeDir)
+      : envConfigDir !== undefined
+        ? resolvePathFromBase(envConfigDir, cwd, homeDir)
+        : (homeDir ? path.join(homeDir, ".config", "projectz") : undefined);
+
+    const explicitRepoDirRaw = nonEmpty(env.PZ_CLI_REPO_DIR) || nonEmpty(env.PROJECTZ_REPO_DIR);
+    const startDir = explicitRepoDirRaw !== undefined ? resolvePathFromBase(explicitRepoDirRaw, cwd, homeDir) : cwd;
+    const projectFiles = findProjectFiles(startDir);
+    const repoDir = explicitRepoDirRaw !== undefined
+      ? startDir
+      : (projectFiles.projectRoot || projectFiles.gitRoot || startDir);
+
+    const projectConfig = projectFiles.projectJsonPath ? loadProjectFileConfig(projectFiles.projectJsonPath) : undefined;
+    const orchestrate = projectFiles.orchestratePath ? parseOrchestrateMarkdown(fs.readFileSync(projectFiles.orchestratePath, "utf8")) : undefined;
+    const loadedGlobal = configDir ? loadGlobalFileConfig(configDir) : undefined;
+    const globalConfig = loadedGlobal ? loadedGlobal.data : undefined;
+
+    const cliUrl = normalizeUrl(env.PZ_CLI_URL, "--url");
+    const envUrl = normalizeUrl(env.PROJECTZ_URL, "PROJECTZ_URL");
+    const cliSlugRaw = validateSlug(env.PZ_CLI_SLUG, "--slug");
+    const envSlugRaw = validateSlug(env.PROJECTZ_SLUG, "PROJECTZ_SLUG");
+    const cliTokenFileRaw = nonEmpty(env.PZ_CLI_TOKEN_FILE);
+    const envTokenFileRaw = nonEmpty(env.PROJECTZ_TOKEN_FILE);
+    const cliProjectId = nonEmpty(env.PZ_CLI_PROJECT_ID);
+    const envProject = nonEmpty(env.PROJECTZ_PROJECT);
+    const cliRepoId = nonEmpty(env.PZ_CLI_REPO_ID);
+    const cliServerPrefix = validateSlug(env.PZ_CLI_SERVER_PREFIX, "--server-prefix");
+    const cliRoles = parseRolesCsv(env.PZ_CLI_ROLES, "--roles");
+    const cliHarness = validateHarness(env.PZ_CLI_HARNESS, "--harness");
+    const envHarness = validateHarness(env.PROJECTZ_HARNESS, "PROJECTZ_HARNESS");
+    const envBaseBranch = nonEmpty(env.PROJECTZ_BASE_BRANCH);
+    const cliTriageActor = nonEmpty(env.PZ_CLI_TRIAGE_ACTOR);
+    const cliBuilderActor = nonEmpty(env.PZ_CLI_BUILDER_ACTOR);
+    const cliReviewerActor = nonEmpty(env.PZ_CLI_REVIEWER_ACTOR);
+    const allowMissingTokenFile = env.PZ_ALLOW_MISSING_TOKEN_FILE === "true";
+
+    let preliminaryTokenProfile;
+    if (cliTokenFileRaw !== undefined) {
+      preliminaryTokenProfile = resolveExplicitTokenFile(resolvePathFromBase(cliTokenFileRaw, cwd, homeDir));
+    } else if (cliSlugRaw === undefined && envTokenFileRaw !== undefined) {
+      preliminaryTokenProfile = resolveExplicitTokenFile(resolvePathFromBase(envTokenFileRaw, cwd, homeDir));
+    } else {
+      const prelimSlug = pickFirst(cliSlugRaw, envSlugRaw, projectConfig && projectConfig.slug, orchestrate && orchestrate.slug);
+      if (prelimSlug !== undefined && configDir !== undefined) {
+        const candidatePath = path.join(configDir, `${prelimSlug}-tokens.json`);
+        if (isExistingFile(candidatePath)) {
+          preliminaryTokenProfile = loadTokensFile(candidatePath, prelimSlug);
+        }
+      }
+    }
+
+    const matchedGlobal = matchGlobalProjectEntry(
+      globalConfig,
+      {
+        repoPaths: [repoDir, projectFiles.projectRoot, projectFiles.gitRoot].filter((p) => p !== undefined),
+        projectId: pickFirst(
+          cliProjectId,
+          preliminaryTokenProfile && preliminaryTokenProfile.data.projectId,
+          projectConfig && projectConfig.projectId,
+          orchestrate && orchestrate.projectId
+        ),
+        projectKey: pickFirst(projectConfig && projectConfig.projectKey, orchestrate && orchestrate.projectKey),
+        project: pickFirst(envProject, projectConfig && projectConfig.project),
+        slug: pickFirst(cliSlugRaw, envSlugRaw, projectConfig && projectConfig.slug, orchestrate && orchestrate.slug),
+      },
+      configDir,
+      homeDir
+    );
+
+    const globalProject = matchedGlobal ? matchedGlobal.entry : undefined;
+
+    const cliOrEnvUrl = pickFirst(cliUrl, envUrl);
+    const knownUrlForDiscovery = pickFirst(
+      cliOrEnvUrl,
+      globalProject && globalProject.url,
+      projectConfig && projectConfig.url,
+      orchestrate && orchestrate.url,
+      globalConfig && globalConfig.url
+    );
+
+    const repoProjectIdCandidates = new Set([
+      globalProject && globalProject.projectId,
+      globalProject && globalProject.projectKey,
+      globalProject && globalProject.project,
+      projectConfig && projectConfig.projectId,
+      projectConfig && projectConfig.projectKey,
+      projectConfig && projectConfig.project,
+      orchestrate && orchestrate.projectId,
+      orchestrate && orchestrate.projectKey,
+    ].filter((v) => v !== undefined));
+
+    const targetProjectIdForDiscovery = pickFirst(
+      cliProjectId,
+      envProject !== undefined && !repoProjectIdCandidates.has(envProject) ? envProject : undefined,
+      globalProject && globalProject.projectId,
+      projectConfig && projectConfig.projectId,
+      orchestrate && orchestrate.projectId,
+      globalConfig && globalConfig.projectId,
+      envProject
+    );
+
+    const requireCliSlugFile = !allowMissingTokenFile;
+    let tokenProfile;
+    let tokenSourceLayer = "auto";
+    if (cliTokenFileRaw !== undefined) {
+      tokenProfile = resolveExplicitTokenFile(resolvePathFromBase(cliTokenFileRaw, cwd, homeDir));
+      tokenSourceLayer = "cli_env";
+    } else if (cliSlugRaw !== undefined) {
+      tokenProfile = resolveTokenFileForSlug(cliSlugRaw, configDir, requireCliSlugFile);
+      tokenSourceLayer = "cli_env";
+    } else if (envTokenFileRaw !== undefined) {
+      tokenProfile = resolveExplicitTokenFile(resolvePathFromBase(envTokenFileRaw, cwd, homeDir));
+      tokenSourceLayer = "cli_env";
+    } else if (envSlugRaw !== undefined) {
+      tokenProfile = resolveTokenFileForSlug(envSlugRaw, configDir, requireCliSlugFile);
+      tokenSourceLayer = "cli_env";
+    } else if (globalProject && globalProject.tokenFile !== undefined && configDir !== undefined) {
+      tokenProfile = resolveExplicitTokenFile(resolvePathFromBase(globalProject.tokenFile, configDir, homeDir));
+      tokenSourceLayer = "global_project";
+    } else if (globalProject && globalProject.slug !== undefined) {
+      tokenProfile = resolveTokenFileForSlug(globalProject.slug, configDir, false);
+      tokenSourceLayer = "global_project";
+    } else if (projectConfig && projectConfig.tokenFile !== undefined && projectFiles.projectRoot !== undefined) {
+      tokenProfile = resolveExplicitTokenFile(resolvePathFromBase(projectConfig.tokenFile, projectFiles.projectRoot, homeDir));
+      tokenSourceLayer = "project_json";
+    } else if (projectConfig && projectConfig.slug !== undefined) {
+      tokenProfile = resolveTokenFileForSlug(projectConfig.slug, configDir, false);
+      tokenSourceLayer = "project_json";
+    } else if (orchestrate && orchestrate.slug !== undefined) {
+      tokenProfile = resolveTokenFileForSlug(orchestrate.slug, configDir, false);
+      tokenSourceLayer = "orchestrate";
+    } else if (globalConfig && globalConfig.tokenFile !== undefined && configDir !== undefined) {
+      tokenProfile = resolveExplicitTokenFile(resolvePathFromBase(globalConfig.tokenFile, configDir, homeDir));
+      tokenSourceLayer = "global_defaults";
+    } else if (globalConfig && globalConfig.slug !== undefined) {
+      tokenProfile = resolveTokenFileForSlug(globalConfig.slug, configDir, false);
+      tokenSourceLayer = "global_defaults";
+    } else {
+      tokenProfile = autoDiscoverTokenProfile(configDir, knownUrlForDiscovery, targetProjectIdForDiscovery);
+      tokenSourceLayer = "auto";
+    }
+
+    const cliEnvTokenUrl = tokenSourceLayer === "cli_env" && tokenProfile ? tokenProfile.data.baseUrl : undefined;
+    const globalProjectTokenUrl = tokenSourceLayer === "global_project" && tokenProfile ? tokenProfile.data.baseUrl : undefined;
+    const projectTokenUrl = (tokenSourceLayer === "project_json" || tokenSourceLayer === "orchestrate") && tokenProfile
+      ? tokenProfile.data.baseUrl
+      : undefined;
+    const fallbackTokenUrl = (tokenSourceLayer === "global_defaults" || tokenSourceLayer === "auto") && tokenProfile
+      ? tokenProfile.data.baseUrl
+      : undefined;
+
+    const resolvedUrl = pickFirst(
+      cliOrEnvUrl,
+      cliEnvTokenUrl,
+      globalProject && globalProject.url,
+      globalProjectTokenUrl,
+      projectConfig && projectConfig.url,
+      orchestrate && orchestrate.url,
+      projectTokenUrl,
+      globalConfig && globalConfig.url,
+      fallbackTokenUrl
+    );
+
+    const tokenMatchesOrigin = tokenProfile !== undefined && (
+      resolvedUrl === undefined ||
+      tokenProfile.data.baseUrl === undefined ||
+      tokenProfile.data.baseUrl === resolvedUrl
+    );
+
+    const tokenProfileProjectId = tokenMatchesOrigin && tokenProfile ? tokenProfile.data.projectId : undefined;
+    const tokenProfileRepoId = tokenMatchesOrigin && tokenProfile ? tokenProfile.data.repoId : undefined;
+
+    const cliEnvTokenProjectId = tokenSourceLayer === "cli_env" ? tokenProfileProjectId : undefined;
+    const globalProjectTokenProjectId = tokenSourceLayer === "global_project" ? tokenProfileProjectId : undefined;
+    const projectTokenProjectId = (tokenSourceLayer === "project_json" || tokenSourceLayer === "orchestrate") ? tokenProfileProjectId : undefined;
+    const fallbackTokenProjectId = (tokenSourceLayer === "global_defaults" || tokenSourceLayer === "auto") ? tokenProfileProjectId : undefined;
+
+    const resolvedProjectId = pickFirst(
+      cliProjectId,
+      cliEnvTokenProjectId,
+      globalProject && globalProject.projectId,
+      globalProjectTokenProjectId,
+      projectConfig && projectConfig.projectId,
+      orchestrate && orchestrate.projectId,
+      projectTokenProjectId,
+      globalConfig && globalConfig.projectId,
+      fallbackTokenProjectId,
+      envProject !== undefined && !repoProjectIdCandidates.has(envProject) ? envProject : undefined
+    );
+
+    const resolvedProjectKey = pickFirst(
+      globalProject && globalProject.projectKey,
+      projectConfig && projectConfig.projectKey,
+      orchestrate && orchestrate.projectKey,
+      globalConfig && globalConfig.projectKey
+    );
+
+    const resolvedRepoId = pickFirst(
+      cliRepoId,
+      tokenSourceLayer === "cli_env" ? tokenProfileRepoId : undefined,
+      globalProject && globalProject.repoId,
+      tokenSourceLayer === "global_project" ? tokenProfileRepoId : undefined,
+      projectConfig && projectConfig.repoId,
+      (tokenSourceLayer === "project_json" || tokenSourceLayer === "orchestrate") ? tokenProfileRepoId : undefined,
+      globalConfig && globalConfig.repoId,
+      (tokenSourceLayer === "global_defaults" || tokenSourceLayer === "auto") ? tokenProfileRepoId : undefined
+    );
+
+    const resolvedSlug = pickFirst(
+      cliSlugRaw,
+      envSlugRaw,
+      globalProject && globalProject.slug,
+      projectConfig && projectConfig.slug,
+      orchestrate && orchestrate.slug,
+      globalConfig && globalConfig.slug,
+      tokenProfile && tokenProfile.slug
+    );
+
+    const resolvedBaseBranch = pickFirst(
+      envBaseBranch,
+      globalProject && globalProject.worker && globalProject.worker.baseBranch,
+      globalProject && globalProject.baseBranch,
+      projectConfig && projectConfig.worker && projectConfig.worker.baseBranch,
+      projectConfig && projectConfig.baseBranch,
+      orchestrate && orchestrate.baseBranch,
+      globalConfig && globalConfig.worker && globalConfig.worker.baseBranch,
+      globalConfig && globalConfig.baseBranch
+    );
+
+    const resolvedHarness = pickFirst(
+      cliHarness,
+      envHarness,
+      globalProject && globalProject.harness,
+      projectConfig && projectConfig.harness,
+      globalConfig && globalConfig.harness
+    );
+
+    const resolvedServerPrefix = pickFirst(
+      cliServerPrefix,
+      globalProject && globalProject.serverPrefix,
+      projectConfig && projectConfig.serverPrefix,
+      orchestrate && orchestrate.serverPrefix,
+      globalConfig && globalConfig.serverPrefix
+    );
+
+    const resolvedRoles = pickFirst(
+      cliRoles,
+      globalProject && globalProject.roles,
+      projectConfig && projectConfig.roles,
+      globalConfig && globalConfig.roles
+    );
+
+    const resolvedTriageActor = pickFirst(
+      cliTriageActor,
+      globalProject && globalProject.actors && globalProject.actors.triage,
+      projectConfig && projectConfig.actors && projectConfig.actors.triage,
+      globalConfig && globalConfig.actors && globalConfig.actors.triage
+    );
+
+    const resolvedBuilderActor = pickFirst(
+      cliBuilderActor,
+      globalProject && globalProject.actors && globalProject.actors.builder,
+      globalProject && globalProject.worker && globalProject.worker.actor,
+      globalProject && globalProject.actor,
+      projectConfig && projectConfig.actors && projectConfig.actors.builder,
+      projectConfig && projectConfig.worker && projectConfig.worker.actor,
+      projectConfig && projectConfig.actor,
+      globalConfig && globalConfig.actors && globalConfig.actors.builder,
+      globalConfig && globalConfig.worker && globalConfig.worker.actor,
+      globalConfig && globalConfig.actor
+    );
+
+    const resolvedReviewerActor = pickFirst(
+      cliReviewerActor,
+      globalProject && globalProject.actors && globalProject.actors.reviewer,
+      globalProject && globalProject.reviewer && globalProject.reviewer.actor,
+      globalProject && globalProject.actor,
+      projectConfig && projectConfig.actors && projectConfig.actors.reviewer,
+      projectConfig && projectConfig.reviewer && projectConfig.reviewer.actor,
+      projectConfig && projectConfig.actor,
+      globalConfig && globalConfig.actors && globalConfig.actors.reviewer,
+      globalConfig && globalConfig.reviewer && globalConfig.reviewer.actor,
+      globalConfig && globalConfig.actor
+    );
+
+    const out = {
+      url: resolvedUrl ?? null,
+      projectId: resolvedProjectId ?? null,
+      projectKey: resolvedProjectKey ?? null,
+      repoId: resolvedRepoId ?? null,
+      slug: resolvedSlug ?? null,
+      tokenFile: tokenProfile ? tokenProfile.filePath : null,
+      hasTriageToken: hasRoleToken(tokenProfile, "triage", "triage_agent", resolvedTriageActor, resolvedSlug),
+      hasBuilderToken: hasRoleToken(tokenProfile, "builder", "builder_agent", resolvedBuilderActor, resolvedSlug),
+      hasReviewerToken: hasRoleToken(tokenProfile, "reviewer", "reviewer_agent", resolvedReviewerActor, resolvedSlug),
+      baseBranch: resolvedBaseBranch ?? null,
+      harness: resolvedHarness ?? null,
+      serverPrefix: resolvedServerPrefix ?? null,
+      roles: resolvedRoles ?? null,
+      triageActor: resolvedTriageActor ?? null,
+      builderActor: resolvedBuilderActor ?? null,
+      reviewerActor: resolvedReviewerActor ?? null,
+      repoDir,
+      configDir: configDir ?? null,
+      sources: {
+        projectRoot: projectFiles.projectRoot ?? null,
+        gitRoot: projectFiles.gitRoot ?? null,
+        projectJsonPath: projectFiles.projectJsonPath ?? null,
+        orchestratePath: projectFiles.orchestratePath ?? null,
+        globalConfigPath: loadedGlobal ? loadedGlobal.filePath : null,
+        matchedGlobalProjectKey: matchedGlobal ? matchedGlobal.key : null,
+        tokenFile: tokenProfile ? tokenProfile.filePath : null,
+      },
+    };
+
+    process.stdout.write(JSON.stringify(out, null, 2) + "\n");
+  '
+}
+
+extract_resolved_config_fields() {
+  local resolved_json="$1"
+  PZ_RESOLVED_JSON="$resolved_json" node -e '
+    const data = JSON.parse(process.env.PZ_RESOLVED_JSON);
+    const fields = [
+      data.url || "",
+      data.projectId || "",
+      data.projectKey || "",
+      data.repoId || "",
+      data.slug || "",
+      data.tokenFile || "",
+      data.baseBranch || "",
+      data.harness || "",
+      data.serverPrefix || "",
+      Array.isArray(data.roles) ? data.roles.join(",") : "",
+      data.triageActor || "",
+      data.builderActor || "",
+      data.reviewerActor || "",
+      data.repoDir || "",
+      data.configDir || "",
+      (data.sources && data.sources.projectRoot) || "",
+      (data.sources && data.sources.gitRoot) || "",
+    ];
+    for (const f of fields) {
+      if (/[\x1f\r\n]/.test(f)) {
+        console.error("Error: resolved config value contains invalid control characters");
+        process.exit(1);
+      }
+    }
+    process.stdout.write(fields.join("\x1f") + "\x1fEND\n");
+  '
+}
+
+resolve_and_load_config() {
+  local allow_missing="${1:-false}"
+  local cli_repo_dir="${2:-}"
+  local cli_config_dir="${3:-}"
+  local cli_url="${4:-}"
+  local cli_project_id="${5:-}"
+  local cli_repo_id="${6:-}"
+  local cli_slug="${7:-}"
+  local cli_token_file="${8:-}"
+  local cli_server_prefix="${9:-}"
+  local cli_roles="${10:-}"
+  local cli_harness="${11:-}"
+  local cli_triage_actor="${12:-}"
+  local cli_builder_actor="${13:-}"
+  local cli_reviewer_actor="${14:-}"
+
+  RESOLVED_JSON=$(
+    PZ_ALLOW_MISSING_TOKEN_FILE="$allow_missing" \
+    PZ_CLI_REPO_DIR="$cli_repo_dir" \
+    PZ_CLI_CONFIG_DIR="$cli_config_dir" \
+    PZ_CLI_URL="$cli_url" \
+    PZ_CLI_PROJECT_ID="$cli_project_id" \
+    PZ_CLI_REPO_ID="$cli_repo_id" \
+    PZ_CLI_SLUG="$cli_slug" \
+    PZ_CLI_TOKEN_FILE="$cli_token_file" \
+    PZ_CLI_SERVER_PREFIX="$cli_server_prefix" \
+    PZ_CLI_ROLES="$cli_roles" \
+    PZ_CLI_HARNESS="$cli_harness" \
+    PZ_CLI_TRIAGE_ACTOR="$cli_triage_actor" \
+    PZ_CLI_BUILDER_ACTOR="$cli_builder_actor" \
+    PZ_CLI_REVIEWER_ACTOR="$cli_reviewer_actor" \
+    resolve_projectz_config
+  )
+
+  local fields_line _end
+  fields_line=$(extract_resolved_config_fields "$RESOLVED_JSON")
+  IFS=$'\x1f' read -r \
+    RES_URL \
+    RES_PROJECT_ID \
+    RES_PROJECT_KEY \
+    RES_REPO_ID \
+    RES_SLUG \
+    RES_TOKEN_FILE \
+    RES_BASE_BRANCH \
+    RES_HARNESS \
+    RES_SERVER_PREFIX \
+    RES_ROLES \
+    RES_TRIAGE_ACTOR \
+    RES_BUILDER_ACTOR \
+    RES_REVIEWER_ACTOR \
+    RES_REPO_DIR \
+    RES_CONFIG_DIR \
+    RES_PROJECT_ROOT \
+    RES_GIT_ROOT \
+    _end <<< "$fields_line"
+
+  if [[ -n "$RES_CONFIG_DIR" ]]; then
+    export PROJECTZ_CONFIG_DIR="$RES_CONFIG_DIR"
+  fi
+}
+
 http_request() {
   local method="$1"
   local url="$2"
@@ -247,6 +1250,9 @@ http_request() {
       ;;
     tokens-json)
       http_code=$(emit_curl_auth_from_tokens_json "$auth_ref" "$auth_actor" | curl "${curl_args[@]}" -K - "$url")
+      ;;
+    admin-token-json)
+      http_code=$(emit_curl_auth_from_admin_token_json "$auth_ref" | curl "${curl_args[@]}" -K - "$url")
       ;;
     *)
       echo "Error: internal unknown auth mode: $auth_mode" >&2
@@ -373,8 +1379,97 @@ write_upload_env_if_needed() {
   printf 'written\n'
 }
 
+cmd_show_config() {
+  local repo_dir=""
+  local config_dir=""
+  local slug=""
+  local token_file=""
+  local as_json="false"
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      --repo-dir)
+        [[ $# -ge 2 ]] || { echo "Error: --repo-dir requires a value" >&2; exit 1; }
+        repo_dir="$2"
+        shift 2
+        ;;
+      --config-dir)
+        [[ $# -ge 2 ]] || { echo "Error: --config-dir requires a value" >&2; exit 1; }
+        config_dir="$2"
+        shift 2
+        ;;
+      --slug)
+        [[ $# -ge 2 ]] || { echo "Error: --slug requires a value" >&2; exit 1; }
+        slug="$2"
+        shift 2
+        ;;
+      --token-file)
+        [[ $# -ge 2 ]] || { echo "Error: --token-file requires a value" >&2; exit 1; }
+        token_file="$2"
+        shift 2
+        ;;
+      --json)
+        as_json="true"
+        shift
+        ;;
+      *)
+        echo "Error: unknown option for show-config: $1" >&2
+        usage >&2
+        exit 1
+        ;;
+    esac
+  done
+
+  resolve_and_load_config "true" "$repo_dir" "$config_dir" "" "" "" "$slug" "$token_file" "" "" "" "" "" ""
+
+  if [[ "$as_json" == "true" ]]; then
+    printf '%s\n' "$RESOLVED_JSON"
+    return 0
+  fi
+
+  PZ_RESOLVED_JSON="$RESOLVED_JSON" node -e '
+    const d = JSON.parse(process.env.PZ_RESOLVED_JSON);
+    const s = d.sources || {};
+    const lines = [
+      `url=${d.url || ""}`,
+      `project_id=${d.projectId || ""}`,
+      `project_key=${d.projectKey || ""}`,
+      `repo_id=${d.repoId || ""}`,
+      `slug=${d.slug || ""}`,
+      `token_file=${d.tokenFile || ""}`,
+      `has_triage_token=${Boolean(d.hasTriageToken)}`,
+      `has_builder_token=${Boolean(d.hasBuilderToken)}`,
+      `has_reviewer_token=${Boolean(d.hasReviewerToken)}`,
+      `base_branch=${d.baseBranch || ""}`,
+      `harness=${d.harness || ""}`,
+      `server_prefix=${d.serverPrefix || ""}`,
+      `roles=${Array.isArray(d.roles) ? d.roles.join(",") : ""}`,
+      `triage_actor=${d.triageActor || ""}`,
+      `builder_actor=${d.builderActor || ""}`,
+      `reviewer_actor=${d.reviewerActor || ""}`,
+      `repo_dir=${d.repoDir || ""}`,
+      `config_dir=${d.configDir || ""}`,
+      `project_root=${s.projectRoot || ""}`,
+      `git_root=${s.gitRoot || ""}`,
+      `project_json=${s.projectJsonPath || ""}`,
+      `orchestrate_md=${s.orchestratePath || ""}`,
+      `global_config=${s.globalConfigPath || ""}`,
+      `matched_global_project=${s.matchedGlobalProjectKey || ""}`,
+    ];
+    process.stdout.write(lines.join("\n") + "\n");
+  '
+}
+
 cmd_check() {
   local base_url=""
+  local slug=""
+  local token_file=""
+  local repo_dir=""
+  local config_dir=""
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -387,6 +1482,26 @@ cmd_check() {
         base_url="$2"
         shift 2
         ;;
+      --slug)
+        [[ $# -ge 2 ]] || { echo "Error: --slug requires a value" >&2; exit 1; }
+        slug="$2"
+        shift 2
+        ;;
+      --token-file)
+        [[ $# -ge 2 ]] || { echo "Error: --token-file requires a value" >&2; exit 1; }
+        token_file="$2"
+        shift 2
+        ;;
+      --repo-dir)
+        [[ $# -ge 2 ]] || { echo "Error: --repo-dir requires a value" >&2; exit 1; }
+        repo_dir="$2"
+        shift 2
+        ;;
+      --config-dir)
+        [[ $# -ge 2 ]] || { echo "Error: --config-dir requires a value" >&2; exit 1; }
+        config_dir="$2"
+        shift 2
+        ;;
       *)
         echo "Error: unknown option for check: $1" >&2
         usage >&2
@@ -395,8 +1510,11 @@ cmd_check() {
     esac
   done
 
+  resolve_and_load_config "true" "$repo_dir" "$config_dir" "$base_url" "" "" "$slug" "$token_file" "" "" "" "" "" ""
+  base_url="$RES_URL"
+
   if [[ -z "$base_url" ]]; then
-    echo "Error: check requires --url <base-url>" >&2
+    echo "Error: check requires --url <base-url> (or url in project/global config)" >&2
     exit 1
   fi
   base_url=$(normalize_url "$base_url")
@@ -508,6 +1626,8 @@ cmd_provision_actors() {
   local admin_token_file=""
   local force="false"
   local no_upload_env="false"
+  local repo_dir=""
+  local config_dir_opt=""
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -545,6 +1665,16 @@ cmd_provision_actors() {
         admin_token_file="$2"
         shift 2
         ;;
+      --repo-dir)
+        [[ $# -ge 2 ]] || { echo "Error: --repo-dir requires a value" >&2; exit 1; }
+        repo_dir="$2"
+        shift 2
+        ;;
+      --config-dir)
+        [[ $# -ge 2 ]] || { echo "Error: --config-dir requires a value" >&2; exit 1; }
+        config_dir_opt="$2"
+        shift 2
+        ;;
       --force)
         force="true"
         shift
@@ -561,8 +1691,23 @@ cmd_provision_actors() {
     esac
   done
 
+  resolve_and_load_config "true" "$repo_dir" "$config_dir_opt" "$base_url" "$project_id" "$repo_id" "$slug" "" "" "" "" "" "" ""
+  base_url="$RES_URL"
+  slug="$RES_SLUG"
+  project_id="$RES_PROJECT_ID"
+  repo_id="$RES_REPO_ID"
+
+  if [[ -z "$slug" ]]; then
+    slug=$(PZ_PROJECT_KEY="$RES_PROJECT_KEY" PZ_REPO_ROOT="${RES_PROJECT_ROOT:-${RES_GIT_ROOT:-$RES_REPO_DIR}}" node -e '
+      const path = require("path");
+      const raw = (process.env.PZ_PROJECT_KEY || "").trim() || path.basename(process.env.PZ_REPO_ROOT || process.cwd());
+      const sanitized = raw.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+      process.stdout.write(sanitized + "\n");
+    ')
+  fi
+
   if [[ -z "$base_url" || -z "$slug" || -z "$project_id" ]]; then
-    echo "Error: provision-actors requires --url, --slug, and --project-id" >&2
+    echo "Error: provision-actors requires --url, --slug, and --project-id (or project/global config)" >&2
     exit 1
   fi
   base_url=$(normalize_url "$base_url")
@@ -572,6 +1717,9 @@ cmd_provision_actors() {
   umask 077
   ensure_tmp_dir
   ensure_config_dir
+
+  local config_dir
+  config_dir=$(get_config_dir)
 
   local dev_mode
   dev_mode=$(fetch_config_dev_mode "$base_url")
@@ -608,12 +1756,58 @@ cmd_provision_actors() {
     auth_mode="env"
     auth_ref="$admin_token_env"
   elif [[ "$dev_mode" != "true" ]]; then
-    echo "Error: admin token is required when devMode is false (set ${admin_token_env} or pass --admin-token-file)" >&2
-    exit 1
+    local admin_json_file="${config_dir}/admin-token.json"
+    if [[ -f "$admin_json_file" ]]; then
+      if [[ ! -r "$admin_json_file" ]]; then
+        echo "Error: admin token file is not readable: $admin_json_file" >&2
+        exit 1
+      fi
+      PZ_ADMIN_JSON="$admin_json_file" PZ_BASE_URL="$base_url" node -e '
+        const fs = require("fs");
+        let data;
+        try {
+          data = JSON.parse(fs.readFileSync(process.env.PZ_ADMIN_JSON, "utf8"));
+        } catch {
+          console.error(`Error: invalid JSON in admin token file: ${process.env.PZ_ADMIN_JSON}`);
+          process.exit(1);
+        }
+        if (!data || typeof data !== "object" || Array.isArray(data)) {
+          console.error(`Error: admin token file must be a JSON object: ${process.env.PZ_ADMIN_JSON}`);
+          process.exit(1);
+        }
+        const token = typeof data.token === "string" ? data.token : "";
+        if (!token) {
+          console.error(`Error: admin token file missing token: ${process.env.PZ_ADMIN_JSON}`);
+          process.exit(1);
+        }
+        if (/[\r\n\0"\\]/.test(token)) {
+          console.error("Error: admin token contains invalid control, quote, or backslash characters");
+          process.exit(1);
+        }
+        if (data.baseUrl !== undefined && data.baseUrl !== null && data.baseUrl !== "") {
+          if (typeof data.baseUrl !== "string") {
+            console.error(`Error: invalid baseUrl in ${process.env.PZ_ADMIN_JSON}`);
+            process.exit(1);
+          }
+          const normalized = data.baseUrl.trim().replace(/\/+$/, "");
+          if (!/^https?:\/\/\S+$/i.test(normalized)) {
+            console.error(`Error: invalid baseUrl in ${process.env.PZ_ADMIN_JSON}: ${data.baseUrl}`);
+            process.exit(1);
+          }
+          if (normalized !== process.env.PZ_BASE_URL) {
+            console.error(`Error: admin token file ${process.env.PZ_ADMIN_JSON} baseUrl "${normalized}" does not match target URL "${process.env.PZ_BASE_URL}"`);
+            process.exit(1);
+          }
+        }
+      '
+      auth_mode="admin-token-json"
+      auth_ref="$admin_json_file"
+    else
+      echo "Error: admin token is required when devMode is false (set ${admin_token_env}, pass --admin-token-file, or create ${admin_json_file})" >&2
+      exit 1
+    fi
   fi
 
-  local config_dir
-  config_dir=$(get_config_dir)
   local tokens_file="${config_dir}/${slug}-tokens.json"
 
   if [[ -f "$tokens_file" ]]; then
@@ -765,6 +1959,8 @@ cmd_wire_tokens() {
   local reviewer_actor=""
   local force="false"
   local no_upload_env="false"
+  local repo_dir=""
+  local config_dir_opt=""
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -807,6 +2003,16 @@ cmd_wire_tokens() {
         reviewer_actor="$2"
         shift 2
         ;;
+      --repo-dir)
+        [[ $# -ge 2 ]] || { echo "Error: --repo-dir requires a value" >&2; exit 1; }
+        repo_dir="$2"
+        shift 2
+        ;;
+      --config-dir)
+        [[ $# -ge 2 ]] || { echo "Error: --config-dir requires a value" >&2; exit 1; }
+        config_dir_opt="$2"
+        shift 2
+        ;;
       --force)
         force="true"
         shift
@@ -823,8 +2029,17 @@ cmd_wire_tokens() {
     esac
   done
 
+  resolve_and_load_config "true" "$repo_dir" "$config_dir_opt" "$base_url" "$project_id" "$repo_id" "$slug" "" "" "" "" "$triage_actor" "$builder_actor" "$reviewer_actor"
+  base_url="$RES_URL"
+  slug="$RES_SLUG"
+  project_id="$RES_PROJECT_ID"
+  repo_id="$RES_REPO_ID"
+  triage_actor="$RES_TRIAGE_ACTOR"
+  builder_actor="$RES_BUILDER_ACTOR"
+  reviewer_actor="$RES_REVIEWER_ACTOR"
+
   if [[ -z "$base_url" || -z "$slug" || -z "$project_id" ]]; then
-    echo "Error: wire-tokens requires --url, --slug, and --project-id" >&2
+    echo "Error: wire-tokens requires --url, --slug, and --project-id (or project/global config)" >&2
     exit 1
   fi
   base_url=$(normalize_url "$base_url")
@@ -1005,6 +2220,8 @@ cmd_link_skills() {
   local harness=""
   local skills_src=""
   local force="false"
+  local repo_dir=""
+  local config_dir_opt=""
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -1022,6 +2239,16 @@ cmd_link_skills() {
         skills_src="$2"
         shift 2
         ;;
+      --repo-dir)
+        [[ $# -ge 2 ]] || { echo "Error: --repo-dir requires a value" >&2; exit 1; }
+        repo_dir="$2"
+        shift 2
+        ;;
+      --config-dir)
+        [[ $# -ge 2 ]] || { echo "Error: --config-dir requires a value" >&2; exit 1; }
+        config_dir_opt="$2"
+        shift 2
+        ;;
       --force)
         force="true"
         shift
@@ -1034,10 +2261,8 @@ cmd_link_skills() {
     esac
   done
 
-  if [[ -z "$harness" ]]; then
-    echo "Error: link-skills requires --harness <antigravity|claude|codex|all>" >&2
-    exit 1
-  fi
+  resolve_and_load_config "true" "$repo_dir" "$config_dir_opt" "" "" "" "" "" "" "" "$harness" "" "" ""
+  harness="${RES_HARNESS:-all}"
 
   local -a target_names=()
   local -a target_dirs=()
@@ -1186,14 +2411,16 @@ cmd_configure_mcp() {
   local slug=""
   local token_file=""
   local base_url=""
-  local server_prefix="projectz"
+  local server_prefix=""
   local triage_actor=""
   local builder_actor=""
   local reviewer_actor=""
-  local roles_csv="triage,builder,reviewer"
+  local roles_csv=""
   local keep_legacy="false"
   local codex_env_file=""
   local no_codex_env="false"
+  local repo_dir=""
+  local config_dir_opt=""
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -1259,6 +2486,16 @@ cmd_configure_mcp() {
         no_codex_env="true"
         shift
         ;;
+      --repo-dir)
+        [[ $# -ge 2 ]] || { echo "Error: --repo-dir requires a value" >&2; exit 1; }
+        repo_dir="$2"
+        shift 2
+        ;;
+      --config-dir)
+        [[ $# -ge 2 ]] || { echo "Error: --config-dir requires a value" >&2; exit 1; }
+        config_dir_opt="$2"
+        shift 2
+        ;;
       *)
         echo "Error: unknown option for configure-mcp: $1" >&2
         usage >&2
@@ -1267,10 +2504,17 @@ cmd_configure_mcp() {
     esac
   done
 
-  if [[ -z "$harness" ]]; then
-    echo "Error: configure-mcp requires --harness <antigravity|claude|codex|all>" >&2
-    exit 1
-  fi
+  resolve_and_load_config "false" "$repo_dir" "$config_dir_opt" "$base_url" "" "" "$slug" "$token_file" "$server_prefix" "$roles_csv" "$harness" "$triage_actor" "$builder_actor" "$reviewer_actor"
+  harness="${RES_HARNESS:-all}"
+  slug="$RES_SLUG"
+  token_file="$RES_TOKEN_FILE"
+  base_url="$RES_URL"
+  server_prefix="${RES_SERVER_PREFIX:-projectz}"
+  roles_csv="${RES_ROLES:-triage,builder,reviewer}"
+  triage_actor="$RES_TRIAGE_ACTOR"
+  builder_actor="$RES_BUILDER_ACTOR"
+  reviewer_actor="$RES_REVIEWER_ACTOR"
+
   case "$harness" in
     antigravity|claude|codex|all)
       ;;
@@ -1294,7 +2538,7 @@ cmd_configure_mcp() {
     if [[ -n "$slug" ]]; then
       token_file="${config_dir}/${slug}-tokens.json"
     else
-      echo "Error: configure-mcp requires --slug or --token-file" >&2
+      echo "Error: configure-mcp requires --slug or --token-file (or project/global config)" >&2
       exit 1
     fi
   fi
@@ -2105,10 +3349,12 @@ cmd_smoke_mcp() {
   local project_id=""
   local token_file=""
   local harness=""
-  local server_prefix="projectz"
-  local roles_csv="triage,builder,reviewer"
+  local server_prefix=""
+  local roles_csv=""
   local codex_env_file=""
   local dev_bypass="false"
+  local repo_dir=""
+  local config_dir_opt=""
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -2161,6 +3407,16 @@ cmd_smoke_mcp() {
         codex_env_file="$2"
         shift 2
         ;;
+      --repo-dir)
+        [[ $# -ge 2 ]] || { echo "Error: --repo-dir requires a value" >&2; exit 1; }
+        repo_dir="$2"
+        shift 2
+        ;;
+      --config-dir)
+        [[ $# -ge 2 ]] || { echo "Error: --config-dir requires a value" >&2; exit 1; }
+        config_dir_opt="$2"
+        shift 2
+        ;;
       --dev-bypass)
         dev_bypass="true"
         shift
@@ -2175,12 +3431,6 @@ cmd_smoke_mcp() {
 
   umask 077
   ensure_tmp_dir
-
-  if [[ -n "$slug" ]]; then
-    validate_slug "$slug"
-  fi
-  validate_server_prefix "$server_prefix"
-  roles_csv=$(parse_roles_csv "$roles_csv")
 
   if [[ -n "$harness" ]]; then
     case "$harness" in
@@ -2200,6 +3450,25 @@ cmd_smoke_mcp() {
     fi
   fi
 
+  local allow_missing_token_file="false"
+  if [[ "$dev_bypass" == "true" || -n "$harness" ]]; then
+    allow_missing_token_file="true"
+  fi
+
+  resolve_and_load_config "$allow_missing_token_file" "$repo_dir" "$config_dir_opt" "$base_url" "$project_id" "" "$slug" "$token_file" "$server_prefix" "$roles_csv" "" "" "" ""
+  base_url="$RES_URL"
+  slug="$RES_SLUG"
+  project_id="$RES_PROJECT_ID"
+  token_file="$RES_TOKEN_FILE"
+  server_prefix="${RES_SERVER_PREFIX:-projectz}"
+  roles_csv="${RES_ROLES:-triage,builder,reviewer}"
+
+  if [[ -n "$slug" ]]; then
+    validate_slug "$slug"
+  fi
+  validate_server_prefix "$server_prefix"
+  roles_csv=$(parse_roles_csv "$roles_csv")
+
   local config_dir
   config_dir=$(get_config_dir)
   local use_token_file="false"
@@ -2211,16 +3480,14 @@ cmd_smoke_mcp() {
     fi
     use_token_file="true"
   elif [[ -n "$slug" ]]; then
-    token_file="${config_dir}/${slug}-tokens.json"
-    if [[ -f "$token_file" ]]; then
-      if [[ ! -r "$token_file" ]]; then
-        echo "Error: token file is not readable: $token_file" >&2
+    local candidate_token_file="${config_dir}/${slug}-tokens.json"
+    if [[ -f "$candidate_token_file" ]]; then
+      if [[ ! -r "$candidate_token_file" ]]; then
+        echo "Error: token file is not readable: $candidate_token_file" >&2
         exit 1
       fi
+      token_file="$candidate_token_file"
       use_token_file="true"
-    elif [[ "$dev_bypass" != "true" && -z "$harness" ]]; then
-      echo "Error: token file not found for slug '${slug}': ${token_file}" >&2
-      exit 1
     fi
   fi
 
@@ -2663,6 +3930,9 @@ main() {
   shift
 
   case "$subcommand" in
+    show-config)
+      cmd_show_config "$@"
+      ;;
     check)
       cmd_check "$@"
       ;;
