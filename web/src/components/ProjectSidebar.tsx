@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { Button } from "./ui/Button";
 import { cx } from "./ui/classes";
@@ -80,6 +81,7 @@ export interface ProjectSidebarProps<T extends string> {
   isDesktop: boolean;
   open: boolean;
   projectLabel?: string | null;
+  footer?: JSX.Element;
   onCloseMobile: (options?: { restoreFocus?: boolean }) => void;
   onItemSelect?: (value: T) => void;
 }
@@ -153,7 +155,7 @@ export function ProjectSidebar<T extends string>(props: ProjectSidebarProps<T>) 
               class={cx(
                 "flex flex-col gap-3 p-3",
                 props.isDesktop
-                  ? "sticky top-14 max-h-[calc(100dvh-3.5rem)] w-60 overflow-y-auto"
+                  ? "sticky top-14 h-[calc(100dvh-3.5rem)] w-60 overflow-y-auto"
                   : "h-dvh w-full overflow-y-auto overscroll-contain"
               )}
             >
@@ -171,6 +173,17 @@ export function ProjectSidebar<T extends string>(props: ProjectSidebarProps<T>) 
                   onItemClick={props.onItemSelect}
                 />
               </nav>
+
+              <Show when={props.footer}>
+                {(footer) => (
+                  <div
+                    data-sidebar-footer="true"
+                    class="mt-auto shrink-0 border-t border-border-subtle pt-3"
+                  >
+                    {footer()}
+                  </div>
+                )}
+              </Show>
             </div>
           }
         >
@@ -206,6 +219,17 @@ export function ProjectSidebar<T extends string>(props: ProjectSidebarProps<T>) 
                 onItemClick={props.onItemSelect}
               />
             </nav>
+
+            <Show when={props.footer}>
+              {(footer) => (
+                <div
+                  data-sidebar-footer="true"
+                  class="mt-auto shrink-0 border-t border-border-subtle pt-3"
+                >
+                  {footer()}
+                </div>
+              )}
+            </Show>
           </div>
         </Show>
       </aside>
