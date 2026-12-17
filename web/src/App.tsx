@@ -18,6 +18,13 @@ import {
 import { hasScope, type WorkItemDetail } from "./api";
 import { NewProjectDialog } from "./components/NewProjectDialog";
 import { NewWorkItemDialog } from "./components/NewWorkItemDialog";
+import {
+  createDesktopViewportSignal,
+  ProjectSidebar,
+  readStoredSidebarOpen,
+  SIDEBAR_OPEN_STORAGE_KEY,
+  writeStoredSidebarOpen,
+} from "./components/ProjectSidebar";
 import { BANNER_TONE_CLASSES } from "./components/StatusBadge";
 import { Button } from "./components/ui/Button";
 import { cx } from "./components/ui/classes";
@@ -31,6 +38,8 @@ import {
   Inbox,
   Info,
   LayoutGrid,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Settings,
   Shield,
@@ -38,7 +47,7 @@ import {
 } from "./components/ui/icons";
 import { SegmentedControl, type SegmentedOption } from "./components/ui/SegmentedControl";
 import { Select } from "./components/ui/Select";
-import { type TabNavItem, Tabs, TabsNavList, TabsPanel } from "./components/ui/Tabs";
+import { type TabNavItem, Tabs, TabsPanel } from "./components/ui/Tabs";
 import { ToastRegion, toast } from "./components/ui/Toast";
 import { WorkItemDialog } from "./components/WorkItemDialog";
 import { createAppRouter } from "./lib/routerSignal";
@@ -201,7 +210,18 @@ const THEME_OPTIONS: readonly SegmentedOption<ThemePreference>[] = [
 export function App() {
   const projectSelectId = createUniqueId();
   const projectLabelId = createUniqueId();
+  const sidebarId = createUniqueId();
+  let sidebarToggleRef: HTMLButtonElement | undefined;
   const [theme, setTheme] = createSignal<ThemePreference>(readStoredTheme());
+  const [mobileDrawerOpen, setMobileDrawerOpen] = createSignal<boolean>(false);
+  const isDesktop = createDesktopViewportSignal((desktop) => {
+    if (desktop) {
+      setMobileDrawerOpen(false);
+    }
+  });
+  const [desktopSidebarOpen, setDesktopSidebarOpen] = createSignal<boolean>(
+    readStoredSidebarOpen()
+  );
   const [route, navigate] = createAppRouter();
   const initialRoute = untrack(route);
   const [boardView, setBoardView] = createSignal<BoardViewMode>(
@@ -258,20 +278,48 @@ export function App() {
     applyThemePreference(nextTheme);
   });
 
+  const hasSidebar = () => route().kind !== "admin";
+  const sidebarVisible = () =>
+    hasSidebar() && (isDesktop() ? desktopSidebarOpen() : mobileDrawerOpen());
+  const isMobileDrawerOpen = () => hasSidebar() && !isDesktop() && mobileDrawerOpen();
+
+  const closeMobileDrawer = (options?: { restoreFocus?: boolean }) => {
+    setMobileDrawerOpen(false);
+    if (options?.restoreFocus) {
+      queueMicrotask(() => {
+        sidebarToggleRef?.focus();
+      });
+    }
+  };
+
+  const toggleSidebar = () => {
+    if (isDesktop()) {
+      const next = !desktopSidebarOpen();
+      setDesktopSidebarOpen(next);
+      writeStoredSidebarOpen(next);
+    } else {
+      setMobileDrawerOpen((prev) => !prev);
+    }
+  };
+
   const handleStorage = (event: StorageEvent) => {
-    if (event.key !== THEME_STORAGE_KEY) {
+    if (event.key === THEME_STORAGE_KEY) {
+      if (event.newValue === "light" || event.newValue === "dark") {
+        setTheme(event.newValue);
+      } else {
+        setTheme("system");
+      }
       return;
     }
-    if (event.newValue === "light" || event.newValue === "dark") {
-      setTheme(event.newValue);
-    } else {
-      setTheme("system");
+    if (event.key === SIDEBAR_OPEN_STORAGE_KEY) {
+      setDesktopSidebarOpen(event.newValue !== "false");
     }
   };
   window.addEventListener("storage", handleStorage);
   onCleanup(() => window.removeEventListener("storage", handleStorage));
 
   const handlePopStateSync = () => {
+    setMobileDrawerOpen(false);
     const nextRoute = parseLocation(window.location.pathname, window.location.search);
     if (nextRoute.kind === "ticket" || nextRoute.kind === "admin") {
       send({ type: "CLOSE_WORK_ITEM" });
@@ -402,6 +450,7 @@ export function App() {
 
   const navigateToAdmin = (options?: { replace?: boolean }) => {
     const targetUrl = buildAdminPath();
+    setMobileDrawerOpen(false);
     send({ type: "CLOSE_WORK_ITEM" });
     navigate(targetUrl, options);
     if (!options?.replace) {
@@ -529,9 +578,11 @@ export function App() {
 
   return (
     <Tabs
+      orientation="vertical"
       value={route().kind === "workspace" ? activeTab() : null}
       onValueChange={(tab) => {
         send({ type: "SET_TAB", tab });
+        setMobileDrawerOpen(false);
         if (route().kind !== "workspace") {
           navigateToWorkspace({ tab });
         }
@@ -545,11 +596,43 @@ export function App() {
         Skip to main content
       </a>
 
-      <header class="sticky top-0 z-40 border-b border-border-subtle bg-surface/90 backdrop-blur-md">
-        <div class="mx-auto flex w-full max-w-[1680px] flex-col gap-2.5 px-4 pt-3 pb-2 sm:px-6">
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <div class="flex flex-wrap items-center gap-3">
-              <a
+      <header
+        inert={isMobileDrawerOpen() || undefined}
+        class="sticky top-0 z-40 border-b border-border-subtle bg-surface/90 backdrop-blur-md"
+      >
+        <div
+          class={cx(
+            "flex w-full flex-wrap items-center justify-between gap-2 px-4 py-2 sm:px-5",
+            !hasSidebar() && "mx-auto max-w-[1680px]"
+          )}
+        >
+          <div class="flex flex-wrap items-center gap-2.5">
+            <Show when={hasSidebar()}>
+              <Button
+                ref={(el) => {
+                  sidebarToggleRef = el;
+                }}
+                variant="ghost"
+                size="sm"
+                class="h-8 w-8 border border-border-subtle/80 bg-surface px-0 text-text-secondary hover:bg-surface-muted hover:text-text-primary"
+                aria-expanded={sidebarVisible() ? "true" : "false"}
+                aria-controls={sidebarId}
+                aria-label={
+                  sidebarVisible() ? "Hide navigation sidebar" : "Show navigation sidebar"
+                }
+                title={sidebarVisible() ? "Hide navigation sidebar" : "Show navigation sidebar"}
+                onClick={toggleSidebar}
+              >
+                <Show
+                  when={sidebarVisible()}
+                  fallback={<PanelLeftOpen class="size-4 shrink-0" aria-hidden="true" />}
+                >
+                  <PanelLeftClose class="size-4 shrink-0" aria-hidden="true" />
+                </Show>
+              </Button>
+            </Show>
+
+            <a
                 href={backHref()}
                 class="inline-flex items-center gap-2 text-sm font-semibold tracking-tight text-text-primary no-underline hover:text-accent"
                 onClick={(event) => {
@@ -593,7 +676,7 @@ export function App() {
                       }}
                       options={projectOptions()}
                       placeholder="Select project…"
-                      class="w-56 sm:w-64"
+                      class="w-44 sm:w-52"
                     />
                   </div>
                   <Show when={canCreateProject()}>
@@ -702,7 +785,7 @@ export function App() {
 
               <Show when={actor()}>
                 {(a) => (
-                  <span class="hidden h-7 items-center rounded-full border border-border-subtle bg-surface-muted px-2.5 font-mono text-xs font-medium text-text-secondary xl:inline-flex">
+                  <span class="hidden h-7 items-center rounded-full border border-border-subtle bg-surface-muted px-2.5 font-mono text-xs font-medium text-text-secondary 2xl:inline-flex">
                     {a().displayName} ({a().role})
                   </span>
                 )}
@@ -716,20 +799,30 @@ export function App() {
               />
             </div>
           </div>
-
-          <Show when={route().kind !== "admin"}>
-            <nav aria-label="Primary" class="border-t border-border-subtle/70 pt-1.5">
-              <TabsNavList ariaLabel="Control plane sections" items={navTabs} />
-            </nav>
-          </Show>
-        </div>
       </header>
 
-      <main
-        id="main-content"
-        class="mx-auto flex w-full max-w-[1680px] flex-1 flex-col gap-4 px-4 py-5 outline-none sm:px-6"
-        tabindex={-1}
-      >
+      <div class="flex min-h-0 flex-1">
+        <Show when={hasSidebar()}>
+          <ProjectSidebar
+            id={sidebarId}
+            items={navTabs}
+            isDesktop={isDesktop()}
+            open={sidebarVisible()}
+            projectLabel={selectedProject()?.key ?? loadedTicket()?.projectKey ?? null}
+            onCloseMobile={closeMobileDrawer}
+            onItemSelect={() => setMobileDrawerOpen(false)}
+          />
+        </Show>
+
+        <main
+          id="main-content"
+          inert={isMobileDrawerOpen() || undefined}
+          class={cx(
+            "mx-auto flex min-w-0 flex-1 flex-col gap-4 px-4 py-5 outline-none sm:px-6",
+            hasSidebar() ? "w-full max-w-[1920px]" : "w-full max-w-[1680px]"
+          )}
+          tabindex={-1}
+        >
         <Show when={banner()}>
           {(b) => (
             <div
@@ -982,6 +1075,7 @@ export function App() {
           </Match>
         </Switch>
       </main>
+      </div>
 
       <ViewErrorBoundary label="Work Item Drawer">
         <WorkItemDialog
