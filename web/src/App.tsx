@@ -278,10 +278,8 @@ export function App() {
     applyThemePreference(nextTheme);
   });
 
-  const hasSidebar = () => route().kind !== "admin";
-  const sidebarVisible = () =>
-    hasSidebar() && (isDesktop() ? desktopSidebarOpen() : mobileDrawerOpen());
-  const isMobileDrawerOpen = () => hasSidebar() && !isDesktop() && mobileDrawerOpen();
+  const sidebarVisible = () => (isDesktop() ? desktopSidebarOpen() : mobileDrawerOpen());
+  const isMobileDrawerOpen = () => !isDesktop() && mobileDrawerOpen();
 
   const closeMobileDrawer = (options?: { restoreFocus?: boolean }) => {
     setMobileDrawerOpen(false);
@@ -591,6 +589,7 @@ export function App() {
     >
       <a
         href="#main-content"
+        inert={isMobileDrawerOpen() || undefined}
         class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-200 focus:rounded-md focus:bg-accent-solid focus:px-3 focus:py-2 focus:text-sm focus:font-semibold focus:text-accent-contrast focus:no-underline"
       >
         Skip to main content
@@ -600,105 +599,170 @@ export function App() {
         inert={isMobileDrawerOpen() || undefined}
         class="sticky top-0 z-40 border-b border-border-subtle bg-surface/90 backdrop-blur-md"
       >
-        <div
-          class={cx(
-            "flex w-full flex-wrap items-center justify-between gap-2 px-4 py-2 sm:px-5",
-            !hasSidebar() && "mx-auto max-w-[1680px]"
-          )}
-        >
+        <div class="flex w-full flex-wrap items-center justify-between gap-2 px-4 py-2 sm:px-5">
           <div class="flex flex-wrap items-center gap-2.5">
-            <Show when={hasSidebar()}>
-              <Button
-                ref={(el) => {
-                  sidebarToggleRef = el;
-                }}
-                variant="ghost"
-                size="sm"
-                class="h-8 w-8 border border-border-subtle/80 bg-surface px-0 text-text-secondary hover:bg-surface-muted hover:text-text-primary"
-                aria-expanded={sidebarVisible() ? "true" : "false"}
-                aria-controls={sidebarId}
-                aria-label={
-                  sidebarVisible() ? "Hide navigation sidebar" : "Show navigation sidebar"
-                }
-                title={sidebarVisible() ? "Hide navigation sidebar" : "Show navigation sidebar"}
-                onClick={toggleSidebar}
+            <Button
+              ref={(el) => {
+                sidebarToggleRef = el;
+              }}
+              variant="ghost"
+              size="sm"
+              class="h-8 w-8 border border-border-subtle/80 bg-surface px-0 text-text-secondary hover:bg-surface-muted hover:text-text-primary"
+              aria-expanded={sidebarVisible() ? "true" : "false"}
+              aria-controls={sidebarId}
+              aria-label={
+                sidebarVisible() ? "Hide navigation sidebar" : "Show navigation sidebar"
+              }
+              title={sidebarVisible() ? "Hide navigation sidebar" : "Show navigation sidebar"}
+              onClick={toggleSidebar}
+            >
+              <Show
+                when={sidebarVisible()}
+                fallback={<PanelLeftOpen class="size-4 shrink-0" aria-hidden="true" />}
               >
-                <Show
-                  when={sidebarVisible()}
-                  fallback={<PanelLeftOpen class="size-4 shrink-0" aria-hidden="true" />}
-                >
-                  <PanelLeftClose class="size-4 shrink-0" aria-hidden="true" />
-                </Show>
-              </Button>
-            </Show>
+                <PanelLeftClose class="size-4 shrink-0" aria-hidden="true" />
+              </Show>
+            </Button>
 
             <a
-                href={backHref()}
-                class="inline-flex items-center gap-2 text-sm font-semibold tracking-tight text-text-primary no-underline hover:text-accent"
-                onClick={(event) => {
-                  if (route().kind === "workspace" || !isPlainLeftClick(event)) {
-                    if (route().kind === "workspace" && isPlainLeftClick(event)) {
-                      event.preventDefault();
-                    }
-                    return;
+              href={backHref()}
+              class="inline-flex items-center gap-2 text-sm font-semibold tracking-tight text-text-primary no-underline hover:text-accent"
+              onClick={(event) => {
+                if (route().kind === "workspace" || !isPlainLeftClick(event)) {
+                  if (route().kind === "workspace" && isPlainLeftClick(event)) {
+                    event.preventDefault();
                   }
-                  event.preventDefault();
-                  navigateToWorkspace();
-                }}
-              >
-                <span
-                  class="inline-flex size-2.5 rounded-full bg-accent-solid ring-4 ring-accent-soft"
-                  aria-hidden="true"
-                />
-                <span>Agent PM Control Plane</span>
-              </a>
+                  return;
+                }
+                event.preventDefault();
+                navigateToWorkspace();
+              }}
+            >
+              <span
+                class="inline-flex size-2.5 rounded-full bg-accent-solid ring-4 ring-accent-soft"
+                aria-hidden="true"
+              />
+              <span>Agent PM Control Plane</span>
+            </a>
 
-              <Show when={projects().length > 0}>
-                <div class="flex flex-wrap items-center gap-2">
-                  <div class="flex items-center gap-2">
-                    <Label id={projectLabelId} for={projectSelectId} class="sr-only sm:not-sr-only">
-                      Project
-                    </Label>
-                    <Select
-                      id={projectSelectId}
-                      ariaLabelledBy={projectLabelId}
-                      value={selectedProjectId()}
-                      onValueChange={(next) => {
-                        const nextId = next || null;
-                        send({ type: "SELECT_PROJECT", projectId: nextId });
-                        if (route().kind !== "workspace") {
-                          const nextProj = projects().find((p) => p.id === nextId);
-                          navigateToWorkspace({
-                            projectKey: nextProj?.key ?? nextId,
-                            tab: activeTab(),
-                          });
-                        }
-                      }}
-                      options={projectOptions()}
-                      placeholder="Select project…"
-                      class="w-44 sm:w-52"
-                    />
-                  </div>
-                  <Show when={canCreateProject()}>
-                    <Button
-                      size="sm"
-                      onClick={() => send({ type: "SET_NEW_PROJECT_DIALOG", open: true })}
-                    >
-                      <Plus class="size-3.5 shrink-0" aria-hidden="true" />
-                      <span>New Project</span>
-                    </Button>
-                  </Show>
+            <Show when={projects().length > 0}>
+              <div class="flex flex-wrap items-center gap-2">
+                <div class="flex items-center gap-2">
+                  <Label id={projectLabelId} for={projectSelectId} class="sr-only sm:not-sr-only">
+                    Project
+                  </Label>
+                  <Select
+                    id={projectSelectId}
+                    ariaLabelledBy={projectLabelId}
+                    value={selectedProjectId()}
+                    onValueChange={(next) => {
+                      const nextId = next || null;
+                      send({ type: "SELECT_PROJECT", projectId: nextId });
+                      if (route().kind !== "workspace") {
+                        const nextProj = projects().find((p) => p.id === nextId);
+                        navigateToWorkspace({
+                          projectKey: nextProj?.key ?? nextId,
+                          tab: activeTab(),
+                        });
+                      }
+                    }}
+                    options={projectOptions()}
+                    placeholder="Select project…"
+                    class="w-44 sm:w-52"
+                  />
                 </div>
-              </Show>
-            </div>
+                <Show when={canCreateProject()}>
+                  <Button
+                    size="sm"
+                    onClick={() => send({ type: "SET_NEW_PROJECT_DIALOG", open: true })}
+                  >
+                    <Plus class="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>New Project</span>
+                  </Button>
+                </Show>
+              </div>
+            </Show>
+          </div>
 
-            <div class="flex flex-wrap items-center gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <span
+              class={cx(
+                "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium",
+                socketStatus() === "connected"
+                  ? "border-transparent bg-status-done-bg text-status-done-fg"
+                  : socketStatus() === "reconnecting"
+                    ? "border-transparent bg-status-active-bg text-status-active-fg"
+                    : "border-border-subtle bg-surface-muted text-text-secondary"
+              )}
+              data-state={socketStatus()}
+            >
+              <span
+                class={cx(
+                  "size-2 rounded-full",
+                  socketStatus() === "connected"
+                    ? "bg-status-done-fg animate-pulse"
+                    : socketStatus() === "reconnecting"
+                      ? "bg-status-active-fg"
+                      : "bg-status-muted-fg"
+                )}
+                aria-hidden="true"
+              />
+              <span>
+                {socketStatus() === "connected"
+                  ? "Live WS"
+                  : socketStatus() === "reconnecting"
+                    ? "Reconnecting"
+                    : "Offline"}
+              </span>
+            </span>
+          </div>
+        </div>
+      </header>
+
+      <div class="flex min-h-0 flex-1">
+        <ProjectSidebar
+          id={sidebarId}
+          items={navTabs}
+          isDesktop={isDesktop()}
+          open={sidebarVisible()}
+          projectLabel={selectedProject()?.key ?? loadedTicket()?.projectKey ?? null}
+          onCloseMobile={closeMobileDrawer}
+          onItemSelect={() => setMobileDrawerOpen(false)}
+          footer={
+            <div class="flex flex-col gap-2">
+              <Show when={selectedProject()}>
+                <button
+                  type="button"
+                  class={cx(
+                    "inline-flex h-8 w-full cursor-pointer items-center gap-2 rounded-md border px-2.5 text-left text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring forced-colors:data-[state=active]:border-[Highlight]",
+                    workerSummary().connectedWorkers > 0
+                      ? "border-accent/50 bg-accent-soft text-accent hover:border-accent"
+                      : "border-border-subtle bg-surface-muted text-text-secondary hover:border-border-strong hover:text-text-primary"
+                  )}
+                  data-state={workerSummary().connectedWorkers > 0 ? "active" : "idle"}
+                  aria-label={workerSummary().workersAriaLabel}
+                  title={workerSummary().workersLabel}
+                  onClick={() => {
+                    send({ type: "SET_TAB", tab: "telemetry" });
+                    setMobileDrawerOpen(false);
+                    if (route().kind !== "workspace") {
+                      navigateToWorkspace({ tab: "telemetry" });
+                    }
+                  }}
+                >
+                  <Cpu class="size-3.5 shrink-0" aria-hidden="true" />
+                  <span class="min-w-0 flex-1 truncate tabular-nums">
+                    {workerSummary().workersLabel}
+                  </span>
+                </button>
+              </Show>
+
               <Show when={canReadActors()}>
                 <a
                   href={buildAdminPath()}
                   data-touch-target="true"
                   class={cx(
-                    "inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium no-underline transition-colors forced-colors:aria-[current=page]:border-[Highlight] forced-colors:aria-[current=page]:outline-2 forced-colors:aria-[current=page]:-outline-offset-2 forced-colors:aria-[current=page]:outline-[Highlight]",
+                    "inline-flex h-8 w-full items-center gap-2 rounded-md border px-2.5 text-xs font-medium no-underline transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring forced-colors:aria-[current=page]:border-[Highlight] forced-colors:aria-[current=page]:outline-2 forced-colors:aria-[current=page]:-outline-offset-2 forced-colors:aria-[current=page]:outline-[Highlight]",
                     route().kind === "admin"
                       ? "border-accent bg-accent-soft text-accent"
                       : "border-border-subtle bg-surface text-text-secondary hover:bg-surface-muted hover:text-text-primary"
@@ -713,7 +777,7 @@ export function App() {
                   }}
                 >
                   <Shield class="size-3.5 shrink-0" aria-hidden="true" />
-                  <span>Admin</span>
+                  <span class="min-w-0 flex-1 truncate">Admin</span>
                 </a>
               </Show>
 
@@ -721,6 +785,7 @@ export function App() {
                 <Button
                   variant="primary"
                   size="sm"
+                  class="w-full justify-center"
                   disabled={seeding()}
                   onClick={() => send({ type: "SEED_DEMO" })}
                 >
@@ -729,98 +794,37 @@ export function App() {
                 </Button>
               </Show>
 
-              <span
-                class={cx(
-                  "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium",
-                  socketStatus() === "connected"
-                    ? "border-transparent bg-status-done-bg text-status-done-fg"
-                    : socketStatus() === "reconnecting"
-                      ? "border-transparent bg-status-active-bg text-status-active-fg"
-                      : "border-border-subtle bg-surface-muted text-text-secondary"
-                )}
-                data-state={socketStatus()}
-              >
-                <span
-                  class={cx(
-                    "size-2 rounded-full",
-                    socketStatus() === "connected"
-                      ? "bg-status-done-fg animate-pulse"
-                      : socketStatus() === "reconnecting"
-                        ? "bg-status-active-fg"
-                        : "bg-status-muted-fg"
-                  )}
-                  aria-hidden="true"
-                />
-                <span>
-                  {socketStatus() === "connected"
-                    ? "Live WS"
-                    : socketStatus() === "reconnecting"
-                      ? "Reconnecting"
-                      : "Offline"}
-                </span>
-              </span>
-
-              <Show when={selectedProject()}>
-                <button
-                  type="button"
-                  class={cx(
-                    "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors forced-colors:data-[state=active]:border-[Highlight]",
-                    workerSummary().connectedWorkers > 0
-                      ? "border-accent/50 bg-accent-soft text-accent hover:border-accent"
-                      : "border-border-subtle bg-surface-muted text-text-secondary hover:border-border-strong hover:text-text-primary"
-                  )}
-                  data-state={workerSummary().connectedWorkers > 0 ? "active" : "idle"}
-                  aria-label={workerSummary().workersAriaLabel}
-                  onClick={() => {
-                    send({ type: "SET_TAB", tab: "telemetry" });
-                    if (route().kind !== "workspace") {
-                      navigateToWorkspace({ tab: "telemetry" });
-                    }
-                  }}
-                >
-                  <Cpu class="size-3 shrink-0" aria-hidden="true" />
-                  <span class="tabular-nums">{workerSummary().workersLabel}</span>
-                </button>
-              </Show>
-
-              <Show when={actor()}>
-                {(a) => (
-                  <span class="hidden h-7 items-center rounded-full border border-border-subtle bg-surface-muted px-2.5 font-mono text-xs font-medium text-text-secondary 2xl:inline-flex">
-                    {a().displayName} ({a().role})
-                  </span>
-                )}
-              </Show>
-
               <SegmentedControl
                 ariaLabel="Color theme"
                 value={theme()}
                 onValueChange={setTheme}
                 options={THEME_OPTIONS}
+                fullWidth
               />
-            </div>
-          </div>
-      </header>
 
-      <div class="flex min-h-0 flex-1">
-        <Show when={hasSidebar()}>
-          <ProjectSidebar
-            id={sidebarId}
-            items={navTabs}
-            isDesktop={isDesktop()}
-            open={sidebarVisible()}
-            projectLabel={selectedProject()?.key ?? loadedTicket()?.projectKey ?? null}
-            onCloseMobile={closeMobileDrawer}
-            onItemSelect={() => setMobileDrawerOpen(false)}
-          />
-        </Show>
+              <Show when={actor()}>
+                {(a) => (
+                  <div
+                    class="flex min-w-0 items-center justify-between gap-2 rounded-md border border-border-subtle bg-surface-muted px-2.5 py-1.5 font-mono text-xs text-text-secondary"
+                    title={`${a().displayName} (${a().role})`}
+                  >
+                    <span class="min-w-0 truncate font-medium text-text-primary">
+                      {a().displayName}
+                    </span>
+                    <span class="max-w-[55%] shrink-0 truncate text-[11px] text-text-muted">
+                      {a().role}
+                    </span>
+                  </div>
+                )}
+              </Show>
+            </div>
+          }
+        />
 
         <main
           id="main-content"
           inert={isMobileDrawerOpen() || undefined}
-          class={cx(
-            "mx-auto flex min-w-0 flex-1 flex-col gap-4 px-4 py-5 outline-none sm:px-6",
-            hasSidebar() ? "w-full max-w-[1920px]" : "w-full max-w-[1680px]"
-          )}
+          class="mx-auto flex w-full max-w-[1920px] min-w-0 flex-1 flex-col gap-4 px-4 py-5 outline-none sm:px-6"
           tabindex={-1}
         >
         <Show when={banner()}>

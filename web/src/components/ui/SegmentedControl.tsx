@@ -5,7 +5,7 @@ import {
   SegmentedControlItem,
 } from "@ui-sdk/solid/segmented-control";
 import { For } from "solid-js";
-import { combineClass } from "./classes";
+import { combineClass, cx } from "./classes";
 
 export interface SegmentedOption<T extends string> {
   readonly value: T;
@@ -19,6 +19,7 @@ export interface SegmentedControlProps<T extends string> {
   onValueChange: (value: T) => void;
   options: readonly SegmentedOption<T>[];
   disabled?: boolean;
+  fullWidth?: boolean;
   class?: JSX.ClassValue;
 }
 
@@ -34,7 +35,10 @@ export function SegmentedControl<T extends string>(props: SegmentedControlProps<
       }}
       disabled={props.disabled}
       class={combineClass(
-        "relative isolate inline-flex items-stretch gap-0.5 rounded-md border border-border-subtle bg-surface-muted p-0.5",
+        cx(
+          "relative isolate items-stretch gap-0.5 rounded-md border border-border-subtle bg-surface-muted p-0.5",
+          props.fullWidth ? "flex w-full" : "inline-flex"
+        ),
         props.class
       )}
     >
@@ -44,7 +48,10 @@ export function SegmentedControl<T extends string>(props: SegmentedControlProps<
           <SegmentedControlItem
             value={option.value}
             disabled={option.disabled}
-            class="relative z-1 inline-flex min-h-7 cursor-pointer items-center justify-center rounded-[5px] border-0 bg-transparent px-2.5 py-1 text-xs font-medium whitespace-nowrap text-text-secondary select-none transition-colors hover:not-data-[disabled]:text-text-primary data-[checked]:font-semibold data-[checked]:text-text-primary data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 forced-colors:data-[checked]:outline-2 forced-colors:data-[checked]:-outline-offset-2 forced-colors:data-[checked]:outline-[Highlight]"
+            class={cx(
+              "relative z-1 inline-flex min-h-7 cursor-pointer items-center justify-center rounded-[5px] border-0 bg-transparent py-1 text-xs font-medium whitespace-nowrap text-text-secondary select-none transition-colors hover:not-data-[disabled]:text-text-primary data-[checked]:font-semibold data-[checked]:text-text-primary data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 forced-colors:data-[checked]:outline-2 forced-colors:data-[checked]:-outline-offset-2 forced-colors:data-[checked]:outline-[Highlight]",
+              props.fullWidth ? "min-w-0 flex-1 px-2" : "px-2.5"
+            )}
           >
             {option.label}
           </SegmentedControlItem>
