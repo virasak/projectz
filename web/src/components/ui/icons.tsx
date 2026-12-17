@@ -26,6 +26,9 @@ import {
   LayoutGrid as LayoutGridNode,
   Link2 as Link2Node,
   Lock as LockNode,
+  PanelLeftClose as PanelLeftCloseNode,
+  PanelLeft as PanelLeftNode,
+  PanelLeftOpen as PanelLeftOpenNode,
   Pencil as PencilNode,
   PlugZap as PlugZapNode,
   Plus as PlusNode,
@@ -115,6 +118,9 @@ export const Info = createLucideIcon(InfoNode);
 export const LayoutGrid = createLucideIcon(LayoutGridNode);
 export const Link2 = createLucideIcon(Link2Node);
 export const Lock = createLucideIcon(LockNode);
+export const PanelLeft = createLucideIcon(PanelLeftNode);
+export const PanelLeftClose = createLucideIcon(PanelLeftCloseNode);
+export const PanelLeftOpen = createLucideIcon(PanelLeftOpenNode);
 export const Pencil = createLucideIcon(PencilNode);
 export const PlugZap = createLucideIcon(PlugZapNode);
 export const Plus = createLucideIcon(PlusNode);

@@ -1,0 +1,214 @@
+import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import { Button } from "./ui/Button";
+import { cx } from "./ui/classes";
+import { X } from "./ui/icons";
+import { type TabNavItem, TabsNavList } from "./ui/Tabs";
+
+export const SIDEBAR_OPEN_STORAGE_KEY = "agent-pm-sidebar-open";
+export const DESKTOP_SIDEBAR_MEDIA_QUERY = "(min-width: 1024px)";
+
+export function readStoredSidebarOpen(): boolean {
+  try {
+    const val = window.localStorage.getItem(SIDEBAR_OPEN_STORAGE_KEY);
+    if (val === "false") {
+      return false;
+    }
+    if (val === "true") {
+      return true;
+    }
+  } catch {
+    // Ignore storage read blocks
+  }
+  return true;
+}
+
+export function writeStoredSidebarOpen(open: boolean): void {
+  try {
+    window.localStorage.setItem(SIDEBAR_OPEN_STORAGE_KEY, String(open));
+  } catch {
+    // Ignore storage write blocks
+  }
+}
+
+export function readIsDesktopViewport(): boolean {
+  if (typeof window === "undefined") {
+    return true;
+  }
+  if (typeof window.matchMedia === "function") {
+    return window.matchMedia(DESKTOP_SIDEBAR_MEDIA_QUERY).matches;
+  }
+  return window.innerWidth >= 1024;
+}
+
+export function createDesktopViewportSignal(onChange?: (isDesktop: boolean) => void): () => boolean {
+  const mediaQuery =
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia(DESKTOP_SIDEBAR_MEDIA_QUERY)
+      : null;
+
+  const [isDesktop, setIsDesktop] = createSignal<boolean>(
+    mediaQuery ? mediaQuery.matches : readIsDesktopViewport()
+  );
+
+  if (mediaQuery) {
+    const handleChange = (event: MediaQueryListEvent) => {
+      setIsDesktop(event.matches);
+      onChange?.(event.matches);
+    };
+    mediaQuery.addEventListener("change", handleChange);
+    onCleanup(() => {
+      mediaQuery.removeEventListener("change", handleChange);
+    });
+  } else if (typeof window !== "undefined") {
+    const handleResize = () => {
+      const next = window.innerWidth >= 1024;
+      setIsDesktop(next);
+      onChange?.(next);
+    };
+    window.addEventListener("resize", handleResize);
+    onCleanup(() => {
+      window.removeEventListener("resize", handleResize);
+    });
+  }
+
+  return isDesktop;
+}
+
+export interface ProjectSidebarProps<T extends string> {
+  id: string;
+  items: readonly TabNavItem<T>[];
+  isDesktop: boolean;
+  open: boolean;
+  projectLabel?: string | null;
+  onCloseMobile: (options?: { restoreFocus?: boolean }) => void;
+  onItemSelect?: (value: T) => void;
+}
+
+export function ProjectSidebar<T extends string>(props: ProjectSidebarProps<T>) {
+  let closeButtonRef: HTMLButtonElement | undefined;
+
+  const isMobileDrawerOpen = () => !props.isDesktop && props.open;
+
+  createEffect(isMobileDrawerOpen, (drawerOpen) => {
+    if (!drawerOpen) {
+      return;
+    }
+
+    queueMicrotask(() => {
+      closeButtonRef?.focus({ preventScroll: true });
+    });
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        props.onCloseMobile({ restoreFocus: true });
+      }
+    };
+
+    document.addEventListener("keydown", handleKeyDown);
+    onCleanup(() => {
+      document.removeEventListener("keydown", handleKeyDown);
+    });
+  });
+
+  return (
+    <>
+      <Show when={isMobileDrawerOpen()}>
+        <div
+          data-sidebar-backdrop="true"
+          class="fixed inset-0 z-60 bg-zinc-950/55 backdrop-blur-[2px] transition-opacity duration-150"
+          aria-hidden="true"
+          onClick={() => props.onCloseMobile({ restoreFocus: true })}
+        />
+      </Show>
+
+      <aside
+        id={props.id}
+        data-sidebar-mode={props.isDesktop ? "desktop" : "mobile"}
+        data-state={props.open ? "open" : "closed"}
+        aria-label="Project navigation"
+        aria-hidden={!props.open ? "true" : undefined}
+        inert={!props.open || undefined}
+        class={cx(
+          "bg-surface text-text-primary",
+          props.isDesktop
+            ? cx(
+                "relative shrink-0 transition-[width] duration-200 ease-out",
+                props.open
+                  ? "w-60 border-r border-border-subtle visible overflow-x-clip"
+                  : "w-0 max-h-0 border-r-0 invisible pointer-events-none overflow-hidden"
+              )
+            : cx(
+                "fixed inset-y-0 left-0 z-70 w-64 max-w-[85vw] border-r border-border-subtle shadow-2xl transition-transform duration-200 ease-out",
+                props.open
+                  ? "translate-x-0 visible"
+                  : "-translate-x-full invisible pointer-events-none"
+              )
+        )}
+      >
+        <Show
+          when={isMobileDrawerOpen()}
+          fallback={
+            <div
+              class={cx(
+                "flex flex-col gap-3 p-3",
+                props.isDesktop
+                  ? "sticky top-14 max-h-[calc(100dvh-3.5rem)] w-60 overflow-y-auto"
+                  : "h-dvh w-full overflow-y-auto overscroll-contain"
+              )}
+            >
+              <Show when={props.isDesktop}>
+                <div class="px-2.5 pt-1 text-[11px] font-semibold uppercase tracking-wider text-text-muted">
+                  {props.projectLabel ? `${props.projectLabel} Workspace` : "Workspace"}
+                </div>
+              </Show>
+
+              <nav aria-label="Primary">
+                <TabsNavList
+                  orientation="vertical"
+                  ariaLabel="Control plane sections"
+                  items={props.items}
+                  onItemClick={props.onItemSelect}
+                />
+              </nav>
+            </div>
+          }
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Project navigation"
+            class="flex h-dvh w-full flex-col gap-3 overflow-y-auto overscroll-contain p-3"
+          >
+            <div class="flex items-center justify-between gap-2 border-b border-border-subtle pb-2.5">
+              <span class="truncate text-xs font-semibold uppercase tracking-wider text-text-muted">
+                {props.projectLabel ? `${props.projectLabel} Workspace` : "Navigation"}
+              </span>
+              <Button
+                ref={(el) => {
+                  closeButtonRef = el;
+                }}
+                variant="ghost"
+                size="sm"
+                class="h-8 w-8 px-0"
+                aria-label="Close navigation sidebar"
+                onClick={() => props.onCloseMobile({ restoreFocus: true })}
+              >
+                <X class="size-4 shrink-0" aria-hidden="true" />
+              </Button>
+            </div>
+
+            <nav aria-label="Primary">
+              <TabsNavList
+                orientation="vertical"
+                ariaLabel="Control plane sections"
+                items={props.items}
+                onItemClick={props.onItemSelect}
+              />
+            </nav>
+          </div>
+        </Show>
+      </aside>
+    </>
+  );
+}

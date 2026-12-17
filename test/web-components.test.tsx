@@ -21,10 +21,16 @@ import {
   type WorkItemRecord,
   type WorkItemStatus,
 } from "../web/src/api";
+import { App } from "../web/src/App";
 import { ActorTokenDialog } from "../web/src/components/ActorTokenDialog";
 import { MarkdownView } from "../web/src/components/MarkdownView";
 import { NewProjectDialog } from "../web/src/components/NewProjectDialog";
 import { NewWorkItemDialog } from "../web/src/components/NewWorkItemDialog";
+import {
+  readStoredSidebarOpen,
+  SIDEBAR_OPEN_STORAGE_KEY,
+  writeStoredSidebarOpen,
+} from "../web/src/components/ProjectSidebar";
 import {
   TokenRevealDialog,
   type RevealedActorToken,
@@ -1722,6 +1728,525 @@ describe("View state management", () => {
     expect(document.body.textContent).toContain("No specification markdown provided.");
     expect(
       document.body.querySelector('[aria-label="Specification view mode"]')
+    ).toBeNull();
+  });
+});
+
+interface MockMediaQueryController {
+  setMatches: (matches: boolean) => void;
+}
+
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.get(key) ?? null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, String(value));
+    },
+  };
+}
+
+function stubMemoryLocalStorage(): Storage {
+  const storage = createMemoryStorage();
+  vi.stubGlobal("localStorage", storage);
+  return storage;
+}
+
+function stubMatchMedia(initialMatches: boolean): MockMediaQueryController {
+  let currentMatches = initialMatches;
+  const listeners = new Set<(event: MediaQueryListEvent) => void>();
+
+  const mediaQueryList = {
+    media: "(min-width: 1024px)",
+    get matches() {
+      return currentMatches;
+    },
+    onchange: null,
+    addEventListener: (_type: string, listener: EventListenerOrEventListenerObject) => {
+      if (typeof listener === "function") {
+        listeners.add(listener as (event: MediaQueryListEvent) => void);
+      }
+    },
+    removeEventListener: (_type: string, listener: EventListenerOrEventListenerObject) => {
+      if (typeof listener === "function") {
+        listeners.delete(listener as (event: MediaQueryListEvent) => void);
+      }
+    },
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => true,
+  } as unknown as MediaQueryList;
+
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn().mockImplementation(() => mediaQueryList)
+  );
+
+  return {
+    setMatches(next: boolean) {
+      currentMatches = next;
+      const event = {
+        matches: next,
+        media: mediaQueryList.media,
+      } as MediaQueryListEvent;
+      for (const listener of listeners) {
+        listener(event);
+      }
+    },
+  };
+}
+
+class StubWebSocket extends EventTarget {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
+
+  readyState = StubWebSocket.OPEN;
+
+  constructor(_url: string | URL) {
+    super();
+    queueMicrotask(() => {
+      this.dispatchEvent(new Event("open"));
+    });
+  }
+
+  send(): void {}
+
+  close(): void {
+    this.readyState = StubWebSocket.CLOSED;
+  }
+}
+
+function stubWorkspaceApi(options?: { pendingGateCount?: number; quarantinedCount?: number }) {
+  const project = makeProject();
+  const item = makeWorkItem();
+  const quarantinedItem = makeWorkItem({
+    id: "wi-q1",
+    itemKey: "CORE-2",
+    title: "Quarantined item",
+    status: "quarantined",
+  });
+  const pendingGateCount = options?.pendingGateCount ?? 2;
+  const quarantinedCount = options?.quarantinedCount ?? 1;
+
+  const board: ProjectBoard = {
+    project,
+    items: [item],
+    countsByStatus: makeCountsByStatus({ ready: 1 }),
+  };
+
+  const dag: ProjectDag = {
+    projectId: project.id,
+    nodes: [
+      {
+        id: item.id,
+        itemKey: item.itemKey,
+        title: item.title,
+        status: item.status,
+        priority: item.priority,
+        type: item.type,
+      },
+    ],
+    edges: [],
+    metrics: {
+      layers: { [item.id]: 0 },
+      criticalPathIds: [item.id],
+      unlockImpact: { [item.id]: 0 },
+    },
+  };
+
+  const inbox: ProjectInbox = {
+    projectId: project.id,
+    pendingGates: Array.from({ length: pendingGateCount }, (_, index) => ({
+      id: `gate-${index + 1}`,
+      projectId: project.id,
+      workItemId: item.id,
+      itemKey: item.itemKey,
+      workItemTitle: item.title,
+      gateType: "trust_boundary" as const,
+      status: "pending" as const,
+      reason: `Pending gate ${index + 1}`,
+      requestedBy: "builder-1",
+      decidedBy: null,
+      decisionNote: null,
+      verificationR2Key: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      decidedAt: null,
+    })),
+    quarantinedItems: Array.from({ length: quarantinedCount }, (_, index) => ({
+      ...quarantinedItem,
+      id: `wi-q-${index + 1}`,
+      itemKey: `CORE-Q${index + 1}`,
+    })),
+  };
+
+  const telemetry: ProjectTelemetry = {
+    projectId: project.id,
+    totalWorkItems: 1,
+    countsByStatus: makeCountsByStatus({ ready: 1 }),
+    totals: {
+      attemptsUsed: 0,
+      fixRoundsUsed: 0,
+      turnsUsed: 5,
+      costUsdUsed: 1.0,
+    },
+    activeLeases: 0,
+    pendingApprovals: pendingGateCount,
+    openPullRequests: 0,
+    actorRoleBreakdown: [],
+    items: [item],
+  };
+
+  const vcsSettings: ProjectVcsSettings = {
+    projectId: project.id,
+    provider: "github",
+    enabled: true,
+    webhookUrl: "https://projectz.example/webhooks/projects/proj-1/github",
+    config: { apiBaseUrl: "https://api.github.com", appId: null, defaultInstallationId: null },
+    secretsStatus: { hasWebhookSecret: true, hasPrivateKey: false, hasAccessToken: true },
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  };
+
+  const workers: WorkerClientsResponse = {
+    projectId: project.id,
+    connectedCount: 0,
+    idleCount: 0,
+    busyCount: 0,
+    drainingCount: 0,
+    workers: [],
+  };
+
+  const detail = makeWorkItemDetail(item, project);
+
+  const jsonResponse = (body: unknown) =>
+    new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  vi.stubGlobal("WebSocket", StubWebSocket);
+  vi.stubGlobal("scrollTo", vi.fn());
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/config")) {
+        return Promise.resolve(jsonResponse({ devMode: true, appBaseUrl: "http://localhost" }));
+      }
+      if (url.endsWith("/api/v1/me")) {
+        return Promise.resolve(jsonResponse({ actor: makeActorUser(), devBypassAuth: true }));
+      }
+      if (url.endsWith("/api/v1/projects")) {
+        return Promise.resolve(jsonResponse({ projects: [project] }));
+      }
+      if (url.includes("/repositories")) {
+        return Promise.resolve(jsonResponse({ repositories: [] }));
+      }
+      if (url.endsWith(`/api/v1/projects/${project.id}/vcs`)) {
+        return Promise.resolve(jsonResponse({ vcs: vcsSettings, providers: makeVcsProviders() }));
+      }
+      if (url.endsWith(`/api/v1/projects/${project.id}/board`)) {
+        return Promise.resolve(jsonResponse(board));
+      }
+      if (url.endsWith(`/api/v1/projects/${project.id}/dag`)) {
+        return Promise.resolve(jsonResponse(dag));
+      }
+      if (url.endsWith(`/api/v1/projects/${project.id}/inbox`)) {
+        return Promise.resolve(jsonResponse(inbox));
+      }
+      if (url.endsWith(`/api/v1/projects/${project.id}/telemetry`)) {
+        return Promise.resolve(jsonResponse(telemetry));
+      }
+      if (url.includes(`/api/v1/projects/${project.id}/workers`)) {
+        return Promise.resolve(jsonResponse(workers));
+      }
+      if (url.includes("/api/v1/work-items/")) {
+        return Promise.resolve(jsonResponse(detail));
+      }
+      if (url.includes("/api/v1/actors")) {
+        return Promise.resolve(jsonResponse({ actors: [] }));
+      }
+      return Promise.resolve(jsonResponse({}));
+    })
+  );
+}
+
+describe("App collapsible project sidebar", () => {
+  afterEach(() => {
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("renders single-row header, vertical sidebar nav with Inbox badge, and desktop hide/show with localStorage persistence", async () => {
+    const storage = stubMemoryLocalStorage();
+    stubMatchMedia(true);
+    stubWorkspaceApi({ pendingGateCount: 2, quarantinedCount: 1 });
+    window.history.replaceState(null, "", "/?project=CORE&tab=board");
+
+    const host = mountSolid(() => <App />);
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("CORE-1");
+    });
+
+    const header = host.querySelector("header");
+    expect(header).not.toBeNull();
+    expect(header?.querySelector('nav[aria-label="Primary"]')).toBeNull();
+
+    const sidebar = host.querySelector("aside");
+    expect(sidebar).not.toBeNull();
+    expect(sidebar?.getAttribute("data-sidebar-mode")).toBe("desktop");
+    expect(sidebar?.getAttribute("data-state")).toBe("open");
+    expect(sidebar?.getAttribute("aria-hidden")).toBeNull();
+
+    const nav = sidebar?.querySelector('nav[aria-label="Primary"]');
+    expect(nav).not.toBeNull();
+    const tablist = nav?.querySelector('[role="tablist"][aria-label="Control plane sections"]');
+    expect(tablist?.getAttribute("aria-orientation")).toBe("vertical");
+
+    const tabs = Array.from(nav?.querySelectorAll('[role="tab"]') ?? []);
+    expect(tabs.map((tab) => tab.textContent?.replace(/\s+/g, " ").trim())).toEqual([
+      "Board",
+      "Dependency DAG",
+      "Approval Inbox3",
+      "Telemetry",
+      "Settings",
+    ]);
+
+    const toggleButton = header?.querySelector(
+      'button[aria-label="Hide navigation sidebar"]'
+    ) as HTMLButtonElement | null;
+    expect(toggleButton).not.toBeNull();
+    expect(toggleButton?.getAttribute("aria-expanded")).toBe("true");
+    expect(toggleButton?.getAttribute("aria-controls")).toBe(sidebar?.id);
+
+    // Collapse sidebar to 0px on desktop and persist to localStorage
+    toggleButton?.click();
+    flush();
+
+    expect(sidebar?.getAttribute("data-state")).toBe("closed");
+    expect(sidebar?.getAttribute("aria-hidden")).toBe("true");
+    expect(sidebar?.className).toContain("w-0");
+    expect(toggleButton?.getAttribute("aria-expanded")).toBe("false");
+    expect(toggleButton?.getAttribute("aria-label")).toBe("Show navigation sidebar");
+    expect(storage.getItem(SIDEBAR_OPEN_STORAGE_KEY)).toBe("false");
+
+    // Remounting preserves persisted hidden state on desktop
+    cleanupAll();
+    const remounted = mountSolid(() => <App />);
+    await vi.waitFor(() => {
+      expect(remounted.textContent).toContain("CORE-1");
+    });
+    const remountedSidebar = remounted.querySelector("aside");
+    const remountedToggle = remounted.querySelector(
+      'header button[aria-label="Show navigation sidebar"]'
+    ) as HTMLButtonElement | null;
+    expect(remountedSidebar?.getAttribute("data-state")).toBe("closed");
+    expect(remountedToggle?.getAttribute("aria-expanded")).toBe("false");
+
+    // Re-open sidebar on desktop
+    remountedToggle?.click();
+    flush();
+    expect(remountedSidebar?.getAttribute("data-state")).toBe("open");
+    expect(remountedToggle?.getAttribute("aria-expanded")).toBe("true");
+    expect(remountedToggle?.getAttribute("aria-label")).toBe("Hide navigation sidebar");
+    expect(storage.getItem(SIDEBAR_OPEN_STORAGE_KEY)).toBe("true");
+
+    // Cross-tab storage sync updates desktop sidebar state
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: SIDEBAR_OPEN_STORAGE_KEY,
+        newValue: "false",
+      })
+    );
+    flush();
+    expect(remountedSidebar?.getAttribute("data-state")).toBe("closed");
+
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: SIDEBAR_OPEN_STORAGE_KEY,
+        newValue: "true",
+      })
+    );
+    flush();
+    expect(remountedSidebar?.getAttribute("data-state")).toBe("open");
+  });
+
+  it("falls back safely to open when localStorage throws", () => {
+    const getItem = vi.fn(() => {
+      throw new Error("storage blocked");
+    });
+    const setItem = vi.fn(() => {
+      throw new Error("storage blocked");
+    });
+    vi.stubGlobal("localStorage", {
+      getItem,
+      setItem,
+      removeItem: vi.fn(),
+      clear: vi.fn(),
+      key: vi.fn(),
+      length: 0,
+    });
+
+    expect(readStoredSidebarOpen()).toBe(true);
+    expect(() => writeStoredSidebarOpen(false)).not.toThrow();
+    expect(getItem).toHaveBeenCalledWith(SIDEBAR_OPEN_STORAGE_KEY);
+    expect(setItem).toHaveBeenCalledWith(SIDEBAR_OPEN_STORAGE_KEY, "false");
+  });
+
+  it("keeps sidebar hidden by default on mobile and dismisses overlay drawer via backdrop, Escape, and nav selection", async () => {
+    const storage = stubMemoryLocalStorage();
+    const media = stubMatchMedia(false);
+    stubWorkspaceApi({ pendingGateCount: 1, quarantinedCount: 0 });
+    storage.setItem(SIDEBAR_OPEN_STORAGE_KEY, "true");
+    window.history.replaceState(null, "", "/?project=CORE&tab=board");
+
+    const host = mountSolid(() => <App />);
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("CORE-1");
+    });
+
+    const sidebar = host.querySelector("aside");
+    const header = host.querySelector("header");
+    const main = host.querySelector("main");
+    const toggleButton = header?.querySelector(
+      'button[aria-label="Show navigation sidebar"]'
+    ) as HTMLButtonElement | null;
+
+    expect(sidebar?.getAttribute("data-sidebar-mode")).toBe("mobile");
+    expect(sidebar?.getAttribute("data-state")).toBe("closed");
+    expect(toggleButton?.getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector('[data-sidebar-backdrop="true"]')).toBeNull();
+
+    // Open mobile drawer
+    toggleButton?.click();
+    flush();
+    expect(sidebar?.getAttribute("data-state")).toBe("open");
+    expect(toggleButton?.getAttribute("aria-expanded")).toBe("true");
+    expect(sidebar?.querySelector('[role="dialog"][aria-modal="true"]')).not.toBeNull();
+    const backdrop = host.querySelector('[data-sidebar-backdrop="true"]') as HTMLElement | null;
+    expect(backdrop).not.toBeNull();
+    expect(main?.hasAttribute("inert")).toBe(true);
+
+    // Dismiss via backdrop click
+    backdrop?.click();
+    flush();
+    expect(sidebar?.getAttribute("data-state")).toBe("closed");
+    expect(host.querySelector('[data-sidebar-backdrop="true"]')).toBeNull();
+    expect(main?.hasAttribute("inert")).toBe(false);
+
+    // Re-open and dismiss via Escape
+    toggleButton?.click();
+    flush();
+    expect(sidebar?.getAttribute("data-state")).toBe("open");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    flush();
+    expect(sidebar?.getAttribute("data-state")).toBe("closed");
+
+    // Re-open and dismiss by selecting a navigation item (syncing URL)
+    toggleButton?.click();
+    flush();
+    expect(sidebar?.getAttribute("data-state")).toBe("open");
+    const telemetryTab = Array.from(sidebar?.querySelectorAll('[role="tab"]') ?? []).find((el) =>
+      (el.textContent ?? "").includes("Telemetry")
+    ) as HTMLElement | undefined;
+    expect(telemetryTab).toBeDefined();
+    telemetryTab?.click();
+    flush();
+    expect(sidebar?.getAttribute("data-state")).toBe("closed");
+    await vi.waitFor(() => {
+      expect(window.location.search).toContain("tab=telemetry");
+    });
+
+    // Re-open and clicking the already-active nav item still closes the drawer
+    toggleButton?.click();
+    flush();
+    expect(sidebar?.getAttribute("data-state")).toBe("open");
+    const activeTelemetryTab = Array.from(sidebar?.querySelectorAll('[role="tab"]') ?? []).find(
+      (el) => (el.textContent ?? "").includes("Telemetry")
+    ) as HTMLElement | undefined;
+    activeTelemetryTab?.click();
+    flush();
+    expect(sidebar?.getAttribute("data-state")).toBe("closed");
+
+    // Desktop preference remained intact after mobile toggles
+    expect(storage.getItem(SIDEBAR_OPEN_STORAGE_KEY)).toBe("true");
+
+    // Resizing to desktop switches cleanly to desktop sidebar open state
+    media.setMatches(true);
+    flush();
+    expect(sidebar?.getAttribute("data-sidebar-mode")).toBe("desktop");
+    expect(sidebar?.getAttribute("data-state")).toBe("open");
+  });
+
+  it("shows sidebar on ticket route, navigates back to workspace tab, and omits sidebar and toggle on /admin", async () => {
+    stubMemoryLocalStorage();
+    stubMatchMedia(true);
+    stubWorkspaceApi({ pendingGateCount: 1, quarantinedCount: 0 });
+    window.history.replaceState(null, "", "/tickets/CORE-1");
+
+    const host = mountSolid(() => <App />);
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("Implement statechart verification");
+    });
+
+    // Ticket route shows sidebar and toggle
+    expect(host.querySelector("aside")).not.toBeNull();
+    expect(host.querySelector('header button[aria-label="Hide navigation sidebar"]')).not.toBeNull();
+
+    // Selecting a section from ticket route returns to workspace URL for that tab
+    const dagTab = Array.from(host.querySelectorAll('aside [role="tab"]')).find((el) =>
+      (el.textContent ?? "").includes("Dependency DAG")
+    ) as HTMLElement | undefined;
+    expect(dagTab).toBeDefined();
+    dagTab?.click();
+    flush();
+    await vi.waitFor(() => {
+      expect(window.location.pathname).toBe("/");
+      expect(window.location.search).toContain("tab=dag");
+    });
+
+    // Browser popstate back/forward stays synced with sidebar selection
+    window.history.replaceState(null, "", "/?project=CORE&tab=inbox");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    flush();
+    await vi.waitFor(() => {
+      const inboxTab = Array.from(host.querySelectorAll('aside [role="tab"]')).find((el) =>
+        (el.textContent ?? "").includes("Approval Inbox")
+      );
+      expect(inboxTab?.getAttribute("aria-selected")).toBe("true");
+    });
+
+    // Navigate to /admin via Admin link — both sidebar and toggle are omitted
+    const adminLink = host.querySelector('header a[href="/admin"]') as HTMLAnchorElement | null;
+    expect(adminLink).not.toBeNull();
+    adminLink?.click();
+    flush();
+
+    await vi.waitFor(() => {
+      expect(window.location.pathname).toBe("/admin");
+    });
+    expect(host.querySelector("aside")).toBeNull();
+    expect(
+      host.querySelector(
+        'header button[aria-label="Hide navigation sidebar"], header button[aria-label="Show navigation sidebar"]'
+      )
     ).toBeNull();
   });
 });

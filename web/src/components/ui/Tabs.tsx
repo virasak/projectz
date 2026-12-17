@@ -16,9 +16,12 @@ export interface TabNavItem<T extends string> {
   readonly badgeCount?: number | (() => number);
 }
 
+export type TabsOrientation = "horizontal" | "vertical";
+
 export interface TabsProps<T extends string> {
   value: T | null;
   onValueChange: (value: T) => void;
+  orientation?: TabsOrientation;
   class?: JSX.ClassValue;
   children: JSX.Element;
 }
@@ -27,6 +30,7 @@ export function Tabs<T extends string>(props: TabsProps<T>) {
   return (
     <SdkTabs<T>
       value={props.value}
+      orientation={props.orientation}
       onValueChange={(next) => {
         if (next !== null) {
           props.onValueChange(next);
@@ -42,14 +46,23 @@ export function Tabs<T extends string>(props: TabsProps<T>) {
 export interface TabsNavListProps<T extends string> {
   ariaLabel: string;
   items: readonly TabNavItem<T>[];
+  orientation?: TabsOrientation;
+  onItemClick?: (value: T) => void;
   class?: JSX.ClassValue;
 }
 
 export function TabsNavList<T extends string>(props: TabsNavListProps<T>) {
+  const isVertical = () => props.orientation === "vertical";
+
   return (
     <TabsList
       aria-label={props.ariaLabel}
-      class={combineClass("relative flex flex-wrap items-center gap-1", props.class)}
+      class={combineClass(
+        isVertical()
+          ? "relative flex flex-col gap-1"
+          : "relative flex flex-wrap items-center gap-1",
+        props.class
+      )}
     >
       <For each={props.items} keyed={(item) => item.value}>
         {(item) => {
@@ -60,7 +73,12 @@ export function TabsNavList<T extends string>(props: TabsNavListProps<T>) {
           return (
             <TabsTab
               value={item().value}
-              class="relative z-1 inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium text-text-secondary transition-colors hover:not-data-[disabled]:bg-surface-muted/70 hover:not-data-[disabled]:text-text-primary data-[selected]:font-semibold data-[selected]:text-text-primary data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 forced-colors:data-[selected]:border forced-colors:data-[selected]:border-[Highlight]"
+              onClick={() => props.onItemClick?.(item().value)}
+              class={
+                isVertical()
+                  ? "relative z-1 inline-flex min-h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-2 text-left text-sm font-medium text-text-secondary transition-colors hover:not-data-[disabled]:bg-surface-muted/70 hover:not-data-[disabled]:text-text-primary data-[selected]:bg-accent-soft data-[selected]:font-semibold data-[selected]:text-accent data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 forced-colors:data-[selected]:border forced-colors:data-[selected]:border-[Highlight]"
+                  : "relative z-1 inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium text-text-secondary transition-colors hover:not-data-[disabled]:bg-surface-muted/70 hover:not-data-[disabled]:text-text-primary data-[selected]:font-semibold data-[selected]:text-text-primary data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 forced-colors:data-[selected]:border forced-colors:data-[selected]:border-[Highlight]"
+              }
             >
               <Show when={item().icon}>
                 {(renderIcon) => (
@@ -69,9 +87,11 @@ export function TabsNavList<T extends string>(props: TabsNavListProps<T>) {
                   </span>
                 )}
               </Show>
-              <span>{item().label}</span>
+              <span class={isVertical() ? "min-w-0 flex-1 truncate" : undefined}>
+                {item().label}
+              </span>
               <Show when={(resolvedBadgeCount() ?? 0) > 0}>
-                <span class="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-status-approval-bg px-1.5 text-[11px] font-semibold tabular-nums text-status-approval-fg">
+                <span class="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-status-approval-bg px-1.5 text-[11px] font-semibold tabular-nums text-status-approval-fg">
                   {resolvedBadgeCount()}
                 </span>
               </Show>
@@ -79,7 +99,13 @@ export function TabsNavList<T extends string>(props: TabsNavListProps<T>) {
           );
         }}
       </For>
-      <TabsIndicator class="pointer-events-none absolute top-[calc(var(--active-tab-top,0px)+var(--active-tab-height,0px)-2px)] left-[var(--active-tab-left,0px)] z-2 h-0.5 w-[var(--active-tab-width,0px)] rounded-full bg-accent transition-[left,top,width] duration-180 ease-out data-[activation-direction=none]:transition-none forced-colors:bg-[Highlight]" />
+      <TabsIndicator
+        class={
+          isVertical()
+            ? "pointer-events-none absolute top-[calc(var(--active-tab-top,0px)+6px)] left-0 z-2 h-[max(0px,calc(var(--active-tab-height,0px)-12px))] w-0.5 rounded-full bg-accent transition-[top,height,opacity] duration-180 ease-out data-[activation-direction=none]:transition-none not-data-[visible]:opacity-0 forced-colors:bg-[Highlight]"
+            : "pointer-events-none absolute top-[calc(var(--active-tab-top,0px)+var(--active-tab-height,0px)-2px)] left-[var(--active-tab-left,0px)] z-2 h-0.5 w-[var(--active-tab-width,0px)] rounded-full bg-accent transition-[left,top,width,opacity] duration-180 ease-out data-[activation-direction=none]:transition-none not-data-[visible]:opacity-0 forced-colors:bg-[Highlight]"
+        }
+      />
     </TabsList>
   );
 }
