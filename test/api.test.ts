@@ -1079,6 +1079,7 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
           type: "bug",
           title: "Relative permalink check",
           specMarkdown: "Check permalink without APP_BASE_URL",
+          acceptanceCriteria: ["Works"],
         }),
       }),
       { ...env, APP_BASE_URL: "" },
@@ -1412,6 +1413,7 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
           type: "chore",
           title: "Repo deletion target ref cleanup",
           specMarkdown: "Verify target_repo_id becomes null on repo deletion",
+          acceptanceCriteria: ["Works"],
           targetRepoId: created.repository.id,
         }),
       }

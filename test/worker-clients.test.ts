@@ -550,6 +550,7 @@ describe("Worker client WebSocket tracking and real-time ticket push", () => {
             type: "chore",
             title: "Frontend only item",
             specMarkdown: "Should not reach backend worker",
+            acceptanceCriteria: ["Works"],
             lane: "frontend",
           }),
         }
@@ -568,6 +569,7 @@ describe("Worker client WebSocket tracking and real-time ticket push", () => {
             type: "bug",
             title: "Backend live bug",
             specMarkdown: "Should push immediately to backend worker",
+            acceptanceCriteria: ["Works"],
             lane: "backend",
             priority: 0,
           }),
@@ -600,6 +602,7 @@ describe("Worker client WebSocket tracking and real-time ticket push", () => {
             type: "feature",
             title: "Blocked backend item",
             specMarkdown: "Blocked until dependency removed",
+            acceptanceCriteria: ["Works"],
             lane: "backend",
             blockerIds: [preExistingFrontend.id],
           }),
@@ -1343,6 +1346,7 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
           type: "chore",
           title: "Builder-only live task",
           specMarkdown: "Should push ticket_ready only to builder",
+          acceptanceCriteria: ["Works"],
           lane: "backend",
         }
       );

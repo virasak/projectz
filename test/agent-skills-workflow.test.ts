@@ -254,6 +254,7 @@ describe("Agent Skills Workflow Integration (Phases 1-3)", () => {
         type: "feature",
         title: "CI wait task",
         specMarkdown: "Wait on CI suite",
+        acceptanceCriteria: ["Works"],
         lane: "infra",
       },
       McpCreateWorkItemOutputSchema,
@@ -350,6 +351,7 @@ describe("Agent Skills Workflow Integration (Phases 1-3)", () => {
         type: "feature",
         title: "Frontend auth flow",
         specMarkdown: "Brief spec for OAuth login",
+        acceptanceCriteria: ["Works"],
         lane: "frontend",
         isBrief: true,
         labels: ["auth", "ui"],
@@ -368,6 +370,7 @@ describe("Agent Skills Workflow Integration (Phases 1-3)", () => {
         type: "chore",
         title: "Backend cleanup",
         specMarkdown: "Cleanup legacy SQL queries",
+        acceptanceCriteria: ["Works"],
         lane: "backend",
         isBrief: false,
       },
@@ -437,6 +440,22 @@ describe("Agent Skills Workflow Integration (Phases 1-3)", () => {
       pm.token
     );
     expect(created.status).toBe("specifying");
+
+    const createdReady = await callMcp(
+      "tools/call",
+      {
+        name: "create_work_item",
+        arguments: {
+          projectId: project.id,
+          type: "feature",
+          title: "Ready without criteria",
+          specMarkdown: "Has spec only",
+          status: "ready",
+        },
+      },
+      { token: pm.token }
+    );
+    expect(ToolCallResultSchema.parse(createdReady.body.result).isError).toBe(true);
 
     const rejected = await callMcp(
       "tools/call",
@@ -594,6 +613,7 @@ describe("Agent Skills Workflow Integration (Phases 1-3)", () => {
         type: "feature",
         title: "Frontend widget",
         specMarkdown: "Build widget",
+        acceptanceCriteria: ["Works"],
         lane: "frontend",
       },
       McpCreateWorkItemOutputSchema,
@@ -606,6 +626,7 @@ describe("Agent Skills Workflow Integration (Phases 1-3)", () => {
         type: "feature",
         title: "Backend endpoint",
         specMarkdown: "Build endpoint",
+        acceptanceCriteria: ["Works"],
         lane: "backend",
       },
       McpCreateWorkItemOutputSchema,

@@ -2279,6 +2279,18 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       const initialStatus: "backlog" | "specifying" | "ready" | "blocked" = hasUnfinishedBlocker
         ? "blocked"
         : (input.status ?? "ready");
+      if (
+        initialStatus === "ready" &&
+        !isSpecComplete({
+          specMarkdown: input.specMarkdown,
+          acceptanceCriteria: input.acceptanceCriteria,
+        })
+      ) {
+        throw new DomainError(
+          "BAD_REQUEST",
+          "Work item needs a non-empty spec and at least one acceptance criterion to be created as ready; create it as backlog or specifying instead"
+        );
+      }
 
       const actor = createActor(workItemMachine, {
         input: {
