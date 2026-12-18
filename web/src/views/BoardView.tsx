@@ -597,7 +597,7 @@ export function BoardView(props: BoardViewProps) {
               )}
             </Show>
 
-            <div class="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
+            <div class="grid w-full grid-flow-col auto-cols-fr gap-3 overflow-x-auto [&>section]:min-w-48">
               <For each={KANBAN_COLUMNS}>
                 {(column) => {
                   const columnItems = createMemo(() =>
