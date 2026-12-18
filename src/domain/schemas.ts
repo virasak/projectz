@@ -12,6 +12,7 @@ import type { BoardEvent, VcsQueueMessage } from "./types";
 
 export const WorkItemStatusSchema = z.enum([
   "backlog",
+  "specifying",
   "ready",
   "leased",
   "in_progress",
@@ -789,7 +790,7 @@ export const CreateWorkItemInputSchema = z.object({
   title: z.string().trim().min(1).max(240),
   specMarkdown: z.string().min(1),
   acceptanceCriteria: z.array(z.string().trim().min(1)).optional(),
-  status: z.enum(["backlog", "ready"]).optional(),
+  status: z.enum(["backlog", "specifying", "ready"]).optional(),
   priority: z.number().int().min(0).max(4).optional(),
   targetRepoId: z.string().min(1).nullable().optional(),
   labels: z.array(z.string().trim().min(1)).optional(),

@@ -37,7 +37,7 @@ interface NewWorkItemFormState {
   title: string;
   type: WorkItemType;
   priority: number;
-  status: "ready" | "backlog";
+  status: "ready" | "specifying" | "backlog";
   targetRepoId: string;
   lane: string;
   isBrief: boolean;
@@ -99,6 +99,7 @@ const PRIORITY_OPTIONS: readonly SelectOption[] = [
 
 const INITIAL_STATUS_OPTIONS: readonly SelectOption[] = [
   { value: "ready", label: "Ready" },
+  { value: "specifying", label: "Specifying" },
   { value: "backlog", label: "Backlog" },
 ];
 
@@ -314,7 +315,7 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
               value={form.status}
               onValueChange={(val) =>
                 setForm((draft) => {
-                  draft.status = val === "backlog" ? "backlog" : "ready";
+                  draft.status = val === "backlog" || val === "specifying" ? val : "ready";
                 })
               }
               options={INITIAL_STATUS_OPTIONS}

@@ -1083,6 +1083,14 @@ describe("workItemMachine", () => {
 
     expect(getAllowedUpdateStatuses(hydrateStatus("backlog"), 10_000)).toEqual([
       "backlog",
+      "specifying",
+      "ready",
+      "blocked",
+      "canceled",
+    ]);
+    expect(getAllowedUpdateStatuses(hydrateStatus("specifying"), 10_000)).toEqual([
+      "backlog",
+      "specifying",
       "ready",
       "blocked",
       "canceled",
@@ -1305,7 +1313,7 @@ describe("workItemMachine xstate/graph model-based properties", () => {
     return events;
   }
 
-  it("reaches all 12 WorkItemStatus values, verifies terminal states, quarantine causes, recovery, and budgetHealth states", () => {
+  it("reaches all 13 WorkItemStatus values, verifies terminal states, quarantine causes, recovery, and budgetHealth states", () => {
     const readyPaths = getShortestPaths(workItemMachine, {
       input: makeInput({ budget: modelBudget, initialStatus: "ready" }),
       events: boundedModelEvents,

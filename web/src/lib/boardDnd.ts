@@ -17,6 +17,11 @@ export const KANBAN_COLUMNS: readonly KanbanColumnDef[] = [
     statuses: ["backlog", "blocked"],
   },
   {
+    id: "specifying",
+    title: "Specifying",
+    statuses: ["specifying"],
+  },
+  {
     id: "ready",
     title: "Ready",
     statuses: ["ready", "changes_requested"],

@@ -95,6 +95,7 @@ function getSvgStatusPalette(status: WorkItemStatus): {
       };
     case "blocked":
     case "backlog":
+    case "specifying":
     case "canceled":
       return {
         fill: "var(--status-muted-bg)",

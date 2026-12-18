@@ -294,7 +294,7 @@ export interface RegisterWorkItemInput {
   title: string;
   specMarkdown: string;
   acceptanceCriteria: string[];
-  status?: "backlog" | "ready";
+  status?: "backlog" | "specifying" | "ready";
   priority?: number;
   targetRepoId?: string | null;
   labels?: string[];
@@ -2275,7 +2275,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
       const itemKey =
         input.itemKey ?? this.allocateItemKeySync(input.projectKey ?? "TASK");
-      const initialStatus: "backlog" | "ready" | "blocked" = hasUnfinishedBlocker
+      const initialStatus: "backlog" | "specifying" | "ready" | "blocked" = hasUnfinishedBlocker
         ? "blocked"
         : (input.status ?? "ready");
 
