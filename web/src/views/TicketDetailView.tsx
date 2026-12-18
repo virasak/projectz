@@ -14,7 +14,9 @@ import {
 import {
   ALL_WORK_ITEM_STATUSES,
   createSnapshotFromWorkItem,
-  getAllowedUpdateStatuses,
+  getWorkItemCapabilities,
+  hasAction,
+  isActionEnabled,
   isSpecComplete,
   WORK_ITEM_STATUS_META,
 } from "../../../src/domain/state-machine";
@@ -363,21 +365,20 @@ export function TicketDetailView(props: TicketDetailViewProps) {
       trustBoundaryGlobs: currentDetail.project.trustBoundaryGlobs,
     });
 
-    const allowedTargets = getAllowedUpdateStatuses(machineSnap, nowMs(), isSpecComplete(item));
-    const statusOptions: SelectOption[] = Array.from(new Set([item.status, ...allowedTargets])).map(
+    const caps = getWorkItemCapabilities(machineSnap, {
+      nowMs: nowMs(),
+      specComplete: isSpecComplete(item),
+    });
+    const otherAllowedTargets = caps.statusTargets;
+    const statusOptions: SelectOption[] = Array.from(new Set([item.status, ...otherAllowedTargets])).map(
       (status) => ({
         value: status,
         label: WORK_ITEM_STATUS_META[status].label,
       })
     );
-    const hasActiveLease =
-      (item.status === "leased" || item.status === "in_progress") &&
-      item.leaseExpiresAt !== null &&
-      Date.parse(item.leaseExpiresAt) > nowMs();
-    const otherAllowedTargets = allowedTargets.filter((status) => status !== item.status);
+    const hasActiveLease = caps.hasActiveLease;
     const statusSelectDisabled =
       actionBusy() ||
-      allowedTargets.length === 0 ||
       otherAllowedTargets.length === 0 ||
       hasActiveLease;
 
@@ -396,6 +397,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
       hasBlockingFinding,
       statusOptions,
       hasActiveLease,
+      actions: caps.actions,
       otherAllowedTargets,
       statusSelectDisabled,
     };
@@ -704,7 +706,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                     </section>
                   </Show>
 
-                  <Show when={item().status === "awaiting_external" && item().externalWait}>
+                  <Show when={hasAction(d().actions, "RESUME_FROM_EXTERNAL") && item().externalWait}>
                     {(wait) => (
                       <section class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-5">
                         <h2 class="m-0 text-base font-semibold text-text-primary">External Wait</h2>
@@ -1720,7 +1722,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                   class="flex flex-col gap-4 lg:sticky lg:top-28"
                   aria-label="Ticket details and triage controls"
                 >
-                  <Show when={item().status === "quarantined"}>
+                  <Show when={isActionEnabled(d().actions, "RESET_QUARANTINE")}>
                     <section class="flex flex-col gap-3 rounded-xl border border-status-quarantine-fg/30 bg-surface p-4">
                       <h2 class="m-0 text-sm font-semibold text-status-quarantine-fg">
                         Operational Actions

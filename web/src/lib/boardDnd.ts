@@ -1,6 +1,6 @@
 import {
   createSnapshotFromWorkItem,
-  getAllowedUpdateStatuses,
+  getWorkItemCapabilities,
   isSpecComplete,
 } from "../../../src/domain/state-machine";
 import type { WorkItemRecord, WorkItemStatus } from "../api";
@@ -51,10 +51,7 @@ export const KANBAN_COLUMNS: readonly KanbanColumnDef[] = [
 
 export type ColumnDropMode = "idle" | "invalid" | "single" | "multi";
 
-/** Returns true when a status is a final terminal state in the work item lifecycle. */
-export function isTerminalWorkItemStatus(status: WorkItemStatus): status is "done" | "canceled" {
-  return status === "done" || status === "canceled";
-}
+export { isTerminalWorkItemStatus } from "../../../src/domain/state-machine";
 
 /** Derives valid non-self UPDATE_STATUS target statuses from the shared XState machine. */
 export function getCardAllowedTargets(
@@ -79,7 +76,7 @@ export function getCardAllowedTargets(
     externalWait: item.externalWait,
     trustBoundaryGlobs: [...trustBoundaryGlobs],
   });
-  return getAllowedUpdateStatuses(snapshot, nowMs, isSpecComplete(item)).filter((status) => status !== item.status);
+  return getWorkItemCapabilities(snapshot, { nowMs, specComplete: isSpecComplete(item) }).statusTargets;
 }
 
 /** Returns true when the actor has tasks:write scope and at least one transition is allowed. */

@@ -469,6 +469,16 @@ export const ApprovalGateRecordSchema = z.object({
 });
 export type ApprovalGateRecord = z.infer<typeof ApprovalGateRecordSchema>;
 
+/** Event the state machine allows (or blocks) for a work item in its current state. */
+export const WorkItemActionSchema = z.object({
+  eventType: z.string(),
+  label: z.string(),
+  enabled: z.boolean(),
+  targetStatuses: z.array(WorkItemStatusSchema),
+  reason: z.string().optional(),
+});
+export type WorkItemAction = z.infer<typeof WorkItemActionSchema>;
+
 export const ProjectEventRecordSchema = z.object({
   projectId: z.string(),
   seq: z.number(),

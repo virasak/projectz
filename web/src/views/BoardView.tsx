@@ -33,6 +33,7 @@ import {
 import { SegmentedControl, type SegmentedOption } from "../components/ui/SegmentedControl";
 import { Select, type SelectOption } from "../components/ui/Select";
 import { toast } from "../components/ui/Toast";
+import { WORK_ITEM_STATUS_META } from "../../../src/domain/state-machine";
 import {
   getCardAllowedTargets,
   getColumnDropTargets,
@@ -122,8 +123,10 @@ const DRAG_THRESHOLD_PX = 6;
 function sortColumnItems(colId: string, items: WorkItemRecord[]): WorkItemRecord[] {
   return [...items].sort((a, b) => {
     if (colId === "terminal") {
-      const rank = (status: WorkItemStatus) =>
-        status === "quarantined" ? 0 : status === "done" ? 1 : 2;
+      const rank = (status: WorkItemStatus) => {
+        const tone = WORK_ITEM_STATUS_META[status].tone;
+        return tone === "danger" ? 0 : tone === "done" ? 1 : 2;
+      };
       const diff = rank(a.status) - rank(b.status);
       if (diff !== 0) {
         return diff;
@@ -191,13 +194,7 @@ export function BoardView(props: BoardViewProps) {
   let cleanupListeners: (() => void) | null = null;
 
   const hasActiveLeases = createMemo(() =>
-    props.board.items.some(
-      (item) =>
-        item.leaseExpiresAt !== null &&
-        (item.activeLeaseActorId !== null ||
-          item.status === "leased" ||
-          item.status === "in_progress")
-    )
+    props.board.items.some((item) => item.leaseExpiresAt !== null)
   );
 
   const nowMs = createNowClock(hasActiveLeases);

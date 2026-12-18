@@ -8,6 +8,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import { hasAction, isActionEnabled } from "../../../src/domain/state-machine";
 import {
   formatPrLabel,
   formatProviderDisplayName,
@@ -262,7 +263,7 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                   </section>
                 </Show>
 
-                <Show when={it().status === "awaiting_external" && it().externalWait}>
+                <Show when={hasAction(detail()?.allowedActions ?? [], "RESUME_FROM_EXTERNAL") && it().externalWait}>
                   {(wait) => (
                     <section class="flex flex-col gap-2.5 rounded-lg border border-border-subtle bg-canvas p-3.5">
                       <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
@@ -822,7 +823,7 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                   </section>
                 </Show>
 
-                <Show when={it().status === "quarantined"}>
+                <Show when={isActionEnabled(detail()?.allowedActions ?? [], "RESET_QUARANTINE")}>
                   <section class="flex flex-col gap-3 rounded-lg border border-status-quarantine-fg/30 bg-status-quarantine-bg/25 p-3.5">
                     <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-status-quarantine-fg">
                       Reset Quarantine Budget
