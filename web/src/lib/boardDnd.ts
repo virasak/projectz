@@ -1,6 +1,7 @@
 import {
   createSnapshotFromWorkItem,
   getAllowedUpdateStatuses,
+  isSpecComplete,
 } from "../../../src/domain/state-machine";
 import type { WorkItemRecord, WorkItemStatus } from "../api";
 
@@ -15,6 +16,11 @@ export const KANBAN_COLUMNS: readonly KanbanColumnDef[] = [
     id: "backlog-blocked",
     title: "Backlog / Blocked",
     statuses: ["backlog", "blocked"],
+  },
+  {
+    id: "specifying",
+    title: "Specifying",
+    statuses: ["specifying"],
   },
   {
     id: "ready",
@@ -73,7 +79,7 @@ export function getCardAllowedTargets(
     externalWait: item.externalWait,
     trustBoundaryGlobs: [...trustBoundaryGlobs],
   });
-  return getAllowedUpdateStatuses(snapshot, nowMs).filter((status) => status !== item.status);
+  return getAllowedUpdateStatuses(snapshot, nowMs, isSpecComplete(item)).filter((status) => status !== item.status);
 }
 
 /** Returns true when the actor has tasks:write scope and at least one transition is allowed. */

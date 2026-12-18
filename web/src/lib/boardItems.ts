@@ -8,6 +8,7 @@ export const OPEN_STATUSES_VALUE = "__open__";
 
 export const WORKFLOW_STATUS_ORDER: readonly WorkItemStatus[] = [
   "backlog",
+  "specifying",
   "blocked",
   "ready",
   "changes_requested",

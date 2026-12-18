@@ -103,6 +103,7 @@ function emptyStatusCounts(
 ): Record<WorkItemStatus, number> {
   return {
     backlog: 0,
+    specifying: 0,
     ready: 0,
     leased: 0,
     in_progress: 0,
@@ -2069,7 +2070,7 @@ describe("BoardView drag-and-drop transition rules", () => {
     }> = [
       {
         status: "backlog",
-        expectedTargets: ["ready", "blocked", "canceled"],
+        expectedTargets: ["specifying", "ready", "blocked", "canceled"],
         expectedDraggable: true,
       },
       {

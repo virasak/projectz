@@ -15,6 +15,7 @@ import {
   ALL_WORK_ITEM_STATUSES,
   createSnapshotFromWorkItem,
   getAllowedUpdateStatuses,
+  isSpecComplete,
   WORK_ITEM_STATUS_META,
 } from "../../../src/domain/state-machine";
 import {
@@ -362,7 +363,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
       trustBoundaryGlobs: currentDetail.project.trustBoundaryGlobs,
     });
 
-    const allowedTargets = getAllowedUpdateStatuses(machineSnap, nowMs());
+    const allowedTargets = getAllowedUpdateStatuses(machineSnap, nowMs(), isSpecComplete(item));
     const statusOptions: SelectOption[] = Array.from(new Set([item.status, ...allowedTargets])).map(
       (status) => ({
         value: status,

@@ -35,6 +35,7 @@ import {
   createSnapshotFromWorkItem,
   explainTransitionRejection,
   getAllowedUpdateStatuses,
+  isSpecComplete,
   getAvailableEventSummaries,
   getBudgetHealth,
   getStatePath,
@@ -1083,10 +1084,29 @@ describe("workItemMachine", () => {
 
     expect(getAllowedUpdateStatuses(hydrateStatus("backlog"), 10_000)).toEqual([
       "backlog",
+      "specifying",
       "ready",
       "blocked",
       "canceled",
     ]);
+    expect(getAllowedUpdateStatuses(hydrateStatus("specifying"), 10_000, true)).toEqual([
+      "backlog",
+      "specifying",
+      "ready",
+      "blocked",
+      "canceled",
+    ]);
+    // specifying -> ready is guarded until the spec and acceptance criteria are complete
+    expect(getAllowedUpdateStatuses(hydrateStatus("specifying"), 10_000)).toEqual([
+      "backlog",
+      "specifying",
+      "blocked",
+      "canceled",
+    ]);
+    expect(isSpecComplete({ specMarkdown: "Spec", acceptanceCriteria: ["Works"] })).toBe(true);
+    expect(isSpecComplete({ specMarkdown: "  ", acceptanceCriteria: ["Works"] })).toBe(false);
+    expect(isSpecComplete({ specMarkdown: "Spec", acceptanceCriteria: [" "] })).toBe(false);
+    expect(isSpecComplete({ specMarkdown: "Spec", acceptanceCriteria: [] })).toBe(false);
     expect(getAllowedUpdateStatuses(hydrateStatus("ready"), 10_000)).toEqual([
       "backlog",
       "ready",
@@ -1305,7 +1325,7 @@ describe("workItemMachine xstate/graph model-based properties", () => {
     return events;
   }
 
-  it("reaches all 12 WorkItemStatus values, verifies terminal states, quarantine causes, recovery, and budgetHealth states", () => {
+  it("reaches all 13 WorkItemStatus values, verifies terminal states, quarantine causes, recovery, and budgetHealth states", () => {
     const readyPaths = getShortestPaths(workItemMachine, {
       input: makeInput({ budget: modelBudget, initialStatus: "ready" }),
       events: boundedModelEvents,

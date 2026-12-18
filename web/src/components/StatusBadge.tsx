@@ -32,6 +32,7 @@ export const STATUS_PILL_CLASSES: Record<WorkItemStatus, string> = {
   quarantined: "bg-status-quarantine-bg text-status-quarantine-fg",
   blocked: "bg-status-muted-bg text-status-muted-fg",
   backlog: "bg-status-muted-bg text-status-muted-fg",
+  specifying: "bg-status-muted-bg text-status-muted-fg",
   canceled: "bg-status-muted-bg text-status-muted-fg",
 };
 
@@ -47,6 +48,7 @@ const STATUS_DOT_CLASSES: Record<WorkItemStatus, string> = {
   quarantined: "bg-status-quarantine-fg",
   blocked: "bg-status-muted-fg",
   backlog: "bg-status-muted-fg",
+  specifying: "bg-status-muted-fg",
   canceled: "bg-status-muted-fg",
 };
 

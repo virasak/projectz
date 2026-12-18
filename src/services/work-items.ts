@@ -69,6 +69,7 @@ function isExternalVcsActorId(actorId: string): boolean {
 
 export const ALL_STATUSES: readonly WorkItemStatus[] = [
   "backlog",
+  "specifying",
   "ready",
   "leased",
   "in_progress",
@@ -85,6 +86,7 @@ export const ALL_STATUSES: readonly WorkItemStatus[] = [
 export function createEmptyStatusCounts(): Record<WorkItemStatus, number> {
   return {
     backlog: 0,
+    specifying: 0,
     ready: 0,
     leased: 0,
     in_progress: 0,
@@ -1698,6 +1700,7 @@ export async function getProjectBoard(
 
   const columns: Record<WorkItemStatus, WorkItemRecord[]> = {
     backlog: [],
+    specifying: [],
     ready: [],
     leased: [],
     in_progress: [],

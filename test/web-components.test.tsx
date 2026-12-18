@@ -89,6 +89,7 @@ function makeCountsByStatus(
 ): Record<WorkItemStatus, number> {
   return {
     backlog: 0,
+    specifying: 0,
     ready: 0,
     leased: 0,
     in_progress: 0,

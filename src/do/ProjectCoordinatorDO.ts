@@ -20,6 +20,7 @@ import {
   createSnapshotFromWorkItem,
   explainTransitionRejection,
   getWorkItemStatus,
+  isSpecComplete,
   reconcilePersistedSnapshot,
   workItemMachine,
   type WorkItemEmittedEvent,
@@ -294,7 +295,7 @@ export interface RegisterWorkItemInput {
   title: string;
   specMarkdown: string;
   acceptanceCriteria: string[];
-  status?: "backlog" | "ready";
+  status?: "backlog" | "specifying" | "ready";
   priority?: number;
   targetRepoId?: string | null;
   labels?: string[];
@@ -2275,9 +2276,21 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
       const itemKey =
         input.itemKey ?? this.allocateItemKeySync(input.projectKey ?? "TASK");
-      const initialStatus: "backlog" | "ready" | "blocked" = hasUnfinishedBlocker
+      const initialStatus: "backlog" | "specifying" | "ready" | "blocked" = hasUnfinishedBlocker
         ? "blocked"
         : (input.status ?? "ready");
+      if (
+        initialStatus === "ready" &&
+        !isSpecComplete({
+          specMarkdown: input.specMarkdown,
+          acceptanceCriteria: input.acceptanceCriteria,
+        })
+      ) {
+        throw new DomainError(
+          "BAD_REQUEST",
+          "Work item needs a non-empty spec and at least one acceptance criterion to be created as ready; create it as backlog or specifying instead"
+        );
+      }
 
       const actor = createActor(workItemMachine, {
         input: {
@@ -2429,8 +2442,42 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
 
+    let specComplete = false;
+    if (input.status === "ready") {
+      const stored = await this.enqueueD1Sync(() =>
+        this.env.DB.prepare(
+          "SELECT spec_markdown, acceptance_criteria_json FROM work_items WHERE id = ? LIMIT 1"
+        )
+          .bind(input.workItemId)
+          .first<{ spec_markdown: string; acceptance_criteria_json: string }>()
+      );
+      if (!stored) {
+        throw new DomainError("NOT_FOUND", `Work item '${input.workItemId}' not found`);
+      }
+      specComplete = isSpecComplete({
+        specMarkdown: input.specMarkdown ?? stored.spec_markdown,
+        acceptanceCriteria:
+          input.acceptanceCriteria ??
+          parseJsonWithSchema(
+            stored.acceptance_criteria_json,
+            z.array(z.string()),
+            "work_items.acceptance_criteria_json"
+          ),
+      });
+    }
+
     const txResult = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
+      if (
+        row.status === "specifying" &&
+        input.status === "ready" &&
+        !specComplete
+      ) {
+        throw new DomainError(
+          "BAD_REQUEST",
+          "Work item needs a non-empty spec and at least one acceptance criterion before moving from specifying to ready"
+        );
+      }
       const nextPriority = input.priority ?? row.priority;
       const nextLane = input.lane !== undefined ? input.lane : (row.lane ?? null);
       const nextIsBrief =
@@ -2444,6 +2491,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           type: "UPDATE_STATUS",
           toStatus: input.status,
           nowMs,
+          specComplete,
         });
         this.persistActorRowSync(input.workItemId, actor, nowIso, {
           priority: nextPriority,

@@ -55,6 +55,7 @@ export type WorkItemStateMeta = {
 
 export const ALL_WORK_ITEM_STATUSES: readonly WorkItemStatus[] = [
   "backlog",
+  "specifying",
   "ready",
   "leased",
   "in_progress",
@@ -72,6 +73,11 @@ export const WORK_ITEM_STATUS_META: Record<WorkItemStatus, WorkItemStateMeta> = 
   backlog: {
     label: "Backlog",
     description: "Queued for planning before becoming claimable.",
+    tone: "neutral",
+  },
+  specifying: {
+    label: "Specifying",
+    description: "Spec and acceptance criteria are being written before the item becomes claimable.",
     tone: "neutral",
   },
   ready: {
@@ -133,6 +139,7 @@ export const WORK_ITEM_STATUS_META: Record<WorkItemStatus, WorkItemStateMeta> = 
 
 export type WorkItemMachineTag =
   | "backlog"
+  | "specifying"
   | "claimable"
   | "hasActiveLease"
   | "inReview"
@@ -158,7 +165,7 @@ export interface WorkItemMachineContext {
   lastBlockedReviewSha: string | null;
   externalWait: ExternalWaitInfo | null;
   trustBoundaryGlobs: string[];
-  initialStatus: "backlog" | "ready" | "blocked";
+  initialStatus: "backlog" | "specifying" | "ready" | "blocked";
   lastTransitionReason: string | null;
 }
 
@@ -179,7 +186,7 @@ export const WorkItemMachineContextSchema = z.object({
   lastBlockedReviewSha: z.string().nullable().default(null),
   externalWait: ExternalWaitInfoSchema.nullable().default(null),
   trustBoundaryGlobs: z.array(z.string()),
-  initialStatus: z.enum(["backlog", "ready", "blocked"]),
+  initialStatus: z.enum(["backlog", "specifying", "ready", "blocked"]),
   lastTransitionReason: z.string().nullable(),
 });
 
@@ -190,7 +197,7 @@ export interface WorkItemMachineInput {
   type: WorkItemType;
   budget: WorkItemBudget;
   trustBoundaryGlobs?: string[];
-  initialStatus?: "backlog" | "ready" | "blocked";
+  initialStatus?: "backlog" | "specifying" | "ready" | "blocked";
 }
 
 export type WorkItemMachineEvent =
@@ -275,7 +282,13 @@ export type WorkItemMachineEvent =
     }
   | { type: "MARK_MERGED" }
   | { type: "CANCEL"; reason?: string }
-  | { type: "UPDATE_STATUS"; toStatus: WorkItemStatus; nowMs: number; reason?: string }
+  | {
+      type: "UPDATE_STATUS";
+      toStatus: WorkItemStatus;
+      nowMs: number;
+      reason?: string;
+      specComplete?: boolean;
+    }
   | {
       type: "WEBHOOK_TRANSITION";
       toStatus: WorkItemStatus;
@@ -349,7 +362,7 @@ export interface WorkItemHydrationData {
   lastBlockedReviewSha?: string | null;
   externalWait?: ExternalWaitInfo | null;
   trustBoundaryGlobs?: string[];
-  initialStatus?: "backlog" | "ready" | "blocked";
+  initialStatus?: "backlog" | "specifying" | "ready" | "blocked";
   lastTransitionReason?: string | null;
 }
 
@@ -735,6 +748,18 @@ interface UpdateRouteSpec {
   target?: string;
   emitReady?: boolean;
   requireExpiredLease?: boolean;
+  requireSpecComplete?: boolean;
+}
+
+/** A spec is complete when it has non-blank markdown and at least one non-blank acceptance criterion. */
+export function isSpecComplete(input: {
+  specMarkdown: string;
+  acceptanceCriteria: readonly string[];
+}): boolean {
+  return (
+    input.specMarkdown.trim().length > 0 &&
+    input.acceptanceCriteria.some((criterion) => criterion.trim().length > 0)
+  );
 }
 
 function buildUpdateRoutes(routes: UpdateRouteSpec[]) {
@@ -755,6 +780,9 @@ function buildUpdateRoutes(routes: UpdateRouteSpec[]) {
         return;
       }
       if (route.requireExpiredLease && !isLeaseExpired(context, event.nowMs)) {
+        return;
+      }
+      if (route.requireSpecComplete && event.specComplete !== true) {
         return;
       }
       if (route.emitReady) {
@@ -887,6 +915,9 @@ export const workItemMachine = createMachine({
                 if (context.initialStatus === "backlog") {
                   return { target: "backlog" };
                 }
+                if (context.initialStatus === "specifying") {
+                  return { target: "specifying" };
+                }
                 if (context.initialStatus === "blocked") {
                   return { target: "blocked" };
                 }
@@ -907,16 +938,51 @@ export const workItemMachine = createMachine({
                   },
                 },
                 WEBHOOK_TRANSITION: buildWebhookRoutes([
+                  { status: "specifying", target: "specifying" },
                   { status: "ready", target: "ready", emitReady: true },
                   { status: "blocked", target: "blocked" },
                   { status: "canceled", target: "#workItem.canceled" },
                   { status: "backlog" },
                 ]),
                 UPDATE_STATUS: buildUpdateRoutes([
+                  { status: "specifying", target: "specifying" },
                   { status: "ready", target: "ready", emitReady: true },
                   { status: "blocked", target: "blocked" },
                   { status: "canceled", target: "#workItem.canceled" },
                   { status: "backlog" },
+                ]),
+              },
+            },
+            specifying: {
+              tags: ["specifying"],
+              meta: WORK_ITEM_STATUS_META.specifying,
+              on: {
+                DEPENDENCY_ADDED: {
+                  meta: { targetStatuses: ["blocked"] },
+                  to: ({ event }) => {
+                    if (!isBlockerUnfinished(event)) {
+                      return;
+                    }
+                    return { target: "blocked" };
+                  },
+                },
+                WEBHOOK_TRANSITION: buildWebhookRoutes([
+                  { status: "backlog", target: "backlog" },
+                  { status: "blocked", target: "blocked" },
+                  { status: "canceled", target: "#workItem.canceled" },
+                  { status: "specifying" },
+                ]),
+                UPDATE_STATUS: buildUpdateRoutes([
+                  {
+                    status: "ready",
+                    target: "ready",
+                    emitReady: true,
+                    requireSpecComplete: true,
+                  },
+                  { status: "backlog", target: "backlog" },
+                  { status: "blocked", target: "blocked" },
+                  { status: "canceled", target: "#workItem.canceled" },
+                  { status: "specifying" },
                 ]),
               },
             },
@@ -1644,6 +1710,7 @@ export function getWorkItemStatus(snapshot: WorkItemSnapshot): WorkItemStatus {
   if (snapshot.matches("done")) return "done";
   if (snapshot.matches("canceled")) return "canceled";
   if (snapshot.matches({ running: { lifecycle: "backlog" } })) return "backlog";
+  if (snapshot.matches({ running: { lifecycle: "specifying" } })) return "specifying";
   if (snapshot.matches({ running: { lifecycle: "ready" } })) return "ready";
   if (snapshot.matches({ running: { lifecycle: { active: "leased" } } })) return "leased";
   if (snapshot.matches({ running: { lifecycle: { active: "in_progress" } } })) {
@@ -1742,6 +1809,7 @@ export function statusToStateValue(
     case "awaiting_human_approval":
       return { running: { lifecycle: { review: "awaiting_human_approval" }, budgetHealth } };
     case "backlog":
+    case "specifying":
     case "ready":
     case "awaiting_external":
     case "changes_requested":
@@ -1789,7 +1857,7 @@ export function createSnapshotFromWorkItem(data: WorkItemHydrationData): WorkIte
     externalWait: data.externalWait ?? null,
     trustBoundaryGlobs: data.trustBoundaryGlobs ?? [],
     initialStatus:
-      data.status === "backlog" || data.status === "blocked"
+      data.status === "backlog" || data.status === "specifying" || data.status === "blocked"
         ? data.status
         : (data.initialStatus ?? "ready"),
     lastTransitionReason: data.lastTransitionReason ?? null,
@@ -2197,6 +2265,7 @@ const EVENT_LABELS: Record<WorkItemMachineEvent["type"], string> = {
 function targetKeyToStatus(key: string): WorkItemStatus | null {
   switch (key) {
     case "backlog":
+    case "specifying":
     case "ready":
     case "leased":
     case "in_progress":
@@ -2433,9 +2502,10 @@ export function getAvailableEventSummaries(
 
 export function getAllowedUpdateStatuses(
   snapshot: WorkItemSnapshot,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  specComplete = false
 ): WorkItemStatus[] {
   return ALL_WORK_ITEM_STATUSES.filter((status) =>
-    snapshot.can({ type: "UPDATE_STATUS", toStatus: status, nowMs })
+    snapshot.can({ type: "UPDATE_STATUS", toStatus: status, nowMs, specComplete })
   );
 }

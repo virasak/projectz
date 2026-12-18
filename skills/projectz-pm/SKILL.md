@@ -12,7 +12,7 @@ description: >
 Read the target repo's `.agent/orchestrate.md` (or contributor guide) first. This skill defines how a PM session operates against `projectz` over Streamable HTTP MCP (`/mcp`) using the `projectz-triage` MCP server (or the triage MCP server named in `.agent/orchestrate.md`, authenticated with a `triage_agent` token). Never use `projectz-builder` or `projectz-reviewer` for PM triage operations.
 
 ```
-boot (get_boot_report) -> settle with user -> search -> create/update work item -> dispatch worker -> monitor poll_lane_events
+boot (get_boot_report) -> settle with user -> search -> create work item (specifying) or pick backlog item -> specify -> mark ready -> dispatch worker -> monitor poll_lane_events
 ```
 
 ## Boot
@@ -38,6 +38,12 @@ Always call `search_work_items` (`projectId`, `query`, `lane`, `includePrs: true
 | --- | --- |
 | Lightweight single-PR task (UI fix, doc sync, missing stated rule) | Call `create_work_item` with `isBrief: true`, concise Problem / Goal / Done spec, and target `lane` |
 | Full feature, bug, chore, or multi-PR epic | Call `create_work_item` with `isBrief: false`, `specMarkdown`, `acceptanceCriteria`, `lane`, `priority`, and `blockerIds`; decompose epics with `create_subtask` |
+
+### Specifying lifecycle
+
+- Create every new work item with `status: "specifying"` (never `ready`). The item stays out of `list_ready_tasks` and cannot be claimed while it is being specified.
+- To work an existing `backlog` item in this session, pick it from `get_boot_report` status counts or `search_work_items`, then call `update_work_item` with `status: "specifying"` before editing its spec.
+- Once `specMarkdown` and `acceptanceCriteria` are complete and settled with the user, call `update_work_item` with `status: "ready"` (or leave it `blocked` if it has open `blockerIds`). Send an unfinished item back to `backlog` instead of leaving it in `specifying`.
 
 When product choices or TL notes change mid-flight, call `update_work_item` (`workItemId`, `specMarkdown`, `acceptanceCriteria`, `lane`, `priority`, `labels`, `status`) before dispatching or resuming a worker.
 

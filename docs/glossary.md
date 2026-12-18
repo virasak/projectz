@@ -13,7 +13,7 @@ Each entry states what the term means in the system and, where relevant, the exa
 - **Lane (`lane`) and Brief (`isBrief`).** Optional execution lane tag (for example `ui`, `auth`, or `mcp`) used to filter ready queues, boot reports, and WebSocket streams. Marking `isBrief: true` flags a lightweight single-PR specification.
 - **Priority (`priority`).** Integer from `0` to `4` where `0` is `P0` Critical, `1` is `P1` High, `2` is `P2` Normal (default), `3` is `P3` Low, and `4` is `P4` Backlog. Lower numbers sort first in `list_ready_tasks`.
 - **Ready queue (`list_ready_tasks`).** Query returning unblocked, unleased work items in `ready` or `changes_requested` status sorted by `priority ASC, created_at ASC`. Coding agents pull work from this queue instead of polling external VCS issues.
-- **Board / List views (`?view=list`).** The Execution Board supports a Kanban **Board** view (six grouped status columns with transition-driven drag-and-drop backed by `getAllowedUpdateStatuses`) and a sortable 8-column **List** view (`?project=<KEY>&tab=board&view=list`), paired with a **Status filter** (`All statuses`, `Open only`, and all 12 lifecycle statuses), lane filter, and instant search (`Filter by key, title, agent, lane, or label…`).
+- **Board / List views (`?view=list`).** The Execution Board supports a Kanban **Board** view (seven grouped status columns with transition-driven drag-and-drop backed by `getAllowedUpdateStatuses`) and a sortable 8-column **List** view (`?project=<KEY>&tab=board&view=list`), paired with a **Status filter** (`All statuses`, `Open only`, and all 13 lifecycle statuses), lane filter, and instant search (`Filter by key, title, agent, lane, or label…`).
 - **Ticket permalink (`/tickets/:idOrKey`).** Dedicated SPA route rendering a full-page detail view for a single work item (including inline `Edit Content`, `Statechart Inspector`, grouped review verdicts, R2 media pairs, and a one-click `Copy Link` button).
 
 ## Work item lifecycle states (`WorkItemStatus`)
@@ -23,6 +23,7 @@ Transitions are enforced deterministically inside `ProjectCoordinatorDO`.
 | Status | Meaning for humans | Rule for coding agents |
 | :--- | :--- | :--- |
 | `backlog` | Planned item not yet scheduled for pickup | Do not claim until moved to `ready` |
+| `specifying` | Spec and acceptance criteria are being written (between `backlog` and `ready`) | Do not claim; not listed in `list_ready_tasks`; move to `ready` once specified |
 | `blocked` | Waiting on at least one unfinished dependency or external blocker | Do not claim; wait for upstream items to reach `done` |
 | `ready` | All blockers are `done` and the item is eligible for work | Claim atomically via `claim_task` |
 | `leased` | Atomically assigned to one actor with an active TTL and fencing token | Renew lease or call `save_checkpoint` to enter `in_progress` |
