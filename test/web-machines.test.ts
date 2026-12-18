@@ -303,6 +303,7 @@ function makeWorkItemDetail(overrides?: Partial<WorkItemDetail>): WorkItemDetail
     openBlockers: [],
     media: [],
     approvalGates: [],
+    allowedActions: [],
     events: [],
     roleMessages: [],
     artifactUris: [],
@@ -1465,6 +1466,7 @@ describe("api extensions", () => {
       pullRequests: [],
       reviewFindings: [],
       approvalGates: [],
+      allowedActions: [],
       artifactUris: [],
     });
 

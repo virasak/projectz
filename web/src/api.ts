@@ -15,6 +15,7 @@ import {
   AgentCheckpointSchema,
   type ApprovalGateRecord,
   ApprovalGateRecordSchema,
+  WorkItemActionSchema,
   type AuthenticatedActor,
   AuthenticatedActorSchema,
   BOARD_EVENT_KINDS,
@@ -374,6 +375,7 @@ export const WorkItemDetailSchema = z.object({
     .default([]),
   media: z.array(WorkItemMediaRecordSchema).optional().default([]),
   approvalGates: z.array(ApprovalGateRecordSchema),
+  allowedActions: z.array(WorkItemActionSchema).default([]),
   events: z.array(ProjectEventRecordSchema).optional().default([]),
   roleMessages: z.array(RoleMessageRecordSchema).optional().default([]),
   artifactUris: z.array(

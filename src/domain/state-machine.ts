@@ -144,6 +144,7 @@ export type WorkItemMachineTag =
   | "hasActiveLease"
   | "inReview"
   | "needsHumanAttention"
+  | "awaitingExternal"
   | "terminal"
   | "budgetWarning"
   | "budgetBreached";
@@ -1306,7 +1307,7 @@ export const workItemMachine = createMachine({
               },
             },
             awaiting_external: {
-              tags: ["needsHumanAttention"],
+              tags: ["needsHumanAttention", "awaitingExternal"],
               meta: WORK_ITEM_STATUS_META.awaiting_external,
               exit: () => ({ context: { externalWait: null } }),
               on: {
@@ -2508,4 +2509,122 @@ export function getAllowedUpdateStatuses(
   return ALL_WORK_ITEM_STATUSES.filter((status) =>
     snapshot.can({ type: "UPDATE_STATUS", toStatus: status, nowMs, specComplete })
   );
+}
+
+const TERMINAL_WORK_ITEM_STATUSES: ReadonlySet<WorkItemStatus> = new Set<WorkItemStatus>([
+  "done",
+  "canceled",
+]);
+
+/** True for final lifecycle states (done/canceled) that cannot be resumed. */
+export function isTerminalWorkItemStatus(status: WorkItemStatus): status is "done" | "canceled" {
+  return TERMINAL_WORK_ITEM_STATUSES.has(status);
+}
+
+/** Events only a human actor may trigger. */
+const HUMAN_ONLY_EVENTS: ReadonlySet<WorkItemMachineEvent["type"]> = new Set([
+  "DECIDE_APPROVAL_GATE",
+  "RESET_QUARANTINE",
+]);
+
+/** Events that require the `tasks:write` scope when initiated from the UI. */
+const TASKS_WRITE_EVENTS: ReadonlySet<WorkItemMachineEvent["type"]> = new Set([
+  "UPDATE_STATUS",
+  "CANCEL",
+  "DECLARE_BLOCKER",
+  "RESUME_FROM_EXTERNAL",
+]);
+
+export interface WorkItemActionPermissions {
+  actorRole?: ActorRole;
+  canWriteTasks?: boolean;
+}
+
+export interface WorkItemCapabilityHints {
+  unfinishedBlockersCount?: number;
+  pendingGatesCount?: number;
+  nowMs?: number;
+  specComplete?: boolean;
+  permissions?: WorkItemActionPermissions;
+}
+
+export interface WorkItemCapabilities {
+  /** Every event the current state defines, with enabled flag and disabled reason. */
+  actions: AvailableEventSummary[];
+  /** Non-self statuses reachable through UPDATE_STATUS (drag/drop and status select). */
+  statusTargets: WorkItemStatus[];
+  hasActiveLease: boolean;
+  isAwaitingExternal: boolean;
+  isTerminal: boolean;
+  needsHumanAttention: boolean;
+}
+
+/**
+ * Single source of truth for what an entity can do in its current state.
+ * UI renders controls from this instead of branching on status strings.
+ */
+export function getWorkItemCapabilities(
+  snapshot: WorkItemSnapshot,
+  hints: WorkItemCapabilityHints = {}
+): WorkItemCapabilities {
+  const nowMs = hints.nowMs ?? Date.now();
+  const permissions = hints.permissions ?? {};
+  const baseActions = getAvailableEventSummaries(snapshot, {
+    ...(hints.unfinishedBlockersCount !== undefined
+      ? { unfinishedBlockersCount: hints.unfinishedBlockersCount }
+      : {}),
+    ...(hints.pendingGatesCount !== undefined ? { pendingGatesCount: hints.pendingGatesCount } : {}),
+    nowMs,
+  });
+
+  const actions = baseActions.map((action): AvailableEventSummary => {
+    if (!action.enabled) {
+      return action;
+    }
+    if (
+      HUMAN_ONLY_EVENTS.has(action.eventType) &&
+      permissions.actorRole !== undefined &&
+      permissions.actorRole !== "human"
+    ) {
+      return { ...action, enabled: false, reason: "Requires a human actor" };
+    }
+    if (TASKS_WRITE_EVENTS.has(action.eventType) && permissions.canWriteTasks === false) {
+      return { ...action, enabled: false, reason: "Requires tasks:write scope" };
+    }
+    return action;
+  });
+
+  const statusTargets =
+    permissions.canWriteTasks === false
+      ? []
+      : getAllowedUpdateStatuses(snapshot, nowMs, hints.specComplete ?? false).filter(
+          (status) => status !== getWorkItemStatus(snapshot)
+        );
+
+  const leaseExpiresAt = snapshot.context.leaseExpiresAt;
+  return {
+    actions,
+    statusTargets,
+    hasActiveLease:
+      snapshot.hasTag("hasActiveLease") && leaseExpiresAt !== null && leaseExpiresAt > nowMs,
+    isAwaitingExternal: snapshot.hasTag("awaitingExternal"),
+    isTerminal: snapshot.hasTag("terminal"),
+    needsHumanAttention: snapshot.hasTag("needsHumanAttention"),
+  };
+}
+
+/** True when the state defines this event at all (regardless of guards). */
+export function hasAction(
+  actions: readonly { eventType: string }[],
+  eventType: WorkItemMachineEvent["type"]
+): boolean {
+  return actions.some((a) => a.eventType === eventType);
+}
+
+/** True when the state defines this event and its guards currently pass. */
+export function isActionEnabled(
+  actions: readonly { eventType: string; enabled: boolean }[],
+  eventType: WorkItemMachineEvent["type"]
+): boolean {
+  return actions.some((a) => a.eventType === eventType && a.enabled);
 }

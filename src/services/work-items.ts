@@ -22,11 +22,17 @@ import {
   StringArraySchema,
   VcsProviderIdSchema,
   WorkItemBudgetSchema,
+  type WorkItemAction,
   WorkItemMediaRowSchema,
   WorkItemRowSchema,
   WorkerReviewTicketSchema,
   hasScope,
 } from "../domain/schemas";
+import {
+  createSnapshotFromWorkItem,
+  getWorkItemCapabilities,
+  isSpecComplete,
+} from "../domain/state-machine";
 import type {
   ActorRecord,
   ActorRole,
@@ -1814,6 +1820,8 @@ export interface WorkItemDetail {
   reviewVerdicts: ReviewVerdictRecord[];
   media: WorkItemMediaRecord[];
   approvalGates: ApprovalGateRecord[];
+  /** Machine-derived actions for the current state (actor-independent; UI applies permissions). */
+  allowedActions: WorkItemAction[];
   events: ProjectEventRecord[];
   roleMessages: RoleMessageRecord[];
   artifactUris: Array<{
@@ -1955,6 +1963,29 @@ export async function getWorkItemDetail(
   const events = eventsRes.results.map((raw) => mapProjectEventRow(raw));
   const roleMessages = roleMessagesRes.results.map((raw) => mapRoleMessageRow(raw));
 
+  const snapshot = createSnapshotFromWorkItem({
+    workItemId: workItem.id,
+    projectId: workItem.projectId,
+    itemKey: workItem.itemKey,
+    type: workItem.type,
+    status: workItem.status,
+    budget: workItem.budget,
+    attemptsUsed: workItem.attemptsUsed,
+    fixRoundsUsed: workItem.fixRoundsUsed,
+    turnsUsed: workItem.turnsUsed,
+    costUsdUsed: workItem.costUsdUsed,
+    activeLeaseActorId: workItem.activeLeaseActorId,
+    activeFencingToken: workItem.activeFencingToken,
+    leaseExpiresAt: workItem.leaseExpiresAt,
+    externalWait: workItem.externalWait,
+    trustBoundaryGlobs: project.trustBoundaryGlobs,
+  });
+  const allowedActions = getWorkItemCapabilities(snapshot, {
+    unfinishedBlockersCount: blockers.filter((b) => b.status !== "done").length,
+    pendingGatesCount: approvalGates.filter((g) => g.status === "pending").length,
+    specComplete: isSpecComplete(workItem),
+  }).actions;
+
   const seenArtifacts = new Set<string>();
   const artifactUris: Array<{ r2Key: string; uri: string }> = [];
   for (const cp of checkpoints) {
@@ -1993,6 +2024,7 @@ export async function getWorkItemDetail(
     reviewVerdicts,
     media,
     approvalGates,
+    allowedActions,
     events,
     roleMessages,
     artifactUris,
