@@ -35,6 +35,7 @@ import {
   createSnapshotFromWorkItem,
   explainTransitionRejection,
   getAllowedUpdateStatuses,
+  isSpecComplete,
   getAvailableEventSummaries,
   getBudgetHealth,
   getStatePath,
@@ -1088,13 +1089,24 @@ describe("workItemMachine", () => {
       "blocked",
       "canceled",
     ]);
-    expect(getAllowedUpdateStatuses(hydrateStatus("specifying"), 10_000)).toEqual([
+    expect(getAllowedUpdateStatuses(hydrateStatus("specifying"), 10_000, true)).toEqual([
       "backlog",
       "specifying",
       "ready",
       "blocked",
       "canceled",
     ]);
+    // specifying -> ready is guarded until the spec and acceptance criteria are complete
+    expect(getAllowedUpdateStatuses(hydrateStatus("specifying"), 10_000)).toEqual([
+      "backlog",
+      "specifying",
+      "blocked",
+      "canceled",
+    ]);
+    expect(isSpecComplete({ specMarkdown: "Spec", acceptanceCriteria: ["Works"] })).toBe(true);
+    expect(isSpecComplete({ specMarkdown: "  ", acceptanceCriteria: ["Works"] })).toBe(false);
+    expect(isSpecComplete({ specMarkdown: "Spec", acceptanceCriteria: [" "] })).toBe(false);
+    expect(isSpecComplete({ specMarkdown: "Spec", acceptanceCriteria: [] })).toBe(false);
     expect(getAllowedUpdateStatuses(hydrateStatus("ready"), 10_000)).toEqual([
       "backlog",
       "ready",

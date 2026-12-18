@@ -282,7 +282,13 @@ export type WorkItemMachineEvent =
     }
   | { type: "MARK_MERGED" }
   | { type: "CANCEL"; reason?: string }
-  | { type: "UPDATE_STATUS"; toStatus: WorkItemStatus; nowMs: number; reason?: string }
+  | {
+      type: "UPDATE_STATUS";
+      toStatus: WorkItemStatus;
+      nowMs: number;
+      reason?: string;
+      specComplete?: boolean;
+    }
   | {
       type: "WEBHOOK_TRANSITION";
       toStatus: WorkItemStatus;
@@ -742,6 +748,18 @@ interface UpdateRouteSpec {
   target?: string;
   emitReady?: boolean;
   requireExpiredLease?: boolean;
+  requireSpecComplete?: boolean;
+}
+
+/** A spec is complete when it has non-blank markdown and at least one non-blank acceptance criterion. */
+export function isSpecComplete(input: {
+  specMarkdown: string;
+  acceptanceCriteria: readonly string[];
+}): boolean {
+  return (
+    input.specMarkdown.trim().length > 0 &&
+    input.acceptanceCriteria.some((criterion) => criterion.trim().length > 0)
+  );
 }
 
 function buildUpdateRoutes(routes: UpdateRouteSpec[]) {
@@ -762,6 +780,9 @@ function buildUpdateRoutes(routes: UpdateRouteSpec[]) {
         return;
       }
       if (route.requireExpiredLease && !isLeaseExpired(context, event.nowMs)) {
+        return;
+      }
+      if (route.requireSpecComplete && event.specComplete !== true) {
         return;
       }
       if (route.emitReady) {
@@ -946,14 +967,18 @@ export const workItemMachine = createMachine({
                   },
                 },
                 WEBHOOK_TRANSITION: buildWebhookRoutes([
-                  { status: "ready", target: "ready", emitReady: true },
                   { status: "backlog", target: "backlog" },
                   { status: "blocked", target: "blocked" },
                   { status: "canceled", target: "#workItem.canceled" },
                   { status: "specifying" },
                 ]),
                 UPDATE_STATUS: buildUpdateRoutes([
-                  { status: "ready", target: "ready", emitReady: true },
+                  {
+                    status: "ready",
+                    target: "ready",
+                    emitReady: true,
+                    requireSpecComplete: true,
+                  },
                   { status: "backlog", target: "backlog" },
                   { status: "blocked", target: "blocked" },
                   { status: "canceled", target: "#workItem.canceled" },
@@ -2477,9 +2502,10 @@ export function getAvailableEventSummaries(
 
 export function getAllowedUpdateStatuses(
   snapshot: WorkItemSnapshot,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  specComplete = false
 ): WorkItemStatus[] {
   return ALL_WORK_ITEM_STATUSES.filter((status) =>
-    snapshot.can({ type: "UPDATE_STATUS", toStatus: status, nowMs })
+    snapshot.can({ type: "UPDATE_STATUS", toStatus: status, nowMs, specComplete })
   );
 }

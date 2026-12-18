@@ -415,6 +415,49 @@ describe("Agent Skills Workflow Integration (Phases 1-3)", () => {
     expect(searched.items[0]?.pullRequests).toEqual([]);
   });
 
+  it("guards specifying -> ready until spec and acceptance criteria are both present", async () => {
+    const project = await seedProject({ key: "SPC" });
+    const pm = await seedActor({
+      id: "spec-pm",
+      displayName: "PM",
+      role: "triage_agent",
+      scopes: ["tasks:read", "tasks:create", "tasks:write"],
+    });
+
+    const created = await callMcpTool(
+      "create_work_item",
+      {
+        projectId: project.id,
+        type: "feature",
+        title: "Needs spec",
+        specMarkdown: "Initial spec",
+        status: "specifying",
+      },
+      McpCreateWorkItemOutputSchema,
+      pm.token
+    );
+    expect(created.status).toBe("specifying");
+
+    const rejected = await callMcp(
+      "tools/call",
+      { name: "update_work_item", arguments: { workItemId: created.id, status: "ready" } },
+      { token: pm.token }
+    );
+    expect(ToolCallResultSchema.parse(rejected.body.result).isError).toBe(true);
+
+    const ready = await callMcpTool(
+      "update_work_item",
+      {
+        workItemId: created.id,
+        acceptanceCriteria: ["It works"],
+        status: "ready",
+      },
+      McpUpdateWorkItemOutputSchema,
+      pm.token
+    );
+    expect(ready.workItem.status).toBe("ready");
+  });
+
   it("uploads public visual media, rejects bad MIME and byte-identical pairs, and isolates /media/ from /api/v1/artifacts/", async () => {
     const project = await seedProject({ key: "MED" });
     const builder = await seedActor({
