@@ -4,19 +4,27 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#ffffff" />
     <script>
       try {
         const stored = localStorage.getItem("agent-pm-theme");
-        if (stored === "light" || stored === "dark") {
-          const meta = document.querySelector('meta[name="color-scheme"]');
-          if (meta) meta.setAttribute("content", stored);
+        const isStored = stored === "light" || stored === "dark";
+        if (isStored) {
+          const colorScheme = document.querySelector('meta[name="color-scheme"]');
+          if (colorScheme) colorScheme.setAttribute("content", stored);
           document.documentElement.dataset.theme = stored;
         }
+        const isDark = isStored
+          ? stored === "dark"
+          : typeof window.matchMedia === "function" &&
+            window.matchMedia("(prefers-color-scheme: dark)").matches;
+        const themeColor = document.querySelector('meta[name="theme-color"]');
+        if (themeColor) themeColor.setAttribute("content", isDark ? "#111114" : "#ffffff");
       } catch {}
     </script>
-    <meta name="theme-color" content="#0f172a" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="Agent PM" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" href="/icons/icon.svg" type="image/svg+xml" />

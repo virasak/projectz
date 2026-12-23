@@ -321,7 +321,7 @@ export function InboxView(props: InboxViewProps) {
 
             return (
               <article
-                class="flex flex-col gap-4 rounded-xl border border-border-subtle border-l-4 border-l-status-approval-fg bg-surface p-5 shadow-2xs"
+                class="flex flex-col gap-4 rounded-xl border border-border-subtle border-l-4 border-l-status-approval-fg bg-surface p-4 shadow-2xs sm:p-5"
                 data-kind="approval"
                 aria-labelledby={`gate-title-${gate.id}`}
               >
@@ -457,9 +457,9 @@ export function InboxView(props: InboxViewProps) {
                       <section
                         tabindex={0}
                         aria-labelledby={commandsCaptionId}
-                        class="overflow-x-auto rounded-lg border border-border-subtle"
+                        class="responsive-table-wrap overflow-x-auto rounded-lg border border-border-subtle"
                       >
-                        <table class="w-full border-collapse text-left text-xs">
+                        <table data-responsive-table="true" class="w-full border-collapse text-left text-xs">
                           <caption
                             id={commandsCaptionId}
                             class="border-b border-border-subtle bg-surface-muted/40 px-3 py-2 text-left text-xs font-semibold text-text-secondary"
@@ -492,7 +492,7 @@ export function InboxView(props: InboxViewProps) {
                                     >
                                       {run.command}
                                     </th>
-                                    <td class="px-3 py-2 whitespace-nowrap">
+                                    <td data-label="Exit Code" class="px-3 py-2 whitespace-nowrap">
                                       <span
                                         class={cx(
                                           PILL_BASE,
@@ -504,7 +504,7 @@ export function InboxView(props: InboxViewProps) {
                                         {run.passed ? "PASS" : "FAIL"} (exit {exitCode})
                                       </span>
                                     </td>
-                                    <td class="px-3 py-2 text-text-secondary">
+                                    <td data-label="Summary" class="px-3 py-2 text-text-secondary">
                                       {run.outputSummary ?? "—"}
                                     </td>
                                   </tr>
@@ -528,9 +528,9 @@ export function InboxView(props: InboxViewProps) {
                     <section
                       tabindex={0}
                       aria-labelledby={criteriaCaptionId}
-                      class="overflow-x-auto rounded-lg border border-border-subtle"
+                      class="responsive-table-wrap overflow-x-auto rounded-lg border border-border-subtle"
                     >
-                      <table class="w-full border-collapse text-left text-xs">
+                      <table data-responsive-table="true" class="w-full border-collapse text-left text-xs">
                         <caption
                           id={criteriaCaptionId}
                           class="border-b border-border-subtle bg-surface-muted/40 px-3 py-2 text-left text-xs font-semibold text-text-secondary"
@@ -575,7 +575,7 @@ export function InboxView(props: InboxViewProps) {
                                   <th scope="row" class="px-3 py-2 font-medium text-text-primary">
                                     {criterion}
                                   </th>
-                                  <td class="px-3 py-2 whitespace-nowrap">
+                                  <td data-label="Status" class="px-3 py-2 whitespace-nowrap">
                                     <span
                                       class={cx(PILL_BASE, STATUS_PILL_CLASSES[status])}
                                       data-status={status}
@@ -583,7 +583,7 @@ export function InboxView(props: InboxViewProps) {
                                       {label}
                                     </span>
                                   </td>
-                                  <td class="px-3 py-2 text-text-secondary">{evidence}</td>
+                                  <td data-label="Evidence" class="px-3 py-2 text-text-secondary">{evidence}</td>
                                 </tr>
                               );
                             }}
@@ -630,7 +630,7 @@ export function InboxView(props: InboxViewProps) {
                 </Show>
 
                 <div class="flex flex-wrap items-end gap-3 border-t border-border-subtle pt-3">
-                  <Field class="min-w-64 flex-1">
+                  <Field class="min-w-0 w-full sm:min-w-64 sm:flex-1">
                     <FieldLabel>Decision Note</FieldLabel>
                     <TextInput
                       type="text"
@@ -643,21 +643,25 @@ export function InboxView(props: InboxViewProps) {
                       placeholder="Optional approval or change-request rationale"
                     />
                   </Field>
-                  <Button
-                    variant="approve"
-                    disabled={inboxData.busyId === gate.id}
-                    onClick={() => handleGateDecision(gate.id, gate.itemKey, "approved")}
-                  >
-                    <CheckCircle2 class="size-4 shrink-0" aria-hidden="true" />
-                    <span>Approve Gate</span>
-                  </Button>
-                  <Button
-                    variant="danger"
-                    disabled={inboxData.busyId === gate.id}
-                    onClick={() => handleGateDecision(gate.id, gate.itemKey, "rejected")}
-                  >
-                    Request Changes
-                  </Button>
+                  <div class="flex w-full items-center gap-2 sm:w-auto">
+                    <Button
+                      variant="approve"
+                      class="flex-1 sm:flex-none"
+                      disabled={inboxData.busyId === gate.id}
+                      onClick={() => handleGateDecision(gate.id, gate.itemKey, "approved")}
+                    >
+                      <CheckCircle2 class="size-4 shrink-0" aria-hidden="true" />
+                      <span>Approve Gate</span>
+                    </Button>
+                    <Button
+                      variant="danger"
+                      class="flex-1 sm:flex-none"
+                      disabled={inboxData.busyId === gate.id}
+                      onClick={() => handleGateDecision(gate.id, gate.itemKey, "rejected")}
+                    >
+                      Request Changes
+                    </Button>
+                  </div>
                 </div>
               </article>
             );
@@ -681,7 +685,7 @@ export function InboxView(props: InboxViewProps) {
 
             return (
               <article
-                class="flex flex-col gap-4 rounded-xl border border-border-subtle border-l-4 border-l-status-quarantine-fg bg-surface p-5 shadow-2xs"
+                class="flex flex-col gap-4 rounded-xl border border-border-subtle border-l-4 border-l-status-quarantine-fg bg-surface p-4 shadow-2xs sm:p-5"
                 data-kind="quarantine"
                 aria-labelledby={`quarantine-title-${item.id}`}
               >
@@ -767,42 +771,45 @@ export function InboxView(props: InboxViewProps) {
                 </Show>
 
                 <div class="flex flex-wrap items-end gap-3 border-t border-border-subtle pt-3">
-                  <Field class="min-w-44 flex-1">
-                    <FieldLabel>New Max Agent Turns</FieldLabel>
-                    <TextInput
-                      type="number"
-                      min={1}
-                      max={10000}
-                      value={override().turns}
-                      onValueChange={(next) =>
-                        setDrafts((draft) => {
-                          draft.overridesByItemId[item.id] = {
-                            turns: next,
-                            cost: override().cost,
-                          };
-                        })
-                      }
-                    />
-                  </Field>
-                  <Field class="min-w-44 flex-1">
-                    <FieldLabel>New Max Cost USD</FieldLabel>
-                    <TextInput
-                      type="number"
-                      min={0.1}
-                      step={0.5}
-                      value={override().cost}
-                      onValueChange={(next) =>
-                        setDrafts((draft) => {
-                          draft.overridesByItemId[item.id] = {
-                            turns: override().turns,
-                            cost: next,
-                          };
-                        })
-                      }
-                    />
-                  </Field>
+                  <div class="grid w-full grid-cols-2 gap-2.5 sm:flex sm:flex-1 sm:gap-3">
+                    <Field class="min-w-0 sm:min-w-44 sm:flex-1">
+                      <FieldLabel>New Max Agent Turns</FieldLabel>
+                      <TextInput
+                        type="number"
+                        min={1}
+                        max={10000}
+                        value={override().turns}
+                        onValueChange={(next) =>
+                          setDrafts((draft) => {
+                            draft.overridesByItemId[item.id] = {
+                              turns: next,
+                              cost: override().cost,
+                            };
+                          })
+                        }
+                      />
+                    </Field>
+                    <Field class="min-w-0 sm:min-w-44 sm:flex-1">
+                      <FieldLabel>New Max Cost USD</FieldLabel>
+                      <TextInput
+                        type="number"
+                        min={0.1}
+                        step={0.5}
+                        value={override().cost}
+                        onValueChange={(next) =>
+                          setDrafts((draft) => {
+                            draft.overridesByItemId[item.id] = {
+                              turns: override().turns,
+                              cost: next,
+                            };
+                          })
+                        }
+                      />
+                    </Field>
+                  </div>
                   <Button
                     variant="primary"
+                    class="w-full sm:w-auto"
                     disabled={inboxData.busyId === item.id}
                     onClick={() => handleResetQuarantine(item.id, item.itemKey)}
                   >

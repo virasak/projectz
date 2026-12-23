@@ -42,7 +42,7 @@ export function ToastRegion(props: AppToastRegionProps) {
       align={props.align ?? "end"}
       aria-label="Notifications"
       class={combineClass(
-        "fixed inset-auto z-120 m-4 w-[min(24rem,calc(100vw-2rem))] max-w-[calc(100vw-2rem)] overflow-visible border-0 bg-transparent p-0 data-[side=bottom]:bottom-[calc(var(--keyboard-inset,0px)+env(safe-area-inset-bottom,0px))] data-[side=top]:top-[env(safe-area-inset-top,0px)] data-[align=end]:end-[env(safe-area-inset-right,0px)] data-[align=start]:start-[env(safe-area-inset-left,0px)] data-[align=center]:left-1/2 data-[align=center]:mx-0 data-[align=center]:-translate-x-1/2 [&_[data-slot=toast-list]]:m-0 [&_[data-slot=toast-list]]:flex [&_[data-slot=toast-list]]:list-none [&_[data-slot=toast-list]]:flex-col [&_[data-slot=toast-list]]:gap-2 [&_[data-slot=toast-list]]:p-0 data-[side=bottom]:[&_[data-slot=toast-list]]:flex-col-reverse",
+        "fixed inset-auto z-120 m-4 w-[min(24rem,calc(100vw-2rem))] max-w-[calc(100vw-2rem)] overflow-visible border-0 bg-transparent p-0 data-[side=bottom]:bottom-[calc(4.5rem+var(--keyboard-inset,0px)+env(safe-area-inset-bottom,0px))] lg:data-[side=bottom]:bottom-[calc(var(--keyboard-inset,0px)+env(safe-area-inset-bottom,0px))] data-[side=top]:top-[env(safe-area-inset-top,0px)] data-[align=end]:end-[env(safe-area-inset-right,0px)] data-[align=start]:start-[env(safe-area-inset-left,0px)] data-[align=center]:left-1/2 data-[align=center]:mx-0 data-[align=center]:-translate-x-1/2 [&_[data-slot=toast-list]]:m-0 [&_[data-slot=toast-list]]:flex [&_[data-slot=toast-list]]:list-none [&_[data-slot=toast-list]]:flex-col [&_[data-slot=toast-list]]:gap-2 [&_[data-slot=toast-list]]:p-0 data-[side=bottom]:[&_[data-slot=toast-list]]:flex-col-reverse",
         props.class
       )}
     >
@@ -57,6 +57,7 @@ export function ToastRegion(props: AppToastRegionProps) {
             <ToastAction class={buttonClassName({ size: "sm" })} />
           </Show>
           <ToastClose
+            data-icon-button="true"
             class="inline-flex size-6.5 shrink-0 cursor-pointer items-center justify-center rounded-md border border-transparent bg-transparent text-text-secondary transition-colors hover:bg-surface-muted hover:text-text-primary"
             aria-label="Dismiss notification"
           >

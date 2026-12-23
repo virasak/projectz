@@ -381,7 +381,7 @@ export function VcsProviderSettingsSection(props: VcsProviderSettingsSectionProp
 
   return (
     <section
-      class="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-5"
+      class="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-4 sm:p-5"
       aria-labelledby={vcsHeadingId}
     >
       <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-3">
@@ -586,7 +586,7 @@ export function VcsProviderSettingsSection(props: VcsProviderSettingsSectionProp
                     readonly
                     value={resolvedWebhookUrl()}
                     aria-describedby={webhookHelpId}
-                    class={cx(INPUT_BASE_CLASS, "min-w-0 flex-1 font-mono text-xs")}
+                    class={cx(INPUT_BASE_CLASS, "min-w-0 w-full font-mono text-xs sm:flex-1")}
                   />
                   <Button
                     type="button"

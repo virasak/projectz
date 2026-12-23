@@ -16,6 +16,7 @@ import {
   untrack,
 } from "solid-js";
 import { hasScope, type WorkItemDetail } from "./api";
+import { MobileBottomNav } from "./components/MobileBottomNav";
 import { NewProjectDialog } from "./components/NewProjectDialog";
 import { NewWorkItemDialog } from "./components/NewWorkItemDialog";
 import {
@@ -50,6 +51,12 @@ import { Select } from "./components/ui/Select";
 import { type TabNavItem, Tabs, TabsPanel } from "./components/ui/Tabs";
 import { ToastRegion, toast } from "./components/ui/Toast";
 import { WorkItemDialog } from "./components/WorkItemDialog";
+import {
+  createOnlineSignal,
+  registerAppResumeSync,
+  syncThemeColorMeta,
+  type ThemePreference,
+} from "./lib/pwa";
 import { createAppRouter } from "./lib/routerSignal";
 import {
   type ActiveTab,
@@ -122,8 +129,6 @@ function renderViewLoadingFallback(title: string) {
   );
 }
 
-type ThemePreference = "system" | "light" | "dark";
-
 interface LoadedTicketMeta {
   id: string;
   itemKey: string;
@@ -168,6 +173,7 @@ function readStoredTheme(): ThemePreference {
 }
 
 function applyThemePreference(theme: ThemePreference): void {
+  syncThemeColorMeta(theme);
   const meta = document.querySelector('meta[name="color-scheme"]');
   if (theme === "system") {
     if (meta) {
@@ -262,6 +268,25 @@ export function App() {
   const projectLoading = () => snapshot.matches({ workspace: { ready: "loadingProject" } });
   const seeding = () => snapshot.matches({ workspace: { ready: "seeding" } });
   const socketStatus = () => getSocketDisplayStatus(snapshot);
+  const isOnline = createOnlineSignal();
+  const effectiveSocketStatus = () => (!isOnline() ? "offline" : socketStatus());
+
+  registerAppResumeSync(() => {
+    send({ type: "RESUME_SYNC" });
+  });
+
+  if (typeof window.matchMedia === "function") {
+    const colorSchemeMedia = window.matchMedia("(prefers-color-scheme: dark)");
+    const handleColorSchemeChange = () => {
+      if (theme() === "system") {
+        syncThemeColorMeta("system");
+      }
+    };
+    colorSchemeMedia.addEventListener("change", handleColorSchemeChange);
+    onCleanup(() => {
+      colorSchemeMedia.removeEventListener("change", handleColorSchemeChange);
+    });
+  }
 
   onSettled(() => {
     const subscription = actorRef.on("NOTIFY", (event) => {
@@ -494,16 +519,37 @@ export function App() {
   };
 
   const navTabs: readonly TabNavItem<ActiveTab>[] = [
-    { value: "board", label: "Board", icon: () => <LayoutGrid class="size-4" /> },
-    { value: "dag", label: "Dependency DAG", icon: () => <GitBranch class="size-4" /> },
+    {
+      value: "board",
+      label: "Board",
+      shortLabel: "Board",
+      icon: () => <LayoutGrid class="size-4" />,
+    },
+    {
+      value: "dag",
+      label: "Dependency DAG",
+      shortLabel: "DAG",
+      icon: () => <GitBranch class="size-4" />,
+    },
     {
       value: "inbox",
       label: "Approval Inbox",
+      shortLabel: "Inbox",
       icon: () => <Inbox class="size-4" />,
       badgeCount: pendingInboxCount,
     },
-    { value: "telemetry", label: "Telemetry", icon: () => <Activity class="size-4" /> },
-    { value: "settings", label: "Settings", icon: () => <Settings class="size-4" /> },
+    {
+      value: "telemetry",
+      label: "Telemetry",
+      shortLabel: "Stats",
+      icon: () => <Activity class="size-4" />,
+    },
+    {
+      value: "settings",
+      label: "Settings",
+      shortLabel: "Settings",
+      icon: () => <Settings class="size-4" />,
+    },
   ];
 
   const renderLoadingPanel = (tab: ActiveTab) => (
@@ -585,7 +631,7 @@ export function App() {
           navigateToWorkspace({ tab });
         }
       }}
-      class="flex min-h-screen flex-col bg-canvas text-text-primary"
+      class="flex min-h-dvh flex-col bg-canvas text-text-primary"
     >
       <a
         href="#main-content"
@@ -597,17 +643,18 @@ export function App() {
 
       <header
         inert={isMobileDrawerOpen() || undefined}
-        class="sticky top-0 z-40 border-b border-border-subtle bg-surface/90 backdrop-blur-md"
+        class="sticky top-0 z-40 border-b border-border-subtle bg-surface/90 pt-[env(safe-area-inset-top,0px)] backdrop-blur-md"
       >
-        <div class="flex w-full flex-wrap items-center justify-between gap-2 px-4 py-2 sm:px-5">
-          <div class="flex flex-wrap items-center gap-2.5">
+        <div class="flex w-full items-center justify-between gap-2 px-3 py-2 pl-[max(0.75rem,env(safe-area-inset-left,0px))] pr-[max(0.75rem,env(safe-area-inset-right,0px))] sm:px-5">
+          <div class="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
             <Button
               ref={(el) => {
                 sidebarToggleRef = el;
               }}
               variant="ghost"
               size="sm"
-              class="h-8 w-8 border border-border-subtle/80 bg-surface px-0 text-text-secondary hover:bg-surface-muted hover:text-text-primary"
+              data-icon-button="true"
+              class="h-8 w-8 shrink-0 border border-border-subtle/80 bg-surface px-0 text-text-secondary hover:bg-surface-muted hover:text-text-primary"
               aria-expanded={sidebarVisible() ? "true" : "false"}
               aria-controls={sidebarId}
               aria-label={
@@ -626,7 +673,7 @@ export function App() {
 
             <a
               href={backHref()}
-              class="inline-flex items-center gap-2 text-sm font-semibold tracking-tight text-text-primary no-underline hover:text-accent"
+              class="inline-flex shrink-0 items-center gap-2 text-sm font-semibold tracking-tight text-text-primary no-underline hover:text-accent"
               onClick={(event) => {
                 if (route().kind === "workspace" || !isPlainLeftClick(event)) {
                   if (route().kind === "workspace" && isPlainLeftClick(event)) {
@@ -642,12 +689,21 @@ export function App() {
                 class="inline-flex size-2.5 rounded-full bg-accent-solid ring-4 ring-accent-soft"
                 aria-hidden="true"
               />
-              <span>Agent PM Control Plane</span>
+              <Show
+                when={projects().length > 0}
+                fallback={
+                  <span>
+                    Agent PM<span class="sr-only sm:not-sr-only"> Control Plane</span>
+                  </span>
+                }
+              >
+                <span class="sr-only sm:not-sr-only">Agent PM Control Plane</span>
+              </Show>
             </a>
 
             <Show when={projects().length > 0}>
-              <div class="flex flex-wrap items-center gap-2">
-                <div class="flex items-center gap-2">
+              <div class="flex min-w-0 flex-1 items-center gap-1.5 sm:flex-none sm:gap-2">
+                <div class="flex min-w-0 flex-1 items-center gap-2 sm:flex-none">
                   <Label id={projectLabelId} for={projectSelectId} class="sr-only sm:not-sr-only">
                     Project
                   </Label>
@@ -668,49 +724,51 @@ export function App() {
                     }}
                     options={projectOptions()}
                     placeholder="Select project…"
-                    class="w-44 sm:w-52"
+                    class="min-w-0 flex-1 sm:w-52 sm:flex-none"
                   />
                 </div>
                 <Show when={canCreateProject()}>
                   <Button
                     size="sm"
+                    aria-label="New Project"
+                    class="shrink-0 max-sm:px-2"
                     onClick={() => send({ type: "SET_NEW_PROJECT_DIALOG", open: true })}
                   >
                     <Plus class="size-3.5 shrink-0" aria-hidden="true" />
-                    <span>New Project</span>
+                    <span class="sr-only sm:not-sr-only">New Project</span>
                   </Button>
                 </Show>
               </div>
             </Show>
           </div>
 
-          <div class="flex flex-wrap items-center gap-2">
+          <div class="flex shrink-0 items-center gap-2">
             <span
               class={cx(
                 "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium",
-                socketStatus() === "connected"
+                effectiveSocketStatus() === "connected"
                   ? "border-transparent bg-status-done-bg text-status-done-fg"
-                  : socketStatus() === "reconnecting"
+                  : effectiveSocketStatus() === "reconnecting"
                     ? "border-transparent bg-status-active-bg text-status-active-fg"
                     : "border-border-subtle bg-surface-muted text-text-secondary"
               )}
-              data-state={socketStatus()}
+              data-state={effectiveSocketStatus()}
             >
               <span
                 class={cx(
                   "size-2 rounded-full",
-                  socketStatus() === "connected"
+                  effectiveSocketStatus() === "connected"
                     ? "bg-status-done-fg animate-pulse"
-                    : socketStatus() === "reconnecting"
+                    : effectiveSocketStatus() === "reconnecting"
                       ? "bg-status-active-fg"
                       : "bg-status-muted-fg"
                 )}
                 aria-hidden="true"
               />
               <span>
-                {socketStatus() === "connected"
+                {effectiveSocketStatus() === "connected"
                   ? "Live WS"
-                  : socketStatus() === "reconnecting"
+                  : effectiveSocketStatus() === "reconnecting"
                     ? "Reconnecting"
                     : "Offline"}
               </span>
@@ -824,9 +882,26 @@ export function App() {
         <main
           id="main-content"
           inert={isMobileDrawerOpen() || undefined}
-          class="mx-auto flex w-full max-w-[1920px] min-w-0 flex-1 flex-col gap-4 px-4 py-5 outline-none sm:px-6"
+          class="mx-auto flex w-full max-w-[1920px] min-w-0 flex-1 flex-col gap-4 px-3 pt-4 pb-[calc(5rem+env(safe-area-inset-bottom,0px))] pl-[max(0.75rem,env(safe-area-inset-left,0px))] pr-[max(0.75rem,env(safe-area-inset-right,0px))] outline-none sm:px-6 lg:py-5"
           tabindex={-1}
         >
+        <Show when={!isOnline()}>
+          <div
+            role="status"
+            aria-live="polite"
+            data-offline-banner="true"
+            class={cx(
+              "flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium sm:text-sm",
+              BANNER_TONE_CLASSES.warning
+            )}
+          >
+            <AlertCircle class="size-4 shrink-0" aria-hidden="true" />
+            <span>
+              You are offline. Viewing cached workspace — live updates will resume when connected.
+            </span>
+          </div>
+        </Show>
+
         <Show when={banner()}>
           {(b) => (
             <div
@@ -1085,6 +1160,7 @@ export function App() {
         <WorkItemDialog
           workItemId={selectedWorkItemId()}
           repositories={repositories()}
+          canWriteTasks={canWriteTasks()}
           refreshNonce={refreshNonce()}
           onClose={() => send({ type: "CLOSE_WORK_ITEM" })}
           onSelectWorkItem={(id) => send({ type: "OPEN_WORK_ITEM", workItemId: id })}
@@ -1123,6 +1199,21 @@ export function App() {
             }}
           />
         </ViewErrorBoundary>
+      </Show>
+
+      <Show when={!isDesktop()}>
+        <MobileBottomNav
+          items={navTabs}
+          activeTab={route().kind === "workspace" ? activeTab() : null}
+          inert={isMobileDrawerOpen() || undefined}
+          onSelect={(tab) => {
+            send({ type: "SET_TAB", tab });
+            setMobileDrawerOpen(false);
+            if (route().kind !== "workspace") {
+              navigateToWorkspace({ tab });
+            }
+          }}
+        />
       </Show>
 
       <ToastRegion />

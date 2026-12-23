@@ -402,6 +402,7 @@ export function AdminTokensView(props: AdminTokensViewProps) {
         <div>
           <a
             href={href()}
+            data-touch-target="true"
             class="inline-flex items-center gap-1.5 text-xs font-medium text-text-secondary no-underline hover:text-accent"
             onClick={(event) => {
               if (!props.onNavigateWorkspace || !isPlainLeftClick(event)) {
@@ -700,8 +701,8 @@ export function AdminTokensView(props: AdminTokensViewProps) {
               </For>
             </fieldset>
 
-            <div class="flex flex-1 basis-72 flex-wrap items-center justify-end gap-2">
-              <div class="w-40">
+            <div class="flex w-full flex-col gap-2 sm:flex-1 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
+              <div class="w-full sm:w-40">
                 <Select
                   ariaLabel="Filter by token status"
                   value={filters.status}
@@ -727,7 +728,7 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                     draft.query = val;
                   })
                 }
-                class="min-w-56 flex-1 sm:max-w-80"
+                class="w-full sm:min-w-56 sm:max-w-80 sm:flex-1"
               />
             </div>
           </div>
@@ -776,9 +777,9 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                 <section
                   tabindex={0}
                   aria-labelledby={tableCaptionId}
-                  class="overflow-x-auto rounded-lg border border-border-subtle"
+                  class="responsive-table-wrap overflow-x-auto rounded-lg border border-border-subtle"
                 >
-                  <table class="w-full border-collapse text-left text-sm">
+                  <table data-responsive-table="true" class="w-full border-collapse text-left text-sm">
                     <caption
                       id={tableCaptionId}
                       class="border-b border-border-subtle bg-surface-muted/40 px-4 py-2.5 text-left text-xs font-semibold text-text-secondary"
@@ -843,7 +844,7 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                                   <span class="font-mono text-xs text-text-muted">{item().id}</span>
                                 </div>
                               </th>
-                              <td class="px-3.5 py-2.5 whitespace-nowrap">
+                              <td data-label="Role" class="px-3.5 py-2.5 whitespace-nowrap">
                                 <span
                                   class={cx(PILL_BASE, ROLE_PILL_CLASSES[item().role], "font-mono")}
                                   data-role={item().role}
@@ -851,7 +852,7 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                                   {item().role}
                                 </span>
                               </td>
-                              <td class="px-3.5 py-2.5 whitespace-nowrap">
+                              <td data-label="Status" class="px-3.5 py-2.5 whitespace-nowrap">
                                 <span
                                   class={
                                     item().isActive
@@ -863,7 +864,7 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                                   {item().isActive ? "Active" : "Inactive"}
                                 </span>
                               </td>
-                              <td class="px-3.5 py-2.5">
+                              <td data-label="Token" class="px-3.5 py-2.5">
                                 <div class="flex flex-col gap-0.5">
                                   <Show
                                     when={item().hasToken}
@@ -887,7 +888,7 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                                   </Show>
                                 </div>
                               </td>
-                              <td class="px-3.5 py-2.5">
+                              <td data-label="Scopes" data-stack="true" class="px-3.5 py-2.5">
                                 <div class="flex flex-wrap gap-1">
                                   <For each={item().scopes}>
                                     {(scope) => (
@@ -898,7 +899,7 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                                   </For>
                                 </div>
                               </td>
-                              <td class="px-3.5 py-2.5">
+                              <td data-label="Actions" data-stack="true" class="px-3.5 py-2.5">
                                 <Show
                                   when={canWriteActors()}
                                   fallback={<span class="text-xs text-text-muted">Read-only</span>}

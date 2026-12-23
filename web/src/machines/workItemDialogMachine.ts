@@ -1,11 +1,14 @@
 import { assertEvent, createAsyncLogic, type SnapshotFrom, setup, types } from "xstate";
+import { WORK_ITEM_STATUS_META } from "../../../src/domain/state-machine";
 import {
   decideApprovalGate,
   fetchWorkItemDetail,
   resetQuarantine,
   resumeFromExternal,
+  updateWorkItem,
   type WorkItemBudget,
   type WorkItemDetail,
+  type WorkItemStatus,
 } from "../api";
 
 export interface WorkItemDialogContext {
@@ -26,7 +29,8 @@ export type WorkItemDialogEvent =
   | { type: "SET_MAX_COST"; value: string }
   | { type: "DECIDE_GATE"; gateId: string; decision: "approved" | "rejected" }
   | { type: "RESET_QUARANTINE" }
-  | { type: "RESUME_EXTERNAL" };
+  | { type: "RESUME_EXTERNAL" }
+  | { type: "CHANGE_STATUS"; status: WorkItemStatus };
 
 export type WorkItemDialogEmittedEvent =
   | { type: "MUTATED"; message: string }
@@ -75,6 +79,7 @@ const workItemDialogSetup = setup({
       DECIDE_GATE: types<EventSchema<"DECIDE_GATE">>(),
       RESET_QUARANTINE: types<void>(),
       RESUME_EXTERNAL: types<void>(),
+      CHANGE_STATUS: types<EventSchema<"CHANGE_STATUS">>(),
     },
     emitted: {
       MUTATED: types<EmittedSchema<"MUTATED">>(),
@@ -113,6 +118,16 @@ const workItemDialogSetup = setup({
         output: types<unknown>(),
       },
       run: async ({ input }): Promise<unknown> => resumeFromExternal(input.workItemId),
+    }),
+    changeStatus: createAsyncLogic({
+      schemas: {
+        input: types<{ workItemId: string; status: WorkItemStatus }>(),
+        output: types<{ status: WorkItemStatus }>(),
+      },
+      run: async ({ input }): Promise<{ status: WorkItemStatus }> => {
+        const updated = await updateWorkItem(input.workItemId, { status: input.status });
+        return { status: updated.status };
+      },
     }),
   },
 });
@@ -283,6 +298,15 @@ export const workItemDialogMachine = workItemDialogSetup.createMachine({
             context: { error: null },
           };
         },
+        CHANGE_STATUS: ({ context }) => {
+          if (context.detail === null) {
+            return;
+          }
+          return {
+            target: "updatingStatus",
+            context: { error: null },
+          };
+        },
       },
     },
     submittingGateDecision: {
@@ -372,6 +396,37 @@ export const workItemDialogMachine = workItemDialogSetup.createMachine({
           enq.emit({
             type: "NOTIFY_ERROR",
             title: "Resume failed",
+            description,
+          });
+          return {
+            target: "ready",
+            context: { error: description },
+          };
+        },
+      },
+    },
+    updatingStatus: {
+      invoke: {
+        src: "changeStatus",
+        input: ({ context, event }) => {
+          assertEvent(event, "CHANGE_STATUS");
+          return {
+            workItemId: context.detail?.workItem.id ?? context.workItemId ?? "",
+            status: event.status,
+          };
+        },
+        onDone: ({ context, event }, enq) => {
+          enq.emit({
+            type: "MUTATED",
+            message: `Moved ${context.detail?.workItem.itemKey ?? "work item"} to ${WORK_ITEM_STATUS_META[event.output.status].label}`,
+          });
+          return { target: "loading" };
+        },
+        onError: ({ event }, enq) => {
+          const description = getErrorMessage(event.error, "Failed to update work item status");
+          enq.emit({
+            type: "NOTIFY_ERROR",
+            title: "Status update failed",
             description,
           });
           return {

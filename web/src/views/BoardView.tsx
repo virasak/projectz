@@ -1,4 +1,13 @@
-import { createMemo, createStore, createUniqueId, For, onCleanup, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createStore,
+  createUniqueId,
+  For,
+  onCleanup,
+  Show,
+} from "solid-js";
 import {
   type ProjectBoard,
   updateWorkItem,
@@ -81,6 +90,11 @@ const SORTABLE_COLUMNS: readonly {
   { id: "lane", label: "Lane" },
   { id: "type", label: "Type" },
 ];
+
+const SORT_SELECT_OPTIONS: readonly SelectOption[] = SORTABLE_COLUMNS.map((col) => ({
+  value: col.id,
+  label: col.label,
+}));
 
 interface PendingPointerDrag {
   itemId: string;
@@ -192,12 +206,68 @@ export function BoardView(props: BoardViewProps) {
   let pendingDrag: PendingPointerDrag | null = null;
   let suppressClick = false;
   let cleanupListeners: (() => void) | null = null;
+  const columnRefs = new Map<string, HTMLElement>();
+  const [activeColumnId, setActiveColumnId] = createSignal<string>(KANBAN_COLUMNS[0]?.id ?? "");
+  const [boardContainerEl, setBoardContainerEl] = createSignal<HTMLDivElement | null>(null);
 
   const hasActiveLeases = createMemo(() =>
     props.board.items.some((item) => item.leaseExpiresAt !== null)
   );
 
   const nowMs = createNowClock(hasActiveLeases);
+
+  createEffect(
+    () => (props.viewMode === "board" ? boardContainerEl() : null),
+    (container) => {
+      if (!container || typeof IntersectionObserver === "undefined") {
+        return;
+      }
+      const visibleRatios = new Map<string, number>();
+      const observer = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            const id = entry.target.getAttribute("data-column-id");
+            if (id) {
+              visibleRatios.set(id, entry.isIntersecting ? entry.intersectionRatio : 0);
+            }
+          }
+          let bestId = "";
+          let bestRatio = 0;
+          for (const column of KANBAN_COLUMNS) {
+            const ratio = visibleRatios.get(column.id) ?? 0;
+            if (ratio > bestRatio) {
+              bestRatio = ratio;
+              bestId = column.id;
+            }
+          }
+          if (bestId) {
+            setActiveColumnId(bestId);
+          }
+        },
+        {
+          root: container,
+          threshold: [0.35, 0.6, 0.85],
+        }
+      );
+
+      for (const column of KANBAN_COLUMNS) {
+        const el = columnRefs.get(column.id);
+        if (el) {
+          observer.observe(el);
+        }
+      }
+
+      onCleanup(() => {
+        observer.disconnect();
+      });
+    }
+  );
+
+  const scrollToColumn = (columnId: string) => {
+    setActiveColumnId(columnId);
+    const el = columnRefs.get(columnId);
+    el?.scrollIntoView?.({ behavior: "smooth", inline: "start", block: "nearest" });
+  };
 
   onCleanup(() => {
     cleanupListeners?.();
@@ -241,6 +311,21 @@ export function BoardView(props: BoardViewProps) {
   );
 
   const sortedListItems = createMemo(() => sortBoardListItems(filteredItems(), filters.sort));
+
+  const itemsByColumn = createMemo(() => {
+    const map = new Map<string, WorkItemRecord[]>();
+    const items = filteredItems();
+    for (const column of KANBAN_COLUMNS) {
+      map.set(
+        column.id,
+        sortColumnItems(
+          column.id,
+          items.filter((item) => column.statuses.includes(item.status))
+        )
+      );
+    }
+    return map;
+  });
 
   const draggedItem = createMemo(() => {
     const currentDrag = dnd.drag;
@@ -320,7 +405,7 @@ export function BoardView(props: BoardViewProps) {
   };
 
   const handleCardPointerDown = (event: PointerEvent, itemId: string, isDraggable: boolean) => {
-    if (!isDraggable || event.button !== 0) {
+    if (!isDraggable || event.pointerType === "touch" || event.button !== 0) {
       return;
     }
 
@@ -468,8 +553,8 @@ export function BoardView(props: BoardViewProps) {
       aria-labelledby="board-heading"
       class={cx("flex flex-col gap-4", draggedItem() && "select-none")}
     >
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <div>
+      <div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+        <div class="min-w-0">
           <h1 id="board-heading" class="m-0 text-xl font-semibold tracking-tight text-text-primary">
             Execution Board
           </h1>
@@ -478,7 +563,7 @@ export function BoardView(props: BoardViewProps) {
             <span class="tabular-nums">{props.board.items.length}</span> work items)
           </p>
         </div>
-        <div class="flex flex-wrap items-center gap-2">
+        <div class="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:justify-start">
           <SegmentedControl
             ariaLabel="Board display mode"
             value={props.viewMode}
@@ -492,9 +577,9 @@ export function BoardView(props: BoardViewProps) {
         </div>
       </div>
 
-      <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border-subtle bg-surface px-3 py-2.5">
-        <div class="flex flex-wrap items-center gap-2">
-          <search class="relative flex items-center">
+      <div class="flex flex-col gap-2.5 rounded-lg border border-border-subtle bg-surface px-3 py-2.5 lg:flex-row lg:items-center lg:justify-between lg:gap-3">
+        <div class="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+          <search class="relative flex w-full items-center sm:w-72">
             <Label for={searchInputId} class="sr-only">
               Filter work items
             </Label>
@@ -515,63 +600,65 @@ export function BoardView(props: BoardViewProps) {
               autocorrect="off"
               autocapitalize="none"
               spellcheck={false}
-              class="w-64 pl-8 sm:w-72"
+              class="w-full pl-8"
             />
           </search>
-          <div class="flex items-center">
-            <Label for={laneFilterId} class="sr-only">
-              Filter by lane
-            </Label>
-            <Select
-              id={laneFilterId}
-              ariaLabel="Filter by lane"
-              class="w-40"
-              value={effectiveLane()}
-              onValueChange={(val) =>
-                setFilters((draft) => {
-                  draft.lane = val;
-                })
-              }
-              options={laneOptions()}
-            />
-          </div>
-          <div class="flex items-center">
-            <Label for={statusFilterId} class="sr-only">
-              Filter by status
-            </Label>
-            <Select
-              id={statusFilterId}
-              ariaLabel="Filter by status"
-              class="w-44"
-              value={filters.status}
-              onValueChange={(val) =>
-                setFilters((draft) => {
-                  draft.status = val;
-                })
-              }
-              options={statusOptions()}
-            />
+          <div class="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:items-center">
+            <div class="flex min-w-0 items-center">
+              <Label for={laneFilterId} class="sr-only">
+                Filter by lane
+              </Label>
+              <Select
+                id={laneFilterId}
+                ariaLabel="Filter by lane"
+                class="w-full sm:w-40"
+                value={effectiveLane()}
+                onValueChange={(val) =>
+                  setFilters((draft) => {
+                    draft.lane = val;
+                  })
+                }
+                options={laneOptions()}
+              />
+            </div>
+            <div class="flex min-w-0 items-center">
+              <Label for={statusFilterId} class="sr-only">
+                Filter by status
+              </Label>
+              <Select
+                id={statusFilterId}
+                ariaLabel="Filter by status"
+                class="w-full sm:w-44"
+                value={filters.status}
+                onValueChange={(val) =>
+                  setFilters((draft) => {
+                    draft.status = val;
+                  })
+                }
+                options={statusOptions()}
+              />
+            </div>
           </div>
         </div>
-        <div class="flex flex-wrap items-center gap-1.5">
-          <span class={cx(PILL_NEUTRAL, "tabular-nums")}>
+        <div class="flex items-center gap-1.5 overflow-x-auto scrollbar-none sm:flex-wrap">
+          <span class={cx(PILL_NEUTRAL, "shrink-0 tabular-nums")}>
             Ready: {props.board.countsByStatus.ready}
           </span>
-          <span class={cx(PILL_NEUTRAL, "tabular-nums")}>
+          <span class={cx(PILL_NEUTRAL, "shrink-0 tabular-nums")}>
             Active: {props.board.countsByStatus.leased + props.board.countsByStatus.in_progress}
           </span>
           <Show when={props.board.countsByStatus.awaiting_external > 0}>
             <span
-              class={cx(PILL_BASE, STATUS_PILL_CLASSES.awaiting_external, "tabular-nums")}
+              class={cx(PILL_BASE, STATUS_PILL_CLASSES.awaiting_external, "shrink-0 tabular-nums")}
               data-status="awaiting_external"
             >
               Awaiting External: {props.board.countsByStatus.awaiting_external}
             </span>
           </Show>
-          <span class={cx(PILL_NEUTRAL, "tabular-nums")}>
+          <span class={cx(PILL_NEUTRAL, "shrink-0 tabular-nums")}>
             Blocked: {props.board.countsByStatus.blocked}
           </span>
-          <span class={cx(PILL_NEUTRAL, "tabular-nums")}>
+          <span class={cx(PILL_NEUTRAL, "shrink-0 tabular-nums")}>
             Done: {props.board.countsByStatus.done}
           </span>
         </div>
@@ -597,15 +684,53 @@ export function BoardView(props: BoardViewProps) {
               )}
             </Show>
 
-            <div class="grid w-full grid-flow-col auto-cols-fr gap-3 overflow-x-auto [&>section]:min-w-48">
+            <nav
+              aria-label="Board columns"
+              data-mobile-column-strip="true"
+              class="flex items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5 lg:hidden"
+            >
               <For each={KANBAN_COLUMNS}>
                 {(column) => {
-                  const columnItems = createMemo(() =>
-                    sortColumnItems(
-                      column.id,
-                      filteredItems().filter((item) => column.statuses.includes(item.status))
-                    )
+                  const isActive = () => activeColumnId() === column.id;
+                  const count = () => itemsByColumn().get(column.id)?.length ?? 0;
+                  return (
+                    <button
+                      type="button"
+                      aria-current={isActive() ? "true" : undefined}
+                      class={cx(
+                        "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+                        isActive()
+                          ? "border-accent/40 bg-accent-soft text-accent"
+                          : "border-border-subtle bg-surface text-text-secondary hover:border-border-strong hover:text-text-primary"
+                      )}
+                      onClick={() => scrollToColumn(column.id)}
+                    >
+                      <span>{column.title}</span>
+                      <span
+                        class={cx(
+                          "rounded-full px-1.5 py-0.25 text-[11px] font-semibold tabular-nums",
+                          isActive()
+                            ? "bg-accent/15 text-accent"
+                            : "bg-surface-muted text-text-muted"
+                        )}
+                      >
+                        {count()}
+                      </span>
+                    </button>
                   );
+                }}
+              </For>
+            </nav>
+
+            <div
+              ref={(el) => {
+                setBoardContainerEl(el);
+              }}
+              class="flex w-auto snap-x snap-mandatory gap-3 overflow-x-auto pb-2 -mx-3 px-3 sm:-mx-6 sm:px-6 lg:mx-0 lg:px-0 lg:pb-2 lg:grid lg:w-full lg:grid-flow-col lg:auto-cols-[minmax(12.5rem,1fr)] lg:snap-none"
+            >
+              <For each={KANBAN_COLUMNS}>
+                {(column) => {
+                  const columnItems = () => itemsByColumn().get(column.id) ?? [];
                   const columnTargets = createMemo(() =>
                     draggedItem() ? getColumnDropTargets(column, draggedAllowedTargets()) : []
                   );
@@ -624,8 +749,11 @@ export function BoardView(props: BoardViewProps) {
 
                   return (
                     <section
+                      ref={(el) => {
+                        columnRefs.set(column.id, el);
+                      }}
                       class={cx(
-                        "flex min-h-64 flex-col gap-2.5 rounded-xl border p-2.5 transition-colors",
+                        "flex min-h-64 w-[84vw] max-w-[340px] shrink-0 snap-start flex-col gap-2.5 rounded-xl border p-2.5 transition-colors lg:w-auto lg:max-w-none lg:min-w-0 lg:shrink",
                         dropMode() === "invalid"
                           ? "border-border-subtle/50 bg-surface-muted/35 opacity-60"
                           : isSingleDropOver()
@@ -824,8 +952,58 @@ export function BoardView(props: BoardViewProps) {
           </>
         }
       >
-        <div class="overflow-x-auto rounded-xl border border-border-subtle bg-surface">
-          <table class="w-full border-collapse text-left text-sm">
+        <div class="flex items-center gap-2 sm:hidden">
+          <div class="min-w-0 flex-1">
+            <Select
+              ariaLabel="Sort work items by"
+              class="w-full"
+              value={filters.sort.column}
+              onValueChange={(val) => {
+                const matched = SORTABLE_COLUMNS.find((col) => col.id === val);
+                if (!matched) {
+                  return;
+                }
+                setFilters((draft) => {
+                  draft.sort = { column: matched.id, direction: draft.sort.direction };
+                });
+              }}
+              options={SORT_SELECT_OPTIONS}
+            />
+          </div>
+          <Button
+            type="button"
+            class="shrink-0"
+            aria-label={`Sort direction: ${filters.sort.direction === "asc" ? "ascending" : "descending"}`}
+            onClick={() =>
+              setFilters((draft) => {
+                draft.sort = {
+                  column: draft.sort.column,
+                  direction: draft.sort.direction === "asc" ? "desc" : "asc",
+                };
+              })
+            }
+          >
+            <Show
+              when={filters.sort.direction === "asc"}
+              fallback={
+                <>
+                  <ArrowDown class="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Desc</span>
+                </>
+              }
+            >
+              <ArrowUp class="size-3.5 shrink-0" aria-hidden="true" />
+              <span>Asc</span>
+            </Show>
+          </Button>
+        </div>
+
+        <section
+          aria-label="Work items list"
+          tabindex={0}
+          class="responsive-table-wrap overflow-x-auto rounded-xl border border-border-subtle bg-surface"
+        >
+          <table data-responsive-table="true" class="w-full border-collapse text-left text-sm">
             <caption class="sr-only">
               Work items list ({sortedListItems().length} of {props.board.items.length})
             </caption>
@@ -908,7 +1086,7 @@ export function BoardView(props: BoardViewProps) {
                           <span class={cx(PILL_NEUTRAL, "font-mono")}>{item().itemKey}</span>
                         </button>
                       </th>
-                      <td class="min-w-56 px-3 py-2.5">
+                      <td data-label="Title" class="px-3 py-2.5 sm:min-w-56">
                         <div class="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
@@ -922,21 +1100,21 @@ export function BoardView(props: BoardViewProps) {
                           </Show>
                         </div>
                       </td>
-                      <td class="px-3 py-2.5 whitespace-nowrap">
+                      <td data-label="Status" class="px-3 py-2.5 whitespace-nowrap">
                         <StatusBadge status={item().status} />
                       </td>
-                      <td class="px-3 py-2.5 whitespace-nowrap">
+                      <td data-label="Priority" class="px-3 py-2.5 whitespace-nowrap">
                         <PriorityBadge priority={item().priority} />
                       </td>
-                      <td class="px-3 py-2.5 whitespace-nowrap">
+                      <td data-label="Lane" class="px-3 py-2.5 whitespace-nowrap">
                         <Show when={item().lane} fallback={<span class="text-text-muted">—</span>}>
                           {(lane) => <span class={PILL_LANE}>{lane()}</span>}
                         </Show>
                       </td>
-                      <td class="px-3 py-2.5 whitespace-nowrap">
+                      <td data-label="Type" class="px-3 py-2.5 whitespace-nowrap">
                         <span class={PILL_NEUTRAL}>{item().type}</span>
                       </td>
-                      <td class="px-3 py-2.5 whitespace-nowrap">
+                      <td data-label="Lease / Agent" class="px-3 py-2.5 whitespace-nowrap">
                         <Show
                           when={item().activeLeaseActorId && item().leaseExpiresAt}
                           fallback={<span class="text-text-muted">—</span>}
@@ -948,7 +1126,7 @@ export function BoardView(props: BoardViewProps) {
                           />
                         </Show>
                       </td>
-                      <td class="min-w-56 px-3 py-2.5">
+                      <td data-label="Budget" data-stack="true" class="px-3 py-2.5 sm:min-w-56">
                         <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                           <BudgetMeter
                             label="Turns"
@@ -970,7 +1148,7 @@ export function BoardView(props: BoardViewProps) {
               </Show>
             </tbody>
           </table>
-        </div>
+        </section>
       </Show>
 
       <Show when={dragPreview()}>
