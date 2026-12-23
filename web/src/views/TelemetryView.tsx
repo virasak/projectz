@@ -142,8 +142,8 @@ export function TelemetryView(props: TelemetryViewProps) {
         </div>
       </div>
 
-      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        <div class="flex flex-col gap-1.5 rounded-xl border border-border-subtle bg-surface p-4 shadow-2xs">
+      <div class="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-5">
+        <div class="flex flex-col gap-1.5 rounded-xl border border-border-subtle bg-surface p-3.5 sm:p-4 shadow-2xs">
           <div class="flex items-center justify-between gap-2 text-xs font-medium text-text-muted">
             <span>Pass Rate</span>
             <CheckCircle2 class="size-4 text-status-done-fg" aria-hidden="true" />
@@ -156,7 +156,7 @@ export function TelemetryView(props: TelemetryViewProps) {
           </div>
         </div>
 
-        <div class="flex flex-col gap-1.5 rounded-xl border border-border-subtle bg-surface p-4 shadow-2xs">
+        <div class="flex flex-col gap-1.5 rounded-xl border border-border-subtle bg-surface p-3.5 sm:p-4 shadow-2xs">
           <div class="flex items-center justify-between gap-2 text-xs font-medium text-text-muted">
             <span>Avg Fix Rounds</span>
             <RefreshCw class="size-4 text-accent" aria-hidden="true" />
@@ -169,7 +169,7 @@ export function TelemetryView(props: TelemetryViewProps) {
           </div>
         </div>
 
-        <div class="flex flex-col gap-1.5 rounded-xl border border-border-subtle bg-surface p-4 shadow-2xs">
+        <div class="flex flex-col gap-1.5 rounded-xl border border-border-subtle bg-surface p-3.5 sm:p-4 shadow-2xs">
           <div class="flex items-center justify-between gap-2 text-xs font-medium text-text-muted">
             <span>Quarantine Rate</span>
             <AlertTriangle class="size-4 text-status-quarantine-fg" aria-hidden="true" />
@@ -182,7 +182,7 @@ export function TelemetryView(props: TelemetryViewProps) {
           </div>
         </div>
 
-        <div class="flex flex-col gap-1.5 rounded-xl border border-border-subtle bg-surface p-4 shadow-2xs">
+        <div class="flex flex-col gap-1.5 rounded-xl border border-border-subtle bg-surface p-3.5 sm:p-4 shadow-2xs">
           <div class="flex items-center justify-between gap-2 text-xs font-medium text-text-muted">
             <span>Total Spend &amp; Turns</span>
             <Coins class="size-4 text-status-active-fg" aria-hidden="true" />
@@ -196,7 +196,7 @@ export function TelemetryView(props: TelemetryViewProps) {
           </div>
         </div>
 
-        <div class="flex flex-col gap-1.5 rounded-xl border border-border-subtle bg-surface p-4 shadow-2xs">
+        <div class="col-span-2 flex flex-col gap-1.5 rounded-xl border border-border-subtle bg-surface p-3.5 sm:p-4 shadow-2xs lg:col-span-1">
           <div class="flex items-center justify-between gap-2 text-xs font-medium text-text-muted">
             <span>Connected Workers</span>
             <Cpu class="size-4 text-accent" aria-hidden="true" />
@@ -212,7 +212,7 @@ export function TelemetryView(props: TelemetryViewProps) {
       </div>
 
       <div class="flex flex-col gap-4">
-        <div class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4">
+        <div class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-3.5 sm:p-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2
@@ -255,9 +255,9 @@ export function TelemetryView(props: TelemetryViewProps) {
             <section
               tabindex={0}
               aria-labelledby={workersHeadingId}
-              class="overflow-x-auto rounded-lg border border-border-subtle"
+              class="responsive-table-wrap overflow-x-auto rounded-lg border border-border-subtle"
             >
-              <table class="w-full border-collapse text-left text-sm">
+              <table data-responsive-table="true" class="w-full border-collapse text-left text-sm">
                 <caption class="sr-only">
                   Connected Worker Clients ({stats().workers.length})
                 </caption>
@@ -299,7 +299,7 @@ export function TelemetryView(props: TelemetryViewProps) {
                             </span>
                           </div>
                         </th>
-                        <td class="px-3.5 py-2.5 whitespace-nowrap">
+                        <td data-label="Status" class="px-3.5 py-2.5 whitespace-nowrap">
                           <span
                             class={cx(PILL_BASE, WORKER_STATUS_PILL_CLASSES[worker.status])}
                             data-worker-status={worker.status}
@@ -307,13 +307,13 @@ export function TelemetryView(props: TelemetryViewProps) {
                             {WORKER_STATUS_LABELS[worker.status]}
                           </span>
                         </td>
-                        <td class="px-3.5 py-2.5">
+                        <td data-label="Actor" class="px-3.5 py-2.5">
                           <div class="flex flex-col gap-0.5">
                             <span class="text-sm text-text-primary">{worker.actorDisplayName}</span>
                             <span class="font-mono text-xs text-text-muted">{worker.actorId}</span>
                           </div>
                         </td>
-                        <td class="px-3.5 py-2.5">
+                        <td data-label="Role / Runtime / Lane" data-stack="true" class="px-3.5 py-2.5">
                           <div class="flex flex-wrap items-center gap-1.5">
                             <span
                               class={cx(
@@ -341,7 +341,7 @@ export function TelemetryView(props: TelemetryViewProps) {
                             <span class={PILL_LANE}>{worker.lane ?? "all lanes"}</span>
                           </div>
                         </td>
-                        <td class="px-3.5 py-2.5">
+                        <td data-label="Concurrency / Active Jobs" data-stack="true" class="px-3.5 py-2.5">
                           <div class="flex flex-col gap-1.5">
                             <span class="font-mono text-xs tabular-nums text-text-primary">
                               {worker.activeJobs.length} / {worker.maxConcurrency}
@@ -372,10 +372,10 @@ export function TelemetryView(props: TelemetryViewProps) {
                             </Show>
                           </div>
                         </td>
-                        <td class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-primary">
+                        <td data-label="Completed / Failed" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-primary">
                           {worker.completedCount} / {worker.failedCount}
                         </td>
-                        <td class="px-3.5 py-2.5 text-xs tabular-nums text-text-secondary whitespace-nowrap">
+                        <td data-label="Last Heartbeat" class="px-3.5 py-2.5 text-xs tabular-nums text-text-secondary whitespace-nowrap">
                           <time datetime={worker.lastHeartbeatAt} title={worker.lastHeartbeatAt}>
                             {formatTimestamp(worker.lastHeartbeatAt)}
                           </time>
@@ -392,9 +392,9 @@ export function TelemetryView(props: TelemetryViewProps) {
         <section
           tabindex={0}
           aria-labelledby={rolesCaptionId}
-          class="overflow-x-auto rounded-xl border border-border-subtle bg-surface"
+          class="responsive-table-wrap overflow-x-auto rounded-xl border border-border-subtle bg-surface"
         >
-          <table class="w-full border-collapse text-left text-sm">
+          <table data-responsive-table="true" class="w-full border-collapse text-left text-sm">
             <caption
               id={rolesCaptionId}
               class="border-b border-border-subtle bg-surface-muted/40 px-4 py-2.5 text-left text-xs font-semibold text-text-secondary"
@@ -436,25 +436,25 @@ export function TelemetryView(props: TelemetryViewProps) {
                     <th scope="row" class="px-3.5 py-2.5 text-xs font-semibold text-text-primary">
                       {ROLE_LABELS[row.role]}
                     </th>
-                    <td class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                    <td data-label="Actors" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
                       {row.actorCount}
                     </td>
-                    <td class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                    <td data-label="Active Leases" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
                       {row.activeLeases}
                     </td>
-                    <td class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                    <td data-label="Checkpoints" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
                       {row.checkpointsCount}
                     </td>
-                    <td class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                    <td data-label="Turns Used" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
                       {row.turnsUsed}
                     </td>
-                    <td class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-primary">
+                    <td data-label="Spend USD" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-primary">
                       ${row.costUsdUsed.toFixed(2)}
                     </td>
-                    <td class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                    <td data-label="Review Findings" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
                       {row.reviewFindingsCount}
                     </td>
-                    <td class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                    <td data-label="Approvals Decided" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
                       {row.approvalsDecidedCount}
                     </td>
                   </tr>
@@ -467,9 +467,9 @@ export function TelemetryView(props: TelemetryViewProps) {
         <section
           tabindex={0}
           aria-labelledby={budgetCaptionId}
-          class="overflow-x-auto rounded-xl border border-border-subtle bg-surface"
+          class="responsive-table-wrap overflow-x-auto rounded-xl border border-border-subtle bg-surface"
         >
-          <table class="w-full border-collapse text-left text-sm">
+          <table data-responsive-table="true" class="w-full border-collapse text-left text-sm">
             <caption
               id={budgetCaptionId}
               class="border-b border-border-subtle bg-surface-muted/40 px-4 py-2.5 text-left text-xs font-semibold text-text-secondary"
@@ -512,16 +512,16 @@ export function TelemetryView(props: TelemetryViewProps) {
                         {item.title}
                       </button>
                     </th>
-                    <td class="px-3.5 py-2.5 whitespace-nowrap">
+                    <td data-label="Status" class="px-3.5 py-2.5 whitespace-nowrap">
                       <StatusBadge status={item.status} />
                     </td>
-                    <td class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                    <td data-label="Attempts" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
                       {item.attemptsUsed} / {item.budget.maxAttempts}
                     </td>
-                    <td class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                    <td data-label="Fix Rounds" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
                       {item.fixRoundsUsed} / {item.budget.maxFixRounds}
                     </td>
-                    <td class="min-w-40 px-3.5 py-2.5">
+                    <td data-label="Agent Turns" data-stack="true" class="min-w-40 px-3.5 py-2.5">
                       <BudgetMeter
                         label="Turns"
                         used={item.turnsUsed}
@@ -529,7 +529,7 @@ export function TelemetryView(props: TelemetryViewProps) {
                         formatValue={(v) => String(v)}
                       />
                     </td>
-                    <td class="min-w-40 px-3.5 py-2.5">
+                    <td data-label="Spend USD" data-stack="true" class="min-w-40 px-3.5 py-2.5">
                       <BudgetMeter
                         label="USD"
                         used={item.costUsdUsed}
