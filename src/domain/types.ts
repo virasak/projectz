@@ -1,4 +1,9 @@
-import type { WorkerAgentRuntime, WorkerClientRole, WorkerClientStatus } from "./worker-protocol";
+import type {
+  WorkerAgentRuntime,
+  WorkerClientRole,
+  WorkerClientStatus,
+  WorkerLogLevel,
+} from "./worker-protocol";
 import type {
   ActiveVcsProviderId,
   ActorRecord,
@@ -313,6 +318,21 @@ export type BoardEvent =
       status: WorkerClientStatus;
       activeJobCount: number;
       activeItemKeys: string[];
+      timestamp: string;
+    }
+  | {
+      kind: "worker_event";
+      projectId: string;
+      clientId: string;
+      clientName: string;
+      actorId: string;
+      level: WorkerLogLevel;
+      event: string;
+      message: string;
+      workItemId?: string | null;
+      itemKey?: string | null;
+      runId?: string | null;
+      lane?: string | null;
       timestamp: string;
     };
 

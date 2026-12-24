@@ -300,6 +300,17 @@ export function formatBoardEventLine(
         eventType: event.kind,
         eventLine: `worker-client:${event.clientName} ${event.status} active=${event.activeJobCount}${event.activeItemKeys.length > 0 ? ` items=${event.activeItemKeys.join(",")}` : ""}`,
       };
+    case "worker_event": {
+      const itemPart = event.itemKey ? ` ${event.itemKey}` : "";
+      const msgPart = event.message.trim() ? ` ${quoteEventText(event.message)}` : "";
+      return {
+        source: options?.source ?? "worker-client",
+        lane: event.lane ?? fallbackLane,
+        workItemId: event.workItemId ?? null,
+        eventType: event.kind,
+        eventLine: `worker-client:${event.clientName} ${event.level} ${event.event}${itemPart}${msgPart}`,
+      };
+    }
     default: {
       const _exhaustive: never = event;
       return _exhaustive;

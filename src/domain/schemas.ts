@@ -9,6 +9,11 @@ import type {
   VcsProviderMetadata,
 } from "../vcs/types";
 import type { BoardEvent, VcsQueueMessage } from "./types";
+import {
+  WorkerLogKindSchema,
+  WorkerLogLevelSchema,
+  WorkerLogStreamSchema,
+} from "./worker-protocol";
 
 export const WorkItemStatusSchema = z.enum([
   "backlog",
@@ -568,6 +573,7 @@ export const BOARD_EVENT_KINDS = [
   "worker_connected",
   "worker_disconnected",
   "worker_status_updated",
+  "worker_event",
 ] as const satisfies readonly BoardEvent["kind"][];
 
 export const BoardEventKindSchema = z.enum(BOARD_EVENT_KINDS);
@@ -991,6 +997,19 @@ export const McpListReadyTasksInputSchema = z.object({
 export const McpListConnectedWorkersInputSchema = z.object({
   projectId: z.string().min(1),
   includeDisconnected: z.boolean().optional(),
+});
+
+export const McpListWorkerLogsInputSchema = z.object({
+  projectId: z.string().min(1),
+  clientId: z.string().trim().min(1).max(80).optional(),
+  workItemId: z.string().trim().min(1).max(120).optional(),
+  runId: z.string().trim().min(1).max(120).optional(),
+  kind: WorkerLogKindSchema.optional(),
+  level: WorkerLogLevelSchema.optional(),
+  stream: WorkerLogStreamSchema.optional(),
+  afterId: z.number().int().min(0).optional(),
+  beforeId: z.number().int().positive().optional(),
+  limit: z.number().int().min(1).max(200).optional(),
 });
 
 export const McpListReviewTasksInputSchema = z.object({

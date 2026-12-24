@@ -34,7 +34,7 @@ import {
   WorkItemTypeSchema,
   WorkerClientRoleSchema,
 } from "../domain/schemas";
-import { DEFAULT_REVIEW_FOCUS } from "../domain/worker-protocol";
+import { DEFAULT_REVIEW_FOCUS, WorkerLogsQuerySchema } from "../domain/worker-protocol";
 import type { AuthenticatedActor } from "../domain/types";
 import { DomainError, parseDomainError } from "../lib/errors";
 import { logError } from "../lib/logger";
@@ -595,6 +595,20 @@ export function createApp(): Hono<AppBindings> {
     const stub = c.env.PROJECT_COORDINATOR.getByName(project.id);
     const includeDisconnected = c.req.query("includeDisconnected") === "true";
     return c.json(await stub.listWorkerClients({ projectId: project.id, includeDisconnected }));
+  });
+
+  app.get("/api/v1/projects/:projectId/worker-logs", async (c) => {
+    requireScope(c.get("actor"), "tasks:read");
+    const parsed = WorkerLogsQuerySchema.safeParse(c.req.query());
+    if (!parsed.success) {
+      throw new DomainError(
+        "BAD_REQUEST",
+        `Invalid worker log query parameters: ${parsed.error.issues.map((i) => i.message).join(", ")}`
+      );
+    }
+    const project = await getProjectById(c.env.DB, c.req.param("projectId"));
+    const stub = c.env.PROJECT_COORDINATOR.getByName(project.id);
+    return c.json(await stub.listWorkerLogs({ projectId: project.id, ...parsed.data }));
   });
 
   app.get("/api/v1/projects/:projectId/review-tasks", async (c) => {

@@ -17,6 +17,7 @@ import {
   McpListReadyTasksInputSchema,
   McpListReadyTasksOutputSchema,
   McpListReviewTasksInputSchema,
+  McpListWorkerLogsInputSchema,
   McpPauseForExternalInputSchema,
   McpPauseForExternalOutputSchema,
   McpPollLaneEventsInputSchema,
@@ -42,6 +43,7 @@ import {
   McpUpdateWorkItemOutputSchema,
   ReviewTasksResponseSchema,
   WorkerClientsResponseSchema,
+  WorkerLogsResponseSchema,
 } from "../domain/schemas";
 import type { AuthenticatedActor, RequiredScope, WorkItemRecord } from "../domain/types";
 import { DomainError, parseDomainError } from "../lib/errors";
@@ -672,6 +674,33 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
         return stub.listWorkerClients({
           projectId: project.id,
           includeDisconnected: args.includeDisconnected ?? false,
+        });
+      })
+  );
+
+  server.registerTool(
+    "list_worker_logs",
+    {
+      description:
+        "List recent logs and important lifecycle events sent by connected worker daemons, optionally filtered by client, work item, run, kind, level, or stream",
+      inputSchema: McpListWorkerLogsInputSchema,
+      outputSchema: WorkerLogsResponseSchema,
+    },
+    (args) =>
+      executeMcpTool(actor, "tasks:read", async () => {
+        const project = await getProjectById(env.DB, args.projectId);
+        const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+        return stub.listWorkerLogs({
+          projectId: project.id,
+          clientId: args.clientId,
+          workItemId: args.workItemId,
+          runId: args.runId,
+          kind: args.kind,
+          level: args.level,
+          stream: args.stream,
+          afterId: args.afterId,
+          beforeId: args.beforeId,
+          limit: args.limit,
         });
       })
   );
