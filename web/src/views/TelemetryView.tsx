@@ -1,9 +1,11 @@
-import { createMemo, createUniqueId, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 import type {
   ActorRole,
   ProjectTelemetry,
   WorkerClientStatus,
   WorkerClientsResponse,
+  WorkerLogEntry,
+  WorkerLogLevel,
   WorkItemRecord,
 } from "../api";
 import {
@@ -13,6 +15,7 @@ import {
   PILL_NEUTRAL,
   StatusBadge,
 } from "../components/StatusBadge";
+import { Button } from "../components/ui/Button";
 import { cx } from "../components/ui/classes";
 import {
   Activity,
@@ -21,13 +24,18 @@ import {
   Coins,
   Cpu,
   RefreshCw,
+  Terminal,
 } from "../components/ui/icons";
+import { WorkerLogsPanel } from "../components/WorkerLogsPanel";
 
 interface TelemetryViewProps {
   telemetry: ProjectTelemetry;
   fallbackItems: readonly WorkItemRecord[];
   workerClients?: WorkerClientsResponse | null;
   projectKey?: string | null;
+  projectId?: string | null;
+  latestWorkerLogBatch?: { seq: number; entries: readonly WorkerLogEntry[] } | null;
+  socketConnected?: boolean;
   onSelectWorkItem: (id: string) => void;
 }
 
@@ -53,6 +61,12 @@ const WORKER_STATUS_PILL_CLASSES: Record<WorkerClientStatus, string> = {
   disconnected: "bg-status-muted-bg text-status-muted-fg",
 };
 
+const WORKER_EVENT_LEVEL_CLASSES: Record<WorkerLogLevel, string> = {
+  info: "bg-status-ready-bg text-status-ready-fg",
+  warn: "bg-status-active-bg text-status-active-fg",
+  error: "bg-status-quarantine-bg text-status-quarantine-fg",
+};
+
 function getWorkerRolePillClass(role: string): string {
   return role === "reviewer"
     ? "bg-status-review-bg text-status-review-fg"
@@ -75,6 +89,25 @@ export function TelemetryView(props: TelemetryViewProps) {
   const workersHeadingId = createUniqueId();
   const rolesCaptionId = createUniqueId();
   const budgetCaptionId = createUniqueId();
+
+  const [selectedClientId, setSelectedClientId] = createSignal<string | null>(null);
+  let logsPanelRef: HTMLDivElement | undefined;
+
+  createEffect(
+    () => props.projectId ?? null,
+    () => {
+      setSelectedClientId(null);
+    }
+  );
+
+  const handleToggleWorkerLogs = (clientId: string) => {
+    if (selectedClientId() === clientId) {
+      setSelectedClientId(null);
+      return;
+    }
+    setSelectedClientId(clientId);
+    logsPanelRef?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+  };
 
   const stats = createMemo(() => {
     const telemetry = props.telemetry;
@@ -284,6 +317,12 @@ export function TelemetryView(props: TelemetryViewProps) {
                     <th scope="col" class="px-3.5 py-2.5">
                       Last Heartbeat
                     </th>
+                    <th scope="col" class="px-3.5 py-2.5">
+                      Latest Event
+                    </th>
+                    <th scope="col" class="px-3.5 py-2.5">
+                      Logs
+                    </th>
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-border-subtle">
@@ -380,6 +419,64 @@ export function TelemetryView(props: TelemetryViewProps) {
                             {formatTimestamp(worker.lastHeartbeatAt)}
                           </time>
                         </td>
+                        <td class="max-w-56 px-3.5 py-2.5 text-xs">
+                          <Show
+                            when={worker.lastEvent}
+                            fallback={<span class="text-text-muted">No events yet</span>}
+                          >
+                            {(lastEvent) => (
+                              <div class="flex flex-col gap-0.5">
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                  <span class="font-mono font-medium text-text-primary">
+                                    {lastEvent()}
+                                  </span>
+                                  <span
+                                    class={cx(
+                                      PILL_BASE,
+                                      "px-1.5 py-0 font-mono text-[10px] uppercase",
+                                      WORKER_EVENT_LEVEL_CLASSES[worker.lastEventLevel ?? "info"]
+                                    )}
+                                  >
+                                    {worker.lastEventLevel ?? "info"}
+                                  </span>
+                                </div>
+                                <Show when={worker.lastEventMessage}>
+                                  {(msg) => (
+                                    <span
+                                      class="truncate text-text-secondary"
+                                      title={msg()}
+                                    >
+                                      {msg()}
+                                    </span>
+                                  )}
+                                </Show>
+                                <Show when={worker.lastEventAt}>
+                                  {(eventAt) => (
+                                    <time
+                                      datetime={eventAt()}
+                                      title={eventAt()}
+                                      class="tabular-nums text-[11px] text-text-muted"
+                                    >
+                                      {formatTimestamp(eventAt())}
+                                    </time>
+                                  )}
+                                </Show>
+                              </div>
+                            )}
+                          </Show>
+                        </td>
+                        <td class="px-3.5 py-2.5 whitespace-nowrap">
+                          <Button
+                            size="sm"
+                            variant={selectedClientId() === worker.clientId ? "primary" : "default"}
+                            aria-label={`Inspect logs for ${worker.clientName}`}
+                            aria-pressed={selectedClientId() === worker.clientId ? "true" : "false"}
+                            onClick={() => handleToggleWorkerLogs(worker.clientId)}
+                          >
+                            <Terminal class="size-3.5 shrink-0" aria-hidden="true" />
+                            <span>Logs</span>
+                          </Button>
+                        </td>
                       </tr>
                     )}
                   </For>
@@ -388,6 +485,26 @@ export function TelemetryView(props: TelemetryViewProps) {
             </section>
           </Show>
         </div>
+
+        <Show when={props.projectId}>
+          {(projectId) => (
+            <div
+              ref={(el) => {
+                logsPanelRef = el;
+              }}
+            >
+              <WorkerLogsPanel
+                projectId={projectId()}
+                workers={stats().workers}
+                selectedClientId={selectedClientId()}
+                onSelectClientId={setSelectedClientId}
+                latestWorkerLogBatch={props.latestWorkerLogBatch}
+                socketConnected={props.socketConnected}
+                onSelectWorkItem={props.onSelectWorkItem}
+              />
+            </div>
+          )}
+        </Show>
 
         <section
           tabindex={0}

@@ -15,6 +15,7 @@ import {
   deleteProjectRepository,
   fetchActors,
   fetchProjectVcsSettings,
+  fetchProjectWorkerLogs,
   fetchProjectWorkers,
   getTrustBoundaryMatches,
   hasScope,
@@ -40,6 +41,10 @@ import {
   WorkerClientStatusSchema,
   type WorkerClientsResponse,
   WorkerClientsResponseSchema,
+  type WorkerLogEntry,
+  WorkerLogEntrySchema,
+  WorkerLogsAppendedEventSchema,
+  WorkerLogsResponseSchema,
   type WorkItemBudget,
   type WorkItemDetail,
   WorkItemDetailSchema,
@@ -1711,6 +1716,198 @@ describe("api extensions", () => {
       "/api/v1/projects/proj-1/workers?includeDisconnected=false",
       expect.objectContaining({ credentials: "same-origin" })
     );
+  });
+
+  it("parses worker log schemas and serializes fetchProjectWorkerLogs query parameters", async () => {
+    const entry: WorkerLogEntry = {
+      id: 42,
+      projectId: "proj-1",
+      clientId: "wrk-1",
+      clientName: "mac-studio",
+      actorId: "builder-1",
+      kind: "event",
+      level: "info",
+      stream: "daemon",
+      event: "task_claimed",
+      message: "Claimed CORE-1",
+      workItemId: "wi-1",
+      itemKey: "CORE-1",
+      runId: "run-42",
+      details: { attempt: 1 },
+      timestamp: "2026-01-01T00:05:00.000Z",
+    };
+    const responsePayload = {
+      projectId: "proj-1",
+      entries: [entry],
+      latestId: 42,
+      hasMore: true,
+    };
+
+    expect(WorkerLogEntrySchema.parse(entry)).toEqual(entry);
+    expect(WorkerLogsResponseSchema.parse(responsePayload)).toEqual(responsePayload);
+    expect(
+      WorkerLogsAppendedEventSchema.parse({
+        kind: "worker_logs_appended",
+        projectId: "proj-1",
+        clientId: "wrk-1",
+        clientName: "mac-studio",
+        entries: [entry],
+        timestamp: "2026-01-01T00:05:00.000Z",
+      })
+    ).toBeDefined();
+
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify(responsePayload), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+
+    const res = await fetchProjectWorkerLogs("proj-1", {
+      clientId: "wrk-1",
+      kind: "event",
+      level: "info",
+      beforeId: 100,
+      limit: 50,
+    });
+    expect(res).toEqual(responsePayload);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/projects/proj-1/worker-logs?clientId=wrk-1&kind=event&level=info&beforeId=100&limit=50",
+      expect.objectContaining({ credentials: "same-origin" })
+    );
+  });
+
+  it("emits WORKER_LOGS without reloading on worker_logs_appended and debounces refresh on worker_event", async () => {
+    vi.useFakeTimers();
+
+    class FakeWebSocket {
+      static OPEN = 1;
+      static CONNECTING = 0;
+      static instances: FakeWebSocket[] = [];
+      readyState = FakeWebSocket.OPEN;
+      url: string;
+      listeners = new Map<string, Array<(ev: { data?: unknown }) => void>>();
+
+      constructor(url: string) {
+        this.url = url;
+        FakeWebSocket.instances.push(this);
+      }
+
+      addEventListener(type: string, handler: (ev: { data?: unknown }) => void) {
+        const list = this.listeners.get(type) ?? [];
+        list.push(handler);
+        this.listeners.set(type, list);
+      }
+
+      dispatch(type: string, ev: { data?: unknown } = {}) {
+        for (const handler of this.listeners.get(type) ?? []) {
+          handler(ev);
+        }
+      }
+
+      send() {}
+
+      close() {
+        this.readyState = 3;
+        this.dispatch("close");
+      }
+    }
+
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+    if (typeof window === "undefined") {
+      vi.stubGlobal("window", {
+        location: { protocol: "http:", host: "localhost:8787" },
+        setInterval: globalThis.setInterval.bind(globalThis),
+        clearInterval: globalThis.clearInterval.bind(globalThis),
+      });
+    }
+
+    const proj1 = makeProject({ id: "proj-1" });
+    const loadProjectData = vi.fn(
+      async (): Promise<ProjectDataOutput> => makeProjectData(proj1, [makeWorkItem()])
+    );
+
+    const machine = workspaceMachine.provide({
+      actors: {
+        bootWorkspace: createAsyncLogic({
+          run: async (): Promise<BootWorkspaceOutput> => ({
+            devMode: false,
+            actor: makeActorUser(),
+            projects: [proj1],
+          }),
+        }),
+        loadProjectData: createAsyncLogic({ run: loadProjectData }),
+        seedDemoProject: createAsyncLogic({
+          run: async (): Promise<SeedDemoOutput> => ({
+            seedRes: { ok: true, seeded: false, projectId: proj1.id },
+            projects: [proj1],
+          }),
+        }),
+      },
+    });
+
+    const emittedLogs: WorkspaceMachineEmittedEvent[] = [];
+    const actor = createActor(machine);
+    actor.on("WORKER_LOGS", (ev) => emittedLogs.push(ev));
+    actor.start();
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(loadProjectData).toHaveBeenCalledTimes(1);
+    const socket = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+    expect(socket).toBeDefined();
+    socket?.dispatch("open");
+
+    const logEntry: WorkerLogEntry = {
+      id: 7,
+      projectId: proj1.id,
+      clientId: "wrk-log-1",
+      clientName: "Builder One",
+      actorId: "builder-1",
+      kind: "log",
+      level: "info",
+      stream: "stdout",
+      event: "agent_output",
+      message: "Running unit tests...",
+      workItemId: "wi-1",
+      itemKey: "CORE-1",
+      runId: "run-7",
+      details: null,
+      timestamp: "2026-01-01T00:05:00.000Z",
+    };
+
+    socket?.dispatch("message", {
+      data: JSON.stringify({
+        kind: "worker_logs_appended",
+        projectId: proj1.id,
+        clientId: "wrk-log-1",
+        clientName: "Builder One",
+        entries: [logEntry],
+        timestamp: "2026-01-01T00:05:00.000Z",
+      }),
+    });
+
+    expect(emittedLogs).toEqual([{ type: "WORKER_LOGS", entries: [logEntry] }]);
+    expect(actor.getSnapshot().matches({ workspace: { ready: "idle" } })).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(loadProjectData).toHaveBeenCalledTimes(1);
+
+    socket?.dispatch("message", {
+      data: JSON.stringify({
+        kind: "worker_event",
+        projectId: proj1.id,
+        workItemId: "wi-1",
+        timestamp: "2026-01-01T00:05:01.000Z",
+      }),
+    });
+    expect(actor.getSnapshot().matches({ workspace: { ready: "debouncingRefresh" } })).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(150);
+    expect(loadProjectData).toHaveBeenCalledTimes(2);
+    expect(actor.getSnapshot().matches({ workspace: { ready: "idle" } })).toBe(true);
+
+    actor.stop();
+    vi.unstubAllGlobals();
   });
 });
 

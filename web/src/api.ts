@@ -95,6 +95,18 @@ import {
   WorkerClientStatusSchema,
   type WorkerClientsResponse,
   WorkerClientsResponseSchema,
+  type WorkerLogEntry,
+  WorkerLogEntrySchema,
+  type WorkerLogKind,
+  WorkerLogKindSchema,
+  type WorkerLogLevel,
+  WorkerLogLevelSchema,
+  type WorkerLogsAppendedEvent,
+  WorkerLogsAppendedEventSchema,
+  type WorkerLogsResponse,
+  WorkerLogsResponseSchema,
+  type WorkerLogStream,
+  WorkerLogStreamSchema,
   type WorkerReviewTicket,
   WorkerReviewTicketSchema,
   type WorkItemBudget,
@@ -154,6 +166,12 @@ export type {
   WorkerClientRole,
   WorkerClientStatus,
   WorkerClientsResponse,
+  WorkerLogEntry,
+  WorkerLogKind,
+  WorkerLogLevel,
+  WorkerLogsAppendedEvent,
+  WorkerLogsResponse,
+  WorkerLogStream,
   WorkerReviewTicket,
   WorkItemBudget,
   WorkItemMediaRecord,
@@ -213,6 +231,12 @@ export {
   WorkerClientRoleSchema,
   WorkerClientStatusSchema,
   WorkerClientsResponseSchema,
+  WorkerLogEntrySchema,
+  WorkerLogKindSchema,
+  WorkerLogLevelSchema,
+  WorkerLogsAppendedEventSchema,
+  WorkerLogsResponseSchema,
+  WorkerLogStreamSchema,
   WorkerReviewTicketSchema,
   WorkItemBudgetSchema,
   WorkItemMediaRecordSchema,
@@ -628,6 +652,40 @@ export async function fetchProjectWorkers(
     `/api/v1/projects/${encodeURIComponent(projectId)}/workers?includeDisconnected=${query}`,
     WorkerClientsResponseSchema
   );
+}
+
+export interface WorkerLogsQueryParams {
+  clientId?: string;
+  workItemId?: string;
+  runId?: string;
+  kind?: WorkerLogKind;
+  level?: WorkerLogLevel;
+  stream?: WorkerLogStream;
+  afterId?: number;
+  beforeId?: number;
+  limit?: number;
+}
+
+/** Fetches persisted worker logs and lifecycle events for a project. */
+export async function fetchProjectWorkerLogs(
+  projectId: string,
+  params?: WorkerLogsQueryParams
+): Promise<WorkerLogsResponse> {
+  const search = new URLSearchParams();
+  if (params) {
+    if (params.clientId !== undefined) search.set("clientId", params.clientId);
+    if (params.workItemId !== undefined) search.set("workItemId", params.workItemId);
+    if (params.runId !== undefined) search.set("runId", params.runId);
+    if (params.kind !== undefined) search.set("kind", params.kind);
+    if (params.level !== undefined) search.set("level", params.level);
+    if (params.stream !== undefined) search.set("stream", params.stream);
+    if (params.afterId !== undefined) search.set("afterId", String(params.afterId));
+    if (params.beforeId !== undefined) search.set("beforeId", String(params.beforeId));
+    if (params.limit !== undefined) search.set("limit", String(params.limit));
+  }
+  const qs = search.toString();
+  const basePath = `/api/v1/projects/${encodeURIComponent(projectId)}/worker-logs`;
+  return requestJson(qs.length > 0 ? `${basePath}?${qs}` : basePath, WorkerLogsResponseSchema);
 }
 
 export async function fetchWorkItemDetail(workItemId: string): Promise<WorkItemDetail> {

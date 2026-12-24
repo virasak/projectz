@@ -17,6 +17,8 @@ import {
   type ProjectVcsSettings,
   type VcsProviderMetadata,
   type WorkerClientsResponse,
+  type WorkerLogEntry,
+  type WorkerLogsResponse,
   type WorkItemDetail,
   type WorkItemRecord,
   type WorkItemStatus,
@@ -35,6 +37,7 @@ import {
   TokenRevealDialog,
   type RevealedActorToken,
 } from "../web/src/components/TokenRevealDialog";
+import { WorkerLogsPanel } from "../web/src/components/WorkerLogsPanel";
 import { WorkItemDialog } from "../web/src/components/WorkItemDialog";
 import { createNowClock } from "../web/src/lib/clock";
 import { createKeyedStore } from "../web/src/lib/stores";
@@ -467,6 +470,436 @@ describe("TelemetryView", () => {
     expect(popHtml).toContain('data-worker-status="draining"');
     expect(popHtml).toContain('data-worker-status="disconnected"');
     expect(popHtml).toContain('datetime="2026-01-01T00:05:00.000Z"');
+    expect(popText).toContain("No events yet");
+    expect(popHtml).toContain('aria-label="Inspect logs for Builder One"');
+  });
+
+  it("shows latest worker event and toggles selected worker logs filter", async () => {
+    const project = makeProject();
+    const item = makeWorkItem();
+    const telemetry: ProjectTelemetry = {
+      projectId: project.id,
+      totalWorkItems: 1,
+      countsByStatus: makeCountsByStatus({ ready: 1 }),
+      totals: { attemptsUsed: 0, fixRoundsUsed: 0, turnsUsed: 1, costUsdUsed: 0.1 },
+      activeLeases: 1,
+      pendingApprovals: 0,
+      openPullRequests: 0,
+      actorRoleBreakdown: [],
+      items: [item],
+    };
+    const clients: WorkerClientsResponse = {
+      projectId: project.id,
+      connectedCount: 1,
+      idleCount: 0,
+      busyCount: 1,
+      drainingCount: 0,
+      workers: [
+        {
+          clientId: "wc-1",
+          projectId: project.id,
+          clientName: "Builder Alpha",
+          actorId: "builder-1",
+          actorDisplayName: "Builder Agent 1",
+          role: "builder",
+          reviewFocus: null,
+          isAdvisory: false,
+          runtime: "claude",
+          lane: null,
+          status: "busy",
+          connected: true,
+          maxConcurrency: 1,
+          activeJobs: [],
+          completedCount: 1,
+          failedCount: 0,
+          lastHeartbeatAt: "2026-01-01T00:05:00.000Z",
+          connectedAt: "2026-01-01T00:00:00.000Z",
+          disconnectedAt: null,
+          hostname: "alpha.local",
+          version: "1.0.0",
+          lastEvent: "task_claimed",
+          lastEventLevel: "warn",
+          lastEventMessage: "Retrying claim on CORE-1",
+          lastEventAt: "2026-01-01T00:04:30.000Z",
+        },
+      ],
+    };
+
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      const payload: WorkerLogsResponse = {
+        projectId: project.id,
+        entries: [],
+        latestId: 0,
+        hasMore: false,
+      };
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const host = mountSolid(() => (
+      <TelemetryView
+        telemetry={telemetry}
+        fallbackItems={[item]}
+        workerClients={clients}
+        projectKey="CORE"
+        projectId={project.id}
+        socketConnected={true}
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    expect(host.textContent).toContain("task_claimed");
+    expect(host.textContent).toContain("Retrying claim on CORE-1");
+    expect(host.textContent).toContain("warn");
+
+    const logsBtn = host.querySelector(
+      'button[aria-label="Inspect logs for Builder Alpha"]'
+    ) as HTMLButtonElement | null;
+    expect(logsBtn).not.toBeNull();
+    expect(logsBtn?.getAttribute("aria-pressed")).toBe("false");
+
+    logsBtn?.click();
+    flush();
+
+    expect(logsBtn?.getAttribute("aria-pressed")).toBe("true");
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining("clientId=wc-1"),
+        expect.anything()
+      );
+    });
+  });
+});
+
+describe("WorkerLogsPanel", () => {
+  function makeLogEntry(overrides: Partial<WorkerLogEntry> & { id: number }): WorkerLogEntry {
+    return {
+      projectId: "proj-1",
+      clientId: "wc-1",
+      clientName: "Builder Alpha",
+      actorId: "builder-1",
+      kind: "log",
+      level: "info",
+      stream: "stdout",
+      event: "agent_output",
+      message: `Log line ${overrides.id}`,
+      workItemId: "wi-1",
+      itemKey: "CORE-1",
+      runId: "run-1",
+      details: null,
+      timestamp: "2026-01-01T00:05:00.000Z",
+      ...overrides,
+    };
+  }
+
+  function makeWorkers() {
+    return [
+      {
+        clientId: "wc-1",
+        projectId: "proj-1",
+        clientName: "Builder Alpha",
+        actorId: "builder-1",
+        actorDisplayName: "Builder Agent 1",
+        role: "builder" as const,
+        reviewFocus: null,
+        isAdvisory: false,
+        runtime: "claude" as const,
+        lane: null,
+        status: "busy" as const,
+        connected: true,
+        maxConcurrency: 1,
+        activeJobs: [],
+        completedCount: 0,
+        failedCount: 0,
+        lastHeartbeatAt: "2026-01-01T00:05:00.000Z",
+        connectedAt: "2026-01-01T00:00:00.000Z",
+        disconnectedAt: null,
+        hostname: "alpha.local",
+        version: "1.0.0",
+      },
+    ];
+  }
+
+  it("loads logs, filters by category/level/search, streams live batches without dupes, paginates earlier, clicks itemKey, and toggles follow", async () => {
+    const initialEntries: WorkerLogEntry[] = [
+      makeLogEntry({
+        id: 10,
+        kind: "event",
+        stream: "daemon",
+        level: "info",
+        event: "task_claimed",
+        message: "Claimed CORE-1",
+        details: { fencingToken: 3 },
+      }),
+      makeLogEntry({
+        id: 11,
+        kind: "log",
+        stream: "stdout",
+        level: "info",
+        event: "agent_output",
+        message: "Compiling bundle",
+      }),
+      makeLogEntry({
+        id: 12,
+        kind: "log",
+        stream: "daemon",
+        level: "warn",
+        event: "heartbeat_retry",
+        message: "Heartbeat delayed",
+      }),
+      makeLogEntry({
+        id: 13,
+        kind: "log",
+        stream: "stderr",
+        level: "error",
+        event: "agent_error",
+        message: "Command exited with 1",
+      }),
+    ];
+
+    const earlierEntries: WorkerLogEntry[] = [
+      makeLogEntry({
+        id: 9,
+        kind: "event",
+        stream: "daemon",
+        level: "info",
+        event: "worker_connected",
+        message: "Worker joined",
+        workItemId: null,
+        itemKey: null,
+      }),
+    ];
+
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = new URL(String(input), "http://localhost");
+      const beforeId = url.searchParams.get("beforeId");
+      const kind = url.searchParams.get("kind");
+      const stream = url.searchParams.get("stream");
+      const level = url.searchParams.get("level");
+
+      if (beforeId === "10") {
+        return new Response(
+          JSON.stringify({
+            projectId: "proj-1",
+            entries: earlierEntries,
+            latestId: 13,
+            hasMore: false,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      const matched = initialEntries.filter((entry) => {
+        if (kind && entry.kind !== kind) return false;
+        if (stream && entry.stream !== stream) return false;
+        if (level && entry.level !== level) return false;
+        return true;
+      });
+
+      return new Response(
+        JSON.stringify({
+          projectId: "proj-1",
+          entries: matched,
+          latestId: 13,
+          hasMore: true,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    });
+
+    const onSelectWorkItem = vi.fn();
+    const onSelectClientId = vi.fn();
+    const [batch, setBatch] = createSignal<{
+      seq: number;
+      entries: readonly WorkerLogEntry[];
+    } | null>(null);
+
+    const host = mountSolid(() => (
+      <WorkerLogsPanel
+        projectId="proj-1"
+        workers={makeWorkers()}
+        selectedClientId={null}
+        onSelectClientId={onSelectClientId}
+        latestWorkerLogBatch={batch()}
+        socketConnected={true}
+        onSelectWorkItem={onSelectWorkItem}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("Claimed CORE-1");
+    });
+
+    const listEl = host.querySelector('ol[aria-label="Worker logs and events"]');
+    expect(listEl?.getAttribute("aria-live")).toBe("off");
+    expect(host.textContent).toContain("EVENT");
+    expect(host.textContent).toContain("STDOUT");
+    expect(host.textContent).toContain("STDERR");
+    expect(host.textContent).toContain("DAEMON");
+    expect(host.textContent).toContain("Details");
+    expect(host.textContent).toContain("fencingToken");
+
+    const itemKeyBtn = findButtonByText(host, "CORE-1");
+    expect(itemKeyBtn).toBeDefined();
+    itemKeyBtn?.click();
+    expect(onSelectWorkItem).toHaveBeenCalledWith("wi-1");
+
+    const followBtn = findButtonByText(host, "Follow");
+    expect(followBtn?.getAttribute("aria-pressed")).toBe("true");
+    followBtn?.click();
+    flush();
+    const pausedBtn = findButtonByText(host, "Paused");
+    expect(pausedBtn?.getAttribute("aria-pressed")).toBe("false");
+
+    setBatch({
+      seq: 1,
+      entries: [
+        initialEntries[3] as WorkerLogEntry,
+        makeLogEntry({
+          id: 14,
+          kind: "log",
+          stream: "stdout",
+          level: "info",
+          event: "agent_output",
+          message: "Live streamed line",
+        }),
+      ],
+    });
+    flush();
+
+    expect(host.querySelectorAll("ol li")).toHaveLength(5);
+    expect(host.textContent).toContain("Live streamed line");
+
+    const loadEarlierBtn = findButtonByText(host, "Load earlier");
+    expect(loadEarlierBtn).toBeDefined();
+    loadEarlierBtn?.click();
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("Worker joined");
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining("beforeId=10"),
+      expect.anything()
+    );
+    expect(host.querySelectorAll("ol li")).toHaveLength(6);
+
+    const searchInput = host.querySelector('input[type="search"]') as HTMLInputElement;
+    setInputValue(searchInput, "Live streamed");
+    flush();
+    expect(host.querySelectorAll("ol li")).toHaveLength(1);
+    setInputValue(searchInput, "");
+    flush();
+
+    const openSelectAndChoose = async (labelText: string, optionText: string) => {
+      const label = Array.from(host.querySelectorAll("label")).find(
+        (el) => (el.textContent ?? "").trim() === labelText
+      );
+      const triggerId = label?.getAttribute("for");
+      const trigger = triggerId ? document.getElementById(triggerId) : null;
+      expect(trigger).not.toBeNull();
+      (trigger as HTMLElement).click();
+      flush();
+      const option = await vi.waitFor(() => {
+        const found = Array.from(document.body.querySelectorAll('[role="option"]')).find((el) =>
+          (el.textContent ?? "").includes(optionText)
+        );
+        expect(found).toBeDefined();
+        return found as HTMLElement;
+      });
+      option.click();
+      flush();
+    };
+
+    await openSelectAndChoose("Category", "Important Events");
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining("kind=event"),
+        expect.anything()
+      );
+      expect(host.textContent).toContain("Claimed CORE-1");
+      expect(host.textContent).not.toContain("Compiling bundle");
+    });
+
+    await openSelectAndChoose("Category", "Agent Output");
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("Compiling bundle");
+      expect(host.textContent).not.toContain("Heartbeat delayed");
+    });
+
+    await openSelectAndChoose("Category", "Daemon Logs");
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining("stream=daemon"),
+        expect.anything()
+      );
+      expect(host.textContent).toContain("Heartbeat delayed");
+    });
+
+    await openSelectAndChoose("Category", "All activity");
+    await openSelectAndChoose("Level", "Warnings & Errors");
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("Heartbeat delayed");
+      expect(host.textContent).toContain("Command exited with 1");
+      expect(host.textContent).not.toContain("Compiling bundle");
+    });
+  });
+
+  it("renders alert error state with Retry and recovers on retry", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ error: { code: "INTERNAL", message: "Logs unavailable" } }),
+          { status: 500, headers: { "Content-Type": "application/json" } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            projectId: "proj-1",
+            entries: [
+              makeLogEntry({
+                id: 1,
+                message: "Recovered log line",
+              }),
+            ],
+            latestId: 1,
+            hasMore: false,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
+
+    const host = mountSolid(() => (
+      <WorkerLogsPanel
+        projectId="proj-1"
+        workers={makeWorkers()}
+        selectedClientId={null}
+        onSelectClientId={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      const alert = host.querySelector('[role="alert"]');
+      expect(alert?.textContent).toContain("Logs unavailable");
+    });
+
+    const retryBtn = findButtonByText(host, "Retry");
+    expect(retryBtn).toBeDefined();
+    retryBtn?.click();
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("Recovered log line");
+    });
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
 
