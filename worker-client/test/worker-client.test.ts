@@ -7,8 +7,11 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
+  WORKER_LOG_MAX_BATCH_SIZE,
+  WORKER_LOG_MAX_MESSAGE_LENGTH,
   type WorkerClientToServerMessage,
   WorkerClientToServerMessageSchema,
+  type WorkerLogInput,
   type WorkerReadyTicket,
   type WorkerReviewTicket,
   type WorkerServerToClientMessage,
@@ -20,6 +23,9 @@ import {
   buildWorkerWebSocketUrl,
   type ClaimReviewOutcome,
   type ClaimTaskOutcome,
+  createForwardingWorkerLogger,
+  formatWorkerLogEntry,
+  IMPORTANT_WORKER_EVENTS,
   type PreparedReviewWorktree,
   ProjectzApiClient,
   ProjectzApiError,
@@ -36,6 +42,7 @@ import {
   type WorkerApiClientLike,
   type WorkerClientConfig,
   WorkerClientRunner,
+  WorkerLogForwarder,
   type WorkerLogger,
   WorkerWebSocketClient,
   type WorkerWebSocketFactory,
@@ -2585,5 +2592,570 @@ describe("real child process spawn and git worktree preparation", () => {
     expect(worktreeEntries).toHaveLength(1);
     expect(listAfterCleanup).not.toContain(realWorktreePath);
     expect(listAfterCleanup).not.toContain(path.basename(prepared.cwd));
+  });
+});
+
+function makeLogInput(overrides: Partial<WorkerLogInput> = {}): WorkerLogInput {
+  return {
+    kind: "log",
+    level: "info",
+    stream: "daemon",
+    event: "worker_heartbeat",
+    message: "heartbeat",
+    workItemId: null,
+    itemKey: null,
+    runId: null,
+    details: null,
+    timestamp: "2026-12-24T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function collectLoggedEntries(socket: FakeWebSocket | undefined): WorkerLogInput[] {
+  if (!socket) {
+    return [];
+  }
+  const entries: WorkerLogInput[] = [];
+  for (const frame of socket.parsedSentMessages()) {
+    if (frame.kind === "worker_logs") {
+      entries.push(...frame.entries);
+    }
+  }
+  return entries;
+}
+
+describe("worker log formatting, redaction, forwarding, and lifecycle streaming", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("formats stdout/stderr, classifies important events, formats messages, redacts secrets, handles cycles/errors, and truncates long messages", () => {
+    const stdoutEntry = formatWorkerLogEntry("info", "agent_stdout", {
+      clientId: "wrk-1",
+      workItemId: "wi_1",
+      itemKey: "PROJ-1",
+      runId: "run_1",
+      line: "building project...",
+    });
+    expect(stdoutEntry).toMatchObject({
+      kind: "log",
+      stream: "stdout",
+      level: "info",
+      event: "agent_stdout",
+      message: "building project...",
+      workItemId: "wi_1",
+      itemKey: "PROJ-1",
+      runId: "run_1",
+      details: null,
+    });
+
+    const stderrEntry = formatWorkerLogEntry("info", "agent_stderr", {
+      line: "warning: deprecated flag",
+    });
+    expect(stderrEntry).toMatchObject({
+      kind: "log",
+      stream: "stderr",
+      level: "warn",
+      event: "agent_stderr",
+      message: "warning: deprecated flag",
+      workItemId: null,
+      itemKey: null,
+      runId: null,
+      details: null,
+    });
+
+    const importantEntry = formatWorkerLogEntry("error", "worker_agent_exited", {
+      clientId: "wrk-1",
+      workItemId: "wi_9",
+      itemKey: "PROJ-9",
+      runId: "run_9",
+      exitCode: 2,
+      signal: "SIGTERM",
+      branch: "feat/proj-9",
+      error: new Error("boom"),
+    });
+    expect(IMPORTANT_WORKER_EVENTS.has("worker_agent_exited")).toBe(true);
+    expect(importantEntry.kind).toBe("event");
+    expect(importantEntry.stream).toBe("daemon");
+    expect(importantEntry.level).toBe("error");
+    expect(importantEntry.message).toContain("worker_agent_exited");
+    expect(importantEntry.message).toContain("PROJ-9");
+    expect(importantEntry.message).toContain("exitCode=2");
+    expect(importantEntry.message).toContain("signal=SIGTERM");
+    expect(importantEntry.message).toContain("branch=feat/proj-9");
+    expect(importantEntry.message).toContain("error=boom");
+    expect(importantEntry.details).toMatchObject({
+      exitCode: 2,
+      signal: "SIGTERM",
+      branch: "feat/proj-9",
+      error: { name: "Error", message: "boom" },
+    });
+
+    const cyclic: Record<string, unknown> = { label: "node" };
+    cyclic.self = cyclic;
+
+    const redactedEntry = formatWorkerLogEntry("warn", "worker_custom_diag", {
+      clientId: "wrk-1",
+      token: "tok-123",
+      fencingToken: 7,
+      nested: {
+        secretValue: "s3cr3t",
+        password: "pw",
+        authorization: "Bearer xyz",
+        safe: "ok",
+        list: [{ apiToken: "hidden", ok: true }],
+      },
+      cyclic,
+      err: new Error("diag failed"),
+    });
+    expect(redactedEntry.kind).toBe("log");
+    expect(redactedEntry.details).toEqual({
+      token: "[REDACTED]",
+      fencingToken: "[REDACTED]",
+      nested: {
+        secretValue: "[REDACTED]",
+        password: "[REDACTED]",
+        authorization: "[REDACTED]",
+        safe: "ok",
+        list: [{ apiToken: "[REDACTED]", ok: true }],
+      },
+      cyclic: {
+        label: "node",
+        self: "[Circular]",
+      },
+      err: {
+        name: "Error",
+        message: "diag failed",
+        stack: expect.any(String),
+      },
+    });
+
+    const emptyDetailsEntry = formatWorkerLogEntry("info", "worker_ws_connected", {
+      clientId: "wrk-1",
+      line: "ignored",
+      workItemId: "   ",
+      itemKey: "",
+      runId: null,
+    });
+    expect(emptyDetailsEntry.workItemId).toBeNull();
+    expect(emptyDetailsEntry.itemKey).toBeNull();
+    expect(emptyDetailsEntry.runId).toBeNull();
+    expect(emptyDetailsEntry.details).toBeNull();
+
+    const longLine = "x".repeat(WORKER_LOG_MAX_MESSAGE_LENGTH + 500);
+    const truncated = formatWorkerLogEntry("info", "agent_stdout", { line: longLine });
+    expect(truncated.message.length).toBe(WORKER_LOG_MAX_MESSAGE_LENGTH);
+
+    const { logger: baseLogger, entries: baseEntries } = createSilentLogger();
+    let wrappedLogger: WorkerLogger | null = null;
+    const forwarded: WorkerLogInput[] = [];
+    wrappedLogger = createForwardingWorkerLogger(baseLogger, (entry) => {
+      forwarded.push(entry);
+      wrappedLogger?.warn("recursive_event", { note: "should-not-recurse" });
+      throw new Error("sink failure");
+    });
+    wrappedLogger.info("worker_job_started", { itemKey: "PROJ-1" });
+    expect(baseEntries.map((entry) => entry.event)).toEqual([
+      "worker_job_started",
+      "recursive_event",
+    ]);
+    expect(forwarded).toHaveLength(1);
+    expect(forwarded[0]?.event).toBe("worker_job_started");
+  });
+
+  it("batches on interval and batchSize, flushes immediately for events/errors, buffers when disconnected, evicts oldest logs before events, preserves failed batches, and clears timer on dispose", () => {
+    vi.useFakeTimers();
+
+    let canSend = false;
+    let sendResult = true;
+    const sentBatches: WorkerLogInput[][] = [];
+
+    const forwarder = new WorkerLogForwarder({
+      canSend: () => canSend,
+      sendBatch: (batch) => {
+        if (!sendResult) {
+          return false;
+        }
+        sentBatches.push(batch);
+        return true;
+      },
+      flushIntervalMs: 250,
+      batchSize: 3,
+      maxPending: 4,
+    });
+
+    forwarder.enqueue(makeLogInput({ event: "log_1" }));
+    forwarder.enqueue(makeLogInput({ event: "evt_1", kind: "event" }));
+    forwarder.enqueue(makeLogInput({ event: "log_2" }));
+    forwarder.enqueue(makeLogInput({ event: "log_3" }));
+    forwarder.enqueue(makeLogInput({ event: "log_4" }));
+    expect(sentBatches).toEqual([]);
+
+    canSend = true;
+    forwarder.flush();
+    expect(sentBatches.flat().map((e) => e.event)).toEqual(["evt_1", "log_2", "log_3", "log_4"]);
+    expect(sentBatches.map((batch) => batch.length)).toEqual([3, 1]);
+
+    sentBatches.length = 0;
+    forwarder.enqueue(makeLogInput({ event: "interval_1" }));
+    forwarder.enqueue(makeLogInput({ event: "interval_2" }));
+    expect(sentBatches).toEqual([]);
+    vi.advanceTimersByTime(249);
+    expect(sentBatches).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(sentBatches).toHaveLength(1);
+    expect(sentBatches[0]?.map((e) => e.event)).toEqual(["interval_1", "interval_2"]);
+
+    sentBatches.length = 0;
+    forwarder.enqueue(makeLogInput({ event: "batch_1" }));
+    forwarder.enqueue(makeLogInput({ event: "batch_2" }));
+    expect(sentBatches).toEqual([]);
+    forwarder.enqueue(makeLogInput({ event: "batch_3" }));
+    expect(sentBatches).toHaveLength(1);
+    expect(sentBatches[0]?.map((e) => e.event)).toEqual(["batch_1", "batch_2", "batch_3"]);
+
+    sentBatches.length = 0;
+    forwarder.enqueue(makeLogInput({ event: "urgent_event", kind: "event" }));
+    expect(sentBatches.flat().map((e) => e.event)).toEqual(["urgent_event"]);
+
+    sentBatches.length = 0;
+    forwarder.enqueue(makeLogInput({ event: "urgent_error", level: "error" }));
+    expect(sentBatches.flat().map((e) => e.event)).toEqual(["urgent_error"]);
+
+    sentBatches.length = 0;
+    sendResult = false;
+    forwarder.enqueue(makeLogInput({ event: "retry_1" }));
+    forwarder.enqueue(makeLogInput({ event: "retry_2", kind: "event" }));
+    expect(sentBatches).toEqual([]);
+
+    sendResult = true;
+    forwarder.flush();
+    expect(sentBatches.flat().map((e) => e.event)).toEqual(["retry_1", "retry_2"]);
+
+    sentBatches.length = 0;
+    forwarder.enqueue(makeLogInput({ event: "disposed_log" }));
+    forwarder.dispose();
+    vi.advanceTimersByTime(1000);
+    expect(sentBatches).toEqual([]);
+  });
+
+  it("tracks WorkerWebSocketClient isReady transitions and chunks sendLogs by WORKER_LOG_MAX_BATCH_SIZE", () => {
+    const sockets: FakeWebSocket[] = [];
+    const client = new WorkerWebSocketClient({
+      baseUrl: "https://projectz.example.com",
+      projectId: "proj_1",
+      clientId: "wrk-ws-1",
+      name: "ws-worker",
+      hostname: "host-1",
+      runtime: "agy",
+      maxConcurrency: 1,
+      statusSupplier: () => ({ status: "idle", activeJobs: [] }),
+      onMessage: () => {},
+      webSocketFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+    });
+
+    expect(client.isReady()).toBe(false);
+    expect(client.sendLogs([makeLogInput()])).toBe(false);
+
+    client.connect();
+    const socket = sockets[0];
+    socket?.emitOpen();
+    expect(client.isReady()).toBe(false);
+    expect(client.sendLogs([makeLogInput()])).toBe(false);
+
+    socket?.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: "wrk-ws-1",
+      actorId: "actor-1",
+      serverTime: "2026-12-24T00:00:00.000Z",
+      heartbeatIntervalMs: 60_000,
+      heartbeatTimeoutMs: 180_000,
+      role: "builder",
+      reviewFocus: null,
+      readyTickets: [],
+      reviewTickets: [],
+    });
+    expect(client.isReady()).toBe(true);
+    expect(client.sendLogs([])).toBe(false);
+
+    const total = WORKER_LOG_MAX_BATCH_SIZE + 5;
+    const entries = Array.from({ length: total }, (_, idx) =>
+      makeLogInput({ event: `ev_${idx}`, message: `msg_${idx}` })
+    );
+    expect(client.sendLogs(entries)).toBe(true);
+
+    const logFrames = (socket?.parsedSentMessages() ?? []).filter(
+      (frame) => frame.kind === "worker_logs"
+    );
+    expect(logFrames).toHaveLength(2);
+    expect(logFrames[0]?.entries).toHaveLength(WORKER_LOG_MAX_BATCH_SIZE);
+    expect(logFrames[1]?.entries).toHaveLength(5);
+
+    socket?.emitUnexpectedClose();
+    expect(client.isReady()).toBe(false);
+    expect(client.sendLogs([makeLogInput()])).toBe(false);
+    client.close();
+  });
+
+  it("streams builder lifecycle events, stdout/stderr, non-zero exit error level, and startup/shutdown flushes", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const { logger } = createSilentLogger();
+    const api: WorkerApiClientLike = {
+      async resolveProject(): Promise<ResolvedProject> {
+        return { id: "proj_1", key: "PROJ", name: "Project Z" };
+      },
+      async listReadyTasks() {
+        return [];
+      },
+      async claimTask(): Promise<ClaimTaskOutcome> {
+        return {
+          ok: true,
+          leaseId: "lease_1",
+          fencingToken: 11,
+          expiresAt: "2026-12-24T01:00:00.000Z",
+          recommendedBranch: "feat/proj-50",
+        };
+      },
+      async renewLease(): Promise<RenewLeaseResult> {
+        return { fencingToken: 11, expiresAt: "2026-12-24T01:30:00.000Z" };
+      },
+    };
+
+    const config = makeConfig({ once: true });
+    const runner = new WorkerClientRunner(config, {
+      api,
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      spawner: {
+        async prepareWorktree() {
+          return "/tmp/proj-50";
+        },
+        spawnAgent(options: SpawnAgentProcessOptions): SpawnedAgentHandle {
+          options.logger.info("agent_stdout", {
+            runId: options.runId,
+            workItemId: options.ticket.workItemId,
+            itemKey: options.ticket.itemKey,
+            line: "builder stdout line",
+          });
+          options.logger.warn("agent_stderr", {
+            runId: options.runId,
+            workItemId: options.ticket.workItemId,
+            itemKey: options.ticket.itemKey,
+            line: "builder stderr line",
+          });
+          return {
+            runId: options.runId,
+            pid: 4321,
+            workItemId: options.ticket.workItemId,
+            itemKey: options.ticket.itemKey,
+            branch: options.branch,
+            completion: Promise.resolve({ exitCode: 1, signal: null }),
+            terminate: () => {},
+          };
+        },
+      },
+      logger,
+    });
+
+    const runPromise = runner.start();
+    await flushMicrotasks();
+    const socket = sockets[0];
+    socket?.emitOpen();
+    socket?.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: config.clientId,
+      actorId: "actor-builder-1",
+      serverTime: "2026-12-24T00:00:00.000Z",
+      heartbeatIntervalMs: 60_000,
+      heartbeatTimeoutMs: 180_000,
+      role: "builder",
+      reviewFocus: null,
+      readyTickets: [makeTicket({ workItemId: "wi_50", itemKey: "PROJ-50" })],
+      reviewTickets: [],
+    });
+
+    const summary = await runPromise;
+    expect(summary).toEqual({ completedCount: 0, failedCount: 1 });
+    expect(socket?.closedCalls).toHaveLength(1);
+
+    const logged = collectLoggedEntries(socket);
+    const events = logged.map((entry) => entry.event);
+    expect(events).toContain("worker_project_resolved");
+    expect(events).toContain("worker_ws_connected");
+    expect(events).toContain("worker_registered");
+    expect(events).toContain("worker_job_started");
+    expect(events).toContain("worker_agent_spawned");
+    expect(events).toContain("agent_stdout");
+    expect(events).toContain("agent_stderr");
+    expect(events).toContain("worker_agent_exited");
+
+    const stdout = logged.find((entry) => entry.event === "agent_stdout");
+    expect(stdout).toMatchObject({
+      kind: "log",
+      stream: "stdout",
+      level: "info",
+      workItemId: "wi_50",
+      itemKey: "PROJ-50",
+      message: "builder stdout line",
+    });
+
+    const stderr = logged.find((entry) => entry.event === "agent_stderr");
+    expect(stderr).toMatchObject({
+      kind: "log",
+      stream: "stderr",
+      level: "warn",
+      workItemId: "wi_50",
+      itemKey: "PROJ-50",
+      message: "builder stderr line",
+    });
+
+    const spawned = logged.find((entry) => entry.event === "worker_agent_spawned");
+    expect(spawned).toMatchObject({
+      kind: "event",
+      level: "info",
+      workItemId: "wi_50",
+      itemKey: "PROJ-50",
+    });
+    expect(spawned?.details).toMatchObject({ pid: 4321, branch: "feat/proj-50", runtime: "agy" });
+
+    const exited = logged.find((entry) => entry.event === "worker_agent_exited");
+    expect(exited).toMatchObject({
+      kind: "event",
+      level: "error",
+      workItemId: "wi_50",
+      itemKey: "PROJ-50",
+    });
+  });
+
+  it("streams reviewer lifecycle events and flushes logs before closing socket", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const { logger } = createSilentLogger();
+    const reviewedSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const api: WorkerApiClientLike = {
+      async resolveProject(): Promise<ResolvedProject> {
+        return { id: "proj_1", key: "PROJ", name: "Project Z" };
+      },
+      async listReadyTasks() {
+        return [];
+      },
+      async claimTask(): Promise<ClaimTaskOutcome> {
+        throw new Error("unused");
+      },
+      async renewLease(): Promise<RenewLeaseResult> {
+        throw new Error("unused");
+      },
+      async claimReview(): Promise<ClaimReviewOutcome> {
+        return {
+          ok: true,
+          lease: {
+            leaseId: "rev_lease_51",
+            workItemId: "wi_rev_51",
+            focus: "code",
+            reviewedSha,
+            actorId: "actor-rev-1",
+            expiresAt: "2026-12-24T01:00:00.000Z",
+          },
+        };
+      },
+    };
+
+    const config = makeReviewerConfig({ once: true });
+    const runner = new WorkerClientRunner(config, {
+      api,
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      spawner: {
+        async prepareReviewWorktree(): Promise<PreparedReviewWorktree> {
+          return {
+            cwd: "/tmp/rev-51",
+            reviewedSha,
+            baseSha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            frozenDefaultSha: "cccccccccccccccccccccccccccccccccccccccc",
+            async cleanup() {},
+          };
+        },
+        spawnAgent(options: SpawnAgentProcessOptions): SpawnedAgentHandle {
+          return {
+            runId: options.runId,
+            pid: 9876,
+            workItemId: options.ticket.workItemId,
+            itemKey: options.ticket.itemKey,
+            branch: options.branch,
+            completion: Promise.resolve({ exitCode: 0, signal: null }),
+            terminate: () => {},
+          };
+        },
+      },
+      logger,
+    });
+
+    const runPromise = runner.start();
+    await flushMicrotasks();
+    const socket = sockets[0];
+    socket?.emitOpen();
+    socket?.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: config.clientId,
+      actorId: "actor-rev-1",
+      serverTime: "2026-12-24T00:00:00.000Z",
+      heartbeatIntervalMs: 60_000,
+      heartbeatTimeoutMs: 180_000,
+      role: "reviewer",
+      reviewFocus: "code",
+      readyTickets: [],
+      reviewTickets: [
+        makeReviewTicket({
+          workItemId: "wi_rev_51",
+          itemKey: "PROJ-51",
+          focus: "code",
+          headSha: reviewedSha,
+        }),
+      ],
+    });
+
+    const summary = await runPromise;
+    expect(summary).toEqual({ completedCount: 1, failedCount: 0 });
+    expect(socket?.closedCalls).toHaveLength(1);
+
+    const logged = collectLoggedEntries(socket);
+    const events = logged.map((entry) => entry.event);
+    expect(events).toContain("worker_review_job_started");
+    expect(events).toContain("worker_review_agent_spawned");
+    expect(events).toContain("worker_review_agent_exited");
+
+    const spawned = logged.find((entry) => entry.event === "worker_review_agent_spawned");
+    expect(spawned).toMatchObject({
+      kind: "event",
+      level: "info",
+      workItemId: "wi_rev_51",
+      itemKey: "PROJ-51",
+    });
+    expect(spawned?.details).toMatchObject({
+      pid: 9876,
+      focus: "code",
+      reviewedSha,
+      runtime: "agy",
+    });
+
+    const exited = logged.find((entry) => entry.event === "worker_review_agent_exited");
+    expect(exited).toMatchObject({
+      kind: "event",
+      level: "info",
+      workItemId: "wi_rev_51",
+      itemKey: "PROJ-51",
+    });
   });
 });

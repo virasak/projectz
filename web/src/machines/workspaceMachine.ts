@@ -24,6 +24,8 @@ import {
   triggerDevSeed,
   type VcsProviderMetadata,
   type WorkerClientsResponse,
+  type WorkerLogEntry,
+  WorkerLogsAppendedEventSchema,
 } from "../api";
 
 export type { SocketStatus };
@@ -76,16 +78,22 @@ export type WorkspaceMachineEvent =
   | { type: "MUTATION_SUCCESS"; message: string }
   | { type: "SEED_DEMO" }
   | { type: "WS_BOARD_EVENT"; event: BoardEvent }
+  | { type: "WS_WORKER_LOGS"; entries: WorkerLogEntry[] }
   | { type: "SOCKET_OPEN" }
   | { type: "SOCKET_CLOSED" }
   | { type: "RESUME_SYNC" };
 
-export type WorkspaceMachineEmittedEvent = {
-  type: "NOTIFY";
-  tone: "success" | "error";
-  title: string;
-  description: string;
-};
+export type WorkspaceMachineEmittedEvent =
+  | {
+      type: "NOTIFY";
+      tone: "success" | "error";
+      title: string;
+      description: string;
+    }
+  | {
+      type: "WORKER_LOGS";
+      entries: WorkerLogEntry[];
+    };
 
 type EventSchema<TType extends WorkspaceMachineEvent["type"]> = Omit<
   Extract<WorkspaceMachineEvent, { type: TType }>,
@@ -194,12 +202,14 @@ const workspaceSetup = setup({
       MUTATION_SUCCESS: types<EventSchema<"MUTATION_SUCCESS">>(),
       SEED_DEMO: types<void>(),
       WS_BOARD_EVENT: types<EventSchema<"WS_BOARD_EVENT">>(),
+      WS_WORKER_LOGS: types<EventSchema<"WS_WORKER_LOGS">>(),
       SOCKET_OPEN: types<void>(),
       SOCKET_CLOSED: types<void>(),
       RESUME_SYNC: types<void>(),
     },
     emitted: {
       NOTIFY: types<EmittedSchema<"NOTIFY">>(),
+      WORKER_LOGS: types<EmittedSchema<"WORKER_LOGS">>(),
     },
   },
   actors: {
@@ -299,6 +309,15 @@ const workspaceSetup = setup({
           }
           try {
             const decoded: unknown = JSON.parse(messageEvent.data);
+            const parsedLogs = WorkerLogsAppendedEventSchema.safeParse(decoded);
+            if (parsedLogs.success) {
+              const logsEvent: WorkspaceMachineEvent = {
+                type: "WS_WORKER_LOGS",
+                entries: parsedLogs.data.entries,
+              };
+              sendBack(logsEvent);
+              return;
+            }
             const parsed = BoardEventSchema.safeParse(decoded);
             if (parsed.success && parsed.data.kind !== "pong") {
               const boardEvent: WorkspaceMachineEvent = {
@@ -466,6 +485,9 @@ export const workspaceMachine = workspaceSetup.createMachine({
             },
             DISMISS_BANNER: {
               context: { banner: null },
+            },
+            WS_WORKER_LOGS: ({ event }, enq) => {
+              enq.emit({ type: "WORKER_LOGS", entries: event.entries });
             },
             SELECT_PROJECT: ({ context, event }) => {
               if (event.projectId !== null) {

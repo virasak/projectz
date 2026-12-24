@@ -23,7 +23,9 @@ import {
   WorkerActiveJobSchema,
   WorkerClientRecordSchema,
   WorkerClientRoleSchema,
+  WorkerClientToServerMessageSchema,
   WorkerHandshakeParamsSchema,
+  WorkerLogsQuerySchema,
   WorkerReviewTicketSchema,
   WorkerServerToClientMessageSchema,
   WorkItemRecordSchema,
@@ -1512,7 +1514,7 @@ describe("workItemMachine xstate/graph model-based properties", () => {
   });
 
   it("validates BOARD_EVENT_KINDS, AuthenticatedActorSchema scopes, and WorkItemRecordSchema defaults", () => {
-    expect(new Set(BOARD_EVENT_KINDS).size).toBe(23);
+    expect(new Set(BOARD_EVENT_KINDS).size).toBe(24);
     for (const kind of BOARD_EVENT_KINDS) {
       expect(BoardEventKindSchema.safeParse(kind).success).toBe(true);
     }
@@ -1786,5 +1788,115 @@ describe("workItemMachine xstate/graph model-based properties", () => {
     expect(reviewerConnectedCustomFocus.eventLine).toBe(
       "worker-client:Reviewer-2 connected runtime=agy lane=security role=reviewer focus=security"
     );
+  });
+
+  it("formats worker_event board lines and validates worker_logs protocol schemas", () => {
+    const withItemAndMsg = formatBoardEventLine({
+      kind: "worker_event",
+      projectId: "proj-1",
+      clientId: "wrk-1",
+      clientName: "Builder-1",
+      actorId: "actor-1",
+      level: "warn",
+      event: "retry_scheduled",
+      message: "retrying   after\ntimeout",
+      workItemId: "wi-1",
+      itemKey: "CORE-7",
+      runId: "run-9",
+      lane: "backend",
+      timestamp: "2026-01-01T00:00:00.000Z",
+    });
+    expect(withItemAndMsg).toEqual({
+      source: "worker-client",
+      lane: "backend",
+      workItemId: "wi-1",
+      eventType: "worker_event",
+      eventLine: 'worker-client:Builder-1 warn retry_scheduled CORE-7 "retrying after timeout"',
+    });
+
+    const withoutItemOrMsg = formatBoardEventLine(
+      {
+        kind: "worker_event",
+        projectId: "proj-1",
+        clientId: "wrk-1",
+        clientName: "Builder-1",
+        actorId: "actor-1",
+        level: "info",
+        event: "startup",
+        message: "   ",
+        timestamp: "2026-01-01T00:00:00.000Z",
+      },
+      { lane: "default-lane", source: "custom-source" }
+    );
+    expect(withoutItemOrMsg).toEqual({
+      source: "custom-source",
+      lane: "default-lane",
+      workItemId: null,
+      eventType: "worker_event",
+      eventLine: "worker-client:Builder-1 info startup",
+    });
+
+    const validMsg = WorkerClientToServerMessageSchema.parse({
+      kind: "worker_logs",
+      entries: [
+        {
+          event: "stdout_line",
+          message: "hello world",
+        },
+      ],
+    });
+    expect(validMsg.kind).toBe("worker_logs");
+    if (validMsg.kind === "worker_logs") {
+      expect(validMsg.entries[0]).toEqual({
+        kind: "log",
+        level: "info",
+        stream: "daemon",
+        event: "stdout_line",
+        message: "hello world",
+      });
+    }
+
+    expect(
+      WorkerClientToServerMessageSchema.safeParse({
+        kind: "worker_logs",
+        entries: [],
+      }).success
+    ).toBe(false);
+
+    expect(
+      WorkerClientToServerMessageSchema.safeParse({
+        kind: "worker_logs",
+        entries: Array.from({ length: 51 }, (_, idx) => ({
+          event: "stdout_line",
+          message: `line-${idx}`,
+        })),
+      }).success
+    ).toBe(false);
+
+    expect(
+      WorkerClientToServerMessageSchema.safeParse({
+        kind: "worker_logs",
+        entries: [
+          {
+            stream: "invalid_stream",
+            event: "stdout_line",
+            message: "bad stream",
+          },
+        ],
+      }).success
+    ).toBe(false);
+
+    const parsedQuery = WorkerLogsQuerySchema.parse({
+      clientId: " wrk-1 ",
+      afterId: "5",
+      limit: "25",
+    });
+    expect(parsedQuery).toEqual({
+      clientId: "wrk-1",
+      afterId: 5,
+      limit: 25,
+    });
+    expect(WorkerLogsQuerySchema.safeParse({ limit: "201" }).success).toBe(false);
+    expect(WorkerLogsQuerySchema.safeParse({ beforeId: "0" }).success).toBe(false);
   });
 });

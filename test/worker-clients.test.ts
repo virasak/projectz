@@ -17,7 +17,10 @@ import {
   RenewReviewResponseSchema,
   ReviewTasksResponseSchema,
   WORKER_HEARTBEAT_TIMEOUT_MS,
+  WORKER_LOG_RETENTION_PER_CLIENT,
   WorkerClientsResponseSchema,
+  WorkerLogsAppendedEventSchema,
+  WorkerLogsResponseSchema,
   type WorkerServerToClientMessage,
   WorkerServerToClientMessageSchema,
 } from "../src/domain/worker-protocol";
@@ -2031,6 +2034,331 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
       expect(claimAfterCapRes.status).toBe(409);
       const claimAfterCapErr = await parseJsonResponse(claimAfterCapRes, ErrorEnvelopeSchema);
       expect(claimAfterCapErr.error.code).toBe("CONFLICT");
+    } finally {
+      for (const s of sockets) {
+        await s.closeAndWait(1000, "test_cleanup");
+      }
+      await stub.listWorkerClients({ projectId: project.id });
+    }
+  });
+
+  it("ingests worker_logs, filters and paginates REST and MCP queries, updates lastEvent only for events, prunes retention, and truncates oversized details", async () => {
+    const project = await seedProject({ key: "WRKLOG" });
+    const builderActor = await seedActor({
+      id: "log-builder",
+      displayName: "Log Builder",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "tasks:write"],
+    });
+    const humanActor = await seedActor({
+      id: "log-human",
+      displayName: "Log Human",
+      role: "human",
+      scopes: ["*"],
+    });
+
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const workItem = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Worker log test item",
+      specMarkdown: "Verify worker log visibility",
+      acceptanceCriteria: ["Logs persisted"],
+      lane: "backend",
+      budget: project.defaultBudget,
+      trustBoundaryGlobs: project.trustBoundaryGlobs,
+      createdBy: humanActor.actor.id,
+    });
+
+    const sockets: TrackedSocket[] = [];
+    try {
+      const viewer = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}`,
+        { Authorization: `Bearer ${humanActor.token}` },
+        sockets
+      );
+
+      const workerA = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-log-a&name=LogWorker-A&hostname=host-a&lane=backend&runtime=codex&maxConcurrency=1`,
+        { Authorization: `Bearer ${builderActor.token}` },
+        sockets
+      );
+      await workerA.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "worker_registered" }> =>
+          msg.kind === "worker_registered",
+        "workerA registered"
+      );
+
+      const workerB = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-log-b&name=LogWorker-B&hostname=host-b&lane=frontend&runtime=claude&maxConcurrency=1`,
+        { Authorization: `Bearer ${builderActor.token}` },
+        sockets
+      );
+      await workerB.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "worker_registered" }> =>
+          msg.kind === "worker_registered",
+        "workerB registered"
+      );
+
+      const oversizedBlob = "x".repeat(5_000);
+      workerA.ws.send(
+        JSON.stringify({
+          kind: "worker_logs",
+          entries: [
+            {
+              kind: "event",
+              level: "warn",
+              stream: "daemon",
+              event: "job_started",
+              message: "Starting run-1",
+              workItemId: workItem.id,
+              itemKey: workItem.itemKey,
+              runId: "run-1",
+              details: { blob: oversizedBlob },
+              timestamp: "2026-06-01T00:00:00.000Z",
+            },
+            {
+              kind: "log",
+              level: "info",
+              stream: "stdout",
+              event: "stdout",
+              message: "raw stdout line 1",
+              workItemId: workItem.id,
+              itemKey: workItem.itemKey,
+              runId: "run-1",
+              timestamp: "not-a-timestamp",
+            },
+            {
+              kind: "log",
+              level: "error",
+              stream: "stderr",
+              event: "stderr",
+              message: "raw stderr line 2",
+              workItemId: workItem.id,
+              itemKey: workItem.itemKey,
+              runId: "run-1",
+            },
+          ],
+        })
+      );
+
+      const appendedBatch = await viewer.waitForJson(
+        WorkerLogsAppendedEventSchema,
+        (ev) => ev.clientId === "wrk-log-a",
+        "viewer worker_logs_appended batch"
+      );
+      expect(appendedBatch.entries).toHaveLength(3);
+      expect(appendedBatch.entries[0]?.details).toMatchObject({ truncated: true });
+      const preview = appendedBatch.entries[0]?.details?.preview;
+      expect(typeof preview).toBe("string");
+      expect((preview as string).length).toBe(500);
+      expect(appendedBatch.entries[0]?.timestamp).toBe("2026-06-01T00:00:00.000Z");
+      expect(Number.isFinite(Date.parse(appendedBatch.entries[1]?.timestamp ?? ""))).toBe(true);
+
+      const promotedEvent = await viewer.waitForJson(
+        ViewerBoardEventSchema,
+        (ev) => ev.kind === "worker_event" && ev.clientId === "wrk-log-a",
+        "viewer worker_event"
+      );
+      expect(promotedEvent.eventLine).toBe(
+        `worker-client:LogWorker-A warn job_started ${workItem.itemKey} "Starting run-1"`
+      );
+
+      workerB.ws.send(
+        JSON.stringify({
+          kind: "worker_logs",
+          entries: [
+            {
+              kind: "log",
+              level: "info",
+              stream: "stdout",
+              event: "stdout",
+              message: "worker B noise",
+              runId: "run-b",
+            },
+          ],
+        })
+      );
+      await viewer.waitForJson(
+        WorkerLogsAppendedEventSchema,
+        (ev) => ev.clientId === "wrk-log-b",
+        "viewer worker_logs_appended workerB"
+      );
+
+      const workersRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/workers`,
+        { headers: { Authorization: `Bearer ${humanActor.token}` } }
+      );
+      const workers = await parseJsonResponse(workersRes, WorkerClientsResponseSchema);
+      const recA = workers.workers.find((w) => w.clientId === "wrk-log-a");
+      const recB = workers.workers.find((w) => w.clientId === "wrk-log-b");
+      expect(recA).toMatchObject({
+        lastEvent: "job_started",
+        lastEventLevel: "warn",
+        lastEventMessage: "Starting run-1",
+        lastEventAt: "2026-06-01T00:00:00.000Z",
+      });
+      expect(recB?.lastEvent).toBeNull();
+      expect(recB?.lastEventLevel).toBeNull();
+      expect(recB?.lastEventMessage).toBeNull();
+      expect(recB?.lastEventAt).toBeNull();
+
+      const detailRes = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${workItem.id}`,
+        { headers: { Authorization: `Bearer ${humanActor.token}` } }
+      );
+      const detail = await parseJsonResponse(
+        detailRes,
+        z.object({
+          events: z.array(
+            z.object({
+              eventType: z.string(),
+              eventLine: z.string(),
+            })
+          ),
+        })
+      );
+      const workerEventsOnItem = detail.events.filter((e) => e.eventType === "worker_event");
+      expect(workerEventsOnItem).toHaveLength(1);
+      expect(workerEventsOnItem[0]?.eventLine).toContain("job_started");
+
+      const pollRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/events?roleId=observer&lane=backend`,
+        { headers: { Authorization: `Bearer ${humanActor.token}` } }
+      );
+      const polled = await parseJsonResponse(
+        pollRes,
+        z.object({
+          events: z.array(z.object({ eventType: z.string(), eventLine: z.string() })),
+        })
+      );
+      expect(polled.events.filter((e) => e.eventType === "worker_event")).toHaveLength(1);
+      expect(polled.events.some((e) => e.eventLine.includes("raw stdout line 1"))).toBe(false);
+      expect(polled.events.some((e) => e.eventLine.includes("raw stderr line 2"))).toBe(false);
+
+      const allLogsRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/worker-logs`,
+        { headers: { Authorization: `Bearer ${humanActor.token}` } }
+      );
+      expect(allLogsRes.status).toBe(200);
+      const allLogs = await parseJsonResponse(allLogsRes, WorkerLogsResponseSchema);
+      expect(allLogs.entries).toHaveLength(4);
+      expect(allLogs.latestId).toBe(allLogs.entries[3]?.id);
+      expect(allLogs.hasMore).toBe(false);
+
+      const filteredRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/worker-logs?clientId=wrk-log-a&workItemId=${workItem.id}&runId=run-1&kind=log&level=error&stream=stderr`,
+        { headers: { Authorization: `Bearer ${humanActor.token}` } }
+      );
+      const filtered = await parseJsonResponse(filteredRes, WorkerLogsResponseSchema);
+      expect(filtered.entries.map((e) => e.message)).toEqual(["raw stderr line 2"]);
+
+      const afterFirstRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/worker-logs?afterId=${allLogs.entries[0]?.id}&limit=2`,
+        { headers: { Authorization: `Bearer ${humanActor.token}` } }
+      );
+      const afterFirst = await parseJsonResponse(afterFirstRes, WorkerLogsResponseSchema);
+      expect(afterFirst.hasMore).toBe(true);
+      expect(afterFirst.entries.map((e) => e.id)).toEqual([
+        allLogs.entries[1]?.id,
+        allLogs.entries[2]?.id,
+      ]);
+
+      const beforeLastRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/worker-logs?beforeId=${allLogs.entries[3]?.id}&limit=2`,
+        { headers: { Authorization: `Bearer ${humanActor.token}` } }
+      );
+      const beforeLast = await parseJsonResponse(beforeLastRes, WorkerLogsResponseSchema);
+      expect(beforeLast.hasMore).toBe(true);
+      expect(beforeLast.entries.map((e) => e.id)).toEqual([
+        allLogs.entries[1]?.id,
+        allLogs.entries[2]?.id,
+      ]);
+
+      const badQueryRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/worker-logs?limit=999`,
+        { headers: { Authorization: `Bearer ${humanActor.token}` } }
+      );
+      expect(badQueryRes.status).toBe(400);
+
+      const mcpLogs = await callMcpDirect(
+        {
+          id: humanActor.actor.id,
+          displayName: "Log Human",
+          role: "human",
+          scopes: ["tasks:read"],
+          authSource: "bearer",
+        },
+        "list_worker_logs",
+        {
+          projectId: project.id,
+          clientId: "wrk-log-a",
+          kind: "event",
+          level: "warn",
+        },
+        WorkerLogsResponseSchema
+      );
+      expect(mcpLogs.entries).toHaveLength(1);
+      expect(mcpLogs.entries[0]?.event).toBe("job_started");
+
+      workerA.ws.send(
+        JSON.stringify({
+          kind: "worker_logs",
+          entries: [],
+        })
+      );
+      const invalidPayloadErr = await workerA.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "error" }> =>
+          msg.kind === "error",
+        "invalid worker_logs error"
+      );
+      expect(invalidPayloadErr.code).toBe("BAD_REQUEST");
+
+      const totalToInsert = WORKER_LOG_RETENTION_PER_CLIENT + 15;
+      for (let offset = 0; offset < totalToInsert; offset += 50) {
+        const count = Math.min(50, totalToInsert - offset);
+        const startIdx = viewer.messages.length;
+        workerA.ws.send(
+          JSON.stringify({
+            kind: "worker_logs",
+            entries: Array.from({ length: count }, (_, idx) => ({
+              kind: "log",
+              level: "info",
+              stream: "stdout",
+              event: "stdout",
+              message: `prune-${offset + idx}`,
+            })),
+          })
+        );
+        await viewer.waitForJson(
+          WorkerLogsAppendedEventSchema,
+          (ev) => ev.clientId === "wrk-log-a",
+          `prune batch ${offset}`,
+          3000,
+          startIdx
+        );
+      }
+
+      await runInDurableObject(stub, async (_instance, state) => {
+        const row = state.storage.sql
+          .exec("SELECT COUNT(*) AS cnt FROM worker_logs WHERE client_id = ?", "wrk-log-a")
+          .one();
+        expect(ReviewLeaseCountRowSchema.parse(row).cnt).toBe(WORKER_LOG_RETENTION_PER_CLIENT);
+      });
+
+      const retainedRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/worker-logs?clientId=wrk-log-a&limit=200`,
+        { headers: { Authorization: `Bearer ${humanActor.token}` } }
+      );
+      const retained = await parseJsonResponse(retainedRes, WorkerLogsResponseSchema);
+      expect(retained.hasMore).toBe(true);
+      expect(retained.entries[retained.entries.length - 1]?.message).toBe(
+        `prune-${totalToInsert - 1}`
+      );
     } finally {
       for (const s of sockets) {
         await s.closeAndWait(1000, "test_cleanup");

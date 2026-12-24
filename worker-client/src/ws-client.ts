@@ -1,9 +1,11 @@
 import {
   WORKER_HEARTBEAT_INTERVAL_MS,
+  WORKER_LOG_MAX_BATCH_SIZE,
   type WorkerActiveJob,
   type WorkerAgentRuntime,
   type WorkerClientRole,
   type WorkerClientToServerMessage,
+  type WorkerLogInput,
   type WorkerServerToClientMessage,
   WorkerServerToClientMessageSchema,
 } from "../../src/domain/worker-protocol";
@@ -151,6 +153,7 @@ export class WorkerWebSocketClient {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempt = 0;
   private closedByClient = false;
+  private registered = false;
 
   constructor(options: WorkerWebSocketClientOptions) {
     this.options = options;
@@ -165,6 +168,7 @@ export class WorkerWebSocketClient {
       return;
     }
     this.clearReconnectTimer();
+    this.registered = false;
 
     const wsUrl = buildWorkerWebSocketUrl({
       baseUrl: this.options.baseUrl,
@@ -227,6 +231,7 @@ export class WorkerWebSocketClient {
       }
 
       if (parsed.data.kind === "worker_registered") {
+        this.registered = true;
         this.startHeartbeat(parsed.data.heartbeatIntervalMs || WORKER_HEARTBEAT_INTERVAL_MS);
       }
 
@@ -246,6 +251,7 @@ export class WorkerWebSocketClient {
         return;
       }
       this.ws = null;
+      this.registered = false;
       this.clearHeartbeatTimer();
       const closeInfo = extractCloseInfo(event);
       this.options.onClose?.(closeInfo);
@@ -318,6 +324,23 @@ export class WorkerWebSocketClient {
     }
   }
 
+  isReady(): boolean {
+    return this.registered && this.ws !== null && this.ws.readyState === WS_OPEN;
+  }
+
+  sendLogs(entries: readonly WorkerLogInput[]): boolean {
+    if (entries.length === 0 || !this.isReady()) {
+      return false;
+    }
+    for (let i = 0; i < entries.length; i += WORKER_LOG_MAX_BATCH_SIZE) {
+      const chunk = entries.slice(i, i + WORKER_LOG_MAX_BATCH_SIZE);
+      if (!this.sendMessage({ kind: "worker_logs", entries: chunk })) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   sendStatus(payload: WorkerHeartbeatStatusSnapshot): boolean {
     return this.sendMessage({
       kind: "worker_status",
@@ -335,6 +358,7 @@ export class WorkerWebSocketClient {
 
   close(code = 1000, reason = "shutdown"): void {
     this.closedByClient = true;
+    this.registered = false;
     this.clearReconnectTimer();
     this.clearHeartbeatTimer();
     const socket = this.ws;

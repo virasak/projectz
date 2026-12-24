@@ -52,12 +52,19 @@ import {
   DEFAULT_REVIEW_MAX_ERROR_RETRIES,
   WORKER_HEARTBEAT_INTERVAL_MS,
   WORKER_HEARTBEAT_TIMEOUT_MS,
+  WORKER_LOG_MAX_DETAILS_JSON_LENGTH,
+  WORKER_LOG_MAX_MESSAGE_LENGTH,
+  WORKER_LOG_RETENTION_PER_CLIENT,
+  WORKER_LOG_RETENTION_PER_PROJECT,
   WorkerActiveJobSchema,
   WorkerAgentRuntimeSchema,
   WorkerClientRoleSchema,
   WorkerClientStatusSchema,
   WorkerClientToServerMessageSchema,
   WorkerHandshakeParamsSchema,
+  WorkerLogKindSchema,
+  WorkerLogLevelSchema,
+  WorkerLogStreamSchema,
   type ClaimReviewResponse,
   type ReleaseReviewResponse,
   type RenewReviewResponse,
@@ -66,6 +73,13 @@ import {
   type WorkerClientRecord,
   type WorkerClientRole,
   type WorkerClientsResponse,
+  type WorkerLogEntry,
+  type WorkerLogInput,
+  type WorkerLogKind,
+  type WorkerLogLevel,
+  type WorkerLogsAppendedEvent,
+  type WorkerLogsResponse,
+  type WorkerLogStream,
   type WorkerReadyTicket,
   type WorkerReviewTicket,
   type WorkerServerToClientMessage,
@@ -148,7 +162,39 @@ const DoWorkerClientRowSchema = z.object({
   last_heartbeat_at: z.string(),
   last_heartbeat_ms: z.number(),
   disconnected_at: z.string().nullable(),
+  last_event: z.string().nullable().optional(),
+  last_event_level: WorkerLogLevelSchema.nullable().optional(),
+  last_event_message: z.string().nullable().optional(),
+  last_event_at: z.string().nullable().optional(),
 });
+
+const DoWorkerLogRowSchema = z.object({
+  id: z.number().int(),
+  project_id: z.string(),
+  client_id: z.string(),
+  client_name: z.string(),
+  actor_id: z.string(),
+  kind: WorkerLogKindSchema,
+  level: WorkerLogLevelSchema,
+  stream: WorkerLogStreamSchema,
+  event: z.string(),
+  message: z.string(),
+  work_item_id: z.string().nullable(),
+  item_key: z.string().nullable(),
+  run_id: z.string().nullable(),
+  details_json: z.string().nullable(),
+  timestamp: z.string(),
+});
+
+const LastInsertRowIdSchema = z.object({
+  id: z.number().int(),
+});
+
+const MaxLogIdRowSchema = z.object({
+  max_id: z.number().int().nullable(),
+});
+
+const DetailsRecordSchema = z.record(z.string(), z.unknown());
 
 const WorkerClientIdRowSchema = z.object({
   client_id: z.string(),
@@ -232,6 +278,42 @@ function parseWorkerActiveJobs(rawJson: string): WorkerActiveJob[] {
   } catch {
     return [];
   }
+}
+
+function parseDetailsJson(rawJson: string | null): Record<string, unknown> | null {
+  if (!rawJson) {
+    return null;
+  }
+  try {
+    const parsed = DetailsRecordSchema.safeParse(JSON.parse(rawJson));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+function serializeDetailsJson(details: Record<string, unknown> | null | undefined): {
+  details: Record<string, unknown> | null;
+  detailsJson: string | null;
+} {
+  if (!details) {
+    return { details: null, detailsJson: null };
+  }
+  let raw: string;
+  try {
+    raw = JSON.stringify(details);
+  } catch {
+    const fallback = { unserializable: true };
+    return { details: fallback, detailsJson: JSON.stringify(fallback) };
+  }
+  if (raw.length <= WORKER_LOG_MAX_DETAILS_JSON_LENGTH) {
+    return { details, detailsJson: raw };
+  }
+  const truncated: Record<string, unknown> = {
+    truncated: true,
+    preview: raw.slice(0, 500),
+  };
+  return { details: truncated, detailsJson: JSON.stringify(truncated) };
 }
 
 function toWorkerReadyTicket(item: WorkItemRecord): WorkerReadyTicket {
@@ -623,6 +705,34 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
         CREATE INDEX IF NOT EXISTS idx_do_review_leases_lease_id
           ON review_leases(lease_id);
+
+        CREATE TABLE IF NOT EXISTS worker_logs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          project_id TEXT NOT NULL,
+          client_id TEXT NOT NULL,
+          client_name TEXT NOT NULL,
+          actor_id TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          level TEXT NOT NULL,
+          stream TEXT NOT NULL,
+          event TEXT NOT NULL,
+          message TEXT NOT NULL,
+          work_item_id TEXT,
+          item_key TEXT,
+          run_id TEXT,
+          details_json TEXT,
+          timestamp TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_do_worker_logs_client_id
+          ON worker_logs(client_id, id DESC);
+
+        CREATE INDEX IF NOT EXISTS idx_do_worker_logs_work_item_id
+          ON worker_logs(work_item_id, id DESC)
+          WHERE work_item_id IS NOT NULL;
+
+        CREATE INDEX IF NOT EXISTS idx_do_worker_logs_kind_level_id
+          ON worker_logs(kind, level, id DESC);
       `);
 
       const tableCols = new Set(
@@ -654,6 +764,10 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         ["role", "ALTER TABLE worker_clients ADD COLUMN role TEXT NOT NULL DEFAULT 'builder'"],
         ["review_focus", "ALTER TABLE worker_clients ADD COLUMN review_focus TEXT"],
         ["is_advisory", "ALTER TABLE worker_clients ADD COLUMN is_advisory INTEGER NOT NULL DEFAULT 0"],
+        ["last_event", "ALTER TABLE worker_clients ADD COLUMN last_event TEXT"],
+        ["last_event_level", "ALTER TABLE worker_clients ADD COLUMN last_event_level TEXT"],
+        ["last_event_message", "ALTER TABLE worker_clients ADD COLUMN last_event_message TEXT"],
+        ["last_event_at", "ALTER TABLE worker_clients ADD COLUMN last_event_at TEXT"],
       ];
       for (const [colName, ddl] of workerMigrations) {
         if (!workerCols.has(colName)) {
@@ -1532,6 +1646,153 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
+  private async handleWorkerLogs(
+    attachment: Extract<WsAttachment, { kind: "worker" }>,
+    entries: WorkerLogInput[],
+    nowIso: string
+  ): Promise<void> {
+    const insertedEntries = this.ctx.storage.transactionSync(() => {
+      const inserted: WorkerLogEntry[] = [];
+      let lastEventEntry: WorkerLogEntry | null = null;
+
+      for (const entry of entries) {
+        const timestamp =
+          entry.timestamp && Number.isFinite(Date.parse(entry.timestamp))
+            ? entry.timestamp
+            : nowIso;
+        const message = entry.message.slice(0, WORKER_LOG_MAX_MESSAGE_LENGTH);
+        const workItemId = entry.workItemId ?? null;
+        const itemKey = entry.itemKey ?? null;
+        const runId = entry.runId ?? null;
+        const { details, detailsJson } = serializeDetailsJson(entry.details);
+
+        this.ctx.storage.sql.exec(
+          `INSERT INTO worker_logs (
+            project_id, client_id, client_name, actor_id, kind, level, stream,
+            event, message, work_item_id, item_key, run_id, details_json, timestamp
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          attachment.projectId,
+          attachment.clientId,
+          attachment.clientName,
+          attachment.actorId,
+          entry.kind,
+          entry.level,
+          entry.stream,
+          entry.event,
+          message,
+          workItemId,
+          itemKey,
+          runId,
+          detailsJson,
+          timestamp
+        );
+
+        const rowId = LastInsertRowIdSchema.parse(
+          this.ctx.storage.sql.exec("SELECT last_insert_rowid() AS id").one()
+        ).id;
+
+        const record: WorkerLogEntry = {
+          id: rowId,
+          projectId: attachment.projectId,
+          clientId: attachment.clientId,
+          clientName: attachment.clientName,
+          actorId: attachment.actorId,
+          kind: entry.kind,
+          level: entry.level,
+          stream: entry.stream,
+          event: entry.event,
+          message,
+          workItemId,
+          itemKey,
+          runId,
+          details,
+          timestamp,
+        };
+        inserted.push(record);
+        if (record.kind === "event") {
+          lastEventEntry = record;
+        }
+      }
+
+      if (lastEventEntry) {
+        this.ctx.storage.sql.exec(
+          `UPDATE worker_clients
+           SET last_event = ?,
+               last_event_level = ?,
+               last_event_message = ?,
+               last_event_at = ?
+           WHERE client_id = ?`,
+          lastEventEntry.event,
+          lastEventEntry.level,
+          lastEventEntry.message,
+          lastEventEntry.timestamp,
+          attachment.clientId
+        );
+      }
+
+      this.ctx.storage.sql.exec(
+        `DELETE FROM worker_logs
+         WHERE client_id = ?
+           AND id NOT IN (
+             SELECT id FROM worker_logs WHERE client_id = ? ORDER BY id DESC LIMIT ?
+           )`,
+        attachment.clientId,
+        attachment.clientId,
+        WORKER_LOG_RETENTION_PER_CLIENT
+      );
+
+      this.ctx.storage.sql.exec(
+        `DELETE FROM worker_logs
+         WHERE project_id = ?
+           AND id NOT IN (
+             SELECT id FROM worker_logs WHERE project_id = ? ORDER BY id DESC LIMIT ?
+           )`,
+        attachment.projectId,
+        attachment.projectId,
+        WORKER_LOG_RETENTION_PER_PROJECT
+      );
+
+      return inserted;
+    });
+
+    const appendedEvent: WorkerLogsAppendedEvent = {
+      kind: "worker_logs_appended",
+      projectId: attachment.projectId,
+      clientId: attachment.clientId,
+      clientName: attachment.clientName,
+      entries: insertedEntries,
+      timestamp: nowIso,
+    };
+    this.broadcast({ ...appendedEvent });
+
+    const eventEntries = insertedEntries.filter((entry) => entry.kind === "event").slice(0, 20);
+    for (const entry of eventEntries) {
+      await this.emitProjectEvent(
+        {
+          kind: "worker_event",
+          projectId: attachment.projectId,
+          clientId: attachment.clientId,
+          clientName: attachment.clientName,
+          actorId: attachment.actorId,
+          level: entry.level,
+          event: entry.event,
+          message: entry.message,
+          workItemId: entry.workItemId,
+          itemKey: entry.itemKey,
+          runId: entry.runId,
+          lane: attachment.lane,
+          timestamp: entry.timestamp,
+        },
+        {
+          lane: attachment.lane ?? undefined,
+          workItemId: entry.workItemId,
+          itemKey: entry.itemKey ?? undefined,
+          source: "worker-client",
+        }
+      );
+    }
+  }
+
   private sendWorkerError(ws: WebSocket, code: string, message: string): void {
     const errorMsg: WorkerServerToClientMessage = {
       kind: "error",
@@ -1633,6 +1894,11 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         timestamp: nowIso,
       };
       ws.send(JSON.stringify(snapshotMsg));
+      return;
+    }
+
+    if (payload.kind === "worker_logs") {
+      await this.handleWorkerLogs(attachment, payload.entries, nowIso);
       return;
     }
 
@@ -1922,6 +2188,10 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         connectedAt: row.connected_at,
         lastHeartbeatAt: row.last_heartbeat_at,
         disconnectedAt: row.disconnected_at,
+        lastEvent: row.last_event ?? null,
+        lastEventLevel: row.last_event_level ?? null,
+        lastEventMessage: row.last_event_message ?? null,
+        lastEventAt: row.last_event_at ?? null,
       };
       if (isConnected) {
         connectedWorkers.push(record);
@@ -1951,6 +2221,109 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       busyCount,
       drainingCount,
       workers,
+    };
+  }
+
+  async listWorkerLogs(options: {
+    projectId: string;
+    clientId?: string;
+    workItemId?: string;
+    runId?: string;
+    kind?: WorkerLogKind;
+    level?: WorkerLogLevel;
+    stream?: WorkerLogStream;
+    afterId?: number;
+    beforeId?: number;
+    limit?: number;
+  }): Promise<WorkerLogsResponse> {
+    const effectiveLimit = Math.min(200, Math.max(1, Math.floor(options.limit ?? 100)));
+    const clauses: string[] = ["project_id = ?"];
+    const params: Array<string | number> = [options.projectId];
+
+    if (options.clientId !== undefined) {
+      clauses.push("client_id = ?");
+      params.push(options.clientId);
+    }
+    if (options.workItemId !== undefined) {
+      clauses.push("work_item_id = ?");
+      params.push(options.workItemId);
+    }
+    if (options.runId !== undefined) {
+      clauses.push("run_id = ?");
+      params.push(options.runId);
+    }
+    if (options.kind !== undefined) {
+      clauses.push("kind = ?");
+      params.push(options.kind);
+    }
+    if (options.level !== undefined) {
+      clauses.push("level = ?");
+      params.push(options.level);
+    }
+    if (options.stream !== undefined) {
+      clauses.push("stream = ?");
+      params.push(options.stream);
+    }
+
+    let orderDir: "ASC" | "DESC";
+    if (options.afterId !== undefined) {
+      clauses.push("id > ?");
+      params.push(options.afterId);
+      orderDir = "ASC";
+    } else {
+      if (options.beforeId !== undefined) {
+        clauses.push("id < ?");
+        params.push(options.beforeId);
+      }
+      orderDir = "DESC";
+    }
+
+    const rawRows = this.ctx.storage.sql
+      .exec(
+        `SELECT * FROM worker_logs WHERE ${clauses.join(" AND ")} ORDER BY id ${orderDir} LIMIT ?`,
+        ...params,
+        effectiveLimit + 1
+      )
+      .toArray();
+
+    const hasMore = rawRows.length > effectiveLimit;
+    const slicedRows =
+      orderDir === "ASC"
+        ? rawRows.slice(0, effectiveLimit)
+        : rawRows.slice(0, effectiveLimit).reverse();
+
+    const maxRow = MaxLogIdRowSchema.parse(
+      this.ctx.storage.sql
+        .exec("SELECT MAX(id) AS max_id FROM worker_logs WHERE project_id = ?", options.projectId)
+        .one()
+    );
+
+    const entries: WorkerLogEntry[] = slicedRows.map((raw) => {
+      const row = DoWorkerLogRowSchema.parse(raw);
+      return {
+        id: row.id,
+        projectId: row.project_id,
+        clientId: row.client_id,
+        clientName: row.client_name,
+        actorId: row.actor_id,
+        kind: row.kind,
+        level: row.level,
+        stream: row.stream,
+        event: row.event,
+        message: row.message,
+        workItemId: row.work_item_id,
+        itemKey: row.item_key,
+        runId: row.run_id,
+        details: parseDetailsJson(row.details_json),
+        timestamp: row.timestamp,
+      };
+    });
+
+    return {
+      projectId: options.projectId,
+      entries,
+      latestId: maxRow.max_id ?? 0,
+      hasMore,
     };
   }
 

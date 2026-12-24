@@ -21,7 +21,15 @@ export {
   type WorkerClientConfig,
   WorkerClientConfigSchema,
 } from "./config";
-export { createConsoleWorkerLogger, type WorkerLogger } from "./logger";
+export {
+  createConsoleWorkerLogger,
+  createForwardingWorkerLogger,
+  formatWorkerLogEntry,
+  IMPORTANT_WORKER_EVENTS,
+  WorkerLogForwarder,
+  type WorkerLogForwarderOptions,
+  type WorkerLogger,
+} from "./logger";
 export {
   expandHomePath,
   findProjectFiles,

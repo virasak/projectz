@@ -15,7 +15,7 @@ import {
   Switch,
   untrack,
 } from "solid-js";
-import { hasScope, type WorkItemDetail } from "./api";
+import { hasScope, type WorkerLogEntry, type WorkItemDetail } from "./api";
 import { MobileBottomNav } from "./components/MobileBottomNav";
 import { NewProjectDialog } from "./components/NewProjectDialog";
 import { NewWorkItemDialog } from "./components/NewWorkItemDialog";
@@ -236,6 +236,11 @@ export function App() {
       : readStoredBoardView()
   );
   const [loadedTicket, setLoadedTicket] = createSignal<LoadedTicketMeta | null>(null);
+  let workerLogBatchSeq = 0;
+  const [latestWorkerLogBatch, setLatestWorkerLogBatch] = createSignal<{
+    seq: number;
+    entries: readonly WorkerLogEntry[];
+  } | null>(null);
 
   const [snapshot, send, actorRef] = useActor(workspaceMachine, {
     input: {
@@ -289,14 +294,25 @@ export function App() {
   }
 
   onSettled(() => {
-    const subscription = actorRef.on("NOTIFY", (event) => {
+    const notifySubscription = actorRef.on("NOTIFY", (event) => {
       if (event.tone === "success") {
         toast.success(event.title, { description: event.description });
       } else {
         toast.error(event.title, { description: event.description });
       }
     });
-    return () => subscription.unsubscribe();
+    const workerLogsSubscription = actorRef.on("WORKER_LOGS", (event) => {
+      workerLogBatchSeq += 1;
+      setLatestWorkerLogBatch({ seq: workerLogBatchSeq, entries: event.entries });
+    });
+    return () => {
+      notifySubscription.unsubscribe();
+      workerLogsSubscription.unsubscribe();
+    };
+  });
+
+  createEffect(selectedProjectId, () => {
+    setLatestWorkerLogBatch(null);
   });
 
   createEffect(theme, (nextTheme) => {
@@ -1073,6 +1089,9 @@ export function App() {
                             fallbackItems={board()?.items ?? []}
                             workerClients={workerClients()}
                             projectKey={selectedProject()?.key ?? null}
+                            projectId={selectedProjectId()}
+                            latestWorkerLogBatch={latestWorkerLogBatch()}
+                            socketConnected={effectiveSocketStatus() === "connected"}
                             onSelectWorkItem={(id) =>
                               send({ type: "OPEN_WORK_ITEM", workItemId: id })
                             }

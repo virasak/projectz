@@ -29,7 +29,9 @@ import {
   PanelLeftClose as PanelLeftCloseNode,
   PanelLeft as PanelLeftNode,
   PanelLeftOpen as PanelLeftOpenNode,
+  Pause as PauseNode,
   Pencil as PencilNode,
+  Play as PlayNode,
   PlugZap as PlugZapNode,
   Plus as PlusNode,
   RefreshCw as RefreshCwNode,
@@ -37,6 +39,7 @@ import {
   Settings as SettingsNode,
   Shield as ShieldNode,
   Sparkles as SparklesNode,
+  Terminal as TerminalNode,
   Trash2 as Trash2Node,
   XCircle as XCircleNode,
   X as XNode,
@@ -121,7 +124,9 @@ export const Lock = createLucideIcon(LockNode);
 export const PanelLeft = createLucideIcon(PanelLeftNode);
 export const PanelLeftClose = createLucideIcon(PanelLeftCloseNode);
 export const PanelLeftOpen = createLucideIcon(PanelLeftOpenNode);
+export const Pause = createLucideIcon(PauseNode);
 export const Pencil = createLucideIcon(PencilNode);
+export const Play = createLucideIcon(PlayNode);
 export const PlugZap = createLucideIcon(PlugZapNode);
 export const Plus = createLucideIcon(PlusNode);
 export const RefreshCw = createLucideIcon(RefreshCwNode);
@@ -129,6 +134,7 @@ export const Search = createLucideIcon(SearchNode);
 export const Settings = createLucideIcon(SettingsNode);
 export const Shield = createLucideIcon(ShieldNode);
 export const Sparkles = createLucideIcon(SparklesNode);
+export const Terminal = createLucideIcon(TerminalNode);
 export const Trash2 = createLucideIcon(Trash2Node);
 export const X = createLucideIcon(XNode);
 export const XCircle = createLucideIcon(XCircleNode);

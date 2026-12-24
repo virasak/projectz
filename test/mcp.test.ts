@@ -13,7 +13,7 @@ import {
   McpTaskContextOutputSchema,
   McpUpdateWorkItemOutputSchema,
 } from "../src/domain/schemas";
-import { ReviewTasksResponseSchema } from "../src/domain/worker-protocol";
+import { ReviewTasksResponseSchema, WorkerLogsResponseSchema } from "../src/domain/worker-protocol";
 import { buildWorkItemPermalink } from "../src/lib/urls";
 import { addProjectRepository } from "../src/services/work-items";
 import { applyTestMigrations, callMcp, seedActor, seedProject } from "./helpers";
@@ -61,7 +61,7 @@ describe("Remote MCP server (/mcp)", () => {
     vi.restoreAllMocks();
   });
 
-  it("initializes, lists all 20 tools, enforces Bearer auth scopes, and executes core tools", async () => {
+  it("initializes, lists all 21 tools, enforces Bearer auth scopes, and executes core tools", async () => {
     const project = await seedProject({
       key: "MCP",
       trustBoundaryGlobs: ["src/auth/**"],
@@ -147,6 +147,7 @@ describe("Remote MCP server (/mcp)", () => {
       "list_connected_workers",
       "list_ready_tasks",
       "list_review_tasks",
+      "list_worker_logs",
       "pause_for_external",
       "poll_lane_events",
       "record_review_finding",
@@ -383,6 +384,20 @@ describe("Remote MCP server (/mcp)", () => {
       .object({ gateId: z.string(), status: z.string() })
       .parse(ToolCallResultSchema.parse(approvalRes.body.result).structuredContent);
     expect(approvalData.status).toBe("awaiting_human_approval");
+
+    const workerLogs = await callMcpTool(
+      "list_worker_logs",
+      { projectId: project.id, limit: 10 },
+      WorkerLogsResponseSchema,
+      builder.token,
+      15
+    );
+    expect(workerLogs).toEqual({
+      projectId: project.id,
+      entries: [],
+      latestId: 0,
+      hasMore: false,
+    });
   });
 
   it("exposes permalinks across MCP tools and resolves update_work_item and get_task_context by itemKey and ULID", async () => {

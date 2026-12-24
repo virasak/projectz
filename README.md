@@ -79,6 +79,7 @@ Coding agents connect over Streamable HTTP at `/mcp` with an `Authorization: Bea
 | `send_role_message` | `tasks:write` | Sends a handoff message to another role on the project role bus |
 | `ack_role_message` | `tasks:write` | Marks a role message as `seen` or `archived` |
 | `list_connected_workers` | `tasks:read` | Lists worker daemon clients connected to a project over WebSocket, including status counts and active jobs |
+| `list_worker_logs` | `tasks:read` | Lists recent logs and important lifecycle events sent by connected worker daemons, optionally filtered by client, work item, run, kind, level, or stream |
 | `list_review_tasks` | `tasks:read` | Lists `in_review` work items eligible for review in a given `focus`, excluding items with active review leases or finalized verdicts |
 
 ## Portable skills

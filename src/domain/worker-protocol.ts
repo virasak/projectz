@@ -5,6 +5,84 @@ export const WORKER_HEARTBEAT_TIMEOUT_MS = 90_000;
 export const DEFAULT_REVIEW_FOCUS = "code";
 export const DEFAULT_REVIEW_LEASE_TTL_SECONDS = 900;
 export const DEFAULT_REVIEW_MAX_ERROR_RETRIES = 2;
+export const WORKER_LOG_MAX_BATCH_SIZE = 50;
+export const WORKER_LOG_MAX_MESSAGE_LENGTH = 4_000;
+export const WORKER_LOG_MAX_DETAILS_JSON_LENGTH = 4_096;
+export const WORKER_LOG_RETENTION_PER_CLIENT = 500;
+export const WORKER_LOG_RETENTION_PER_PROJECT = 5_000;
+
+export const WorkerLogLevelSchema = z.enum(["info", "warn", "error"]);
+export type WorkerLogLevel = z.infer<typeof WorkerLogLevelSchema>;
+
+export const WorkerLogKindSchema = z.enum(["event", "log"]);
+export type WorkerLogKind = z.infer<typeof WorkerLogKindSchema>;
+
+export const WorkerLogStreamSchema = z.enum(["daemon", "stdout", "stderr"]);
+export type WorkerLogStream = z.infer<typeof WorkerLogStreamSchema>;
+
+export const WorkerLogInputSchema = z.object({
+  kind: WorkerLogKindSchema.default("log"),
+  level: WorkerLogLevelSchema.default("info"),
+  stream: WorkerLogStreamSchema.default("daemon"),
+  event: z.string().trim().min(1).max(80),
+  message: z.string().max(WORKER_LOG_MAX_MESSAGE_LENGTH),
+  workItemId: z.string().trim().min(1).max(120).nullable().optional(),
+  itemKey: z.string().trim().min(1).max(64).nullable().optional(),
+  runId: z.string().trim().min(1).max(120).nullable().optional(),
+  details: z.record(z.string(), z.unknown()).nullable().optional(),
+  timestamp: z.string().trim().min(1).max(64).optional(),
+});
+export type WorkerLogInput = z.infer<typeof WorkerLogInputSchema>;
+
+export const WorkerLogEntrySchema = z.object({
+  id: z.number().int().positive(),
+  projectId: z.string(),
+  clientId: z.string(),
+  clientName: z.string(),
+  actorId: z.string(),
+  kind: WorkerLogKindSchema,
+  level: WorkerLogLevelSchema,
+  stream: WorkerLogStreamSchema,
+  event: z.string(),
+  message: z.string(),
+  workItemId: z.string().nullable(),
+  itemKey: z.string().nullable(),
+  runId: z.string().nullable(),
+  details: z.record(z.string(), z.unknown()).nullable(),
+  timestamp: z.string(),
+});
+export type WorkerLogEntry = z.infer<typeof WorkerLogEntrySchema>;
+
+export const WorkerLogsResponseSchema = z.object({
+  projectId: z.string(),
+  entries: z.array(WorkerLogEntrySchema),
+  latestId: z.number().int().min(0),
+  hasMore: z.boolean(),
+});
+export type WorkerLogsResponse = z.infer<typeof WorkerLogsResponseSchema>;
+
+export const WorkerLogsAppendedEventSchema = z.object({
+  kind: z.literal("worker_logs_appended"),
+  projectId: z.string(),
+  clientId: z.string(),
+  clientName: z.string(),
+  entries: z.array(WorkerLogEntrySchema),
+  timestamp: z.string(),
+});
+export type WorkerLogsAppendedEvent = z.infer<typeof WorkerLogsAppendedEventSchema>;
+
+export const WorkerLogsQuerySchema = z.object({
+  clientId: z.string().trim().min(1).max(80).optional(),
+  workItemId: z.string().trim().min(1).max(120).optional(),
+  runId: z.string().trim().min(1).max(120).optional(),
+  kind: WorkerLogKindSchema.optional(),
+  level: WorkerLogLevelSchema.optional(),
+  stream: WorkerLogStreamSchema.optional(),
+  afterId: z.coerce.number().int().min(0).optional(),
+  beforeId: z.coerce.number().int().positive().optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+});
+export type WorkerLogsQuery = z.infer<typeof WorkerLogsQuerySchema>;
 
 export const WorkerClientRoleSchema = z.enum(["builder", "reviewer"]);
 export type WorkerClientRole = z.infer<typeof WorkerClientRoleSchema>;
@@ -50,6 +128,10 @@ export const WorkerClientRecordSchema = z.object({
   connectedAt: z.string(),
   lastHeartbeatAt: z.string(),
   disconnectedAt: z.string().nullable(),
+  lastEvent: z.string().nullable().optional(),
+  lastEventLevel: WorkerLogLevelSchema.nullable().optional(),
+  lastEventMessage: z.string().nullable().optional(),
+  lastEventAt: z.string().nullable().optional(),
 });
 export type WorkerClientRecord = z.infer<typeof WorkerClientRecordSchema>;
 
@@ -181,6 +263,10 @@ export const WorkerClientToServerMessageSchema = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("sync_ready"),
+  }),
+  z.object({
+    kind: z.literal("worker_logs"),
+    entries: z.array(WorkerLogInputSchema).min(1).max(WORKER_LOG_MAX_BATCH_SIZE),
   }),
 ]);
 export type WorkerClientToServerMessage = z.infer<typeof WorkerClientToServerMessageSchema>;
