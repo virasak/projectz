@@ -756,6 +756,7 @@ export function spawnAgentProcess(options: SpawnAgentProcessOptions): SpawnedAge
   const flushStdout = attachLineStream(child.stdout, (line) => {
     options.logger.info("agent_stdout", {
       runId: options.runId,
+      workItemId: options.ticket.workItemId,
       itemKey: options.ticket.itemKey,
       line,
     });
@@ -764,6 +765,7 @@ export function spawnAgentProcess(options: SpawnAgentProcessOptions): SpawnedAge
   const flushStderr = attachLineStream(child.stderr, (line) => {
     options.logger.warn("agent_stderr", {
       runId: options.runId,
+      workItemId: options.ticket.workItemId,
       itemKey: options.ticket.itemKey,
       line,
     });

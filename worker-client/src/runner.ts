@@ -16,7 +16,12 @@ import {
   type ResolvedProject,
 } from "./api-client";
 import type { WorkerClientConfig } from "./config";
-import { createConsoleWorkerLogger, type WorkerLogger } from "./logger";
+import {
+  createConsoleWorkerLogger,
+  createForwardingWorkerLogger,
+  WorkerLogForwarder,
+  type WorkerLogger,
+} from "./logger";
 import {
   buildDefaultBranchName,
   buildReviewerAgentPrompt,
@@ -149,6 +154,7 @@ export class WorkerClientRunner {
   ) => Promise<PreparedReviewWorktree>;
   private readonly spawnAgent: (options: SpawnAgentProcessOptions) => SpawnedAgentHandle;
   private readonly logger: WorkerLogger;
+  private readonly logForwarder: WorkerLogForwarder;
   private readonly stopGraceMs: number;
   private readonly cooldownMs: number;
   private readonly version: string;
@@ -188,7 +194,14 @@ export class WorkerClientRunner {
     this.prepareWorktree = deps.spawner?.prepareWorktree ?? prepareWorktreeIfConfigured;
     this.prepareReviewWorktreeFn = deps.spawner?.prepareReviewWorktree ?? prepareReviewWorktree;
     this.spawnAgent = deps.spawner?.spawnAgent ?? spawnAgentProcess;
-    this.logger = deps.logger ?? createConsoleWorkerLogger();
+    this.logForwarder = new WorkerLogForwarder({
+      canSend: () => this.wsClient?.isReady() ?? false,
+      sendBatch: (entries) => this.wsClient?.sendLogs(entries) ?? false,
+    });
+    const baseLogger = deps.logger ?? createConsoleWorkerLogger();
+    this.logger = createForwardingWorkerLogger(baseLogger, (entry) => {
+      this.logForwarder.enqueue(entry);
+    });
     this.stopGraceMs = deps.stopGraceMs ?? DEFAULT_STOP_GRACE_MS;
     this.cooldownMs = deps.cooldownMs ?? DEFAULT_COOLDOWN_MS;
     this.version = deps.version ?? "0.1.0";
@@ -310,8 +323,10 @@ export class WorkerClientRunner {
       await this.waitForActiveJobsWithGrace();
     }
 
+    this.logForwarder.flush();
     this.wsClient?.close(1000, reason);
     this.wsClient = null;
+    this.logForwarder.dispose();
     this.finishRun();
   }
 
@@ -405,6 +420,7 @@ export class WorkerClientRunner {
           readyCount: message.readyTickets.length,
           reviewCount: message.reviewTickets.length,
         });
+        this.logForwarder.flush();
         if (this.config.role === "reviewer") {
           this.replacePendingReviewQueue(message.reviewTickets);
         } else {
@@ -913,6 +929,14 @@ export class WorkerClientRunner {
     }
 
     this.sendStatusUpdate("busy");
+    this.logger.info("worker_review_job_started", {
+      clientId: this.config.clientId,
+      runId,
+      workItemId: ticket.workItemId,
+      itemKey: ticket.itemKey,
+      focus: ticket.focus,
+      reviewedSha: ticket.headSha,
+    });
     void this.executeReviewJob(project, ticket, reviewLeaseId, jobKey, activeState);
   }
 
@@ -969,11 +993,21 @@ export class WorkerClientRunner {
         activeState.job.pid = handle.pid;
         this.sendStatusUpdate();
       }
+      this.logger.info("worker_review_agent_spawned", {
+        clientId: this.config.clientId,
+        runId: activeState.job.runId,
+        workItemId: ticket.workItemId,
+        itemKey: ticket.itemKey,
+        focus: ticket.focus,
+        reviewedSha: prepared.reviewedSha,
+        pid: handle.pid,
+        runtime: this.config.runtime,
+      });
 
       const exit = await handle.completion;
       succeeded = exit.exitCode === 0 && !exit.error;
 
-      this.logger.info("worker_review_agent_exited", {
+      const exitFields = {
         clientId: this.config.clientId,
         runId: activeState.job.runId,
         workItemId: ticket.workItemId,
@@ -983,7 +1017,12 @@ export class WorkerClientRunner {
         exitCode: exit.exitCode,
         signal: exit.signal,
         error: exit.error,
-      });
+      };
+      if (succeeded) {
+        this.logger.info("worker_review_agent_exited", exitFields);
+      } else {
+        this.logger.error("worker_review_agent_exited", exitFields);
+      }
     } catch (error) {
       this.logger.error("worker_review_job_failed", {
         clientId: this.config.clientId,
@@ -1142,6 +1181,14 @@ export class WorkerClientRunner {
     }
 
     this.sendStatusUpdate("busy");
+    this.logger.info("worker_job_started", {
+      clientId: this.config.clientId,
+      runId,
+      workItemId: ticket.workItemId,
+      itemKey: ticket.itemKey,
+      branch,
+      fencingToken: claimResult?.fencingToken ?? null,
+    });
 
     void this.executeJob(project, ticket, claimResult, activeState);
   }
@@ -1186,11 +1233,20 @@ export class WorkerClientRunner {
         activeState.job.pid = handle.pid;
         this.sendStatusUpdate();
       }
+      this.logger.info("worker_agent_spawned", {
+        clientId: this.config.clientId,
+        runId: activeState.job.runId,
+        workItemId: ticket.workItemId,
+        itemKey: ticket.itemKey,
+        pid: handle.pid,
+        branch,
+        runtime: this.config.runtime,
+      });
 
       const exit = await handle.completion;
       succeeded = exit.exitCode === 0 && !exit.error;
 
-      this.logger.info("worker_agent_exited", {
+      const exitFields = {
         clientId: this.config.clientId,
         runId: activeState.job.runId,
         workItemId: ticket.workItemId,
@@ -1198,7 +1254,12 @@ export class WorkerClientRunner {
         exitCode: exit.exitCode,
         signal: exit.signal,
         error: exit.error,
-      });
+      };
+      if (succeeded) {
+        this.logger.info("worker_agent_exited", exitFields);
+      } else {
+        this.logger.error("worker_agent_exited", exitFields);
+      }
     } catch (error) {
       this.logger.error("worker_job_failed", {
         clientId: this.config.clientId,
