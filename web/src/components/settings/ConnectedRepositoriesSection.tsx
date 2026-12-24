@@ -126,7 +126,7 @@ export function ConnectedRepositoriesSection(props: ConnectedRepositoriesSection
 
   return (
     <section
-      class="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-5"
+      class="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-4 sm:p-5"
       aria-labelledby={repoSectionHeadingId}
     >
       <h2 id={repoSectionHeadingId} class="m-0 text-base font-semibold text-text-primary">
@@ -161,9 +161,9 @@ export function ConnectedRepositoriesSection(props: ConnectedRepositoriesSection
         <section
           tabindex={0}
           aria-labelledby={reposCaptionId}
-          class="overflow-x-auto rounded-lg border border-border-subtle"
+          class="responsive-table-wrap overflow-x-auto rounded-lg border border-border-subtle"
         >
-          <table class="w-full border-collapse text-left text-sm">
+          <table data-responsive-table="true" class="w-full border-collapse text-left text-sm">
             <caption
               id={reposCaptionId}
               class="border-b border-border-subtle bg-surface-muted/40 px-4 py-2.5 text-left text-xs font-semibold text-text-secondary"
@@ -212,16 +212,16 @@ export function ConnectedRepositoriesSection(props: ConnectedRepositoriesSection
                           {getProviderDisplayName(repo().provider, props.providers)}
                         </span>
                       </th>
-                      <td class="px-3.5 py-2.5 font-mono text-xs text-text-primary">
+                      <td data-label="Repository" class="px-3.5 py-2.5 font-mono text-xs text-text-primary">
                         {repo().owner}/{repo().repo}
                       </td>
-                      <td class="px-3.5 py-2.5 font-mono text-xs text-text-secondary">
+                      <td data-label="Default Branch" class="px-3.5 py-2.5 font-mono text-xs text-text-secondary">
                         {repo().defaultBranch}
                       </td>
-                      <td class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                      <td data-label="Installation ID" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
                         {repo().provider === "github" ? repo().installationId : "—"}
                       </td>
-                      <td class="px-3.5 py-2.5 whitespace-nowrap">
+                      <td data-label="Auto-Merge" class="px-3.5 py-2.5 whitespace-nowrap">
                         <Button
                           type="button"
                           size="sm"
@@ -234,7 +234,7 @@ export function ConnectedRepositoriesSection(props: ConnectedRepositoriesSection
                           {repo().autoMergeEnabled ? "Enabled" : "Disabled"}
                         </Button>
                       </td>
-                      <td class="px-3.5 py-2.5 whitespace-nowrap">
+                      <td data-label="Actions" data-stack="true" class="px-3.5 py-2.5 whitespace-nowrap">
                         <Show
                           when={confirmingRemove()}
                           fallback={

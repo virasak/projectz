@@ -8,13 +8,22 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import { hasAction, isActionEnabled } from "../../../src/domain/state-machine";
+import {
+  createSnapshotFromWorkItem,
+  getWorkItemCapabilities,
+  hasAction,
+  isActionEnabled,
+  isSpecComplete,
+  isTerminalWorkItemStatus,
+  WORK_ITEM_STATUS_META,
+} from "../../../src/domain/state-machine";
 import {
   formatPrLabel,
   formatProviderDisplayName,
   getTrustBoundaryMatches,
   type ProjectRepositoryRecord,
   type ReviewFinding,
+  type WorkItemStatus,
 } from "../api";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { createNowClock } from "../lib/clock";
@@ -43,6 +52,7 @@ import { Dialog, DialogClose } from "./ui/Dialog";
 import { Field, FieldLabel, TextInput } from "./ui/Field";
 import { AlertCircle, ExternalLink, Link2 } from "./ui/icons";
 import { SegmentedControl, type SegmentedOption } from "./ui/SegmentedControl";
+import { Select, type SelectOption } from "./ui/Select";
 import { toast } from "./ui/Toast";
 
 type SpecViewMode = "rendered" | "raw";
@@ -55,6 +65,7 @@ const SPEC_MODE_OPTIONS: readonly SegmentedOption<SpecViewMode>[] = [
 interface WorkItemDialogProps {
   workItemId: string | null;
   repositories?: readonly ProjectRepositoryRecord[];
+  canWriteTasks?: boolean;
   refreshNonce: number;
   onClose: () => void;
   onSelectWorkItem: (id: string) => void;
@@ -66,6 +77,9 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
   const [snapshot, send, actorRef] = useActor(workItemDialogMachine);
   const [specMode, setSpecMode] = createSignal<SpecViewMode>((): SpecViewMode =>
     props.workItemId === null ? "rendered" : "rendered"
+  );
+  const [pendingTerminalStatus, setPendingTerminalStatus] = createSignal<WorkItemStatus | null>(
+    null
   );
 
   const detail = () => snapshot.context.detail;
@@ -80,10 +94,12 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
   const actionBusy = () =>
     snapshot.matches("submittingGateDecision") ||
     snapshot.matches("resettingQuarantine") ||
-    snapshot.matches("resumingExternal");
+    snapshot.matches("resumingExternal") ||
+    snapshot.matches("updatingStatus");
 
   onSettled(() => {
     const subMutated = actorRef.on("MUTATED", (event) => {
+      setPendingTerminalStatus(null);
       void props.onMutated(event.message);
     });
     const subError = actorRef.on("NOTIFY_ERROR", (event) => {
@@ -98,6 +114,7 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
   createEffect(
     () => props.workItemId,
     (id) => {
+      setPendingTerminalStatus(null);
       send({ type: "OPEN", workItemId: id });
     }
   );
@@ -117,6 +134,81 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
   );
 
   const item = () => detail()?.workItem ?? null;
+
+  const statusCapabilities = createMemo(() => {
+    const currentDetail = detail();
+    if (!currentDetail) {
+      return null;
+    }
+    const currentItem = currentDetail.workItem;
+    const machineSnapshot = createSnapshotFromWorkItem({
+      workItemId: currentItem.id,
+      projectId: currentItem.projectId,
+      itemKey: currentItem.itemKey,
+      type: currentItem.type,
+      status: currentItem.status,
+      budget: currentItem.budget,
+      attemptsUsed: currentItem.attemptsUsed,
+      fixRoundsUsed: currentItem.fixRoundsUsed,
+      turnsUsed: currentItem.turnsUsed,
+      costUsdUsed: currentItem.costUsdUsed,
+      activeLeaseActorId: currentItem.activeLeaseActorId,
+      activeFencingToken: currentItem.activeFencingToken,
+      leaseExpiresAt: currentItem.leaseExpiresAt,
+      externalWait: currentItem.externalWait,
+      trustBoundaryGlobs: [...currentDetail.project.trustBoundaryGlobs],
+    });
+    return getWorkItemCapabilities(machineSnapshot, {
+      nowMs: nowMs(),
+      specComplete: isSpecComplete(currentItem),
+    });
+  });
+
+  const canMoveStatus = createMemo(() => {
+    if (props.canWriteTasks === false) {
+      return false;
+    }
+    const caps = statusCapabilities();
+    return Boolean(caps && !caps.hasActiveLease && caps.statusTargets.length > 0);
+  });
+
+  const statusOptions = createMemo<SelectOption[]>(() => {
+    const currentItem = item();
+    const caps = statusCapabilities();
+    if (!currentItem || !caps) {
+      return [];
+    }
+    const uniqueTargets = caps.statusTargets.filter((status) => status !== currentItem.status);
+    return [currentItem.status, ...uniqueTargets].map((status) => ({
+      value: status,
+      label: WORK_ITEM_STATUS_META[status].label,
+    }));
+  });
+
+  const handleStatusSelect = (nextValue: string) => {
+    const caps = statusCapabilities();
+    if (!caps || actionBusy()) {
+      return;
+    }
+    const target = caps.statusTargets.find((status) => status === nextValue);
+    if (!target) {
+      return;
+    }
+    if (isTerminalWorkItemStatus(target)) {
+      setPendingTerminalStatus(target);
+      return;
+    }
+    setPendingTerminalStatus(null);
+    send({ type: "CHANGE_STATUS", status: target });
+  };
+
+  const confirmTerminalStatus = () => {
+    const target = pendingTerminalStatus();
+    if (!target || actionBusy()) {
+      return;
+    }
+    send({ type: "CHANGE_STATUS", status: target });
+  };
 
   const handleCopyLink = async () => {
     const currentItem = item();
@@ -287,7 +379,7 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                         </div>
                         <div class="text-xs text-text-muted">
                           Check command:{" "}
-                          <code class="rounded bg-surface-muted px-1 py-0.5 font-mono text-text-primary">
+                          <code class="break-words rounded bg-surface-muted px-1 py-0.5 font-mono text-text-primary">
                             {wait().checkCommand}
                           </code>
                         </div>
@@ -307,6 +399,63 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                       </div>
                     </section>
                   )}
+                </Show>
+
+                <Show when={canMoveStatus()}>
+                  <section
+                    aria-label="Move status"
+                    class="flex flex-col gap-2.5 rounded-lg border border-border-subtle bg-canvas p-3.5"
+                  >
+                    <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
+                      Move Status
+                    </h2>
+                    <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
+                      <Select
+                        ariaLabel="Change work item status"
+                        class="w-full sm:w-56"
+                        value={it().status}
+                        options={statusOptions()}
+                        disabled={actionBusy()}
+                        onValueChange={handleStatusSelect}
+                      />
+                    </div>
+                    <Show when={pendingTerminalStatus()}>
+                      {(pending) => (
+                        <div
+                          class="flex flex-col gap-2.5 rounded-md border border-status-approval-fg/30 bg-status-approval-bg/30 p-3 sm:flex-row sm:items-center sm:justify-between"
+                          role="alert"
+                        >
+                          <p class="m-0 text-xs text-text-primary">
+                            Move to <strong>{WORK_ITEM_STATUS_META[pending()].label}</strong>?
+                            Terminal states cannot be reverted.
+                          </p>
+                          <div class="flex flex-wrap items-center gap-2">
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={actionBusy()}
+                              onClick={() => setPendingTerminalStatus(null)}
+                            >
+                              Cancel
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={
+                                WORK_ITEM_STATUS_META[pending()].tone === "danger"
+                                  ? "danger"
+                                  : "approve"
+                              }
+                              disabled={actionBusy()}
+                              onClick={confirmTerminalStatus}
+                            >
+                              {actionBusy() ? "Updating…" : "Confirm"}
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+                    </Show>
+                  </section>
                 </Show>
 
                 <section class="flex flex-col gap-2">
@@ -463,7 +612,7 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                         >
                           {formatProviderDisplayName(repo().provider)}
                         </span>
-                        <span class="font-mono text-text-primary">
+                        <span class="min-w-0 break-all font-mono text-text-primary">
                           {repo().owner}/{repo().repo}
                         </span>
                         <span class={cx(PILL_NEUTRAL, "font-mono")}>{repo().defaultBranch}</span>
@@ -518,7 +667,9 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                                 >
                                   CI: {pr.ciStatus}
                                 </span>
-                                <span class={cx(PILL_NEUTRAL, "font-mono")}>{pr.branchName}</span>
+                                <span class={cx(PILL_NEUTRAL, "max-w-full break-all font-mono")}>
+                                  {pr.branchName}
+                                </span>
                                 <span class={cx(PILL_NEUTRAL, "font-mono")}>
                                   {pr.headSha.slice(0, 8)}
                                 </span>
@@ -583,7 +734,12 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                                             </span>
                                           </Show>
                                           <Show when={finding.filePath}>
-                                            <span class={cx(PILL_BOUNDARY, "font-mono")}>
+                                            <span
+                                              class={cx(
+                                                PILL_BOUNDARY,
+                                                "max-w-full break-all font-mono"
+                                              )}
+                                            >
                                               {finding.filePath}
                                               {finding.lineNumber !== null
                                                 ? `:${finding.lineNumber}`
@@ -627,7 +783,7 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                                 </span>
                               </Show>
                               <Show when={finding.filePath}>
-                                <span class={cx(PILL_BOUNDARY, "font-mono")}>
+                                <span class={cx(PILL_BOUNDARY, "max-w-full break-all font-mono")}>
                                   {finding.filePath}
                                   {finding.lineNumber !== null ? `:${finding.lineNumber}` : ""}
                                 </span>
@@ -718,7 +874,9 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                                   +{cp.turnsUsedDelta} turns · +${cp.costUsdDelta.toFixed(2)}
                                 </span>
                                 <Show when={cp.gitBranch}>
-                                  <span class={cx(PILL_NEUTRAL, "font-mono")}>{cp.gitBranch}</span>
+                                  <span class={cx(PILL_NEUTRAL, "max-w-full break-all font-mono")}>
+                                    {cp.gitBranch}
+                                  </span>
                                 </Show>
                                 <Show when={cp.gitHeadSha}>
                                   {(sha) => (
@@ -741,7 +899,7 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                                       <li>
                                         <span
                                           class={cx(
-                                            "font-mono",
+                                            "max-w-full break-all font-mono",
                                             boundarySet.has(file.replace(/^\.\//, ""))
                                               ? PILL_BOUNDARY
                                               : PILL_NEUTRAL

@@ -39,6 +39,7 @@ import {
 } from "../web/src/components/TokenRevealDialog";
 import { WorkerLogsPanel } from "../web/src/components/WorkerLogsPanel";
 import { WorkItemDialog } from "../web/src/components/WorkItemDialog";
+import { KANBAN_COLUMNS } from "../web/src/lib/boardDnd";
 import { createNowClock } from "../web/src/lib/clock";
 import { createKeyedStore } from "../web/src/lib/stores";
 import { AdminTokensView } from "../web/src/views/AdminTokensView";
@@ -1147,6 +1148,92 @@ describe("BoardView", () => {
       readonlyHost.querySelector('[data-item-key="CORE-3"]')?.getAttribute("data-draggable")
     ).toBe("false");
   });
+
+  it("renders mobile column jump strip for all columns, ignores touch pointer drags, and renders responsive list table markers", () => {
+    const project = makeProject();
+    const items: WorkItemRecord[] = [
+      makeWorkItem({ id: "wi-1", itemKey: "CORE-1", status: "ready", title: "Ready task" }),
+      makeWorkItem({ id: "wi-2", itemKey: "CORE-2", status: "in_review", title: "Review task" }),
+      makeWorkItem({ id: "wi-3", itemKey: "CORE-3", status: "done", title: "Done task" }),
+    ];
+    const board: ProjectBoard = {
+      project,
+      countsByStatus: makeCountsByStatus({ ready: 1, in_review: 1, done: 1 }),
+      items,
+    };
+
+    const boardHost = mountSolid(() => (
+      <BoardView
+        board={board}
+        viewMode="board"
+        onViewModeChange={vi.fn()}
+        canWriteTasks={true}
+        onSelectWorkItem={vi.fn()}
+        onOpenNewItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    const strip = boardHost.querySelector(
+      'nav[data-mobile-column-strip="true"][aria-label="Board columns"]'
+    );
+    expect(strip).not.toBeNull();
+    const stripButtons = Array.from(strip?.querySelectorAll("button") ?? []);
+    expect(stripButtons).toHaveLength(KANBAN_COLUMNS.length);
+
+    const expectedCounts = KANBAN_COLUMNS.map(
+      (col) => items.filter((item) => col.statuses.includes(item.status)).length
+    );
+    stripButtons.forEach((btn, idx) => {
+      const col = KANBAN_COLUMNS[idx];
+      expect(btn.textContent).toContain(col?.title ?? "");
+      expect(btn.textContent).toContain(String(expectedCounts[idx]));
+    });
+
+    const card = boardHost.querySelector(
+      '[data-item-key="CORE-1"][data-draggable="true"]'
+    ) as HTMLElement | null;
+    expect(card).not.toBeNull();
+
+    const makeTouchPointerEvent = (type: string, x: number, y: number): Event => {
+      const ev = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, "pointerType", { value: "touch" });
+      Object.defineProperty(ev, "pointerId", { value: 1 });
+      Object.defineProperty(ev, "button", { value: 0 });
+      Object.defineProperty(ev, "clientX", { value: x });
+      Object.defineProperty(ev, "clientY", { value: y });
+      return ev;
+    };
+
+    card?.dispatchEvent(makeTouchPointerEvent("pointerdown", 10, 10));
+    window.dispatchEvent(makeTouchPointerEvent("pointermove", 50, 10));
+    flush();
+    expect(card?.getAttribute("data-dragging")).toBe("false");
+
+    const listHost = mountSolid(() => (
+      <BoardView
+        board={board}
+        viewMode="list"
+        onViewModeChange={vi.fn()}
+        canWriteTasks={true}
+        onSelectWorkItem={vi.fn()}
+        onOpenNewItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    const mobileSortSelect = listHost.querySelector('[aria-label="Sort work items by"]');
+    expect(mobileSortSelect).not.toBeNull();
+    expect(mobileSortSelect?.closest(".sm\\:hidden")).not.toBeNull();
+
+    const table = listHost.querySelector('table[data-responsive-table="true"]');
+    expect(table).not.toBeNull();
+    const bodyCells = Array.from(table?.querySelectorAll("tbody td") ?? []);
+    expect(bodyCells.length).toBeGreaterThan(0);
+    for (const cell of bodyCells) {
+      expect(cell.getAttribute("data-label")).toBeTruthy();
+    }
+  });
 });
 
 describe("AdminTokensView", () => {
@@ -2166,6 +2253,132 @@ describe("View state management", () => {
       document.body.querySelector('[aria-label="Specification view mode"]')
     ).toBeNull();
   });
+
+  it("WorkItemDialog exposes state-machine status selector, confirms terminal transitions before PATCH, and hides when read-only", async () => {
+    const readyItem = makeWorkItem({
+      id: "wi-1",
+      itemKey: "CORE-1",
+      title: "Ready item",
+      status: "ready",
+    });
+    const canceledItem = { ...readyItem, status: "canceled" as const };
+    let currentDetail = makeWorkItemDetail(readyItem);
+
+    const fetchMock = vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/api/v1/work-items/wi-1") && method === "PATCH") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { status?: WorkItemStatus };
+        if (body.status === "canceled") {
+          currentDetail = makeWorkItemDetail(canceledItem);
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              workItem: currentDetail.workItem,
+              permalink: "http://localhost/tickets/CORE-1",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify(currentDetail), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const onMutated = vi.fn();
+    mountSolid(() => (
+      <WorkItemDialog
+        workItemId="wi-1"
+        refreshNonce={0}
+        canWriteTasks={true}
+        onClose={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+        onMutated={onMutated}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(
+        document.body.querySelector('[aria-label="Change work item status"]')
+      ).not.toBeNull();
+    });
+
+    const moveSection = document.body.querySelector('section[aria-label="Move status"]');
+    expect(moveSection?.textContent).toContain("Move Status");
+
+    const trigger = document.body.querySelector(
+      '[aria-label="Change work item status"]'
+    ) as HTMLButtonElement;
+    trigger.click();
+    flush();
+
+    const canceledOption = await vi.waitFor(() => {
+      const option = Array.from(document.body.querySelectorAll('[role="option"]')).find((el) =>
+        (el.textContent ?? "").includes("Canceled")
+      ) as HTMLElement | undefined;
+      expect(option).toBeDefined();
+      return option;
+    });
+
+    canceledOption?.click();
+    flush();
+
+    await vi.waitFor(() => {
+      const alert = moveSection?.querySelector('[role="alert"]');
+      expect(alert?.textContent).toContain("Move to Canceled?");
+    });
+
+    const patchCallsBeforeConfirm = fetchMock.mock.calls.filter(
+      ([input, init]) =>
+        String(input).endsWith("/api/v1/work-items/wi-1") &&
+        ((init as RequestInit | undefined)?.method ?? "GET").toUpperCase() === "PATCH"
+    );
+    expect(patchCallsBeforeConfirm).toHaveLength(0);
+
+    const confirmBtn = findButtonByText(moveSection as HTMLElement, "Confirm");
+    expect(confirmBtn).toBeDefined();
+    confirmBtn?.click();
+
+    await vi.waitFor(() => {
+      const patchCalls = fetchMock.mock.calls.filter(
+        ([input, init]) =>
+          String(input).endsWith("/api/v1/work-items/wi-1") &&
+          ((init as RequestInit | undefined)?.method ?? "GET").toUpperCase() === "PATCH"
+      );
+      expect(patchCalls).toHaveLength(1);
+      const body = JSON.parse(String((patchCalls[0]?.[1] as RequestInit | undefined)?.body ?? "{}"));
+      expect(body).toEqual({ status: "canceled" });
+    });
+
+    await vi.waitFor(() => {
+      expect(onMutated).toHaveBeenCalledWith("Moved CORE-1 to Canceled");
+    });
+
+    cleanupAll();
+    currentDetail = makeWorkItemDetail(readyItem);
+    mountSolid(() => (
+      <WorkItemDialog
+        workItemId="wi-1"
+        refreshNonce={0}
+        canWriteTasks={false}
+        onClose={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("Ready item");
+    });
+    expect(document.body.querySelector('section[aria-label="Move status"]')).toBeNull();
+    expect(document.body.querySelector('[aria-label="Change work item status"]')).toBeNull();
+  });
 });
 
 interface MockMediaQueryController {
@@ -2976,6 +3189,140 @@ describe("App collapsible project sidebar", () => {
     await vi.waitFor(() => {
       expect(window.location.pathname).toBe("/");
       expect(window.location.search).toContain("tab=telemetry");
+    });
+  });
+});
+
+describe("App mobile PWA UX", () => {
+  let themeMeta: HTMLMetaElement | null = null;
+
+  afterEach(() => {
+    window.history.replaceState(null, "", "/");
+    delete document.documentElement.dataset.theme;
+    themeMeta?.remove();
+    themeMeta = null;
+  });
+
+  it("renders MobileBottomNav with badge count on mobile, switches tabs, sets inert while drawer open, and omits on desktop", async () => {
+    stubMemoryLocalStorage();
+    stubMatchMedia(false);
+    stubWorkspaceApi({ pendingGateCount: 2, quarantinedCount: 1 });
+    window.history.replaceState(null, "", "/?project=CORE&tab=board");
+
+    const host = mountSolid(() => <App />);
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("CORE-1");
+    });
+
+    const bottomNav = host.querySelector(
+      'nav[data-mobile-bottom-nav="true"][aria-label="Mobile navigation"]'
+    ) as HTMLElement | null;
+    expect(bottomNav).not.toBeNull();
+
+    const navButtons = Array.from(bottomNav?.querySelectorAll("button") ?? []);
+    expect(navButtons).toHaveLength(5);
+    expect(navButtons.map((btn) => btn.lastElementChild?.textContent?.trim())).toEqual([
+      "Board",
+      "DAG",
+      "Inbox",
+      "Stats",
+      "Settings",
+    ]);
+    expect(navButtons[0]?.getAttribute("aria-current")).toBe("page");
+    expect(navButtons[2]?.textContent).toContain("3");
+    expect(navButtons[2]?.getAttribute("aria-label")).toBe("Approval Inbox (3 pending)");
+
+    navButtons[3]?.click();
+    flush();
+    await vi.waitFor(() => {
+      expect(navButtons[3]?.getAttribute("aria-current")).toBe("page");
+      expect(navButtons[0]?.getAttribute("aria-current")).toBeNull();
+      expect(window.location.search).toContain("tab=telemetry");
+    });
+
+    const toggleButton = host.querySelector(
+      'header button[aria-label="Show navigation sidebar"]'
+    ) as HTMLButtonElement | null;
+    expect(bottomNav?.hasAttribute("inert")).toBe(false);
+
+    toggleButton?.click();
+    flush();
+    expect(bottomNav?.hasAttribute("inert")).toBe(true);
+
+    const backdrop = host.querySelector('[data-sidebar-backdrop="true"]') as HTMLElement | null;
+    backdrop?.click();
+    flush();
+    expect(bottomNav?.hasAttribute("inert")).toBe(false);
+
+    cleanupAll();
+    stubMatchMedia(true);
+    const desktopHost = mountSolid(() => <App />);
+    await vi.waitFor(() => {
+      expect(desktopHost.textContent).toContain("CORE-1");
+    });
+    expect(desktopHost.querySelector('nav[data-mobile-bottom-nav="true"]')).toBeNull();
+  });
+
+  it("syncs meta[name='theme-color'] when switching between Dark, Light, and System", async () => {
+    themeMeta = document.createElement("meta");
+    themeMeta.setAttribute("name", "theme-color");
+    themeMeta.setAttribute("content", "#ffffff");
+    document.head.appendChild(themeMeta);
+
+    stubMemoryLocalStorage();
+    stubMatchMedia(true);
+    stubWorkspaceApi();
+    window.history.replaceState(null, "", "/?project=CORE&tab=board");
+
+    const host = mountSolid(() => <App />);
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("CORE-1");
+    });
+
+    const themeControl = host.querySelector(
+      'aside [data-sidebar-footer="true"] [aria-label="Color theme"]'
+    ) as HTMLElement | null;
+    expect(themeControl).not.toBeNull();
+    const radios = Array.from(themeControl?.querySelectorAll('[role="radio"]') ?? []) as HTMLElement[];
+    expect(radios.map((el) => el.textContent?.trim())).toEqual(["System", "Light", "Dark"]);
+
+    radios[2]?.click();
+    flush();
+    expect(themeMeta.getAttribute("content")).toBe("#111114");
+
+    radios[1]?.click();
+    flush();
+    expect(themeMeta.getAttribute("content")).toBe("#ffffff");
+
+    radios[0]?.click();
+    flush();
+    expect(themeMeta.getAttribute("content")).toBe("#111114");
+  });
+
+  it("renders offline banner when navigator.onLine is false and clears it on online recovery", async () => {
+    let online = false;
+    vi.spyOn(navigator, "onLine", "get").mockImplementation(() => online);
+
+    stubMemoryLocalStorage();
+    stubMatchMedia(false);
+    stubWorkspaceApi();
+    window.history.replaceState(null, "", "/?project=CORE&tab=board");
+
+    const host = mountSolid(() => <App />);
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("CORE-1");
+    });
+
+    expect(host.querySelector('[data-offline-banner="true"]')).not.toBeNull();
+    expect(host.querySelector('header [data-state="offline"]')).not.toBeNull();
+
+    online = true;
+    window.dispatchEvent(new Event("online"));
+    flush();
+
+    await vi.waitFor(() => {
+      expect(host.querySelector('[data-offline-banner="true"]')).toBeNull();
     });
   });
 });

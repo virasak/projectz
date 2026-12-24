@@ -344,6 +344,59 @@
     scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
   }
 
+  html {
+    scroll-padding-top: calc(4rem + env(safe-area-inset-top, 0px));
+  }
+
+  @media (max-width: 1023px) {
+    html {
+      scroll-padding-bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
+    }
+  }
+
+  body {
+    overflow-wrap: break-word;
+  }
+
+  :where(a, code) {
+    overflow-wrap: anywhere;
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
+  p,
+  li {
+    text-wrap: pretty;
+  }
+
+  button,
+  a,
+  [role="tab"],
+  [role="button"],
+  [role="radio"] {
+    touch-action: manipulation;
+  }
+
+  dialog:modal {
+    overscroll-behavior: contain;
+  }
+
+  dialog::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+
+  @media (display-mode: standalone) {
+    html,
+    body {
+      overscroll-behavior-y: contain;
+    }
+  }
+
   :focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 2px;
@@ -353,6 +406,101 @@
   [role="button"]:not([aria-disabled="true"]),
   a[href] {
     cursor: pointer;
+  }
+}
+
+@layer components {
+  .responsive-table-wrap {
+    container-type: inline-size;
+  }
+
+  @container (width < 640px) {
+    .responsive-table-wrap [data-responsive-table="true"],
+    .responsive-table-wrap [data-responsive-table="true"] caption,
+    .responsive-table-wrap [data-responsive-table="true"] tbody,
+    .responsive-table-wrap [data-responsive-table="true"] tr,
+    .responsive-table-wrap [data-responsive-table="true"] th,
+    .responsive-table-wrap [data-responsive-table="true"] td {
+      display: block;
+    }
+
+    .responsive-table-wrap [data-responsive-table="true"] thead {
+      display: none;
+    }
+
+    .responsive-table-wrap [data-responsive-table="true"] tbody {
+      display: flex;
+      flex-direction: column;
+      gap: 0.625rem;
+      padding: 0.625rem;
+    }
+
+    .responsive-table-wrap [data-responsive-table="true"] tbody tr {
+      border: 1px solid var(--border-subtle);
+      border-radius: 0.5rem;
+      background: var(--bg-surface);
+      overflow: hidden;
+    }
+
+    .responsive-table-wrap [data-responsive-table="true"] tbody th[scope="row"] {
+      padding: 0.625rem 0.75rem;
+      background: color-mix(in srgb, var(--bg-surface-muted) 65%, transparent);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .responsive-table-wrap [data-responsive-table="true"] tbody td[data-label] {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.45rem 0.75rem;
+      border-bottom: 1px solid color-mix(in srgb, var(--border-subtle) 65%, transparent);
+    }
+
+    .responsive-table-wrap [data-responsive-table="true"] tbody td[data-label]:last-child {
+      border-bottom: 0;
+    }
+
+    .responsive-table-wrap [data-responsive-table="true"] tbody td[data-label]::before {
+      content: attr(data-label);
+      flex: 0 0 auto;
+      font-size: 0.7rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+      padding-top: 0.1rem;
+    }
+
+    .responsive-table-wrap [data-responsive-table="true"] tbody td[data-label] > * {
+      min-width: 0;
+    }
+
+    .responsive-table-wrap [data-responsive-table="true"] tbody td[data-stack="true"] {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 0.25rem;
+    }
+
+    .responsive-table-wrap [data-responsive-table="true"] tbody td[colspan] {
+      display: block;
+      text-align: center;
+      border-bottom: 0;
+    }
+
+    .responsive-table-wrap [data-responsive-table="true"] tbody td[colspan]::before {
+      content: none;
+    }
+  }
+}
+
+@layer utilities {
+  .scrollbar-none {
+    scrollbar-width: none;
+  }
+
+  .scrollbar-none::-webkit-scrollbar {
+    display: none;
   }
 }
 
@@ -382,6 +530,17 @@
   [role="combobox"],
   a[data-touch-target="true"] {
     min-block-size: 44px;
+  }
+
+  [data-icon-button="true"] {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]),
+  textarea,
+  select {
+    font-size: 1rem;
   }
 }
 

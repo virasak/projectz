@@ -12,6 +12,7 @@ import { combineClass } from "./classes";
 export interface TabNavItem<T extends string> {
   readonly value: T;
   readonly label: JSX.Element;
+  readonly shortLabel?: string;
   readonly icon?: () => JSX.Element;
   readonly badgeCount?: number | (() => number);
 }

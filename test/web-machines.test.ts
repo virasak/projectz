@@ -511,6 +511,64 @@ describe("workspaceMachine", () => {
     expect(actor.getSnapshot().context.reconnectAttempt).toBe(0);
   });
 
+  it("handles RESUME_SYNC during exponential backoff by reconnecting immediately, resetting attempt, and reloading project data", async () => {
+    vi.useFakeTimers();
+
+    const proj1 = makeProject({ id: "proj-1" });
+    const loadProjectData = vi.fn(
+      async (): Promise<ProjectDataOutput> => makeProjectData(proj1, [makeWorkItem()])
+    );
+
+    const machine = workspaceMachine.provide({
+      actors: {
+        bootWorkspace: createAsyncLogic({
+          run: async (): Promise<BootWorkspaceOutput> => ({
+            devMode: false,
+            actor: makeActorUser(),
+            projects: [proj1],
+          }),
+        }),
+        loadProjectData: createAsyncLogic({ run: loadProjectData }),
+        seedDemoProject: createAsyncLogic({
+          run: async (): Promise<SeedDemoOutput> => ({
+            seedRes: { ok: true, seeded: false, projectId: proj1.id },
+            projects: [proj1],
+          }),
+        }),
+        projectSocket: createCallbackLogic(() => () => {}),
+      },
+    });
+
+    const actor = createActor(machine).start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(actor.getSnapshot().matches({ workspace: { ready: "idle" } })).toBe(true);
+    expect(loadProjectData).toHaveBeenCalledTimes(1);
+
+    actor.send({ type: "SOCKET_CLOSED" });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(actor.getSnapshot().matches({ socket: { session: "connecting" } })).toBe(true);
+
+    actor.send({ type: "SOCKET_CLOSED" });
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(actor.getSnapshot().matches({ socket: { session: "connecting" } })).toBe(true);
+
+    actor.send({ type: "SOCKET_CLOSED" });
+    const backoffSnap = actor.getSnapshot();
+    expect(backoffSnap.matches({ socket: "reconnecting" })).toBe(true);
+    expect(backoffSnap.context.reconnectAttempt).toBe(3);
+
+    actor.send({ type: "RESUME_SYNC" });
+    const immediateSnap = actor.getSnapshot();
+    expect(immediateSnap.matches({ socket: { session: "connecting" } })).toBe(true);
+    expect(immediateSnap.context.reconnectAttempt).toBe(0);
+    expect(immediateSnap.matches({ workspace: { ready: "loadingProject" } })).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(loadProjectData).toHaveBeenCalledTimes(2);
+    expect(actor.getSnapshot().matches({ workspace: { ready: "idle" } })).toBe(true);
+  });
+
   it("handles SEED_DEMO by updating projects, selecting the seeded project, emitting NOTIFY, and reloading data", async () => {
     const seededProject = makeProject({ id: "proj-core", key: "CORE", name: "Seeded Core" });
     const seededItem = makeWorkItem({ id: "wi-seeded", projectId: seededProject.id });
@@ -990,6 +1048,9 @@ describe("workItemDialogMachine", () => {
   function setupDialogTest(options?: {
     initialDetail?: WorkItemDetail;
     reloadedDetail?: WorkItemDetail;
+    changeStatusImpl?: (arg: {
+      input: { workItemId: string; status: WorkItemStatus };
+    }) => Promise<{ status: WorkItemStatus }>;
   }) {
     let fetchCount = 0;
     const initialDetail = options?.initialDetail ?? makeWorkItemDetail();
@@ -1014,6 +1075,14 @@ describe("workItemDialogMachine", () => {
     const resumeExternal = vi.fn(
       async (_arg: { input: { workItemId: string } }): Promise<unknown> => ({ ok: true })
     );
+    const changeStatus = vi.fn(
+      options?.changeStatusImpl ??
+        (async ({
+          input,
+        }: {
+          input: { workItemId: string; status: WorkItemStatus };
+        }): Promise<{ status: WorkItemStatus }> => ({ status: input.status }))
+    );
 
     const machine = workItemDialogMachine.provide({
       actors: {
@@ -1021,12 +1090,14 @@ describe("workItemDialogMachine", () => {
         decideGate: createAsyncLogic({ run: decideGate }),
         resetQuarantine: createAsyncLogic({ run: resetQuarantine }),
         resumeExternal: createAsyncLogic({ run: resumeExternal }),
+        changeStatus: createAsyncLogic({ run: changeStatus }),
       },
     });
 
     const emitted: WorkItemDialogEmittedEvent[] = [];
     const actor = createActor(machine);
     actor.on("MUTATED", (event) => emitted.push(event));
+    actor.on("NOTIFY_ERROR", (event) => emitted.push(event));
     actor.start();
 
     return {
@@ -1036,6 +1107,7 @@ describe("workItemDialogMachine", () => {
       decideGate,
       resetQuarantine,
       resumeExternal,
+      changeStatus,
       getFetchCount: () => fetchCount,
     };
   }
@@ -1151,6 +1223,63 @@ describe("workItemDialogMachine", () => {
     expect(emitted).toContainEqual({
       type: "MUTATED",
       message: "Resumed CORE-1 to ready",
+    });
+  });
+
+  it("handles CHANGE_STATUS by invoking mutation, emitting MUTATED with target status label, and reloading detail", async () => {
+    const reloadedDetail = makeWorkItemDetail({
+      workItem: makeWorkItem({ id: "wi-1", itemKey: "CORE-1", status: "blocked" }),
+    });
+    const { actor, emitted, changeStatus, getFetchCount } = setupDialogTest({ reloadedDetail });
+
+    actor.send({ type: "OPEN", workItemId: "wi-1" });
+    await waitFor(actor, (s) => s.matches("ready"));
+
+    const statesSeen: string[] = [];
+    const sub = actor.subscribe((s) => {
+      statesSeen.push(String(s.value));
+    });
+
+    actor.send({ type: "CHANGE_STATUS", status: "blocked" });
+    const snap = await waitFor(actor, (s) => s.matches("ready") && getFetchCount() === 2);
+    sub.unsubscribe();
+
+    expect(changeStatus).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: { workItemId: "wi-1", status: "blocked" },
+      }),
+      expect.anything()
+    );
+    expect(statesSeen).toContain("updatingStatus");
+    expect(statesSeen).toContain("loading");
+    expect(snap.context.detail).toEqual(reloadedDetail);
+    expect(emitted).toContainEqual({
+      type: "MUTATED",
+      message: "Moved CORE-1 to Blocked",
+    });
+  });
+
+  it("handles CHANGE_STATUS errors by emitting NOTIFY_ERROR and returning to ready", async () => {
+    const { actor, emitted, changeStatus, getFetchCount } = setupDialogTest({
+      changeStatusImpl: async () => {
+        throw new Error("Transition rejected by server");
+      },
+    });
+
+    actor.send({ type: "OPEN", workItemId: "wi-1" });
+    await waitFor(actor, (s) => s.matches("ready"));
+
+    actor.send({ type: "CHANGE_STATUS", status: "canceled" });
+    await waitFor(actor, (s) => s.matches("updatingStatus"));
+    const snap = await waitFor(actor, (s) => s.matches("ready"));
+
+    expect(changeStatus).toHaveBeenCalledTimes(1);
+    expect(getFetchCount()).toBe(1);
+    expect(snap.context.error).toBe("Transition rejected by server");
+    expect(emitted).toContainEqual({
+      type: "NOTIFY_ERROR",
+      title: "Status update failed",
+      description: "Transition rejected by server",
     });
   });
 

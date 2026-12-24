@@ -88,11 +88,89 @@ export interface ProjectSidebarProps<T extends string> {
 
 export function ProjectSidebar<T extends string>(props: ProjectSidebarProps<T>) {
   let closeButtonRef: HTMLButtonElement | undefined;
+  let touchStartX = 0;
+  let touchStartY = 0;
+  let touchStartTime = 0;
+  let trackingTouch = false;
+  let lockedAxis: "horizontal" | "vertical" | null = null;
+  const [swipeOffset, setSwipeOffset] = createSignal<number>(0);
+  const [isSwiping, setIsSwiping] = createSignal<boolean>(false);
 
   const isMobileDrawerOpen = () => !props.isDesktop && props.open;
 
+  const resetSwipeState = () => {
+    trackingTouch = false;
+    lockedAxis = null;
+    setSwipeOffset(0);
+    setIsSwiping(false);
+  };
+
+  const handleTouchStart = (event: TouchEvent) => {
+    if (!isMobileDrawerOpen() || event.touches.length !== 1) {
+      return;
+    }
+    const touch = event.touches[0];
+    if (!touch) {
+      return;
+    }
+    touchStartX = touch.clientX;
+    touchStartY = touch.clientY;
+    touchStartTime = Date.now();
+    trackingTouch = true;
+    lockedAxis = null;
+  };
+
+  const handleTouchMove = (event: TouchEvent) => {
+    if (!trackingTouch || !isMobileDrawerOpen() || event.touches.length !== 1) {
+      return;
+    }
+    const touch = event.touches[0];
+    if (!touch) {
+      return;
+    }
+    const dx = touch.clientX - touchStartX;
+    const dy = touch.clientY - touchStartY;
+
+    if (lockedAxis === null) {
+      if (Math.abs(dx) <= 6 && Math.abs(dy) <= 6) {
+        return;
+      }
+      if (dx < 0 && Math.abs(dx) > Math.abs(dy)) {
+        lockedAxis = "horizontal";
+        setIsSwiping(true);
+      } else {
+        lockedAxis = "vertical";
+        trackingTouch = false;
+        return;
+      }
+    }
+
+    if (lockedAxis === "horizontal") {
+      setSwipeOffset(Math.max(-280, Math.min(0, dx)));
+    }
+  };
+
+  const handleTouchEnd = () => {
+    if (!trackingTouch && !isSwiping()) {
+      return;
+    }
+    const offset = swipeOffset();
+    const elapsed = Math.max(1, Date.now() - touchStartTime);
+    const velocity = Math.abs(offset) / elapsed;
+    const shouldDismiss = isSwiping() && (offset < -72 || (offset < -36 && velocity > 0.4));
+    resetSwipeState();
+    if (shouldDismiss) {
+      props.onCloseMobile({ restoreFocus: true });
+    }
+  };
+
+  const handleTouchCancel = () => {
+    resetSwipeState();
+  };
+
   createEffect(isMobileDrawerOpen, (drawerOpen) => {
     if (!drawerOpen) {
+      resetSwipeState();
       return;
     }
 
@@ -131,6 +209,15 @@ export function ProjectSidebar<T extends string>(props: ProjectSidebarProps<T>) 
         aria-label="Project navigation"
         aria-hidden={!props.open ? "true" : undefined}
         inert={!props.open || undefined}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchCancel}
+        style={
+          !props.isDesktop && isSwiping()
+            ? { transform: `translateX(${swipeOffset()}px)` }
+            : undefined
+        }
         class={cx(
           "bg-surface text-text-primary",
           props.isDesktop
@@ -141,7 +228,8 @@ export function ProjectSidebar<T extends string>(props: ProjectSidebarProps<T>) 
                   : "w-0 max-h-0 border-r-0 invisible pointer-events-none overflow-hidden"
               )
             : cx(
-                "fixed inset-y-0 left-0 z-70 w-64 max-w-[85vw] border-r border-border-subtle shadow-2xl transition-transform duration-200 ease-out",
+                "fixed inset-y-0 left-0 z-70 w-64 max-w-[85vw] border-r border-border-subtle shadow-2xl",
+                isSwiping() ? "transition-none" : "transition-transform duration-200 ease-out",
                 props.open
                   ? "translate-x-0 visible"
                   : "-translate-x-full invisible pointer-events-none"
@@ -191,7 +279,7 @@ export function ProjectSidebar<T extends string>(props: ProjectSidebarProps<T>) 
             role="dialog"
             aria-modal="true"
             aria-label="Project navigation"
-            class="flex h-dvh w-full flex-col gap-3 overflow-y-auto overscroll-contain p-3"
+            class="flex h-dvh w-full flex-col gap-3 overflow-y-auto overscroll-contain pt-[max(0.75rem,env(safe-area-inset-top,0px))] pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] pl-[max(0.75rem,env(safe-area-inset-left,0px))] pr-3"
           >
             <div class="flex items-center justify-between gap-2 border-b border-border-subtle pb-2.5">
               <span class="truncate text-xs font-semibold uppercase tracking-wider text-text-muted">
@@ -203,6 +291,7 @@ export function ProjectSidebar<T extends string>(props: ProjectSidebarProps<T>) 
                 }}
                 variant="ghost"
                 size="sm"
+                data-icon-button="true"
                 class="h-8 w-8 px-0"
                 aria-label="Close navigation sidebar"
                 onClick={() => props.onCloseMobile({ restoreFocus: true })}

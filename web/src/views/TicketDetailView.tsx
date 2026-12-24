@@ -569,7 +569,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
           const packet = () => d().packet;
           return (
             <div class="flex flex-col gap-5">
-              <header class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-5 shadow-2xs">
+              <header class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4 shadow-2xs sm:p-5">
                 <div class="flex flex-wrap items-center justify-between gap-3">
                   <div class="flex flex-wrap items-center gap-3">
                     <a
@@ -708,7 +708,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
 
                   <Show when={hasAction(d().actions, "RESUME_FROM_EXTERNAL") && item().externalWait}>
                     {(wait) => (
-                      <section class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-5">
+                      <section class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4 sm:p-5">
                         <h2 class="m-0 text-base font-semibold text-text-primary">External Wait</h2>
                         <div class="flex flex-col gap-2.5 rounded-lg border border-border-subtle bg-canvas p-3.5 text-sm">
                           <div class="flex flex-wrap items-center gap-1.5">
@@ -754,7 +754,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                     )}
                   </Show>
 
-                  <section class="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-5">
+                  <section class="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-4 sm:p-5">
                     <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-3">
                       <h2 class="m-0 text-base font-semibold text-text-primary">
                         Specification &amp; Acceptance Criteria
@@ -823,9 +823,9 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                                   <section
                                     tabindex={0}
                                     aria-labelledby={criteriaCaptionId}
-                                    class="overflow-x-auto rounded-lg border border-border-subtle"
+                                    class="responsive-table-wrap overflow-x-auto rounded-lg border border-border-subtle"
                                   >
-                                    <table class="w-full border-collapse text-left text-xs">
+                                    <table data-responsive-table="true" class="w-full border-collapse text-left text-xs">
                                       <caption
                                         id={criteriaCaptionId}
                                         class="border-b border-border-subtle bg-surface-muted/40 px-3 py-2 text-left text-xs font-semibold text-text-secondary"
@@ -869,7 +869,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                                                 >
                                                   {criterion}
                                                 </th>
-                                                <td class="px-3 py-2 whitespace-nowrap">
+                                                <td data-label="Status" class="px-3 py-2 whitespace-nowrap">
                                                   <span
                                                     class={cx(
                                                       PILL_BASE,
@@ -880,7 +880,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                                                     {label()}
                                                   </span>
                                                 </td>
-                                                <td class="px-3 py-2 text-text-secondary">
+                                                <td data-label="Evidence" class="px-3 py-2 text-text-secondary">
                                                   {evidence()}
                                                 </td>
                                               </tr>
@@ -988,7 +988,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                   </section>
 
                   <Show when={packetEntry() !== null || d().detail.artifactUris.length > 0}>
-                    <section class="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-5">
+                    <section class="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-4 sm:p-5">
                       <h2 class="m-0 text-base font-semibold text-text-primary">
                         Verification Packet &amp; Artifacts
                       </h2>
@@ -1034,9 +1034,9 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                             <section
                               tabindex={0}
                               aria-labelledby={commandsCaptionId}
-                              class="overflow-x-auto rounded-lg border border-border-subtle"
+                              class="responsive-table-wrap overflow-x-auto rounded-lg border border-border-subtle"
                             >
-                              <table class="w-full border-collapse text-left text-xs">
+                              <table data-responsive-table="true" class="w-full border-collapse text-left text-xs">
                                 <caption
                                   id={commandsCaptionId}
                                   class="border-b border-border-subtle bg-surface-muted/40 px-3 py-2 text-left text-xs font-semibold text-text-secondary"
@@ -1069,7 +1069,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                                           >
                                             {run.command}
                                           </th>
-                                          <td class="px-3 py-2 whitespace-nowrap">
+                                          <td data-label="Exit Code" class="px-3 py-2 whitespace-nowrap">
                                             <span
                                               class={cx(
                                                 PILL_BASE,
@@ -1081,7 +1081,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                                               {run.passed ? "PASS" : "FAIL"} (exit {exitCode})
                                             </span>
                                           </td>
-                                          <td class="px-3 py-2 text-text-secondary">
+                                          <td data-label="Summary" class="px-3 py-2 text-text-secondary">
                                             {run.outputSummary ?? "—"}
                                           </td>
                                         </tr>
@@ -1148,7 +1148,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                   </Show>
 
                   <Show when={d().detail.pullRequests.length > 0}>
-                    <section class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-5">
+                    <section class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4 sm:p-5">
                       <h2 class="m-0 text-base font-semibold text-text-primary">
                         Pull Requests ({d().detail.pullRequests.length})
                       </h2>
@@ -1212,7 +1212,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                       d().detail.reviewVerdicts.length > 0 || d().detail.reviewFindings.length > 0
                     }
                   >
-                    <section class="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-5">
+                    <section class="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-4 sm:p-5">
                       <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-3">
                         <h2 class="m-0 text-base font-semibold text-text-primary">
                           Review Verdicts &amp; Findings ({d().detail.reviewVerdicts.length} verdict
@@ -1354,7 +1354,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                   </Show>
 
                   <Show when={d().detail.media.length > 0}>
-                    <section class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-5">
+                    <section class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4 sm:p-5">
                       <h2 class="m-0 text-base font-semibold text-text-primary">
                         Screenshots &amp; Media ({d().detail.media.length})
                       </h2>
@@ -1401,7 +1401,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                     </section>
                   </Show>
 
-                  <section class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-5">
+                  <section class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4 sm:p-5">
                     <h2 class="m-0 text-base font-semibold text-text-primary">
                       Checkpoint Timeline ({d().detail.checkpoints.length})
                     </h2>
@@ -1507,7 +1507,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                   </section>
 
                   <Show when={d().detail.approvalGates.length > 0}>
-                    <section class="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-5">
+                    <section class="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-4 sm:p-5">
                       <h2 class="m-0 text-base font-semibold text-text-primary">
                         Approval Gate History ({d().detail.approvalGates.length})
                       </h2>
@@ -1645,7 +1645,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                     </section>
                   </Show>
 
-                  <section class="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-5">
+                  <section class="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-4 sm:p-5">
                     <h2 class="m-0 text-base font-semibold text-text-primary">
                       Activity &amp; Role Messages
                     </h2>

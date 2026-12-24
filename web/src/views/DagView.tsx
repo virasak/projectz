@@ -1,4 +1,4 @@
-import { createMemo, createStore, createUniqueId, For, Show } from "solid-js";
+import { createMemo, createSignal, createStore, createUniqueId, For, Show } from "solid-js";
 import {
   addDependency,
   type DagNode,
@@ -16,6 +16,7 @@ import { Button } from "../components/ui/Button";
 import { cx } from "../components/ui/classes";
 import { Field, FieldLabel } from "../components/ui/Field";
 import { AlertCircle, Plus, Trash2 } from "../components/ui/icons";
+import { SegmentedControl, type SegmentedOption } from "../components/ui/SegmentedControl";
 import { Select } from "../components/ui/Select";
 import { toast } from "../components/ui/Toast";
 
@@ -120,8 +121,18 @@ interface EdgeFormState {
   error: string | null;
 }
 
+type DagFitMode = "fit" | "actual";
+
+const DAG_ZOOM_OPTIONS: readonly SegmentedOption<DagFitMode>[] = [
+  { value: "fit", label: "Fit" },
+  { value: "actual", label: "100%" },
+];
+
 export function DagView(props: DagViewProps) {
   const tableCaptionId = createUniqueId();
+  const [fitMode, setFitMode] = createSignal<DagFitMode>(
+    typeof window !== "undefined" && window.innerWidth < 640 ? "fit" : "actual"
+  );
 
   const [edgeForm, setEdgeForm] = createStore<EdgeFormState>({
     blockerId: "",
@@ -328,11 +339,24 @@ export function DagView(props: DagViewProps) {
             </span>
           </p>
         </div>
+        <SegmentedControl
+          ariaLabel="DAG zoom"
+          value={fitMode()}
+          onValueChange={setFitMode}
+          options={DAG_ZOOM_OPTIONS}
+        />
       </div>
 
-      <div class="overflow-x-auto rounded-xl border border-border-subtle bg-surface p-3 shadow-2xs">
+      <section
+        tabindex={0}
+        aria-label="Project dependency graph"
+        class="overflow-x-auto rounded-xl border border-border-subtle bg-surface p-3 shadow-2xs"
+      >
         <svg
-          class="block max-w-none font-sans"
+          class={cx(
+            "block font-sans",
+            fitMode() === "fit" ? "h-auto w-full max-w-full" : "max-w-none"
+          )}
           role="img"
           aria-label="Project dependency graph"
           width={layout().width}
@@ -492,7 +516,7 @@ export function DagView(props: DagViewProps) {
             }}
           </For>
         </svg>
-      </div>
+      </section>
 
       <div class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4">
         <h2 class="m-0 text-sm font-semibold text-text-primary">Manage Dependencies</h2>
@@ -551,9 +575,9 @@ export function DagView(props: DagViewProps) {
       <section
         tabindex={0}
         aria-labelledby={tableCaptionId}
-        class="overflow-x-auto rounded-xl border border-border-subtle bg-surface"
+        class="responsive-table-wrap overflow-x-auto rounded-xl border border-border-subtle bg-surface"
       >
-        <table class="w-full border-collapse text-left text-sm">
+        <table data-responsive-table="true" class="w-full border-collapse text-left text-sm">
           <caption
             id={tableCaptionId}
             class="border-b border-border-subtle bg-surface-muted/40 px-4 py-2.5 text-left text-xs font-semibold text-text-secondary"
@@ -601,21 +625,21 @@ export function DagView(props: DagViewProps) {
                         {node.title}
                       </button>
                     </th>
-                    <td class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                    <td data-label="Layer" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
                       L{layer()}
                     </td>
-                    <td class="px-3.5 py-2.5 whitespace-nowrap">
+                    <td data-label="Status" class="px-3.5 py-2.5 whitespace-nowrap">
                       <StatusBadge status={node.status} />
                     </td>
-                    <td class="px-3.5 py-2.5 text-xs">
+                    <td data-label="Critical Path" class="px-3.5 py-2.5 text-xs">
                       <Show when={isCritical()} fallback={<span class="text-text-muted">No</span>}>
                         <span class="font-semibold text-accent">Yes</span>
                       </Show>
                     </td>
-                    <td class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-primary">
+                    <td data-label="Unlocks" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-primary">
                       {unlocks()}
                     </td>
-                    <td class="px-3.5 py-2.5">
+                    <td data-label="Blockers" data-stack="true" class="px-3.5 py-2.5">
                       <Show
                         when={blockers().length > 0}
                         fallback={<span class="text-xs text-text-muted">None</span>}

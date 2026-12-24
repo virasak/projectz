@@ -80,7 +80,8 @@ export type WorkspaceMachineEvent =
   | { type: "WS_BOARD_EVENT"; event: BoardEvent }
   | { type: "WS_WORKER_LOGS"; entries: WorkerLogEntry[] }
   | { type: "SOCKET_OPEN" }
-  | { type: "SOCKET_CLOSED" };
+  | { type: "SOCKET_CLOSED" }
+  | { type: "RESUME_SYNC" };
 
 export type WorkspaceMachineEmittedEvent =
   | {
@@ -204,6 +205,7 @@ const workspaceSetup = setup({
       WS_WORKER_LOGS: types<EventSchema<"WS_WORKER_LOGS">>(),
       SOCKET_OPEN: types<void>(),
       SOCKET_CLOSED: types<void>(),
+      RESUME_SYNC: types<void>(),
     },
     emitted: {
       NOTIFY: types<EmittedSchema<"NOTIFY">>(),
@@ -543,6 +545,12 @@ export const workspaceMachine = workspaceSetup.createMachine({
                   target: "seeding",
                   context: { banner: null },
                 },
+                RESUME_SYNC: ({ context }) => {
+                  if (context.selectedProjectId === null) {
+                    return;
+                  }
+                  return { target: "loadingProject" };
+                },
               },
             },
             debouncingRefresh: {
@@ -687,6 +695,14 @@ export const workspaceMachine = workspaceSetup.createMachine({
             }
             return { target: "session" };
           },
+          on: {
+            RESUME_SYNC: ({ context }) => {
+              if (context.selectedProjectId === null) {
+                return;
+              }
+              return { target: "session" };
+            },
+          },
         },
         session: {
           initial: "connecting",
@@ -790,6 +806,18 @@ export const workspaceMachine = workspaceSetup.createMachine({
                 socketConnected: false,
                 reconnectAttempt: 0,
               },
+            },
+            RESUME_SYNC: ({ context }) => {
+              if (context.selectedProjectId === null) {
+                return;
+              }
+              return {
+                target: "session",
+                context: {
+                  socketConnected: false,
+                  reconnectAttempt: 0,
+                },
+              };
             },
           },
         },
