@@ -10,6 +10,7 @@ import {
   McpListReadyTasksOutputSchema,
   McpRequestHumanApprovalOutputSchema,
   McpSearchWorkItemsOutputSchema,
+  McpSendRoleMessageOutputSchema,
   McpTaskContextOutputSchema,
   McpUpdateWorkItemOutputSchema,
 } from "../src/domain/schemas";
@@ -744,5 +745,106 @@ describe("Remote MCP server (/mcp)", () => {
     );
     expect(metadataUpdate.workItem.priority).toBe(1);
     expect(metadataUpdate.workItem.status).toBe("in_review");
+  });
+
+  it("prevents non-human MCP actors from spoofing send_role_message fromRole while preserving human overrides", async () => {
+    const project = await seedProject({ key: "MCPBUS", name: "MCP Role Bus Auth Test" });
+    const builder = await seedActor({
+      id: "mcp-bus-builder",
+      displayName: "MCP Bus Builder",
+      role: "builder_agent",
+      scopes: ["tasks:write"],
+    });
+    const human = await seedActor({
+      id: "mcp-bus-human",
+      displayName: "MCP Bus Human",
+      role: "human",
+      scopes: ["tasks:write"],
+    });
+
+    for (const spoofed of ["human", "pm", "reviewer_agent"]) {
+      const spoofRes = await callMcp(
+        "tools/call",
+        {
+          name: "send_role_message",
+          arguments: {
+            projectId: project.id,
+            fromRole: spoofed,
+            toRole: "tl-backend",
+            subject: "MCP spoof attempt",
+            body: "Trying to impersonate another role",
+          },
+        },
+        { token: builder.token }
+      );
+      const toolResult = ToolCallResultSchema.parse(spoofRes.body.result);
+      expect(toolResult.isError).toBe(true);
+      const payload = JSON.parse(toolResult.content[0]?.text ?? "{}") as {
+        error?: { code?: string };
+      };
+      expect(payload.error?.code).toBe("FORBIDDEN");
+    }
+
+    const builderOmitted = await callMcpTool(
+      "send_role_message",
+      {
+        projectId: project.id,
+        toRole: "tl-backend",
+        subject: "Builder default",
+        body: "Omitted fromRole",
+      },
+      McpSendRoleMessageOutputSchema,
+      builder.token
+    );
+    expect(builderOmitted.message.fromRole).toBe("builder_agent");
+
+    const builderSelf = await callMcpTool(
+      "send_role_message",
+      {
+        projectId: project.id,
+        fromRole: "builder_agent",
+        toRole: "tl-backend",
+        subject: "Builder self",
+        body: "Matching fromRole",
+      },
+      McpSendRoleMessageOutputSchema,
+      builder.token
+    );
+    expect(builderSelf.message.fromRole).toBe("builder_agent");
+
+    const humanOmitted = await callMcpTool(
+      "send_role_message",
+      {
+        projectId: project.id,
+        toRole: "tl-backend",
+        subject: "Human default",
+        body: "Omitted fromRole",
+      },
+      McpSendRoleMessageOutputSchema,
+      human.token
+    );
+    expect(humanOmitted.message.fromRole).toBe("human");
+
+    const humanOverride = await callMcpTool(
+      "send_role_message",
+      {
+        projectId: project.id,
+        fromRole: "pm",
+        toRole: "tl-backend",
+        subject: "Human override",
+        body: "Explicit pm override",
+      },
+      McpSendRoleMessageOutputSchema,
+      human.token
+    );
+    expect(humanOverride.message.fromRole).toBe("pm");
+
+    const rows = await env.DB.prepare(
+      "SELECT from_role, subject FROM role_messages WHERE project_id = ?"
+    )
+      .bind(project.id)
+      .all<{ from_role: string; subject: string }>();
+    expect(rows.results).toHaveLength(4);
+    expect(rows.results.some((r) => r.subject === "MCP spoof attempt")).toBe(false);
   });
 });

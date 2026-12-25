@@ -1,10 +1,12 @@
 import { z } from "zod";
 import { formatBoardEventLine } from "../domain/event-lines";
+import { resolveRoleMessageFromRole } from "../domain/roles";
 import {
   RoleCursorRowSchema,
   RoleMessageRowSchema,
 } from "../domain/schemas";
 import type {
+  AuthenticatedActor,
   BootReport,
   ProjectEventRecord,
   RoleMessageRecord,
@@ -256,7 +258,8 @@ export async function sendRoleMessage(
   env: Env,
   input: {
     projectId: string;
-    fromRole: string;
+    actor: Pick<AuthenticatedActor, "role">;
+    fromRole?: string | null;
     toRole: string;
     lane?: string | null;
     workItemId?: string | null;
@@ -264,6 +267,12 @@ export async function sendRoleMessage(
     body: string;
   }
 ): Promise<RoleMessageRecord> {
+  const resolved = resolveRoleMessageFromRole(input.actor, input.fromRole);
+  if (!resolved.ok) {
+    throw new DomainError(resolved.code, resolved.message);
+  }
+  const fromRole = resolved.fromRole;
+
   await getProjectById(db, input.projectId);
   if (input.workItemId) {
     const item = await getWorkItemById(db, input.workItemId);
@@ -290,7 +299,7 @@ export async function sendRoleMessage(
     .bind(
       id,
       input.projectId,
-      input.fromRole,
+      fromRole,
       input.toRole,
       lane,
       workItemId,
@@ -307,7 +316,7 @@ export async function sendRoleMessage(
       kind: "role_message_created",
       projectId: input.projectId,
       messageId: id,
-      fromRole: input.fromRole,
+      fromRole,
       toRole: input.toRole,
       subject: input.subject,
       lane,
@@ -326,7 +335,7 @@ export async function sendRoleMessage(
     eventLine: formatted.eventLine,
     payload: {
       messageId: id,
-      fromRole: input.fromRole,
+      fromRole,
       toRole: input.toRole,
       subject: input.subject,
     },
@@ -336,7 +345,7 @@ export async function sendRoleMessage(
   return {
     id,
     projectId: input.projectId,
-    fromRole: input.fromRole,
+    fromRole,
     toRole: input.toRole,
     lane,
     workItemId,

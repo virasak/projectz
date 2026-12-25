@@ -6,6 +6,7 @@ import { computeDagMetrics, wouldCreateCycle } from "../src/domain/dag";
 import { formatBoardEventLine } from "../src/domain/event-lines";
 import { fenceUntrustedGitHubText, truncateToTokenBudget } from "../src/domain/fencing";
 import { matchGlob, matchesTrustBoundary } from "../src/domain/glob";
+import { resolveRoleMessageFromRole } from "../src/domain/roles";
 import {
   AuthenticatedActorSchema,
   BOARD_EVENT_KINDS,
@@ -2229,5 +2230,75 @@ describe("workItemMachine UPDATE_STATUS role governance", () => {
       "done"
     );
     expect(getAllowedUpdateStatuses(inReviewSnap, nowMs, false, "system")).toContain("done");
+  });
+});
+
+describe("resolveRoleMessageFromRole", () => {
+  it("defaults human actors to human and allows trimmed overrides", () => {
+    expect(resolveRoleMessageFromRole({ role: "human" })).toEqual({
+      ok: true,
+      fromRole: "human",
+    });
+    expect(resolveRoleMessageFromRole({ role: "human" }, undefined)).toEqual({
+      ok: true,
+      fromRole: "human",
+    });
+    expect(resolveRoleMessageFromRole({ role: "human" }, null)).toEqual({
+      ok: true,
+      fromRole: "human",
+    });
+    expect(resolveRoleMessageFromRole({ role: "human" }, "")).toEqual({
+      ok: true,
+      fromRole: "human",
+    });
+    expect(resolveRoleMessageFromRole({ role: "human" }, "   ")).toEqual({
+      ok: true,
+      fromRole: "human",
+    });
+    expect(resolveRoleMessageFromRole({ role: "human" }, "pm")).toEqual({
+      ok: true,
+      fromRole: "pm",
+    });
+    expect(resolveRoleMessageFromRole({ role: "human" }, "  pm-product  ")).toEqual({
+      ok: true,
+      fromRole: "pm-product",
+    });
+  });
+
+  it("enforces authenticated actor.role for all non-human roles", () => {
+    const nonHumanRoles = [
+      "builder_agent",
+      "reviewer_agent",
+      "triage_agent",
+      "system",
+    ] as const;
+
+    for (const role of nonHumanRoles) {
+      expect(resolveRoleMessageFromRole({ role })).toEqual({
+        ok: true,
+        fromRole: role,
+      });
+      expect(resolveRoleMessageFromRole({ role }, role)).toEqual({
+        ok: true,
+        fromRole: role,
+      });
+      expect(resolveRoleMessageFromRole({ role }, `  ${role}  `)).toEqual({
+        ok: true,
+        fromRole: role,
+      });
+
+      for (const spoofed of ["human", "pm", "reviewer_agent"]) {
+        if (spoofed === role) {
+          continue;
+        }
+        const result = resolveRoleMessageFromRole({ role }, spoofed);
+        expect(result.ok).toBe(false);
+        if (!result.ok) {
+          expect(result.code).toBe("FORBIDDEN");
+          expect(result.message).toContain(role);
+          expect(result.message).toContain(spoofed);
+        }
+      }
+    }
   });
 });
