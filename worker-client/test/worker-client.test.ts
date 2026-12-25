@@ -17,6 +17,7 @@ import {
   type WorkerServerToClientMessage,
 } from "../../src/domain/worker-protocol";
 import {
+  buildChildAgentEnv,
   buildReviewerAgentPrompt,
   buildSpawnCommand,
   buildWorkerAgentPrompt,
@@ -2485,6 +2486,172 @@ describe("real child process spawn and git worktree preparation", () => {
       expect(envPayload.branch).toBe("feat/proj-99");
       expect(envPayload.skill).toBe("projectz-worker");
       expect(envPayload.prompt).toBe(prompt);
+    }
+  });
+
+  it("scrubs privileged parent tokens across roles and runtimes without mutating parentEnv", () => {
+    const baseParentEnv: NodeJS.ProcessEnv = {
+      PATH: "/usr/bin:/bin",
+      SAFE_CUSTOM_VAR: "keep-me",
+      PM_ADMIN_TOKEN: "parent-pm-admin",
+      PROJECTZ_ADMIN_TOKEN: "parent-projectz-admin",
+      PROJECTZ_TRIAGE_TOKEN: "parent-triage",
+      PROJECTZ_BUILDER_TOKEN: "parent-builder",
+      PROJECTZ_REVIEWER_TOKEN: "parent-reviewer",
+      PROJECTZ_TOKEN: "parent-generic",
+    };
+    const snapshot = { ...baseParentEnv };
+    const project = { id: "proj_env", key: "PROJ", name: "Project Z" };
+    const ticket = makeTicket({ workItemId: "wi_env", itemKey: "PROJ-31" });
+    const reviewContext = {
+      role: "reviewer" as const,
+      reviewFocus: "security",
+      isAdvisory: false,
+      reviewedSha: "abc123",
+      baseSha: "def456",
+      frozenDefaultSha: "ghi789",
+      reviewLeaseId: "rl_1",
+    };
+
+    for (const runtime of ["agy", "claude", "custom"] as const) {
+      const builderEnv = buildChildAgentEnv(baseParentEnv, {
+        config: makeConfig({ role: "builder", runtime, token: "builder-cfg-token" }),
+        project,
+        ticket,
+        branch: "fix/projz-31",
+        prompt: "build it",
+      });
+      expect(builderEnv.SAFE_CUSTOM_VAR).toBe("keep-me");
+      expect(builderEnv.PM_ADMIN_TOKEN).toBeUndefined();
+      expect(builderEnv.PROJECTZ_ADMIN_TOKEN).toBeUndefined();
+      expect(builderEnv.PROJECTZ_TRIAGE_TOKEN).toBeUndefined();
+      expect(builderEnv.PROJECTZ_REVIEWER_TOKEN).toBeUndefined();
+      expect(builderEnv.PROJECTZ_BUILDER_TOKEN).toBeUndefined();
+      expect(builderEnv.PROJECTZ_TOKEN).toBe("builder-cfg-token");
+
+      const builderDevEnv = buildChildAgentEnv(baseParentEnv, {
+        config: makeConfig({ role: "builder", runtime, token: undefined }),
+        project,
+        ticket,
+        branch: "fix/projz-31",
+        prompt: "build it",
+      });
+      expect(builderDevEnv.PROJECTZ_TOKEN).toBeUndefined();
+
+      const reviewerEnv = buildChildAgentEnv(baseParentEnv, {
+        config: makeConfig({ role: "reviewer", runtime, token: "reviewer-cfg-token" }),
+        project,
+        ticket,
+        reviewContext,
+        branch: "fix/projz-31",
+        prompt: "review it",
+      });
+      expect(reviewerEnv.SAFE_CUSTOM_VAR).toBe("keep-me");
+      expect(reviewerEnv.PM_ADMIN_TOKEN).toBeUndefined();
+      expect(reviewerEnv.PROJECTZ_ADMIN_TOKEN).toBeUndefined();
+      expect(reviewerEnv.PROJECTZ_TRIAGE_TOKEN).toBeUndefined();
+      expect(reviewerEnv.PROJECTZ_BUILDER_TOKEN).toBeUndefined();
+      expect(reviewerEnv.PROJECTZ_REVIEWER_TOKEN).toBeUndefined();
+      expect(reviewerEnv.PROJECTZ_TOKEN).toBeUndefined();
+      expect(reviewerEnv.PROJECTZ_REVIEW_FOCUS).toBe("security");
+      expect(reviewerEnv.PROJECTZ_REVIEW_LEASE_ID).toBe("rl_1");
+    }
+
+    const codexBuilderEnv = buildChildAgentEnv(baseParentEnv, {
+      config: makeConfig({ role: "builder", runtime: "codex", token: "builder-cfg-token" }),
+      project,
+      ticket,
+      branch: "fix/projz-31",
+      prompt: "build it",
+    });
+    expect(codexBuilderEnv.PM_ADMIN_TOKEN).toBeUndefined();
+    expect(codexBuilderEnv.PROJECTZ_ADMIN_TOKEN).toBeUndefined();
+    expect(codexBuilderEnv.PROJECTZ_TRIAGE_TOKEN).toBeUndefined();
+    expect(codexBuilderEnv.PROJECTZ_REVIEWER_TOKEN).toBeUndefined();
+    expect(codexBuilderEnv.PROJECTZ_BUILDER_TOKEN).toBe("parent-builder");
+    expect(codexBuilderEnv.PROJECTZ_TOKEN).toBe("builder-cfg-token");
+
+    const codexReviewerEnv = buildChildAgentEnv(baseParentEnv, {
+      config: makeConfig({ role: "reviewer", runtime: "codex", token: "reviewer-cfg-token" }),
+      project,
+      ticket,
+      reviewContext,
+      branch: "fix/projz-31",
+      prompt: "review it",
+    });
+    expect(codexReviewerEnv.PM_ADMIN_TOKEN).toBeUndefined();
+    expect(codexReviewerEnv.PROJECTZ_ADMIN_TOKEN).toBeUndefined();
+    expect(codexReviewerEnv.PROJECTZ_TRIAGE_TOKEN).toBeUndefined();
+    expect(codexReviewerEnv.PROJECTZ_BUILDER_TOKEN).toBeUndefined();
+    expect(codexReviewerEnv.PROJECTZ_TOKEN).toBeUndefined();
+    expect(codexReviewerEnv.PROJECTZ_REVIEWER_TOKEN).toBe("parent-reviewer");
+
+    expect(baseParentEnv).toEqual(snapshot);
+  });
+
+  it("strips privileged parent tokens in a real spawned reviewer subprocess", async () => {
+    const { logger, entries } = createSilentLogger();
+    const envKeys = [
+      "PM_ADMIN_TOKEN",
+      "PROJECTZ_ADMIN_TOKEN",
+      "PROJECTZ_TRIAGE_TOKEN",
+      "PROJECTZ_BUILDER_TOKEN",
+      "PROJECTZ_REVIEWER_TOKEN",
+      "PROJECTZ_TOKEN",
+    ] as const;
+    const saved = new Map<string, string | undefined>();
+    for (const key of envKeys) {
+      saved.set(key, process.env[key]);
+      process.env[key] = `secret-${key}`;
+    }
+
+    try {
+      const script = [
+        "const keys = [",
+        "  'PM_ADMIN_TOKEN',",
+        "  'PROJECTZ_ADMIN_TOKEN',",
+        "  'PROJECTZ_TRIAGE_TOKEN',",
+        "  'PROJECTZ_BUILDER_TOKEN',",
+        "  'PROJECTZ_REVIEWER_TOKEN',",
+        "  'PROJECTZ_TOKEN',",
+        "];",
+        "const present = keys.filter((k) => Object.prototype.hasOwnProperty.call(process.env, k));",
+        "console.log(JSON.stringify({ present }));",
+      ].join(" ");
+
+      const config = makeConfig({
+        role: "reviewer",
+        runtime: "custom",
+        token: "reviewer-daemon-token",
+        customCmd: `${process.execPath} -e ${JSON.stringify(script)}`,
+      });
+      const handle = spawnAgentProcess({
+        runId: "run_scrub_1",
+        config,
+        project: { id: "proj_scrub", key: "PROJ", name: "Project Z" },
+        ticket: makeTicket({ workItemId: "wi_scrub_1", itemKey: "PROJ-31" }),
+        cwd: process.cwd(),
+        branch: "fix/projz-31",
+        prompt: "review",
+        logger,
+      });
+
+      const exit = await handle.completion;
+      expect(exit.exitCode).toBe(0);
+      const stdoutLine = entries.find((e) => e.event === "agent_stdout")?.fields?.line;
+      expect(typeof stdoutLine).toBe("string");
+      if (typeof stdoutLine === "string") {
+        const parsed = z.object({ present: z.array(z.string()) }).parse(JSON.parse(stdoutLine));
+        expect(parsed.present).toEqual([]);
+      }
+    } finally {
+      for (const [key, value] of saved) {
+        if (value === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = value;
+        }
+      }
     }
   });
 

@@ -116,7 +116,9 @@ export {
   type WorkerSpawnerLike,
 } from "./runner";
 export {
+  type BuildChildAgentEnvOptions,
   type BuildReviewerAgentPromptInput,
+  buildChildAgentEnv,
   buildDefaultBranchName,
   buildReviewerAgentPrompt,
   buildSpawnCommand,

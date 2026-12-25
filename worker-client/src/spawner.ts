@@ -92,6 +92,19 @@ export interface SpawnCommandSpec {
   args: string[];
 }
 
+export interface BuildChildAgentEnvOptions {
+  config: Pick<
+    WorkerClientConfig,
+    "url" | "mcpServer" | "skill" | "role" | "runtime" | "token" | "devActorId"
+  >;
+  project: Pick<ResolvedProject, "id" | "key">;
+  ticket: Pick<WorkerReadyTicket | WorkerReviewTicket, "workItemId" | "itemKey">;
+  claimResult?: PreClaimResult | null;
+  reviewContext?: ReviewAgentEnvContext;
+  branch: string;
+  prompt: string;
+}
+
 export interface SpawnAgentProcessOptions {
   runId: string;
   config: WorkerClientConfig;
@@ -741,26 +754,19 @@ function attachLineStream(
   };
 }
 
-export function spawnAgentProcess(options: SpawnAgentProcessOptions): SpawnedAgentHandle {
-  const claimResult = options.claimResult ?? null;
-  const command = buildSpawnCommand(options.config, {
-    prompt: options.prompt,
-    workItemId: options.ticket.workItemId,
-    itemKey: options.ticket.itemKey,
-    projectId: options.project.id,
-    projectKey: options.project.key,
-    branch: options.branch,
-    repoDir: options.cwd,
-    mcpServer: options.config.mcpServer,
-    fencingToken: claimResult?.fencingToken ?? null,
-    reviewedSha: options.reviewContext?.reviewedSha ?? null,
-    baseSha: options.reviewContext?.baseSha ?? null,
-    frozenDefaultSha: options.reviewContext?.frozenDefaultSha ?? null,
-    reviewFocus: options.reviewContext?.reviewFocus ?? null,
-  });
+const ALWAYS_SCRUBBED_PARENT_ENV_KEYS = [
+  "PM_ADMIN_TOKEN",
+  "PROJECTZ_ADMIN_TOKEN",
+  "PROJECTZ_TRIAGE_TOKEN",
+] as const;
 
+export function buildChildAgentEnv(
+  parentEnv: NodeJS.ProcessEnv,
+  options: BuildChildAgentEnvOptions
+): NodeJS.ProcessEnv {
+  const claimResult = options.claimResult ?? null;
   const childEnv: NodeJS.ProcessEnv = {
-    ...process.env,
+    ...parentEnv,
     PROJECTZ_URL: options.config.url,
     PROJECTZ_MCP_URL: `${options.config.url}/mcp`,
     PROJECTZ_MCP_SERVER: options.config.mcpServer,
@@ -772,6 +778,28 @@ export function spawnAgentProcess(options: SpawnAgentProcessOptions): SpawnedAge
     PROJECTZ_PROMPT: options.prompt,
     PROJECTZ_ROLE: options.config.role,
   };
+
+  for (const key of ALWAYS_SCRUBBED_PARENT_ENV_KEYS) {
+    delete childEnv[key];
+  }
+
+  if (options.config.role === "reviewer") {
+    delete childEnv.PROJECTZ_BUILDER_TOKEN;
+    delete childEnv.PROJECTZ_TOKEN;
+    if (options.config.runtime !== "codex") {
+      delete childEnv.PROJECTZ_REVIEWER_TOKEN;
+    }
+  } else {
+    delete childEnv.PROJECTZ_REVIEWER_TOKEN;
+    if (options.config.runtime !== "codex") {
+      delete childEnv.PROJECTZ_BUILDER_TOKEN;
+    }
+    if (options.config.token) {
+      childEnv.PROJECTZ_TOKEN = options.config.token;
+    } else {
+      delete childEnv.PROJECTZ_TOKEN;
+    }
+  }
 
   if (claimResult !== null) {
     childEnv.PROJECTZ_FENCING_TOKEN = String(claimResult.fencingToken);
@@ -802,12 +830,40 @@ export function spawnAgentProcess(options: SpawnAgentProcessOptions): SpawnedAge
   if (options.branch) {
     childEnv.PROJECTZ_BRANCH = options.branch;
   }
-  if (options.config.token) {
-    childEnv.PROJECTZ_TOKEN = options.config.token;
-  }
   if (options.config.devActorId) {
     childEnv.PROJECTZ_DEV_ACTOR_ID = options.config.devActorId;
   }
+
+  return childEnv;
+}
+
+export function spawnAgentProcess(options: SpawnAgentProcessOptions): SpawnedAgentHandle {
+  const claimResult = options.claimResult ?? null;
+  const command = buildSpawnCommand(options.config, {
+    prompt: options.prompt,
+    workItemId: options.ticket.workItemId,
+    itemKey: options.ticket.itemKey,
+    projectId: options.project.id,
+    projectKey: options.project.key,
+    branch: options.branch,
+    repoDir: options.cwd,
+    mcpServer: options.config.mcpServer,
+    fencingToken: claimResult?.fencingToken ?? null,
+    reviewedSha: options.reviewContext?.reviewedSha ?? null,
+    baseSha: options.reviewContext?.baseSha ?? null,
+    frozenDefaultSha: options.reviewContext?.frozenDefaultSha ?? null,
+    reviewFocus: options.reviewContext?.reviewFocus ?? null,
+  });
+
+  const childEnv = buildChildAgentEnv(process.env, {
+    config: options.config,
+    project: options.project,
+    ticket: options.ticket,
+    claimResult,
+    reviewContext: options.reviewContext,
+    branch: options.branch,
+    prompt: options.prompt,
+  });
 
   const child = spawn(command.bin, command.args, {
     cwd: options.cwd,
