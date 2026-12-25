@@ -61,6 +61,7 @@ export interface WorkerWebSocketClientOptions {
   reconnectBaseMs?: number;
   reconnectMaxMs?: number;
   reconnectJitterMs?: number;
+  heartbeatTimeoutMs?: number;
 }
 
 const defaultWebSocketFactory: WorkerWebSocketFactory = (url, options) => {
@@ -154,6 +155,7 @@ export class WorkerWebSocketClient {
   private reconnectAttempt = 0;
   private closedByClient = false;
   private registered = false;
+  private lastPongAt: number | null = null;
 
   constructor(options: WorkerWebSocketClientOptions) {
     this.options = options;
@@ -168,7 +170,9 @@ export class WorkerWebSocketClient {
       return;
     }
     this.clearReconnectTimer();
+    this.clearHeartbeatTimer();
     this.registered = false;
+    this.lastPongAt = Date.now();
 
     const wsUrl = buildWorkerWebSocketUrl({
       baseUrl: this.options.baseUrl,
@@ -200,7 +204,6 @@ export class WorkerWebSocketClient {
       if (this.ws !== socket || this.closedByClient) {
         return;
       }
-      this.reconnectAttempt = 0;
       this.options.onOpen?.();
     });
 
@@ -232,7 +235,15 @@ export class WorkerWebSocketClient {
 
       if (parsed.data.kind === "worker_registered") {
         this.registered = true;
-        this.startHeartbeat(parsed.data.heartbeatIntervalMs || WORKER_HEARTBEAT_INTERVAL_MS);
+        this.reconnectAttempt = 0;
+        this.lastPongAt = Date.now();
+        this.startHeartbeat(
+          socket,
+          parsed.data.heartbeatIntervalMs || WORKER_HEARTBEAT_INTERVAL_MS,
+          this.options.heartbeatTimeoutMs ?? parsed.data.heartbeatTimeoutMs
+        );
+      } else if (parsed.data.kind === "pong") {
+        this.lastPongAt = Date.now();
       }
 
       this.options.onMessage(parsed.data);
@@ -252,6 +263,7 @@ export class WorkerWebSocketClient {
       }
       this.ws = null;
       this.registered = false;
+      this.lastPongAt = null;
       this.clearHeartbeatTimer();
       const closeInfo = extractCloseInfo(event);
       this.options.onClose?.(closeInfo);
@@ -261,10 +273,20 @@ export class WorkerWebSocketClient {
     });
   }
 
-  private startHeartbeat(intervalMs: number): void {
+  private startHeartbeat(socket: WorkerWebSocketLike, intervalMs: number, timeoutMs: number): void {
     this.clearHeartbeatTimer();
     const effectiveIntervalMs = Math.max(100, intervalMs);
+    const effectiveTimeoutMs = Math.max(1, timeoutMs);
     this.heartbeatTimer = setInterval(() => {
+      if (this.ws !== socket || this.closedByClient) {
+        this.clearHeartbeatTimer();
+        return;
+      }
+      const elapsedMs = this.lastPongAt === null ? 0 : Date.now() - this.lastPongAt;
+      if (elapsedMs >= effectiveTimeoutMs) {
+        this.handleHeartbeatTimeout(socket, elapsedMs, effectiveTimeoutMs);
+        return;
+      }
       const snapshot = this.options.statusSupplier();
       this.sendMessage({
         kind: "heartbeat",
@@ -275,6 +297,35 @@ export class WorkerWebSocketClient {
         timestamp: new Date().toISOString(),
       });
     }, effectiveIntervalMs);
+  }
+
+  private handleHeartbeatTimeout(
+    socket: WorkerWebSocketLike,
+    elapsedMs: number,
+    timeoutMs: number
+  ): void {
+    if (this.ws !== socket || this.closedByClient) {
+      return;
+    }
+    this.options.logger?.warn("worker_ws_heartbeat_timeout", {
+      clientId: this.options.clientId,
+      elapsedMs,
+      timeoutMs,
+    });
+    // Detach before closing so sync or delayed close events cannot double-reconnect.
+    this.ws = null;
+    this.registered = false;
+    this.lastPongAt = null;
+    this.clearHeartbeatTimer();
+    try {
+      socket.close(4000, "heartbeat_timeout");
+    } catch {
+      // Socket already closing or closed.
+    }
+    this.options.onClose?.({ code: 4000, reason: "heartbeat_timeout" });
+    if (!this.closedByClient) {
+      this.scheduleReconnect();
+    }
   }
 
   private clearHeartbeatTimer(): void {
@@ -359,6 +410,7 @@ export class WorkerWebSocketClient {
   close(code = 1000, reason = "shutdown"): void {
     this.closedByClient = true;
     this.registered = false;
+    this.lastPongAt = null;
     this.clearReconnectTimer();
     this.clearHeartbeatTimer();
     const socket = this.ws;
