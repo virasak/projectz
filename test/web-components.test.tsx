@@ -4421,4 +4421,342 @@ describe("Verdict visibility in InboxView and BoardView", () => {
     ));
     expect(emptyListHost.querySelector("tbody td")?.getAttribute("colspan")).toBe("9");
   });
+
+  it("InboxView enforces URL safety on primary PR links", async () => {
+    const project = makeProject();
+    const item = makeWorkItem({
+      id: "wi-1",
+      itemKey: "CORE-1",
+      title: "Gated unsafe PR item",
+      status: "awaiting_human_approval",
+    });
+    const detail = makeWorkItemDetail(item, project);
+    detail.pullRequests = [
+      {
+        id: "pr-1",
+        workItemId: "wi-1",
+        repoId: "repo-1",
+        prNumber: 12,
+        prUrl: "javascript:alert(1)",
+        branchName: "feat/unsafe",
+        headSha: "abcdef1234567890",
+        prState: "open",
+        ciStatus: "success",
+        verificationR2Key: null,
+        lastSyncedAt: "2026-01-01T00:00:00.000Z",
+      },
+    ];
+    const inbox: ProjectInbox = {
+      projectId: project.id,
+      trustBoundaryGlobs: [],
+      pendingGates: [
+        {
+          id: "gate-1",
+          workItemId: "wi-1",
+          itemKey: "CORE-1",
+          workItemTitle: "Gated unsafe PR item",
+          gateType: "trust_boundary",
+          status: "pending",
+          reason: "Touched auth",
+          requestedBy: "builder-1",
+          decidedBy: null,
+          decisionNote: null,
+          decidedAt: null,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+      quarantinedItems: [],
+      verdictsByWorkItemId: {},
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify(detail), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+    );
+
+    const host = mountSolid(() => (
+      <InboxView inbox={inbox} refreshNonce={0} onSelectWorkItem={vi.fn()} onMutated={vi.fn()} />
+    ));
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("feat/unsafe");
+    });
+
+    const article = host.querySelector('article[data-kind="approval"]') as HTMLElement;
+    expect(article.querySelector("a[href]")).toBeNull();
+    expect(article.textContent).toContain("PR #12");
+  });
+
+  it("TicketDetailView enforces URL safety on links/media and encodes R2 artifact hrefs", async () => {
+    const project = makeProject();
+    const item = makeWorkItem({
+      id: "wi-1",
+      itemKey: "CORE-1",
+      title: "URL safety ticket",
+      status: "in_review",
+    });
+    const detail = makeWorkItemDetail(item, project);
+    detail.artifactUris = [
+      { r2Key: "artifacts/wi-1/evil.json", uri: "javascript:alert(1)" },
+      { r2Key: "artifacts/wi-1/report #1?.json", uri: "" },
+    ];
+    detail.pullRequests = [
+      {
+        id: "pr-1",
+        workItemId: "wi-1",
+        repoId: "repo-1",
+        prNumber: 1,
+        prUrl: "javascript:alert(1)",
+        branchName: "feat/unsafe-pr",
+        headSha: "1111111122222222",
+        prState: "open",
+        ciStatus: "pending",
+        verificationR2Key: null,
+        lastSyncedAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "pr-2",
+        workItemId: "wi-1",
+        repoId: "repo-1",
+        prNumber: 2,
+        prUrl: "/pulls/1",
+        branchName: "feat/safe-pr",
+        headSha: "3333333344444444",
+        prState: "open",
+        ciStatus: "success",
+        verificationR2Key: null,
+        lastSyncedAt: "2026-01-01T00:00:00.000Z",
+      },
+    ];
+    detail.media = [
+      {
+        id: "m-1",
+        workItemId: "wi-1",
+        actorId: "builder-1",
+        label: "Bad shot",
+        pairGroup: null,
+        pairRole: null,
+        r2Key: "media/bad.png",
+        url: "javascript:alert(1)",
+        contentType: "image/png",
+        byteSize: 12,
+        sha256: "abc",
+        createdAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "m-2",
+        workItemId: "wi-1",
+        actorId: "builder-1",
+        label: "Good shot",
+        pairGroup: null,
+        pairRole: null,
+        r2Key: "media/a.png",
+        url: "/media/a.png",
+        contentType: "image/png",
+        byteSize: 12,
+        sha256: "def",
+        createdAt: "2026-01-01T00:00:00.000Z",
+      },
+    ];
+    detail.checkpoints = [
+      {
+        id: "cp-1",
+        workItemId: "wi-1",
+        fencingToken: 1,
+        actorId: "builder-1",
+        summary: "Unsafe checkpoint artifact",
+        decisions: [],
+        filesTouched: [],
+        gitBranch: null,
+        gitHeadSha: null,
+        nextStep: "Fix URL check",
+        turnsUsedDelta: 1,
+        costUsdDelta: 0.1,
+        artifactR2Key: "artifacts/wi-1/evil.json",
+        createdAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "cp-2",
+        workItemId: "wi-1",
+        fencingToken: 2,
+        actorId: "builder-1",
+        summary: "Encoded checkpoint artifact",
+        decisions: [],
+        filesTouched: [],
+        gitBranch: null,
+        gitHeadSha: null,
+        nextStep: "Done",
+        turnsUsedDelta: 1,
+        costUsdDelta: 0.1,
+        artifactR2Key: "artifacts/wi-1/cp #1?.json",
+        createdAt: "2026-01-01T00:00:00.000Z",
+      },
+    ];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify(detail), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+    );
+
+    const host = mountSolid(() => (
+      <TicketDetailView
+        idOrKey="CORE-1"
+        refreshNonce={0}
+        backLabel="Back to Board"
+        backHref="/?project=CORE&tab=board"
+        onNavigateWorkspace={vi.fn()}
+        onNavigateTicket={vi.fn()}
+        onTicketLoaded={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("URL safety ticket");
+    });
+
+    const hrefs = Array.from(host.querySelectorAll("a[href]")).map(
+      (a) => a.getAttribute("href") ?? ""
+    );
+    const imgSrcs = Array.from(host.querySelectorAll("img[src]")).map(
+      (img) => img.getAttribute("src") ?? ""
+    );
+    expect(hrefs.some((h) => h.startsWith("javascript:"))).toBe(false);
+    expect(imgSrcs.some((s) => s.startsWith("javascript:"))).toBe(false);
+    expect(hrefs).toContain("/pulls/1");
+    expect(hrefs).toContain("/media/a.png");
+    expect(imgSrcs).toContain("/media/a.png");
+    expect(hrefs).toContain("/api/v1/artifacts/wi-1/report%20%231%3F.json");
+    expect(hrefs).toContain("/api/v1/artifacts/wi-1/cp%20%231%3F.json");
+
+    const badFigure = Array.from(host.querySelectorAll("figure")).find((f) =>
+      f.textContent?.includes("Bad shot")
+    );
+    expect(badFigure).toBeDefined();
+    expect(badFigure?.querySelector("a[href]")).toBeNull();
+    expect(badFigure?.querySelector("img[src]")).toBeNull();
+    expect(host.textContent).toContain("artifacts/wi-1/evil.json");
+  });
+
+  it("WorkItemDialog enforces URL safety on PR and media links", async () => {
+    const detail = makeWorkItemDetail(
+      makeWorkItem({
+        id: "wi-1",
+        itemKey: "CORE-1",
+        title: "Dialog URL safety",
+        status: "in_review",
+      })
+    );
+    detail.pullRequests = [
+      {
+        id: "pr-1",
+        workItemId: "wi-1",
+        repoId: "repo-1",
+        prNumber: 1,
+        prUrl: "javascript:alert(1)",
+        branchName: "feat/unsafe-pr",
+        headSha: "1111111122222222",
+        prState: "open",
+        ciStatus: "pending",
+        verificationR2Key: null,
+        lastSyncedAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "pr-2",
+        workItemId: "wi-1",
+        repoId: "repo-1",
+        prNumber: 2,
+        prUrl: "/pulls/1",
+        branchName: "feat/safe-pr",
+        headSha: "3333333344444444",
+        prState: "open",
+        ciStatus: "success",
+        verificationR2Key: null,
+        lastSyncedAt: "2026-01-01T00:00:00.000Z",
+      },
+    ];
+    detail.media = [
+      {
+        id: "m-1",
+        workItemId: "wi-1",
+        actorId: "builder-1",
+        label: "Bad shot",
+        pairGroup: null,
+        pairRole: null,
+        r2Key: "media/bad.png",
+        url: "javascript:alert(1)",
+        contentType: "image/png",
+        byteSize: 12,
+        sha256: "abc",
+        createdAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "m-2",
+        workItemId: "wi-1",
+        actorId: "builder-1",
+        label: "Good shot",
+        pairGroup: null,
+        pairRole: null,
+        r2Key: "media/a.png",
+        url: "/media/a.png",
+        contentType: "image/png",
+        byteSize: 12,
+        sha256: "def",
+        createdAt: "2026-01-01T00:00:00.000Z",
+      },
+    ];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify(detail), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+    );
+
+    mountSolid(() => (
+      <WorkItemDialog
+        workItemId="wi-1"
+        refreshNonce={0}
+        onClose={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("Dialog URL safety");
+    });
+
+    const hrefs = Array.from(document.body.querySelectorAll("a[href]")).map(
+      (a) => a.getAttribute("href") ?? ""
+    );
+    const imgSrcs = Array.from(document.body.querySelectorAll("img[src]")).map(
+      (img) => img.getAttribute("src") ?? ""
+    );
+    expect(hrefs.some((h) => h.startsWith("javascript:"))).toBe(false);
+    expect(imgSrcs.some((s) => s.startsWith("javascript:"))).toBe(false);
+    expect(hrefs).toContain("/pulls/1");
+    expect(hrefs).toContain("/media/a.png");
+    expect(imgSrcs).toContain("/media/a.png");
+
+    const badFigure = Array.from(document.body.querySelectorAll("figure")).find((f) =>
+      f.textContent?.includes("Bad shot")
+    );
+    expect(badFigure).toBeDefined();
+    expect(badFigure?.querySelector("a[href]")).toBeNull();
+    expect(badFigure?.querySelector("img[src]")).toBeNull();
+  });
 });
