@@ -8,6 +8,42 @@ import { type TabNavItem, TabsNavList } from "./ui/Tabs";
 export const SIDEBAR_OPEN_STORAGE_KEY = "agent-pm-sidebar-open";
 export const DESKTOP_SIDEBAR_MEDIA_QUERY = "(min-width: 1024px)";
 
+const FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "area[href]",
+  "button:not([disabled])",
+  "input:not([disabled]):not([type='hidden'])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  "summary",
+  "[contenteditable]:not([contenteditable='false'])",
+  "[tabindex]:not([tabindex='-1'])",
+].join(",");
+
+function isElementFocusable(el: HTMLElement): boolean {
+  if (
+    el.hidden ||
+    el.hasAttribute("disabled") ||
+    el.getAttribute("aria-disabled") === "true" ||
+    el.getAttribute("aria-hidden") === "true" ||
+    el.hasAttribute("inert") ||
+    el.tabIndex < 0
+  ) {
+    return false;
+  }
+  if (el.closest("[hidden], [inert], [aria-hidden='true'], fieldset[disabled]")) {
+    return false;
+  }
+  const style = window.getComputedStyle(el);
+  return style.display !== "none" && style.visibility !== "hidden";
+}
+
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    isElementFocusable
+  );
+}
+
 export function readStoredSidebarOpen(): boolean {
   try {
     const val = window.localStorage.getItem(SIDEBAR_OPEN_STORAGE_KEY);
@@ -88,6 +124,7 @@ export interface ProjectSidebarProps<T extends string> {
 
 export function ProjectSidebar<T extends string>(props: ProjectSidebarProps<T>) {
   let closeButtonRef: HTMLButtonElement | undefined;
+  let dialogRef: HTMLDivElement | undefined;
   let touchStartX = 0;
   let touchStartY = 0;
   let touchStartTime = 0;
@@ -174,21 +211,62 @@ export function ProjectSidebar<T extends string>(props: ProjectSidebarProps<T>) 
       return;
     }
 
+    let cancelled = false;
     queueMicrotask(() => {
-      closeButtonRef?.focus({ preventScroll: true });
+      if (!cancelled) {
+        (closeButtonRef ?? dialogRef)?.focus({ preventScroll: true });
+      }
     });
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
         props.onCloseMobile({ restoreFocus: true });
+        return;
+      }
+
+      if (
+        event.key !== "Tab" ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        !dialogRef
+      ) {
+        return;
+      }
+
+      const focusables = getFocusableElements(dialogRef);
+      if (focusables.length === 0) {
+        event.preventDefault();
+        dialogRef.focus({ preventScroll: true });
+        return;
+      }
+
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (!first || !last) {
+        return;
+      }
+
+      const active = document.activeElement;
+      const isInside = active instanceof HTMLElement && dialogRef.contains(active);
+
+      if (event.shiftKey) {
+        if (!isInside || active === first || active === dialogRef) {
+          event.preventDefault();
+          last.focus({ preventScroll: true });
+        }
+      } else if (!isInside || active === last) {
+        event.preventDefault();
+        first.focus({ preventScroll: true });
       }
     };
 
     document.addEventListener("keydown", handleKeyDown);
-    onCleanup(() => {
+    return () => {
+      cancelled = true;
       document.removeEventListener("keydown", handleKeyDown);
-    });
+    };
   });
 
   return (
@@ -276,9 +354,13 @@ export function ProjectSidebar<T extends string>(props: ProjectSidebarProps<T>) 
           }
         >
           <div
+            ref={(el) => {
+              dialogRef = el;
+            }}
             role="dialog"
             aria-modal="true"
             aria-label="Project navigation"
+            tabindex={-1}
             class="flex h-dvh w-full flex-col gap-3 overflow-y-auto overscroll-contain pt-[max(0.75rem,env(safe-area-inset-top,0px))] pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] pl-[max(0.75rem,env(safe-area-inset-left,0px))] pr-3"
           >
             <div class="flex items-center justify-between gap-2 border-b border-border-subtle pb-2.5">

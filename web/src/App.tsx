@@ -345,15 +345,30 @@ export function App() {
 
   const sidebarVisible = () => (isDesktop() ? desktopSidebarOpen() : mobileDrawerOpen());
   const isMobileDrawerOpen = () => !isDesktop() && mobileDrawerOpen();
+  let pendingRestoreFocus = false;
+  let wasMobileDrawerOpen = false;
 
   const closeMobileDrawer = (options?: { restoreFocus?: boolean }) => {
-    setMobileDrawerOpen(false);
-    if (options?.restoreFocus) {
-      queueMicrotask(() => {
-        sidebarToggleRef?.focus();
-      });
+    const wasOpen = !isDesktop() && mobileDrawerOpen();
+    if (!wasOpen) {
+      setMobileDrawerOpen(false);
+      return;
     }
+    if (options?.restoreFocus) {
+      pendingRestoreFocus = true;
+    }
+    setMobileDrawerOpen(false);
   };
+
+  createEffect(isMobileDrawerOpen, (open) => {
+    if (wasMobileDrawerOpen && !open && pendingRestoreFocus) {
+      pendingRestoreFocus = false;
+      sidebarToggleRef?.focus();
+    } else if (open) {
+      pendingRestoreFocus = false;
+    }
+    wasMobileDrawerOpen = open;
+  });
 
   const toggleSidebar = () => {
     if (isDesktop()) {
@@ -516,7 +531,7 @@ export function App() {
 
   const navigateToAdmin = (options?: { replace?: boolean }) => {
     const targetUrl = buildAdminPath();
-    setMobileDrawerOpen(false);
+    closeMobileDrawer({ restoreFocus: true });
     send({ type: "CLOSE_WORK_ITEM" });
     navigate(targetUrl, options);
     if (!options?.replace) {
@@ -526,7 +541,7 @@ export function App() {
 
   const navigateToDevice = (code: string | null, options?: { replace?: boolean }) => {
     const targetUrl = buildDevicePath(code);
-    setMobileDrawerOpen(false);
+    closeMobileDrawer({ restoreFocus: true });
     send({ type: "CLOSE_WORK_ITEM" });
     navigate(targetUrl, options);
     if (!options?.replace) {
@@ -700,7 +715,7 @@ export function App() {
       value={route().kind === "workspace" ? activeTab() : null}
       onValueChange={(tab) => {
         send({ type: "SET_TAB", tab });
-        setMobileDrawerOpen(false);
+        closeMobileDrawer({ restoreFocus: true });
         if (route().kind !== "workspace") {
           navigateToWorkspace({ tab });
         }
@@ -859,7 +874,7 @@ export function App() {
           open={sidebarVisible()}
           projectLabel={selectedProject()?.key ?? loadedTicket()?.projectKey ?? null}
           onCloseMobile={closeMobileDrawer}
-          onItemSelect={() => setMobileDrawerOpen(false)}
+          onItemSelect={() => closeMobileDrawer({ restoreFocus: true })}
           footer={
             <div class="flex flex-col gap-2">
               <Show when={selectedProject()}>
@@ -876,7 +891,7 @@ export function App() {
                   title={workerSummary().workersLabel}
                   onClick={() => {
                     send({ type: "SET_TAB", tab: "telemetry" });
-                    setMobileDrawerOpen(false);
+                    closeMobileDrawer({ restoreFocus: true });
                     if (route().kind !== "workspace") {
                       navigateToWorkspace({ tab: "telemetry" });
                     }
@@ -919,7 +934,7 @@ export function App() {
                 rel="noopener noreferrer"
                 data-touch-target="true"
                 class="inline-flex h-8 w-full items-center gap-2 rounded-md border border-border-subtle bg-surface px-2.5 text-xs font-medium text-text-secondary no-underline transition-colors hover:bg-surface-muted hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-                onClick={() => setMobileDrawerOpen(false)}
+                onClick={() => closeMobileDrawer({ restoreFocus: true })}
               >
                 <BookOpen class="size-3.5 shrink-0" aria-hidden="true" />
                 <span class="min-w-0 flex-1 truncate">Manual</span>
@@ -1370,7 +1385,7 @@ export function App() {
           inert={isMobileDrawerOpen() || undefined}
           onSelect={(tab) => {
             send({ type: "SET_TAB", tab });
-            setMobileDrawerOpen(false);
+            closeMobileDrawer();
             if (route().kind !== "workspace") {
               navigateToWorkspace({ tab });
             }
@@ -1378,7 +1393,7 @@ export function App() {
         />
       </Show>
 
-      <ToastRegion />
+      <ToastRegion inert={isMobileDrawerOpen() || undefined} />
     </Tabs>
   );
 }
