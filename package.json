@@ -22,8 +22,25 @@
     "reviewer": "node worker-client/dist/reviewer-cli.js",
     "check": "npm run lint && npm run typecheck && npm test && npm run test:worker && npm run test:web && npm run build:worker && npm run dry-run",
     "db:migrate:local": "wrangler d1 migrations apply agent-pm-db --local",
-    "dry-run": "npm run build:web && wrangler deploy --dry-run"
+    "dry-run": "npm run build:web && wrangler deploy --dry-run",
+    "prepare": "skills sync -y -a universal -a claude-code && skills add ./skills -y -a universal -a claude-code --symlink --no-lockfile --gitignore --no-telemetry"
   },
+  "skills": [
+    {
+      "source": "cloudflare/skills",
+      "ref": "632f781b4a1f889050af7dbf70e83375135ba1ad",
+      "skills": [
+        "agents-sdk",
+        "cloudflare",
+        "cloudflare-one",
+        "durable-objects",
+        "frameworks-on-cloudflare",
+        "workers-best-practices",
+        "workers-development",
+        "wrangler"
+      ]
+    }
+  ],
   "dependencies": {
     "@modelcontextprotocol/server": "^2.4.0",
     "@solidjs/web": "^2.0.5",
@@ -46,6 +63,7 @@
     "@solidjs/vite-plugin": "^3.0.1",
     "@tailwindcss/vite": "^4.3.5",
     "jsdom": "^26.0.0",
+    "skills": "^1.12.2",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.9.3",
     "vite": "^8.4.4",
