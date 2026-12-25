@@ -227,6 +227,13 @@ export type WorkItemMachineEvent =
       nowMs: number;
     }
   | {
+      type: "RECORD_USAGE";
+      actorId: string;
+      actorRole: ActorRole;
+      turnsDelta: number;
+      costUsdDelta: number;
+    }
+  | {
       type: "PAUSE_FOR_EXTERNAL";
       actorId: string;
       fencingToken: number;
@@ -829,6 +836,7 @@ export const workItemMachine = createMachine({
       CLAIM_TASK: types<EventPayloadSchema<"CLAIM_TASK">>(),
       RENEW_LEASE: types<EventPayloadSchema<"RENEW_LEASE">>(),
       SAVE_CHECKPOINT: types<EventPayloadSchema<"SAVE_CHECKPOINT">>(),
+      RECORD_USAGE: types<EventPayloadSchema<"RECORD_USAGE">>(),
       PAUSE_FOR_EXTERNAL: types<EventPayloadSchema<"PAUSE_FOR_EXTERNAL">>(),
       RESUME_FROM_EXTERNAL: types<EventPayloadSchema<"RESUME_FROM_EXTERNAL">>(),
       SUBMIT_FOR_REVIEW: types<EventPayloadSchema<"SUBMIT_FOR_REVIEW">>(),
@@ -904,6 +912,46 @@ export const workItemMachine = createMachine({
               return;
             }
             return {};
+          },
+        },
+        RECORD_USAGE: {
+          to: ({ context, event, value }, enq) => {
+            const nextTurnsUsed = context.turnsUsed + event.turnsDelta;
+            const nextCostUsdUsed = roundMicroUsd(context.costUsdUsed + event.costUsdDelta);
+            const nextContext = {
+              turnsUsed: nextTurnsUsed,
+              costUsdUsed: nextCostUsdUsed,
+            };
+            const alreadyQuarantined = matchesState(
+              { running: { lifecycle: "quarantined" } },
+              value
+            );
+            if (alreadyQuarantined) {
+              return { context: nextContext };
+            }
+            const breachReasons = getTurnCostBreachReasons({
+              turnsUsed: nextTurnsUsed,
+              costUsdUsed: nextCostUsdUsed,
+              budget: context.budget,
+            });
+            if (breachReasons.length > 0) {
+              if (matchesState(AWAITING_APPROVAL_STATE_VALUE, value)) {
+                enq.emit({
+                  type: "SUPERSEDE_PENDING_GATES",
+                  reason: "Superseded by budget quarantine",
+                });
+              }
+              enq.emit({
+                type: "QUARANTINED",
+                reason: breachReasons.join("; "),
+                reasons: breachReasons,
+              });
+              return {
+                target: "#workItem.running.lifecycle.quarantined",
+                context: nextContext,
+              };
+            }
+            return { context: nextContext };
           },
         },
       },
@@ -2069,6 +2117,12 @@ export function explainTransitionRejection(
       }
       return explainLeaseFailure(ctx, event.actorId, event.fencingToken, event.nowMs);
 
+    case "RECORD_USAGE":
+      return {
+        code: "INVALID_TRANSITION",
+        message: `Cannot record usage transition when work item is '${status}'`,
+      };
+
     case "PAUSE_FOR_EXTERNAL":
       if (status !== "leased" && status !== "in_progress") {
         return {
@@ -2247,6 +2301,7 @@ const EVENT_LABELS: Record<WorkItemMachineEvent["type"], string> = {
   CLAIM_TASK: "Claim Task",
   RENEW_LEASE: "Renew Lease",
   SAVE_CHECKPOINT: "Save Checkpoint",
+  RECORD_USAGE: "Record Usage",
   PAUSE_FOR_EXTERNAL: "Pause for External Wait",
   RESUME_FROM_EXTERNAL: "Resume from External Wait",
   SUBMIT_FOR_REVIEW: "Submit for Review",
@@ -2338,6 +2393,14 @@ function buildSampleWorkItemEvent(
         turnsUsedDelta: 0,
         costUsdDelta: 0,
         nowMs,
+      };
+    case "RECORD_USAGE":
+      return {
+        type: "RECORD_USAGE",
+        actorId,
+        actorRole: "builder_agent",
+        turnsDelta: 0,
+        costUsdDelta: 0,
       };
     case "PAUSE_FOR_EXTERNAL":
       return {

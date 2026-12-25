@@ -5,6 +5,7 @@ import { mkdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import type { UsageReportInput } from "../../src/domain/schemas";
 import type {
   WorkerClientRole,
   WorkerReadyTicket,
@@ -13,6 +14,7 @@ import type {
 import type { ResolvedProject } from "./api-client";
 import type { WorkerClaimMode, WorkerClientConfig } from "./config";
 import type { WorkerLogger } from "./logger";
+import { createUsageStreamParser } from "./usage-parser";
 
 const execFileAsync = promisify(execFile);
 
@@ -107,6 +109,7 @@ export interface SpawnedAgentExit {
   exitCode: number | null;
   signal: NodeJS.Signals | null;
   error?: Error;
+  usage?: UsageReportInput;
 }
 
 export interface SpawnedAgentHandle {
@@ -359,6 +362,11 @@ function substituteCommandPlaceholders(token: string, context: SpawnCommandConte
   });
 }
 
+function hasFlag(args: readonly string[], flag: string): boolean {
+  const prefix = `${flag}=`;
+  return args.some((arg) => arg === flag || arg.startsWith(prefix));
+}
+
 export function buildSpawnCommand(
   config: Pick<
     WorkerClientConfig,
@@ -369,6 +377,9 @@ export function buildSpawnCommand(
   switch (config.runtime) {
     case "agy": {
       const args = ["-p", context.prompt, "--dangerously-skip-permissions", "--mode", "auto"];
+      if (!hasFlag(config.agentArgs, "--output-format")) {
+        args.push("--output-format", "stream-json");
+      }
       if (config.model) {
         args.push("--model", config.model);
       }
@@ -384,6 +395,12 @@ export function buildSpawnCommand(
 
     case "claude": {
       const args = ["-p", context.prompt, "--dangerously-skip-permissions"];
+      if (!hasFlag(config.agentArgs, "--output-format")) {
+        args.push("--output-format", "stream-json");
+      }
+      if (!hasFlag(config.agentArgs, "--verbose")) {
+        args.push("--verbose");
+      }
       if (config.model) {
         args.push("--model", config.model);
       }
@@ -396,6 +413,9 @@ export function buildSpawnCommand(
 
     case "codex": {
       const args = ["exec", context.prompt];
+      if (!hasFlag(config.agentArgs, "--json")) {
+        args.push("--json");
+      }
       if (config.model) {
         args.push("-m", config.model);
       }
@@ -652,6 +672,8 @@ export async function prepareReviewWorktree(
   };
 }
 
+const MAX_LINE_BUFFER_CHARS = 1_048_576;
+
 function attachLineStream(
   stream: NodeJS.ReadableStream | null,
   onLine: (line: string) => void
@@ -660,22 +682,62 @@ function attachLineStream(
     return () => {};
   }
   let buffer = "";
+  let discardingUntilNewline = false;
   stream.setEncoding("utf8");
   stream.on("data", (chunk: string) => {
-    buffer += chunk;
-    const lines = buffer.split(/\r?\n/);
-    buffer = lines.pop() ?? "";
-    for (const line of lines) {
-      if (line.length > 0) {
-        onLine(line);
+    let remaining = chunk;
+    while (remaining.length > 0) {
+      if (discardingUntilNewline) {
+        const nlIndex = remaining.indexOf("\n");
+        if (nlIndex === -1) {
+          return;
+        }
+        discardingUntilNewline = false;
+        remaining = remaining.slice(nlIndex + 1);
+        continue;
       }
+
+      const nlIndex = remaining.indexOf("\n");
+      if (nlIndex !== -1) {
+        const part = remaining.slice(0, nlIndex);
+        remaining = remaining.slice(nlIndex + 1);
+        const spaceLeft = MAX_LINE_BUFFER_CHARS - buffer.length;
+        const line =
+          part.length > spaceLeft
+            ? buffer + part.slice(0, Math.max(0, spaceLeft))
+            : buffer + part;
+        buffer = "";
+        const normalized = line.endsWith("\r") ? line.slice(0, -1) : line;
+        if (normalized.length > 0) {
+          onLine(normalized);
+        }
+        continue;
+      }
+
+      if (buffer.length + remaining.length > MAX_LINE_BUFFER_CHARS) {
+        const spaceLeft = MAX_LINE_BUFFER_CHARS - buffer.length;
+        const truncated = buffer + remaining.slice(0, Math.max(0, spaceLeft));
+        buffer = "";
+        discardingUntilNewline = true;
+        if (truncated.length > 0) {
+          onLine(truncated);
+        }
+        return;
+      }
+
+      buffer += remaining;
+      return;
     }
   });
   return () => {
-    if (buffer.length > 0) {
-      onLine(buffer);
-      buffer = "";
+    if (!discardingUntilNewline && buffer.length > 0) {
+      const normalized = buffer.endsWith("\r") ? buffer.slice(0, -1) : buffer;
+      if (normalized.length > 0) {
+        onLine(normalized);
+      }
     }
+    buffer = "";
+    discardingUntilNewline = false;
   };
 }
 
@@ -753,13 +815,23 @@ export function spawnAgentProcess(options: SpawnAgentProcessOptions): SpawnedAge
     stdio: ["ignore", "pipe", "pipe"],
   });
 
+  const usageParser = createUsageStreamParser({
+    runId: options.runId,
+    runtime: options.config.runtime,
+    model: options.config.model ?? null,
+    reviewFocus: options.reviewContext?.reviewFocus ?? null,
+  });
+
   const flushStdout = attachLineStream(child.stdout, (line) => {
-    options.logger.info("agent_stdout", {
-      runId: options.runId,
-      workItemId: options.ticket.workItemId,
-      itemKey: options.ticket.itemKey,
-      line,
-    });
+    const parsed = usageParser.handleLine(line);
+    if (parsed.logLine !== null && parsed.logLine.length > 0) {
+      options.logger.info("agent_stdout", {
+        runId: options.runId,
+        workItemId: options.ticket.workItemId,
+        itemKey: options.ticket.itemKey,
+        line: parsed.logLine,
+      });
+    }
   });
 
   const flushStderr = attachLineStream(child.stderr, (line) => {
@@ -781,7 +853,10 @@ export function spawnAgentProcess(options: SpawnAgentProcessOptions): SpawnedAge
       settled = true;
       flushStdout();
       flushStderr();
-      resolve(result);
+      resolve({
+        ...result,
+        usage: usageParser.finalize(),
+      });
     };
 
     child.once("error", (error) => {

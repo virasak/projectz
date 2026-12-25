@@ -283,6 +283,137 @@ export const WorkItemRecordSchema = z.object({
 });
 export type WorkItemRecord = z.infer<typeof WorkItemRecordSchema>;
 
+export const CostSourceSchema = z.enum(["reported", "estimated", "unpriced"]);
+export type CostSource = z.infer<typeof CostSourceSchema>;
+
+export const UsageEventSourceSchema = z.enum(["daemon", "checkpoint"]);
+export type UsageEventSource = z.infer<typeof UsageEventSourceSchema>;
+
+export const CostSourceBreakdownSchema = z.object({
+  reported: z.number().int().min(0),
+  estimated: z.number().int().min(0),
+  unpriced: z.number().int().min(0),
+});
+export type CostSourceBreakdown = z.infer<typeof CostSourceBreakdownSchema>;
+
+export const UsageSummarySchema = z.object({
+  runCount: z.number().int().min(0),
+  turnsUsed: z.number().int().min(0),
+  inputTokens: z.number().int().min(0),
+  outputTokens: z.number().int().min(0),
+  cachedTokens: z.number().int().min(0),
+  costUsdUsed: z.number().min(0),
+  unpricedRunCount: z.number().int().min(0),
+  costSources: CostSourceBreakdownSchema,
+});
+export type UsageSummary = z.infer<typeof UsageSummarySchema>;
+
+export const UsageReportInputSchema = z
+  .object({
+    runId: z.string().trim().min(1).max(160),
+    runtime: z.string().trim().min(1).max(60),
+    model: z.string().trim().min(1).max(120).nullable().optional(),
+    turnsDelta: z.number().int().min(0).max(1_000_000).default(0),
+    inputTokens: z.number().int().min(0).max(1_000_000_000).default(0),
+    outputTokens: z.number().int().min(0).max(1_000_000_000).default(0),
+    cachedTokens: z.number().int().min(0).max(1_000_000_000).default(0),
+    costUsdDelta: z.number().finite().min(0).max(100_000).default(0),
+    costSource: CostSourceSchema,
+    reviewFocus: z.string().trim().min(1).max(60).nullable().optional(),
+  })
+  .refine((v) => v.costSource !== "unpriced" || v.costUsdDelta === 0, {
+    message: "costUsdDelta must be 0 when costSource is 'unpriced'",
+    path: ["costUsdDelta"],
+  });
+export type UsageReportInput = z.infer<typeof UsageReportInputSchema>;
+
+export const UsageReportResponseSchema = z.object({
+  id: z.string(),
+  workItemId: z.string(),
+  runId: z.string(),
+  deduplicated: z.boolean(),
+  status: WorkItemStatusSchema,
+  turnsUsed: z.number().int().min(0),
+  costUsdUsed: z.number().min(0),
+  budgetExceeded: z.boolean(),
+  terminal: z.boolean(),
+});
+export type UsageReportResponse = z.infer<typeof UsageReportResponseSchema>;
+
+export const AgentUsageEventRowSchema = z.object({
+  id: z.string(),
+  project_id: z.string(),
+  work_item_id: z.string(),
+  run_id: z.string(),
+  actor_id: z.string(),
+  role: ActorRoleSchema,
+  runtime: z.string(),
+  model: z.string().nullable(),
+  review_focus: z.string().nullable(),
+  turns_delta: z.number(),
+  input_tokens: z.number(),
+  output_tokens: z.number(),
+  cached_tokens: z.number(),
+  cost_usd_delta: z.number(),
+  cost_source: CostSourceSchema,
+  source: UsageEventSourceSchema,
+  created_at: z.string(),
+});
+
+export const ActorRoleTelemetrySchema = z.object({
+  role: ActorRoleSchema,
+  actorCount: z.number(),
+  activeLeases: z.number(),
+  checkpointsCount: z.number(),
+  turnsUsed: z.number(),
+  costUsdUsed: z.number(),
+  reviewFindingsCount: z.number(),
+  approvalsDecidedCount: z.number(),
+  runCount: z.number().int().min(0).default(0),
+  inputTokens: z.number().int().min(0).default(0),
+  outputTokens: z.number().int().min(0).default(0),
+  cachedTokens: z.number().int().min(0).default(0),
+  unpricedRunCount: z.number().int().min(0).default(0),
+  costSources: CostSourceBreakdownSchema.default({
+    reported: 0,
+    estimated: 0,
+    unpriced: 0,
+  }),
+});
+export type ActorRoleTelemetry = z.infer<typeof ActorRoleTelemetrySchema>;
+
+export const ProjectTelemetryTotalsSchema = z.object({
+  attemptsUsed: z.number(),
+  fixRoundsUsed: z.number(),
+  turnsUsed: z.number(),
+  costUsdUsed: z.number(),
+  runCount: z.number().int().min(0).default(0),
+  inputTokens: z.number().int().min(0).default(0),
+  outputTokens: z.number().int().min(0).default(0),
+  cachedTokens: z.number().int().min(0).default(0),
+  unpricedRunCount: z.number().int().min(0).default(0),
+  costSources: CostSourceBreakdownSchema.default({
+    reported: 0,
+    estimated: 0,
+    unpriced: 0,
+  }),
+});
+export type ProjectTelemetryTotals = z.infer<typeof ProjectTelemetryTotalsSchema>;
+
+export const ProjectTelemetrySchema = z.object({
+  projectId: z.string(),
+  totalWorkItems: z.number(),
+  countsByStatus: z.record(WorkItemStatusSchema, z.number()),
+  activeLeases: z.number(),
+  pendingApprovals: z.number(),
+  openPullRequests: z.number(),
+  totals: ProjectTelemetryTotalsSchema,
+  actorRoleBreakdown: z.array(ActorRoleTelemetrySchema).optional(),
+  usageByWorkItemId: z.record(z.string(), UsageSummarySchema).optional().default({}),
+  items: z.array(WorkItemRecordSchema).optional(),
+});
+export type ProjectTelemetry = z.infer<typeof ProjectTelemetrySchema>;
+
 export const AgentCheckpointSchema = z.object({
   id: z.string(),
   workItemId: z.string(),
@@ -478,6 +609,7 @@ export const BOARD_EVENT_KINDS = [
   "lease_renewed",
   "lease_expired",
   "checkpoint_saved",
+  "usage_recorded",
   "review_submitted",
   "review_finding_recorded",
   "approval_requested",

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { UsageReportInput, UsageReportResponse } from "../../src/domain/schemas";
 import type {
   ReleaseReviewResponse,
   RenewReviewResponse,
@@ -68,6 +69,7 @@ export interface WorkerApiClientLike {
     leaseId: string,
     reason?: string
   ): Promise<ReleaseReviewResponse>;
+  reportUsage?(workItemId: string, input: UsageReportInput): Promise<UsageReportResponse>;
 }
 
 export interface WorkerSpawnerLike {
@@ -862,6 +864,49 @@ export class WorkerClientRunner {
     }
   }
 
+  private async reportUsageBestEffort(
+    workItemId: string,
+    itemKey: string,
+    usage: UsageReportInput | undefined,
+    reviewFocus: string | null
+  ): Promise<void> {
+    if (!usage || !this.api.reportUsage) {
+      return;
+    }
+    const payload: UsageReportInput = {
+      ...usage,
+      reviewFocus: usage.reviewFocus ?? reviewFocus,
+    };
+    try {
+      const response = await this.api.reportUsage(workItemId, payload);
+      this.logger.info("worker_usage_reported", {
+        clientId: this.config.clientId,
+        runId: payload.runId,
+        workItemId,
+        itemKey,
+        runtime: payload.runtime,
+        costSource: payload.costSource,
+        costUsdDelta: payload.costUsdDelta,
+        turnsDelta: payload.turnsDelta,
+        inputTokens: payload.inputTokens,
+        outputTokens: payload.outputTokens,
+        cachedTokens: payload.cachedTokens,
+        deduplicated: response.deduplicated,
+        budgetExceeded: response.budgetExceeded,
+        status: response.status,
+      });
+    } catch (error) {
+      this.logger.warn("worker_usage_report_failed", {
+        clientId: this.config.clientId,
+        runId: payload.runId,
+        workItemId,
+        itemKey,
+        runtime: payload.runtime,
+        error,
+      });
+    }
+  }
+
   private launchReviewJob(
     project: ResolvedProject,
     ticket: WorkerReviewTicket,
@@ -1005,6 +1050,7 @@ export class WorkerClientRunner {
       });
 
       const exit = await handle.completion;
+      await this.reportUsageBestEffort(ticket.workItemId, ticket.itemKey, exit.usage, ticket.focus);
       succeeded = exit.exitCode === 0 && !exit.error;
 
       const exitFields = {
@@ -1244,6 +1290,7 @@ export class WorkerClientRunner {
       });
 
       const exit = await handle.completion;
+      await this.reportUsageBestEffort(ticket.workItemId, ticket.itemKey, exit.usage, null);
       succeeded = exit.exitCode === 0 && !exit.error;
 
       const exitFields = {

@@ -135,6 +135,11 @@ export {
   tokenizeCommandTemplate,
 } from "./spawner";
 export {
+  createUsageStreamParser,
+  type ParsedLineResult,
+  type UsageStreamParser,
+} from "./usage-parser";
+export {
   buildWorkerWebSocketUrl,
   type WorkerHeartbeatStatusSnapshot,
   WorkerWebSocketClient,

@@ -1514,7 +1514,7 @@ describe("workItemMachine xstate/graph model-based properties", () => {
   });
 
   it("validates BOARD_EVENT_KINDS, AuthenticatedActorSchema scopes, and WorkItemRecordSchema defaults", () => {
-    expect(new Set(BOARD_EVENT_KINDS).size).toBe(24);
+    expect(new Set(BOARD_EVENT_KINDS).size).toBe(25);
     for (const kind of BOARD_EVENT_KINDS) {
       expect(BoardEventKindSchema.safeParse(kind).success).toBe(true);
     }
@@ -1898,5 +1898,179 @@ describe("workItemMachine xstate/graph model-based properties", () => {
     });
     expect(WorkerLogsQuerySchema.safeParse({ limit: "201" }).success).toBe(false);
     expect(WorkerLogsQuerySchema.safeParse({ beforeId: "0" }).success).toBe(false);
+  });
+});
+
+describe("RECORD_USAGE state machine behavior", () => {
+  it("accumulates builder and reviewer spend, updates budgetHealth, and quarantines on breach", () => {
+    const nowMs = Date.now();
+    const snap = createSnapshotFromWorkItem({
+      workItemId: "wi-usage-1",
+      projectId: "proj-1",
+      itemKey: "USE-1",
+      type: "feature",
+      status: "in_review",
+      budget: { maxAttempts: 3, maxFixRounds: 3, maxAgentTurns: 10, maxCostUsd: 1.0 },
+      attemptsUsed: 1,
+      fixRoundsUsed: 0,
+      turnsUsed: 6,
+      costUsdUsed: 0.5,
+      activeLeaseActorId: null,
+      activeFencingToken: 1,
+      leaseExpiresAt: null,
+      lastBuilderActorId: "builder-1",
+    });
+
+    const actor = restoreActor(workItemMachine, snap);
+    const emitted: WorkItemEmittedEvent[] = [];
+    actor.on("*", (ev) => emitted.push(ev));
+    actor.start();
+
+    actor.send({
+      type: "RECORD_USAGE",
+      actorId: "reviewer-1",
+      actorRole: "reviewer_agent",
+      turnsDelta: 2,
+      costUsdDelta: 0.35,
+    });
+    expect(getWorkItemStatus(actor.getSnapshot())).toBe("in_review");
+    expect(actor.getSnapshot().context.turnsUsed).toBe(8);
+    expect(actor.getSnapshot().context.costUsdUsed).toBe(0.85);
+    expect(getBudgetHealth(actor.getSnapshot())).toBe("warning");
+    expect(emitted).toHaveLength(0);
+
+    actor.send({
+      type: "RECORD_USAGE",
+      actorId: "reviewer-1",
+      actorRole: "reviewer_agent",
+      turnsDelta: 3,
+      costUsdDelta: 0.2,
+    });
+    expect(getWorkItemStatus(actor.getSnapshot())).toBe("quarantined");
+    expect(actor.getSnapshot().context.turnsUsed).toBe(11);
+    expect(actor.getSnapshot().context.costUsdUsed).toBe(1.05);
+    expect(getBudgetHealth(actor.getSnapshot())).toBe("breached");
+    expect(emitted.filter((e) => e.type === "QUARANTINED")).toHaveLength(1);
+
+    // Additional usage while quarantined accumulates without emitting duplicate QUARANTINED.
+    actor.send({
+      type: "RECORD_USAGE",
+      actorId: "builder-1",
+      actorRole: "builder_agent",
+      turnsDelta: 2,
+      costUsdDelta: 0.25,
+    });
+    expect(getWorkItemStatus(actor.getSnapshot())).toBe("quarantined");
+    expect(actor.getSnapshot().context.turnsUsed).toBe(13);
+    expect(actor.getSnapshot().context.costUsdUsed).toBe(1.3);
+    expect(emitted.filter((e) => e.type === "QUARANTINED")).toHaveLength(1);
+    expect(nowMs).toBeGreaterThan(0);
+  });
+
+  it("clears lease and emits RESCHEDULE_ALARM when quarantining a leased item", () => {
+    const nowMs = Date.now();
+    const snap = createSnapshotFromWorkItem({
+      workItemId: "wi-usage-leased",
+      projectId: "proj-1",
+      itemKey: "USE-2",
+      type: "feature",
+      status: "leased",
+      budget: { maxAttempts: 3, maxFixRounds: 3, maxAgentTurns: 5, maxCostUsd: 1.0 },
+      attemptsUsed: 1,
+      fixRoundsUsed: 0,
+      turnsUsed: 4,
+      costUsdUsed: 0.2,
+      activeLeaseActorId: "builder-1",
+      activeFencingToken: 2,
+      leaseExpiresAt: nowMs + 60_000,
+    });
+
+    const actor = restoreActor(workItemMachine, snap);
+    const emitted: WorkItemEmittedEvent[] = [];
+    actor.on("*", (ev) => emitted.push(ev));
+    actor.start();
+
+    actor.send({
+      type: "RECORD_USAGE",
+      actorId: "builder-1",
+      actorRole: "builder_agent",
+      turnsDelta: 2,
+      costUsdDelta: 0.1,
+    });
+    const next = actor.getSnapshot();
+    expect(getWorkItemStatus(next)).toBe("quarantined");
+    expect(next.context.activeLeaseActorId).toBeNull();
+    expect(next.context.leaseExpiresAt).toBeNull();
+    expect(emitted.some((e) => e.type === "RESCHEDULE_ALARM")).toBe(true);
+    expect(emitted.some((e) => e.type === "QUARANTINED")).toBe(true);
+  });
+
+  it("supersedes pending gates when quarantining from awaiting_human_approval", () => {
+    const snap = createSnapshotFromWorkItem({
+      workItemId: "wi-usage-gate",
+      projectId: "proj-1",
+      itemKey: "USE-3",
+      type: "feature",
+      status: "awaiting_human_approval",
+      budget: { maxAttempts: 3, maxFixRounds: 3, maxAgentTurns: 5, maxCostUsd: 0.5 },
+      attemptsUsed: 1,
+      fixRoundsUsed: 0,
+      turnsUsed: 2,
+      costUsdUsed: 0.4,
+      activeLeaseActorId: null,
+      activeFencingToken: 1,
+      leaseExpiresAt: null,
+    });
+
+    const actor = restoreActor(workItemMachine, snap);
+    const emitted: WorkItemEmittedEvent[] = [];
+    actor.on("*", (ev) => emitted.push(ev));
+    actor.start();
+
+    actor.send({
+      type: "RECORD_USAGE",
+      actorId: "reviewer-1",
+      actorRole: "reviewer_agent",
+      turnsDelta: 1,
+      costUsdDelta: 0.25,
+    });
+    expect(getWorkItemStatus(actor.getSnapshot())).toBe("quarantined");
+    expect(emitted.some((e) => e.type === "SUPERSEDE_PENDING_GATES")).toBe(true);
+    expect(emitted.some((e) => e.type === "QUARANTINED")).toBe(true);
+  });
+
+  it("rejects RECORD_USAGE on terminal done and canceled states", () => {
+    for (const status of ["done", "canceled"] as const) {
+      const snap = createSnapshotFromWorkItem({
+        workItemId: `wi-usage-${status}`,
+        projectId: "proj-1",
+        itemKey: `USE-${status}`,
+        type: "feature",
+        status,
+        budget: { ...DEFAULT_BUDGET },
+        attemptsUsed: 1,
+        fixRoundsUsed: 0,
+        turnsUsed: 2,
+        costUsdUsed: 0.2,
+        activeLeaseActorId: null,
+        activeFencingToken: 1,
+        leaseExpiresAt: null,
+      });
+
+      const actor = restoreActor(workItemMachine, snap);
+      actor.start();
+
+      const event: WorkItemMachineEvent = {
+        type: "RECORD_USAGE",
+        actorId: "reviewer-1",
+        actorRole: "reviewer_agent",
+        turnsDelta: 1,
+        costUsdDelta: 0.1,
+      };
+      expect(actor.getSnapshot().can(event)).toBe(false);
+      expect(explainTransitionRejection(actor.getSnapshot(), event).code).toBe(
+        "INVALID_TRANSITION"
+      );
+    }
   });
 });

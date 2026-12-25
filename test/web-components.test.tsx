@@ -282,11 +282,18 @@ describe("TelemetryView", () => {
         fixRoundsUsed: 0,
         turnsUsed: 5,
         costUsdUsed: 1.0,
+        runCount: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedTokens: 0,
+        unpricedRunCount: 0,
+        costSources: { reported: 0, estimated: 0, unpriced: 0 },
       },
       activeLeases: 0,
       pendingApprovals: 0,
       openPullRequests: 0,
       actorRoleBreakdown: [],
+      usageByWorkItemId: {},
       items: [item],
     };
 
@@ -503,11 +510,23 @@ describe("TelemetryView", () => {
       projectId: project.id,
       totalWorkItems: 1,
       countsByStatus: makeCountsByStatus({ ready: 1 }),
-      totals: { attemptsUsed: 0, fixRoundsUsed: 0, turnsUsed: 1, costUsdUsed: 0.1 },
+      totals: {
+        attemptsUsed: 0,
+        fixRoundsUsed: 0,
+        turnsUsed: 1,
+        costUsdUsed: 0.1,
+        runCount: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedTokens: 0,
+        unpricedRunCount: 0,
+        costSources: { reported: 0, estimated: 0, unpriced: 0 },
+      },
       activeLeases: 1,
       pendingApprovals: 0,
       openPullRequests: 0,
       actorRoleBreakdown: [],
+      usageByWorkItemId: {},
       items: [item],
     };
     const clients: WorkerClientsResponse = {
@@ -596,6 +615,220 @@ describe("TelemetryView", () => {
         expect.anything()
       );
     });
+  });
+
+  it("displays sub-cent spend and formatted tokens globally, per role, and per item", () => {
+    const project = makeProject();
+    const item = makeWorkItem({ id: "wi-spend", itemKey: "CORE-9", turnsUsed: 12, costUsdUsed: 0.0042 });
+    const telemetry: ProjectTelemetry = {
+      projectId: project.id,
+      totalWorkItems: 1,
+      countsByStatus: makeCountsByStatus({ in_progress: 1 }),
+      activeLeases: 1,
+      pendingApprovals: 0,
+      openPullRequests: 0,
+      totals: {
+        attemptsUsed: 1,
+        fixRoundsUsed: 0,
+        turnsUsed: 12,
+        costUsdUsed: 0.0042,
+        runCount: 2,
+        inputTokens: 12500,
+        outputTokens: 950,
+        cachedTokens: 1500000,
+        unpricedRunCount: 0,
+        costSources: { reported: 2, estimated: 0, unpriced: 0 },
+      },
+      actorRoleBreakdown: [
+        {
+          role: "builder_agent",
+          actorCount: 1,
+          activeLeases: 1,
+          checkpointsCount: 2,
+          turnsUsed: 12,
+          costUsdUsed: 0.0042,
+          reviewFindingsCount: 0,
+          approvalsDecidedCount: 0,
+          runCount: 2,
+          inputTokens: 12500,
+          outputTokens: 950,
+          cachedTokens: 1500000,
+          unpricedRunCount: 0,
+          costSources: { reported: 2, estimated: 0, unpriced: 0 },
+        },
+      ],
+      usageByWorkItemId: {
+        "wi-spend": {
+          runCount: 2,
+          turnsUsed: 12,
+          inputTokens: 12500,
+          outputTokens: 950,
+          cachedTokens: 1500000,
+          costUsdUsed: 0.0042,
+          unpricedRunCount: 0,
+          costSources: { reported: 2, estimated: 0, unpriced: 0 },
+        },
+      },
+      items: [item],
+    };
+
+    const host = mountSolid(() => (
+      <TelemetryView
+        telemetry={telemetry}
+        fallbackItems={[item]}
+        projectKey="CORE"
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+
+    const text = host.textContent ?? "";
+    expect(text).toContain("$0.0042");
+    expect(text).toContain("12.5k in · 950 out · 1.5M cached");
+    expect(text).toContain("12.5k / 950 / 1.5M");
+    expect(host.querySelector('[title*="12,500 in"]')).not.toBeNull();
+    expect(host.querySelector('[data-cost-source="unpriced"]')).toBeNull();
+  });
+
+  it("displays explicit Unpriced badges instead of $0.00 when all runs are unpriced", () => {
+    const project = makeProject();
+    const item = makeWorkItem({ id: "wi-unpriced", itemKey: "CORE-10", turnsUsed: 4, costUsdUsed: 0 });
+    const telemetry: ProjectTelemetry = {
+      projectId: project.id,
+      totalWorkItems: 1,
+      countsByStatus: makeCountsByStatus({ in_review: 1 }),
+      activeLeases: 0,
+      pendingApprovals: 0,
+      openPullRequests: 1,
+      totals: {
+        attemptsUsed: 1,
+        fixRoundsUsed: 0,
+        turnsUsed: 4,
+        costUsdUsed: 0,
+        runCount: 2,
+        inputTokens: 4200,
+        outputTokens: 800,
+        cachedTokens: 0,
+        unpricedRunCount: 2,
+        costSources: { reported: 0, estimated: 0, unpriced: 2 },
+      },
+      actorRoleBreakdown: [
+        {
+          role: "reviewer_agent",
+          actorCount: 1,
+          activeLeases: 0,
+          checkpointsCount: 0,
+          turnsUsed: 4,
+          costUsdUsed: 0,
+          reviewFindingsCount: 1,
+          approvalsDecidedCount: 0,
+          runCount: 2,
+          inputTokens: 4200,
+          outputTokens: 800,
+          cachedTokens: 0,
+          unpricedRunCount: 2,
+          costSources: { reported: 0, estimated: 0, unpriced: 2 },
+        },
+      ],
+      usageByWorkItemId: {
+        "wi-unpriced": {
+          runCount: 2,
+          turnsUsed: 4,
+          inputTokens: 4200,
+          outputTokens: 800,
+          cachedTokens: 0,
+          costUsdUsed: 0,
+          unpricedRunCount: 2,
+          costSources: { reported: 0, estimated: 0, unpriced: 2 },
+        },
+      },
+      items: [item],
+    };
+
+    const host = mountSolid(() => (
+      <TelemetryView
+        telemetry={telemetry}
+        fallbackItems={[item]}
+        projectKey="CORE"
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+
+    const text = host.textContent ?? "";
+    expect(text).toContain("Unpriced");
+    expect(text).toContain("2 unpriced run(s)");
+    expect(text).not.toContain("$0.00");
+    expect(host.querySelectorAll('[data-cost-source="unpriced"]').length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("displays mixed priced spend with +N unpriced badge", () => {
+    const project = makeProject();
+    const item = makeWorkItem({ id: "wi-mixed", itemKey: "CORE-11", turnsUsed: 18, costUsdUsed: 1.25 });
+    const telemetry: ProjectTelemetry = {
+      projectId: project.id,
+      totalWorkItems: 1,
+      countsByStatus: makeCountsByStatus({ done: 1 }),
+      activeLeases: 0,
+      pendingApprovals: 0,
+      openPullRequests: 0,
+      totals: {
+        attemptsUsed: 2,
+        fixRoundsUsed: 1,
+        turnsUsed: 18,
+        costUsdUsed: 1.25,
+        runCount: 4,
+        inputTokens: 8400,
+        outputTokens: 1200,
+        cachedTokens: 3000,
+        unpricedRunCount: 2,
+        costSources: { reported: 2, estimated: 0, unpriced: 2 },
+      },
+      actorRoleBreakdown: [
+        {
+          role: "builder_agent",
+          actorCount: 1,
+          activeLeases: 0,
+          checkpointsCount: 2,
+          turnsUsed: 18,
+          costUsdUsed: 1.25,
+          reviewFindingsCount: 0,
+          approvalsDecidedCount: 0,
+          runCount: 4,
+          inputTokens: 8400,
+          outputTokens: 1200,
+          cachedTokens: 3000,
+          unpricedRunCount: 2,
+          costSources: { reported: 2, estimated: 0, unpriced: 2 },
+        },
+      ],
+      usageByWorkItemId: {
+        "wi-mixed": {
+          runCount: 4,
+          turnsUsed: 18,
+          inputTokens: 8400,
+          outputTokens: 1200,
+          cachedTokens: 3000,
+          costUsdUsed: 1.25,
+          unpricedRunCount: 2,
+          costSources: { reported: 2, estimated: 0, unpriced: 2 },
+        },
+      },
+      items: [item],
+    };
+
+    const host = mountSolid(() => (
+      <TelemetryView
+        telemetry={telemetry}
+        fallbackItems={[item]}
+        projectKey="CORE"
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+
+    const text = host.textContent ?? "";
+    expect(text).toContain("$1.25");
+    expect(text).toContain("+2 unpriced");
+    expect(text).toContain("8.4k in · 1.2k out · 3k cached");
+    expect(host.querySelectorAll('[data-cost-source="unpriced"]').length).toBe(3);
   });
 });
 
@@ -2588,11 +2821,18 @@ function stubWorkspaceApi(options?: {
       fixRoundsUsed: 0,
       turnsUsed: 5,
       costUsdUsed: 1.0,
+      runCount: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedTokens: 0,
+      unpricedRunCount: 0,
+      costSources: { reported: 0, estimated: 0, unpriced: 0 },
     },
     activeLeases: 0,
     pendingApprovals: pendingGateCount,
     openPullRequests: 0,
     actorRoleBreakdown: [],
+    usageByWorkItemId: {},
     items: [item],
   };
 

@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { ProjectRecordSchema, WorkItemTypeSchema } from "../../src/domain/schemas";
+import {
+  ProjectRecordSchema,
+  type UsageReportInput,
+  type UsageReportResponse,
+  UsageReportResponseSchema,
+  WorkItemTypeSchema,
+} from "../../src/domain/schemas";
 import {
   type ClaimReviewResponse,
   ClaimReviewResponseSchema,
@@ -506,5 +512,23 @@ export class ProjectzApiClient {
       ReleaseReviewResponseSchema,
       "POST /api/v1/work-items/:id/release-review"
     );
+  }
+
+  async reportUsage(workItemId: string, input: UsageReportInput): Promise<UsageReportResponse> {
+    const response = await this.fetchImpl(
+      `${this.baseUrl}/api/v1/work-items/${encodeURIComponent(workItemId)}/usage`,
+      {
+        method: "POST",
+        headers: this.buildHeaders(true),
+        body: JSON.stringify(input),
+      }
+    );
+
+    if (!response.ok) {
+      const err = await readErrorDetails(response);
+      throw new ProjectzApiError(response.status, err.code, err.message);
+    }
+
+    return parseJsonBody(response, UsageReportResponseSchema, "POST /api/v1/work-items/:id/usage");
   }
 }
