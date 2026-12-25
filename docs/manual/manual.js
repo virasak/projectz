@@ -7,7 +7,7 @@
     : null;
 
   /**
-   * Complete 12-state metadata aligned with src/domain/state-machine.ts.
+   * Complete 13-state metadata aligned with src/domain/state-machine.ts.
    */
   var STATECHART_DATA = {
     backlog: {
@@ -26,7 +26,38 @@
         },
         {
           event: "UPDATE_STATUS / WEBHOOK_TRANSITION",
-          targets: ["ready", "blocked", "canceled"],
+          targets: ["specifying", "ready", "blocked", "canceled"],
+          guard: "isUpdateTarget / isWebhookTarget",
+        },
+        {
+          event: "MARK_MERGED / CANCEL",
+          targets: ["done", "canceled"],
+          guard: "Allowed from any running state",
+        },
+      ],
+    },
+    specifying: {
+      key: "specifying",
+      label: "Specifying",
+      tone: "neutral",
+      description: "Spec and acceptance criteria are being written before the item becomes claimable.",
+      xstatePath: "running.lifecycle.specifying",
+      tags: ["specifying"],
+      actors: ["human", "triage_agent"],
+      transitions: [
+        {
+          event: "DEPENDENCY_ADDED",
+          targets: ["blocked"],
+          guard: "isBlockerUnfinished (blockerStatus !== \"done\")",
+        },
+        {
+          event: "UPDATE_STATUS",
+          targets: ["ready"],
+          guard: "requireSpecComplete (non-empty specMarkdown and acceptanceCriteria)",
+        },
+        {
+          event: "UPDATE_STATUS / WEBHOOK_TRANSITION",
+          targets: ["backlog", "blocked", "canceled"],
           guard: "isUpdateTarget / isWebhookTarget",
         },
         {
