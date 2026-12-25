@@ -26,6 +26,7 @@ import {
   SIDEBAR_OPEN_STORAGE_KEY,
   writeStoredSidebarOpen,
 } from "./components/ProjectSidebar";
+import { ServiceWorkerUpdateBanner } from "./components/ServiceWorkerUpdateBanner";
 import { BANNER_TONE_CLASSES } from "./components/StatusBadge";
 import { Button } from "./components/ui/Button";
 import { cx } from "./components/ui/classes";
@@ -58,6 +59,8 @@ import { computeOnboardingProgress } from "./lib/onboardingProgress";
 import {
   createOnlineSignal,
   registerAppResumeSync,
+  registerServiceWorkerUpdates,
+  type ServiceWorkerUpdateController,
   syncThemeColorMeta,
   type ThemePreference,
 } from "./lib/pwa";
@@ -286,6 +289,8 @@ export function App() {
   const socketStatus = () => getSocketDisplayStatus(snapshot);
   const isOnline = createOnlineSignal();
   const effectiveSocketStatus = () => (!isOnline() ? "offline" : socketStatus());
+  const [swUpdateReady, setSwUpdateReady] = createSignal(false);
+  let swUpdateController: ServiceWorkerUpdateController | null = null;
 
   registerAppResumeSync(() => {
     send({ type: "RESUME_SYNC" });
@@ -316,9 +321,17 @@ export function App() {
       workerLogBatchSeq += 1;
       setLatestWorkerLogBatch({ seq: workerLogBatchSeq, entries: event.entries });
     });
+    swUpdateController = registerServiceWorkerUpdates({
+      enabled: import.meta.env.PROD,
+      onUpdateAvailable: () => {
+        setSwUpdateReady(true);
+      },
+    });
     return () => {
       notifySubscription.unsubscribe();
       workerLogsSubscription.unsubscribe();
+      swUpdateController?.dispose();
+      swUpdateController = null;
     };
   });
 
@@ -975,6 +988,13 @@ export function App() {
               You are offline. Viewing cached workspace — live updates will resume when connected.
             </span>
           </div>
+        </Show>
+
+        <Show when={swUpdateReady()}>
+          <ServiceWorkerUpdateBanner
+            onReload={() => swUpdateController?.applyUpdate()}
+            onDismiss={() => setSwUpdateReady(false)}
+          />
         </Show>
 
         <Show when={banner()}>

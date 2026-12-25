@@ -1,4 +1,4 @@
-const CACHE = "agent-pm-shell-v3";
+const CACHE = "agent-pm-shell-v4";
 const SHELL = ["/", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon.svg"];
 const BYPASS = /^\/(api|mcp|webhooks|ws|media|manual)(\/|$)/;
 const OFFLINE_HTML =
@@ -6,7 +6,6 @@ const OFFLINE_HTML =
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)));
-  self.skipWaiting();
 });
 
 self.addEventListener("activate", (event) => {
@@ -35,7 +34,11 @@ self.addEventListener("fetch", (event) => {
       fetch(req)
         .then((res) => {
           const copy = res.clone();
-          if (res.ok) caches.open(CACHE).then((c) => c.put("/", copy));
+          if (res.ok)
+            caches
+              .open(CACHE)
+              .then((c) => c.put("/", copy))
+              .catch(() => {});
           return res;
         })
         .catch(async () => {
@@ -54,13 +57,25 @@ self.addEventListener("fetch", (event) => {
     caches.match(req).then(
       (hit) =>
         hit ||
-        fetch(req).then((res) => {
-          if (res.ok && (url.pathname.startsWith("/assets/") || url.pathname.startsWith("/icons/"))) {
-            const copy = res.clone();
-            caches.open(CACHE).then((c) => c.put(req, copy));
-          }
-          return res;
-        }),
+        fetch(req)
+          .then((res) => {
+            if (res.ok && (url.pathname.startsWith("/assets/") || url.pathname.startsWith("/icons/"))) {
+              const copy = res.clone();
+              caches
+                .open(CACHE)
+                .then((c) => c.put(req, copy))
+                .catch(() => {});
+            }
+            return res;
+          })
+          .catch(
+            () =>
+              new Response("Offline", {
+                status: 503,
+                statusText: "Service Unavailable",
+                headers: { "Content-Type": "text/plain; charset=utf-8" },
+              })
+          ),
     ),
   );
 });
