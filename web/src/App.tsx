@@ -33,8 +33,10 @@ import { Label } from "./components/ui/Field";
 import {
   Activity,
   AlertCircle,
+  BookOpen,
   CheckCircle2,
   Cpu,
+  ExternalLink,
   GitBranch,
   Inbox,
   Info,
@@ -69,6 +71,7 @@ import {
   type BoardViewMode,
   buildAdminPath,
   buildDevicePath,
+  buildManualPath,
   buildTicketPath,
   buildWorkspaceUrl,
   isPlainLeftClick,
@@ -896,6 +899,20 @@ export function App() {
                   <span class="min-w-0 flex-1 truncate">Admin</span>
                 </a>
               </Show>
+
+              <a
+                href={buildManualPath()}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-touch-target="true"
+                class="inline-flex h-8 w-full items-center gap-2 rounded-md border border-border-subtle bg-surface px-2.5 text-xs font-medium text-text-secondary no-underline transition-colors hover:bg-surface-muted hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                onClick={() => setMobileDrawerOpen(false)}
+              >
+                <BookOpen class="size-3.5 shrink-0" aria-hidden="true" />
+                <span class="min-w-0 flex-1 truncate">Manual</span>
+                <ExternalLink class="size-3 shrink-0 opacity-70" aria-hidden="true" />
+                <span class="sr-only"> (opens in a new tab)</span>
+              </a>
 
               <Show when={devMode()}>
                 <Button

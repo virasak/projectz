@@ -9,7 +9,7 @@
   },
   "scripts": {
     "dev": "wrangler dev",
-    "build:web": "vite build --config web/vite.config.ts",
+    "build:web": "vite build --config web/vite.config.ts && node scripts/copy-manual.mjs",
     "build:worker": "vite build --config worker-client/vite.config.ts",
     "package:cli": "bash scripts/package-cli.sh",
     "cf-typegen": "wrangler types --strict-vars=false",

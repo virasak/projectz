@@ -73,6 +73,10 @@ export function buildAdminPath(): string {
   return "/admin";
 }
 
+export function buildManualPath(): string {
+  return "/manual/";
+}
+
 export function buildDevicePath(code?: string | null): string {
   const trimmed = code?.trim() ?? "";
   return trimmed.length > 0 ? `/device?code=${encodeURIComponent(trimmed)}` : "/device";
