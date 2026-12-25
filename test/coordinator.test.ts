@@ -1,5 +1,6 @@
 import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
+import { generateUlid } from "../src/domain/ulid";
 import { addProjectRepository } from "../src/services/work-items";
 import { applyTestMigrations, seedActor, seedProject } from "./helpers";
 
@@ -635,5 +636,1089 @@ describe("ProjectCoordinatorDO", () => {
       status: "ready",
     });
     expect(systemExit.status).toBe("ready");
+  });
+
+  it("queues failed D1 sync batches in d1_sync_outbox with FIFO ordering and exponential backoff", async () => {
+    const project = await seedProject({ key: "OUTBOX" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Outbox sync resilience",
+      specMarkdown: "Survive transient D1 failures",
+      acceptanceCriteria: ["Replays in FIFO order"],
+      createdBy: "dev-human",
+    });
+    const lease = await stub.claimTask({
+      workItemId: item.id,
+      actorId: "builder-outbox",
+    });
+
+    const originalBatch = await runInDurableObject(stub, async (instance) => {
+      const doEnv = (instance as unknown as { env: Env }).env;
+      const orig = doEnv.DB.batch.bind(doEnv.DB);
+      (instance as unknown as { __origBatch?: typeof doEnv.DB.batch }).__origBatch = orig;
+      doEnv.DB.batch = (async () => {
+        throw new Error("D1 unavailable");
+      }) as typeof doEnv.DB.batch;
+      return true;
+    });
+    expect(originalBatch).toBe(true);
+
+    try {
+      const cp1Start = Date.now();
+      const cp1 = await stub.saveCheckpoint({
+        workItemId: item.id,
+        actorId: "builder-outbox",
+        fencingToken: lease.fencingToken,
+        summary: "First checkpoint during outage",
+        nextStep: "Retry later",
+        turnsUsedDelta: 2,
+        costUsdDelta: 0.25,
+      });
+      expect(cp1.status).toBe("in_progress");
+
+      const snapAfterCp1 = await stub.getLeaseSnapshot(item.id);
+      expect(snapAfterCp1?.status).toBe("in_progress");
+      expect(snapAfterCp1?.turnsUsed).toBe(2);
+
+      const rowsAfterCp1 = await runInDurableObject(stub, async (_instance, state) => {
+        const tableRow = state.storage.sql
+          .exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'd1_sync_outbox'")
+          .toArray();
+        expect(tableRow.length).toBe(1);
+        return state.storage.sql
+          .exec(
+            "SELECT id, attempts, last_error, next_retry_at_ms FROM d1_sync_outbox ORDER BY id ASC"
+          )
+          .toArray() as Array<{
+          id: number;
+          attempts: number;
+          last_error: string | null;
+          next_retry_at_ms: number;
+        }>;
+      });
+      expect(rowsAfterCp1.length).toBeGreaterThanOrEqual(1);
+      expect(rowsAfterCp1[0]?.attempts).toBe(1);
+      expect(rowsAfterCp1[0]?.last_error).toContain("D1 unavailable");
+      expect(rowsAfterCp1[0]?.next_retry_at_ms).toBeGreaterThan(cp1Start - 1000);
+
+      await runInDurableObject(stub, async (instance) => {
+        const holder = instance as unknown as {
+          env: Env;
+          __origBatch?: Env["DB"]["batch"];
+        };
+        if (holder.__origBatch) {
+          holder.env.DB.batch = holder.__origBatch;
+        }
+      });
+
+      await stub.saveCheckpoint({
+        workItemId: item.id,
+        actorId: "builder-outbox",
+        fencingToken: lease.fencingToken,
+        summary: "Second checkpoint while row 1 pending",
+        nextStep: "Stay queued behind row 1",
+        turnsUsedDelta: 3,
+        costUsdDelta: 0.5,
+      });
+
+      const rowsAfterCp2 = await runInDurableObject(stub, async (_instance, state) => {
+        return state.storage.sql
+          .exec(
+            "SELECT id, attempts, last_error, next_retry_at_ms FROM d1_sync_outbox ORDER BY id ASC"
+          )
+          .toArray() as Array<{
+          id: number;
+          attempts: number;
+          last_error: string | null;
+          next_retry_at_ms: number;
+        }>;
+      });
+      expect(rowsAfterCp2.length).toBeGreaterThan(rowsAfterCp1.length);
+
+      const d1MidCheckpoints = await env.DB.prepare(
+        "SELECT COUNT(*) AS cnt FROM agent_checkpoints WHERE work_item_id = ?"
+      )
+        .bind(item.id)
+        .first<{ cnt: number }>();
+      expect(d1MidCheckpoints?.cnt).toBe(0);
+
+      const d1MidItem = await env.DB.prepare("SELECT turns_used FROM work_items WHERE id = ?")
+        .bind(item.id)
+        .first<{ turns_used: number }>();
+      expect(d1MidItem?.turns_used).toBe(0);
+
+      const retryTriggerMs = Date.now();
+      await runInDurableObject(stub, async (instance, state) => {
+        state.storage.sql.exec("UPDATE d1_sync_outbox SET next_retry_at_ms = ?", retryTriggerMs - 1000);
+        const doEnv = (instance as unknown as { env: Env }).env;
+        doEnv.DB.batch = (async () => {
+          throw new Error("D1 still unavailable");
+        }) as typeof doEnv.DB.batch;
+      });
+
+      await runDurableObjectAlarm(stub);
+
+      const rowsAfterFailedRetry = await runInDurableObject(stub, async (_instance, state) => {
+        return state.storage.sql
+          .exec(
+            "SELECT id, attempts, last_error, next_retry_at_ms FROM d1_sync_outbox ORDER BY id ASC"
+          )
+          .toArray() as Array<{
+          id: number;
+          attempts: number;
+          last_error: string | null;
+          next_retry_at_ms: number;
+        }>;
+      });
+      expect(rowsAfterFailedRetry[0]?.attempts).toBe(2);
+      expect(rowsAfterFailedRetry[0]?.last_error).toContain("D1 still unavailable");
+      expect(rowsAfterFailedRetry[0]?.next_retry_at_ms).toBeGreaterThan(retryTriggerMs);
+
+      await runInDurableObject(stub, async (instance, state) => {
+        state.storage.sql.exec("UPDATE d1_sync_outbox SET next_retry_at_ms = ?", Date.now() - 1000);
+        const holder = instance as unknown as {
+          env: Env;
+          __origBatch?: Env["DB"]["batch"];
+        };
+        if (holder.__origBatch) {
+          holder.env.DB.batch = holder.__origBatch;
+        }
+      });
+
+      await runDurableObjectAlarm(stub);
+
+      const rowsAfterRecovery = await runInDurableObject(stub, async (_instance, state) => {
+        return state.storage.sql.exec("SELECT id FROM d1_sync_outbox").toArray();
+      });
+      expect(rowsAfterRecovery.length).toBe(0);
+
+      const finalDoSnap = await stub.getLeaseSnapshot(item.id);
+      const finalD1Item = await env.DB.prepare(
+        "SELECT status, turns_used, cost_usd_used FROM work_items WHERE id = ?"
+      )
+        .bind(item.id)
+        .first<{ status: string; turns_used: number; cost_usd_used: number }>();
+      expect(finalD1Item?.status).toBe(finalDoSnap?.status);
+      expect(finalD1Item?.turns_used).toBe(finalDoSnap?.turnsUsed);
+      expect(finalD1Item?.cost_usd_used).toBeCloseTo(finalDoSnap?.costUsdUsed ?? -1);
+
+      const finalD1Checkpoints = await env.DB.prepare(
+        "SELECT summary FROM agent_checkpoints WHERE work_item_id = ? ORDER BY created_at ASC, id ASC"
+      )
+        .bind(item.id)
+        .all<{ summary: string }>();
+      expect(finalD1Checkpoints.results.map((r) => r.summary)).toEqual([
+        "First checkpoint during outage",
+        "Second checkpoint while row 1 pending",
+      ]);
+    } finally {
+      await runInDurableObject(stub, async (instance) => {
+        const holder = instance as unknown as {
+          env: Env;
+          __origBatch?: Env["DB"]["batch"];
+        };
+        if (holder.__origBatch) {
+          holder.env.DB.batch = holder.__origBatch;
+          delete holder.__origBatch;
+        }
+      });
+    }
+  });
+
+  it("leaves approval_gates pending in D1 when decideApprovalGate fails inside the DO", async () => {
+    const project = await seedProject({ key: "GATE" });
+    const human = await seedActor({
+      id: "gate-human",
+      displayName: "Gate Human",
+      role: "human",
+      scopes: ["tasks:read", "approvals:decide"],
+    });
+    const builder = await seedActor({
+      id: "gate-builder",
+      displayName: "Gate Builder",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "approvals:request"],
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Approval gate rollback",
+      specMarkdown: "Do not persist decision if DO fails",
+      acceptanceCriteria: ["Gate stays pending"],
+      createdBy: human.actor.id,
+    });
+    const lease = await stub.claimTask({
+      workItemId: item.id,
+      actorId: builder.actor.id,
+    });
+    const approval = await stub.requestHumanApproval({
+      workItemId: item.id,
+      actorId: builder.actor.id,
+      fencingToken: lease.fencingToken,
+      gateType: "production_action",
+      reason: "Confirm deployment",
+    });
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.sql.exec("DELETE FROM work_item_state WHERE work_item_id = ?", item.id);
+    });
+
+    await expectRpcReject(
+      stub.decideApprovalGate({
+        gateId: approval.gate.id,
+        actorId: human.actor.id,
+        actorRole: "human",
+        decision: "approved",
+      }),
+      /NOT_FOUND/
+    );
+
+    const gateRow = await env.DB.prepare(
+      "SELECT status, decided_by, decided_at FROM approval_gates WHERE id = ?"
+    )
+      .bind(approval.gate.id)
+      .first<{
+        status: string;
+        decided_by: string | null;
+        decided_at: string | null;
+      }>();
+    expect(gateRow?.status).toBe("pending");
+    expect(gateRow?.decided_by).toBeNull();
+    expect(gateRow?.decided_at).toBeNull();
+  });
+
+  it("persists project_events to D1 before broadcasting to viewer WebSockets", async () => {
+    const project = await seedProject({ key: "EVTORDER" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Event ordering normal path",
+      specMarkdown: "D1 before WS",
+      acceptanceCriteria: ["Inserted before send"],
+      createdBy: "dev-human",
+    });
+
+    const trace: string[] = [];
+    const sentSeqs: number[] = [];
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const holder = instance as unknown as {
+        env: Env;
+        __origPrepare?: Env["DB"]["prepare"];
+        __origGetWebSockets?: DurableObjectState["getWebSockets"];
+      };
+      const origPrepare = holder.env.DB.prepare.bind(holder.env.DB);
+      const origGetWebSockets = state.getWebSockets.bind(state);
+      holder.__origPrepare = origPrepare;
+      holder.__origGetWebSockets = origGetWebSockets;
+
+      const fakeSocket = {
+        send(raw: string) {
+          const parsed = JSON.parse(raw) as { seq?: number };
+          if (typeof parsed.seq === "number") {
+            sentSeqs.push(parsed.seq);
+            trace.push(`ws_send:${parsed.seq}`);
+          }
+        },
+      } as unknown as WebSocket;
+
+      state.getWebSockets = ((tag?: string) => {
+        if (tag === "viewer") {
+          return [fakeSocket];
+        }
+        return origGetWebSockets(tag);
+      }) as DurableObjectState["getWebSockets"];
+
+      holder.env.DB.prepare = ((query: string) => {
+        const stmt = origPrepare(query);
+        if (!(query.includes("INSERT") && query.includes("project_events"))) {
+          return stmt;
+        }
+        const origBind = stmt.bind.bind(stmt);
+        stmt.bind = (...values: unknown[]) => {
+          const bound = origBind(...values);
+          const origRun = bound.run.bind(bound);
+          const seq = typeof values[1] === "number" ? values[1] : -1;
+          bound.run = (async () => {
+            trace.push(`d1_start:${seq}`);
+            const res = await origRun();
+            trace.push(`d1_done:${seq}`);
+            return res;
+          }) as typeof bound.run;
+          return bound;
+        };
+        return stmt;
+      }) as Env["DB"]["prepare"];
+    });
+
+    try {
+      await stub.claimTask({
+        workItemId: item.id,
+        actorId: "builder-evt",
+      });
+
+      expect(sentSeqs.length).toBeGreaterThanOrEqual(1);
+      const seq = sentSeqs[0] as number;
+      const d1DoneIdx = trace.indexOf(`d1_done:${seq}`);
+      const wsSendIdx = trace.indexOf(`ws_send:${seq}`);
+      expect(d1DoneIdx).toBeGreaterThanOrEqual(0);
+      expect(wsSendIdx).toBeGreaterThan(d1DoneIdx);
+
+      const d1Event = await env.DB.prepare(
+        "SELECT seq, event_type FROM project_events WHERE project_id = ? AND seq = ?"
+      )
+        .bind(project.id, seq)
+        .first<{ seq: number; event_type: string }>();
+      expect(d1Event?.seq).toBe(seq);
+    } finally {
+      await runInDurableObject(stub, async (instance, state) => {
+        const holder = instance as unknown as {
+          env: Env;
+          __origPrepare?: Env["DB"]["prepare"];
+          __origGetWebSockets?: DurableObjectState["getWebSockets"];
+        };
+        if (holder.__origPrepare) {
+          holder.env.DB.prepare = holder.__origPrepare;
+          delete holder.__origPrepare;
+        }
+        if (holder.__origGetWebSockets) {
+          state.getWebSockets = holder.__origGetWebSockets;
+          delete holder.__origGetWebSockets;
+        }
+      });
+    }
+  });
+
+  it("defers viewer WebSocket broadcast via outbox broadcast_json until project_events insert succeeds", async () => {
+    const project = await seedProject({ key: "EVTFAIL" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Event ordering failure path",
+      specMarkdown: "Queue broadcast_json until D1 recovers",
+      acceptanceCriteria: ["No broadcast before D1 commit"],
+      createdBy: "dev-human",
+    });
+    const lease = await stub.claimTask({
+      workItemId: item.id,
+      actorId: "builder-evt-fail",
+    });
+
+    const sentMessages: Array<{ seq?: number; kind?: string }> = [];
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const holder = instance as unknown as {
+        env: Env;
+        __origPrepare?: Env["DB"]["prepare"];
+        __origGetWebSockets?: DurableObjectState["getWebSockets"];
+      };
+      const origPrepare = holder.env.DB.prepare.bind(holder.env.DB);
+      const origGetWebSockets = state.getWebSockets.bind(state);
+      holder.__origPrepare = origPrepare;
+      holder.__origGetWebSockets = origGetWebSockets;
+
+      const fakeSocket = {
+        send(raw: string) {
+          sentMessages.push(JSON.parse(raw) as { seq?: number; kind?: string });
+        },
+      } as unknown as WebSocket;
+
+      state.getWebSockets = ((tag?: string) => {
+        if (tag === "viewer") {
+          return [fakeSocket];
+        }
+        return origGetWebSockets(tag);
+      }) as DurableObjectState["getWebSockets"];
+
+      holder.env.DB.prepare = ((query: string) => {
+        const stmt = origPrepare(query);
+        if (!(query.includes("INSERT") && query.includes("project_events"))) {
+          return stmt;
+        }
+        const origBind = stmt.bind.bind(stmt);
+        stmt.bind = (...values: unknown[]) => {
+          const bound = origBind(...values);
+          bound.run = async () => {
+            throw new Error("D1 events unavailable");
+          };
+          return bound;
+        };
+        return stmt;
+      }) as Env["DB"]["prepare"];
+    });
+
+    try {
+      await stub.renewLease({
+        workItemId: item.id,
+        actorId: "builder-evt-fail",
+        fencingToken: lease.fencingToken,
+        ttlSeconds: 600,
+      });
+
+      expect(sentMessages).toEqual([]);
+
+      const outboxRows = await runInDurableObject(stub, async (_instance, state) => {
+        const tableRow = state.storage.sql
+          .exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'd1_sync_outbox'")
+          .toArray();
+        expect(tableRow.length).toBe(1);
+        return state.storage.sql
+          .exec("SELECT id, broadcast_json FROM d1_sync_outbox WHERE broadcast_json IS NOT NULL")
+          .toArray() as Array<{ id: number; broadcast_json: string }>;
+      });
+      expect(outboxRows.length).toBeGreaterThanOrEqual(1);
+      const queuedPayload = JSON.parse(outboxRows[0]?.broadcast_json ?? "{}") as {
+        seq?: number;
+        kind?: string;
+      };
+      expect(queuedPayload.kind).toBe("lease_renewed");
+      expect(typeof queuedPayload.seq).toBe("number");
+
+      await runInDurableObject(stub, async (instance, state) => {
+        state.storage.sql.exec("UPDATE d1_sync_outbox SET next_retry_at_ms = ?", Date.now() - 1000);
+        const holder = instance as unknown as {
+          env: Env;
+          __origPrepare?: Env["DB"]["prepare"];
+        };
+        if (holder.__origPrepare) {
+          holder.env.DB.prepare = holder.__origPrepare;
+        }
+      });
+
+      await runDurableObjectAlarm(stub);
+
+      const d1Event = await env.DB.prepare(
+        "SELECT seq, event_type FROM project_events WHERE project_id = ? AND seq = ?"
+      )
+        .bind(project.id, queuedPayload.seq)
+        .first<{ seq: number; event_type: string }>();
+      expect(d1Event?.event_type).toBe("lease_renewed");
+      expect(sentMessages.some((m) => m.seq === queuedPayload.seq && m.kind === "lease_renewed")).toBe(
+        true
+      );
+    } finally {
+      await runInDurableObject(stub, async (instance, state) => {
+        const holder = instance as unknown as {
+          env: Env;
+          __origPrepare?: Env["DB"]["prepare"];
+          __origGetWebSockets?: DurableObjectState["getWebSockets"];
+        };
+        if (holder.__origPrepare) {
+          holder.env.DB.prepare = holder.__origPrepare;
+          delete holder.__origPrepare;
+        }
+        if (holder.__origGetWebSockets) {
+          state.getWebSockets = holder.__origGetWebSockets;
+          delete holder.__origGetWebSockets;
+        }
+      });
+    }
+  });
+
+  it("deletes orphan R2 artifact when saveCheckpoint hits STALE_FENCING_TOKEN", async () => {
+    const project = await seedProject({ key: "R2CP" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Checkpoint R2 orphan cleanup",
+      specMarkdown: "Remove uploaded artifact on conflict",
+      acceptanceCriteria: ["Orphan deleted"],
+      createdBy: "dev-human",
+    });
+    const lease = await stub.claimTask({
+      workItemId: item.id,
+      actorId: "builder-r2",
+    });
+
+    let capturedKey: string | null = null;
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const holder = instance as unknown as {
+        env: Env;
+        __origPut?: Env["ARTIFACTS_BUCKET"]["put"];
+      };
+      const origPut = holder.env.ARTIFACTS_BUCKET.put.bind(holder.env.ARTIFACTS_BUCKET);
+      holder.__origPut = origPut;
+      holder.env.ARTIFACTS_BUCKET.put = (async (
+        key: string,
+        value: unknown,
+        options?: R2PutOptions
+      ) => {
+        capturedKey = key;
+        const result = await origPut(key, value as never, options);
+        state.storage.sql.exec(
+          "UPDATE work_item_state SET active_fencing_token = active_fencing_token + 1, snapshot_json = NULL WHERE work_item_id = ?",
+          item.id
+        );
+        return result;
+      }) as Env["ARTIFACTS_BUCKET"]["put"];
+    });
+
+    try {
+      await expectRpcReject(
+        stub.saveCheckpoint({
+          workItemId: item.id,
+          actorId: "builder-r2",
+          fencingToken: lease.fencingToken,
+          summary: "Checkpoint with artifact",
+          nextStep: "Should conflict",
+          artifactPayloadJson: JSON.stringify({ trace: "orphan-check" }),
+        }),
+        /STALE_FENCING_TOKEN/
+      );
+
+      expect(capturedKey).not.toBeNull();
+      expect(await env.ARTIFACTS_BUCKET.get(capturedKey ?? "")).toBeNull();
+    } finally {
+      await runInDurableObject(stub, async (instance) => {
+        const holder = instance as unknown as {
+          env: Env;
+          __origPut?: Env["ARTIFACTS_BUCKET"]["put"];
+        };
+        if (holder.__origPut) {
+          holder.env.ARTIFACTS_BUCKET.put = holder.__origPut;
+          delete holder.__origPut;
+        }
+      });
+    }
+  });
+
+  it("deletes orphan R2 verification packet when submitForReview hits STALE_FENCING_TOKEN", async () => {
+    const project = await seedProject({ key: "R2REV" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Review R2 orphan cleanup",
+      specMarkdown: "Remove uploaded packet on conflict",
+      acceptanceCriteria: ["Orphan deleted"],
+      createdBy: "dev-human",
+    });
+    const lease = await stub.claimTask({
+      workItemId: item.id,
+      actorId: "builder-r2-rev",
+    });
+
+    let capturedKey: string | null = null;
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const holder = instance as unknown as {
+        env: Env;
+        __origPut?: Env["ARTIFACTS_BUCKET"]["put"];
+      };
+      const origPut = holder.env.ARTIFACTS_BUCKET.put.bind(holder.env.ARTIFACTS_BUCKET);
+      holder.__origPut = origPut;
+      holder.env.ARTIFACTS_BUCKET.put = (async (
+        key: string,
+        value: unknown,
+        options?: R2PutOptions
+      ) => {
+        capturedKey = key;
+        const result = await origPut(key, value as never, options);
+        state.storage.sql.exec(
+          "UPDATE work_item_state SET active_fencing_token = active_fencing_token + 1, snapshot_json = NULL WHERE work_item_id = ?",
+          item.id
+        );
+        return result;
+      }) as Env["ARTIFACTS_BUCKET"]["put"];
+    });
+
+    try {
+      await expectRpcReject(
+        stub.submitForReview({
+          workItemId: item.id,
+          actorId: "builder-r2-rev",
+          fencingToken: lease.fencingToken,
+          summary: "Submitting with packet",
+          verificationPacket: {
+            summary: "All tests ran",
+            testsRun: [{ command: "vitest", passed: true }],
+            filesChanged: ["src/index.ts"],
+            diffSummary: "1 file changed",
+            artifacts: [],
+          },
+        }),
+        /STALE_FENCING_TOKEN/
+      );
+
+      expect(capturedKey).not.toBeNull();
+      expect(await env.ARTIFACTS_BUCKET.get(capturedKey ?? "")).toBeNull();
+    } finally {
+      await runInDurableObject(stub, async (instance) => {
+        const holder = instance as unknown as {
+          env: Env;
+          __origPut?: Env["ARTIFACTS_BUCKET"]["put"];
+        };
+        if (holder.__origPut) {
+          holder.env.ARTIFACTS_BUCKET.put = holder.__origPut;
+          delete holder.__origPut;
+        }
+      });
+    }
+  });
+
+  it("schedules outbox retry alarm from FIFO head row instead of older follower rows", async () => {
+    const project = await seedProject({ key: "OUTBOXHEAD" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Outbox head alarm backoff",
+      specMarkdown: "Avoid busy-spin on older follower rows",
+      acceptanceCriteria: ["Alarm uses FIFO head next_retry_at_ms"],
+      createdBy: "dev-human",
+    });
+    const lease = await stub.claimTask({
+      workItemId: item.id,
+      actorId: "builder-head",
+    });
+
+    await runInDurableObject(stub, async (instance) => {
+      const holder = instance as unknown as {
+        env: Env;
+        __origBatch?: Env["DB"]["batch"];
+      };
+      holder.__origBatch = holder.env.DB.batch.bind(holder.env.DB);
+      holder.env.DB.batch = (async () => {
+        throw new Error("D1 unavailable");
+      }) as Env["DB"]["batch"];
+    });
+
+    try {
+      await stub.saveCheckpoint({
+        workItemId: item.id,
+        actorId: "builder-head",
+        fencingToken: lease.fencingToken,
+        summary: "Head checkpoint",
+        nextStep: "Wait for backoff",
+        turnsUsedDelta: 1,
+        costUsdDelta: 0.1,
+      });
+
+      const outboxState = await runInDurableObject(stub, async (_instance, state) => {
+        const nowMs = Date.now();
+        state.storage.sql.exec(
+          `INSERT INTO d1_sync_outbox (
+            work_item_id, statements_json, broadcast_json, attempts,
+            next_retry_at_ms, last_error, created_at
+          ) VALUES (?, ?, NULL, 0, ?, NULL, ?)`,
+          item.id,
+          JSON.stringify([{ sql: "SELECT 1", params: [] }]),
+          nowMs - 60_000,
+          new Date(nowMs).toISOString()
+        );
+        const rows = state.storage.sql
+          .exec("SELECT id, next_retry_at_ms FROM d1_sync_outbox ORDER BY id ASC")
+          .toArray() as Array<{ id: number; next_retry_at_ms: number }>;
+        const headId = rows[0]?.id;
+        if (headId === undefined) {
+          throw new Error("Expected outbox head row");
+        }
+        state.storage.sql.exec(
+          "UPDATE d1_sync_outbox SET next_retry_at_ms = ? WHERE id = ?",
+          nowMs - 1_000,
+          headId
+        );
+        return rows.length;
+      });
+      expect(outboxState).toBeGreaterThanOrEqual(2);
+
+      await runDurableObjectAlarm(stub);
+
+      const { headNextRetryAtMs, scheduledAlarm } = await runInDurableObject(
+        stub,
+        async (_instance, state) => {
+          const headRows = state.storage.sql
+            .exec("SELECT id, attempts, next_retry_at_ms FROM d1_sync_outbox ORDER BY id ASC LIMIT 1")
+            .toArray() as Array<{ id: number; attempts: number; next_retry_at_ms: number }>;
+          return {
+            headNextRetryAtMs: headRows[0]?.next_retry_at_ms ?? 0,
+            scheduledAlarm: await state.storage.getAlarm(),
+          };
+        }
+      );
+
+      expect(headNextRetryAtMs).toBeGreaterThan(Date.now());
+      expect(scheduledAlarm).not.toBeNull();
+      expect(scheduledAlarm ?? 0).toBeGreaterThanOrEqual(headNextRetryAtMs - 500);
+    } finally {
+      await runInDurableObject(stub, async (instance) => {
+        const holder = instance as unknown as {
+          env: Env;
+          __origBatch?: Env["DB"]["batch"];
+        };
+        if (holder.__origBatch) {
+          holder.env.DB.batch = holder.__origBatch;
+          delete holder.__origBatch;
+        }
+      });
+    }
+  });
+
+  it("tracks approval gate decisions authoritatively in DO SQLite during D1 outages", async () => {
+    const project = await seedProject({ key: "GATEOUTAGE" });
+    const human = await seedActor({
+      id: "gate-outage-human",
+      displayName: "Gate Outage Human",
+      role: "human",
+      scopes: ["tasks:read", "approvals:decide"],
+    });
+    const builder = await seedActor({
+      id: "gate-outage-builder",
+      displayName: "Gate Outage Builder",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "approvals:request"],
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+
+    const itemA = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Two gates during outage",
+      specMarkdown: "Decide both gates while D1 batch fails",
+      acceptanceCriteria: ["Transitions to in_review after second gate"],
+      createdBy: human.actor.id,
+    });
+    const leaseA = await stub.claimTask({
+      workItemId: itemA.id,
+      actorId: builder.actor.id,
+    });
+    const gate1 = await stub.requestHumanApproval({
+      workItemId: itemA.id,
+      actorId: builder.actor.id,
+      fencingToken: leaseA.fencingToken,
+      gateType: "production_action",
+      reason: "Gate 1",
+    });
+
+    const gate2Id = generateUlid();
+    await env.DB.prepare(
+      `INSERT INTO approval_gates (
+        id, work_item_id, gate_type, reason, requested_by, status,
+        decided_by, decision_note, created_at, decided_at
+      ) VALUES (?, ?, 'pr_merge', 'Gate 2', 'system', 'pending', NULL, NULL, ?, NULL)`
+    )
+      .bind(gate2Id, itemA.id, new Date().toISOString())
+      .run();
+
+    const itemB = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Gate created during outage",
+      specMarkdown: "Create and decide gate while D1 batch fails",
+      acceptanceCriteria: ["Replays cleanly on recovery"],
+      createdBy: human.actor.id,
+    });
+    const leaseB = await stub.claimTask({
+      workItemId: itemB.id,
+      actorId: builder.actor.id,
+    });
+
+    await runInDurableObject(stub, async (instance) => {
+      const holder = instance as unknown as {
+        env: Env;
+        __origBatch?: Env["DB"]["batch"];
+        __origPrepare?: Env["DB"]["prepare"];
+      };
+      const origPrepare = holder.env.DB.prepare.bind(holder.env.DB);
+      holder.__origBatch = holder.env.DB.batch.bind(holder.env.DB);
+      holder.__origPrepare = origPrepare;
+      holder.env.DB.batch = (async () => {
+        throw new Error("D1 batch unavailable");
+      }) as Env["DB"]["batch"];
+      holder.env.DB.prepare = ((query: string) => {
+        const stmt = origPrepare(query);
+        const origBind = stmt.bind.bind(stmt);
+        stmt.bind = (...values: unknown[]) => {
+          const bound = origBind(...values);
+          bound.run = async () => {
+            throw new Error("D1 write unavailable");
+          };
+          return bound;
+        };
+        return stmt;
+      }) as Env["DB"]["prepare"];
+    });
+
+    try {
+      const decidedG1 = await stub.decideApprovalGate({
+        gateId: gate1.gate.id,
+        actorId: human.actor.id,
+        actorRole: "human",
+        decision: "approved",
+      });
+      expect(decidedG1.status).toBe("awaiting_human_approval");
+
+      await expectRpcReject(
+        stub.decideApprovalGate({
+          gateId: gate1.gate.id,
+          actorId: human.actor.id,
+          actorRole: "human",
+          decision: "approved",
+        }),
+        /CONFLICT/
+      );
+
+      const decidedG2 = await stub.decideApprovalGate({
+        gateId: gate2Id,
+        actorId: human.actor.id,
+        actorRole: "human",
+        decision: "approved",
+      });
+      expect(decidedG2.status).toBe("in_review");
+
+      const gate3 = await stub.requestHumanApproval({
+        workItemId: itemB.id,
+        actorId: builder.actor.id,
+        fencingToken: leaseB.fencingToken,
+        gateType: "production_action",
+        reason: "Gate 3 during outage",
+      });
+      expect(gate3.status).toBe("awaiting_human_approval");
+
+      const decidedG3 = await stub.decideApprovalGate({
+        gateId: gate3.gate.id,
+        actorId: human.actor.id,
+        actorRole: "human",
+        decision: "approved",
+      });
+      expect(decidedG3.status).toBe("in_review");
+
+      await expectRpcReject(
+        stub.decideApprovalGate({
+          gateId: gate3.gate.id,
+          actorId: human.actor.id,
+          actorRole: "human",
+          decision: "approved",
+        }),
+        /CONFLICT/
+      );
+
+      await runInDurableObject(stub, async (instance, state) => {
+        const holder = instance as unknown as {
+          env: Env;
+          __origBatch?: Env["DB"]["batch"];
+          __origPrepare?: Env["DB"]["prepare"];
+        };
+        if (holder.__origBatch) {
+          holder.env.DB.batch = holder.__origBatch;
+        }
+        if (holder.__origPrepare) {
+          holder.env.DB.prepare = holder.__origPrepare;
+        }
+        state.storage.sql.exec(
+          "UPDATE d1_sync_outbox SET next_retry_at_ms = ?",
+          Date.now() - 1_000
+        );
+      });
+
+      await runDurableObjectAlarm(stub);
+
+      const remainingOutbox = await runInDurableObject(stub, async (_instance, state) => {
+        return state.storage.sql.exec("SELECT id FROM d1_sync_outbox").toArray();
+      });
+      expect(remainingOutbox.length).toBe(0);
+
+      const d1Gates = await env.DB.prepare(
+        "SELECT id, status FROM approval_gates WHERE id IN (?, ?, ?)"
+      )
+        .bind(gate1.gate.id, gate2Id, gate3.gate.id)
+        .all<{ id: string; status: string }>();
+      expect(d1Gates.results.length).toBe(3);
+      for (const row of d1Gates.results) {
+        expect(row.status).toBe("approved");
+      }
+
+      const d1ItemA = await env.DB.prepare("SELECT status FROM work_items WHERE id = ?")
+        .bind(itemA.id)
+        .first<{ status: string }>();
+      const d1ItemB = await env.DB.prepare("SELECT status FROM work_items WHERE id = ?")
+        .bind(itemB.id)
+        .first<{ status: string }>();
+      expect(d1ItemA?.status).toBe("in_review");
+      expect(d1ItemB?.status).toBe("in_review");
+      expect((await stub.getLeaseSnapshot(itemA.id))?.status).toBe("in_review");
+      expect((await stub.getLeaseSnapshot(itemB.id))?.status).toBe("in_review");
+    } finally {
+      await runInDurableObject(stub, async (instance) => {
+        const holder = instance as unknown as {
+          env: Env;
+          __origBatch?: Env["DB"]["batch"];
+          __origPrepare?: Env["DB"]["prepare"];
+        };
+        if (holder.__origBatch) {
+          holder.env.DB.batch = holder.__origBatch;
+          delete holder.__origBatch;
+        }
+        if (holder.__origPrepare) {
+          holder.env.DB.prepare = holder.__origPrepare;
+          delete holder.__origPrepare;
+        }
+      });
+    }
+  });
+
+  it("handles updateWorkItem without throwing when D1 batch and work_items read fail", async () => {
+    const project = await seedProject({ key: "UPDOUTAGE" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const existingItem = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Update during outage",
+      specMarkdown: "Original spec",
+      acceptanceCriteria: ["Updates survive D1 read/write failures"],
+      status: "backlog",
+      createdBy: "dev-human",
+    });
+
+    await runInDurableObject(stub, async (instance) => {
+      const holder = instance as unknown as {
+        env: Env;
+        __origBatch?: Env["DB"]["batch"];
+        __origPrepare?: Env["DB"]["prepare"];
+      };
+      const origBatch = holder.env.DB.batch.bind(holder.env.DB);
+      const origPrepare = holder.env.DB.prepare.bind(holder.env.DB);
+      holder.__origBatch = origBatch;
+      holder.__origPrepare = origPrepare;
+      holder.env.DB.batch = (async () => {
+        throw new Error("D1 batch unavailable");
+      }) as Env["DB"]["batch"];
+      holder.env.DB.prepare = ((query: string) => {
+        const stmt = origPrepare(query);
+        const origBind = stmt.bind.bind(stmt);
+        stmt.bind = (...values: unknown[]) => {
+          const bound = origBind(...values);
+          bound.run = async () => {
+            throw new Error("D1 write unavailable");
+          };
+          if (query.includes("SELECT * FROM work_items WHERE id = ?")) {
+            bound.first = async () => {
+              throw new Error("D1 read unavailable");
+            };
+          }
+          return bound;
+        };
+        return stmt;
+      }) as Env["DB"]["prepare"];
+    });
+
+    try {
+      const updatedExisting = await stub.updateWorkItem({
+        workItemId: existingItem.id,
+        actorId: "dev-human",
+        actorRole: "human",
+        status: "specifying",
+        priority: 1,
+        lane: "ops",
+      });
+      expect(updatedExisting.id).toBe(existingItem.id);
+      expect(updatedExisting.status).toBe("specifying");
+      expect(updatedExisting.priority).toBe(1);
+      expect(updatedExisting.lane).toBe("ops");
+
+      const queuedBroadcasts = await runInDurableObject(stub, async (_instance, state) => {
+        return state.storage.sql
+          .exec(
+            "SELECT broadcast_json FROM d1_sync_outbox WHERE work_item_id = ? AND broadcast_json IS NOT NULL",
+            existingItem.id
+          )
+          .toArray() as Array<{ broadcast_json: string }>;
+      });
+      const kinds = queuedBroadcasts.map(
+        (r) => (JSON.parse(r.broadcast_json) as { kind?: string }).kind
+      );
+      expect(kinds).toContain("work_item_updated");
+
+      const missingInD1Item = await stub.registerWorkItem({
+        projectId: project.id,
+        projectKey: project.key,
+        type: "chore",
+        title: "Created during outage",
+        specMarkdown: "Not yet in D1",
+        acceptanceCriteria: ["Updates without D1 row"],
+        status: "backlog",
+        createdBy: "dev-human",
+      });
+
+      const updatedMissing = await stub.updateWorkItem({
+        workItemId: missingInD1Item.id,
+        actorId: "dev-human",
+        actorRole: "human",
+        status: "specifying",
+        priority: 0,
+        lane: "urgent",
+      });
+      expect(updatedMissing.id).toBe(missingInD1Item.id);
+      expect(updatedMissing.status).toBe("specifying");
+      expect(updatedMissing.priority).toBe(0);
+      expect(updatedMissing.lane).toBe("urgent");
+
+      await runInDurableObject(stub, async (instance, state) => {
+        const holder = instance as unknown as {
+          env: Env;
+          __origBatch?: Env["DB"]["batch"];
+          __origPrepare?: Env["DB"]["prepare"];
+        };
+        if (holder.__origBatch) {
+          holder.env.DB.batch = holder.__origBatch;
+        }
+        if (holder.__origPrepare) {
+          holder.env.DB.prepare = holder.__origPrepare;
+        }
+        state.storage.sql.exec(
+          "UPDATE d1_sync_outbox SET next_retry_at_ms = ?",
+          Date.now() - 1_000
+        );
+      });
+
+      await runDurableObjectAlarm(stub);
+
+      const d1Existing = await env.DB.prepare(
+        "SELECT status, priority, lane FROM work_items WHERE id = ?"
+      )
+        .bind(existingItem.id)
+        .first<{ status: string; priority: number; lane: string | null }>();
+      expect(d1Existing).toEqual({ status: "specifying", priority: 1, lane: "ops" });
+
+      const d1Missing = await env.DB.prepare(
+        "SELECT status, priority, lane FROM work_items WHERE id = ?"
+      )
+        .bind(missingInD1Item.id)
+        .first<{ status: string; priority: number; lane: string | null }>();
+      expect(d1Missing).toEqual({ status: "specifying", priority: 0, lane: "urgent" });
+    } finally {
+      await runInDurableObject(stub, async (instance) => {
+        const holder = instance as unknown as {
+          env: Env;
+          __origBatch?: Env["DB"]["batch"];
+          __origPrepare?: Env["DB"]["prepare"];
+        };
+        if (holder.__origBatch) {
+          holder.env.DB.batch = holder.__origBatch;
+          delete holder.__origBatch;
+        }
+        if (holder.__origPrepare) {
+          holder.env.DB.prepare = holder.__origPrepare;
+          delete holder.__origPrepare;
+        }
+      });
+    }
   });
 });
