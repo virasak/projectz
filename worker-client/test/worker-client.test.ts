@@ -1283,7 +1283,7 @@ describe("WorkerClientRunner", () => {
       reviewTickets: [],
     });
 
-    await vi.advanceTimersByTimeAsync(10);
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(claimAttempts).toEqual(["wi_1", "wi_conflict", "wi_3"]);
     expect(spawned).toHaveLength(2);
@@ -1297,9 +1297,10 @@ describe("WorkerClientRunner", () => {
       );
     expect(statusesBeforeFinish.some((s) => s.status === "busy")).toBe(true);
 
-    // Lease renewal interval for ttl=60s is 30_000ms.
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(renewCalls.length).toBeGreaterThanOrEqual(2);
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(renewCalls).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(renewCalls).toHaveLength(2);
 
     // Finish first job -> fourth ticket starts immediately.
     const firstRun = spawned[0];
@@ -1788,7 +1789,7 @@ describe("WorkerClientRunner", () => {
         }),
       ],
     });
-    await vi.advanceTimersByTimeAsync(10);
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(claimedCalls).toEqual([
       { workItemId: "wi_4", focus: "security", reviewedSha: sha2 },
@@ -1838,11 +1839,12 @@ describe("WorkerClientRunner", () => {
       reason: "duplicate",
       timestamp: "2026-12-07T15:00:05.000Z",
     });
-    await vi.advanceTimersByTimeAsync(10);
+    await vi.advanceTimersByTimeAsync(0);
     expect(spawned).toHaveLength(2);
 
-    // Renew interval for leaseTtlSeconds=60 is 30_000ms.
-    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(renewCalls).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
     expect(renewCalls).toEqual([
       { workItemId: "wi_4", leaseId: `lease:wi_4:${sha2.slice(0, 7)}`, ttlSeconds: 60 },
       { workItemId: "wi_1", leaseId: `lease:wi_1:${sha1a.slice(0, 7)}`, ttlSeconds: 60 },
@@ -2390,6 +2392,339 @@ describe("WorkerClientRunner", () => {
       });
     }
   });
+
+  describe.each(["builder", "reviewer"] as const)("lease renewal (%s)", (role) => {
+    const failEvent =
+      role === "builder" ? "worker_lease_renew_failed" : "worker_review_lease_renew_failed";
+    const lostEvent = role === "builder" ? "worker_lease_lost" : "worker_review_lease_lost";
+
+    async function setupJob(options: {
+      ttlSeconds?: number;
+      renewImpl: () => Promise<void>;
+      prepareDeferred?: Promise<void>;
+      terminateExit?: SpawnedAgentExit;
+    }) {
+      vi.useFakeTimers();
+      const sockets: FakeWebSocket[] = [];
+      const { entries, logger } = createSilentLogger();
+      const spawned: Array<{
+        resolve: (exit: SpawnedAgentExit) => void;
+        terminatedSignals: Array<NodeJS.Signals | undefined>;
+      }> = [];
+      const releaseCalls: Array<{ workItemId: string; leaseId: string; reason?: string }> = [];
+      const cleanupCalls: string[] = [];
+      let renewCallCount = 0;
+
+      const config =
+        role === "builder"
+          ? makeConfig({ once: true, leaseTtlSeconds: options.ttlSeconds ?? 60 })
+          : makeReviewerConfig({ once: true, leaseTtlSeconds: options.ttlSeconds ?? 60 });
+
+      const api = createStubApi({
+        async claimTask(workItemId): Promise<ClaimTaskOutcome> {
+          return {
+            ok: true,
+            leaseId: `${workItemId}:1`,
+            fencingToken: 7,
+            expiresAt: "2026-12-07T16:00:00.000Z",
+            recommendedBranch: `feat/${workItemId}`,
+          };
+        },
+        async renewLease(_workItemId, fencingToken): Promise<RenewLeaseResult> {
+          renewCallCount += 1;
+          await options.renewImpl();
+          return { fencingToken, expiresAt: "2026-12-07T16:30:00.000Z" };
+        },
+        async claimReview(workItemId, input): Promise<ClaimReviewOutcome> {
+          return {
+            ok: true,
+            lease: {
+              leaseId: `lease:${workItemId}`,
+              workItemId,
+              focus: input.focus ?? "code",
+              reviewedSha: input.reviewedSha,
+              actorId: "actor-rev-1",
+              expiresAt: "2026-12-07T16:00:00.000Z",
+            },
+          };
+        },
+        async renewReview(_workItemId, leaseId) {
+          renewCallCount += 1;
+          await options.renewImpl();
+          return { leaseId, expiresAt: "2026-12-07T16:30:00.000Z" };
+        },
+        async releaseReview(workItemId, leaseId, reason) {
+          releaseCalls.push({ workItemId, leaseId, reason });
+          return { released: true };
+        },
+      });
+
+      const runner = new WorkerClientRunner(config, {
+        api,
+        wsFactory: () => {
+          const socket = new FakeWebSocket();
+          sockets.push(socket);
+          return socket;
+        },
+        spawner: {
+          async prepareWorktree(cfg) {
+            if (options.prepareDeferred) {
+              await options.prepareDeferred;
+            }
+            return cfg.repoDir;
+          },
+          async prepareReviewWorktree(_cfg, ticket): Promise<PreparedReviewWorktree> {
+            if (options.prepareDeferred) {
+              await options.prepareDeferred;
+            }
+            return {
+              cwd: `/tmp/rev-${ticket.itemKey}`,
+              reviewedSha: ticket.headSha,
+              baseSha: "base0000",
+              frozenDefaultSha: "main0000",
+              async cleanup() {
+                cleanupCalls.push(ticket.itemKey);
+              },
+            };
+          },
+          spawnAgent(spawnOptions) {
+            let resolveExit: (exit: SpawnedAgentExit) => void = () => {};
+            const completion = new Promise<SpawnedAgentExit>((resolve) => {
+              resolveExit = resolve;
+            });
+            const terminatedSignals: Array<NodeJS.Signals | undefined> = [];
+            spawned.push({ resolve: resolveExit, terminatedSignals });
+            return {
+              runId: spawnOptions.runId,
+              pid: 5000 + spawned.length,
+              workItemId: spawnOptions.ticket.workItemId,
+              itemKey: spawnOptions.ticket.itemKey,
+              branch: spawnOptions.branch,
+              completion,
+              terminate(signal) {
+                terminatedSignals.push(signal);
+                resolveExit(
+                  options.terminateExit ?? { exitCode: null, signal: signal ?? "SIGTERM" }
+                );
+              },
+            };
+          },
+        },
+        logger,
+      });
+
+      const runPromise = runner.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const ws = sockets[0];
+      expect(ws).toBeDefined();
+      ws?.emitOpen();
+      ws?.emitServerMessage({
+        kind: "worker_registered",
+        projectId: "proj_1",
+        clientId: config.clientId,
+        actorId: "actor-1",
+        serverTime: "2026-12-07T15:00:00.000Z",
+        heartbeatIntervalMs: 60_000,
+        heartbeatTimeoutMs: 180_000,
+        role,
+        reviewFocus: role === "reviewer" ? "code" : null,
+        readyTickets:
+          role === "builder" ? [makeTicket({ workItemId: "wi_l1", itemKey: "PROJ-L1" })] : [],
+        reviewTickets:
+          role === "reviewer"
+            ? [makeReviewTicket({ workItemId: "wi_l1", itemKey: "PROJ-L1" })]
+            : [],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      return {
+        runner,
+        runPromise,
+        entries,
+        spawned,
+        releaseCalls,
+        cleanupCalls,
+        getRenewCallCount: () => renewCallCount,
+      };
+    }
+
+    it("schedules renewals at roughly one-third of TTL", async () => {
+      const ctx = await setupJob({ ttlSeconds: 900, renewImpl: async () => {} });
+
+      await vi.advanceTimersByTimeAsync(299_999);
+      expect(ctx.getRenewCallCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ctx.getRenewCallCount()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(299_999);
+      expect(ctx.getRenewCallCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ctx.getRenewCallCount()).toBe(2);
+
+      ctx.spawned[0]?.resolve({ exitCode: 0, signal: null });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await ctx.runPromise).toEqual({ completedCount: 1, failedCount: 0 });
+    });
+
+    it("retries transient renewal failures with bounded backoff and recovers without terminating", async () => {
+      const responses: Array<Error | null> = [
+        new Error("ECONNRESET"),
+        new DOMException("aborted", "TimeoutError"),
+        new ProjectzApiError(429, "RATE_LIMITED", "Too many requests"),
+        null,
+        new ProjectzApiError(503, "SERVICE_UNAVAILABLE", "Temporarily down"),
+        new ProjectzApiError(500, "INTERNAL", "Server error"),
+        new ProjectzApiError(503, "SERVICE_UNAVAILABLE", "Still down"),
+        new ProjectzApiError(503, "SERVICE_UNAVAILABLE", "Exhausted"),
+        null,
+      ];
+      let index = 0;
+      const ctx = await setupJob({
+        ttlSeconds: 60,
+        renewImpl: async () => {
+          const next = responses[index] ?? null;
+          index += 1;
+          if (next) {
+            throw next;
+          }
+        },
+      });
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(ctx.getRenewCallCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(ctx.getRenewCallCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ctx.getRenewCallCount()).toBe(2);
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(ctx.getRenewCallCount()).toBe(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ctx.getRenewCallCount()).toBe(3);
+      await vi.advanceTimersByTimeAsync(3_999);
+      expect(ctx.getRenewCallCount()).toBe(3);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ctx.getRenewCallCount()).toBe(4);
+      expect(ctx.spawned[0]?.terminatedSignals).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(19_999);
+      expect(ctx.getRenewCallCount()).toBe(4);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ctx.getRenewCallCount()).toBe(5);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(ctx.getRenewCallCount()).toBe(6);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(ctx.getRenewCallCount()).toBe(7);
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(ctx.getRenewCallCount()).toBe(8);
+      expect(ctx.spawned[0]?.terminatedSignals).toEqual([]);
+
+      const exhaustedLog = ctx.entries.find(
+        (entry) => entry.event === failEvent && entry.fields?.retriesExhausted === true
+      );
+      expect(exhaustedLog).toBeDefined();
+
+      await vi.advanceTimersByTimeAsync(19_999);
+      expect(ctx.getRenewCallCount()).toBe(8);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ctx.getRenewCallCount()).toBe(9);
+      expect(ctx.spawned[0]?.terminatedSignals).toEqual([]);
+
+      ctx.spawned[0]?.resolve({ exitCode: 0, signal: null });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await ctx.runPromise).toEqual({ completedCount: 1, failedCount: 0 });
+    });
+
+    it.each([401, 403, 404, 409])(
+      "stops renewals, logs loss, and terminates immediately on permanent HTTP %i even if agent exits 0",
+      async (status) => {
+        const ctx = await setupJob({
+          ttlSeconds: 60,
+          renewImpl: async () => {
+            throw new ProjectzApiError(status, `ERR_${status}`, `Permanent ${status}`);
+          },
+          terminateExit: { exitCode: 0, signal: null },
+        });
+
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(ctx.getRenewCallCount()).toBe(1);
+        expect(ctx.spawned[0]?.terminatedSignals).toEqual(["SIGTERM"]);
+
+        const warnEntry = ctx.entries.find((entry) => entry.event === failEvent);
+        expect(warnEntry).toMatchObject({
+          level: "warn",
+          fields: { status, permanent: true },
+        });
+
+        const lostEntry = ctx.entries.find((entry) => entry.event === lostEvent);
+        expect(lostEntry).toMatchObject({
+          level: "error",
+          fields: { status, terminatingAgent: true },
+        });
+
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(ctx.getRenewCallCount()).toBe(1);
+        expect(await ctx.runPromise).toEqual({ completedCount: 0, failedCount: 1 });
+        expect(ctx.releaseCalls).toEqual([]);
+      }
+    );
+
+    it("aborts before spawning agent when lease is permanently lost during worktree preparation", async () => {
+      let resolvePrepare: () => void = () => {};
+      const prepareDeferred = new Promise<void>((resolve) => {
+        resolvePrepare = resolve;
+      });
+      const ctx = await setupJob({
+        ttlSeconds: 60,
+        renewImpl: async () => {
+          throw new ProjectzApiError(409, "CONFLICT", "Lease stolen");
+        },
+        prepareDeferred,
+      });
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(ctx.getRenewCallCount()).toBe(1);
+      const lostEntry = ctx.entries.find((entry) => entry.event === lostEvent);
+      expect(lostEntry).toMatchObject({
+        level: "error",
+        fields: { status: 409, terminatingAgent: false },
+      });
+
+      resolvePrepare();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ctx.spawned).toHaveLength(0);
+      expect(await ctx.runPromise).toEqual({ completedCount: 0, failedCount: 1 });
+      expect(ctx.releaseCalls).toEqual([]);
+      if (role === "reviewer") {
+        expect(ctx.cleanupCalls).toEqual(["PROJ-L1"]);
+      }
+    });
+
+    it("ignores an in-flight renewal that settles after the job exits", async () => {
+      let rejectRenew: (error: unknown) => void = () => {};
+      const ctx = await setupJob({
+        ttlSeconds: 60,
+        renewImpl: () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectRenew = reject;
+          }),
+      });
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(ctx.getRenewCallCount()).toBe(1);
+
+      ctx.spawned[0]?.resolve({ exitCode: 0, signal: null });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await ctx.runPromise).toEqual({ completedCount: 1, failedCount: 0 });
+
+      rejectRenew(new ProjectzApiError(409, "CONFLICT", "Late failure"));
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(ctx.getRenewCallCount()).toBe(1);
+      expect(ctx.spawned[0]?.terminatedSignals).toEqual([]);
+      expect(ctx.entries.some((entry) => entry.event === lostEvent)).toBe(false);
+    });
+  });
 });
 
 describe("real child process spawn and git worktree preparation", () => {
@@ -2853,6 +3188,12 @@ describe("worker log formatting, redaction, forwarding, and lifecycle streaming"
       error: new Error("boom"),
     });
     expect(IMPORTANT_WORKER_EVENTS.has("worker_agent_exited")).toBe(true);
+    expect(formatWorkerLogEntry("error", "worker_lease_lost", { itemKey: "PROJ-9" }).kind).toBe(
+      "event"
+    );
+    expect(
+      formatWorkerLogEntry("error", "worker_review_lease_lost", { itemKey: "PROJ-9" }).kind
+    ).toBe("event");
     expect(importantEntry.kind).toBe("event");
     expect(importantEntry.stream).toBe("daemon");
     expect(importantEntry.level).toBe("error");
