@@ -31,6 +31,8 @@ export const IMPORTANT_WORKER_EVENTS: ReadonlySet<string> = new Set([
   "worker_review_lease_lost",
   "worker_review_worktree_cleanup_failed",
   "worker_stop_grace_timeout",
+  "worker_stop_force_kill",
+  "worker_stop_kill_timeout",
   "worker_signal_received",
   "worker_server_error",
   "worker_dry_run_ticket",

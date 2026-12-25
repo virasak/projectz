@@ -38,6 +38,7 @@ import {
   type SpawnAgentProcessOptions,
   type SpawnedAgentExit,
   type SpawnedAgentHandle,
+  signalSpawnedProcess,
   spawnAgentProcess,
   tokenizeCommandTemplate,
   type WorkerApiClientLike,
@@ -3676,5 +3677,415 @@ describe("worker log formatting, redaction, forwarding, and lifecycle streaming"
       workItemId: "wi_rev_51",
       itemKey: "PROJ-51",
     });
+  });
+});
+
+describe("POSIX process-group isolation and SIGKILL shutdown escalation", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function isProcessAlive(pid: number): boolean {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      return !(
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        error.code === "ESRCH"
+      );
+    }
+  }
+
+  async function waitForProcessExit(pid: number, timeoutMs = 3_000): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (!isProcessAlive(pid)) {
+        return true;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    return !isProcessAlive(pid);
+  }
+
+  it("signals negative pid on POSIX and falls back cleanly on Windows, missing pid, and errors", () => {
+    const killCalls: Array<{ pid: number; signal: NodeJS.Signals }> = [];
+    const childKillCalls: NodeJS.Signals[] = [];
+    const fakeChild = {
+      pid: 4242,
+      kill(signal?: NodeJS.Signals | number) {
+        if (typeof signal === "string") {
+          childKillCalls.push(signal);
+        }
+        return true;
+      },
+    };
+
+    // POSIX: signals process group (-pid) without calling child.kill
+    signalSpawnedProcess(fakeChild, "SIGTERM", "linux", (pid, signal) => {
+      killCalls.push({ pid, signal });
+    });
+    expect(killCalls).toEqual([{ pid: -4242, signal: "SIGTERM" }]);
+    expect(childKillCalls).toEqual([]);
+
+    // POSIX: ignores ESRCH without falling back to child.kill
+    signalSpawnedProcess(fakeChild, "SIGKILL", "darwin", () => {
+      const err = Object.assign(new Error("no such process"), { code: "ESRCH" });
+      throw err;
+    });
+    expect(childKillCalls).toEqual([]);
+
+    // POSIX: non-ESRCH error falls back to child.kill
+    signalSpawnedProcess(fakeChild, "SIGTERM", "linux", () => {
+      const err = Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+      throw err;
+    });
+    expect(childKillCalls).toEqual(["SIGTERM"]);
+
+    // Windows: always uses child.kill directly
+    killCalls.length = 0;
+    childKillCalls.length = 0;
+    signalSpawnedProcess(fakeChild, "SIGTERM", "win32", (pid, signal) => {
+      killCalls.push({ pid, signal });
+    });
+    expect(killCalls).toEqual([]);
+    expect(childKillCalls).toEqual(["SIGTERM"]);
+
+    // Missing pid: falls back to child.kill
+    childKillCalls.length = 0;
+    signalSpawnedProcess({ pid: undefined, kill: fakeChild.kill }, "SIGTERM", "linux", (pid, sig) => {
+      killCalls.push({ pid, signal: sig });
+    });
+    expect(killCalls).toEqual([]);
+    expect(childKillCalls).toEqual(["SIGTERM"]);
+
+    // Fallback ESRCH is safely ignored
+    expect(() =>
+      signalSpawnedProcess(
+        {
+          pid: undefined,
+          kill() {
+            throw Object.assign(new Error("no such process"), { code: "ESRCH" });
+          },
+        },
+        "SIGKILL",
+        "win32"
+      )
+    ).not.toThrow();
+
+    // Non-ESRCH error from fallback child.kill is rethrown
+    expect(() =>
+      signalSpawnedProcess(
+        {
+          pid: undefined,
+          kill() {
+            throw Object.assign(new Error("permission denied"), { code: "EPERM" });
+          },
+        },
+        "SIGKILL",
+        "win32"
+      )
+    ).toThrow(/permission denied/);
+  });
+
+  function findGrandchildPid(
+    entries: Array<{ level: string; event: string; fields?: Record<string, unknown> }>
+  ): number | null {
+    for (const entry of entries) {
+      const line = entry.fields?.line;
+      if (entry.event === "agent_stdout" && typeof line === "string") {
+        const match = line.match(/^GRANDCHILD_PID=(\d+)$/);
+        if (match?.[1]) {
+          return Number.parseInt(match[1], 10);
+        }
+      }
+    }
+    return null;
+  }
+
+  it.skipIf(process.platform === "win32")(
+    "spawns detached process groups on POSIX and terminates grandchildren on SIGTERM",
+    async () => {
+      const { logger, entries } = createSilentLogger();
+      const childScript = [
+        'const { spawn } = require("node:child_process");',
+        'const grandchild = spawn(process.execPath, ["-e", "setInterval(() => {}, 10000)"], { stdio: "ignore" });',
+        'console.log("GRANDCHILD_PID=" + grandchild.pid);',
+        "setInterval(() => {}, 10000);",
+      ].join("\n");
+
+      const config = makeConfig({
+        runtime: "custom",
+        agentBin: undefined,
+        customCmd: `${process.execPath} -e {prompt}`,
+        repoDir: os.tmpdir(),
+      });
+
+      const handle = spawnAgentProcess({
+        runId: "run-pgid-sigterm",
+        config,
+        project: { id: "proj_1", key: "PROJ", name: "Project Z" },
+        ticket: makeTicket(),
+        cwd: os.tmpdir(),
+        branch: "fix/projz-33",
+        prompt: childScript,
+        logger,
+      });
+
+      let grandchildPid: number | null = null;
+      try {
+        expect(handle.pid).not.toBeNull();
+        const deadline = Date.now() + 3_000;
+        while (Date.now() < deadline && grandchildPid === null) {
+          grandchildPid = findGrandchildPid(entries);
+          if (grandchildPid === null) {
+            await new Promise((resolve) => setTimeout(resolve, 25));
+          }
+        }
+
+        if (handle.pid === null || grandchildPid === null) {
+          throw new Error("Expected child and grandchild PIDs to be recorded");
+        }
+        expect(isProcessAlive(handle.pid)).toBe(true);
+        expect(isProcessAlive(grandchildPid)).toBe(true);
+
+        handle.terminate("SIGTERM");
+        const exit = await handle.completion;
+        expect(exit.signal).toBe("SIGTERM");
+        expect(await waitForProcessExit(grandchildPid)).toBe(true);
+      } finally {
+        if (handle.pid !== null && isProcessAlive(handle.pid)) {
+          try {
+            process.kill(-handle.pid, "SIGKILL");
+          } catch {
+            // Already exited.
+          }
+        }
+        if (grandchildPid !== null && isProcessAlive(grandchildPid)) {
+          try {
+            process.kill(grandchildPid, "SIGKILL");
+          } catch {
+            // Already exited.
+          }
+        }
+      }
+    }
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "escalates SIGTERM to SIGKILL on real subprocesses (and grandchildren) ignoring SIGTERM",
+    async () => {
+      const { logger, entries } = createSilentLogger();
+      const sockets: FakeWebSocket[] = [];
+      const childScript = [
+        'const { spawn } = require("node:child_process");',
+        'process.on("SIGTERM", () => {});',
+        'const grandchild = spawn(process.execPath, ["-e", "process.on(\\"SIGTERM\\", () => {}); setInterval(() => {}, 10000);"], { stdio: "ignore" });',
+        'console.log("GRANDCHILD_PID=" + grandchild.pid);',
+        "setInterval(() => {}, 10000);",
+      ].join("\n");
+
+      const spawnedRef: { pid: number | null } = { pid: null };
+      let grandchildPid: number | null = null;
+
+      const runner = new WorkerClientRunner(
+        makeConfig({
+          claimMode: "agent",
+          runtime: "custom",
+          agentBin: undefined,
+          customCmd: `${process.execPath} -e {prompt}`,
+          repoDir: os.tmpdir(),
+        }),
+        {
+          api: {
+            async resolveProject() {
+              return { id: "proj_1", key: "PROJ", name: "Project Z" };
+            },
+            async listReadyTasks() {
+              return [];
+            },
+            async claimTask() {
+              throw new Error("Should not pre-claim in agent mode");
+            },
+            async renewLease() {
+              throw new Error("Should not renew in agent mode");
+            },
+          },
+          wsFactory: () => {
+            const socket = new FakeWebSocket();
+            sockets.push(socket);
+            return socket;
+          },
+          spawner: {
+            prepareWorktree: async (cfg) => cfg.repoDir,
+            spawnAgent: (options) => {
+              const handle = spawnAgentProcess({
+                ...options,
+                prompt: childScript,
+              });
+              spawnedRef.pid = handle.pid;
+              return handle;
+            },
+          },
+          logger,
+          stopGraceMs: 50,
+          stopKillGraceMs: 150,
+        }
+      );
+
+      try {
+        const runPromise = runner.start();
+        const wsDeadline = Date.now() + 3_000;
+        while (Date.now() < wsDeadline && sockets.length === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        const ws = sockets[0];
+        expect(ws).toBeDefined();
+        ws?.emitOpen();
+        ws?.emitServerMessage({
+          kind: "worker_registered",
+          projectId: "proj_1",
+          clientId: "wrk-test-1",
+          actorId: "actor-1",
+          serverTime: "2026-12-25T17:00:00.000Z",
+          heartbeatIntervalMs: 60_000,
+          heartbeatTimeoutMs: 180_000,
+          role: "builder",
+          reviewFocus: null,
+          readyTickets: [makeTicket()],
+          reviewTickets: [],
+        });
+
+        const pidDeadline = Date.now() + 3_000;
+        while (Date.now() < pidDeadline && grandchildPid === null) {
+          grandchildPid = findGrandchildPid(entries);
+          if (grandchildPid === null) {
+            await new Promise((resolve) => setTimeout(resolve, 25));
+          }
+        }
+
+        const spawnedPid = spawnedRef.pid;
+        if (spawnedPid === null || grandchildPid === null) {
+          throw new Error("Expected child and grandchild PIDs to be recorded");
+        }
+
+        await runner.stop("sigterm");
+        const summary = await runPromise;
+
+        expect(summary).toEqual({ completedCount: 0, failedCount: 1 });
+        expect(entries.some((entry) => entry.event === "worker_stop_grace_timeout")).toBe(true);
+        expect(entries.some((entry) => entry.event === "worker_stop_force_kill")).toBe(true);
+        expect(entries.some((entry) => entry.event === "worker_stop_kill_timeout")).toBe(false);
+        expect(await waitForProcessExit(spawnedPid)).toBe(true);
+        expect(await waitForProcessExit(grandchildPid)).toBe(true);
+      } finally {
+        if (spawnedRef.pid !== null && isProcessAlive(spawnedRef.pid)) {
+          try {
+            process.kill(-spawnedRef.pid, "SIGKILL");
+          } catch {
+            // Already exited.
+          }
+        }
+        if (grandchildPid !== null && isProcessAlive(grandchildPid)) {
+          try {
+            process.kill(grandchildPid, "SIGKILL");
+          } catch {
+            // Already exited.
+          }
+        }
+      }
+    }
+  );
+
+  it("escalates to SIGKILL after stopKillGraceMs and bounds final wait if a job never settles", async () => {
+    vi.useFakeTimers();
+
+    const sockets: FakeWebSocket[] = [];
+    const { logger, entries } = createSilentLogger();
+    const terminatedSignals: Array<NodeJS.Signals | undefined> = [];
+
+    const runner = new WorkerClientRunner(makeConfig({ claimMode: "agent" }), {
+      api: {
+        async resolveProject() {
+          return { id: "proj_1", key: "PROJ", name: "Project Z" };
+        },
+        async listReadyTasks() {
+          return [];
+        },
+        async claimTask() {
+          throw new Error("Should not pre-claim in agent mode");
+        },
+        async renewLease() {
+          throw new Error("Should not renew in agent mode");
+        },
+      },
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      spawner: {
+        prepareWorktree: async (cfg) => cfg.repoDir,
+        spawnAgent: (options) => ({
+          runId: options.runId,
+          pid: 5555,
+          workItemId: options.ticket.workItemId,
+          itemKey: options.ticket.itemKey,
+          branch: options.branch,
+          // Never resolves even after SIGKILL to verify bounded wait.
+          completion: new Promise<SpawnedAgentExit>(() => {}),
+          terminate(signal) {
+            terminatedSignals.push(signal);
+          },
+        }),
+      },
+      logger,
+      stopGraceMs: 50,
+      stopKillGraceMs: 100,
+    });
+
+    const runPromise = runner.start();
+    await vi.advanceTimersByTimeAsync(10);
+
+    const ws = sockets[0];
+    expect(ws).toBeDefined();
+    ws?.emitOpen();
+    ws?.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: "wrk-test-1",
+      actorId: "actor-1",
+      serverTime: "2026-12-25T17:00:00.000Z",
+      heartbeatIntervalMs: 60_000,
+      heartbeatTimeoutMs: 180_000,
+      role: "builder",
+      reviewFocus: null,
+      readyTickets: [makeTicket()],
+      reviewTickets: [],
+    });
+    await vi.advanceTimersByTimeAsync(10);
+
+    const stopPromise = runner.stop("sigterm");
+
+    // Grace timeout fires -> sends SIGTERM
+    await vi.advanceTimersByTimeAsync(50);
+    expect(terminatedSignals).toEqual(["SIGTERM"]);
+
+    // Kill grace timeout fires -> escalates to SIGKILL
+    await vi.advanceTimersByTimeAsync(100);
+    expect(terminatedSignals).toEqual(["SIGTERM", "SIGKILL"]);
+
+    // Final bounded wait fires -> stop() and runPromise resolve cleanly
+    await vi.advanceTimersByTimeAsync(100);
+    await stopPromise;
+    await runPromise;
+
+    expect(entries.some((entry) => entry.event === "worker_stop_grace_timeout")).toBe(true);
+    expect(entries.some((entry) => entry.event === "worker_stop_force_kill")).toBe(true);
+    expect(entries.some((entry) => entry.event === "worker_stop_kill_timeout")).toBe(true);
+    expect(IMPORTANT_WORKER_EVENTS.has("worker_stop_force_kill")).toBe(true);
+    expect(IMPORTANT_WORKER_EVENTS.has("worker_stop_kill_timeout")).toBe(true);
   });
 });
