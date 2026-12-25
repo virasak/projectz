@@ -107,7 +107,9 @@ import {
   buildWorkspaceUrl,
   isPlainLeftClick,
   isSafeHttpUrl,
+  isSafeLinkUrl,
   parseLocation,
+  toArtifactHref,
 } from "../web/src/router";
 
 function emptyStatusCounts(
@@ -2104,6 +2106,46 @@ describe("ProjectSettingsView helpers", () => {
     expect(isSafeHttpUrl("javascript:alert(1)")).toBe(false);
     expect(isSafeHttpUrl("data:text/html,<script>alert(1)</script>")).toBe(false);
     expect(isSafeHttpUrl("/relative/path")).toBe(false);
+    expect(isSafeHttpUrl("https://example.com/\npath")).toBe(false);
+    expect(isSafeHttpUrl("https://example.com/\rpath")).toBe(false);
+    expect(isSafeHttpUrl("https://example.com/\tpath")).toBe(false);
+    expect(isSafeHttpUrl("https://example.com/\0path")).toBe(false);
+    expect(isSafeHttpUrl("https://example.com/\x7fpath")).toBe(false);
+
+    expect(isSafeLinkUrl("http://localhost:8787/pull/1")).toBe(true);
+    expect(isSafeLinkUrl("https://github.com/acme/projectz/pull/1")).toBe(true);
+    expect(isSafeLinkUrl("/media/a.png")).toBe(true);
+    expect(isSafeLinkUrl("/api/v1/artifacts/wi-1/a.json")).toBe(true);
+    expect(isSafeLinkUrl("javascript:alert(1)")).toBe(false);
+    expect(isSafeLinkUrl("JAVASCRIPT:alert(1)")).toBe(false);
+    expect(isSafeLinkUrl("data:text/html,<script>alert(1)</script>")).toBe(false);
+    expect(isSafeLinkUrl("vbscript:msgbox(1)")).toBe(false);
+    expect(isSafeLinkUrl("//evil.example")).toBe(false);
+    expect(isSafeLinkUrl("/\\evil")).toBe(false);
+    expect(isSafeLinkUrl("")).toBe(false);
+    expect(isSafeLinkUrl("   ")).toBe(false);
+    expect(isSafeLinkUrl("relative/path")).toBe(false);
+    expect(isSafeLinkUrl("/media/a\n.png")).toBe(false);
+    expect(isSafeLinkUrl("/media/a\r.png")).toBe(false);
+    expect(isSafeLinkUrl("/media/a\t.png")).toBe(false);
+    expect(isSafeLinkUrl("/media/a\0.png")).toBe(false);
+    expect(isSafeLinkUrl("/media/a\x7f.png")).toBe(false);
+    expect(isSafeLinkUrl("https://example.com/a\nb")).toBe(false);
+    expect(isSafeLinkUrl("https://example.com/a\rb")).toBe(false);
+    expect(isSafeLinkUrl("https://example.com/a\tb")).toBe(false);
+    expect(isSafeLinkUrl("https://example.com/a\0b")).toBe(false);
+    expect(isSafeLinkUrl("https://example.com/a\x7fb")).toBe(false);
+
+    expect(toArtifactHref("artifacts/wi-1/report.json")).toBe("/api/v1/artifacts/wi-1/report.json");
+    expect(toArtifactHref("wi-1/report.json")).toBe("/api/v1/artifacts/wi-1/report.json");
+    expect(toArtifactHref("///wi-1/report.json")).toBe("/api/v1/artifacts/wi-1/report.json");
+    expect(toArtifactHref("artifacts//wi-1/report.json")).toBe("/api/v1/artifacts/wi-1/report.json");
+    const encodedHref = toArtifactHref("artifacts/wi-1/report #1?.json");
+    expect(encodedHref).toBe("/api/v1/artifacts/wi-1/report%20%231%3F.json");
+    expect(encodedHref).not.toContain("%2F");
+    expect(toArtifactHref("artifacts/100%/a b/c?d#e")).toBe(
+      "/api/v1/artifacts/100%25/a%20b/c%3Fd%23e"
+    );
   });
 });
 
