@@ -929,6 +929,14 @@ describe("Phase 3: Guardrails hardening and concurrent multi-agent soak suite", 
               }
             }
 
+            const stubForT1 = env.PROJECT_COORDINATOR.getByName(project.id);
+            const t1Lease = await stubForT1.claimReview({
+              workItemId: t1.id,
+              actorId: reviewer.actor.id,
+              actorRole: "reviewer_agent",
+              focus: "code",
+              reviewedSha: `soak-${t1.itemKey}-r1`,
+            });
             const changesRes = await callMcpTool(
               "record_review_finding",
               {
@@ -938,11 +946,19 @@ describe("Phase 3: Guardrails hardening and concurrent multi-agent soak suite", 
                 lineNumber: 42,
                 severity: "warning",
                 body: "Add edge-case guard before merge",
+                reviewLeaseId: t1Lease.leaseId,
               },
               reviewer.token,
               rpcSeq++,
               McpRecordReviewFindingOutputSchema
             );
+            await stubForT1.releaseReview({
+              workItemId: t1.id,
+              actorId: reviewer.actor.id,
+              actorRole: "reviewer_agent",
+              leaseId: t1Lease.leaseId,
+              reason: "soak_complete",
+            });
             expect(changesRes.ok).toBe(true);
             if (changesRes.ok) {
               expect(changesRes.data.status).toBe("changes_requested");
@@ -999,6 +1015,14 @@ describe("Phase 3: Guardrails hardening and concurrent multi-agent soak suite", 
           }
 
           if (!approvedWorkItems.has(item.id)) {
+            const stubForItem = env.PROJECT_COORDINATOR.getByName(project.id);
+            const approveLease = await stubForItem.claimReview({
+              workItemId: item.id,
+              actorId: reviewer.actor.id,
+              actorRole: "reviewer_agent",
+              focus: "code",
+              reviewedSha: `soak-${item.itemKey}-approve`,
+            });
             const approveRes = await callMcpTool(
               "record_review_finding",
               {
@@ -1006,11 +1030,19 @@ describe("Phase 3: Guardrails hardening and concurrent multi-agent soak suite", 
                 verdict: "approved",
                 severity: "info",
                 body: `Approved ${item.itemKey}`,
+                reviewLeaseId: approveLease.leaseId,
               },
               reviewer.token,
               rpcSeq++,
               McpRecordReviewFindingOutputSchema
             );
+            await stubForItem.releaseReview({
+              workItemId: item.id,
+              actorId: reviewer.actor.id,
+              actorRole: "reviewer_agent",
+              leaseId: approveLease.leaseId,
+              reason: "soak_complete",
+            });
             expect(approveRes.ok).toBe(true);
             if (approveRes.ok) {
               expect(approveRes.data.status).toBe("in_review");

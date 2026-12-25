@@ -2,10 +2,12 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { requireScope } from "../auth/middleware";
 import {
+  ClaimReviewResponseSchema,
   CreateSubtaskMcpInputSchema,
   CreateWorkItemMcpInputSchema,
   McpAckRoleMessageInputSchema,
   McpAckRoleMessageOutputSchema,
+  McpClaimReviewInputSchema,
   McpClaimTaskInputSchema,
   McpClaimTaskOutputSchema,
   McpCreateSubtaskOutputSchema,
@@ -24,8 +26,10 @@ import {
   McpPollLaneEventsOutputSchema,
   McpRecordReviewFindingInputSchema,
   McpRecordReviewFindingOutputSchema,
+  McpReleaseReviewInputSchema,
   McpRenewLeaseInputSchema,
   McpRenewLeaseOutputSchema,
+  McpRenewReviewInputSchema,
   McpRequestHumanApprovalInputSchema,
   McpRequestHumanApprovalOutputSchema,
   McpSaveCheckpointInputSchema,
@@ -41,6 +45,8 @@ import {
   McpTaskContextOutputSchema,
   McpUpdateWorkItemInputSchema,
   McpUpdateWorkItemOutputSchema,
+  ReleaseReviewResponseSchema,
+  RenewReviewResponseSchema,
   ReviewTasksResponseSchema,
   WorkerClientsResponseSchema,
   WorkerLogsResponseSchema,
@@ -290,7 +296,7 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
     "record_review_finding",
     {
       description:
-        "Record an independent code review finding and enforce actor separation and fix-round limits",
+        "Record an independent code review finding and enforce actor separation and fix-round limits. Non-human actors must pass an active reviewLeaseId when the work item is in_review.",
       inputSchema: McpRecordReviewFindingInputSchema,
       outputSchema: McpRecordReviewFindingOutputSchema,
     },
@@ -307,6 +313,7 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
           lineNumber: args.lineNumber,
           severity: args.severity,
           body: args.body,
+          reviewLeaseId: args.reviewLeaseId,
         });
         return {
           findingId: result.finding.id,
@@ -320,7 +327,7 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
     "request_human_approval",
     {
       description:
-        "Pause work and request an explicit human approval gate without consuming an attempt budget",
+        "Pause work and request an explicit human approval gate without consuming an attempt budget. Non-human actors must pass an active reviewLeaseId when the work item is in_review.",
       inputSchema: McpRequestHumanApprovalInputSchema,
       outputSchema: McpRequestHumanApprovalOutputSchema,
     },
@@ -331,9 +338,11 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
         const result = await stub.requestHumanApproval({
           workItemId: args.workItemId,
           actorId: actor.id,
+          actorRole: actor.role,
           fencingToken: args.fencingToken,
           gateType: args.gateType,
           reason: args.reason,
+          reviewLeaseId: args.reviewLeaseId,
         });
         return {
           gateId: result.gate.id,
@@ -530,7 +539,7 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
     "submit_review_verdict",
     {
       description:
-        "Record a structured review gate verdict (pass, block, error) with optional findings and SHA-deduped fix rounds",
+        "Record a structured review gate verdict (pass, block, error) with optional findings and SHA-deduped fix rounds. Non-human actors must pass an active reviewLeaseId matching focus and reviewedSha when the work item is in_review.",
       inputSchema: McpSubmitReviewVerdictInputSchema,
       outputSchema: McpSubmitReviewVerdictOutputSchema,
     },
@@ -553,6 +562,7 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
           summary: args.summary,
           errorMessage: args.errorMessage,
           findings: args.findings,
+          reviewLeaseId: args.reviewLeaseId,
         });
       })
   );
@@ -726,6 +736,71 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
           focus: args.focus,
           lane: args.lane,
           limit: args.limit,
+        });
+      })
+  );
+
+  server.registerTool(
+    "claim_review",
+    {
+      description:
+        "Claim an exclusive time-bounded review lease keyed by (workItemId, focus, reviewedSha) before mutating an in_review work item",
+      inputSchema: McpClaimReviewInputSchema,
+      outputSchema: ClaimReviewResponseSchema,
+    },
+    (args) =>
+      executeMcpTool(actor, "reviews:write", async () => {
+        const workItem = await getWorkItemById(env.DB, args.workItemId);
+        const stub = env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+        return stub.claimReview({
+          workItemId: args.workItemId,
+          actorId: actor.id,
+          actorRole: actor.role,
+          focus: args.focus,
+          reviewedSha: args.reviewedSha,
+          ttlSeconds: args.ttlSeconds,
+        });
+      })
+  );
+
+  server.registerTool(
+    "renew_review",
+    {
+      description: "Extend the expiration of an active review lease held by the calling actor",
+      inputSchema: McpRenewReviewInputSchema,
+      outputSchema: RenewReviewResponseSchema,
+    },
+    (args) =>
+      executeMcpTool(actor, "reviews:write", async () => {
+        const workItem = await getWorkItemById(env.DB, args.workItemId);
+        const stub = env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+        return stub.renewReview({
+          workItemId: args.workItemId,
+          actorId: actor.id,
+          actorRole: actor.role,
+          leaseId: args.leaseId,
+          ttlSeconds: args.ttlSeconds,
+        });
+      })
+  );
+
+  server.registerTool(
+    "release_review",
+    {
+      description: "Release an active review lease without submitting a verdict",
+      inputSchema: McpReleaseReviewInputSchema,
+      outputSchema: ReleaseReviewResponseSchema,
+    },
+    (args) =>
+      executeMcpTool(actor, "reviews:write", async () => {
+        const workItem = await getWorkItemById(env.DB, args.workItemId);
+        const stub = env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+        return stub.releaseReview({
+          workItemId: args.workItemId,
+          actorId: actor.id,
+          actorRole: actor.role,
+          leaseId: args.leaseId,
+          reason: args.reason,
         });
       })
   );

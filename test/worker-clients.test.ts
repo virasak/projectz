@@ -694,6 +694,26 @@ describe("Worker client WebSocket tracking and real-time ticket push", () => {
       );
       expect(submitRes.status).toBe(200);
 
+      const backendVerdictLeaseRes = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${preExistingBackend.id}/claim-review`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${reviewerActor.token}`,
+          },
+          body: JSON.stringify({
+            focus: "code",
+            reviewedSha: "deadbeef1234",
+          }),
+        }
+      );
+      expect(backendVerdictLeaseRes.status).toBe(200);
+      const backendVerdictLease = await parseJsonResponse(
+        backendVerdictLeaseRes,
+        ClaimReviewResponseSchema
+      );
+
       const verdictRes = await SELF.fetch(
         `https://example.com/api/v1/work-items/${preExistingBackend.id}/review-verdicts`,
         {
@@ -706,6 +726,7 @@ describe("Worker client WebSocket tracking and real-time ticket push", () => {
             verdict: "block",
             reviewedSha: "deadbeef1234",
             summary: "Needs error handling",
+            reviewLeaseId: backendVerdictLease.leaseId,
           }),
         }
       );
@@ -1487,6 +1508,17 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
         provider: "github",
         enabled: true,
       });
+      const passOldClaimRes = await postJson(
+        `/api/v1/work-items/${prInReview.id}/claim-review`,
+        reviewerActor.token,
+        {
+          focus: "code",
+          reviewedSha: "prsha1111",
+        }
+      );
+      expect(passOldClaimRes.status).toBe(200);
+      const passOldLease = await parseJsonResponse(passOldClaimRes, ClaimReviewResponseSchema);
+
       const passOldRes = await postJson(
         `/api/v1/work-items/${prInReview.id}/review-verdicts`,
         reviewerActor.token,
@@ -1495,6 +1527,7 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
           verdict: "pass",
           reviewedSha: "prsha1111",
           summary: "First commit approved",
+          reviewLeaseId: passOldLease.leaseId,
         }
       );
       expect(passOldRes.status).toBe(201);
@@ -1852,6 +1885,7 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
           verdict: "pass",
           reviewedSha: "sha-pass-1",
           summary: "Looks good",
+          reviewLeaseId: passLease.leaseId,
         }
       );
       expect(passVerdictRes.status).toBe(201);
@@ -1890,6 +1924,7 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
         { focus: "security", reviewedSha: "sha-block-1" }
       );
       expect(secBlockClaimRes.status).toBe(200);
+      const secBlockLease = await parseJsonResponse(secBlockClaimRes, ClaimReviewResponseSchema);
 
       const secBlockVerdictRes = await postJson(
         `/api/v1/work-items/${itemBlock.id}/review-verdicts`,
@@ -1900,6 +1935,7 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
           verdict: "block",
           reviewedSha: "sha-block-1",
           summary: "Advisory security finding",
+          reviewLeaseId: secBlockLease.leaseId,
         }
       );
       expect(secBlockVerdictRes.status).toBe(201);
@@ -1928,6 +1964,7 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
         { focus: "code", reviewedSha: "sha-block-1" }
       );
       expect(codeBlockClaimRes.status).toBe(200);
+      const codeBlockLease = await parseJsonResponse(codeBlockClaimRes, ClaimReviewResponseSchema);
 
       const codeBlockVerdictRes = await postJson(
         `/api/v1/work-items/${itemBlock.id}/review-verdicts`,
@@ -1937,6 +1974,7 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
           verdict: "block",
           reviewedSha: "sha-block-1",
           summary: "Missing tests",
+          reviewLeaseId: codeBlockLease.leaseId,
         }
       );
       expect(codeBlockVerdictRes.status).toBe(201);
@@ -1970,6 +2008,7 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
         { focus: "code", reviewedSha: "sha-err-1" }
       );
       expect(errClaim1Res.status).toBe(200);
+      const errLease1 = await parseJsonResponse(errClaim1Res, ClaimReviewResponseSchema);
 
       const errVerdict1Res = await postJson(
         `/api/v1/work-items/${itemError.id}/review-verdicts`,
@@ -1979,6 +2018,7 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
           verdict: "error",
           reviewedSha: "sha-err-1",
           errorMessage: "Transient runner crash 1",
+          reviewLeaseId: errLease1.leaseId,
         }
       );
       expect(errVerdict1Res.status).toBe(201);
@@ -1999,6 +2039,7 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
         { focus: "code", reviewedSha: "sha-err-1" }
       );
       expect(errClaim2Res.status).toBe(200);
+      const errLease2 = await parseJsonResponse(errClaim2Res, ClaimReviewResponseSchema);
       expect(countReviewReady(codeReviewerWs, itemError.id, "review_error_retry")).toBe(1);
 
       const errVerdict2Res = await postJson(
@@ -2009,6 +2050,7 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
           verdict: "error",
           reviewedSha: "sha-err-1",
           errorMessage: "Transient runner crash 2",
+          reviewLeaseId: errLease2.leaseId,
         }
       );
       expect(errVerdict2Res.status).toBe(201);
@@ -2365,5 +2407,354 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
       }
       await stub.listWorkerClients({ projectId: project.id });
     }
+  });
+
+  it("enforces active review leases on in_review mutations while preserving actor separation, human bypass, and multi-focus isolation", async () => {
+    const project = await seedProject({ key: "RLSE" });
+    const builder = await seedActor({
+      id: "rlse-builder",
+      displayName: "Builder",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "tasks:write", "reviews:write", "approvals:request"],
+    });
+    const reviewerA = await seedActor({
+      id: "rlse-reviewer-a",
+      displayName: "Reviewer A",
+      role: "reviewer_agent",
+      scopes: ["tasks:read", "reviews:write", "approvals:request"],
+    });
+    const reviewerB = await seedActor({
+      id: "rlse-reviewer-b",
+      displayName: "Reviewer B",
+      role: "reviewer_agent",
+      scopes: ["tasks:read", "reviews:write", "approvals:request"],
+    });
+    const human = await seedActor({
+      id: "rlse-human",
+      displayName: "Human",
+      role: "human",
+      scopes: ["*"],
+    });
+
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const submitItem = async (title: string) => {
+      const item = await stub.registerWorkItem({
+        projectId: project.id,
+        projectKey: project.key,
+        type: "feature",
+        title,
+        specMarkdown: "Enforce review lease",
+        acceptanceCriteria: ["Checked"],
+        createdBy: builder.actor.id,
+      });
+      const lease = await stub.claimTask({ workItemId: item.id, actorId: builder.actor.id });
+      await stub.submitForReview({
+        workItemId: item.id,
+        actorId: builder.actor.id,
+        fencingToken: lease.fencingToken,
+        summary: "Ready for review",
+        filesChanged: ["src/index.ts"],
+      });
+      return item;
+    };
+
+    const item1 = await submitItem("Lease checks 1");
+
+    // Actor separation takes precedence over missing lease on claim_review, record_review_finding, and submit_review_verdict
+    const selfClaimRes = await postJson(`/api/v1/work-items/${item1.id}/claim-review`, builder.token, {
+      focus: "code",
+      reviewedSha: "sha-rlse-1",
+    });
+    expect(selfClaimRes.status).toBe(403);
+    expect(
+      (await parseJsonResponse(selfClaimRes, z.object({ error: z.object({ code: z.string() }) })))
+        .error.code
+    ).toBe("ACTOR_SEPARATION_VIOLATION");
+
+    const selfFindingRes = await postJson(
+      `/api/v1/work-items/${item1.id}/review-findings`,
+      builder.token,
+      { verdict: "comment", severity: "info", body: "Self review" }
+    );
+    expect(selfFindingRes.status).toBe(403);
+    expect(
+      (await parseJsonResponse(selfFindingRes, z.object({ error: z.object({ code: z.string() }) })))
+        .error.code
+    ).toBe("ACTOR_SEPARATION_VIOLATION");
+
+    const selfVerdictRes = await postJson(
+      `/api/v1/work-items/${item1.id}/review-verdicts`,
+      builder.token,
+      { focus: "code", verdict: "pass", reviewedSha: "sha-rlse-1" }
+    );
+    expect(selfVerdictRes.status).toBe(403);
+    expect(
+      (await parseJsonResponse(selfVerdictRes, z.object({ error: z.object({ code: z.string() }) })))
+        .error.code
+    ).toBe("ACTOR_SEPARATION_VIOLATION");
+
+    // Missing reviewLeaseId rejected with 409 CONFLICT for non-human actors
+    expect(
+      (
+        await postJson(`/api/v1/work-items/${item1.id}/review-verdicts`, reviewerA.token, {
+          focus: "code",
+          verdict: "pass",
+          reviewedSha: "sha-rlse-1",
+        })
+      ).status
+    ).toBe(409);
+    expect(
+      (
+        await postJson(`/api/v1/work-items/${item1.id}/review-findings`, reviewerA.token, {
+          verdict: "comment",
+          severity: "info",
+          body: "No lease",
+        })
+      ).status
+    ).toBe(409);
+    expect(
+      (
+        await postJson(`/api/v1/work-items/${item1.id}/request-approval`, reviewerA.token, {
+          gateType: "pr_merge",
+          reason: "No lease",
+        })
+      ).status
+    ).toBe(409);
+
+    // UPDATE_STATUS in_review -> awaiting_human_approval rejected for non-human with 403 FORBIDDEN
+    const bypassRes = await SELF.fetch(`https://example.com/api/v1/work-items/${item1.id}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${reviewerA.token}`,
+      },
+      body: JSON.stringify({ status: "awaiting_human_approval" }),
+    });
+    expect(bypassRes.status).toBe(403);
+
+    // Human bypass allowed without reviewLeaseId, but explicit stale reviewLeaseId fails closed with 409
+    const staleHumanVerdict = await postJson(
+      `/api/v1/work-items/${item1.id}/review-verdicts`,
+      human.token,
+      {
+        focus: "docs",
+        verdict: "pass",
+        reviewedSha: "sha-rlse-1",
+        reviewLeaseId: "nonexistent-lease-id",
+      }
+    );
+    expect(staleHumanVerdict.status).toBe(409);
+
+    const humanFinding = await postJson(
+      `/api/v1/work-items/${item1.id}/review-findings`,
+      human.token,
+      { verdict: "comment", severity: "info", body: "Human bypass ok" }
+    );
+    expect(humanFinding.status).toBe(201);
+
+    // Multi-focus parallel review leases
+    const codeLeaseRes = await postJson(
+      `/api/v1/work-items/${item1.id}/claim-review`,
+      reviewerA.token,
+      { focus: "code", reviewedSha: "sha-rlse-1" }
+    );
+    expect(codeLeaseRes.status).toBe(200);
+    const codeLease = await parseJsonResponse(codeLeaseRes, ClaimReviewResponseSchema);
+
+    const secLeaseRes = await postJson(
+      `/api/v1/work-items/${item1.id}/claim-review`,
+      reviewerB.token,
+      { focus: "security", reviewedSha: "sha-rlse-1" }
+    );
+    expect(secLeaseRes.status).toBe(200);
+    const secLease = await parseJsonResponse(secLeaseRes, ClaimReviewResponseSchema);
+
+    // Wrong-actor reviewLeaseId rejected with 403 FORBIDDEN
+    expect(
+      (
+        await postJson(`/api/v1/work-items/${item1.id}/review-findings`, reviewerB.token, {
+          verdict: "comment",
+          severity: "info",
+          body: "Wrong actor lease",
+          reviewLeaseId: codeLease.leaseId,
+        })
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await postJson(`/api/v1/work-items/${item1.id}/review-verdicts`, reviewerB.token, {
+          focus: "code",
+          verdict: "pass",
+          reviewedSha: "sha-rlse-1",
+          reviewLeaseId: codeLease.leaseId,
+        })
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await postJson(`/api/v1/work-items/${item1.id}/request-approval`, reviewerB.token, {
+          gateType: "pr_merge",
+          reason: "Wrong actor lease",
+          reviewLeaseId: codeLease.leaseId,
+        })
+      ).status
+    ).toBe(403);
+
+    // Mismatched focus or reviewedSha rejected with 409 CONFLICT
+    expect(
+      (
+        await postJson(`/api/v1/work-items/${item1.id}/review-verdicts`, reviewerA.token, {
+          focus: "security",
+          verdict: "pass",
+          reviewedSha: "sha-rlse-1",
+          reviewLeaseId: codeLease.leaseId,
+        })
+      ).status
+    ).toBe(409);
+    expect(
+      (
+        await postJson(`/api/v1/work-items/${item1.id}/review-verdicts`, reviewerA.token, {
+          focus: "code",
+          verdict: "pass",
+          reviewedSha: "sha-other-9",
+          reviewLeaseId: codeLease.leaseId,
+        })
+      ).status
+    ).toBe(409);
+
+    // record_review_finding preserves active review lease
+    expect(
+      (
+        await postJson(`/api/v1/work-items/${item1.id}/review-findings`, reviewerA.token, {
+          verdict: "comment",
+          severity: "info",
+          body: "First finding",
+          reviewLeaseId: codeLease.leaseId,
+        })
+      ).status
+    ).toBe(201);
+    expect(
+      (
+        await postJson(`/api/v1/work-items/${item1.id}/review-findings`, reviewerA.token, {
+          verdict: "comment",
+          severity: "warning",
+          body: "Second finding with same lease",
+          reviewLeaseId: codeLease.leaseId,
+        })
+      ).status
+    ).toBe(201);
+
+    // submit_review_verdict consumes only code lease; security lease stays active
+    expect(
+      (
+        await postJson(`/api/v1/work-items/${item1.id}/review-verdicts`, reviewerA.token, {
+          focus: "code",
+          verdict: "pass",
+          reviewedSha: "sha-rlse-1",
+          reviewLeaseId: codeLease.leaseId,
+        })
+      ).status
+    ).toBe(201);
+    await assertReviewLeaseCount(stub, item1.id, 1);
+    expect(
+      (
+        await postJson(`/api/v1/work-items/${item1.id}/renew-review`, reviewerA.token, {
+          leaseId: codeLease.leaseId,
+        })
+      ).status
+    ).toBe(409);
+    expect(
+      (
+        await postJson(`/api/v1/work-items/${item1.id}/renew-review`, reviewerB.token, {
+          leaseId: secLease.leaseId,
+        })
+      ).status
+    ).toBe(200);
+
+    // Expired reviewLeaseId rejected with 409 CONFLICT
+    const item2 = await submitItem("Lease checks 2");
+    const expiringRes = await postJson(
+      `/api/v1/work-items/${item2.id}/claim-review`,
+      reviewerA.token,
+      { focus: "code", reviewedSha: "sha-rlse-2" }
+    );
+    const expiringLease = await parseJsonResponse(expiringRes, ClaimReviewResponseSchema);
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.sql.exec(
+        "UPDATE review_leases SET expires_at_ms = ? WHERE lease_id = ?",
+        Date.now() - 1000,
+        expiringLease.leaseId
+      );
+    });
+    expect(
+      (
+        await postJson(`/api/v1/work-items/${item2.id}/review-findings`, reviewerA.token, {
+          verdict: "comment",
+          severity: "info",
+          body: "Expired lease",
+          reviewLeaseId: expiringLease.leaseId,
+        })
+      ).status
+    ).toBe(409);
+    expect(
+      (
+        await postJson(`/api/v1/work-items/${item2.id}/review-verdicts`, reviewerA.token, {
+          focus: "code",
+          verdict: "pass",
+          reviewedSha: "sha-rlse-2",
+          reviewLeaseId: expiringLease.leaseId,
+        })
+      ).status
+    ).toBe(409);
+    expect(
+      (
+        await postJson(`/api/v1/work-items/${item2.id}/request-approval`, reviewerA.token, {
+          gateType: "pr_merge",
+          reason: "Expired lease",
+          reviewLeaseId: expiringLease.leaseId,
+        })
+      ).status
+    ).toBe(409);
+
+    // request_human_approval consumes only caller's lease, leaving another focus's lease intact
+    const item3 = await submitItem("Lease checks 3");
+    const r3CodeLease = await parseJsonResponse(
+      await postJson(`/api/v1/work-items/${item3.id}/claim-review`, reviewerA.token, {
+        focus: "code",
+        reviewedSha: "sha-rlse-3",
+      }),
+      ClaimReviewResponseSchema
+    );
+    const r3SecLease = await parseJsonResponse(
+      await postJson(`/api/v1/work-items/${item3.id}/claim-review`, reviewerB.token, {
+        focus: "security",
+        reviewedSha: "sha-rlse-3",
+      }),
+      ClaimReviewResponseSchema
+    );
+    expect(
+      (
+        await postJson(`/api/v1/work-items/${item3.id}/request-approval`, reviewerA.token, {
+          gateType: "pr_merge",
+          reason: "Needs human review",
+          reviewLeaseId: r3CodeLease.leaseId,
+        })
+      ).status
+    ).toBe(201);
+    await assertReviewLeaseCount(stub, item3.id, 1);
+    expect(
+      (
+        await postJson(`/api/v1/work-items/${item3.id}/renew-review`, reviewerA.token, {
+          leaseId: r3CodeLease.leaseId,
+        })
+      ).status
+    ).toBe(409);
+    expect(
+      (
+        await postJson(`/api/v1/work-items/${item3.id}/renew-review`, reviewerB.token, {
+          leaseId: r3SecLease.leaseId,
+        })
+      ).status
+    ).toBe(200);
   });
 });

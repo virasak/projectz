@@ -70,9 +70,9 @@ Coding agents connect over Streamable HTTP at `/mcp` with an `Authorization: Bea
 | `save_checkpoint` | `tasks:write` | Persists decisions, touched files, Git branch/SHA, and `nextStep`; quarantines the task if turn or USD budgets are breached |
 | `pause_for_external` | `tasks:write` | Pauses a leased item into `awaiting_external` (releasing the lease without consuming `attempts_used`) until CI or a manager resumes it |
 | `submit_for_review` | `tasks:write` | Writes a `VerificationPacket` to R2, links PR metadata, checks `trust_boundary_globs_json`, and routes to `awaiting_human_approval` or `in_review` |
-| `record_review_finding` | `reviews:write` | Records `path:line` review findings and rejects non-human actors reviewing a task they built (`403 ACTOR_SEPARATION_VIOLATION`) |
-| `submit_review_verdict` | `reviews:write` | Records a SHA-bound review gate verdict (`pass`, `block`, `error`) with focus, optional provider/model, batch findings, and SHA-deduped fix rounds |
-| `request_human_approval` | `approvals:request` | Pauses execution, creates a pending approval gate, and releases the lease without counting against `attempts_used` |
+| `record_review_finding` | `reviews:write` | Records `path:line` review findings (requires active `reviewLeaseId` for non-human actors on `in_review`) and rejects self-reviews (`403 ACTOR_SEPARATION_VIOLATION`) |
+| `submit_review_verdict` | `reviews:write` | Records a SHA-bound review gate verdict (`pass`, `block`, `error`) with focus, optional provider/model, batch findings, and SHA-deduped fix rounds (requires active `reviewLeaseId` matching `focus` and `reviewedSha` for non-human actors on `in_review`, consuming it on completion) |
+| `request_human_approval` | `approvals:request` | Pauses execution, creates a pending approval gate, and releases the lease without counting against `attempts_used` (requires active `reviewLeaseId` for non-human actors on `in_review`) |
 | `create_subtask` | `tasks:create` | Decomposes an epic into child tasks with `blockedBy` edges after running server-side DFS cycle detection |
 | `get_boot_report` | `tasks:read` | Returns a compact lane-prioritized boot snapshot, open PRs, pending gates, and unread role messages (marking them `seen`) |
 | `poll_lane_events` | `tasks:read` | Polls compact `EVENTS.md`-style event lines and structured events since the role's persisted cursor |
@@ -81,6 +81,9 @@ Coding agents connect over Streamable HTTP at `/mcp` with an `Authorization: Bea
 | `list_connected_workers` | `tasks:read` | Lists worker daemon clients connected to a project over WebSocket, including status counts and active jobs |
 | `list_worker_logs` | `tasks:read` | Lists recent logs and important lifecycle events sent by connected worker daemons, optionally filtered by client, work item, run, kind, level, or stream |
 | `list_review_tasks` | `tasks:read` | Lists `in_review` work items eligible for review in a given `focus`, excluding items with active review leases or finalized verdicts |
+| `claim_review` | `reviews:write` | Claims an exclusive time-bounded review lease keyed by `(workItemId, focus, reviewedSha)` required before non-human mutations on `in_review` work items |
+| `renew_review` | `reviews:write` | Extends the expiration of an active review lease held by the calling actor |
+| `release_review` | `reviews:write` | Releases an active review lease without submitting a verdict |
 
 ## Portable skills
 
@@ -221,7 +224,7 @@ Running `projectz-reviewer` (or `projectz-worker --role reviewer`) runs the daem
 
 - **Worker WebSocket:** `GET /ws/projects/:projectId/worker` registers builder and reviewer presence (`role`, `reviewFocus`, `isAdvisory`) in `ProjectCoordinatorDO`, delivers `worker_registered`, `ticket_ready`, `ready_snapshot`, `review_ready`, and `review_snapshot` push frames, and ingests `heartbeat`, `worker_status`, and batched `worker_logs` updates.
 - **REST API:** `GET /api/v1/projects/:projectId/workers?includeDisconnected=true|false` (`tasks:read` scope) returns connected and historical worker records with counts and active jobs; `GET /api/v1/projects/:projectId/worker-logs` (`tasks:read`) queries recent logs and lifecycle events filtered by `clientId`, `workItemId`, `runId`, `kind`, `level`, `stream`, `afterId`, `beforeId`, and `limit`; `GET /api/v1/projects/:projectId/review-tasks` (`tasks:read`) lists eligible review items; `POST /api/v1/work-items/:id/claim-review`, `renew-review`, and `release-review` (`reviews:write`) coordinate review leases.
-- **MCP tools:** `list_connected_workers` (`tasks:read`) exposes worker presence; `list_worker_logs` (`tasks:read`) reads recent worker logs and lifecycle events; `list_review_tasks` (`tasks:read`) lists eligible `in_review` items; `submit_review_verdict` (`reviews:write`) records SHA-bound review verdicts.
+- **MCP tools:** `list_connected_workers` (`tasks:read`) exposes worker presence; `list_worker_logs` (`tasks:read`) reads recent worker logs and lifecycle events; `list_review_tasks` (`tasks:read`) lists eligible `in_review` items; `claim_review`, `renew_review`, `release_review`, and `submit_review_verdict` (`reviews:write`) coordinate review leases and record SHA-bound review verdicts.
 - **Web UI:** The sidebar footer shows a live connected-worker badge (with `B/R` breakdown when reviewers are connected) that opens the **Telemetry** tab, which displays worker role, review focus, advisory badges, active job focus, and the live **Worker Logs** panel (`WorkerLogsPanel`).
 
 ## REST API and WebSockets
@@ -468,7 +471,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── do/             ProjectCoordinatorDO (leases, fencing, DAG, alarms, workers, worker_logs, review leases, WS)
 │   ├── domain/         Types, Zod schemas, roles, state machine, worker protocol, device auth, event lines, DAG, glob, fencing, ULID
 │   ├── lib/            AES-256-GCM secret box, parseJsonWithSchema, structured logger, URL and DomainError helpers
-│   ├── mcp/            Remote Streamable HTTP MCP server (21 tools)
+│   ├── mcp/            Remote Streamable HTTP MCP server (24 tools)
 │   ├── services/       D1 queries, coordination/boot/events, device auth, R2 artifacts & media, webhooks, dev seed
 │   ├── vcs/            VCS provider registry, encrypted per-project settings, webhook ingress, and providers/ (github, gitlab, gitea)
 │   └── workflows/      PrReconciliationWorkflow and event reconciliation

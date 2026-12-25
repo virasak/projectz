@@ -487,6 +487,7 @@ export interface SubmitReviewVerdictInput {
   summary?: string;
   errorMessage?: string | null;
   findings?: SubmitReviewVerdictFindingInput[];
+  reviewLeaseId?: string;
 }
 
 export interface RecordProjectEventInput {
@@ -586,14 +587,17 @@ export interface RecordReviewFindingInput {
   lineNumber?: number | null;
   severity: ReviewSeverity;
   body: string;
+  reviewLeaseId?: string;
 }
 
 export interface RequestHumanApprovalInput {
   workItemId: string;
   actorId: string;
+  actorRole?: ActorRole;
   fencingToken?: number;
   gateType: GateType;
   reason: string;
+  reviewLeaseId?: string;
 }
 
 export interface DecideApprovalGateInput {
@@ -2863,6 +2867,93 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     };
   }
 
+  private assertReviewLeaseSync(params: {
+    workItemId: string;
+    actorId: string;
+    actorRole: ActorRole;
+    reviewLeaseId?: string;
+    focus?: string;
+    reviewedSha?: string;
+    nowMs: number;
+    consume?: boolean;
+  }): { consumed: boolean } {
+    if (params.reviewLeaseId !== undefined) {
+      const rows = this.ctx.storage.sql
+        .exec(
+          "SELECT * FROM review_leases WHERE lease_id = ? AND work_item_id = ? LIMIT 1",
+          params.reviewLeaseId,
+          params.workItemId
+        )
+        .toArray();
+      const first = rows[0];
+      if (!first) {
+        throw new DomainError(
+          "CONFLICT",
+          "Active review lease required; review lease not found or expired"
+        );
+      }
+      const lease = ReviewLeaseRowSchema.parse(first);
+      if (lease.expires_at_ms <= params.nowMs) {
+        throw new DomainError(
+          "CONFLICT",
+          "Active review lease required; review lease not found or expired"
+        );
+      }
+      if (params.actorRole !== "human" && lease.actor_id !== params.actorId) {
+        throw new DomainError("FORBIDDEN", "Review lease is held by a different actor");
+      }
+      if (params.focus !== undefined && lease.focus !== params.focus) {
+        throw new DomainError(
+          "CONFLICT",
+          `Review lease focus '${lease.focus}' does not match '${params.focus}'`
+        );
+      }
+      if (params.reviewedSha !== undefined && lease.reviewed_sha !== params.reviewedSha) {
+        throw new DomainError(
+          "CONFLICT",
+          `Review lease reviewedSha '${lease.reviewed_sha}' does not match '${params.reviewedSha}'`
+        );
+      }
+      if (params.consume) {
+        this.ctx.storage.sql.exec(
+          "DELETE FROM review_leases WHERE lease_id = ? AND work_item_id = ?",
+          params.reviewLeaseId,
+          params.workItemId
+        );
+        return { consumed: true };
+      }
+      return { consumed: false };
+    }
+
+    if (params.actorRole === "human") {
+      if (params.consume && params.focus !== undefined && params.reviewedSha !== undefined) {
+        const existing = this.ctx.storage.sql
+          .exec(
+            "SELECT lease_id FROM review_leases WHERE work_item_id = ? AND focus = ? AND reviewed_sha = ? LIMIT 1",
+            params.workItemId,
+            params.focus,
+            params.reviewedSha
+          )
+          .toArray();
+        if (existing.length > 0) {
+          this.ctx.storage.sql.exec(
+            "DELETE FROM review_leases WHERE work_item_id = ? AND focus = ? AND reviewed_sha = ?",
+            params.workItemId,
+            params.focus,
+            params.reviewedSha
+          );
+          return { consumed: true };
+        }
+      }
+      return { consumed: false };
+    }
+
+    throw new DomainError(
+      "CONFLICT",
+      "Active review lease (reviewLeaseId) is required to act on an in_review work item"
+    );
+  }
+
   async claimReview(input: {
     workItemId: string;
     actorId: string;
@@ -3769,6 +3860,20 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         isAdvisory,
         reviewedSha: input.reviewedSha,
       });
+      let deletedReviewLease = false;
+      if (row.status === "in_review" || input.reviewLeaseId !== undefined) {
+        const leaseResult = this.assertReviewLeaseSync({
+          workItemId: input.workItemId,
+          actorId: input.actorId,
+          actorRole: effectiveRole,
+          reviewLeaseId: input.reviewLeaseId,
+          focus,
+          reviewedSha: input.reviewedSha.trim(),
+          nowMs,
+          consume: true,
+        });
+        deletedReviewLease = leaseResult.consumed;
+      }
       this.persistActorRowSync(input.workItemId, actor, nowIso);
 
       const nextStatus = getWorkItemStatus(nextSnap);
@@ -3798,6 +3903,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         nextFixRounds: nextSnap.context.fixRoundsUsed,
         supersedeReason: supersedeEvent?.reason ?? null,
         quarantineReason: quarantinedEvent?.reason ?? null,
+        deletedReviewLease,
       };
     });
 
@@ -3881,28 +3987,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
     await this.syncD1Statements(statements, { workItemId: input.workItemId });
 
-    const deletedReviewLease = this.ctx.storage.transactionSync(() => {
-      const reviewedSha = input.reviewedSha.trim();
-      const existing = this.ctx.storage.sql
-        .exec(
-          "SELECT lease_id FROM review_leases WHERE work_item_id = ? AND focus = ? AND reviewed_sha = ? LIMIT 1",
-          input.workItemId,
-          focus,
-          reviewedSha
-        )
-        .toArray();
-      if (existing.length === 0) {
-        return false;
-      }
-      this.ctx.storage.sql.exec(
-        "DELETE FROM review_leases WHERE work_item_id = ? AND focus = ? AND reviewed_sha = ?",
-        input.workItemId,
-        focus,
-        reviewedSha
-      );
-      return true;
-    });
-    if (deletedReviewLease) {
+    if (txResult.deletedReviewLease) {
       await this.rescheduleAlarm();
     }
 
@@ -5204,6 +5289,16 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         actorRole: effectiveRole,
         verdict: input.verdict,
       });
+      if (row.status === "in_review" || input.reviewLeaseId !== undefined) {
+        this.assertReviewLeaseSync({
+          workItemId: input.workItemId,
+          actorId: input.actorId,
+          actorRole: effectiveRole,
+          reviewLeaseId: input.reviewLeaseId,
+          nowMs,
+          consume: false,
+        });
+      }
       this.persistActorRowSync(input.workItemId, actor, nowIso);
 
       const nextStatus = getWorkItemStatus(nextSnap);
@@ -5330,6 +5425,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     gate: ApprovalGateRecord;
     status: WorkItemStatus;
   }> {
+    const effectiveRole = await this.resolveActorRole(input.actorId, input.actorRole);
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
     const gateId = generateUlid(nowMs);
@@ -5337,12 +5433,38 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     const txResult = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
       const { actor } = this.hydrateActorFromRow(row);
+      let hasValidReviewLease = false;
+      let shouldConsumeReviewLease = false;
+      if (
+        row.status === "in_review" &&
+        (effectiveRole !== "human" || input.reviewLeaseId !== undefined)
+      ) {
+        this.assertReviewLeaseSync({
+          workItemId: input.workItemId,
+          actorId: input.actorId,
+          actorRole: effectiveRole,
+          reviewLeaseId: input.reviewLeaseId,
+          nowMs,
+          consume: false,
+        });
+        hasValidReviewLease = true;
+        shouldConsumeReviewLease = input.reviewLeaseId !== undefined;
+      }
       const nextSnap = this.sendEventOrThrow(actor, {
         type: "REQUEST_HUMAN_APPROVAL",
         actorId: input.actorId,
+        actorRole: effectiveRole,
         fencingToken: input.fencingToken,
+        hasValidReviewLease,
         nowMs,
       });
+      if (shouldConsumeReviewLease && input.reviewLeaseId !== undefined) {
+        this.ctx.storage.sql.exec(
+          "DELETE FROM review_leases WHERE lease_id = ? AND work_item_id = ?",
+          input.reviewLeaseId,
+          input.workItemId
+        );
+      }
       this.persistActorRowSync(input.workItemId, actor, nowIso);
       this.insertApprovalGateSync({
         id: gateId,

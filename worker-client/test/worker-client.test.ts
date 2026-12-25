@@ -682,6 +682,27 @@ describe("worker-client prompt and command builders", () => {
     expect(prompt).toContain("reviewLeaseId: rev_lease_42");
     expect(prompt).toContain("get_task_context");
     expect(prompt).toContain("submit_review_verdict");
+    expect(prompt).toContain('reviewLeaseId "rev_lease_42"');
+
+    const agentModePrompt = buildReviewerAgentPrompt({
+      skill: "projectz-review-gate",
+      skillPath: "/repo/skills/projectz-review-gate/SKILL.md",
+      mcpServer: "acme-reviewer",
+      url: "https://projectz.example.com",
+      mcpUrl: "https://projectz.example.com/mcp",
+      projectId: "proj_1",
+      projectKey: "PROJ",
+      ticket,
+      isAdvisory: false,
+      reviewedSha: ticket.headSha,
+      baseSha: "1234567890abcdef1234567890abcdef12345678",
+      frozenDefaultSha: "fedcba0987654321fedcba0987654321fedcba09",
+      reviewLeaseId: null,
+    });
+    expect(agentModePrompt).toContain("claim_review");
+    expect(agentModePrompt).toContain("renew_review");
+    expect(agentModePrompt).toContain("release_review");
+    expect(agentModePrompt).toContain("reviewLeaseId");
 
     const customCmd = buildSpawnCommand(
       {

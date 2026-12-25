@@ -941,6 +941,7 @@ export function createApp(): Hono<AppBindings> {
       lineNumber: input.lineNumber,
       severity: input.severity,
       body: input.body,
+      reviewLeaseId: input.reviewLeaseId,
     });
     return c.json(result, 201);
   });
@@ -967,6 +968,7 @@ export function createApp(): Hono<AppBindings> {
       summary: input.summary,
       errorMessage: input.errorMessage,
       findings: input.findings,
+      reviewLeaseId: input.reviewLeaseId,
     });
     return c.json(result, 201);
   });
@@ -1133,9 +1135,11 @@ export function createApp(): Hono<AppBindings> {
     const result = await stub.requestHumanApproval({
       workItemId,
       actorId: actor.id,
+      actorRole: actor.role,
       fencingToken: input.fencingToken,
       gateType: input.gateType,
       reason: input.reason,
+      reviewLeaseId: input.reviewLeaseId,
     });
     return c.json(result, 201);
   });

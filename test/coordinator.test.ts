@@ -328,6 +328,13 @@ describe("ProjectCoordinatorDO", () => {
     });
     expect(approvedGate.status).toBe("in_review");
 
+    const reviewLease1 = await stub.claimReview({
+      workItemId: item.id,
+      actorId: reviewer.actor.id,
+      actorRole: "reviewer_agent",
+      focus: "code",
+      reviewedSha: "sha-round-1",
+    });
     await expect(
       stub.recordReviewFinding({
         workItemId: item.id,
@@ -336,6 +343,7 @@ describe("ProjectCoordinatorDO", () => {
         verdict: "changes_requested",
         severity: "warning",
         body: "Needs PR link and trust boundary verification",
+        reviewLeaseId: reviewLease1.leaseId,
       })
     ).resolves.toMatchObject({ status: "changes_requested", fixRoundsUsed: 1 });
 

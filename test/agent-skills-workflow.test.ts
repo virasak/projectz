@@ -110,6 +110,13 @@ describe("Agent Skills Workflow Integration (Phases 1-3)", () => {
     expect(actorSepParsed.isError).toBe(true);
     expect(actorSepParsed.content[0]?.text).toContain("ACTOR_SEPARATION_VIOLATION");
 
+    const secLease = await stub.claimReview({
+      workItemId: created.id,
+      actorId: reviewer.actor.id,
+      actorRole: reviewer.actor.role,
+      focus: "security",
+      reviewedSha: "sha1111111111111111",
+    });
     const errorVerdict = await callMcpTool(
       "submit_review_verdict",
       {
@@ -118,6 +125,7 @@ describe("Agent Skills Workflow Integration (Phases 1-3)", () => {
         verdict: "error",
         reviewedSha: "sha1111111111111111",
         errorMessage: "Provider timeout",
+        reviewLeaseId: secLease.leaseId,
       },
       McpSubmitReviewVerdictOutputSchema,
       reviewer.token
@@ -125,6 +133,13 @@ describe("Agent Skills Workflow Integration (Phases 1-3)", () => {
     expect(errorVerdict.status).toBe("in_review");
     expect(errorVerdict.fixRoundsUsed).toBe(0);
 
+    const styleLease = await stub.claimReview({
+      workItemId: created.id,
+      actorId: reviewer.actor.id,
+      actorRole: reviewer.actor.role,
+      focus: "style",
+      reviewedSha: "sha1111111111111111",
+    });
     const advisoryBlock = await callMcpTool(
       "submit_review_verdict",
       {
@@ -135,6 +150,7 @@ describe("Agent Skills Workflow Integration (Phases 1-3)", () => {
         reviewedSha: "sha1111111111111111",
         summary: "Minor style nit",
         findings: [{ body: "Consider renaming variable", ruleName: "naming" }],
+        reviewLeaseId: styleLease.leaseId,
       },
       McpSubmitReviewVerdictOutputSchema,
       reviewer.token
@@ -142,6 +158,13 @@ describe("Agent Skills Workflow Integration (Phases 1-3)", () => {
     expect(advisoryBlock.status).toBe("in_review");
     expect(advisoryBlock.fixRoundsUsed).toBe(0);
 
+    const codeLease1 = await stub.claimReview({
+      workItemId: created.id,
+      actorId: reviewer.actor.id,
+      actorRole: reviewer.actor.role,
+      focus: "code",
+      reviewedSha: "sha1111111111111111",
+    });
     const blockSha1Code = await callMcpTool(
       "submit_review_verdict",
       {
@@ -169,6 +192,7 @@ describe("Agent Skills Workflow Integration (Phases 1-3)", () => {
             body: "Handle error path",
           },
         ],
+        reviewLeaseId: codeLease1.leaseId,
       },
       McpSubmitReviewVerdictOutputSchema,
       reviewer.token
@@ -212,6 +236,13 @@ describe("Agent Skills Workflow Integration (Phases 1-3)", () => {
       filesChanged: ["src/index.ts"],
     });
 
+    const codeLease2 = await stub.claimReview({
+      workItemId: created.id,
+      actorId: reviewer.actor.id,
+      actorRole: reviewer.actor.role,
+      focus: "code",
+      reviewedSha: "sha2222222222222222",
+    });
     const blockSha2 = await callMcpTool(
       "submit_review_verdict",
       {
@@ -221,6 +252,7 @@ describe("Agent Skills Workflow Integration (Phases 1-3)", () => {
         reviewedSha: "sha2222222222222222",
         summary: "Still failing on second SHA",
         findings: [{ body: "Regression introduced" }],
+        reviewLeaseId: codeLease2.leaseId,
       },
       McpSubmitReviewVerdictOutputSchema,
       reviewer.token

@@ -238,6 +238,13 @@ export async function seedDemoData(env: Env): Promise<DevSeedResult> {
       decisionNote: "Schema foreign keys and composite ready index verified.",
     });
   }
+  const reviewLease1 = await stub.claimReview({
+    workItemId: item1.id,
+    actorId: "reviewer-omega",
+    actorRole: "reviewer_agent",
+    focus: "code",
+    reviewedSha: "a100c0re10000001",
+  });
   await stub.recordReviewFinding({
     workItemId: item1.id,
     actorId: "reviewer-omega",
@@ -247,6 +254,14 @@ export async function seedDemoData(env: Env): Promise<DevSeedResult> {
     lineNumber: 23,
     severity: "info",
     body: "Work item table indexes and cascade constraints match coordination invariants.",
+    reviewLeaseId: reviewLease1.leaseId,
+  });
+  await stub.releaseReview({
+    workItemId: item1.id,
+    actorId: "reviewer-omega",
+    actorRole: "reviewer_agent",
+    leaseId: reviewLease1.leaseId,
+    reason: "seed_complete",
   });
   await stub.markMergedAndUnlock({
     workItemId: item1.id,
@@ -431,6 +446,13 @@ export async function seedDemoData(env: Env): Promise<DevSeedResult> {
       ciStatus: "success",
     },
   });
+  const reviewLease3 = await stub.claimReview({
+    workItemId: item3.id,
+    actorId: "reviewer-omega",
+    actorRole: "reviewer_agent",
+    focus: "code",
+    reviewedSha: "c300c0re30000003",
+  });
   await stub.recordReviewFinding({
     workItemId: item3.id,
     actorId: "reviewer-omega",
@@ -440,6 +462,14 @@ export async function seedDemoData(env: Env): Promise<DevSeedResult> {
     lineNumber: 112,
     severity: "info",
     body: "All MCP tool handlers enforce actor scopes and validate structured payloads cleanly.",
+    reviewLeaseId: reviewLease3.leaseId,
+  });
+  await stub.releaseReview({
+    workItemId: item3.id,
+    actorId: "reviewer-omega",
+    actorRole: "reviewer_agent",
+    leaseId: reviewLease3.leaseId,
+    reason: "seed_complete",
   });
 
   const item4 = await stub.registerWorkItem({

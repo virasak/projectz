@@ -266,7 +266,9 @@ export type WorkItemMachineEvent =
   | {
       type: "REQUEST_HUMAN_APPROVAL";
       actorId: string;
+      actorRole?: ActorRole;
       fencingToken?: number;
+      hasValidReviewLease?: boolean;
       nowMs: number;
     }
   | {
@@ -768,8 +770,6 @@ const PRIVILEGED_UPDATE_MESSAGES: Partial<Record<WorkItemStatus, string>> = {
     "Only human or system actors can leave 'quarantined'; use human-only reset-quarantine",
   awaiting_human_approval:
     "Only human or system actors can leave 'awaiting_human_approval'; use human-only approval gate decision",
-  in_review:
-    "Only human or system actors can transition 'in_review' to 'done'; use PR merge reconciliation",
 };
 
 const PRIVILEGED_UPDATE_TARGETS: Partial<Record<WorkItemStatus, readonly WorkItemStatus[]>> = {
@@ -782,7 +782,7 @@ const PRIVILEGED_UPDATE_TARGETS: Partial<Record<WorkItemStatus, readonly WorkIte
     "quarantined",
     "canceled",
   ],
-  in_review: ["done"],
+  in_review: ["done", "awaiting_human_approval"],
 };
 
 function isHumanOrSystemRole(actorRole: ActorRole | undefined): boolean {
@@ -796,6 +796,12 @@ function getPrivilegedUpdateRejectionMessage(
   const restrictedTargets = PRIVILEGED_UPDATE_TARGETS[fromStatus];
   if (!restrictedTargets?.includes(toStatus)) {
     return null;
+  }
+  if (fromStatus === "in_review" && toStatus === "done") {
+    return "Only human or system actors can transition 'in_review' to 'done'; use PR merge reconciliation";
+  }
+  if (fromStatus === "in_review" && toStatus === "awaiting_human_approval") {
+    return "Only human or system actors can transition 'in_review' to 'awaiting_human_approval'; use request_human_approval with an active review lease";
   }
   return (
     PRIVILEGED_UPDATE_MESSAGES[fromStatus] ??
@@ -1542,8 +1548,13 @@ export const workItemMachine = createMachine({
                   meta: WORK_ITEM_STATUS_META.in_review,
                   on: {
                     REQUEST_HUMAN_APPROVAL: {
-                      target: "awaiting_human_approval",
                       meta: { targetStatuses: ["awaiting_human_approval"] },
+                      to: ({ event }) => {
+                        if (event.actorRole !== "human" && event.hasValidReviewLease !== true) {
+                          return;
+                        }
+                        return { target: "awaiting_human_approval" };
+                      },
                     },
                     WEBHOOK_TRANSITION: buildWebhookRoutes([
                       { status: "done", target: "#workItem.done" },
@@ -1566,7 +1577,11 @@ export const workItemMachine = createMachine({
                         status: "changes_requested",
                         target: "#workItem.running.lifecycle.changes_requested",
                       },
-                      { status: "awaiting_human_approval", target: "awaiting_human_approval" },
+                      {
+                        status: "awaiting_human_approval",
+                        target: "awaiting_human_approval",
+                        requireHumanOrSystem: true,
+                      },
                       { status: "quarantined", target: "#workItem.running.lifecycle.quarantined" },
                       { status: "canceled", target: "#workItem.canceled" },
                       { status: "in_review" },
@@ -2276,7 +2291,13 @@ export function explainTransitionRejection(
       };
 
     case "REQUEST_HUMAN_APPROVAL":
-      if (status !== "leased" && status !== "in_progress" && status !== "in_review") {
+      if (status === "in_review") {
+        return {
+          code: "CONFLICT",
+          message: `Active review lease (reviewLeaseId) is required to request approval when work item '${ctx.workItemId}' is 'in_review'`,
+        };
+      }
+      if (status !== "leased" && status !== "in_progress") {
         return {
           code: "INVALID_TRANSITION",
           message: `Cannot request approval when work item is '${status}'`,
@@ -2543,6 +2564,7 @@ function buildSampleWorkItemEvent(
       return {
         type: "REQUEST_HUMAN_APPROVAL",
         actorId,
+        ...(status === "in_review" ? { actorRole: "human" as const } : {}),
         fencingToken: ctx.activeFencingToken,
         nowMs,
       };

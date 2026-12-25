@@ -361,6 +361,23 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
     );
     expect(selfReviewRes.status).toBe(403);
 
+    const claimReviewRes = await SELF.fetch(
+      `https://example.com/api/v1/work-items/${item1.id}/claim-review`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${reviewerActor.token}`,
+        },
+        body: JSON.stringify({
+          focus: "code",
+          reviewedSha: "abc1234",
+        }),
+      }
+    );
+    expect(claimReviewRes.status).toBe(200);
+    const reviewLease = (await claimReviewRes.json()) as { leaseId: string };
+
     const validReviewRes = await SELF.fetch(
       `https://example.com/api/v1/work-items/${item1.id}/review-findings`,
       {
@@ -373,6 +390,7 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
           verdict: "approved",
           severity: "info",
           body: "Verified via REST",
+          reviewLeaseId: reviewLease.leaseId,
         }),
       }
     );

@@ -14,7 +14,13 @@ import {
   McpTaskContextOutputSchema,
   McpUpdateWorkItemOutputSchema,
 } from "../src/domain/schemas";
-import { ReviewTasksResponseSchema, WorkerLogsResponseSchema } from "../src/domain/worker-protocol";
+import {
+  ClaimReviewResponseSchema,
+  ReleaseReviewResponseSchema,
+  RenewReviewResponseSchema,
+  ReviewTasksResponseSchema,
+  WorkerLogsResponseSchema,
+} from "../src/domain/worker-protocol";
 import { buildWorkItemPermalink } from "../src/lib/urls";
 import { addProjectRepository } from "../src/services/work-items";
 import { applyTestMigrations, callMcp, seedActor, seedProject } from "./helpers";
@@ -62,7 +68,7 @@ describe("Remote MCP server (/mcp)", () => {
     vi.restoreAllMocks();
   });
 
-  it("initializes, lists all 21 tools, enforces Bearer auth scopes, and executes core tools", async () => {
+  it("initializes, lists all 24 tools, enforces Bearer auth scopes, and executes core tools", async () => {
     const project = await seedProject({
       key: "MCP",
       trustBoundaryGlobs: ["src/auth/**"],
@@ -90,6 +96,12 @@ describe("Remote MCP server (/mcp)", () => {
       displayName: "MCP Reviewer",
       role: "reviewer_agent",
       scopes: ["tasks:read", "reviews:write"],
+    });
+    const human = await seedActor({
+      id: "mcp-human",
+      displayName: "MCP Human",
+      role: "human",
+      scopes: ["*"],
     });
 
     const stub = env.PROJECT_COORDINATOR.getByName(project.id);
@@ -140,6 +152,7 @@ describe("Remote MCP server (/mcp)", () => {
     const toolNames = toolsParsed.tools.map((t) => t.name).sort();
     expect(toolNames).toEqual([
       "ack_role_message",
+      "claim_review",
       "claim_task",
       "create_subtask",
       "create_work_item",
@@ -152,7 +165,9 @@ describe("Remote MCP server (/mcp)", () => {
       "pause_for_external",
       "poll_lane_events",
       "record_review_finding",
+      "release_review",
       "renew_lease",
+      "renew_review",
       "request_human_approval",
       "save_checkpoint",
       "search_work_items",
@@ -350,6 +365,35 @@ describe("Remote MCP server (/mcp)", () => {
       "FORBIDDEN"
     );
 
+    const claimReview = await callMcpTool(
+      "claim_review",
+      {
+        workItemId: parentTask.id,
+        focus: "code",
+        reviewedSha: "1234567",
+        ttlSeconds: 300,
+      },
+      ClaimReviewResponseSchema,
+      reviewer.token,
+      13
+    );
+    expect(claimReview.workItemId).toBe(parentTask.id);
+    expect(claimReview.focus).toBe("code");
+    expect(claimReview.reviewedSha).toBe("1234567");
+
+    const renewReview = await callMcpTool(
+      "renew_review",
+      {
+        workItemId: parentTask.id,
+        leaseId: claimReview.leaseId,
+        ttlSeconds: 600,
+      },
+      RenewReviewResponseSchema,
+      reviewer.token,
+      14
+    );
+    expect(renewReview.leaseId).toBe(claimReview.leaseId);
+
     const reviewRes = await callMcp(
       "tools/call",
       {
@@ -359,15 +403,45 @@ describe("Remote MCP server (/mcp)", () => {
           verdict: "approved",
           severity: "info",
           body: "Looks clean and well tested",
+          reviewLeaseId: claimReview.leaseId,
         },
       },
-      { token: reviewer.token, id: 13 }
+      { token: reviewer.token, id: 15 }
     );
     const reviewData = z
       .object({ findingId: z.string(), status: z.string(), fixRoundsUsed: z.number() })
       .parse(ToolCallResultSchema.parse(reviewRes.body.result).structuredContent);
     expect(reviewData.status).toBe("in_review");
     expect(reviewData.fixRoundsUsed).toBe(0);
+
+    const releaseReview = await callMcpTool(
+      "release_review",
+      {
+        workItemId: parentTask.id,
+        leaseId: claimReview.leaseId,
+        reason: "done_with_findings",
+      },
+      ReleaseReviewResponseSchema,
+      reviewer.token,
+      16
+    );
+    expect(releaseReview.released).toBe(true);
+
+    const unleasedApprovalRes = await callMcp(
+      "tools/call",
+      {
+        name: "request_human_approval",
+        arguments: {
+          workItemId: parentTask.id,
+          gateType: "pr_merge",
+          reason: "Unleased non-human should fail",
+        },
+      },
+      { token: builder.token, id: 17 }
+    );
+    const unleasedApprovalCall = ToolCallResultSchema.parse(unleasedApprovalRes.body.result);
+    expect(unleasedApprovalCall.isError).toBe(true);
+    expect(unleasedApprovalCall.content[0]?.text).toContain("CONFLICT");
 
     const approvalRes = await callMcp(
       "tools/call",
@@ -379,7 +453,7 @@ describe("Remote MCP server (/mcp)", () => {
           reason: "Ready for merge sign-off",
         },
       },
-      { token: builder.token, id: 14 }
+      { token: human.token, id: 18 }
     );
     const approvalData = z
       .object({ gateId: z.string(), status: z.string() })
@@ -391,7 +465,7 @@ describe("Remote MCP server (/mcp)", () => {
       { projectId: project.id, limit: 10 },
       WorkerLogsResponseSchema,
       builder.token,
-      15
+      19
     );
     expect(workerLogs).toEqual({
       projectId: project.id,
@@ -734,6 +808,22 @@ describe("Remote MCP server (/mcp)", () => {
       error?: { code?: string };
     };
     expect(payload.error?.code).toBe("FORBIDDEN");
+    expect((await stub.getLeaseSnapshot(item.id))?.status).toBe("in_review");
+
+    const bypassApprovalRes = await callMcp(
+      "tools/call",
+      {
+        name: "update_work_item",
+        arguments: { workItemId: item.id, status: "awaiting_human_approval" },
+      },
+      { token: builder.token }
+    );
+    const bypassApprovalResult = ToolCallResultSchema.parse(bypassApprovalRes.body.result);
+    expect(bypassApprovalResult.isError).toBe(true);
+    const bypassPayload = JSON.parse(bypassApprovalResult.content[0]?.text ?? "{}") as {
+      error?: { code?: string };
+    };
+    expect(bypassPayload.error?.code).toBe("FORBIDDEN");
     expect((await stub.getLeaseSnapshot(item.id))?.status).toBe("in_review");
 
     // Same non-human actor can still update metadata on the item

@@ -214,6 +214,13 @@ describe("PROJZ-7 usage tracking, authorization, idempotency, and telemetry", ()
     expect(parsed2.costUsdUsed).toBe(0.25);
 
     // Record blocking verdict moving item to changes_requested, then report reviewer usage.
+    const reviewLease = await stub.claimReview({
+      workItemId: item.id,
+      actorId: reviewer.actor.id,
+      actorRole: reviewer.actor.role,
+      focus: "code",
+      reviewedSha: "abc1234",
+    });
     await stub.submitReviewVerdict({
       workItemId: item.id,
       actorId: reviewer.actor.id,
@@ -222,6 +229,7 @@ describe("PROJZ-7 usage tracking, authorization, idempotency, and telemetry", ()
       verdict: "block",
       reviewedSha: "abc1234",
       summary: "Needs fix",
+      reviewLeaseId: reviewLease.leaseId,
     });
 
     const reviewerRes = await SELF.fetch(
