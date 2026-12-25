@@ -836,14 +836,7 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                                   <Show when={pairBadge}>
                                     <span class={cx(PILL_NEUTRAL, "font-mono")}>{pairBadge}</span>
                                   </Show>
-                                  <Show
-                                    when={isSafeLinkUrl(m.url)}
-                                    fallback={
-                                      <span class="text-xs text-text-muted">
-                                        Invalid media URL
-                                      </span>
-                                    }
-                                  >
+                                  <Show when={isSafeLinkUrl(m.url)} fallback={null}>
                                     <a
                                       href={m.url}
                                       target="_blank"

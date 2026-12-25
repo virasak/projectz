@@ -1400,14 +1400,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                                     <Show when={pairBadge}>
                                       <span class={cx(PILL_NEUTRAL, "font-mono")}>{pairBadge}</span>
                                     </Show>
-                                    <Show
-                                      when={isSafeLinkUrl(m.url)}
-                                      fallback={
-                                        <span class="text-xs text-text-muted">
-                                          Invalid media URL
-                                        </span>
-                                      }
-                                    >
+                                    <Show when={isSafeLinkUrl(m.url)} fallback={null}>
                                       <a
                                         href={m.url}
                                         target="_blank"
@@ -1449,7 +1442,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                               );
                             const cpArtifactHref = () =>
                               cp.artifactR2Key
-                                ? (d().artifactUriByKey.get(cp.artifactR2Key) ??
+                                ? (d().artifactUriByKey.get(cp.artifactR2Key) ||
                                   toArtifactHref(cp.artifactR2Key))
                                 : null;
                             return (

@@ -4504,6 +4504,7 @@ describe("Verdict visibility in InboxView and BoardView", () => {
     detail.artifactUris = [
       { r2Key: "artifacts/wi-1/evil.json", uri: "javascript:alert(1)" },
       { r2Key: "artifacts/wi-1/report #1?.json", uri: "" },
+      { r2Key: "artifacts/wi-1/cp #1?.json", uri: "" },
     ];
     detail.pullRequests = [
       {
@@ -4645,6 +4646,7 @@ describe("Verdict visibility in InboxView and BoardView", () => {
     expect(badFigure).toBeDefined();
     expect(badFigure?.querySelector("a[href]")).toBeNull();
     expect(badFigure?.querySelector("img[src]")).toBeNull();
+    expect((badFigure?.textContent ?? "").match(/Invalid media URL/g)).toHaveLength(1);
     expect(host.textContent).toContain("artifacts/wi-1/evil.json");
   });
 
@@ -4758,5 +4760,6 @@ describe("Verdict visibility in InboxView and BoardView", () => {
     expect(badFigure).toBeDefined();
     expect(badFigure?.querySelector("a[href]")).toBeNull();
     expect(badFigure?.querySelector("img[src]")).toBeNull();
+    expect((badFigure?.textContent ?? "").match(/Invalid media URL/g)).toHaveLength(1);
   });
 });
