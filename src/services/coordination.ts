@@ -17,6 +17,7 @@ import { generateUlid } from "../domain/ulid";
 import { DomainError } from "../lib/errors";
 import { mapProjectEventRow, mapRoleMessageRow } from "./event-mappers";
 import {
+  chunkIds,
   createEmptyStatusCounts,
   getApprovalInbox,
   getProjectById,
@@ -27,6 +28,10 @@ import {
 
 const MaxSeqRowSchema = z.object({
   max_seq: z.number(),
+});
+
+const MinSeqRowSchema = z.object({
+  min_seq: z.number().nullable(),
 });
 
 const MessageStatusRowSchema = z.object({
@@ -164,7 +169,7 @@ export async function pollLaneEvents(
   const currentCursor = cursorRowRaw ? RoleCursorRowSchema.parse(cursorRowRaw).last_seq : 0;
   const effectiveAfterSeq = options.afterSeq ?? currentCursor;
 
-  const [eventsRes, maxSeqRaw] = await Promise.all([
+  const [eventsRes, maxSeqRaw, skippedRowRaw] = await Promise.all([
     options.lane
       ? db
           .prepare(
@@ -186,10 +191,22 @@ export async function pollLaneEvents(
       .prepare("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM project_events WHERE project_id = ?")
       .bind(options.projectId)
       .first(),
+    options.lane && shouldAdvance
+      ? db
+          .prepare(
+            `SELECT MIN(seq) AS min_seq FROM project_events
+             WHERE project_id = ? AND seq > ? AND lane IS NOT NULL AND lane != ?`
+          )
+          .bind(options.projectId, currentCursor, options.lane)
+          .first()
+      : Promise.resolve(null),
   ]);
 
   const rawEvents = eventsRes.results.map((r) => mapProjectEventRow(r));
   const latestSeq = maxSeqRaw ? MaxSeqRowSchema.parse(maxSeqRaw).max_seq : 0;
+  const firstSkippedOtherLaneSeq = skippedRowRaw
+    ? MinSeqRowSchema.parse(skippedRowRaw).min_seq
+    : null;
 
   const busMessageIds = new Set<string>();
   for (const ev of rawEvents) {
@@ -200,15 +217,20 @@ export async function pollLaneEvents(
 
   const messageStatusById = new Map<string, RoleMessageStatus>();
   if (busMessageIds.size > 0) {
-    const ids = [...busMessageIds];
-    const placeholders = ids.map(() => "?").join(", ");
-    const msgRes = await db
-      .prepare(`SELECT id, status FROM role_messages WHERE id IN (${placeholders})`)
-      .bind(...ids)
-      .all();
-    for (const rawMsg of msgRes.results) {
-      const parsed = MessageStatusRowSchema.parse(rawMsg);
-      messageStatusById.set(parsed.id, parsed.status);
+    const msgResults = await Promise.all(
+      chunkIds([...busMessageIds]).map((ids) => {
+        const placeholders = ids.map(() => "?").join(", ");
+        return db
+          .prepare(`SELECT id, status FROM role_messages WHERE id IN (${placeholders})`)
+          .bind(...ids)
+          .all();
+      })
+    );
+    for (const msgRes of msgResults) {
+      for (const rawMsg of msgRes.results) {
+        const parsed = MessageStatusRowSchema.parse(rawMsg);
+        messageStatusById.set(parsed.id, parsed.status);
+      }
     }
   }
 
@@ -224,10 +246,26 @@ export async function pollLaneEvents(
 
   let nextCursor = currentCursor;
   if (shouldAdvance) {
-    const targetSeq =
-      rawEvents.length >= limit
-        ? maxFetchedSeq
-        : Math.max(maxFetchedSeq, latestSeq);
+    let targetSeq: number;
+    if (!options.lane) {
+      targetSeq =
+        rawEvents.length >= limit
+          ? maxFetchedSeq
+          : Math.max(maxFetchedSeq, latestSeq);
+    } else if (options.afterSeq !== undefined && options.afterSeq > currentCursor) {
+      targetSeq = currentCursor;
+    } else if (firstSkippedOtherLaneSeq !== null) {
+      let contiguousSeq = currentCursor;
+      for (const ev of rawEvents) {
+        if (ev.seq >= firstSkippedOtherLaneSeq) {
+          break;
+        }
+        contiguousSeq = Math.max(contiguousSeq, ev.seq);
+      }
+      targetSeq = contiguousSeq;
+    } else {
+      targetSeq = maxFetchedSeq;
+    }
     if (targetSeq > currentCursor) {
       nextCursor = targetSeq;
       const nowIso = new Date().toISOString();
