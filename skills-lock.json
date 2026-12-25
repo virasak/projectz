@@ -50,35 +50,35 @@
       "skillPath": "skills/reactivity-diagnostics/SKILL.md",
       "source": "solid-js",
       "sourceType": "node_modules",
-      "version": "2.0.5"
+      "version": "2.0.6"
     },
     "server-components": {
       "computedHash": "3fea3c3443b4c56a0e405e50626c576b7f9398a19599c1b2dc54843ce02c49b0",
       "skillPath": "skills/server-components/SKILL.md",
       "source": "@solidjs/web",
       "sourceType": "node_modules",
-      "version": "2.0.5"
+      "version": "2.0.6"
     },
     "solid-2.0": {
-      "computedHash": "634a7ed28608d53a06256221f631c58932b8382dc56ae7a7101bf96e0b8fdf38",
+      "computedHash": "78419b4ce9dc2c12163c825ca532a05887cc8ddc2ca9a40cad3381828d64d0d4",
       "skillPath": "skills/solid-2.0/SKILL.md",
       "source": "solid-js",
       "sourceType": "node_modules",
-      "version": "2.0.5"
+      "version": "2.0.6"
     },
     "solid-2.0-cheatsheet": {
-      "computedHash": "6b4af98e774ada9ee3d91c23db4d732b97a76cb160fa460a62fe8265641de031",
+      "computedHash": "f34eab3cf179481466d1e4186212a3c5cbc2b5b9b42f915860c1f7c6d77c4231",
       "skillPath": "skills/solid-2.0-cheatsheet/SKILL.md",
       "source": "solid-js",
       "sourceType": "node_modules",
-      "version": "2.0.5"
+      "version": "2.0.6"
     },
     "ui-sdk": {
-      "computedHash": "5538091cb01d665527d95b848318c7653bce8dcbda85875660f8fe1286ca4c27",
+      "computedHash": "68067a014d29174e27b80de46e3525dae8c5c9930a33d70b1a6aa9b6ddd50abd",
       "skillPath": "skills/ui-sdk/SKILL.md",
       "source": "@ui-sdk/core",
       "sourceType": "node_modules",
-      "version": "0.1.0-beta.25"
+      "version": "0.1.0-beta.26"
     },
     "workers-best-practices": {
       "commit": "632f781b4a1f889050af7dbf70e83375135ba1ad",
