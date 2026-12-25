@@ -175,7 +175,7 @@
             <a class="toc-link" href="#ch-lifecycle"><span class="toc-num">12</span><span>Agent Lifecycle &amp; Troubleshooting</span></a>
             <ol class="toc-sublist">
               <li><a class="toc-sublink" href="#sec-e2e-workflow">End-to-End Agent Workflow</a></li>
-              <li><a class="toc-sublink" href="#sec-skills-mcp">5 Portable Skills &amp; 20 MCP Tools</a></li>
+              <li><a class="toc-sublink" href="#sec-skills-mcp">5 Portable Skills &amp; 21 MCP Tools</a></li>
               <li><a class="toc-sublink" href="#sec-troubleshooting">Troubleshooting Matrix</a></li>
             </ol>
           </li>
@@ -192,12 +192,12 @@
             Operate deterministic work items, atomic leases, dependency graphs, multi-VCS webhooks, global role tokens, worker and reviewer daemons, R2 verification packets, and human trust-boundary gates from one control plane. Click any screenshot to zoom, toggle numbered pins, or switch between System, Light, and Dark themes.
           </p>
           <div class="hero-meta-row">
-            <span class="pill pill-accent">100% Offline Ready</span>
-            <span class="pill pill-neutral">Solid 2 + Tailwind v4</span>
-            <span class="pill pill-neutral">5 Tabs + Ticket &amp; Admin Pages</span>
-            <span class="pill pill-neutral">12 XState v6 Lifecycle States</span>
-            <span class="pill pill-neutral">20 Streamable HTTP MCP Tools</span>
-            <span class="pill pill-neutral">17 D1 (5 Migrations) &amp; 5 DO Tables</span>
+            <span class="pill pill-accent">v0.1.0 · 100% Offline Ready</span>
+            <span class="pill pill-neutral">Solid 2 + Tailwind v4 + PWA</span>
+            <span class="pill pill-neutral">5 Tabs + Ticket, Admin &amp; Device Pages</span>
+            <span class="pill pill-neutral">13 XState v6 Lifecycle States</span>
+            <span class="pill pill-neutral">21 Streamable HTTP MCP Tools</span>
+            <span class="pill pill-neutral">18 D1 (6 Migrations) &amp; 6 DO Tables</span>
             <span class="pill pill-neutral">10 Domain Error Codes</span>
           </div>
         </section>
@@ -215,13 +215,13 @@
           <div id="sec-system-architecture" data-toc-section data-keywords="workers hono projectcoordinatordo d1 r2 queues prreconciliationworkflow websocket webhooks github gitlab gitea forgejo worker_clients review_leases admin tokens cf_authorization">
             <h3>System Architecture</h3>
             <p>
-              Human operators use a Solid 2, <code>@ui-sdk/solid</code>, Tailwind CSS v4, and XState v6 web application spanning five workspace tabs (<code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code>, <code>Telemetry</code>, and <code>Settings</code>), direct ticket permalinks at <code>/tickets/:itemKey</code>, and global role token management at <code>/admin</code> (authenticating via Cloudflare Access <code>Cf-Access-Jwt-Assertion</code> or <code>CF_Authorization</code> cookie with same-origin CSRF checks). Autonomous agents call 20 tools over Streamable HTTP at <code>/mcp</code>, builder and reviewer CLI daemons (installed via GitHub Releases or built from <code>worker-client/</code>) stream push updates over <code>/ws/projects/:projectId/worker</code>, and project-scoped webhooks at <code>/webhooks/projects/:projectId/:provider</code> reconcile GitHub, GitLab, Gitea, and Forgejo events through <code>VCS_EVENTS_QUEUE</code> and <code>PrReconciliationWorkflow</code>. State persists across 17 Cloudflare D1 tables (migrations <code>0001</code> through <code>0005</code>), 5 <code>ProjectCoordinatorDO</code> SQLite tables, and Cloudflare R2.
+              Human operators use an installable Solid 2, <code>@ui-sdk/solid</code>, Tailwind CSS v4, and XState v6 PWA spanning five workspace tabs (<code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code>, <code>Telemetry</code>, and <code>Settings</code>), direct ticket permalinks at <code>/tickets/:itemKey</code>, global role token management at <code>/admin</code>, and worker device enrollment approval at <code>/device</code> (and <code>/setup/worker</code>), authenticating via Cloudflare Access <code>Cf-Access-Jwt-Assertion</code> or <code>CF_Authorization</code> cookie with same-origin CSRF checks. Autonomous agents call 21 tools over Streamable HTTP at <code>/mcp</code>, builder and reviewer CLI daemons (installed via GitHub Releases or built from <code>worker-client/</code>) stream push updates and batched <code>worker_logs</code> over <code>/ws/projects/:projectId/worker</code>, and project-scoped webhooks at <code>/webhooks/projects/:projectId/:provider</code> reconcile GitHub, GitLab, Gitea, and Forgejo events through <code>VCS_EVENTS_QUEUE</code> and <code>PrReconciliationWorkflow</code>. State persists across 18 Cloudflare D1 tables (migrations <code>0001</code> through <code>0006</code>), 6 <code>ProjectCoordinatorDO</code> SQLite tables, and Cloudflare R2.
             </p>
 
             <div class="diagram-card">
               <div class="diagram-header">
                 <span class="diagram-title">Figure 1.1 · Edge Control Plane Architecture</span>
-                <span class="diagram-subtitle">Single-writer ProjectCoordinatorDO backed by 17 D1 tables (5 migrations), 5 DO tables, R2, Queues, and Workflows</span>
+                <span class="diagram-subtitle">Single-writer ProjectCoordinatorDO backed by 18 D1 tables (6 migrations), 6 DO tables, R2, Queues, and Workflows</span>
               </div>
               <div class="diagram-svg-wrap">
                 <svg class="diagram-svg" viewBox="0 0 960 440" role="img" aria-label="Agent PM Control Plane system architecture diagram">
@@ -238,14 +238,14 @@
                   <!-- Column 1: External Actors & Multi-VCS -->
                   <rect x="16" y="24" width="224" height="106" rx="10" fill="var(--bg-surface-muted)" stroke="var(--accent)" stroke-width="1.8" />
                   <text x="32" y="50" font-size="13" font-weight="700" fill="var(--text-primary)">Human Operator</text>
-                  <text x="32" y="70" font-size="11.5" fill="var(--text-secondary)">Web UI (Solid 2 + XState v6)</text>
-                  <text x="32" y="90" font-size="11" fill="var(--text-secondary)">5 tabs + /tickets/* + /admin</text>
+                  <text x="32" y="70" font-size="11.5" fill="var(--text-secondary)">PWA Shell (Solid 2 + XState v6)</text>
+                  <text x="32" y="90" font-size="11" fill="var(--text-secondary)">5 tabs + /tickets, /admin, /device</text>
                   <text x="32" y="110" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">CF Access JWT / Cookie</text>
 
                   <rect x="16" y="158" width="224" height="114" rx="10" fill="var(--bg-surface-muted)" stroke="var(--status-active-fg)" stroke-width="1.6" />
                   <text x="32" y="184" font-size="13" font-weight="700" fill="var(--text-primary)">Agents &amp; CLI Daemons</text>
                   <text x="32" y="204" font-size="11" fill="var(--text-secondary)">worker · reviewer · onboard CLIs</text>
-                  <text x="32" y="224" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">Per-role /mcp (20 tools)</text>
+                  <text x="32" y="224" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">Per-role /mcp (21 tools)</text>
                   <text x="32" y="244" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">/ws/projects/:projectId/worker</text>
 
                   <rect x="16" y="300" width="224" height="114" rx="10" fill="var(--bg-surface-muted)" stroke="var(--border-strong)" stroke-width="1.6" />
@@ -263,7 +263,7 @@
                   <text x="309" y="126" font-size="11.5" font-family="var(--font-mono)" fill="var(--text-primary)">/api/v1/* REST API</text>
 
                   <rect x="298" y="152" width="186" height="40" rx="6" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
-                  <text x="309" y="176" font-size="11.5" font-family="var(--font-mono)" fill="var(--text-primary)">/mcp (20 MCP Tools)</text>
+                  <text x="309" y="176" font-size="11.5" font-family="var(--font-mono)" fill="var(--text-primary)">/mcp (21 MCP Tools)</text>
 
                   <rect x="298" y="202" width="186" height="50" rx="6" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
                   <text x="309" y="223" font-size="11" font-family="var(--font-mono)" fill="var(--text-primary)">/ws/projects/:projectId</text>
@@ -279,10 +279,10 @@
                   <!-- Column 3: ProjectCoordinatorDO & Async Pipeline -->
                   <rect x="542" y="34" width="222" height="226" rx="12" fill="var(--status-ready-bg)" stroke="var(--status-ready-fg)" stroke-width="2" />
                   <text x="558" y="62" font-size="13.5" font-weight="700" fill="var(--status-ready-fg)">ProjectCoordinatorDO</text>
-                  <text x="558" y="82" font-size="11" fill="var(--text-primary)">5 SQLite tables per project</text>
+                  <text x="558" y="82" font-size="11" fill="var(--text-primary)">6 SQLite tables per project</text>
                   <text x="558" y="106" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-secondary)">• work_item_state, dag_edges</text>
                   <text x="558" y="126" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-secondary)">• counters, worker_clients</text>
-                  <text x="558" y="146" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-secondary)">• review_leases (SHA-keyed)</text>
+                  <text x="558" y="146" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-secondary)">• review_leases, worker_logs</text>
                   <text x="558" y="170" font-size="11" fill="var(--text-secondary)">• XState v6 &amp; DFS cycle guard</text>
                   <text x="558" y="190" font-size="11" fill="var(--text-secondary)">• Fencing tokens &amp; alarm expiry</text>
                   <text x="558" y="210" font-size="11" fill="var(--text-secondary)">• Hibernatable board/worker WS</text>
@@ -299,8 +299,8 @@
                   <rect x="804" y="48" width="140" height="134" rx="10" fill="var(--bg-surface)" stroke="var(--border-strong)" stroke-width="1.6" />
                   <text x="818" y="76" font-size="12.5" font-weight="700" fill="var(--text-primary)">Cloudflare D1</text>
                   <text x="818" y="96" font-size="10.5" font-family="var(--font-mono)" fill="var(--accent)">DB (agent-pm-db)</text>
-                  <text x="818" y="118" font-size="10.5" fill="var(--text-secondary)">17 tables across</text>
-                  <text x="818" y="134" font-size="10.5" fill="var(--text-secondary)">migrations 0001-0005</text>
+                  <text x="818" y="118" font-size="10.5" fill="var(--text-secondary)">18 tables across</text>
+                  <text x="818" y="134" font-size="10.5" fill="var(--text-secondary)">migrations 0001-0006</text>
                   <text x="818" y="152" font-size="10.5" fill="var(--text-secondary)">AES-256-GCM VCS &amp;</text>
                   <text x="818" y="167" font-size="10.5" fill="var(--text-secondary)">token prefix metadata</text>
 
@@ -329,18 +329,18 @@
           <div id="sec-lifecycle-statechart" data-toc-section data-keywords="statechart lifecycle backlog ready leased in_progress awaiting_external in_review changes_requested awaiting_human_approval blocked quarantined done canceled">
             <h3>Interactive Work Item Lifecycle Statechart</h3>
             <p>
-              Every work item runs inside an XState v6 machine with 12 domain statuses and an orthogonal budget health region. Select any state node to inspect its description, XState path, active tags, outgoing events, guards, and responsible roles.
+              Every work item runs inside an XState v6 machine with 13 domain statuses and an orthogonal budget health region. The <code>specifying</code> state sits between <code>backlog</code> and <code>ready</code>: moving <code>specifying -&gt; ready</code> (or creating an item directly as <code>ready</code>) requires non-empty <code>specMarkdown</code> and <code>acceptanceCriteria</code>. Select any state node below to inspect its description, XState path, active tags, outgoing events, guards, and responsible roles.
             </p>
 
             <div class="diagram-card">
               <div class="diagram-header">
-                <span class="diagram-title">Figure 1.2 · Work Item Lifecycle Statechart (All 12 States)</span>
-                <span class="diagram-subtitle">Click or focus a node and press Enter to inspect transitions</span>
+                <span class="diagram-title">Figure 1.2 · Work Item Lifecycle Statechart (13 States)</span>
+                <span class="diagram-subtitle">Click or focus a node and press Enter to inspect transitions (specifying sits between backlog and ready)</span>
               </div>
 
               <div class="statechart-workbench">
                 <div class="statechart-svg-panel">
-                  <svg class="lifecycle-svg" viewBox="0 0 720 470" role="img" aria-label="Interactive 12-state work item lifecycle statechart">
+                  <svg class="lifecycle-svg" viewBox="0 0 720 470" role="img" aria-label="Interactive 13-state work item lifecycle statechart">
                     <title>Work Item Lifecycle Statechart</title>
                     <defs>
                       <marker id="sc-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
@@ -457,6 +457,7 @@
                       <text x="80" y="375" font-size="12" font-weight="700" text-anchor="middle" fill="var(--status-muted-fg)">Canceled (Final)</text>
                     </g>
 
+                    <text x="20" y="422" font-size="10.5" fill="var(--text-muted)">v0.1.0 adds specifying between backlog and ready (requires non-empty specMarkdown and acceptanceCriteria).</text>
                     <text x="20" y="438" font-size="10.5" fill="var(--text-muted)">Orthogonal budgetHealth region tracks within_budget, warning (budgetWarning), and breached (budgetBreached).</text>
                     <text x="20" y="454" font-size="10.5" fill="var(--text-muted)">MARK_MERGED and CANCEL are valid from any running state.</text>
                   </svg>
@@ -501,7 +502,7 @@
             <h2>App Shell &amp; Project Creation</h2>
           </header>
           <p>
-            The top header keeps project context, project creation (<code>+ New Project</code>), global role token management (<code>Admin</code>), WebSocket status, live worker daemon presence, and theme controls pinned across all five workspace tabs (<code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code>, <code>Telemetry</code>, and <code>Settings</code>), ticket pages at <code>/tickets/:itemKey</code>, and <code>/admin</code>.
+            The collapsible left <code>ProjectSidebar</code> keeps project selection, project creation (<code>+ New Project</code>), and workspace navigation pinned across all five workspace tabs (<code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code>, <code>Telemetry</code>, and <code>Settings</code>), ticket pages at <code>/tickets/:itemKey</code>, <code>/admin</code>, and <code>/device</code>. Its footer houses account identity, the connected-worker badge, <strong>Admin</strong>, and theme controls. On mobile viewports, <code>MobileBottomNav</code>, a swipe-to-dismiss sidebar drawer, an offline banner, bottom-sheet dialogs, and <code>RESUME_SYNC</code> WebSocket reconnect handling keep operations responsive. The app ships as an installable PWA via <code>web/public/manifest.webmanifest</code> (with Board, Approval Inbox, and Telemetry shortcuts) and service worker <code>web/public/sw.js</code> (cache <code>agent-pm-shell-v2</code>, offline 503 fallback, and <code>SKIP_WAITING</code>).
           </p>
 
           <div id="sec-shell-controls" data-toc-section data-keywords="header navigation project switcher admin load demo data live ws connected workers theme switcher tabs">
@@ -598,7 +599,7 @@
             <h2>Execution Board, List View &amp; Lanes</h2>
           </header>
           <p>
-            The <code>Board</code> tab switches seamlessly between a six-column Kanban view and a sortable 8-column <code>List</code> view (<code>?view=list</code>), backed by live search, lane filtering, and a <code>Status</code> filter covering <code>All statuses</code>, <code>Open only</code>, and all 12 lifecycle states. Operators with <code>tasks:write</code> scope can drag unleased, non-terminal cards to valid target statuses derived from <code>getAllowedUpdateStatuses</code>: invalid columns dim, single-target columns accept drops directly, grouped columns with multiple valid targets reveal per-status drop zones, and terminal drops (<code>done</code> or <code>canceled</code>) prompt for confirmation.
+            The <code>Board</code> tab switches seamlessly between a seven-column Kanban view (single full-width desktop row with mobile scroll-snap and a Column Jump Strip) and a sortable 8-column <code>List</code> view (<code>?view=list</code>), backed by live search, lane filtering, and a <code>Status</code> filter covering <code>All statuses</code>, <code>Open only</code>, and all 13 lifecycle states. Operators with <code>tasks:write</code> scope can drag unleased, non-terminal cards to valid target statuses derived from <code>getWorkItemCapabilities</code> in <code>src/domain/state-machine.ts</code>, which drives enabled actions and valid status targets across Board drag-and-drop, the <code>WorkItemDialog</code> Move Status control, and <code>TicketDetailView</code>. Moving an item from <code>specifying</code> to <code>ready</code> (or creating as <code>ready</code>) requires non-empty <code>specMarkdown</code> and <code>acceptanceCriteria</code>. Invalid columns dim, single-target columns accept drops directly, grouped columns with multiple valid targets reveal per-status drop zones, and terminal drops (<code>done</code> or <code>canceled</code>) prompt for confirmation.
           </p>
 
           <div id="sec-board-kanban" data-toc-section data-keywords="kanban board columns drag and drop grip handles brief awaiting external quarantined done">
@@ -634,7 +635,7 @@
                 <ol class="callout-legend">
                   <li data-callout="1"><div><strong><code>Board | List</code> toggle &amp; <code>+ New Work Item</code>.</strong> Switches between Kanban cards and the sortable List table, or opens <code>Create Work Item</code>.</div></li>
                   <li data-callout="2"><div><strong>Live search box.</strong> Filters items instantly across item key, title, type, status, lane, active lease actor, and labels using placeholder <code>Filter by key, title, agent, lane, or label…</code>.</div></li>
-                  <li data-callout="3"><div><strong><code>All lanes</code> &amp; <code>All statuses</code> filters.</strong> Narrows items by execution lane or by status (<code>All statuses</code>, <code>Open only</code>, or any of the 12 statuses with live counts).</div></li>
+                  <li data-callout="3"><div><strong><code>All lanes</code> &amp; <code>All statuses</code> filters.</strong> Narrows items by execution lane or by status (<code>All statuses</code>, <code>Open only</code>, or any of the 13 statuses with live counts).</div></li>
                   <li data-callout="4"><div><strong>Status summary pills.</strong> Displays live counts for <code>Ready</code>, <code>Active</code>, <code>Awaiting External</code> when greater than zero, <code>Blocked</code>, and <code>Done</code>.</div></li>
                   <li data-callout="5"><div><strong>Ready column &amp; <code>Brief</code> badge.</strong> Lists claimable <code>ready</code> and <code>changes_requested</code> items sorted by priority. The <code>Brief</code> pill on <code>CORE-9</code> marks a lightweight brief.</div></li>
                   <li data-callout="6"><div><strong>Active / Waiting column &amp; <code>Awaiting External</code> card.</strong> Groups leased, in-progress, and external-wait items. Dashed/purple styling highlights <code>CORE-10</code> in <code>Awaiting External</code> status alongside leased <code>CORE-4</code> with live countdown.</div></li>
@@ -677,7 +678,7 @@
               <figcaption>
                 <ol class="callout-legend">
                   <li data-callout="1"><div><strong><code>List</code> display mode.</strong> Persists <code>view=list</code> in the URL so bookmarked filtered views reload directly into table mode.</div></li>
-                  <li data-callout="2"><div><strong><code>Filter by status</code> dropdown.</strong> Offers <code>All statuses</code>, <code>Open only (N)</code> (excluding terminal <code>done</code> and <code>canceled</code>), and each of the 12 statuses with live counts.</div></li>
+                  <li data-callout="2"><div><strong><code>Filter by status</code> dropdown.</strong> Offers <code>All statuses</code>, <code>Open only (N)</code> (excluding terminal <code>done</code> and <code>canceled</code>), and each of the 13 statuses with live counts.</div></li>
                   <li data-callout="3"><div><strong>Sortable column headers.</strong> Click <code>Key</code>, <code>Title</code>, <code>Status</code>, <code>Priority</code>, <code>Lane</code>, or <code>Type</code> to toggle ascending/descending sort with accessible <code>aria-sort</code> state.</div></li>
                   <li data-callout="4"><div><strong>Dense operational rows.</strong> Clicking any item key or title opens <code>WorkItemDialog</code>, while active lease countdowns and turn/USD meters update live over WebSocket.</div></li>
                 </ol>
@@ -700,6 +701,11 @@
                   <th scope="row">Backlog / Blocked</th>
                   <td><code>backlog</code>, <code>blocked</code></td>
                   <td>Sorted by priority then key. Shows queued items and dependency-blocked tasks.</td>
+                </tr>
+                <tr>
+                  <th scope="row">Specifying</th>
+                  <td><code>specifying</code></td>
+                  <td>Items being refined before execution. Moving to <code>ready</code> requires non-empty <code>specMarkdown</code> and <code>acceptanceCriteria</code>.</td>
                 </tr>
                 <tr>
                   <th scope="row">Ready</th>
@@ -949,7 +955,7 @@
                   <li data-callout="1"><div><strong>Back link &amp; breadcrumbs.</strong> Returns to the active workspace tab via <code>← Back to Execution Board</code> or navigates project and parent-epic links (<code>CORE / CORE-3</code>).</div></li>
                   <li data-callout="2"><div><strong><code>Copy Link</code> &amp; <code>Edit Content</code>.</strong> Copies the full ticket permalink to the clipboard or opens inline editors for <code>Title</code>, <code>Specification Markdown</code>, and <code>Acceptance Criteria</code>.</div></li>
                   <li data-callout="3"><div><strong><code>Rendered</code> / <code>Raw</code> toggle &amp; criteria verification.</strong> Switches specification display between formatted Markdown and raw text above the <code>Acceptance Criteria Verification</code> table, R2 packet, grouped verdicts, checkpoints, and <code>Statechart Inspector</code>.</div></li>
-                  <li data-callout="4"><div><strong><code>Triage Controls</code> &amp; <code>Permanent Link</code>.</strong> Updates <code>Status</code> (constrained by <code>getAllowedUpdateStatuses</code> and locked while an active lease is held), <code>Priority</code>, <code>Brief</code> checkbox, <code>Lane</code>, and comma-separated <code>Labels</code>, with canonical <code>/tickets/CORE-3</code> copy and target repository badges below.</div></li>
+                  <li data-callout="4"><div><strong><code>Triage Controls</code> &amp; <code>Permanent Link</code>.</strong> Updates <code>Status</code> (constrained by <code>getWorkItemCapabilities</code> and locked while an active lease is held), <code>Priority</code>, <code>Brief</code> checkbox, <code>Lane</code>, and comma-separated <code>Labels</code>, with canonical <code>/tickets/CORE-3</code> copy and target repository badges below.</div></li>
                 </ol>
               </figcaption>
             </figure>
@@ -963,7 +969,7 @@
             <h2>Dependency DAG</h2>
           </header>
           <p>
-            The <code>Dependency DAG</code> tab renders a topological layered graph computed by <code>computeDagMetrics</code>. Every blocking edge prevents downstream items from entering <code>ready</code> until all blockers reach <code>done</code>.
+            The <code>Dependency DAG</code> tab renders a topological layered graph computed by <code>computeDagMetrics</code> with Fit and 100% zoom controls. Every blocking edge prevents downstream items from entering <code>ready</code> until all blockers reach <code>done</code>.
           </p>
 
           <div id="sec-dag-graph" data-toc-section data-keywords="critical path core-1 unlocks layer-0 parallel">
@@ -1133,7 +1139,7 @@
             <h2>Telemetry &amp; Budgets</h2>
           </header>
           <p>
-            The <code>Telemetry</code> tab tracks project-wide completion efficiency, live WebSocket worker daemon presence, role activity, and per-item budget consumption.
+            The <code>Telemetry</code> tab tracks project-wide completion efficiency, live WebSocket worker daemon presence, streamed daemon logs via the live <code>WorkerLogsPanel</code>, role activity, and per-item budget consumption. Connected daemons send batched <code>worker_logs</code> frames over <code>/ws/projects/:projectId/worker</code>, stored in <code>ProjectCoordinatorDO</code> SQLite (500 entries per client, 5,000 per project retention) and exposed via <code>GET /api/v1/projects/:projectId/worker-logs</code> and the <code>list_worker_logs</code> MCP tool.
           </p>
 
           <figure class="annotated-figure" data-figure="fig-8-1">
@@ -1294,7 +1300,7 @@
             <h2>Global Admin &amp; Role Token Management</h2>
           </header>
           <p>
-            Clicking <code>Admin</code> in the global header (or visiting <code>/admin</code> or <code>/admin/tokens</code>) opens <code>AdminTokensView</code>. Operators with <code>actors:read</code> can inspect control-plane identities, while admins holding <code>actors:write</code> can provision, scope, rotate, revoke, and activate or deactivate SHA-256 Bearer credentials.
+            Clicking <code>Admin</code> in the <code>ProjectSidebar</code> footer (or visiting <code>/admin</code> or <code>/admin/tokens</code>) opens <code>AdminTokensView</code>. Operators with <code>actors:read</code> can inspect control-plane identities and pending device authorization request badges linking directly to <code>/device</code> (backed by <code>worker_device_enrollments</code> in migration <code>0006_worker_device_auth.sql</code>), while admins holding <code>actors:write</code> can provision, scope, rotate, revoke, and activate or deactivate SHA-256 Bearer credentials.
           </p>
 
           <div id="sec-admin-roles" data-toc-section data-keywords="control-plane roles human builder_agent reviewer_agent triage_agent system filter role status">
@@ -1360,7 +1366,7 @@
             <h2>Worker, Reviewer &amp; Onboarding CLIs</h2>
           </header>
           <p>
-            The standalone Node CLI package (<code>worker-client/</code>) ships <code>projectz-worker</code>, <code>projectz-reviewer</code>, and <code>projectz-onboard</code> via GitHub Releases (<code>scripts/install.sh</code>) or local builds. Builder and reviewer daemons connect over <code>GET /ws/projects/:projectId/worker</code> to register presence in <code>ProjectCoordinatorDO</code>, receive instant push notifications, manage task or review leases, and spawn headless coding agents inside isolated git worktrees.
+            The standalone Node CLI package (<code>worker-client/</code>) ships <code>projectz-worker</code>, <code>projectz-reviewer</code>, and <code>projectz-onboard</code> via GitHub Releases (<code>scripts/install.sh</code>) or local builds. Builder and reviewer daemons support RFC 8628 + Ed25519 device authorization via <code>projectz-worker setup</code> and <code>projectz-reviewer setup</code> (with <code>--new-key</code>, <code>--no-qr</code>, <code>--no-wait</code>, <code>--resume</code>, <code>--connect</code>, and <code>--expires-in 60..1800</code>), displaying a terminal QR code for approval at <code>/device</code> (or <code>/setup/worker</code>) through <code>/api/v1/device-auth/*</code> and <code>DeviceApprovalView</code>. Once connected over <code>GET /ws/projects/:projectId/worker</code>, daemons register presence in <code>ProjectCoordinatorDO</code>, receive instant push notifications, stream batched <code>worker_logs</code> frames to Telemetry, manage task or review leases, and spawn headless coding agents inside isolated git worktrees.
           </p>
 
           <div id="sec-daemon-cli" data-toc-section data-keywords="install.sh projectz-worker projectz-reviewer projectz-onboard npm run build:worker agy claude codex custom claim-mode lane concurrency worktree-dir mcp-server version env">
@@ -1372,6 +1378,9 @@
             <pre class="code-block"><code># Install prebuilt CLIs (projectz-worker, projectz-reviewer, projectz-onboard) + 5 skills
 curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash
 projectz-worker --version
+
+# Enroll a worker with RFC 8628 + Ed25519 device auth and approve the QR link at /device
+projectz-worker setup --url https://projectz.virasak.com --project CORE --connect
 
 # Start a builder daemon on the ui lane using agy and per-ticket worktrees
 projectz-worker --url https://projectz.virasak.com --project CORE --token &lt;BUILDER_TOKEN&gt; --lane ui --worktree-dir ../worktrees
@@ -1482,13 +1491,13 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
         </section>
 
         <!-- Chapter 12 -->
-        <section id="ch-lifecycle" class="manual-chapter" data-toc-section data-keywords="end-to-end lifecycle skills projectz-onboard projectz-pm projectz-worker projectz-review-gate projectz-upload-screenshot 20 mcp tools list_connected_workers list_review_tasks troubleshooting error recovery cf_authorization">
+        <section id="ch-lifecycle" class="manual-chapter" data-toc-section data-keywords="end-to-end lifecycle skills projectz-onboard projectz-pm projectz-worker projectz-review-gate projectz-upload-screenshot 21 mcp tools list_connected_workers list_worker_logs list_review_tasks troubleshooting error recovery cf_authorization">
           <header class="chapter-header">
             <span class="chapter-badge">Chapter 12</span>
             <h2>End-to-End Agent Lifecycle &amp; Quick Troubleshooting Matrix</h2>
           </header>
           <p>
-            Autonomous runs coordinate across five portable skills, per-role MCP server entries (<code>projectz-triage</code>, <code>projectz-builder</code>, <code>projectz-reviewer</code>), builder and reviewer CLI daemons, and 20 MCP tools while preserving actor separation, lease fencing, and human trust-boundary review.
+            Autonomous runs coordinate across five portable skills, per-role MCP server entries (<code>projectz-triage</code>, <code>projectz-builder</code>, <code>projectz-reviewer</code>), builder and reviewer CLI daemons, and 21 MCP tools while preserving actor separation, lease fencing, and human trust-boundary review.
           </p>
 
           <div id="sec-e2e-workflow" data-toc-section data-keywords="workflow pm builder screenshot upload projectz-reviewer daemon human gate multi-vcs merge">
@@ -1577,8 +1586,8 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
             </div>
           </div>
 
-          <div id="sec-skills-mcp" data-toc-section data-keywords="skills mcp tools list_ready_tasks search_work_items get_task_context get_boot_report poll_lane_events list_connected_workers list_review_tasks create_work_item update_work_item create_subtask claim_task renew_lease save_checkpoint pause_for_external submit_for_review record_review_finding submit_review_verdict request_human_approval send_role_message ack_role_message projectz-onboard">
-            <h3>5 Portable Skills &amp; 20 MCP Tools</h3>
+          <div id="sec-skills-mcp" data-toc-section data-keywords="skills mcp tools list_ready_tasks search_work_items get_task_context get_boot_report poll_lane_events list_connected_workers list_worker_logs list_review_tasks create_work_item update_work_item create_subtask claim_task renew_lease save_checkpoint pause_for_external submit_for_review record_review_finding submit_review_verdict request_human_approval send_role_message ack_role_message projectz-onboard">
+            <h3>5 Portable Skills &amp; 21 MCP Tools</h3>
 
             <div class="table-wrap">
               <table>
@@ -1622,7 +1631,7 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
 
             <div class="table-wrap">
               <table>
-                <caption>Table 12.2 · All 20 MCP Tools Grouped by Lifecycle Phase (<code>/mcp</code>)</caption>
+                <caption>Table 12.2 · All 21 MCP Tools Grouped by Lifecycle Phase (<code>/mcp</code>)</caption>
                 <thead>
                   <tr>
                     <th scope="col">Phase</th>
@@ -1633,7 +1642,7 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
                 </thead>
                 <tbody>
                   <tr>
-                    <th scope="row" rowspan="7">Discovery &amp; Telemetry</th>
+                    <th scope="row" rowspan="8">Discovery &amp; Telemetry</th>
                     <td><code>list_ready_tasks</code></td>
                     <td><code>tasks:read</code></td>
                     <td>Lists unblocked <code>ready</code> or <code>changes_requested</code> items sorted by priority and creation time.</td>
@@ -1662,6 +1671,11 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
                     <td><code>list_connected_workers</code></td>
                     <td><code>tasks:read</code></td>
                     <td>Lists worker daemon clients connected over WebSocket, including status counts and active jobs.</td>
+                  </tr>
+                  <tr>
+                    <td><code>list_worker_logs</code></td>
+                    <td><code>tasks:read</code></td>
+                    <td>Lists recent logs and lifecycle events streamed by connected worker daemons from DO SQLite, filtered by client, work item, run, kind, level, or stream.</td>
                   </tr>
                   <tr>
                     <td><code>list_review_tasks</code></td>

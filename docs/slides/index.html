@@ -1586,24 +1586,24 @@
 
               <div class="kpi-quad" aria-label="Key platform metrics">
                 <div class="cover-stat">
-                  <span class="cover-stat-val">20</span>
+                  <span class="cover-stat-val">21</span>
                   <span class="cover-stat-label">MCP tools</span>
                   <span class="cover-stat-sub">Scoped Streamable HTTP tools on <code>/mcp</code> with per-role Bearer SHA-256 auth</span>
                 </div>
                 <div class="cover-stat">
-                  <span class="cover-stat-val">17</span>
+                  <span class="cover-stat-val">18</span>
                   <span class="cover-stat-label">D1 tables</span>
-                  <span class="cover-stat-sub">Across 5 migrations (<code>0001</code>-<code>0005</code>) plus 5 <code>ProjectCoordinatorDO</code> SQLite tables</span>
+                  <span class="cover-stat-sub">Across 6 migrations (<code>0001</code>-<code>0006</code>) plus 6 <code>ProjectCoordinatorDO</code> SQLite tables</span>
                 </div>
                 <div class="cover-stat">
-                  <span class="cover-stat-val">7</span>
+                  <span class="cover-stat-val">8</span>
                   <span class="cover-stat-label">UI views</span>
-                  <span class="cover-stat-sub">5 workspace tabs (Board/List, DAG, Inbox, Telemetry, Settings) + Ticket Page + Global Admin Tokens</span>
+                  <span class="cover-stat-sub">5 workspace tabs (Board/List, DAG, Inbox, Telemetry, Settings) + Ticket, Admin &amp; Device pages</span>
                 </div>
                 <div class="cover-stat">
-                  <span class="cover-stat-val">168/168</span>
+                  <span class="cover-stat-val">246/246</span>
                   <span class="cover-stat-label">Passing tests</span>
-                  <span class="cover-stat-sub"><code>115/115</code> workerd tests (14 suites), <code>34/34</code> worker-client tests (3 suites), <code>19/19</code> Solid 2 web tests</span>
+                  <span class="cover-stat-sub"><code>127/127</code> workerd tests (16 suites), <code>76/76</code> worker-client tests (6 suites), <code>43/43</code> Solid 2 web tests (2 suites)</span>
                 </div>
               </div>
             </div>
@@ -1667,7 +1667,7 @@
                 </div>
                 <h3 class="pain-title">XState v6 rules and quarantine</h3>
                 <p class="pain-desc">
-                  <code>src/domain/state-machine.ts</code> owns all 12 <code>WorkItemStatus</code> transitions and <code>checkBudgetBreach</code> checks. Breaching attempts, fix rounds, turns, or USD moves items to <code>quarantined</code>.
+                  <code>src/domain/state-machine.ts</code> owns all 13 <code>WorkItemStatus</code> transitions (including <code>specifying</code>) and <code>checkBudgetBreach</code> checks. Breaching attempts, fix rounds, turns, or USD moves items to <code>quarantined</code>.
                 </p>
                 <div class="pain-foot">src/domain/state-machine.ts</div>
               </article>
@@ -1786,7 +1786,7 @@
 
                   <rect x="344" y="86" width="216" height="62" rx="8" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
                   <text x="356" y="108" font-size="12.5" font-weight="700" fill="var(--text-primary)">Remote MCP Server</text>
-                  <text x="356" y="126" font-size="11" fill="var(--text-secondary)">20 tools · Zod I/O · 10k char bundle</text>
+                  <text x="356" y="126" font-size="11" fill="var(--text-secondary)">21 tools · Zod I/O · 10k char bundle</text>
                   <text x="356" y="140" font-size="10" font-family="var(--font-mono)" fill="var(--accent)">/mcp</text>
 
                   <rect x="344" y="160" width="216" height="62" rx="8" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
@@ -1808,7 +1808,7 @@
                   <g>
                     <rect x="646" y="30" width="454" height="114" rx="10" fill="var(--bg-slide)" stroke="var(--accent)" stroke-width="1.5" />
                     <text x="664" y="54" font-size="14.5" font-weight="700" fill="var(--text-primary)">ProjectCoordinatorDO</text>
-                    <text x="842" y="54" font-size="11" font-family="var(--font-mono)" fill="var(--accent)">5 SQLite tables per projectId</text>
+                    <text x="842" y="54" font-size="11" font-family="var(--font-mono)" fill="var(--accent)">6 SQLite tables per projectId</text>
                     <text x="664" y="73" font-size="11" fill="var(--text-secondary)">XState v6 transitions inside ctx.storage.transactionSync</text>
                     <rect x="664" y="85" width="122" height="22" rx="5" fill="var(--accent-soft)" />
                     <text x="672" y="100" font-size="10.2" font-weight="600" fill="var(--accent)">Leases + Fencing</text>
@@ -1818,13 +1818,13 @@
                     <text x="907" y="100" font-size="10.2" font-weight="600" fill="var(--active-fg)">worker_clients</text>
                     <rect x="1006" y="85" width="80" height="22" rx="5" fill="var(--done-bg)" />
                     <text x="1015" y="100" font-size="10.2" font-weight="600" fill="var(--done-fg)">WS Push</text>
-                    <text x="664" y="129" font-size="9.2" font-family="var(--font-mono)" fill="var(--text-muted)">work_item_state · dag_edges · counters · worker_clients · review_leases</text>
+                    <text x="664" y="129" font-size="9.0" font-family="var(--font-mono)" fill="var(--text-muted)">work_item_state · dag_edges · counters · worker_clients · review_leases · worker_logs</text>
                   </g>
 
                   <g>
                     <rect x="646" y="158" width="218" height="102" rx="10" fill="var(--bg-slide)" stroke="var(--border-strong)" stroke-width="1.3" />
                     <text x="662" y="182" font-size="13.5" font-weight="700" fill="var(--text-primary)">Cloudflare D1 (DB)</text>
-                    <text x="662" y="201" font-size="11" fill="var(--text-secondary)">17 tables across 5 migrations</text>
+                    <text x="662" y="201" font-size="11" fill="var(--text-secondary)">18 tables across 6 migrations</text>
                     <text x="662" y="220" font-size="10" font-family="var(--font-mono)" fill="var(--text-muted)">work_items · review_verdicts</text>
                     <text x="662" y="236" font-size="10" font-family="var(--font-mono)" fill="var(--text-muted)">project_vcs_integrations · actors</text>
                     <text x="662" y="250" font-size="10" fill="var(--text-muted)">Mirrored by DO on every commit</text>
@@ -1876,7 +1876,7 @@
 
               <div class="arch-footer">
                 <div class="arch-note">
-                  <strong>Coordinated writes.</strong> <code>ProjectCoordinatorDO</code> maintains 5 SQLite tables including <code>worker_clients</code> and <code>review_leases</code>, running XState v6 transitions before mirroring to 17 D1 tables.
+                  <strong>Coordinated writes.</strong> <code>ProjectCoordinatorDO</code> maintains 6 SQLite tables including <code>worker_clients</code>, <code>review_leases</code>, and <code>worker_logs</code>, running XState v6 transitions before mirroring to 18 D1 tables across 6 migrations (<code>0001</code>-<code>0006</code>).
                 </div>
                 <div class="arch-note">
                   <strong>Artifacts and media.</strong> Verification packets and checkpoint logs upload to R2 under <code>artifacts/&lt;workItemId&gt;/</code>, while screenshots serve publicly from <code>/media/*</code>.
@@ -1890,12 +1890,12 @@
         </section>
 
         <!-- SLIDE 4: REMOTE MCP SERVER -->
-        <section class="slide" data-slide="4" data-tag="MCP Protocol" data-title="Remote MCP server (/mcp)" data-desc="Twenty scoped Streamable HTTP tools, five portable skills, 10k-character context packing, and untrusted VCS data fencing." aria-label="Slide 4 of 16">
+        <section class="slide" data-slide="4" data-tag="MCP Protocol" data-title="Remote MCP server (/mcp)" data-desc="Twenty-one scoped Streamable HTTP tools, five portable skills, 10k-character context packing, and untrusted VCS data fencing." aria-label="Slide 4 of 16">
           <header class="slide-head">
             <div class="slide-head-left">
               <div class="eyebrow-row">
                 <span class="eyebrow">Agent interface</span>
-                <span class="eyebrow-sub">20 Streamable HTTP tools via createMcpHandler on /mcp plus 5 portable skills</span>
+                <span class="eyebrow-sub">21 Streamable HTTP tools via createMcpHandler on /mcp plus 5 portable skills</span>
               </div>
               <h2 class="slide-title">Remote MCP server (/mcp)</h2>
             </div>
@@ -1909,7 +1909,7 @@
                     <tr>
                       <th scope="col">Role Group</th>
                       <th scope="col">Scopes</th>
-                      <th scope="col">20 MCP tools &amp; control plane behavior</th>
+                      <th scope="col">21 MCP tools &amp; control plane behavior</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1973,7 +1973,7 @@
                       </td>
                     </tr>
                     <tr>
-                      <td class="tool-name">Role Bus &amp; Daemons (5)</td>
+                      <td class="tool-name">Role Bus &amp; Daemons (6)</td>
                       <td>
                         <div class="scope-stack">
                           <span class="scope-pill">tasks:read</span>
@@ -1987,8 +1987,9 @@
                           <span class="tool-chip">send_role_message</span>
                           <span class="tool-chip">ack_role_message</span>
                           <span class="tool-chip">list_connected_workers</span>
+                          <span class="tool-chip">list_worker_logs</span>
                         </div>
-                        <p class="tool-group-desc">Delivers lane boot snapshots, compact <code>EVENTS.md</code>-style cursors, cross-role bus handoffs, and live daemon presence.</p>
+                        <p class="tool-group-desc">Delivers lane boot snapshots, compact <code>EVENTS.md</code>-style cursors, cross-role bus handoffs, live daemon presence, and streamed <code>worker_logs</code>.</p>
                       </td>
                     </tr>
                   </tbody>
@@ -2044,13 +2045,13 @@ External PR/MR comment or CI output...
                 </p>
                 <ul class="feature-list">
                   <li>
-                    <strong>Kanban &amp; List views + Status filter.</strong> Switches between six grouped columns and an 8-column sortable table (<code>Key</code>, <code>Title</code>, <code>Status</code>, <code>Priority</code>, <code>Lane</code>, <code>Type</code>) with <code>All statuses</code>, <code>Open only</code>, and 12 status filters.
+                    <strong>7-column Kanban, List &amp; Status filter.</strong> Renders 7 columns (including <code>Specifying</code>) in one full-width desktop row with mobile scroll-snap and Column Jump Strip, plus an 8-column sortable table (<code>?view=list</code>) filtering all 13 states.
                   </li>
                   <li>
-                    <strong>Transition-driven drag-and-drop.</strong> Unleased, non-terminal cards show grip handles and drop onto valid statuses via <code>getAllowedUpdateStatuses</code> with terminal move confirmation.
+                    <strong>Capability-driven drag-and-drop.</strong> Unleased, non-terminal cards drop onto valid statuses from <code>getWorkItemCapabilities</code>, enforcing non-empty <code>specMarkdown</code> and <code>acceptanceCriteria</code> on <code>specifying -&gt; ready</code>.
                   </li>
                   <li>
-                    <strong>External wait and worker badges.</strong> Surfaces <code>Awaiting External: 1</code> (<code>CORE-10</code>) alongside the header <code>2 Workers (1B/1R)</code> badge, <code>Live WS</code> sync, and 1s lease countdowns.
+                    <strong>Collapsible sidebar &amp; PWA shell.</strong> Houses account identity, worker badge, Admin, and theme in the <code>ProjectSidebar</code> footer, with <code>MobileBottomNav</code>, swipe-to-dismiss drawer, offline banner, and <code>sw.js</code> (<code>agent-pm-shell-v2</code>).
                   </li>
                   <li>
                     <strong>@ui-sdk/solid + Tailwind v4 controls.</strong> Uses <code>@ui-sdk/solid/segmented-control</code> for themes &amp; Board/List mode plus <code>@ui-sdk/solid/meter</code> for turn and USD gauges.
@@ -2420,7 +2421,7 @@ External PR/MR comment or CI output...
                     <strong>Actor Role Breakdown.</strong> Separates Builder Agent (<code>2</code> active leases, <code>7</code> checkpoints, <code>$5.23</code>) from Reviewer Agent (<code>3</code> findings), Triage Agent, and Human (<code>1</code> approval).
                   </li>
                   <li>
-                    <strong>Per-Item Budget Utilization.</strong> Renders every work item below with inline turn and USD meters inside <code>@container (width &lt; 600px)</code> responsive cards.
+                    <strong>Per-Item Budget &amp; WorkerLogsPanel.</strong> Renders inline turn and USD meters inside <code>@container</code> cards plus a live <code>WorkerLogsPanel</code> streaming batched <code>worker_logs</code> from DO SQLite (500/client, 5,000/project retention) and <code>list_worker_logs</code>.
                   </li>
                 </ul>
                 <div class="spec-strip">
@@ -2538,7 +2539,7 @@ External PR/MR comment or CI output...
                     <strong>Two-step Rotate &amp; Revoke.</strong> Inline confirmation prevents accidental rotation or revocation via <code>POST /api/v1/actors/:id/rotate-token</code> and <code>revoke-token</code>.
                   </li>
                   <li>
-                    <strong>Self-lockout &amp; scope guards.</strong> Requires <code>actors:read</code> / <code>actors:write</code> and blocks deactivating yourself, dropping your own <code>actors:write</code>, or revoking your active Bearer token.
+                    <strong>Self-lockout &amp; device request badges.</strong> Requires <code>actors:read</code> / <code>actors:write</code>, displays pending device enrollment request badges linking to <code>/device</code> (migration <code>0006</code>), and blocks self-lockout or revoking your active Bearer token.
                   </li>
                 </ul>
                 <div class="spec-strip">
@@ -2589,7 +2590,10 @@ External PR/MR comment or CI output...
                     <strong>One-line GitHub Releases install.</strong> <code>scripts/install.sh</code> verifies <code>SHA256SUMS.txt</code> and installs <code>projectz-worker</code>, <code>projectz-reviewer</code>, <code>projectz-onboard</code>, and 5 skills without cloning.
                   </li>
                   <li>
-                    <strong>WebSocket push &amp; roles.</strong> Connects to <code>/ws/projects/:projectId/worker</code>, registering in <code>worker_clients</code> for <code>ticket_ready</code> (<code>builder</code>) and <code>review_ready</code> (<code>reviewer</code>) pushes.
+                    <strong>RFC 8628 + Ed25519 device setup.</strong> <code>projectz-worker setup</code> and <code>projectz-reviewer setup</code> show a terminal QR code approved at <code>/device</code> (<code>--new-key</code>, <code>--no-qr</code>, <code>--no-wait</code>, <code>--resume</code>, <code>--connect</code>, <code>--expires-in 60..1800</code>).
+                  </li>
+                  <li>
+                    <strong>WebSocket push &amp; worker logs.</strong> Connects to <code>/ws/projects/:projectId/worker</code> for <code>ticket_ready</code> / <code>review_ready</code> pushes and streams batched <code>worker_logs</code> to Telemetry.
                   </li>
                   <li>
                     <strong>Per-role MCP &amp; runtimes.</strong> Passes <code>--mcp-server</code> (<code>projectz-builder</code> / <code>projectz-reviewer</code>) to <code>agy</code>, <code>claude</code>, <code>codex</code>, or <code>custom</code> with <code>--concurrency 1..16</code> and <code>--version</code>.
@@ -2645,7 +2649,7 @@ projectz-reviewer --project CORE --focus security --advisory</pre>
         </section>
 
         <!-- SLIDE 15: VERIFICATION, SECURITY & QUICKSTART -->
-        <section class="slide" data-slide="15" data-tag="Verification" data-title="Verification, security, and quickstart" data-desc="168 passing tests across workerd, Node, and Solid 2 jsdom, npm run check gate, Access cookie CSRF guard, and local setup commands." aria-label="Slide 15 of 16">
+        <section class="slide" data-slide="15" data-tag="Verification" data-title="Verification, security, and quickstart" data-desc="246 passing tests across workerd, Node, and Solid 2 jsdom, npm run check gate, Access cookie CSRF guard, PWA shell, and local setup commands." aria-label="Slide 15 of 16">
           <header class="slide-head">
             <div class="slide-head-left">
               <div class="eyebrow-row">
@@ -2662,16 +2666,16 @@ projectz-reviewer --project CORE --focus security --advisory</pre>
                 <h3>Verification receipts</h3>
                 <ul class="receipt-list">
                   <li>
-                    <strong>168/168 passing tests.</strong> Runs <code>115/115</code> workerd Vitest tests (14 suites), <code>34/34</code> Node worker-client tests (3 suites), and <code>19/19</code> Solid 2 jsdom component tests (<code>vitest.web.config.ts</code>).
+                    <strong>246/246 passing tests.</strong> Runs <code>127/127</code> workerd Vitest tests (16 suites), <code>76/76</code> Node worker-client tests (6 suites), and <code>43/43</code> Solid 2 jsdom component tests (2 suites, <code>vitest.web.config.ts</code>).
                   </li>
                   <li>
                     <strong>Multi-agent soak test.</strong> Races concurrent builder, reviewer, and human actors across a multi-item DAG with zero split-brain leases and exact D1 and DO parity.
                   </li>
                   <li>
-                    <strong>Full npm run check gate.</strong> Executes <code>lint</code> (<code>biome lint .</code>), <code>typecheck</code>, <code>test</code>, <code>test:worker</code>, <code>test:web</code>, <code>build:worker</code>, and <code>dry-run</code>.
+                    <strong>Full npm run check gate.</strong> Executes <code>lint</code> (<code>biome lint .</code>), <code>typecheck</code> (TS <code>7.1.2</code>), <code>test</code>, <code>test:worker</code>, <code>test:web</code>, <code>build:worker</code>, and <code>dry-run</code>.
                   </li>
                   <li>
-                    <strong>Live Worker walkthrough.</strong> All 7 UI views and Light/Dark screenshots verified against local Wrangler state with zero console or network errors.
+                    <strong>PWA &amp; mobile UX (v0.1.0).</strong> Installable manifest with shortcuts, <code>agent-pm-shell-v2</code> offline 503 fallback, collapsible sidebar, bottom-sheet dialogs, DAG Fit/100% zoom, and <code>RESUME_SYNC</code> reconnect.
                   </li>
                 </ul>
               </section>
@@ -2725,7 +2729,7 @@ npm run check</pre>
         </section>
 
         <!-- SLIDE 16: GLOSSARY OF TERMS -->
-        <section class="slide" data-slide="16" data-tag="Glossary" data-title="Glossary for users and coding agents" data-desc="Shared definitions for 12 states, 20 MCP tools, fencing tokens, review_leases, /admin role tokens, projectz-onboard, and error codes." aria-label="Slide 16 of 16">
+        <section class="slide" data-slide="16" data-tag="Glossary" data-title="Glossary for users and coding agents" data-desc="Shared definitions for 13 states, 21 MCP tools, getWorkItemCapabilities, fencing tokens, review_leases, /admin role tokens, /device enrollment, and error codes." aria-label="Slide 16 of 16">
           <header class="slide-head">
             <div class="slide-head-left">
               <div class="eyebrow-row">
@@ -2742,10 +2746,10 @@ npm run check</pre>
                 <h3>Work items, states, and DAG</h3>
                 <ul class="receipt-list">
                   <li>
-                    <strong>12 lifecycle states.</strong> Enforced by XState v6 across <code>backlog</code>, <code>blocked</code>, <code>ready</code>, <code>leased</code>, <code>in_progress</code>, <code>awaiting_external</code>, <code>in_review</code>, <code>changes_requested</code>, <code>awaiting_human_approval</code>, <code>done</code>, <code>quarantined</code>, and <code>canceled</code>.
+                    <strong>13 lifecycle states.</strong> Enforced by XState v6 across <code>backlog</code>, <code>specifying</code>, <code>blocked</code>, <code>ready</code>, <code>leased</code>, <code>in_progress</code>, <code>awaiting_external</code>, <code>in_review</code>, <code>changes_requested</code>, <code>awaiting_human_approval</code>, <code>done</code>, <code>quarantined</code>, and <code>canceled</code>.
                   </li>
                   <li>
-                    <strong>Board, List &amp; drag-and-drop.</strong> Kanban and sortable <code>?view=list</code> modes with <code>Status</code> filter and transition-guarded card drops.
+                    <strong>Board, List &amp; capabilities.</strong> 7-column Kanban and sortable <code>?view=list</code> modes driven by <code>getWorkItemCapabilities</code> with <code>specifying -&gt; ready</code> spec guards.
                   </li>
                   <li>
                     <strong>Cycle-free DAG.</strong> <code>wouldCreateCycle</code> rejects loops with <code>409 CYCLE_DETECTED</code>; merging unlocks downstream dependents inside <code>ProjectCoordinatorDO</code>.
@@ -2772,13 +2776,13 @@ npm run check</pre>
                 <h3>MCP, /admin tokens, and onboarding</h3>
                 <ul class="receipt-list">
                   <li>
-                    <strong>20 MCP tools &amp; per-role servers.</strong> Exposes 20 tools on <code>/mcp</code> via <code>projectz-triage</code>, <code>projectz-builder</code>, and <code>projectz-reviewer</code> wired by <code>projectz-onboard</code>.
+                    <strong>21 MCP tools &amp; per-role servers.</strong> Exposes 21 tools on <code>/mcp</code> (including <code>list_worker_logs</code>) via <code>projectz-triage</code>, <code>projectz-builder</code>, and <code>projectz-reviewer</code> wired by <code>projectz-onboard</code>.
                   </li>
                   <li>
-                    <strong><code>/admin</code> tokens &amp; Access auth.</strong> Manages one-time Bearer tokens (<code>tokenPrefix</code>), rotations, revocations, and <code>CF_Authorization</code> cookie same-origin auth.
+                    <strong><code>/admin</code> tokens &amp; <code>/device</code> auth.</strong> Manages one-time Bearer tokens (<code>tokenPrefix</code>), rotations, revocations, RFC 8628 + Ed25519 worker setup, and <code>CF_Authorization</code> cookie auth.
                   </li>
                   <li>
-                    <strong>Full reference.</strong> See <code>docs/glossary.md</code> for all 12 states, 5 actor roles, token scopes, and 10 domain error codes.
+                    <strong>Full reference.</strong> See <code>docs/glossary.md</code> for all 13 states, 5 actor roles, token scopes, and 10 domain error codes.
                   </li>
                 </ul>
               </section>

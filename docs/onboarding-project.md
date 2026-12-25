@@ -219,7 +219,7 @@ export TRIAGE_TOKEN=$(jq -er ".actors[\"${PROJECT_SLUG}-triage\"].token" ~/.conf
 
 ## Step 5. Seed initial work items via the REST API
 
-Always create work items through `POST /api/v1/projects/${PROJECT_ID}/work-items` rather than raw D1 `INSERT` statements. The endpoint routes through `ProjectCoordinatorDO`, which allocates sequential `<KEY>-<N>` item keys, detects DAG cycles, and sets initial `ready` or `blocked` status automatically.
+Always create work items through `POST /api/v1/projects/${PROJECT_ID}/work-items` rather than raw D1 `INSERT` statements. The endpoint routes through `ProjectCoordinatorDO`, which allocates sequential `<KEY>-<N>` item keys, detects DAG cycles, and sets initial `specifying`, `ready`, or `blocked` status automatically. Creating an item as `ready` (or moving `specifying` to `ready`) requires non-empty `specMarkdown` and `acceptanceCriteria`.
 
 1. Create an unblocked `ready` task.
 
@@ -322,10 +322,14 @@ projectz-onboard configure-mcp --harness all --slug "${PROJECT_SLUG}"
 
 When opening pull requests or merge requests against the onboarded repository, agents should use the `recommendedBranch` returned by `claim_task` (`feat/<item-key>` or `fix/<item-key>`, or a branch matching `work/<ITEM_KEY>-*`) and include `Work-Item: <ITEM_KEY>` in the PR/MR description so webhook events reconcile back to the work item.
 
-To run automated builder and reviewer daemons instead of manual MCP sessions, run the installed `projectz-worker` and `projectz-reviewer` binaries over `/ws/projects/:projectId/worker`:
+To run automated builder and reviewer daemons instead of manual MCP sessions, pair the machine with Ed25519 device authorization (`setup`) or reuse the token file resolved inside an onboarded repository, then run `projectz-worker` and `projectz-reviewer` over `/ws/projects/:projectId/worker`:
 
 ```bash
-# Zero-argument inside an onboarded repository (auto-resolves URL, project, and role token)
+# Option A: Pair with Ed25519 device key + QR approval at /device
+projectz-worker setup --url "${PM_BASE_URL}" --project "${PROJECT_ID}"
+projectz-reviewer setup --url "${PM_BASE_URL}" --project "${PROJECT_ID}"
+
+# Option B: Zero-argument inside an onboarded repository (auto-resolves URL, project, and role token)
 projectz-worker
 projectz-reviewer
 
@@ -368,6 +372,10 @@ curl -fsS -H "Authorization: Bearer ${PM_ADMIN_TOKEN}" \
 curl -fsS -H "Authorization: Bearer ${PM_ADMIN_TOKEN}" \
   "${PM_BASE_URL}/api/v1/projects/${PROJECT_ID}/workers" \
   | jq '{counts: .counts, workerCount: (.workers | length)}'
+
+curl -fsS -H "Authorization: Bearer ${PM_ADMIN_TOKEN}" \
+  "${PM_BASE_URL}/api/v1/projects/${PROJECT_ID}/worker-logs?limit=10" \
+  | jq '{latestId: .latestId, entryCount: (.entries | length)}'
 
 curl -fsS -X POST "${PM_BASE_URL}/mcp" \
   -H "Authorization: Bearer ${TRIAGE_TOKEN}" \

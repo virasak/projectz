@@ -1,15 +1,15 @@
 # Execution board
 
-The Execution Board lets an operator create projects, seed the `CORE` demo workspace, switch between six Kanban columns and a sortable List table, filter cards by status/lane/search, drag unleased cards across valid status transitions, create new work items, and inspect item context across page reloads.
+The Execution Board lets an operator create projects, seed the `CORE` demo workspace, switch between seven Kanban columns and a sortable List table, filter cards by status/lane/search, drag unleased cards across valid status transitions, create new work items, and inspect item context across page reloads.
 
 ## Sub-features
 
 - `board-seed` loads the 8-item `CORE` demo project from the empty state.
 - `board-create-project` opens `Create Project` via `New Project` in the header and registers a project from the UI.
 - `board-filter` narrows visible items by key, title, actor, status, type, lane, or label.
-- `board-status-filter` filters by `All statuses`, `Open only`, or any of the 12 `WorkItemStatus` options with live counts.
+- `board-status-filter` filters by `All statuses`, `Open only`, or any of the 13 `WorkItemStatus` options (including `specifying`) with live counts.
 - `board-list-view` toggles between `Board` and `List` (`?view=list`) with a sortable 8-column work-items table.
-- `board-dnd` drags unleased, non-terminal cards to valid target statuses derived from `getAllowedUpdateStatuses` (with terminal move confirmation).
+- `board-dnd` drags unleased, non-terminal cards to valid target statuses derived from `getWorkItemCapabilities` and `getAllowedUpdateStatuses` (with terminal move confirmation).
 - `board-create` creates a new work item through the `Create Work Item` dialog and validates required fields.
 - `board-inspect` opens `WorkItemDialog` with specification, acceptance criteria, budget utilization, and checkpoint timeline.
 - `board-persist` confirms newly created items survive a full browser reload and appear in the REST board endpoint.
@@ -32,7 +32,7 @@ Preconditions:
 - No project exists yet in the fresh `--persist-to` state directory.
 
 - **Seed from empty state.** Open `$BASE_URL` with `browser_subagent`. Confirm heading `No Projects Found` and button `Load Demo Data` appear, then click `Load Demo Data`. Heading `Execution Board` renders, the `Project` combobox selects `CORE — Agent PM Core`, the header shows `Live WS`, and the status banner reads `Seeded CORE demo project with 8 DAG work items, approval gate, R2 packet, and quarantined incident.`
-- **Verify seeded columns.** Inspect the six column headings (`Backlog / Blocked`, `Ready`, `Leased / In Progress`, `In Review`, `Awaiting Approval`, `Quarantined / Done`) and summary pills (`Ready: 0`, `Active: 2`, `Blocked: 2`, `Done: 1`). Confirm `CORE-2` is in `Awaiting Approval` and `CORE-8` is in `Quarantined / Done`.
+- **Verify seeded columns.** Inspect the seven column headings (`Backlog / Blocked`, `Specifying`, `Ready`, `Active / Waiting`, `In Review`, `Awaiting Approval`, `Quarantined / Done`) and summary pills (`Ready: 0`, `Active: 2`, `Blocked: 2`, `Done: 1`). Confirm `CORE-2` is in `Awaiting Approval` and `CORE-8` is in `Quarantined / Done`.
 - **Filter cards and statuses.** Fill the `searchbox` with placeholder `Filter by key, title, agent, lane, or label…` with `CORE-2`. Only the `CORE-2` card remains visible; clear the searchbox to restore all 8 cards. Open `Filter by status`, select `Open only (7)`, confirm `CORE-1` (`done`) is hidden while active/open items remain, then reset to `All statuses`.
 - **Switch to List view and sort.** Click `List` inside `Board display mode`, confirm the URL updates to `?project=CORE&tab=board&view=list` and an 8-column table renders (`Key`, `Title`, `Status`, `Priority`, `Lane`, `Type`, `Lease / Agent`, `Budget`). Click column header `Priority` or `Key` to toggle `aria-sort` between `ascending` and `descending`, then switch back to `Board`.
 - **Create a work item.** Click button `New Work Item` to open dialog `Create Work Item`. Fill `Title *` with `Verify board persistence`, `Specification Markdown *` with `End-to-end verification item created through the Execution Board dialog.`, `Acceptance Criteria (one per line)` with `Persists across reload`, and `Labels (comma-separated)` with `qa, verify`. Click `Create Work Item`.
