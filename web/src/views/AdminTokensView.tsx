@@ -13,7 +13,10 @@ import {
   type ActorRecord,
   type ActorRole,
   type AuthenticatedActor,
+  type DeviceEnrollmentSummary,
   fetchActors,
+  fetchDeviceEnrollments,
+  formatUserCode,
   hasScope,
   revokeActorToken,
   rotateActorToken,
@@ -31,9 +34,17 @@ import { type RevealedActorToken, TokenRevealDialog } from "../components/TokenR
 import { Button } from "../components/ui/Button";
 import { cx } from "../components/ui/classes";
 import { TextInput } from "../components/ui/Field";
-import { AlertCircle, ArrowLeft, Info, Plus, RefreshCw } from "../components/ui/icons";
+import {
+  AlertCircle,
+  ArrowLeft,
+  Fingerprint,
+  Info,
+  Laptop,
+  Plus,
+  RefreshCw,
+} from "../components/ui/icons";
 import { Select, type SelectOption } from "../components/ui/Select";
-import { isPlainLeftClick } from "../router";
+import { buildDevicePath, isPlainLeftClick } from "../router";
 
 export interface AdminTokensViewProps {
   currentActor: AuthenticatedActor | null;
@@ -42,6 +53,7 @@ export interface AdminTokensViewProps {
   backHref?: string;
   backLabel?: string;
   onNavigateWorkspace?: () => void;
+  onNavigateDevice?: (code: string | null) => void;
   initialActors?: readonly ActorRecord[];
   onMutated?: (message: string) => Promise<void> | void;
 }
@@ -55,6 +67,7 @@ type ConfirmActorAction = { kind: "rotate" | "revoke"; actorId: string } | null;
 
 interface AdminTokensDataState {
   actors: ActorRecord[];
+  pendingEnrollments: DeviceEnrollmentSummary[];
   loading: boolean;
   loadError: string | null;
   actionError: string | null;
@@ -104,6 +117,13 @@ function formatTimestamp(iso: string): string {
   }).format(ms);
 }
 
+function formatShortFingerprint(fingerprint: string): string {
+  if (fingerprint.startsWith("SHA256:") && fingerprint.length > 17) {
+    return `${fingerprint.slice(0, 15)}…`;
+  }
+  return fingerprint.length > 18 ? `${fingerprint.slice(0, 15)}…` : fingerprint;
+}
+
 function upsertActorInList(list: readonly ActorRecord[], updated: ActorRecord): ActorRecord[] {
   const exists = list.some((item) => item.id === updated.id);
   if (!exists) {
@@ -128,6 +148,7 @@ export function AdminTokensView(props: AdminTokensViewProps) {
   const initialActorsProvided = initialActors !== undefined;
   const [data, setData] = createStore<AdminTokensDataState>({
     actors: initialActors ? [...initialActors] : [],
+    pendingEnrollments: [],
     loading: !initialActorsProvided && untrack(canReadActors),
     loadError: null,
     actionError: null,
@@ -149,6 +170,22 @@ export function AdminTokensView(props: AdminTokensViewProps) {
   const revokeButtonRefs = new Map<string, HTMLButtonElement>();
   const confirmRevokeButtonRefs = new Map<string, HTMLButtonElement>();
   let pendingFocus: PendingFocusTarget | null = null;
+
+  const loadPendingEnrollments = async () => {
+    if (!canReadActors()) {
+      return;
+    }
+    try {
+      const list = await fetchDeviceEnrollments("pending");
+      if (Array.isArray(list)) {
+        setData((draft) => {
+          draft.pendingEnrollments = list;
+        });
+      }
+    } catch {
+      // Fail-soft so unmocked/unavailable device-auth endpoints never block actor management
+    }
+  };
 
   const loadActors = async () => {
     if (!canReadActors()) {
@@ -178,6 +215,11 @@ export function AdminTokensView(props: AdminTokensViewProps) {
     }
   };
 
+  const refreshAll = () => {
+    void loadActors();
+    void loadPendingEnrollments();
+  };
+
   const actorLoadKey = createMemo(
     () => `${canReadActors() ? "1" : "0"}:${props.refreshNonce ?? 0}`
   );
@@ -194,7 +236,7 @@ export function AdminTokensView(props: AdminTokensViewProps) {
       });
       return;
     }
-    void loadActors();
+    refreshAll();
   });
 
   const confirmFocusKey = createMemo(() =>
@@ -476,7 +518,7 @@ export function AdminTokensView(props: AdminTokensViewProps) {
           </div>
 
           <div class="flex flex-wrap items-center gap-2">
-            <Button type="button" onClick={() => void loadActors()} disabled={data.loading}>
+            <Button type="button" onClick={refreshAll} disabled={data.loading}>
               <RefreshCw
                 class={cx("size-3.5 shrink-0", data.loading && "animate-spin")}
                 aria-hidden="true"
@@ -564,6 +606,83 @@ export function AdminTokensView(props: AdminTokensViewProps) {
               </Button>
             </div>
           )}
+        </Show>
+
+        <Show when={data.pendingEnrollments.length > 0}>
+          <section
+            aria-label="Pending Device Requests"
+            class="flex flex-col gap-3 rounded-xl border border-status-approval-fg/35 bg-status-approval-bg/35 p-4"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <Laptop class="size-4 shrink-0 text-status-approval-fg" aria-hidden="true" />
+                <h2 class="m-0 text-sm font-semibold text-text-primary">
+                  Pending Device Requests ({data.pendingEnrollments.length})
+                </h2>
+              </div>
+              <a
+                href={buildDevicePath(null)}
+                class="text-xs font-medium text-accent no-underline hover:underline"
+                onClick={(event) => {
+                  if (!props.onNavigateDevice || !isPlainLeftClick(event)) {
+                    return;
+                  }
+                  event.preventDefault();
+                  props.onNavigateDevice(null);
+                }}
+              >
+                Open Device Auth
+              </a>
+            </div>
+            <ul class="m-0 flex list-none flex-col gap-2 p-0">
+              <For each={data.pendingEnrollments} keyed={(req) => req.id}>
+                {(req) => {
+                  const formattedCode = () => formatUserCode(req().userCode);
+                  return (
+                    <li class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface px-3.5 py-2.5">
+                      <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-xs">
+                        <span class="font-medium text-text-primary">{req().deviceName}</span>
+                        <span class="font-mono text-text-muted">{req().hostname}</span>
+                        <span
+                          class={cx(
+                            PILL_BASE,
+                            req().requestedRole === "reviewer"
+                              ? ROLE_PILL_CLASSES.reviewer_agent
+                              : ROLE_PILL_CLASSES.builder_agent
+                          )}
+                        >
+                          {req().requestedRole}
+                        </span>
+                        <span class="font-mono font-semibold text-text-primary">
+                          {formattedCode()}
+                        </span>
+                        <span
+                          class="inline-flex items-center gap-1 font-mono text-text-muted"
+                          title={req().publicKeyFingerprint}
+                        >
+                          <Fingerprint class="size-3 shrink-0" aria-hidden="true" />
+                          {formatShortFingerprint(req().publicKeyFingerprint)}
+                        </span>
+                      </div>
+                      <a
+                        href={buildDevicePath(formattedCode())}
+                        class="inline-flex h-7 items-center rounded-md border border-transparent bg-accent-solid px-2.5 text-xs font-medium text-accent-contrast no-underline transition-colors hover:bg-accent-solid-hover"
+                        onClick={(event) => {
+                          if (!props.onNavigateDevice || !isPlainLeftClick(event)) {
+                            return;
+                          }
+                          event.preventDefault();
+                          props.onNavigateDevice(formattedCode());
+                        }}
+                      >
+                        Review
+                      </a>
+                    </li>
+                  );
+                }}
+              </For>
+            </ul>
+          </section>
         </Show>
 
         <section
@@ -842,6 +961,21 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                                     </Show>
                                   </span>
                                   <span class="font-mono text-xs text-text-muted">{item().id}</span>
+                                  <Show when={item().publicKeyFingerprint}>
+                                    {(fp) => (
+                                      <span
+                                        class={cx(
+                                          PILL_NEUTRAL,
+                                          "mt-0.5 w-fit font-mono text-[11px]"
+                                        )}
+                                        title={fp()}
+                                        data-key-fingerprint-badge="true"
+                                      >
+                                        <Fingerprint class="size-3 shrink-0" aria-hidden="true" />
+                                        {formatShortFingerprint(fp())}
+                                      </span>
+                                    )}
+                                  </Show>
                                 </div>
                               </th>
                               <td data-label="Role" class="px-3.5 py-2.5 whitespace-nowrap">

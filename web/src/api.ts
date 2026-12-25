@@ -15,6 +15,10 @@ import {
   AgentCheckpointSchema,
   type ApprovalGateRecord,
   ApprovalGateRecordSchema,
+  type ApproveDeviceEnrollmentInput,
+  ApproveDeviceEnrollmentInputSchema,
+  type ApproveDeviceEnrollmentResponse,
+  ApproveDeviceEnrollmentResponseSchema,
   WorkItemActionSchema,
   type AuthenticatedActor,
   AuthenticatedActorSchema,
@@ -26,8 +30,23 @@ import {
   CreateProjectInputSchema,
   CreateWorkItemInputSchema,
   DEFAULT_WORK_ITEM_BUDGET,
+  type DenyDeviceEnrollmentInput,
+  DenyDeviceEnrollmentInputSchema,
+  type DenyDeviceEnrollmentResponse,
+  DenyDeviceEnrollmentResponseSchema,
+  type DeviceAuthErrorCode,
+  DeviceAuthErrorCodeSchema,
+  type DeviceEnrollmentDetailResponse,
+  DeviceEnrollmentDetailResponseSchema,
+  type DeviceEnrollmentsListResponse,
+  DeviceEnrollmentsListResponseSchema,
+  type DeviceEnrollmentStatus,
+  DeviceEnrollmentStatusSchema,
+  type DeviceEnrollmentSummary,
+  DeviceEnrollmentSummarySchema,
   type ExternalWaitInfo,
   ExternalWaitInfoSchema,
+  formatUserCode,
   type GateStatus,
   GateStatusSchema,
   type GateType,
@@ -39,6 +58,7 @@ import {
   type GitLabProjectConfig,
   GitLabProjectConfigSchema,
   hasScope,
+  normalizeUserCode,
   type ProjectEventRecord,
   ProjectEventRecordSchema,
   type ProjectRecord,
@@ -130,9 +150,18 @@ export type {
   ActorScope,
   AgentCheckpoint,
   ApprovalGateRecord,
+  ApproveDeviceEnrollmentInput,
+  ApproveDeviceEnrollmentResponse,
   AuthenticatedActor,
   BoardEventKind,
   CreateActorInput as CreateActorPayload,
+  DenyDeviceEnrollmentInput,
+  DenyDeviceEnrollmentResponse,
+  DeviceAuthErrorCode,
+  DeviceEnrollmentDetailResponse,
+  DeviceEnrollmentsListResponse,
+  DeviceEnrollmentStatus,
+  DeviceEnrollmentSummary,
   ExternalWaitInfo,
   GateStatus,
   GateType,
@@ -188,6 +217,8 @@ export {
   ActorScopeSchema,
   AgentCheckpointSchema,
   ApprovalGateRecordSchema,
+  ApproveDeviceEnrollmentInputSchema,
+  ApproveDeviceEnrollmentResponseSchema,
   AuthenticatedActorSchema,
   BOARD_EVENT_KINDS,
   BoardEventKindSchema,
@@ -195,13 +226,22 @@ export {
   CreateProjectInputSchema,
   CreateWorkItemInputSchema,
   DEFAULT_WORK_ITEM_BUDGET,
+  DenyDeviceEnrollmentInputSchema,
+  DenyDeviceEnrollmentResponseSchema,
+  DeviceAuthErrorCodeSchema,
+  DeviceEnrollmentDetailResponseSchema,
+  DeviceEnrollmentsListResponseSchema,
+  DeviceEnrollmentStatusSchema,
+  DeviceEnrollmentSummarySchema,
   ExternalWaitInfoSchema,
+  formatUserCode,
   GateStatusSchema,
   GateTypeSchema,
   GiteaProjectConfigSchema,
   GitHubProjectConfigSchema,
   GitLabProjectConfigSchema,
   hasScope,
+  normalizeUserCode,
   ProjectEventRecordSchema,
   ProjectRecordSchema,
   ProjectRepositoryRecordSchema,
@@ -905,6 +945,58 @@ export async function revokeActorToken(actorId: string): Promise<ActorRecord> {
     }
   );
   return res.actor;
+}
+
+/** Lists worker-client device authorization requests, optionally filtered by status. */
+export async function fetchDeviceEnrollments(
+  status?: DeviceEnrollmentStatus
+): Promise<DeviceEnrollmentSummary[]> {
+  const path = status
+    ? `/api/v1/device-auth/requests?status=${encodeURIComponent(status)}`
+    : "/api/v1/device-auth/requests";
+  const res = await requestJson(path, DeviceEnrollmentsListResponseSchema);
+  return res.enrollments;
+}
+
+/** Fetches a single worker-client device authorization request by user code. */
+export async function fetchDeviceEnrollment(code: string): Promise<DeviceEnrollmentSummary> {
+  const res = await requestJson(
+    `/api/v1/device-auth/requests/${encodeURIComponent(code)}`,
+    DeviceEnrollmentDetailResponseSchema
+  );
+  return res.enrollment;
+}
+
+/** Approves a pending worker-client device authorization request. */
+export async function approveDeviceEnrollment(
+  code: string,
+  payload: ApproveDeviceEnrollmentInput
+): Promise<ApproveDeviceEnrollmentResponse> {
+  return requestJson(
+    `/api/v1/device-auth/requests/${encodeURIComponent(code)}/approve`,
+    ApproveDeviceEnrollmentResponseSchema,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+/** Denies a pending worker-client device authorization request. */
+export async function denyDeviceEnrollment(
+  code: string,
+  payload?: DenyDeviceEnrollmentInput
+): Promise<DenyDeviceEnrollmentResponse> {
+  return requestJson(
+    `/api/v1/device-auth/requests/${encodeURIComponent(code)}/deny`,
+    DenyDeviceEnrollmentResponseSchema,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload ?? {}),
+    }
+  );
 }
 
 export type SocketStatus = "connected" | "reconnecting" | "offline";

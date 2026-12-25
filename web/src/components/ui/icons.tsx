@@ -18,11 +18,14 @@ import {
   ExternalLink as ExternalLinkNode,
   Eye as EyeNode,
   EyeOff as EyeOffNode,
+  Fingerprint as FingerprintNode,
   GitBranch as GitBranchNode,
   GripVertical as GripVerticalNode,
   type IconNode,
   Inbox as InboxNode,
   Info as InfoNode,
+  KeyRound as KeyRoundNode,
+  Laptop as LaptopNode,
   LayoutGrid as LayoutGridNode,
   Link2 as Link2Node,
   Lock as LockNode,
@@ -37,6 +40,8 @@ import {
   RefreshCw as RefreshCwNode,
   Search as SearchNode,
   Settings as SettingsNode,
+  ShieldAlert as ShieldAlertNode,
+  ShieldCheck as ShieldCheckNode,
   Shield as ShieldNode,
   Sparkles as SparklesNode,
   Terminal as TerminalNode,
@@ -114,10 +119,13 @@ export const Cpu = createLucideIcon(CpuNode);
 export const ExternalLink = createLucideIcon(ExternalLinkNode);
 export const Eye = createLucideIcon(EyeNode);
 export const EyeOff = createLucideIcon(EyeOffNode);
+export const Fingerprint = createLucideIcon(FingerprintNode);
 export const GitBranch = createLucideIcon(GitBranchNode);
 export const GripVertical = createLucideIcon(GripVerticalNode);
 export const Inbox = createLucideIcon(InboxNode);
 export const Info = createLucideIcon(InfoNode);
+export const KeyRound = createLucideIcon(KeyRoundNode);
+export const Laptop = createLucideIcon(LaptopNode);
 export const LayoutGrid = createLucideIcon(LayoutGridNode);
 export const Link2 = createLucideIcon(Link2Node);
 export const Lock = createLucideIcon(LockNode);
@@ -133,6 +141,8 @@ export const RefreshCw = createLucideIcon(RefreshCwNode);
 export const Search = createLucideIcon(SearchNode);
 export const Settings = createLucideIcon(SettingsNode);
 export const Shield = createLucideIcon(ShieldNode);
+export const ShieldAlert = createLucideIcon(ShieldAlertNode);
+export const ShieldCheck = createLucideIcon(ShieldCheckNode);
 export const Sparkles = createLucideIcon(SparklesNode);
 export const Terminal = createLucideIcon(TerminalNode);
 export const Trash2 = createLucideIcon(Trash2Node);

@@ -66,6 +66,7 @@ import {
 import {
   type BoardViewMode,
   buildAdminPath,
+  buildDevicePath,
   buildTicketPath,
   buildWorkspaceUrl,
   isPlainLeftClick,
@@ -75,6 +76,9 @@ import { BoardView } from "./views/BoardView";
 
 const AdminTokensView = lazy(() => import("./views/AdminTokensView"), {
   export: "AdminTokensView",
+});
+const DeviceApprovalView = lazy(() => import("./views/DeviceApprovalView"), {
+  export: "DeviceApprovalView",
 });
 const DagView = lazy(() => import("./views/DagView"), { export: "DagView" });
 const InboxView = lazy(() => import("./views/InboxView"), { export: "InboxView" });
@@ -360,7 +364,7 @@ export function App() {
   const handlePopStateSync = () => {
     setMobileDrawerOpen(false);
     const nextRoute = parseLocation(window.location.pathname, window.location.search);
-    if (nextRoute.kind === "ticket" || nextRoute.kind === "admin") {
+    if (nextRoute.kind === "ticket" || nextRoute.kind === "admin" || nextRoute.kind === "device") {
       send({ type: "CLOSE_WORK_ITEM" });
       return;
     }
@@ -441,6 +445,9 @@ export function App() {
     if (currentRoute.kind === "admin") {
       return "Admin — Role Token Management | Agent PM Control Plane";
     }
+    if (currentRoute.kind === "device") {
+      return "Authorize Worker Device | Agent PM Control Plane";
+    }
     const ticketMeta = loadedTicket();
     if (
       ticketMeta &&
@@ -489,6 +496,16 @@ export function App() {
 
   const navigateToAdmin = (options?: { replace?: boolean }) => {
     const targetUrl = buildAdminPath();
+    setMobileDrawerOpen(false);
+    send({ type: "CLOSE_WORK_ITEM" });
+    navigate(targetUrl, options);
+    if (!options?.replace) {
+      window.scrollTo(0, 0);
+    }
+  };
+
+  const navigateToDevice = (code: string | null, options?: { replace?: boolean }) => {
+    const targetUrl = buildDevicePath(code);
     setMobileDrawerOpen(false);
     send({ type: "CLOSE_WORK_ITEM" });
     navigate(targetUrl, options);
@@ -1165,6 +1182,43 @@ export function App() {
                     backHref={backHref()}
                     backLabel={adminBackLabel()}
                     onNavigateWorkspace={() => navigateToWorkspace()}
+                    onNavigateDevice={(code) => navigateToDevice(code)}
+                    onMutated={handleMutationSuccess}
+                  />
+                </Loading>
+              </ViewErrorBoundary>
+            </Show>
+          </Match>
+
+          <Match when={route().kind === "device"}>
+            <Show
+              when={!bootLoading()}
+              fallback={
+                <section class="rounded-xl border border-border-subtle bg-surface p-6">
+                  <h1 class="m-0 text-lg font-semibold text-text-primary">
+                    Authorize Worker Device
+                  </h1>
+                  <p class="mt-1.5 mb-0 text-sm text-text-secondary">
+                    Connecting to control plane…
+                  </p>
+                </section>
+              }
+            >
+              <ViewErrorBoundary label="Authorize Worker Device">
+                <Loading fallback={renderViewLoadingFallback("Authorize Worker Device")}>
+                  <DeviceApprovalView
+                    code={(() => {
+                      const r = route();
+                      return r.kind === "device" ? r.code : null;
+                    })()}
+                    currentActor={actor()}
+                    projects={projects()}
+                    refreshNonce={refreshNonce()}
+                    backHref={backHref()}
+                    backLabel={adminBackLabel()}
+                    onNavigateWorkspace={() => navigateToWorkspace()}
+                    onNavigateDevice={(code) => navigateToDevice(code)}
+                    onNavigateAdmin={() => navigateToAdmin()}
                     onMutated={handleMutationSuccess}
                   />
                 </Loading>
