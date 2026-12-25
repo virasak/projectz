@@ -28,7 +28,7 @@ import {
 import { copyTextToClipboard } from "../lib/clipboard";
 import { createNowClock } from "../lib/clock";
 import { workItemDialogMachine } from "../machines/workItemDialogMachine";
-import { buildTicketPath, buildTicketPermalink, isPlainLeftClick, isSafeHttpUrl } from "../router";
+import { buildTicketPath, buildTicketPermalink, isPlainLeftClick, isSafeLinkUrl } from "../router";
 import { MarkdownView } from "./MarkdownView";
 import { StatechartInspector } from "./StatechartInspector";
 import {
@@ -646,7 +646,7 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                             <li class="flex flex-col gap-1.5 rounded-lg border border-border-subtle bg-canvas p-3 text-sm">
                               <div class="flex flex-wrap items-center gap-1.5">
                                 <Show
-                                  when={isSafeHttpUrl(pr.prUrl)}
+                                  when={isSafeLinkUrl(pr.prUrl)}
                                   fallback={
                                     <span class="font-mono text-xs font-semibold">{prLabel}</span>
                                   }
@@ -808,33 +808,51 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                           const pairBadge = [m.pairGroup, m.pairRole].filter(Boolean).join(" · ");
                           return (
                             <figure class="m-0 flex flex-col overflow-hidden rounded-lg border border-border-subtle bg-canvas">
-                              <a
-                                href={m.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                class="block aspect-video overflow-hidden bg-surface-muted"
+                              <Show
+                                when={isSafeLinkUrl(m.url)}
+                                fallback={
+                                  <div class="flex aspect-video items-center justify-center bg-surface-muted px-3 text-center text-xs text-text-muted">
+                                    Invalid media URL
+                                  </div>
+                                }
                               >
-                                <img
-                                  src={m.url}
-                                  alt={m.label}
-                                  loading="lazy"
-                                  class="h-full w-full object-cover"
-                                />
-                              </a>
+                                <a
+                                  href={m.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  class="block aspect-video overflow-hidden bg-surface-muted"
+                                >
+                                  <img
+                                    src={m.url}
+                                    alt={m.label}
+                                    loading="lazy"
+                                    class="h-full w-full object-cover"
+                                  />
+                                </a>
+                              </Show>
                               <figcaption class="flex flex-col gap-1.5 p-2.5">
                                 <div class="text-xs font-medium text-text-primary">{m.label}</div>
                                 <div class="flex flex-wrap items-center justify-between gap-1.5">
                                   <Show when={pairBadge}>
                                     <span class={cx(PILL_NEUTRAL, "font-mono")}>{pairBadge}</span>
                                   </Show>
-                                  <a
-                                    href={m.url}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    class="text-xs font-medium text-accent underline underline-offset-2"
+                                  <Show
+                                    when={isSafeLinkUrl(m.url)}
+                                    fallback={
+                                      <span class="text-xs text-text-muted">
+                                        Invalid media URL
+                                      </span>
+                                    }
                                   >
-                                    Open in new tab
-                                  </a>
+                                    <a
+                                      href={m.url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      class="text-xs font-medium text-accent underline underline-offset-2"
+                                    >
+                                      Open in new tab
+                                    </a>
+                                  </Show>
                                 </div>
                               </figcaption>
                             </figure>

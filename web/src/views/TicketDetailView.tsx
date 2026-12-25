@@ -78,7 +78,8 @@ import {
   buildTicketPermalink,
   buildWorkspaceUrl,
   isPlainLeftClick,
-  isSafeHttpUrl,
+  isSafeLinkUrl,
+  toArtifactHref,
 } from "../router";
 
 export interface TicketDetailViewProps {
@@ -151,11 +152,6 @@ function Timestamp(props: { iso: string }) {
       {formatTimestamp(props.iso)}
     </time>
   );
-}
-
-function toArtifactHref(r2Key: string): string {
-  const normalized = r2Key.startsWith("artifacts/") ? r2Key.slice("artifacts/".length) : r2Key;
-  return `/api/v1/artifacts/${normalized}`;
 }
 
 function groupReviewFindings(detail: WorkItemDetail): {
@@ -1128,18 +1124,30 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                           </h3>
                           <ul class="m-0 flex list-none flex-col gap-1.5 p-0">
                             <For each={d().detail.artifactUris}>
-                              {(artifact) => (
-                                <li class="rounded-md border border-border-subtle bg-canvas px-3 py-2">
-                                  <a
-                                    href={artifact.uri || toArtifactHref(artifact.r2Key)}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    class="font-mono text-xs text-accent underline underline-offset-2"
-                                  >
-                                    {artifact.r2Key}
-                                  </a>
-                                </li>
-                              )}
+                              {(artifact) => {
+                                const href = () => artifact.uri || toArtifactHref(artifact.r2Key);
+                                return (
+                                  <li class="rounded-md border border-border-subtle bg-canvas px-3 py-2">
+                                    <Show
+                                      when={isSafeLinkUrl(href())}
+                                      fallback={
+                                        <span class="font-mono text-xs text-text-secondary">
+                                          {artifact.r2Key}
+                                        </span>
+                                      }
+                                    >
+                                      <a
+                                        href={href()}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        class="font-mono text-xs text-accent underline underline-offset-2"
+                                      >
+                                        {artifact.r2Key}
+                                      </a>
+                                    </Show>
+                                  </li>
+                                );
+                              }}
                             </For>
                           </ul>
                         </div>
@@ -1170,7 +1178,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                               <li class="rounded-lg border border-border-subtle bg-canvas p-3 text-sm">
                                 <div class="flex flex-wrap items-center gap-1.5">
                                   <Show
-                                    when={isSafeHttpUrl(pr.prUrl)}
+                                    when={isSafeLinkUrl(pr.prUrl)}
                                     fallback={
                                       <span class="font-mono text-xs font-semibold">{prLabel}</span>
                                     }
@@ -1364,33 +1372,51 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                             const pairBadge = [m.pairGroup, m.pairRole].filter(Boolean).join(" · ");
                             return (
                               <figure class="m-0 flex flex-col overflow-hidden rounded-lg border border-border-subtle bg-canvas">
-                                <a
-                                  href={m.url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  class="block aspect-video overflow-hidden bg-surface-muted"
+                                <Show
+                                  when={isSafeLinkUrl(m.url)}
+                                  fallback={
+                                    <div class="flex aspect-video items-center justify-center bg-surface-muted px-3 text-center text-xs text-text-muted">
+                                      Invalid media URL
+                                    </div>
+                                  }
                                 >
-                                  <img
-                                    src={m.url}
-                                    alt={m.label}
-                                    loading="lazy"
-                                    class="h-full w-full object-cover"
-                                  />
-                                </a>
+                                  <a
+                                    href={m.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    class="block aspect-video overflow-hidden bg-surface-muted"
+                                  >
+                                    <img
+                                      src={m.url}
+                                      alt={m.label}
+                                      loading="lazy"
+                                      class="h-full w-full object-cover"
+                                    />
+                                  </a>
+                                </Show>
                                 <figcaption class="flex flex-col gap-1.5 p-2.5">
                                   <div class="text-xs font-medium text-text-primary">{m.label}</div>
                                   <div class="flex flex-wrap items-center justify-between gap-1.5">
                                     <Show when={pairBadge}>
                                       <span class={cx(PILL_NEUTRAL, "font-mono")}>{pairBadge}</span>
                                     </Show>
-                                    <a
-                                      href={m.url}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      class="text-xs font-medium text-accent underline underline-offset-2"
+                                    <Show
+                                      when={isSafeLinkUrl(m.url)}
+                                      fallback={
+                                        <span class="text-xs text-text-muted">
+                                          Invalid media URL
+                                        </span>
+                                      }
                                     >
-                                      Open in new tab
-                                    </a>
+                                      <a
+                                        href={m.url}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        class="text-xs font-medium text-accent underline underline-offset-2"
+                                      >
+                                        Open in new tab
+                                      </a>
+                                    </Show>
                                   </div>
                                 </figcaption>
                               </figure>
@@ -1487,14 +1513,23 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                                   {(href) => (
                                     <div class="text-xs text-text-muted">
                                       Artifact:{" "}
-                                      <a
-                                        href={href()}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        class="font-mono text-accent underline underline-offset-2"
+                                      <Show
+                                        when={isSafeLinkUrl(href())}
+                                        fallback={
+                                          <span class="font-mono text-text-secondary">
+                                            {cp.artifactR2Key}
+                                          </span>
+                                        }
                                       >
-                                        {cp.artifactR2Key}
-                                      </a>
+                                        <a
+                                          href={href()}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          class="font-mono text-accent underline underline-offset-2"
+                                        >
+                                          {cp.artifactR2Key}
+                                        </a>
+                                      </Show>
                                     </div>
                                   )}
                                 </Show>

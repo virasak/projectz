@@ -35,6 +35,7 @@ import { cx } from "../components/ui/classes";
 import { Field, FieldLabel, TextInput } from "../components/ui/Field";
 import { AlertCircle, CheckCircle2, ExternalLink, Inbox } from "../components/ui/icons";
 import { toast } from "../components/ui/Toast";
+import { isSafeLinkUrl } from "../router";
 
 interface InboxViewProps {
   inbox: ProjectInbox;
@@ -382,33 +383,40 @@ export function InboxView(props: InboxViewProps) {
                         : pr().ciStatus === "failure"
                           ? "quarantined"
                           : "in_progress";
+                    const prLabel = () =>
+                      formatPrLabel(
+                        pr().prNumber,
+                        props.repositories?.find((r) => r.id === pr().repoId)?.provider ??
+                          (detail()?.targetRepo?.id === pr().repoId
+                            ? (detail()?.targetRepo?.provider ?? null)
+                            : null),
+                        pr().prUrl
+                      );
                     return (
                       <div class="flex flex-wrap items-center gap-2">
-                        <Button
-                          size="sm"
-                          render={(renderProps) => (
-                            <a
-                              {...renderProps}
-                              href={pr().prUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                            >
-                              <ExternalLink class="size-3.5 shrink-0" aria-hidden="true" />
-                              <span>
-                                Open{" "}
-                                {formatPrLabel(
-                                  pr().prNumber,
-                                  props.repositories?.find((r) => r.id === pr().repoId)?.provider ??
-                                    (detail()?.targetRepo?.id === pr().repoId
-                                      ? (detail()?.targetRepo?.provider ?? null)
-                                      : null),
-                                  pr().prUrl
-                                )}{" "}
-                                Diff
-                              </span>
-                            </a>
-                          )}
-                        />
+                        <Show
+                          when={isSafeLinkUrl(pr().prUrl)}
+                          fallback={
+                            <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                              {prLabel()} (unsafe link suppressed)
+                            </span>
+                          }
+                        >
+                          <Button
+                            size="sm"
+                            render={(renderProps) => (
+                              <a
+                                {...renderProps}
+                                href={pr().prUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                <ExternalLink class="size-3.5 shrink-0" aria-hidden="true" />
+                                <span>Open {prLabel()} Diff</span>
+                              </a>
+                            )}
+                          />
+                        </Show>
                         <span class={cx(PILL_NEUTRAL, "font-mono")}>{pr().branchName}</span>
                         <span class={cx(PILL_NEUTRAL, "font-mono")}>
                           {pr().headSha.slice(0, 8)}

@@ -116,13 +116,50 @@ export function buildWorkspaceUrl(options: {
   return query.length > 0 ? `/?${query}` : "/";
 }
 
+function hasControlCharacter(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function isSafeHttpUrl(url: string): boolean {
+  if (hasControlCharacter(url)) {
+    return false;
+  }
   try {
     const parsed = new URL(url);
     return parsed.protocol === "http:" || parsed.protocol === "https:";
   } catch {
     return false;
   }
+}
+
+export function isSafeLinkUrl(url: string): boolean {
+  if (hasControlCharacter(url)) {
+    return false;
+  }
+  const trimmed = url.trim();
+  if (trimmed.length === 0) {
+    return false;
+  }
+  if (trimmed.startsWith("/")) {
+    return /^\/(?![/\\])/.test(trimmed);
+  }
+  return isSafeHttpUrl(trimmed);
+}
+
+export function toArtifactHref(r2Key: string): string {
+  const withoutPrefix = r2Key.startsWith("artifacts/") ? r2Key.slice("artifacts/".length) : r2Key;
+  const normalized = withoutPrefix.replace(/^\/+/, "");
+  const encoded = normalized
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+  return `/api/v1/artifacts/${encoded}`;
 }
 
 export function isPlainLeftClick(event: {
