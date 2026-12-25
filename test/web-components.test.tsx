@@ -44,6 +44,7 @@ import { WorkItemDialog } from "../web/src/components/WorkItemDialog";
 import { KANBAN_COLUMNS } from "../web/src/lib/boardDnd";
 import { createNowClock } from "../web/src/lib/clock";
 import { createKeyedStore } from "../web/src/lib/stores";
+import { buildManualPath } from "../web/src/router";
 import { AdminTokensView } from "../web/src/views/AdminTokensView";
 import { BoardView } from "../web/src/views/BoardView";
 import { DagView } from "../web/src/views/DagView";
@@ -3102,7 +3103,7 @@ describe("App collapsible project sidebar", () => {
     expect(sidebarFooter).not.toBeNull();
 
     const footerStack = sidebarFooter.firstElementChild as HTMLElement;
-    expect(footerStack.children.length).toBe(5);
+    expect(footerStack.children.length).toBe(6);
 
     const workersBtn = footerStack.children[0] as HTMLButtonElement;
     expect(workersBtn.tagName).toBe("BUTTON");
@@ -3118,11 +3119,19 @@ describe("App collapsible project sidebar", () => {
     expect(adminLink.getAttribute("aria-current")).toBeNull();
     expect(adminLink.textContent).toContain("Admin");
 
-    const demoBtn = footerStack.children[2] as HTMLButtonElement;
+    const manualLink = footerStack.children[2] as HTMLAnchorElement;
+    expect(manualLink.tagName).toBe("A");
+    expect(manualLink.getAttribute("href")).toBe("/manual/");
+    expect(manualLink.getAttribute("target")).toBe("_blank");
+    expect(manualLink.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(manualLink.getAttribute("data-touch-target")).toBe("true");
+    expect(manualLink.textContent).toContain("Manual");
+
+    const demoBtn = footerStack.children[3] as HTMLButtonElement;
     expect(demoBtn.tagName).toBe("BUTTON");
     expect(demoBtn.textContent).toContain("Load Demo Data");
 
-    const themeControl = footerStack.children[3] as HTMLElement;
+    const themeControl = footerStack.children[4] as HTMLElement;
     expect(themeControl.getAttribute("aria-label")).toBe("Color theme");
     expect(themeControl.className).toContain("flex");
     expect(themeControl.className).toContain("w-full");
@@ -3134,7 +3143,7 @@ describe("App collapsible project sidebar", () => {
       expect(radio.className).toContain("min-w-0");
     }
 
-    const accountRow = footerStack.children[4] as HTMLElement;
+    const accountRow = footerStack.children[5] as HTMLElement;
     expect(accountRow.getAttribute("title")).toBe("Jane Operator (human)");
     expect(accountRow.textContent).toContain("Jane Operator");
     expect(accountRow.textContent).toContain("human");
@@ -3459,6 +3468,66 @@ describe("App collapsible project sidebar", () => {
       expect(window.location.search).toContain("tab=telemetry");
     });
   });
+
+  it("renders Manual external link in sidebar footer on desktop, mobile drawer, and without actors:read scope", async () => {
+    expect(buildManualPath()).toBe("/manual/");
+    stubMemoryLocalStorage();
+    const media = stubMatchMedia(true);
+    stubWorkspaceApi({
+      actor: {
+        id: "viewer-1",
+        displayName: "Viewer",
+        role: "human",
+        scopes: ["projects:read", "tasks:read"],
+        authSource: "bearer",
+      },
+    });
+    window.history.replaceState(null, "", "/?project=CORE&tab=board");
+
+    const host = mountSolid(() => <App />);
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("CORE-1");
+    });
+
+    const footer = host.querySelector('aside [data-sidebar-footer="true"]');
+    expect(footer?.querySelector('a[href="/admin"]')).toBeNull();
+    const desktopManualLink = footer?.querySelector(
+      'a[href="/manual/"]'
+    ) as HTMLAnchorElement | null;
+    expect(desktopManualLink).not.toBeNull();
+    expect(desktopManualLink?.getAttribute("target")).toBe("_blank");
+    expect(desktopManualLink?.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(desktopManualLink?.textContent).toContain("Manual");
+
+    media.setMatches(false);
+    flush();
+    const toggleButton = host.querySelector(
+      'header button[aria-label="Show navigation sidebar"]'
+    ) as HTMLButtonElement | null;
+    toggleButton?.click();
+    flush();
+
+    const sidebar = host.querySelector("aside");
+    expect(sidebar?.getAttribute("data-state")).toBe("open");
+    const mobileManualLink = sidebar?.querySelector(
+      '[data-sidebar-footer="true"] a[href="/manual/"]'
+    ) as HTMLAnchorElement | null;
+    expect(mobileManualLink).not.toBeNull();
+    expect(mobileManualLink?.getAttribute("target")).toBe("_blank");
+    expect(mobileManualLink?.getAttribute("rel")).toBe("noopener noreferrer");
+
+    let wasDefaultPrevented = false;
+    mobileManualLink?.addEventListener("click", (event) => {
+      wasDefaultPrevented = event.defaultPrevented;
+      event.preventDefault();
+    });
+    mobileManualLink?.click();
+    flush();
+
+    expect(wasDefaultPrevented).toBe(false);
+    expect(sidebar?.getAttribute("data-state")).toBe("closed");
+  });
 });
 
 describe("App mobile PWA UX", () => {
@@ -3739,6 +3808,11 @@ describe("GetStartedView", () => {
     ));
 
     expect(host.textContent).toContain("4/5 complete");
+    const manualLink = host.querySelector('a[href="/manual/"]') as HTMLAnchorElement | null;
+    expect(manualLink).not.toBeNull();
+    expect(manualLink?.getAttribute("target")).toBe("_blank");
+    expect(manualLink?.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(manualLink?.textContent).toContain("Visual Manual");
     expect(host.textContent).toContain("proj-gs");
     expect(host.textContent).toContain("src/auth/**");
     expect(host.textContent).toContain("acme/gs-app");

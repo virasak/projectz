@@ -20,11 +20,13 @@ import { cx } from "../components/ui/classes";
 import {
   AlertCircle,
   ArrowRight,
+  BookOpen,
   Check,
   CheckCircle2,
   ChevronDown,
   Copy,
   Cpu,
+  ExternalLink,
   Laptop,
   Plus,
   Rocket,
@@ -40,7 +42,7 @@ import {
   resolveOrigin,
 } from "../lib/onboardingProgress";
 import type { ActiveTab } from "../machines/workspaceMachine";
-import { buildAdminPath, buildDevicePath, isPlainLeftClick } from "../router";
+import { buildAdminPath, buildDevicePath, buildManualPath, isPlainLeftClick } from "../router";
 
 export interface GetStartedViewProps {
   project: ProjectRecord;
@@ -212,18 +214,32 @@ export function GetStartedView(props: GetStartedViewProps) {
             </div>
           </div>
 
-          <span
-            class={cx(
-              PILL_BASE,
-              "px-3 py-1 text-xs font-semibold tabular-nums",
-              progress().isComplete
-                ? "bg-status-done-bg text-status-done-fg"
-                : "bg-accent-soft text-accent"
-            )}
-            data-onboarding-progress={progress().badgeLabel}
-          >
-            {progress().badgeLabel} complete
-          </span>
+          <div class="flex flex-wrap items-center gap-2">
+            <a
+              href={buildManualPath()}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-touch-target="true"
+              class="inline-flex h-8 items-center gap-1.5 rounded-md border border-border-subtle bg-surface-muted px-2.5 text-xs font-medium text-text-primary no-underline transition-colors hover:border-border-strong hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+            >
+              <BookOpen class="size-3.5 shrink-0" aria-hidden="true" />
+              <span>Visual Manual</span>
+              <ExternalLink class="size-3 shrink-0 opacity-70" aria-hidden="true" />
+              <span class="sr-only"> (opens in a new tab)</span>
+            </a>
+            <span
+              class={cx(
+                PILL_BASE,
+                "px-3 py-1 text-xs font-semibold tabular-nums",
+                progress().isComplete
+                  ? "bg-status-done-bg text-status-done-fg"
+                  : "bg-accent-soft text-accent"
+              )}
+              data-onboarding-progress={progress().badgeLabel}
+            >
+              {progress().badgeLabel} complete
+            </span>
+          </div>
         </div>
 
         <div class="flex flex-col gap-1.5">
