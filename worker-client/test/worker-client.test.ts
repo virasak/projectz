@@ -24,6 +24,7 @@ import {
   buildWorkerWebSocketUrl,
   type ClaimReviewOutcome,
   type ClaimTaskOutcome,
+  createConsoleWorkerLogger,
   createForwardingWorkerLogger,
   formatWorkerLogEntry,
   IMPORTANT_WORKER_EVENTS,
@@ -50,6 +51,7 @@ import {
   type WorkerWebSocketFactory,
   type WorkerWebSocketLike,
 } from "../src/index";
+import { redactLogDetails } from "../src/logger";
 
 const execFileAsync = promisify(execFile);
 
@@ -3302,6 +3304,210 @@ describe("worker log formatting, redaction, forwarding, and lifecycle streaming"
     ]);
     expect(forwarded).toHaveLength(1);
     expect(forwarded[0]?.event).toBe("worker_job_started");
+  });
+
+  it("redacts expanded secret keys case-insensitively while preserving non-secret keys", () => {
+    const entry = formatWorkerLogEntry("warn", "worker_secret_key_check", {
+      itemKey: "PROJ-35",
+      apiKey: "sk-1",
+      api_key: "sk-2",
+      "x-api-key": "sk-3",
+      privateKey: "priv-1",
+      privateKeyPkcs8: "priv-2",
+      private_key: "priv-3",
+      cookie: "session=abc",
+      "Set-Cookie": "sid=xyz; HttpOnly",
+      credential: "user:pass",
+      credentials: { user: "admin" },
+      token: "tok-1",
+      secret: "sec-1",
+      password: "pw-1",
+      authorization: "Bearer xyz",
+      publicKey: "pub-123",
+      targetRepoId: "repo_1",
+      exitCode: 0,
+      safe: "ok",
+      label: "worker",
+      nested: {
+        itemKey: "PROJ-35",
+        API_KEY: "sk-nested",
+        "X-Api-Key": "sk-nested-header",
+        PRIVATE_KEY_PKCS8: "priv-nested",
+        Cookie: "nested=1",
+        "set-cookie": "nested-set=1",
+        Credential: "nested-cred",
+        CREDENTIALS: "nested-creds",
+        publicKey: "pub-nested",
+        safe: "still-safe",
+      },
+    });
+
+    expect(entry.itemKey).toBe("PROJ-35");
+    expect(entry.details).toEqual({
+      apiKey: "[REDACTED]",
+      api_key: "[REDACTED]",
+      "x-api-key": "[REDACTED]",
+      privateKey: "[REDACTED]",
+      privateKeyPkcs8: "[REDACTED]",
+      private_key: "[REDACTED]",
+      cookie: "[REDACTED]",
+      "Set-Cookie": "[REDACTED]",
+      credential: "[REDACTED]",
+      credentials: "[REDACTED]",
+      token: "[REDACTED]",
+      secret: "[REDACTED]",
+      password: "[REDACTED]",
+      authorization: "[REDACTED]",
+      publicKey: "pub-123",
+      targetRepoId: "repo_1",
+      exitCode: 0,
+      safe: "ok",
+      label: "worker",
+      nested: {
+        itemKey: "PROJ-35",
+        API_KEY: "[REDACTED]",
+        "X-Api-Key": "[REDACTED]",
+        PRIVATE_KEY_PKCS8: "[REDACTED]",
+        Cookie: "[REDACTED]",
+        "set-cookie": "[REDACTED]",
+        Credential: "[REDACTED]",
+        CREDENTIALS: "[REDACTED]",
+        publicKey: "pub-nested",
+        safe: "still-safe",
+      },
+    });
+  });
+
+  it("redacts secret values in agent stdout and stderr lines idempotently without over-redacting", () => {
+    const cases: Array<
+      [streamEvent: "agent_stdout" | "agent_stderr", input: string, expected: string]
+    > = [
+      [
+        "agent_stdout",
+        "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig",
+        "Authorization: Bearer [REDACTED]",
+      ],
+      ["agent_stderr", "Bearer tok_secret_123", "Bearer [REDACTED]"],
+      ["agent_stdout", "apm_abc123XYZ_-", "[REDACTED]"],
+      ["agent_stderr", "pz_secret999", "[REDACTED]"],
+      ["agent_stdout", "API_KEY=sk-test-12345", "API_KEY=[REDACTED]"],
+      ["agent_stderr", 'api_key: "sk-quoted-987"', 'api_key: "[REDACTED]"'],
+      ["agent_stdout", "private_key_pkcs8='MIIEvgIBADAN'", "private_key_pkcs8='[REDACTED]'"],
+      [
+        "agent_stdout",
+        "https://example.com/hook?apiKey=sk_url_123&ok=1",
+        "https://example.com/hook?apiKey=[REDACTED]&ok=1",
+      ],
+      [
+        "agent_stderr",
+        "url=https://example.com/hook?token=shorttok&page=2",
+        "url=https://example.com/hook?token=[REDACTED]&page=2",
+      ],
+      [
+        "agent_stdout",
+        '{"apiKey":"sk-json-123","password":"pw","ok":true,"fencingToken":7}',
+        '{"apiKey":"[REDACTED]","password":"[REDACTED]","ok":true,"fencingToken":7}',
+      ],
+      ["agent_stderr", "Authorization: Basic dXNlcjpwYXNz", "Authorization: Basic [REDACTED]"],
+      ["agent_stdout", "Cookie: theme=dark; session=abc123", "Cookie: [REDACTED]"],
+      ["agent_stderr", "Set-Cookie: sid=xyz123; Path=/; HttpOnly", "Set-Cookie: [REDACTED]"],
+      ["agent_stdout", "credential=user:pass", "credential=[REDACTED]"],
+      ["agent_stdout", "Bearer [REDACTED]", "Bearer [REDACTED]"],
+      ["agent_stderr", "token=[REDACTED]", "token=[REDACTED]"],
+      ["agent_stdout", "Cookie: [REDACTED]", "Cookie: [REDACTED]"],
+      [
+        "agent_stdout",
+        'hasToken=true token=false apiKey=null secret=undefined password="" maxTokens=100 fencingToken=7',
+        'hasToken=true token=false apiKey=null secret=undefined password="" maxTokens=100 fencingToken=7',
+      ],
+      ["agent_stderr", "token=1234567890", "token=[REDACTED]"],
+      ["agent_stdout", "Invalid or inactive bearer token", "Invalid or inactive bearer token"],
+      [
+        "agent_stderr",
+        "Cannot revoke the bearer token of your own active bearer session",
+        "Cannot revoke the bearer token of your own active bearer session",
+      ],
+      ["agent_stdout", "Bearer auth token", "Bearer auth token"],
+      ["agent_stderr", "Bearer <token>", "Bearer <token>"],
+    ];
+
+    for (const [event, input, expected] of cases) {
+      const entry = formatWorkerLogEntry("info", event, { line: input });
+      expect(entry.message, `${event}: ${input}`).toBe(expected);
+    }
+
+    const daemonEntry = formatWorkerLogEntry("error", "worker_agent_exited", {
+      itemKey: "PROJ-9",
+      exitCode: 2,
+      signal: "SIGTERM",
+      branch: "feat/proj-9",
+      error: new Error("boom"),
+    });
+    expect(daemonEntry.message).toBe(
+      "worker_agent_exited PROJ-9 branch=feat/proj-9 exitCode=2 signal=SIGTERM error=boom"
+    );
+  });
+
+  it("redacts secrets in serialized errors, nested detail strings, and before message truncation", () => {
+    const leakyError = new Error(
+      "HTTP 401 with Bearer eyJhbG.abc.def and api_key=sk_err_123 token=apm_err_999"
+    );
+    const entry = formatWorkerLogEntry("error", "worker_server_error", {
+      error: leakyError,
+      note: "failed with pz_nested_123",
+      args: ["--token", "secret=myval"],
+    });
+
+    expect(entry.message).not.toContain("eyJhbG.abc.def");
+    expect(entry.message).not.toContain("sk_err_123");
+    expect(entry.message).not.toContain("apm_err_999");
+    expect(entry.message).toContain("Bearer [REDACTED]");
+    expect(entry.message).toContain("api_key=[REDACTED]");
+    expect(entry.message).toContain("token=[REDACTED]");
+
+    const serializedDetails = entry.details as {
+      error: { name: string; message: string; stack?: string };
+      note: string;
+      args: string[];
+    };
+    expect(serializedDetails.error.message).toBe(
+      "HTTP 401 with Bearer [REDACTED] and api_key=[REDACTED] token=[REDACTED]"
+    );
+    expect(serializedDetails.error.stack).toEqual(expect.any(String));
+    expect(serializedDetails.error.stack).not.toContain("eyJhbG.abc.def");
+    expect(serializedDetails.error.stack).not.toContain("sk_err_123");
+    expect(serializedDetails.error.stack).not.toContain("apm_err_999");
+    expect(serializedDetails.note).toBe("failed with [REDACTED]");
+    expect(serializedDetails.args).toEqual(["--token", "secret=[REDACTED]"]);
+
+    const directError = redactLogDetails(leakyError) as {
+      name: string;
+      message: string;
+      stack?: string;
+    };
+    expect(directError.message).toBe(
+      "HTTP 401 with Bearer [REDACTED] and api_key=[REDACTED] token=[REDACTED]"
+    );
+    expect(directError.stack).not.toContain("eyJhbG.abc.def");
+    expect(directError.stack).not.toContain("sk_err_123");
+    expect(directError.stack).not.toContain("apm_err_999");
+
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      createConsoleWorkerLogger().error("worker_server_error", { error: leakyError });
+      expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
+      const loggedPayload = String(consoleErrorSpy.mock.calls[0]?.[0] ?? "");
+      expect(loggedPayload).not.toContain("eyJhbG.abc.def");
+      expect(loggedPayload).not.toContain("sk_err_123");
+      expect(loggedPayload).not.toContain("apm_err_999");
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+
+    const boundaryLine = `${"a".repeat(WORKER_LOG_MAX_MESSAGE_LENGTH - 5)} apm_supersecret12345`;
+    const truncatedEntry = formatWorkerLogEntry("info", "agent_stdout", { line: boundaryLine });
+    expect(truncatedEntry.message.length).toBeLessThanOrEqual(WORKER_LOG_MAX_MESSAGE_LENGTH);
+    expect(truncatedEntry.message).not.toContain("apm_su");
   });
 
   it("batches on interval and batchSize, flushes immediately for events/errors, buffers when disconnected, evicts oldest logs before events, preserves failed batches, and clears timer on dispose", () => {

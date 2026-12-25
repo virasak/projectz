@@ -40,7 +40,60 @@ export const IMPORTANT_WORKER_EVENTS: ReadonlySet<string> = new Set([
   "worker_shutdown_complete",
 ]);
 
-const SECRET_KEY_PATTERN = /token|secret|password|authorization/i;
+const REDACTED = "[REDACTED]";
+const SECRET_KEY_PATTERN =
+  /token|secret|password|authorization|api[_-]?key|private[_-]?key|cookie|credential/i;
+const PREFIXED_TOKEN_PATTERN = /\b(?:apm|pz)_[A-Za-z0-9._~+/=-]+/g;
+const BEARER_TOKEN_PATTERN = /\b(Bearer\s+)([A-Za-z0-9._~+/=-]+)/gi;
+const BEARER_PROSE_WORDS: ReadonlySet<string> = new Set([
+  "token",
+  "tokens",
+  "auth",
+  "authentication",
+  "header",
+  "headers",
+  "scheme",
+  "session",
+  "sessions",
+  "credential",
+  "credentials",
+  "prefix",
+  "format",
+  "required",
+  "missing",
+  "invalid",
+  "expired",
+  "of",
+  "is",
+  "was",
+  "are",
+]);
+const KEY_VALUE_PREFIX_PATTERN = /(["']?)([A-Za-z0-9_.-]+)\1(\s*[:=]\s*)/g;
+const AUTHORIZATION_SCHEME_PATTERN = /(bearer|basic|digest|token)([ \t]+)([^\s"',;)}\]&]+)/iy;
+const IGNORED_SECRET_VALUES: ReadonlySet<string> = new Set([
+  "",
+  "true",
+  "false",
+  "null",
+  "undefined",
+  "[redacted]",
+]);
+const SHORT_NUMERIC_PATTERN = /^\d{1,6}$/;
+const UNQUOTED_STOP_CHARS = new Set([
+  " ",
+  "\t",
+  "\r",
+  "\n",
+  '"',
+  "'",
+  ",",
+  ";",
+  ")",
+  "}",
+  "]",
+  "&",
+]);
+const COOKIE_STOP_CHARS = new Set(["\r", "\n", ",", ")", "}", "]", '"', "'"]);
 const OMITTED_DETAIL_KEYS = new Set(["clientId", "line", "workItemId", "itemKey", "runId"]);
 const SUMMARY_FIELD_KEYS = [
   "itemKey",
@@ -53,11 +106,172 @@ const SUMMARY_FIELD_KEYS = [
   "code",
 ] as const;
 
+function isAlreadyRedactedToken(
+  text: string,
+  start: number,
+  stopChars: ReadonlySet<string>
+): boolean {
+  const end = start + REDACTED.length;
+  if (end > text.length) {
+    return false;
+  }
+  if (text.slice(start, end).toUpperCase() !== REDACTED) {
+    return false;
+  }
+  const after = text[end];
+  return after === undefined || stopChars.has(after);
+}
+
+function shouldSkipRedaction(value: string): boolean {
+  const trimmed = value.trim();
+  return IGNORED_SECRET_VALUES.has(trimmed.toLowerCase()) || SHORT_NUMERIC_PATTERN.test(trimmed);
+}
+
+function scanQuotedValueEnd(text: string, start: number, quoteChar: string): number {
+  let cursor = start;
+  while (cursor < text.length) {
+    const ch = text[cursor];
+    if (ch === "\r" || ch === "\n") {
+      return cursor;
+    }
+    if (ch === "\\" && cursor + 1 < text.length) {
+      cursor += 2;
+      continue;
+    }
+    if (ch === quoteChar) {
+      return cursor;
+    }
+    cursor += 1;
+  }
+  return text.length;
+}
+
+function scanUntil(text: string, start: number, stopChars: ReadonlySet<string>): number {
+  let cursor = start;
+  while (cursor < text.length) {
+    const ch = text[cursor];
+    if (ch === undefined || stopChars.has(ch)) {
+      break;
+    }
+    cursor += 1;
+  }
+  return cursor;
+}
+
+function redactKeyValueAssignments(text: string): string {
+  KEY_VALUE_PREFIX_PATTERN.lastIndex = 0;
+  let result = "";
+  let lastCopied = 0;
+  let changed = false;
+
+  let match = KEY_VALUE_PREFIX_PATTERN.exec(text);
+  while (match !== null) {
+    const key = match[2] ?? "";
+    const separator = match[3] ?? "";
+    if (!SECRET_KEY_PATTERN.test(key)) {
+      match = KEY_VALUE_PREFIX_PATTERN.exec(text);
+      continue;
+    }
+
+    const valueStart = match.index + match[0].length;
+    const lowerKey = key.toLowerCase();
+    let replaceStart = valueStart;
+    let replaceEnd = valueStart;
+    let nextIndex = valueStart;
+
+    if (lowerKey.includes("authorization")) {
+      AUTHORIZATION_SCHEME_PATTERN.lastIndex = valueStart;
+      const authMatch = AUTHORIZATION_SCHEME_PATTERN.exec(text);
+      if (authMatch !== null) {
+        const scheme = authMatch[1] ?? "";
+        const spaces = authMatch[2] ?? "";
+        const credential = authMatch[3] ?? "";
+        replaceStart = valueStart + scheme.length + spaces.length;
+        if (isAlreadyRedactedToken(text, replaceStart, UNQUOTED_STOP_CHARS)) {
+          KEY_VALUE_PREFIX_PATTERN.lastIndex = replaceStart + REDACTED.length;
+          match = KEY_VALUE_PREFIX_PATTERN.exec(text);
+          continue;
+        }
+        replaceEnd = replaceStart + credential.length;
+        nextIndex = replaceEnd;
+        if (!shouldSkipRedaction(credential)) {
+          result += text.slice(lastCopied, replaceStart) + REDACTED;
+          lastCopied = replaceEnd;
+          changed = true;
+        }
+        KEY_VALUE_PREFIX_PATTERN.lastIndex = nextIndex;
+        match = KEY_VALUE_PREFIX_PATTERN.exec(text);
+        continue;
+      }
+    }
+
+    const firstChar = text[valueStart];
+    if (firstChar === '"' || firstChar === "'") {
+      replaceStart = valueStart + 1;
+      replaceEnd = scanQuotedValueEnd(text, replaceStart, firstChar);
+      nextIndex = text[replaceEnd] === firstChar ? replaceEnd + 1 : replaceEnd;
+    } else if (lowerKey.includes("cookie") && separator.includes(":")) {
+      if (isAlreadyRedactedToken(text, valueStart, COOKIE_STOP_CHARS)) {
+        KEY_VALUE_PREFIX_PATTERN.lastIndex = valueStart + REDACTED.length;
+        match = KEY_VALUE_PREFIX_PATTERN.exec(text);
+        continue;
+      }
+      const scanEnd = scanUntil(text, valueStart, COOKIE_STOP_CHARS);
+      replaceEnd = scanEnd;
+      while (replaceEnd > valueStart) {
+        const prev = text[replaceEnd - 1];
+        if (prev !== " " && prev !== "\t") {
+          break;
+        }
+        replaceEnd -= 1;
+      }
+      nextIndex = scanEnd;
+    } else {
+      if (isAlreadyRedactedToken(text, valueStart, UNQUOTED_STOP_CHARS)) {
+        KEY_VALUE_PREFIX_PATTERN.lastIndex = valueStart + REDACTED.length;
+        match = KEY_VALUE_PREFIX_PATTERN.exec(text);
+        continue;
+      }
+      replaceEnd = scanUntil(text, valueStart, UNQUOTED_STOP_CHARS);
+      nextIndex = replaceEnd;
+    }
+
+    const rawValue = text.slice(replaceStart, replaceEnd);
+    if (!shouldSkipRedaction(rawValue)) {
+      result += text.slice(lastCopied, replaceStart) + REDACTED;
+      lastCopied = replaceEnd;
+      changed = true;
+    }
+
+    KEY_VALUE_PREFIX_PATTERN.lastIndex = nextIndex;
+    match = KEY_VALUE_PREFIX_PATTERN.exec(text);
+  }
+
+  if (!changed) {
+    return text;
+  }
+  return result + text.slice(lastCopied);
+}
+
+export function redactSecretText(text: string): string {
+  const withoutPrefixed = text.replace(PREFIXED_TOKEN_PATTERN, REDACTED);
+  const withoutBearer = withoutPrefixed.replace(
+    BEARER_TOKEN_PATTERN,
+    (fullMatch, prefix: string, token: string) => {
+      if (BEARER_PROSE_WORDS.has(token.toLowerCase())) {
+        return fullMatch;
+      }
+      return `${prefix}${REDACTED}`;
+    }
+  );
+  return redactKeyValueAssignments(withoutBearer);
+}
+
 function serializeError(error: Error): Record<string, unknown> {
   return {
     name: error.name,
-    message: error.message,
-    stack: error.stack,
+    message: redactSecretText(error.message),
+    stack: typeof error.stack === "string" ? redactSecretText(error.stack) : undefined,
   };
 }
 
@@ -127,6 +341,9 @@ function redactObject(value: object, seen: WeakSet<object>): Record<string, unkn
 export function redactLogDetails(value: unknown, seen: WeakSet<object> = new WeakSet()): unknown {
   if (value instanceof Error) {
     return serializeError(value);
+  }
+  if (typeof value === "string") {
+    return redactSecretText(value);
   }
   if (typeof value !== "object" || value === null) {
     return value;
@@ -252,7 +469,7 @@ export function formatWorkerLogEntry(
       level: "info",
       stream: "stdout",
       event: normalizedEvent,
-      message: truncateMessage(String(fields?.line ?? "")),
+      message: truncateMessage(redactSecretText(String(fields?.line ?? ""))),
       workItemId,
       itemKey,
       runId,
@@ -267,7 +484,7 @@ export function formatWorkerLogEntry(
       level: "warn",
       stream: "stderr",
       event: normalizedEvent,
-      message: truncateMessage(String(fields?.line ?? "")),
+      message: truncateMessage(redactSecretText(String(fields?.line ?? ""))),
       workItemId,
       itemKey,
       runId,
@@ -281,7 +498,7 @@ export function formatWorkerLogEntry(
     level,
     stream: "daemon",
     event: normalizedEvent,
-    message: truncateMessage(formatDaemonMessage(normalizedEvent, fields)),
+    message: truncateMessage(redactSecretText(formatDaemonMessage(normalizedEvent, fields))),
     workItemId,
     itemKey,
     runId,
