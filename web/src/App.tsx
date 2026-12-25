@@ -42,6 +42,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
+  Rocket,
   Settings,
   Shield,
   Sparkles,
@@ -51,6 +52,7 @@ import { Select } from "./components/ui/Select";
 import { type TabNavItem, Tabs, TabsPanel } from "./components/ui/Tabs";
 import { ToastRegion, toast } from "./components/ui/Toast";
 import { WorkItemDialog } from "./components/WorkItemDialog";
+import { computeOnboardingProgress } from "./lib/onboardingProgress";
 import {
   createOnlineSignal,
   registerAppResumeSync,
@@ -81,6 +83,7 @@ const DeviceApprovalView = lazy(() => import("./views/DeviceApprovalView"), {
   export: "DeviceApprovalView",
 });
 const DagView = lazy(() => import("./views/DagView"), { export: "DagView" });
+const GetStartedView = lazy(() => import("./views/GetStartedView"), { export: "GetStartedView" });
 const InboxView = lazy(() => import("./views/InboxView"), { export: "InboxView" });
 const ProjectSettingsView = lazy(() => import("./views/ProjectSettingsView"), {
   export: "ProjectSettingsView",
@@ -204,6 +207,7 @@ function applyThemePreference(theme: ThemePreference): void {
 }
 
 const TAB_TITLES: Record<ActiveTab, string> = {
+  "get-started": "Get Started",
   board: "Execution Board",
   dag: "Dependency DAG",
   inbox: "Approval Inbox",
@@ -539,6 +543,16 @@ export function App() {
       : 0;
   });
 
+  const onboardingProgress = createMemo(() =>
+    computeOnboardingProgress({
+      project: selectedProject(),
+      repositories: repositories(),
+      vcsSettings: vcsSettings(),
+      workerClients: workerClients(),
+      board: board(),
+    })
+  );
+
   const projectOptions = createMemo(() =>
     projects().map((project) => ({
       value: project.id,
@@ -552,6 +566,14 @@ export function App() {
   };
 
   const navTabs: readonly TabNavItem<ActiveTab>[] = [
+    {
+      value: "get-started",
+      label: "Get Started",
+      shortLabel: "Start",
+      icon: () => <Rocket class="size-4" />,
+      badgeText: () => (selectedProject() ? onboardingProgress().badgeLabel : ""),
+      badgeTone: () => (onboardingProgress().isComplete ? "done" : "neutral"),
+    },
     {
       value: "board",
       label: "Board",
@@ -584,6 +606,9 @@ export function App() {
       icon: () => <Settings class="size-4" />,
     },
   ];
+  const mobileNavTabs: readonly TabNavItem<ActiveTab>[] = navTabs.filter(
+    (tab) => tab.value !== "get-started"
+  );
 
   const renderLoadingPanel = (tab: ActiveTab) => (
     <Show when={projectLoading()}>
@@ -1023,6 +1048,33 @@ export function App() {
               </Show>
 
               <Show when={!bootLoading() && selectedProjectId()}>
+                <TabsPanel value="get-started">
+                  <Show
+                    when={activeTab() === "get-started" ? selectedProject() : null}
+                    fallback={renderLoadingPanel("get-started")}
+                  >
+                    {(proj) => (
+                      <ViewErrorBoundary label="Get Started">
+                        <Loading fallback={renderViewLoadingFallback(TAB_TITLES["get-started"])}>
+                          <GetStartedView
+                            project={proj()}
+                            repositories={repositories()}
+                            vcsSettings={vcsSettings()}
+                            workerClients={workerClients()}
+                            board={board()}
+                            canWriteProjects={canCreateProject()}
+                            canWriteTasks={canWriteTasks()}
+                            onNavigateTab={(tab) => send({ type: "SET_TAB", tab })}
+                            onOpenNewItem={() => send({ type: "SET_NEW_ITEM_DIALOG", open: true })}
+                            onNavigateAdmin={() => navigateToAdmin()}
+                            onNavigateDevice={() => navigateToDevice(null)}
+                          />
+                        </Loading>
+                      </ViewErrorBoundary>
+                    )}
+                  </Show>
+                </TabsPanel>
+
                 <TabsPanel value="board">
                   <Show
                     when={activeTab() === "board" ? board() : null}
@@ -1267,7 +1319,7 @@ export function App() {
             onCreated={(project) => {
               send({ type: "PROJECT_CREATED", project });
               if (route().kind !== "workspace") {
-                navigateToWorkspace({ projectKey: project.key, tab: "board" });
+                navigateToWorkspace({ projectKey: project.key, tab: "get-started" });
               }
             }}
           />
@@ -1276,7 +1328,7 @@ export function App() {
 
       <Show when={!isDesktop()}>
         <MobileBottomNav
-          items={navTabs}
+          items={mobileNavTabs}
           activeTab={route().kind === "workspace" ? activeTab() : null}
           inert={isMobileDrawerOpen() || undefined}
           onSelect={(tab) => {

@@ -19,6 +19,7 @@ const DEVICE_PATH_RE = /^\/(?:device|setup\/worker)\/?$/;
 
 function parseTab(value: string | null): ActiveTab | null {
   switch (value) {
+    case "get-started":
     case "board":
     case "dag":
     case "inbox":

@@ -74,6 +74,13 @@ import {
   toggleBoardListSort,
 } from "../web/src/lib/boardItems";
 import { copyTextToClipboard } from "../web/src/lib/clipboard";
+import {
+  buildOnboardingCommands,
+  buildRemoteMcpConfigJson,
+  computeOnboardingProgress,
+  FALLBACK_ORIGIN,
+  resolveOrigin,
+} from "../web/src/lib/onboardingProgress";
 import { validateAndBuildCreateProjectPayload } from "../web/src/lib/projectValidation";
 import { buildVcsSyncKey } from "../web/src/lib/vcsSettingsSync";
 import {
@@ -751,6 +758,7 @@ describe("workspaceMachine", () => {
     actor.send({ type: "PROJECT_CREATED", project: newProject });
     expect(actor.getSnapshot().context.newProjectDialogOpen).toBe(false);
     expect(actor.getSnapshot().context.selectedProjectId).toBe(newProject.id);
+    expect(actor.getSnapshot().context.activeTab).toBe("get-started");
     expect(actor.getSnapshot().matches({ socket: { session: "connecting" } })).toBe(true);
 
     const readySnap = await waitFor(
@@ -838,6 +846,7 @@ describe("workspaceMachine", () => {
     expect(transitionSnap.context.newProjectDialogOpen).toBe(false);
     expect(transitionSnap.context.projects).toEqual([createdProject, existingProject]);
     expect(transitionSnap.context.selectedProjectId).toBe(createdProject.id);
+    expect(transitionSnap.context.activeTab).toBe("get-started");
     expect(transitionSnap.context.repositories).toEqual([]);
     expect(transitionSnap.context.vcsSettings).toBeNull();
     expect(transitionSnap.context.vcsProviders).toEqual([]);
@@ -1458,6 +1467,12 @@ describe("router", () => {
       tab: "dag",
       view: null,
     });
+    expect(parseLocation("/", "?project=CORE&tab=get-started")).toEqual({
+      kind: "workspace",
+      projectKey: "CORE",
+      tab: "get-started",
+      view: null,
+    });
     expect(parseLocation("/", "?project=CORE&tab=settings")).toEqual({
       kind: "workspace",
       projectKey: "CORE",
@@ -1484,6 +1499,9 @@ describe("router", () => {
     expect(buildTicketPermalink("CORE-1", "")).toBe("/tickets/CORE-1");
     expect(buildWorkspaceUrl({ projectKey: "CORE", tab: "inbox" })).toBe(
       "/?project=CORE&tab=inbox"
+    );
+    expect(buildWorkspaceUrl({ projectKey: "CORE", tab: "get-started" })).toBe(
+      "/?project=CORE&tab=get-started"
     );
     expect(buildWorkspaceUrl({ projectKey: "CORE", tab: "settings" })).toBe(
       "/?project=CORE&tab=settings"
@@ -2785,5 +2803,222 @@ describe("Admin Role Token Management UI, routing, and API helpers", () => {
       "/api/v1/actors/alice%40example.com/revoke-token",
       expect.objectContaining({ method: "POST" })
     );
+  });
+});
+
+describe("onboardingProgress", () => {
+  it("computes 0/5 through 5/5 progress and worker breakdown from workspace state", () => {
+    const project = makeProject();
+    const repo: ProjectRepositoryRecord = {
+      id: "repo-1",
+      projectId: project.id,
+      provider: "github",
+      owner: "acme",
+      repo: "projectz",
+      defaultBranch: "main",
+      installationId: 1,
+      autoMergeEnabled: false,
+    };
+    const disabledVcs: ProjectVcsSettings = {
+      projectId: project.id,
+      provider: "github",
+      enabled: false,
+      webhookUrl: "/webhooks/projects/proj-1/github",
+      config: {
+        apiBaseUrl: "https://api.github.com",
+        appId: null,
+        defaultInstallationId: null,
+      },
+      secretsStatus: {
+        hasWebhookSecret: false,
+        hasPrivateKey: false,
+        hasAccessToken: false,
+      },
+      updatedAt: null,
+    };
+    const noneVcs: ProjectVcsSettings = {
+      projectId: project.id,
+      provider: "none",
+      enabled: false,
+      webhookUrl: null,
+      config: {},
+      secretsStatus: {},
+      updatedAt: null,
+    };
+    const enabledVcs: ProjectVcsSettings = {
+      ...disabledVcs,
+      enabled: true,
+    };
+    const baseWorker = {
+      projectId: project.id,
+      clientName: "worker",
+      hostname: "host-a",
+      lane: null,
+      runtime: "agy" as const,
+      maxConcurrency: 1,
+      activeJobs: [],
+      completedCount: 0,
+      failedCount: 0,
+      version: "0.1.0",
+      connectedAt: "2026-01-01T00:00:00.000Z",
+      lastHeartbeatAt: "2026-01-01T00:00:00.000Z",
+      disconnectedAt: null,
+    };
+    const workers: WorkerClientsResponse = {
+      projectId: project.id,
+      connectedCount: 3,
+      idleCount: 2,
+      busyCount: 1,
+      drainingCount: 0,
+      workers: [
+        {
+          ...baseWorker,
+          clientId: "b-1",
+          actorId: "builder-1",
+          actorDisplayName: "Builder 1",
+          role: "builder",
+          reviewFocus: null,
+          isAdvisory: false,
+          status: "idle",
+          connected: true,
+        },
+        {
+          ...baseWorker,
+          clientId: "b-2",
+          actorId: "builder-2",
+          actorDisplayName: "Builder 2",
+          role: "builder",
+          reviewFocus: null,
+          isAdvisory: false,
+          hostname: "host-b",
+          runtime: "claude",
+          status: "busy",
+          connected: true,
+        },
+        {
+          ...baseWorker,
+          clientId: "r-1",
+          actorId: "reviewer-1",
+          actorDisplayName: "Reviewer 1",
+          role: "reviewer",
+          reviewFocus: "code",
+          isAdvisory: false,
+          hostname: "host-c",
+          runtime: "codex",
+          status: "idle",
+          connected: true,
+        },
+        {
+          ...baseWorker,
+          clientId: "r-offline",
+          actorId: "reviewer-2",
+          actorDisplayName: "Reviewer 2",
+          role: "reviewer",
+          reviewFocus: "security",
+          isAdvisory: false,
+          hostname: "host-d",
+          status: "disconnected",
+          connected: false,
+          disconnectedAt: "2026-01-01T00:01:00.000Z",
+        },
+      ],
+    };
+
+    const zero = computeOnboardingProgress({
+      project: null,
+      repositories: [],
+      vcsSettings: null,
+      workerClients: null,
+      board: null,
+    });
+    expect(zero.completedCount).toBe(0);
+    expect(zero.badgeLabel).toBe("0/5");
+    expect(zero.isComplete).toBe(false);
+
+    const one = computeOnboardingProgress({
+      project,
+      repositories: [],
+      vcsSettings: disabledVcs,
+      workerClients: null,
+      board: null,
+    });
+    expect(one.completedCount).toBe(1);
+    expect(one.steps.map((s) => s.completed)).toEqual([true, false, false, false, false]);
+
+    const two = computeOnboardingProgress({
+      project,
+      repositories: [repo],
+      vcsSettings: noneVcs,
+      workerClients: null,
+      board: null,
+    });
+    expect(two.completedCount).toBe(2);
+    expect(two.badgeLabel).toBe("2/5");
+
+    const three = computeOnboardingProgress({
+      project,
+      repositories: [repo],
+      vcsSettings: enabledVcs,
+      workerClients: null,
+      board: null,
+    });
+    expect(three.completedCount).toBe(3);
+
+    const four = computeOnboardingProgress({
+      project,
+      repositories: [repo],
+      vcsSettings: enabledVcs,
+      workerClients: workers,
+      board: { project, items: [], countsByStatus: emptyStatusCounts() },
+    });
+    expect(four.completedCount).toBe(4);
+    expect(four.workerStats).toEqual({
+      connectedCount: 3,
+      connectedBuilders: 2,
+      connectedReviewers: 1,
+      idleCount: 2,
+      busyCount: 1,
+      drainingCount: 0,
+    });
+
+    const five = computeOnboardingProgress({
+      project,
+      repositories: [repo],
+      vcsSettings: enabledVcs,
+      workerClients: workers,
+      board: { project, items: [makeWorkItem()], countsByStatus: emptyStatusCounts({ ready: 1 }) },
+    });
+    expect(five.completedCount).toBe(5);
+    expect(five.badgeLabel).toBe("5/5");
+    expect(five.isComplete).toBe(true);
+  });
+
+  it("builds project-scoped commands, safe origin fallback, and placeholder-only MCP JSON", () => {
+    expect(resolveOrigin("https://pm.example.com///")).toBe("https://pm.example.com");
+    expect(resolveOrigin("   ")).toBe(FALLBACK_ORIGIN);
+    expect(resolveOrigin("null")).toBe(FALLBACK_ORIGIN);
+
+    const commands = buildOnboardingCommands("https://pm.example.com/", "PROJZ");
+    expect(commands.installCli).toContain("virasak/projectz/main/scripts/install.sh");
+    expect(commands.onboardSkill).toBe("/projectz-onboard");
+    expect(commands.onboardShowConfig).toBe("projectz-onboard show-config");
+    expect(commands.workerSetup).toBe(
+      "projectz-worker setup --url https://pm.example.com --project PROJZ"
+    );
+    expect(commands.reviewerSetup).toBe(
+      "projectz-reviewer setup --url https://pm.example.com --project PROJZ"
+    );
+
+    const mcpText = buildRemoteMcpConfigJson("https://pm.example.com/");
+    expect(mcpText).toContain("<TRIAGE_TOKEN>");
+    expect(mcpText).toContain("<BUILDER_TOKEN>");
+    expect(mcpText).toContain("<REVIEWER_TOKEN>");
+    expect(mcpText).not.toContain("apm_");
+    const parsed = JSON.parse(mcpText) as {
+      mcpServers: Record<string, { type: string; url: string; headers: { Authorization: string } }>;
+    };
+    expect(parsed.mcpServers["projectz-triage"]?.url).toBe("https://pm.example.com/mcp");
+    expect(parsed.mcpServers["projectz-builder"]?.url).toBe("https://pm.example.com/mcp");
+    expect(parsed.mcpServers["projectz-reviewer"]?.url).toBe("https://pm.example.com/mcp");
   });
 });

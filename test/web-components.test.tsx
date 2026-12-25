@@ -45,6 +45,7 @@ import { createKeyedStore } from "../web/src/lib/stores";
 import { AdminTokensView } from "../web/src/views/AdminTokensView";
 import { BoardView } from "../web/src/views/BoardView";
 import { DagView } from "../web/src/views/DagView";
+import { GetStartedView } from "../web/src/views/GetStartedView";
 import { InboxView } from "../web/src/views/InboxView";
 import { ProjectSettingsView } from "../web/src/views/ProjectSettingsView";
 import { TelemetryView } from "../web/src/views/TelemetryView";
@@ -2683,6 +2684,7 @@ describe("App collapsible project sidebar", () => {
 
     const tabs = Array.from(nav?.querySelectorAll('[role="tab"]') ?? []);
     expect(tabs.map((tab) => tab.textContent?.replace(/\s+/g, " ").trim())).toEqual([
+      "Get Started3/5",
       "Board",
       "Dependency DAG",
       "Approval Inbox3",
@@ -3324,5 +3326,225 @@ describe("App mobile PWA UX", () => {
     await vi.waitFor(() => {
       expect(host.querySelector('[data-offline-banner="true"]')).toBeNull();
     });
+  });
+
+  it("renders Get Started in the desktop sidebar with live completion badge and routes to tab=get-started", async () => {
+    stubMemoryLocalStorage();
+    stubMatchMedia(true);
+    stubWorkspaceApi();
+    window.history.replaceState(null, "", "/?project=CORE&tab=board");
+
+    const host = mountSolid(() => <App />);
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("CORE-1");
+    });
+
+    const sidebar = host.querySelector('aside[data-sidebar-mode="desktop"]');
+    expect(sidebar).not.toBeNull();
+    const getStartedTab = Array.from(sidebar?.querySelectorAll('[role="tab"]') ?? []).find((el) =>
+      (el.textContent ?? "").includes("Get Started")
+    ) as HTMLElement | undefined;
+    expect(getStartedTab).toBeDefined();
+    expect(getStartedTab?.textContent).toContain("/5");
+
+    getStartedTab?.click();
+    flush();
+
+    await vi.waitFor(() => {
+      expect(window.location.search).toContain("tab=get-started");
+      expect(host.textContent).toContain("Onboarding progress");
+      expect(host.textContent).toContain("Project created");
+      expect(host.textContent).toContain("Agent daemon connected");
+    });
+  });
+});
+
+describe("GetStartedView", () => {
+  it("renders 5 steps, webhook URL, scope notes, collapsible Remote MCP snippet, and role-aware CTAs", async () => {
+    const project = makeProject({
+      id: "proj-gs",
+      key: "GSAPP",
+      name: "Get Started App",
+      trustBoundaryGlobs: ["src/auth/**", "migrations/**"],
+    });
+    const repo: ProjectRepositoryRecord = {
+      id: "repo-gs",
+      projectId: project.id,
+      provider: "github",
+      owner: "acme",
+      repo: "gs-app",
+      defaultBranch: "main",
+      installationId: 42,
+      autoMergeEnabled: false,
+    };
+    const vcsSettings: ProjectVcsSettings = {
+      projectId: project.id,
+      provider: "github",
+      enabled: true,
+      webhookUrl: "https://pm.example.com/webhooks/projects/proj-gs/github",
+      config: {
+        apiBaseUrl: "https://api.github.com",
+        appId: null,
+        defaultInstallationId: null,
+      },
+      secretsStatus: {
+        hasWebhookSecret: true,
+        hasPrivateKey: false,
+        hasAccessToken: false,
+      },
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const workers: WorkerClientsResponse = {
+      projectId: project.id,
+      connectedCount: 2,
+      idleCount: 1,
+      busyCount: 1,
+      drainingCount: 0,
+      workers: [
+        {
+          clientId: "b1",
+          projectId: project.id,
+          actorId: "builder-1",
+          actorDisplayName: "Builder 1",
+          clientName: "builder-1",
+          role: "builder",
+          reviewFocus: null,
+          isAdvisory: false,
+          hostname: "dev-1",
+          lane: null,
+          runtime: "agy",
+          maxConcurrency: 1,
+          activeJobs: [],
+          completedCount: 0,
+          failedCount: 0,
+          version: "0.1.0",
+          status: "busy",
+          connected: true,
+          connectedAt: "2026-01-01T00:00:00.000Z",
+          lastHeartbeatAt: "2026-01-01T00:00:00.000Z",
+          disconnectedAt: null,
+        },
+        {
+          clientId: "r1",
+          projectId: project.id,
+          actorId: "reviewer-1",
+          actorDisplayName: "Reviewer 1",
+          clientName: "reviewer-1",
+          role: "reviewer",
+          reviewFocus: "code",
+          isAdvisory: false,
+          hostname: "dev-2",
+          lane: null,
+          runtime: "codex",
+          maxConcurrency: 1,
+          activeJobs: [],
+          completedCount: 0,
+          failedCount: 0,
+          version: "0.1.0",
+          status: "idle",
+          connected: true,
+          connectedAt: "2026-01-01T00:00:00.000Z",
+          lastHeartbeatAt: "2026-01-01T00:00:00.000Z",
+          disconnectedAt: null,
+        },
+      ],
+    };
+
+    const onNavigateTab = vi.fn();
+    const onOpenNewItem = vi.fn();
+    const onNavigateAdmin = vi.fn();
+    const onNavigateDevice = vi.fn();
+
+    const host = mountSolid(() => (
+      <GetStartedView
+        project={project}
+        repositories={[repo]}
+        vcsSettings={vcsSettings}
+        workerClients={workers}
+        board={{ project, items: [], countsByStatus: makeCountsByStatus() }}
+        canWriteProjects={false}
+        canWriteTasks={false}
+        origin="https://pm.example.com"
+        onNavigateTab={onNavigateTab}
+        onOpenNewItem={onOpenNewItem}
+        onNavigateAdmin={onNavigateAdmin}
+        onNavigateDevice={onNavigateDevice}
+      />
+    ));
+
+    expect(host.textContent).toContain("4/5 complete");
+    expect(host.textContent).toContain("proj-gs");
+    expect(host.textContent).toContain("src/auth/**");
+    expect(host.textContent).toContain("acme/gs-app");
+    expect(host.textContent).toContain("https://pm.example.com/webhooks/projects/proj-gs/github");
+    expect(host.textContent).toContain("1 builder");
+    expect(host.textContent).toContain("1 reviewer");
+    expect(host.textContent).toContain("1 idle");
+    expect(host.textContent).toContain("1 busy");
+    expect(host.textContent).toContain(
+      "projectz-worker setup --url https://pm.example.com --project GSAPP"
+    );
+    expect(host.textContent).toContain(
+      "projectz-reviewer setup --url https://pm.example.com --project GSAPP"
+    );
+    expect(host.textContent).toContain("/projectz-onboard");
+    expect(host.querySelectorAll('[data-scope-note="projects:write"]')).toHaveLength(2);
+
+    // Remote MCP section starts collapsed
+    expect(host.textContent).not.toContain("<TRIAGE_TOKEN>");
+    const mcpToggle = findButtonByText(host, "Remote MCP & manual tokens");
+    expect(mcpToggle).toBeDefined();
+    expect(mcpToggle?.getAttribute("aria-expanded")).toBe("false");
+
+    mcpToggle?.click();
+    flush();
+    expect(mcpToggle?.getAttribute("aria-expanded")).toBe("true");
+    expect(host.textContent).toContain("<TRIAGE_TOKEN>");
+    expect(host.textContent).toContain("<BUILDER_TOKEN>");
+    expect(host.textContent).toContain("<REVIEWER_TOKEN>");
+    expect(host.textContent).toContain("https://pm.example.com/mcp");
+    expect(host.textContent).toContain("ACTOR_SEPARATION_VIOLATION");
+
+    const adminLink = host.querySelector('a[href="/admin"]') as HTMLAnchorElement | null;
+    const deviceLink = host.querySelector('a[href="/device"]') as HTMLAnchorElement | null;
+    adminLink?.click();
+    deviceLink?.click();
+    expect(onNavigateAdmin).toHaveBeenCalledTimes(1);
+    expect(onNavigateDevice).toHaveBeenCalledTimes(1);
+
+    const settingsBtn = findButtonByText(host, "Manage in Settings");
+    settingsBtn?.click();
+    expect(onNavigateTab).toHaveBeenCalledWith("settings");
+
+    const boardBtn = findButtonByText(host, "Go to Board");
+    expect(boardBtn).toBeDefined();
+    boardBtn?.click();
+    expect(onNavigateTab).toHaveBeenCalledWith("board");
+    expect(onOpenNewItem).not.toHaveBeenCalled();
+
+    // When actor has tasks:write, Step 5 opens the New Work Item dialog
+    cleanupAll();
+    const writerHost = mountSolid(() => (
+      <GetStartedView
+        project={project}
+        repositories={[repo]}
+        vcsSettings={vcsSettings}
+        workerClients={workers}
+        board={{ project, items: [], countsByStatus: makeCountsByStatus() }}
+        canWriteProjects={true}
+        canWriteTasks={true}
+        origin="https://pm.example.com"
+        onNavigateTab={onNavigateTab}
+        onOpenNewItem={onOpenNewItem}
+        onNavigateAdmin={onNavigateAdmin}
+        onNavigateDevice={onNavigateDevice}
+      />
+    ));
+
+    expect(writerHost.querySelectorAll('[data-scope-note="projects:write"]')).toHaveLength(0);
+    const newItemBtn = findButtonByText(writerHost, "New Work Item");
+    expect(newItemBtn).toBeDefined();
+    newItemBtn?.click();
+    expect(onOpenNewItem).toHaveBeenCalledTimes(1);
   });
 });

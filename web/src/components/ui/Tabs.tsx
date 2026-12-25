@@ -15,6 +15,8 @@ export interface TabNavItem<T extends string> {
   readonly shortLabel?: string;
   readonly icon?: () => JSX.Element;
   readonly badgeCount?: number | (() => number);
+  readonly badgeText?: string | (() => string);
+  readonly badgeTone?: "approval" | "neutral" | "done" | (() => "approval" | "neutral" | "done");
 }
 
 export type TabsOrientation = "horizontal" | "vertical";
@@ -71,6 +73,24 @@ export function TabsNavList<T extends string>(props: TabsNavListProps<T>) {
             const badge = item().badgeCount;
             return typeof badge === "function" ? badge() : badge;
           };
+          const resolvedBadgeText = () => {
+            const badge = item().badgeText;
+            return typeof badge === "function" ? badge() : badge;
+          };
+          const resolvedBadgeTone = () => {
+            const tone = item().badgeTone;
+            return typeof tone === "function" ? tone() : (tone ?? "approval");
+          };
+          const badgeToneClass = () => {
+            switch (resolvedBadgeTone()) {
+              case "done":
+                return "bg-status-done-bg text-status-done-fg";
+              case "neutral":
+                return "border border-border-subtle bg-surface-muted text-text-secondary";
+              default:
+                return "bg-status-approval-bg text-status-approval-fg";
+            }
+          };
           return (
             <TabsTab
               value={item().value}
@@ -91,10 +111,26 @@ export function TabsNavList<T extends string>(props: TabsNavListProps<T>) {
               <span class={isVertical() ? "min-w-0 flex-1 truncate" : undefined}>
                 {item().label}
               </span>
-              <Show when={(resolvedBadgeCount() ?? 0) > 0}>
-                <span class="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-status-approval-bg px-1.5 text-[11px] font-semibold tabular-nums text-status-approval-fg">
-                  {resolvedBadgeCount()}
-                </span>
+              <Show
+                when={resolvedBadgeText()}
+                fallback={
+                  <Show when={(resolvedBadgeCount() ?? 0) > 0}>
+                    <span class="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-status-approval-bg px-1.5 text-[11px] font-semibold tabular-nums text-status-approval-fg">
+                      {resolvedBadgeCount()}
+                    </span>
+                  </Show>
+                }
+              >
+                {(text) => (
+                  <span
+                    class={combineClass(
+                      "inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold tabular-nums",
+                      badgeToneClass()
+                    )}
+                  >
+                    {text()}
+                  </span>
+                )}
               </Show>
             </TabsTab>
           );

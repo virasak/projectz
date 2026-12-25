@@ -38,6 +38,7 @@ import {
   PlugZap as PlugZapNode,
   Plus as PlusNode,
   RefreshCw as RefreshCwNode,
+  Rocket as RocketNode,
   Search as SearchNode,
   Settings as SettingsNode,
   ShieldAlert as ShieldAlertNode,
@@ -138,6 +139,7 @@ export const Play = createLucideIcon(PlayNode);
 export const PlugZap = createLucideIcon(PlugZapNode);
 export const Plus = createLucideIcon(PlusNode);
 export const RefreshCw = createLucideIcon(RefreshCwNode);
+export const Rocket = createLucideIcon(RocketNode);
 export const Search = createLucideIcon(SearchNode);
 export const Settings = createLucideIcon(SettingsNode);
 export const Shield = createLucideIcon(ShieldNode);
