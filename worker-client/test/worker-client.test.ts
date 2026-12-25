@@ -3429,11 +3429,87 @@ describe("worker log formatting, redaction, forwarding, and lifecycle streaming"
       ],
       ["agent_stdout", "Bearer auth token", "Bearer auth token"],
       ["agent_stderr", "Bearer <token>", "Bearer <token>"],
+      // Quoted Authorization credentials
+      ["agent_stdout", 'Authorization: Bearer "mysecret123"', 'Authorization: Bearer "[REDACTED]"'],
+      ["agent_stderr", "Authorization: Bearer 'mysecret123'", "Authorization: Bearer '[REDACTED]'"],
+      ["agent_stdout", 'Authorization: Basic "dXNlcjpwYXNz"', 'Authorization: Basic "[REDACTED]"'],
+      ["agent_stderr", "authorization: token 'abc123'", "authorization: token '[REDACTED]'"],
+      [
+        "agent_stdout",
+        'Authorization: Bearer \\"mysecret123\\"',
+        'Authorization: Bearer \\"[REDACTED]\\"',
+      ],
+      ["agent_stderr", 'Authorization: Bearer "[REDACTED]"', 'Authorization: Bearer "[REDACTED]"'],
+      ["agent_stdout", 'Bearer "mysecret123"', 'Bearer "[REDACTED]"'],
+      ["agent_stderr", "Bearer 'mysecret123'", "Bearer '[REDACTED]'"],
+      // Idempotency with trailing punctuation and bracket boundaries
+      ["agent_stdout", "Cookie: [REDACTED]; Path=/", "Cookie: [REDACTED]; Path=/"],
+      ["agent_stderr", "token=[REDACTED].", "token=[REDACTED]."],
+      ["agent_stdout", "api_key=[REDACTED]!", "api_key=[REDACTED]!"],
+      ["agent_stderr", "Authorization: Bearer [REDACTED].", "Authorization: Bearer [REDACTED]."],
+      ["agent_stdout", "password=abc]def", "password=[REDACTED]"],
+      ["agent_stderr", "password=abc]def next=ok", "password=[REDACTED] next=ok"],
+      ["agent_stdout", "password=abc]", "password=[REDACTED]"],
+      ["agent_stderr", "[password=abc]", "[password=[REDACTED]]"],
+      ["agent_stdout", "[password=abc] token=def]ghi", "[password=[REDACTED]] token=[REDACTED]"],
+      ["agent_stderr", "token=[REDACTED]suffix", "token=[REDACTED]"],
+      ["agent_stdout", "token=[REDACTED].secret", "token=[REDACTED]"],
+      // Comma-folded Set-Cookie and multi-parameter Authorization: Digest headers
+      ["agent_stdout", "Set-Cookie: sid=xyz123, csrf=abc456", "Set-Cookie: [REDACTED]"],
+      ["agent_stderr", "Set-Cookie: [REDACTED], csrf=abc456", "Set-Cookie: [REDACTED]"],
+      [
+        "agent_stdout",
+        'Authorization: Digest username="Mufasa", realm="testrealm@host.com", response="6629fae49393a05397450978507c4ef1"',
+        "Authorization: Digest [REDACTED]",
+      ],
+      [
+        "agent_stderr",
+        'Authorization: Digest [REDACTED], response="6629fae49393a05397450978507c4ef1"',
+        "Authorization: Digest [REDACTED]",
+      ],
+      [
+        "agent_stdout",
+        '{"err":"Authorization: Digest username=\\"Mufasa\\", response=\\"6629fae4\\""}',
+        '{"err":"Authorization: Digest [REDACTED]"}',
+      ],
+      // Empty end-of-line assignments must not cross newlines
+      ["agent_stdout", "token=\nnext_line_value", "token=\nnext_line_value"],
+      [
+        "agent_stderr",
+        "private_key:\n  -----BEGIN PRIVATE KEY-----\n  MIIEvgIBADAN",
+        "private_key:\n  -----BEGIN PRIVATE KEY-----\n  MIIEvgIBADAN",
+      ],
+      // Escaped JSON secret pairs
+      ["agent_stdout", '{\\"apiKey\\":\\"sk-escaped-123\\"}', '{\\"apiKey\\":\\"[REDACTED]\\"}'],
+      [
+        "agent_stderr",
+        '{"payload":"{\\"api_key\\": \\"sk-inner-456\\", \\"ok\\": true}"}',
+        '{"payload":"{\\"api_key\\": \\"[REDACTED]\\", \\"ok\\": true}"}',
+      ],
+      [
+        "agent_stdout",
+        '{\\"apiKey\\":\\"sk-with\\\\\\"quote\\"}',
+        '{\\"apiKey\\":\\"[REDACTED]\\"}',
+      ],
+      [
+        "agent_stderr",
+        '{\\"Authorization\\":\\"Bearer eyJ.a.b\\"}',
+        '{\\"Authorization\\":\\"[REDACTED]\\"}',
+      ],
+      [
+        "agent_stdout",
+        '{\\"apiKey\\":\\"sk-trailing\\\\\\\\\\"}',
+        '{\\"apiKey\\":\\"[REDACTED]\\"}',
+      ],
+      ["agent_stdout", '{\\"token\\":\\"[REDACTED]\\"}', '{\\"token\\":\\"[REDACTED]\\"}'],
+      ["agent_stderr", '{"err":"bad token=abc\\"}"}', '{"err":"bad token=[REDACTED]\\"}"}'],
     ];
 
     for (const [event, input, expected] of cases) {
       const entry = formatWorkerLogEntry("info", event, { line: input });
       expect(entry.message, `${event}: ${input}`).toBe(expected);
+      const secondPass = formatWorkerLogEntry("info", event, { line: entry.message });
+      expect(secondPass.message, `idempotent ${event}: ${entry.message}`).toBe(expected);
     }
 
     const daemonEntry = formatWorkerLogEntry("error", "worker_agent_exited", {
