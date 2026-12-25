@@ -6,7 +6,7 @@ import { clearCfAccessJwksCache } from "../src/auth/cf-access";
 import { VcsProviderMetadataSchema } from "../src/domain/schemas";
 import { generateUlid } from "../src/domain/ulid";
 import { buildWorkItemPermalink } from "../src/lib/urls";
-import { applyTestMigrations, parseJsonResponse, seedActor } from "./helpers";
+import { applyTestMigrations, parseJsonResponse, seedActor, seedProject } from "./helpers";
 
 function base64UrlEncode(data: Uint8Array): string {
   let binary = "";
@@ -1748,5 +1748,139 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
       );
       expect(badInferredRes.status).toBe(400);
     }
+  });
+
+  it("prevents non-human actors from spoofing role message fromRole while preserving human overrides", async () => {
+    const project = await seedProject({ key: "BUS", name: "Role Bus Auth Test" });
+    const messageResponseSchema = z.object({
+      message: z.object({ id: z.string(), fromRole: z.string(), toRole: z.string() }),
+    });
+    const errorResponseSchema = z.object({
+      error: z.object({ code: z.string(), message: z.string() }),
+    });
+
+    const nonHumanRoles = ["builder_agent", "triage_agent", "system"] as const;
+    for (const role of nonHumanRoles) {
+      const { token } = await seedActor({
+        id: `bus-${role}`,
+        displayName: `Bus ${role}`,
+        role,
+        scopes: ["tasks:write"],
+      });
+
+      for (const spoofed of ["human", "pm", "reviewer_agent"]) {
+        const spoofRes = await SELF.fetch(
+          `https://example.com/api/v1/projects/${project.id}/role-messages`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${token}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              fromRole: spoofed,
+              toRole: "tl-backend",
+              subject: "Spoof attempt",
+              body: "Trying to impersonate another role",
+            }),
+          }
+        );
+        expect(spoofRes.status).toBe(403);
+        const err = await parseJsonResponse(spoofRes, errorResponseSchema);
+        expect(err.error.code).toBe("FORBIDDEN");
+      }
+
+      const omittedRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/role-messages`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            toRole: "tl-backend",
+            subject: "Default sender",
+            body: "No explicit fromRole",
+          }),
+        }
+      );
+      expect(omittedRes.status).toBe(201);
+      const omittedBody = await parseJsonResponse(omittedRes, messageResponseSchema);
+      expect(omittedBody.message.fromRole).toBe(role);
+
+      const selfRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/role-messages`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            fromRole: role,
+            toRole: "tl-backend",
+            subject: "Self sender",
+            body: "Explicit matching fromRole",
+          }),
+        }
+      );
+      expect(selfRes.status).toBe(201);
+      const selfBody = await parseJsonResponse(selfRes, messageResponseSchema);
+      expect(selfBody.message.fromRole).toBe(role);
+    }
+
+    const human = await seedActor({
+      id: "bus-human",
+      displayName: "Bus Human",
+      role: "human",
+      scopes: ["tasks:write"],
+    });
+    const humanDefaultRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/role-messages`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${human.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          toRole: "tl-backend",
+          subject: "Human default",
+          body: "No explicit fromRole",
+        }),
+      }
+    );
+    expect(humanDefaultRes.status).toBe(201);
+    const humanDefaultBody = await parseJsonResponse(humanDefaultRes, messageResponseSchema);
+    expect(humanDefaultBody.message.fromRole).toBe("human");
+
+    const humanOverrideRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/role-messages`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${human.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          fromRole: "pm",
+          toRole: "tl-backend",
+          subject: "Human override",
+          body: "Sending as pm",
+        }),
+      }
+    );
+    expect(humanOverrideRes.status).toBe(201);
+    const humanOverrideBody = await parseJsonResponse(humanOverrideRes, messageResponseSchema);
+    expect(humanOverrideBody.message.fromRole).toBe("pm");
+
+    const rows = await env.DB.prepare(
+      "SELECT from_role, subject FROM role_messages WHERE project_id = ?"
+    )
+      .bind(project.id)
+      .all<{ from_role: string; subject: string }>();
+    expect(rows.results).toHaveLength(nonHumanRoles.length * 2 + 2);
+    expect(rows.results.some((r) => r.subject === "Spoof attempt")).toBe(false);
   });
 });

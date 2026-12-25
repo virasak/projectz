@@ -651,7 +651,8 @@ export function createApp(): Hono<AppBindings> {
     const input = await parseJsonBody(c.req.raw, SendRoleMessageInputSchema);
     const message = await sendRoleMessage(c.env.DB, c.env, {
       projectId,
-      fromRole: input.fromRole ?? actor.role,
+      actor,
+      fromRole: input.fromRole,
       toRole: input.toRole,
       lane: input.lane ?? null,
       workItemId: input.workItemId ?? null,

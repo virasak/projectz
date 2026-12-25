@@ -102,3 +102,21 @@ export const ROLE_DEFAULT_SCOPES: Record<ActorRole, readonly ActorScope[]> = {
     "artifacts:read",
   ],
 };
+
+export function resolveRoleMessageFromRole(
+  actor: { role: ActorRole },
+  requestedFromRole?: string | null
+): { ok: true; fromRole: string } | { ok: false; code: "FORBIDDEN"; message: string } {
+  const normalized = requestedFromRole?.trim();
+  if (actor.role === "human") {
+    return { ok: true, fromRole: normalized || actor.role };
+  }
+  if (normalized && normalized !== actor.role) {
+    return {
+      ok: false,
+      code: "FORBIDDEN",
+      message: `Actor role '${actor.role}' cannot send role messages as '${normalized}'`,
+    };
+  }
+  return { ok: true, fromRole: actor.role };
+}

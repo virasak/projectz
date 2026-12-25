@@ -634,7 +634,8 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
       executeMcpTool(actor, "tasks:write", async () => {
         const message = await sendRoleMessage(env.DB, env, {
           projectId: args.projectId,
-          fromRole: args.fromRole ?? actor.role,
+          actor,
+          fromRole: args.fromRole,
           toRole: args.toRole,
           lane: args.lane ?? null,
           workItemId: args.workItemId ?? null,
