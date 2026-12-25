@@ -48,6 +48,23 @@ import {
   pollLaneEvents,
   sendRoleMessage,
 } from "../services/coordination";
+import {
+  ApproveDeviceEnrollmentInputSchema,
+  DenyDeviceEnrollmentInputSchema,
+  DeviceAuthStartInputSchema,
+  DeviceAuthTokenInputSchema,
+  DeviceEnrollmentStatusSchema,
+} from "../domain/device-auth";
+import {
+  DeviceAuthProtocolError,
+  approveDeviceEnrollment,
+  attachActorKeyFingerprints,
+  denyDeviceEnrollment,
+  getDeviceEnrollmentByCodeOrId,
+  listDeviceEnrollments,
+  pollDeviceAuthToken,
+  startDeviceAuth,
+} from "../services/device-auth";
 import { seedDemoData } from "../services/dev-seed";
 import {
   addProjectRepository,
@@ -122,6 +139,19 @@ export function createApp(): Hono<AppBindings> {
   const app = new Hono<AppBindings>();
 
   app.onError((error, c) => {
+    if (error instanceof DeviceAuthProtocolError) {
+      c.header("Cache-Control", "no-store");
+      return c.json(
+        {
+          error: {
+            code: error.code,
+            message: error.detailMessage,
+          },
+        },
+        error.statusCode
+      );
+    }
+
     const domainError = parseDomainError(error);
     if (domainError) {
       return c.json(
@@ -201,8 +231,27 @@ export function createApp(): Hono<AppBindings> {
     });
   });
 
+  app.post("/api/v1/device-auth/start", async (c) => {
+    const input = await parseJsonBody(c.req.raw, DeviceAuthStartInputSchema);
+    const result = await startDeviceAuth(c.env.DB, c.env, input, c.req.url);
+    c.header("Cache-Control", "no-store");
+    return c.json(result, 201);
+  });
+
+  app.post("/api/v1/device-auth/token", async (c) => {
+    const input = await parseJsonBody(c.req.raw, DeviceAuthTokenInputSchema);
+    const result = await pollDeviceAuthToken(c.env.DB, c.env, input, c.req.url);
+    c.header("Cache-Control", "no-store");
+    return c.json(result, 200);
+  });
+
   app.use("/api/v1/*", async (c, next) => {
-    if (c.req.path === "/api/v1/health" || c.req.path === "/api/v1/config") {
+    if (
+      c.req.path === "/api/v1/health" ||
+      c.req.path === "/api/v1/config" ||
+      c.req.path === "/api/v1/device-auth/start" ||
+      c.req.path === "/api/v1/device-auth/token"
+    ) {
       await next();
       return;
     }
@@ -361,8 +410,65 @@ export function createApp(): Hono<AppBindings> {
     requireScope(c.get("actor"), "actors:read");
     const roleParam = c.req.query("role")?.trim();
     const role = roleParam ? ActorRoleSchema.parse(roleParam) : undefined;
-    const actors = await listActors(c.env.DB, role ? { role } : undefined);
+    const actors = await attachActorKeyFingerprints(
+      c.env.DB,
+      await listActors(c.env.DB, role ? { role } : undefined)
+    );
     return c.json({ actors });
+  });
+
+  app.get("/api/v1/device-auth/requests", async (c) => {
+    requireScope(c.get("actor"), "actors:read");
+    const statusParam = c.req.query("status")?.trim();
+    const status = statusParam
+      ? DeviceEnrollmentStatusSchema.parse(statusParam)
+      : undefined;
+    const enrollments = await listDeviceEnrollments(
+      c.env.DB,
+      status ? { status } : undefined
+    );
+    return c.json({ enrollments });
+  });
+
+  app.get("/api/v1/device-auth/requests/:code", async (c) => {
+    requireScope(c.get("actor"), "actors:read");
+    const enrollment = await getDeviceEnrollmentByCodeOrId(
+      c.env.DB,
+      c.req.param("code")
+    );
+    return c.json({ enrollment });
+  });
+
+  app.post("/api/v1/device-auth/requests/:code/approve", async (c) => {
+    const actingActor = c.get("actor");
+    requireScope(actingActor, "actors:write");
+    const input = await parseOptionalJsonBody(
+      c.req.raw,
+      ApproveDeviceEnrollmentInputSchema
+    );
+    const result = await approveDeviceEnrollment(
+      c.env.DB,
+      c.req.param("code"),
+      input,
+      actingActor
+    );
+    return c.json(result);
+  });
+
+  app.post("/api/v1/device-auth/requests/:code/deny", async (c) => {
+    const actingActor = c.get("actor");
+    requireScope(actingActor, "actors:write");
+    const input = await parseOptionalJsonBody(
+      c.req.raw,
+      DenyDeviceEnrollmentInputSchema
+    );
+    const result = await denyDeviceEnrollment(
+      c.env.DB,
+      c.req.param("code"),
+      input,
+      actingActor
+    );
+    return c.json(result);
   });
 
   app.post("/api/v1/actors", async (c) => {
