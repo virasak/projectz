@@ -810,6 +810,169 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
     await waitOnExecutionContext(ctx);
   });
 
+  it("strictly validates Cloudflare Access JWT iss claim against team domain origin", async () => {
+    const generated = await crypto.subtle.generateKey(
+      {
+        name: "RSASSA-PKCS1-v1_5",
+        modulusLength: 2048,
+        publicExponent: new Uint8Array([1, 0, 1]),
+        hash: "SHA-256",
+      },
+      true,
+      ["sign", "verify"]
+    );
+    if (!("publicKey" in generated) || !("privateKey" in generated)) {
+      throw new Error("Expected CryptoKeyPair");
+    }
+    const jwk = await crypto.subtle.exportKey("jwk", generated.publicKey);
+    const kid = "test-access-kid-iss";
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "https://test-team.cloudflareaccess.com/cdn-cgi/access/certs") {
+        return new Response(
+          JSON.stringify({
+            keys: [{ ...jwk, kid, alg: "RS256", use: "sig" }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      throw new Error(`Unexpected outbound fetch to ${url}`);
+    });
+
+    const app = createApp();
+    const ctx = createExecutionContext();
+    const baseExp = Math.floor(Date.now() / 1000) + 300;
+    const errorSchema = z.object({
+      error: z.object({
+        code: z.string(),
+        message: z.string(),
+      }),
+    });
+
+    const validCases: ReadonlyArray<{
+      label: string;
+      iss: string;
+      teamDomain: string;
+    }> = [
+      {
+        label: "exact origin",
+        iss: "https://test-team.cloudflareaccess.com",
+        teamDomain: "test-team.cloudflareaccess.com",
+      },
+      {
+        label: "trailing slash",
+        iss: "https://test-team.cloudflareaccess.com/",
+        teamDomain: "test-team.cloudflareaccess.com",
+      },
+      {
+        label: "case-insensitive hostname",
+        iss: "https://TEST-TEAM.CloudflareAccess.com/",
+        teamDomain: "test-team.cloudflareaccess.com",
+      },
+      {
+        label: "default HTTPS port",
+        iss: "https://test-team.cloudflareaccess.com:443",
+        teamDomain: "test-team.cloudflareaccess.com",
+      },
+      {
+        label: "mixed-case team domain",
+        iss: "https://test-team.cloudflareaccess.com",
+        teamDomain: "Test-Team.CloudflareAccess.com",
+      },
+    ];
+
+    for (const testCase of validCases) {
+      const jwt = await signTestJwt(
+        generated.privateKey,
+        { alg: "RS256", kid, typ: "JWT" },
+        {
+          aud: ["test-aud-123"],
+          iss: testCase.iss,
+          sub: "user-123",
+          email: "alice@example.com",
+          name: "Alice",
+          exp: baseExp,
+        }
+      );
+      const testEnv: Env = {
+        ...env,
+        DEV_BYPASS_AUTH: "false",
+        CF_ACCESS_TEAM_DOMAIN: testCase.teamDomain,
+        CF_ACCESS_AUD: "test-aud-123",
+      };
+      const res = await app.fetch(
+        new Request("https://example.com/api/v1/me", {
+          headers: { "Cf-Access-Jwt-Assertion": jwt },
+        }),
+        testEnv,
+        ctx
+      );
+      expect(res.status, testCase.label).toBe(200);
+    }
+
+    const invalidCases: ReadonlyArray<{
+      label: string;
+      iss?: unknown;
+    }> = [
+      { label: "missing iss" },
+      { label: "empty string", iss: "" },
+      { label: "whitespace only", iss: "   " },
+      { label: "leading whitespace", iss: " https://test-team.cloudflareaccess.com" },
+      { label: "trailing whitespace", iss: "https://test-team.cloudflareaccess.com " },
+      { label: "malformed URL", iss: "not-a-url" },
+      { label: "non-string iss", iss: 123 },
+      { label: "suffix-spoofed domain", iss: "https://test-team.cloudflareaccess.com.evil.com" },
+      { label: "subdomain-spoofed domain", iss: "https://evil.test-team.cloudflareaccess.com" },
+      { label: "wrong scheme", iss: "http://test-team.cloudflareaccess.com" },
+      { label: "userinfo with password", iss: "https://user:pass@test-team.cloudflareaccess.com" },
+      { label: "userinfo without password", iss: "https://user@test-team.cloudflareaccess.com" },
+      { label: "empty userinfo", iss: "https://@test-team.cloudflareaccess.com" },
+      { label: "non-default port", iss: "https://test-team.cloudflareaccess.com:8443" },
+      { label: "unexpected path", iss: "https://test-team.cloudflareaccess.com/evil" },
+      { label: "double slash path", iss: "https://test-team.cloudflareaccess.com//" },
+      { label: "query string", iss: "https://test-team.cloudflareaccess.com?foo=bar" },
+      { label: "hash fragment", iss: "https://test-team.cloudflareaccess.com#frag" },
+    ];
+
+    const testEnv: Env = {
+      ...env,
+      DEV_BYPASS_AUTH: "false",
+      CF_ACCESS_TEAM_DOMAIN: "test-team.cloudflareaccess.com",
+      CF_ACCESS_AUD: "test-aud-123",
+    };
+
+    for (const testCase of invalidCases) {
+      const payload: Record<string, unknown> = {
+        aud: ["test-aud-123"],
+        sub: "user-123",
+        email: "alice@example.com",
+        name: "Alice",
+        exp: baseExp,
+      };
+      if ("iss" in testCase) {
+        payload.iss = testCase.iss;
+      }
+      const jwt = await signTestJwt(
+        generated.privateKey,
+        { alg: "RS256", kid, typ: "JWT" },
+        payload
+      );
+      const res = await app.fetch(
+        new Request("https://example.com/api/v1/me", {
+          headers: { "Cf-Access-Jwt-Assertion": jwt },
+        }),
+        testEnv,
+        ctx
+      );
+      expect(res.status, testCase.label).toBe(401);
+      const body = await parseJsonResponse(res, errorSchema);
+      expect(body.error.code, testCase.label).toBe("UNAUTHORIZED");
+    }
+
+    await waitOnExecutionContext(ctx);
+  });
+
   it("seeds demo project idempotently when DEV_BYPASS_AUTH is true and returns rich detail", async () => {
     const configRes = await SELF.fetch("https://example.com/api/v1/config");
     expect(configRes.status).toBe(200);
