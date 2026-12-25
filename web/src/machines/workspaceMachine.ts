@@ -30,7 +30,7 @@ import {
 
 export type { SocketStatus };
 
-export type ActiveTab = "board" | "dag" | "inbox" | "telemetry" | "settings";
+export type ActiveTab = "get-started" | "board" | "dag" | "inbox" | "telemetry" | "settings";
 
 export interface WorkspaceBanner {
   tone: "info" | "success" | "error";
@@ -156,7 +156,8 @@ function readWorkspaceInput(input: unknown): WorkspaceMachineInput {
   }
   const initialTab =
     "initialTab" in input &&
-    (input.initialTab === "board" ||
+    (input.initialTab === "get-started" ||
+      input.initialTab === "board" ||
       input.initialTab === "dag" ||
       input.initialTab === "inbox" ||
       input.initialTab === "telemetry" ||
@@ -474,6 +475,7 @@ export const workspaceMachine = workspaceSetup.createMachine({
                     ...context.projects.filter((p) => p.id !== event.project.id),
                   ],
                   selectedProjectId: event.project.id,
+                  activeTab: "get-started" as const,
                   ...CLEARED_PROJECT_DATA_PATCH,
                   newProjectDialogOpen: false,
                   banner: {
