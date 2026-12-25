@@ -12,7 +12,7 @@ const JwtHeaderSchema = z.object({
 
 const AccessPayloadSchema = z.object({
   aud: z.union([z.string(), z.array(z.string())]),
-  iss: z.string().optional(),
+  iss: z.string().min(1),
   exp: z.number(),
   nbf: z.number().optional(),
   sub: z.string().optional(),
@@ -48,11 +48,34 @@ export interface VerifiedAccessClaims {
 }
 
 function normalizeTeamDomain(raw: string): string {
-  const trimmed = raw.trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  const trimmed = raw.trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "").toLowerCase();
   if (!trimmed || trimmed.includes("/")) {
     throw new DomainError("UNAUTHORIZED", "Invalid Cloudflare Access team domain");
   }
   return trimmed;
+}
+
+function assertValidIssuer(issuer: string, domain: string): void {
+  if (!issuer || issuer !== issuer.trim() || issuer.includes("@")) {
+    throw new DomainError("UNAUTHORIZED", "Cloudflare Access JWT issuer mismatch");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(issuer);
+  } catch {
+    throw new DomainError("UNAUTHORIZED", "Cloudflare Access JWT issuer mismatch");
+  }
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.origin !== `https://${domain}` ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.pathname !== "/" ||
+    parsed.search !== "" ||
+    parsed.hash !== ""
+  ) {
+    throw new DomainError("UNAUTHORIZED", "Cloudflare Access JWT issuer mismatch");
+  }
 }
 
 function decodeBase64UrlBytes(segment: string): Uint8Array {
@@ -190,9 +213,7 @@ export async function verifyCfAccessJwt(
     throw new DomainError("UNAUTHORIZED", "Cloudflare Access JWT audience mismatch");
   }
 
-  if (claims.iss !== undefined && !claims.iss.startsWith(`https://${domain}`)) {
-    throw new DomainError("UNAUTHORIZED", "Cloudflare Access JWT issuer mismatch");
-  }
+  assertValidIssuer(claims.iss, domain);
 
   const key = await getSigningKey(domain, headerParsed.data.kid);
   const signingInput = TEXT_ENCODER.encode(`${headerPart}.${payloadPart}`);
