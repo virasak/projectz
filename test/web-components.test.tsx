@@ -15,6 +15,7 @@ import {
   type ProjectRepositoryRecord,
   type ProjectTelemetry,
   type ProjectVcsSettings,
+  type ReviewVerdictSummary,
   type VcsProviderMetadata,
   type WorkerClientsResponse,
   type WorkerLogEntry,
@@ -37,6 +38,7 @@ import {
   TokenRevealDialog,
   type RevealedActorToken,
 } from "../web/src/components/TokenRevealDialog";
+import { VerdictSummaryPills } from "../web/src/components/VerdictSummaryPills";
 import { WorkerLogsPanel } from "../web/src/components/WorkerLogsPanel";
 import { WorkItemDialog } from "../web/src/components/WorkItemDialog";
 import { KANBAN_COLUMNS } from "../web/src/lib/boardDnd";
@@ -188,6 +190,24 @@ function makeWorkItemDetail(workItem: WorkItemRecord, project = makeProject()): 
     lastReviewedSha: null,
     openBlockers: [],
     permalink: `http://localhost/tickets/${workItem.itemKey}`,
+  };
+}
+
+function makeVerdictSummary(
+  overrides?: Partial<ReviewVerdictSummary>
+): ReviewVerdictSummary {
+  return {
+    id: "rv-1",
+    workItemId: "wi-1",
+    focus: "code",
+    verdict: "pass",
+    isAdvisory: false,
+    reviewedSha: "abc1234567890def",
+    actorId: "reviewer-code",
+    summary: "All checks green",
+    blockerCount: 0,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    ...overrides,
   };
 }
 
@@ -1094,6 +1114,7 @@ describe("BoardView", () => {
       project,
       countsByStatus: makeCountsByStatus({ ready: 1, leased: 1, done: 1 }),
       items,
+      verdictsByWorkItemId: {},
     };
 
     const writableHost = mountSolid(() => (
@@ -1161,6 +1182,7 @@ describe("BoardView", () => {
       project,
       countsByStatus: makeCountsByStatus({ ready: 1, in_review: 1, done: 1 }),
       items,
+      verdictsByWorkItemId: {},
     };
 
     const boardHost = mountSolid(() => (
@@ -1818,6 +1840,7 @@ describe("View state management", () => {
         makeWorkItem({ id: "wi-1", itemKey: "CORE-1", title: "Alpha auth flow", priority: 2 }),
         makeWorkItem({ id: "wi-2", itemKey: "CORE-2", title: "Beta metrics view", priority: 1 }),
       ],
+      verdictsByWorkItemId: {},
     };
 
     const host = mountSolid(() => (
@@ -1935,6 +1958,7 @@ describe("View state management", () => {
           costUsdUsed: 4.0,
         }),
       ],
+      verdictsByWorkItemId: {},
     };
 
     const host = mountSolid(() => (
@@ -2506,6 +2530,7 @@ function stubWorkspaceApi(options?: {
     project,
     items: [item],
     countsByStatus: makeCountsByStatus({ ready: 1 }),
+    verdictsByWorkItemId: {},
   };
 
   const dag: ProjectDag = {
@@ -2551,6 +2576,7 @@ function stubWorkspaceApi(options?: {
       id: `wi-q-${index + 1}`,
       itemKey: `CORE-Q${index + 1}`,
     })),
+    verdictsByWorkItemId: {},
   };
 
   const telemetry: ProjectTelemetry = {
@@ -3461,7 +3487,7 @@ describe("GetStartedView", () => {
         repositories={[repo]}
         vcsSettings={vcsSettings}
         workerClients={workers}
-        board={{ project, items: [], countsByStatus: makeCountsByStatus() }}
+        board={{ project, items: [], countsByStatus: makeCountsByStatus(), verdictsByWorkItemId: {} }}
         canWriteProjects={false}
         canWriteTasks={false}
         origin="https://pm.example.com"
@@ -3530,7 +3556,7 @@ describe("GetStartedView", () => {
         repositories={[repo]}
         vcsSettings={vcsSettings}
         workerClients={workers}
-        board={{ project, items: [], countsByStatus: makeCountsByStatus() }}
+        board={{ project, items: [], countsByStatus: makeCountsByStatus(), verdictsByWorkItemId: {} }}
         canWriteProjects={true}
         canWriteTasks={true}
         origin="https://pm.example.com"
@@ -3546,5 +3572,326 @@ describe("GetStartedView", () => {
     expect(newItemBtn).toBeDefined();
     newItemBtn?.click();
     expect(onOpenNewItem).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("VerdictSummaryPills", () => {
+  it("renders nothing when verdicts array is empty", () => {
+    const host = mountSolid(() => <VerdictSummaryPills verdicts={[]} />);
+    expect(host.children.length).toBe(0);
+  });
+
+  it("renders compact pills with tones, advisory marker, blocker pluralization, and accessible metadata", () => {
+    const verdicts: ReviewVerdictSummary[] = [
+      makeVerdictSummary({
+        id: "rv-1",
+        focus: "code",
+        verdict: "pass",
+        isAdvisory: false,
+        reviewedSha: "1111111abcdef",
+        actorId: "reviewer-code",
+        summary: "Clean implementation",
+        blockerCount: 0,
+      }),
+      makeVerdictSummary({
+        id: "rv-2",
+        focus: "security",
+        verdict: "block",
+        isAdvisory: false,
+        reviewedSha: "2222222abcdef",
+        actorId: "reviewer-sec",
+        summary: "Missing auth check",
+        blockerCount: 2,
+      }),
+      makeVerdictSummary({
+        id: "rv-3",
+        focus: "docs",
+        verdict: "error",
+        isAdvisory: true,
+        reviewedSha: "3333333abcdef",
+        actorId: "reviewer-docs",
+        summary: "Tool timeout",
+        blockerCount: 1,
+      }),
+    ];
+
+    const host = mountSolid(() => <VerdictSummaryPills verdicts={verdicts} mode="compact" />);
+
+    const passPill = host.querySelector('[data-focus="code"][data-verdict="pass"]');
+    expect(passPill).not.toBeNull();
+    expect(passPill?.getAttribute("data-advisory")).toBe("false");
+    expect(passPill?.className).toContain("bg-status-done-bg");
+    expect(passPill?.className).toContain("text-status-done-fg");
+    expect(passPill?.textContent).toContain("code: PASS");
+    expect(passPill?.textContent).not.toContain("advisory");
+    expect(passPill?.textContent).not.toContain("blocker");
+    expect(passPill?.getAttribute("title")).toContain("SHA 1111111");
+    expect(passPill?.getAttribute("title")).toContain("by reviewer-code");
+    expect(passPill?.getAttribute("title")).toContain("Clean implementation");
+    expect(passPill?.getAttribute("aria-label")).toBe(passPill?.getAttribute("title"));
+
+    const blockPill = host.querySelector('[data-focus="security"][data-verdict="block"]');
+    expect(blockPill).not.toBeNull();
+    expect(blockPill?.className).toContain("bg-status-quarantine-bg");
+    expect(blockPill?.className).toContain("text-status-quarantine-fg");
+    expect(blockPill?.textContent).toContain("security: BLOCK");
+    expect(blockPill?.textContent).toContain("2 blockers");
+    expect(blockPill?.getAttribute("title")).toContain("SHA 2222222");
+    expect(blockPill?.getAttribute("title")).toContain("by reviewer-sec");
+    expect(blockPill?.getAttribute("title")).toContain("Missing auth check");
+
+    const errorPill = host.querySelector('[data-focus="docs"][data-verdict="error"]');
+    expect(errorPill).not.toBeNull();
+    expect(errorPill?.getAttribute("data-advisory")).toBe("true");
+    expect(errorPill?.className).toContain("bg-status-approval-bg");
+    expect(errorPill?.className).toContain("text-status-approval-fg");
+    expect(errorPill?.textContent).toContain("docs: ERROR");
+    expect(errorPill?.textContent).toContain("advisory");
+    expect(errorPill?.textContent).toContain("1 blocker");
+    expect(errorPill?.getAttribute("title")).toContain("SHA 3333333");
+    expect(errorPill?.getAttribute("title")).toContain("by reviewer-docs");
+    expect(errorPill?.getAttribute("title")).toContain("Tool timeout");
+  });
+
+  it("renders detailed rows with short SHA, actorId, and XSS-escaped summary text", () => {
+    const xssPayload = "<script>alert(1)</script>";
+    const verdicts: ReviewVerdictSummary[] = [
+      makeVerdictSummary({
+        id: "rv-xss",
+        focus: "security",
+        verdict: "block",
+        isAdvisory: true,
+        reviewedSha: "deadbeef12345678",
+        actorId: "reviewer-sec",
+        summary: xssPayload,
+        blockerCount: 1,
+      }),
+    ];
+
+    const host = mountSolid(() => <VerdictSummaryPills verdicts={verdicts} mode="detailed" />);
+
+    expect(host.querySelector("script")).toBeNull();
+    expect(host.textContent).toContain("security: BLOCK");
+    expect(host.textContent).toContain("advisory");
+    expect(host.textContent).toContain("1 blocker");
+    expect(host.textContent).toContain("deadbee");
+    expect(host.textContent).not.toContain("deadbeef12345678");
+    expect(host.textContent).toContain("reviewer-sec");
+    expect(host.querySelector("p")?.textContent).toBe(xssPayload);
+  });
+});
+
+describe("Verdict visibility in InboxView and BoardView", () => {
+  it("InboxView renders latest reviewer verdicts immediately and empty notice when missing", () => {
+    const inbox: ProjectInbox = {
+      projectId: "proj-1",
+      trustBoundaryGlobs: [],
+      pendingGates: [
+        {
+          id: "gate-reviewed",
+          workItemId: "wi-1",
+          itemKey: "CORE-1",
+          workItemTitle: "Reviewed gate item",
+          gateType: "trust_boundary",
+          status: "pending",
+          reason: "Touched auth",
+          requestedBy: "builder-1",
+          decidedBy: null,
+          decisionNote: null,
+          decidedAt: null,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        },
+        {
+          id: "gate-empty",
+          workItemId: "wi-2",
+          itemKey: "CORE-2",
+          workItemTitle: "Unreviewed gate item",
+          gateType: "trust_boundary",
+          status: "pending",
+          reason: "Touched infra",
+          requestedBy: "builder-2",
+          decidedBy: null,
+          decisionNote: null,
+          decidedAt: null,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+      quarantinedItems: [
+        makeWorkItem({
+          id: "wi-3",
+          itemKey: "CORE-3",
+          title: "Reviewed quarantined item",
+          status: "quarantined",
+        }),
+        makeWorkItem({
+          id: "wi-4",
+          itemKey: "CORE-4",
+          title: "Unreviewed quarantined item",
+          status: "quarantined",
+        }),
+      ],
+      verdictsByWorkItemId: {
+        "wi-1": [
+          makeVerdictSummary({
+            id: "rv-1",
+            workItemId: "wi-1",
+            focus: "security",
+            verdict: "block",
+            isAdvisory: true,
+            reviewedSha: "abcdef1234567890",
+            actorId: "rev-sec",
+            summary: "Check CSRF token rotation",
+            blockerCount: 2,
+          }),
+        ],
+        "wi-3": [
+          makeVerdictSummary({
+            id: "rv-3",
+            workItemId: "wi-3",
+            focus: "code",
+            verdict: "error",
+            isAdvisory: false,
+            reviewedSha: "9876543210fedcba",
+            actorId: "rev-code",
+            summary: "Reviewer crashed on diff",
+            blockerCount: 1,
+          }),
+        ],
+      },
+    };
+
+    const host = mountSolid(() => (
+      <InboxView inbox={inbox} refreshNonce={-1} onSelectWorkItem={vi.fn()} onMutated={vi.fn()} />
+    ));
+
+    const gateCards = Array.from(host.querySelectorAll('article[data-kind="approval"]'));
+    expect(gateCards).toHaveLength(2);
+
+    const reviewedGate = gateCards[0] as HTMLElement;
+    const reviewedGateText = reviewedGate.textContent ?? "";
+    expect(reviewedGateText).toContain("Latest Reviewer Verdicts");
+    expect(reviewedGateText).toContain("security: BLOCK");
+    expect(reviewedGateText).toContain("advisory");
+    expect(reviewedGateText).toContain("2 blockers");
+    expect(reviewedGateText).toContain("abcdef1");
+    expect(reviewedGateText).toContain("Check CSRF token rotation");
+    expect(reviewedGateText.indexOf("Latest Reviewer Verdicts")).toBeLessThan(
+      reviewedGateText.indexOf("Approve Gate")
+    );
+
+    const unreviewedGate = gateCards[1] as HTMLElement;
+    expect(unreviewedGate.textContent).toContain("Latest Reviewer Verdicts");
+    expect(unreviewedGate.textContent).toContain("No reviewer verdicts recorded yet");
+
+    const quarantineCards = Array.from(host.querySelectorAll('article[data-kind="quarantine"]'));
+    expect(quarantineCards).toHaveLength(2);
+
+    const reviewedQuarantine = quarantineCards[0] as HTMLElement;
+    const reviewedQuarantineText = reviewedQuarantine.textContent ?? "";
+    expect(reviewedQuarantineText).toContain("Latest Reviewer Verdicts");
+    expect(reviewedQuarantineText).toContain("code: ERROR");
+    expect(reviewedQuarantineText).toContain("1 blocker");
+    expect(reviewedQuarantineText).toContain("9876543");
+    expect(reviewedQuarantineText).toContain("Reviewer crashed on diff");
+    expect(reviewedQuarantineText.indexOf("Latest Reviewer Verdicts")).toBeLessThan(
+      reviewedQuarantineText.indexOf("Reset Quarantine Budget")
+    );
+
+    const unreviewedQuarantine = quarantineCards[1] as HTMLElement;
+    expect(unreviewedQuarantine.textContent).toContain("Latest Reviewer Verdicts");
+    expect(unreviewedQuarantine.textContent).toContain("No reviewer verdicts recorded yet");
+  });
+
+  it("BoardView renders compact verdict pills only for reviewed items in Kanban and Verdicts column in List view", () => {
+    const project = makeProject();
+    const items: WorkItemRecord[] = [
+      makeWorkItem({ id: "wi-1", itemKey: "CORE-1", title: "Reviewed item", status: "in_review" }),
+      makeWorkItem({ id: "wi-2", itemKey: "CORE-2", title: "Unreviewed item", status: "ready" }),
+    ];
+    const board: ProjectBoard = {
+      project,
+      items,
+      countsByStatus: makeCountsByStatus({ in_review: 1, ready: 1 }),
+      verdictsByWorkItemId: {
+        "wi-1": [
+          makeVerdictSummary({
+            id: "rv-1",
+            workItemId: "wi-1",
+            focus: "code",
+            verdict: "pass",
+            reviewedSha: "1234567890abcdef",
+            actorId: "reviewer-code",
+            summary: "Looks good",
+            blockerCount: 0,
+          }),
+        ],
+      },
+    };
+
+    const kanbanHost = mountSolid(() => (
+      <BoardView
+        board={board}
+        viewMode="board"
+        onViewModeChange={vi.fn()}
+        canWriteTasks={true}
+        onSelectWorkItem={vi.fn()}
+        onOpenNewItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    const reviewedCard = kanbanHost.querySelector('[data-item-key="CORE-1"]');
+    expect(reviewedCard?.querySelector('[data-verdict="pass"]')?.textContent).toContain(
+      "code: PASS"
+    );
+    const unreviewedCard = kanbanHost.querySelector('[data-item-key="CORE-2"]');
+    expect(unreviewedCard?.querySelector("[data-verdict]")).toBeNull();
+
+    cleanupAll();
+    const listHost = mountSolid(() => (
+      <BoardView
+        board={board}
+        viewMode="list"
+        onViewModeChange={vi.fn()}
+        canWriteTasks={true}
+        onSelectWorkItem={vi.fn()}
+        onOpenNewItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    const headers = Array.from(listHost.querySelectorAll("thead th")).map((th) =>
+      (th.textContent ?? "").trim()
+    );
+    const typeIdx = headers.indexOf("Type");
+    const verdictsIdx = headers.indexOf("Verdicts");
+    const leaseIdx = headers.indexOf("Lease / Agent");
+    expect(verdictsIdx).toBe(typeIdx + 1);
+    expect(leaseIdx).toBe(verdictsIdx + 1);
+
+    const rows = Array.from(listHost.querySelectorAll("tbody tr"));
+    const reviewedRow = rows.find((tr) => tr.textContent?.includes("CORE-1"));
+    const reviewedCell = reviewedRow?.querySelector('td[data-label="Verdicts"]');
+    expect(reviewedCell?.querySelector('[data-verdict="pass"]')?.textContent).toContain(
+      "code: PASS"
+    );
+
+    const unreviewedRow = rows.find((tr) => tr.textContent?.includes("CORE-2"));
+    const unreviewedCell = unreviewedRow?.querySelector('td[data-label="Verdicts"]');
+    expect(unreviewedCell?.textContent?.trim()).toBe("—");
+
+    cleanupAll();
+    const emptyListHost = mountSolid(() => (
+      <BoardView
+        board={{ project, items: [], countsByStatus: makeCountsByStatus(), verdictsByWorkItemId: {} }}
+        viewMode="list"
+        onViewModeChange={vi.fn()}
+        canWriteTasks={true}
+        onSelectWorkItem={vi.fn()}
+        onOpenNewItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+    expect(emptyListHost.querySelector("tbody td")?.getAttribute("colspan")).toBe("9");
   });
 });

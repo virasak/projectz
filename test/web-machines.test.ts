@@ -242,7 +242,7 @@ function makeProjectData(project: ProjectRecord, items: WorkItemRecord[] = []): 
     updatedAt: null,
   };
   const countsByStatus = emptyStatusCounts({ ready: items.length });
-  const board: ProjectBoard = { project, items, countsByStatus };
+  const board: ProjectBoard = { project, items, countsByStatus, verdictsByWorkItemId: {} };
   const dag: ProjectDag = {
     projectId: project.id,
     nodes: items.map((item) => ({
@@ -261,6 +261,7 @@ function makeProjectData(project: ProjectRecord, items: WorkItemRecord[] = []): 
     trustBoundaryGlobs: project.trustBoundaryGlobs,
     pendingGates: [],
     quarantinedItems: [],
+    verdictsByWorkItemId: {},
   };
   const telemetry: ProjectTelemetry = {
     projectId: project.id,
@@ -2969,7 +2970,12 @@ describe("onboardingProgress", () => {
       repositories: [repo],
       vcsSettings: enabledVcs,
       workerClients: workers,
-      board: { project, items: [], countsByStatus: emptyStatusCounts() },
+      board: {
+        project,
+        items: [],
+        countsByStatus: emptyStatusCounts(),
+        verdictsByWorkItemId: {},
+      },
     });
     expect(four.completedCount).toBe(4);
     expect(four.workerStats).toEqual({
@@ -2986,7 +2992,12 @@ describe("onboardingProgress", () => {
       repositories: [repo],
       vcsSettings: enabledVcs,
       workerClients: workers,
-      board: { project, items: [makeWorkItem()], countsByStatus: emptyStatusCounts({ ready: 1 }) },
+      board: {
+        project,
+        items: [makeWorkItem()],
+        countsByStatus: emptyStatusCounts({ ready: 1 }),
+        verdictsByWorkItemId: {},
+      },
     });
     expect(five.completedCount).toBe(5);
     expect(five.badgeLabel).toBe("5/5");

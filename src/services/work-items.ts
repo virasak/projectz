@@ -13,11 +13,13 @@ import {
   DEFAULT_REVIEW_MAX_ERROR_RETRIES,
   DEFAULT_WORK_ITEM_BUDGET,
   ExternalWaitInfoSchema,
+  MAX_VERDICT_SUMMARY_LENGTH,
   ProjectRepositoryRowSchema,
   ProjectRowSchema,
   PullRequestLinkRowSchema,
   RepoIdentifierPartSchema,
   ReviewFindingRowSchema,
+  ReviewGateVerdictSchema,
   ReviewVerdictRowSchema,
   StringArraySchema,
   VcsProviderIdSchema,
@@ -46,6 +48,7 @@ import type {
   PullRequestLinkRecord,
   ReviewFinding,
   ReviewVerdictRecord,
+  ReviewVerdictSummary,
   RoleMessageRecord,
   UpdateActorInput,
   WorkItemBudget,
@@ -1692,6 +1695,146 @@ export async function buildTaskContext(
   return context;
 }
 
+const ReviewVerdictSummaryRowSchema = z.object({
+  id: z.string(),
+  work_item_id: z.string(),
+  actor_id: z.string(),
+  focus: z.string(),
+  is_advisory: z.number(),
+  verdict: ReviewGateVerdictSchema,
+  reviewed_sha: z.string(),
+  summary: z.string(),
+  created_at: z.string(),
+  blocker_count: z.number().int().nonnegative(),
+});
+
+function normalizeVerdictSummary(raw: string): string {
+  const normalized = raw.replace(/\s+/g, " ").trim();
+  if (normalized.length <= MAX_VERDICT_SUMMARY_LENGTH) {
+    return normalized;
+  }
+  return `${normalized.slice(0, MAX_VERDICT_SUMMARY_LENGTH - 1).trimEnd()}…`;
+}
+
+export async function getLatestVerdictsByProject(
+  db: D1Database,
+  projectId: string,
+  workItemIds?: readonly string[]
+): Promise<Record<string, ReviewVerdictSummary[]>> {
+  let chunks: Array<string[] | null>;
+  if (workItemIds !== undefined) {
+    const uniqueIds = Array.from(new Set(workItemIds));
+    if (uniqueIds.length === 0) {
+      return {};
+    }
+    chunks = chunkIds(uniqueIds);
+  } else {
+    chunks = [null];
+  }
+
+  const chunkResults = await Promise.all(
+    chunks.map(async (chunk) => {
+      const clauses = ["w.project_id = ?"];
+      const params: string[] = [projectId];
+      if (chunk !== null) {
+        const placeholders = chunk.map(() => "?").join(", ");
+        clauses.push(`rv.work_item_id IN (${placeholders})`);
+        params.push(...chunk);
+      }
+      const res = await db
+        .prepare(
+          `SELECT
+             rv.id,
+             rv.work_item_id,
+             rv.actor_id,
+             rv.focus,
+             rv.is_advisory,
+             rv.verdict,
+             rv.reviewed_sha,
+             rv.summary,
+             rv.created_at,
+             COUNT(rf.id) AS blocker_count
+           FROM review_verdicts rv
+           JOIN work_items w ON w.id = rv.work_item_id
+           LEFT JOIN review_findings rf
+             ON rf.verdict_id = rv.id
+             AND (rf.verdict = 'changes_requested' OR rf.severity IN ('error', 'critical'))
+           WHERE ${clauses.join(" AND ")}
+           GROUP BY
+             rv.id,
+             rv.work_item_id,
+             rv.actor_id,
+             rv.focus,
+             rv.is_advisory,
+             rv.verdict,
+             rv.reviewed_sha,
+             rv.summary,
+             rv.created_at
+           ORDER BY rv.created_at DESC, rv.id DESC`
+        )
+        .bind(...params)
+        .all();
+      return res.results.map((raw) => ReviewVerdictSummaryRowSchema.parse(raw));
+    })
+  );
+
+  const rows = chunkResults.flat();
+  if (chunks.length > 1) {
+    rows.sort((a, b) => {
+      if (a.created_at !== b.created_at) {
+        return a.created_at < b.created_at ? 1 : -1;
+      }
+      return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+    });
+  }
+
+  const seenFocusByItem = new Map<string, Set<string>>();
+  const grouped = new Map<string, ReviewVerdictSummary[]>();
+
+  for (const row of rows) {
+    let seenFocuses = seenFocusByItem.get(row.work_item_id);
+    if (!seenFocuses) {
+      seenFocuses = new Set<string>();
+      seenFocusByItem.set(row.work_item_id, seenFocuses);
+    }
+    if (seenFocuses.has(row.focus)) {
+      continue;
+    }
+    seenFocuses.add(row.focus);
+
+    const summary: ReviewVerdictSummary = {
+      id: row.id,
+      workItemId: row.work_item_id,
+      focus: row.focus,
+      verdict: row.verdict,
+      isAdvisory: row.is_advisory === 1,
+      reviewedSha: row.reviewed_sha,
+      actorId: row.actor_id,
+      summary: normalizeVerdictSummary(row.summary),
+      blockerCount: row.blocker_count,
+      createdAt: row.created_at,
+    };
+
+    let list = grouped.get(row.work_item_id);
+    if (!list) {
+      list = [];
+      grouped.set(row.work_item_id, list);
+    }
+    list.push(summary);
+  }
+
+  const result: Record<string, ReviewVerdictSummary[]> = {};
+  for (const [workItemId, summaries] of grouped) {
+    summaries.sort(
+      (a, b) =>
+        Number(a.isAdvisory) - Number(b.isAdvisory) || a.focus.localeCompare(b.focus)
+    );
+    result[workItemId] = summaries;
+  }
+
+  return result;
+}
+
 export async function getProjectBoard(
   db: D1Database,
   projectId: string
@@ -1700,9 +1843,13 @@ export async function getProjectBoard(
   items: WorkItemRecord[];
   columns: Record<WorkItemStatus, WorkItemRecord[]>;
   countsByStatus: Record<WorkItemStatus, number>;
+  verdictsByWorkItemId: Record<string, ReviewVerdictSummary[]>;
 }> {
-  const project = await getProjectById(db, projectId);
-  const items = await listWorkItems(db, projectId);
+  const [project, items, verdictsByWorkItemId] = await Promise.all([
+    getProjectById(db, projectId),
+    listWorkItems(db, projectId),
+    getLatestVerdictsByProject(db, projectId),
+  ]);
 
   const columns: Record<WorkItemStatus, WorkItemRecord[]> = {
     backlog: [],
@@ -1732,6 +1879,7 @@ export async function getProjectBoard(
     items,
     columns,
     countsByStatus,
+    verdictsByWorkItemId,
   };
 }
 
@@ -2039,6 +2187,7 @@ export async function getApprovalInbox(
   trustBoundaryGlobs: string[];
   pendingGates: Array<ApprovalGateRecord & { itemKey: string; workItemTitle: string }>;
   quarantinedItems: WorkItemRecord[];
+  verdictsByWorkItemId: Record<string, ReviewVerdictSummary[]>;
 }> {
   const project = await getProjectById(db, projectId);
 
@@ -2076,12 +2225,24 @@ export async function getApprovalInbox(
   });
 
   const quarantinedItems = quarantinedRes.results.map((raw) => mapWorkItemRow(raw));
+  const inboxItemIds = Array.from(
+    new Set([
+      ...pendingGates.map((gate) => gate.workItemId),
+      ...quarantinedItems.map((item) => item.id),
+    ])
+  );
+  const verdictsByWorkItemId = await getLatestVerdictsByProject(
+    db,
+    projectId,
+    inboxItemIds
+  );
 
   return {
     projectId,
     trustBoundaryGlobs: project.trustBoundaryGlobs,
     pendingGates,
     quarantinedItems,
+    verdictsByWorkItemId,
   };
 }
 
