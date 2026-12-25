@@ -2,7 +2,7 @@
 
 ## Session Setup
 
-- Skills declared in `package.json` and `skills-lock.json` (Cloudflare and `node_modules` skills) are gitignored under `.agents/skills/` and `.claude/skills/`.
+- Skills installed by `npm run prepare` (Cloudflare, `node_modules`, and `skills/projectz-*`) are gitignored under `.agents/skills/` and `.claude/skills/`.
 - On a fresh checkout or git worktree, ensure they exist before starting work: run `npm ci` if `node_modules/` is missing, or `npm run prepare` if `node_modules/` is already installed.
 - Harnesses that index skills only at session start may need a restart after syncing; until then, read the needed `.agents/skills/<name>/SKILL.md` directly.
 
