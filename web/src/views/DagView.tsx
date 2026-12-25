@@ -130,6 +130,10 @@ const DAG_ZOOM_OPTIONS: readonly SegmentedOption<DagFitMode>[] = [
 
 export function DagView(props: DagViewProps) {
   const tableCaptionId = createUniqueId();
+  const graphTitleId = createUniqueId();
+  const graphDescId = createUniqueId();
+  const arrowMarkerId = `dag-arrow-${createUniqueId()}`;
+  const criticalArrowMarkerId = `dag-arrow-critical-${createUniqueId()}`;
   const [fitMode, setFitMode] = createSignal<DagFitMode>(
     typeof window !== "undefined" && window.innerWidth < 640 ? "fit" : "actual"
   );
@@ -352,19 +356,21 @@ export function DagView(props: DagViewProps) {
         aria-label="Project dependency graph"
         class="overflow-x-auto rounded-xl border border-border-subtle bg-surface p-3 shadow-2xs"
       >
+        {/* biome-ignore lint/a11y/useSemanticElements: SVG graph requires role="group" to expose interactive node buttons */}
         <svg
           class={cx(
             "block font-sans",
             fitMode() === "fit" ? "h-auto w-full max-w-full" : "max-w-none"
           )}
-          role="img"
-          aria-label="Project dependency graph"
+          role="group"
+          aria-labelledby={graphTitleId}
+          aria-describedby={graphDescId}
           width={layout().width}
           height={layout().height}
           viewBox={`0 0 ${layout().width} ${layout().height}`}
         >
-          <title>Project dependency graph</title>
-          <desc>
+          <title id={graphTitleId}>Project dependency graph</title>
+          <desc id={graphDescId}>
             Layered topological directed acyclic graph showing {props.dag.nodes.length} work items,
             {props.dag.edges.length} blocking edges, status colors, unlock impact, and critical path{" "}
             {criticalKeys().join(" to ")}.
@@ -372,7 +378,7 @@ export function DagView(props: DagViewProps) {
 
           <defs>
             <marker
-              id="dag-arrow"
+              id={arrowMarkerId}
               viewBox="0 0 10 10"
               refX="9"
               refY="5"
@@ -383,7 +389,7 @@ export function DagView(props: DagViewProps) {
               <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--border-strong)" />
             </marker>
             <marker
-              id="dag-arrow-critical"
+              id={criticalArrowMarkerId}
               viewBox="0 0 10 10"
               refX="9"
               refY="5"
@@ -421,7 +427,9 @@ export function DagView(props: DagViewProps) {
                       stroke={c().isCriticalEdge ? "var(--accent)" : "var(--border-strong)"}
                       stroke-width={c().isCriticalEdge ? 2.75 : 1.75}
                       marker-end={
-                        c().isCriticalEdge ? "url(#dag-arrow-critical)" : "url(#dag-arrow)"
+                        c().isCriticalEdge
+                          ? `url(#${criticalArrowMarkerId})`
+                          : `url(#${arrowMarkerId})`
                       }
                     />
                   )}
@@ -437,7 +445,7 @@ export function DagView(props: DagViewProps) {
               return (
                 /* biome-ignore lint/a11y/useSemanticElements: SVG node group requires role="button" */
                 <g
-                  class="cursor-pointer focus:outline-none [&:hover_rect:first-child]:stroke-accent [&:focus-visible_rect:first-child]:stroke-accent"
+                  class="dag-node cursor-pointer focus:outline-none [&:hover_.dag-node-box]:stroke-accent [&:focus-visible_.dag-node-focus-halo]:opacity-100 [&:focus-visible_.dag-node-focus-ring]:opacity-100"
                   role="button"
                   tabindex={0}
                   aria-label={`${entry.node.itemKey}: ${entry.node.title}, ${statusText}, unlocks ${entry.unlocks} items`}
@@ -445,6 +453,32 @@ export function DagView(props: DagViewProps) {
                   onKeyDown={(e) => handleNodeKeyDown(e, entry.node.id)}
                   onKeyUp={(e) => handleNodeKeyUp(e, entry.node.id)}
                 >
+                  {/* biome-ignore lint/a11y/noAriaHiddenOnFocusable: decorative non-interactive SVG focus halo */}
+                  <rect
+                    class="dag-node-focus-halo pointer-events-none opacity-0"
+                    x={entry.x - 5}
+                    y={entry.y - 5}
+                    width={NODE_WIDTH + 10}
+                    height={NODE_HEIGHT + 10}
+                    rx={12}
+                    fill="none"
+                    stroke="var(--bg-surface)"
+                    stroke-width={6}
+                    aria-hidden="true"
+                  />
+                  {/* biome-ignore lint/a11y/noAriaHiddenOnFocusable: decorative non-interactive SVG focus ring */}
+                  <rect
+                    class="dag-node-focus-ring pointer-events-none opacity-0 forced-colors:stroke-[Highlight]"
+                    x={entry.x - 5}
+                    y={entry.y - 5}
+                    width={NODE_WIDTH + 10}
+                    height={NODE_HEIGHT + 10}
+                    rx={12}
+                    fill="none"
+                    stroke="var(--text-primary)"
+                    stroke-width={2.5}
+                    aria-hidden="true"
+                  />
                   <rect
                     class="dag-node-box"
                     x={entry.x}
