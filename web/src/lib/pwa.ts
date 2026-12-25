@@ -70,3 +70,145 @@ export function registerAppResumeSync(onResume: () => void, minHiddenMs = 5_000)
     document.removeEventListener("visibilitychange", handleVisibilityChange);
   });
 }
+
+export interface ServiceWorkerUpdateController {
+  applyUpdate: () => void;
+  dispose: () => void;
+}
+
+export interface RegisterServiceWorkerUpdatesOptions {
+  swUrl?: string;
+  enabled?: boolean;
+  serviceWorker?: Pick<
+    ServiceWorkerContainer,
+    "register" | "controller" | "addEventListener" | "removeEventListener"
+  >;
+  reload?: () => void;
+  onUpdateAvailable: (worker: ServiceWorker) => void;
+}
+
+const NOOP_CONTROLLER: ServiceWorkerUpdateController = {
+  applyUpdate: () => {},
+  dispose: () => {},
+};
+
+export function registerServiceWorkerUpdates(
+  options: RegisterServiceWorkerUpdatesOptions
+): ServiceWorkerUpdateController {
+  const enabled = options.enabled ?? true;
+  const serviceWorker =
+    options.serviceWorker ??
+    (typeof navigator !== "undefined" && "serviceWorker" in navigator
+      ? navigator.serviceWorker
+      : undefined);
+
+  if (!enabled || !serviceWorker) {
+    return NOOP_CONTROLLER;
+  }
+
+  const swUrl = options.swUrl ?? "/sw.js";
+  const reload =
+    options.reload ??
+    (() => {
+      if (typeof window !== "undefined") {
+        window.location.reload();
+      }
+    });
+
+  let waitingWorker: ServiceWorker | null = null;
+  let awaitingReload = false;
+  let hasReloaded = false;
+  let disposed = false;
+  let registration: ServiceWorkerRegistration | null = null;
+  let installingWorker: ServiceWorker | null = null;
+  let loadListener: (() => void) | null = null;
+
+  const handleControllerChange = () => {
+    if (!awaitingReload || hasReloaded || disposed) return;
+    hasReloaded = true;
+    reload();
+  };
+
+  const notifyWaiting = (worker: ServiceWorker) => {
+    if (disposed) return;
+    waitingWorker = worker;
+    options.onUpdateAvailable(worker);
+  };
+
+  const handleStateChange = () => {
+    if (disposed || !installingWorker) return;
+    if (installingWorker.state === "installed" && serviceWorker.controller) {
+      notifyWaiting(installingWorker);
+    }
+  };
+
+  const watchInstalling = (worker: ServiceWorker) => {
+    if (installingWorker) {
+      installingWorker.removeEventListener("statechange", handleStateChange);
+    }
+    installingWorker = worker;
+    installingWorker.addEventListener("statechange", handleStateChange);
+  };
+
+  const handleUpdateFound = () => {
+    if (disposed || !registration?.installing) return;
+    watchInstalling(registration.installing);
+  };
+
+  const startRegistration = () => {
+    if (disposed) return;
+    serviceWorker
+      .register(swUrl)
+      .then((reg) => {
+        if (disposed) return;
+        registration = reg;
+        if (reg.waiting && serviceWorker.controller) {
+          notifyWaiting(reg.waiting);
+        }
+        reg.addEventListener("updatefound", handleUpdateFound);
+      })
+      .catch(() => {});
+  };
+
+  serviceWorker.addEventListener("controllerchange", handleControllerChange);
+
+  if (
+    typeof document === "undefined" ||
+    typeof window === "undefined" ||
+    document.readyState === "complete"
+  ) {
+    startRegistration();
+  } else {
+    loadListener = () => {
+      loadListener = null;
+      startRegistration();
+    };
+    window.addEventListener("load", loadListener, { once: true });
+  }
+
+  return {
+    applyUpdate: () => {
+      if (disposed || !waitingWorker) return;
+      awaitingReload = true;
+      waitingWorker.postMessage({ type: "SKIP_WAITING" });
+    },
+    dispose: () => {
+      if (disposed) return;
+      disposed = true;
+      if (loadListener && typeof window !== "undefined") {
+        window.removeEventListener("load", loadListener);
+        loadListener = null;
+      }
+      serviceWorker.removeEventListener("controllerchange", handleControllerChange);
+      if (registration) {
+        registration.removeEventListener("updatefound", handleUpdateFound);
+        registration = null;
+      }
+      if (installingWorker) {
+        installingWorker.removeEventListener("statechange", handleStateChange);
+        installingWorker = null;
+      }
+      waitingWorker = null;
+    },
+  };
+}

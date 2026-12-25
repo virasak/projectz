@@ -178,11 +178,11 @@ function loadServiceWorker() {
 }
 
 describe("service worker manual bypass", () => {
-  it("uses agent-pm-shell-v3 cache on install", async () => {
+  it("uses agent-pm-shell-v4 cache on install", async () => {
     const sw = loadServiceWorker();
     await sw.dispatchInstall();
 
-    expect(sw.cachesOpen).toHaveBeenCalledWith("agent-pm-shell-v3");
+    expect(sw.cachesOpen).toHaveBeenCalledWith("agent-pm-shell-v4");
     expect(sw.cacheAddAll).toHaveBeenCalledTimes(1);
   });
 
