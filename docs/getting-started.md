@@ -12,7 +12,7 @@ For shared vocabulary and state-machine rules, see the [Glossary of terms](gloss
 
 ## Run locally in 5 minutes
 
-1. Install dependencies and copy the local environment template. The template sets `DEV_BYPASS_AUTH=true` so you can browse the UI and run dev seeds without Cloudflare Access.
+1. Install dependencies (which also runs `npm run prepare` to sync Cloudflare, `node_modules`, and local `skills/projectz-*` skills) and copy the local environment template. The template sets `DEV_BYPASS_AUTH=true` so you can browse the UI and run dev seeds without Cloudflare Access.
 
    ```bash
    npm install
@@ -50,15 +50,17 @@ For shared vocabulary and state-machine rules, see the [Glossary of terms](gloss
 
 ## Explore the human oversight UI
 
-Open `http://localhost:8787` in your browser to create projects with **+ New Project**, switch across the five workspace tabs, open full-page ticket permalinks, and manage role tokens on `/admin`.
+Open `http://localhost:8787` in your browser to create projects with **+ New Project**, navigate through the collapsible left project sidebar (or mobile bottom nav on portrait screens), switch across the five workspace tabs, open full-page ticket permalinks, manage role tokens on `/admin`, and approve worker devices on `/device`.
 
-- **Execution Board.** Supports both **Board** (six Kanban columns synchronized over `/ws/projects/:projectId`) and **List** (`/?project=<KEY>&tab=board&view=list`, sortable 8-column table for Key, Title, Status, Priority, Lane, Type, Lease / Agent, and Budget) display modes. Includes live search (`Filter by key, title, agent, lane, or label…`), lane filter, **Status filter** (`All statuses`, `Open only`, and all 12 lifecycle statuses with live counts), transition-driven card drag-and-drop backed by `getAllowedUpdateStatuses` (with per-status drop zones in grouped columns, active-lease locking, and confirmation for terminal moves), work-item inspection drawers with checkpoints and verification packets, **Open full page** links to `/tickets/:itemKey`, and the **+ New Work Item** dialog.
-- **Dependency DAG.** Visualizes upstream and downstream blocking edges, highlights the critical path, displays `Unlocks N` impact badges, and lets operators add or remove edges.
+- **Installable PWA & Responsive Shell.** Ships a web app manifest (`web/public/manifest.webmanifest` with shortcuts for Board, Approval Inbox, and Telemetry), icons, and service worker (`web/public/sw.js`, cache `agent-pm-shell-v2` with offline 503 fallback and `SKIP_WAITING` support). Desktop uses a collapsible left `ProjectSidebar` whose footer houses account identity, connected-worker badge, **Admin**, and theme controls; mobile viewports add `MobileBottomNav`, swipe-to-dismiss sidebar drawer, an offline banner, bottom-sheet dialogs, and foreground `RESUME_SYNC` reconnect recovery.
+- **Execution Board.** Supports both **Board** (seven Kanban columns in a single full-width row on desktop, scroll-snap with a Column Jump Strip on mobile, synchronized over `/ws/projects/:projectId`) and **List** (`/?project=<KEY>&tab=board&view=list`, sortable 8-column table for Key, Title, Status, Priority, Lane, Type, Lease / Agent, and Budget) display modes. Includes live search (`Filter by key, title, agent, lane, or label…`), lane filter, **Status filter** (`All statuses`, `Open only`, and all 13 lifecycle statuses including `specifying` with live counts), transition-driven card drag-and-drop backed by `getWorkItemCapabilities` and `getAllowedUpdateStatuses` (guarding `specifying -> ready` on non-empty `specMarkdown` and `acceptanceCriteria`, ignoring touch pointers during pointer drag, active-lease locking, and confirmation for terminal moves), work-item inspection drawers with a state-machine-driven **Move Status** control, checkpoints, and verification packets, **Open full page** links to `/tickets/:itemKey`, and the **+ New Work Item** dialog.
+- **Dependency DAG.** Visualizes upstream and downstream blocking edges with Fit/100% zoom controls, highlights the critical path, displays `Unlocks N` impact badges, and lets operators add or remove edges.
 - **Approval Inbox.** Lists pending `trust_boundary`, `budget_override`, `production_action`, and `pr_merge` gates alongside `quarantined` items waiting for a human budget reset.
-- **Telemetry & Budget.** Tracks per-project and per-actor turn consumption, USD spend against each item's `WorkItemBudget` limits, and live **Connected Worker Clients** (linked from the header's connected-worker badge).
+- **Telemetry & Budget.** Tracks per-project and per-actor turn consumption, USD spend against each item's `WorkItemBudget` limits, live **Connected Worker Clients** (linked from the sidebar footer's connected-worker badge), and the streaming **Worker Logs** panel (`WorkerLogsPanel`) with worker, category (`All activity`, `Important Events`, `Agent Output`, `Daemon Logs`), and level filters.
 - **Settings.** Configures the project's VCS integration (select `none`, `github`, `gitlab`, `gitea`, or `forgejo`, generate or set the webhook secret, configure GitHub App/PAT or GitLab/Gitea/Forgejo API token credentials, and run **Test Connection**) and manages connected repositories (`provider`, `owner`, `repo`, `defaultBranch`, `installationId`, `autoMergeEnabled`).
 - **Full-Detail Ticket Page (`/tickets/:itemKey`).** Permanent link view with inline **Edit Content** (title, specification, acceptance criteria), **Copy Link**, XState **Statechart Inspector**, grouped review verdicts and findings, R2 media pairs, and checkpoint timeline.
-- **Admin — Role Token Management (`/admin`).** Global header view (`/admin` or `/admin/tokens`, requiring `actors:read` to inspect and `actors:write` to mutate) displaying five **Control-Plane Roles** overview cards, role/status/text filters, **New Role Token** (`ActorTokenDialog`), one-time token reveal (`TokenRevealDialog`) retaining only `tokenPrefix`, two-step **Rotate** and **Revoke** actions, and **Activate / Deactivate** toggles with self-lockout protection.
+- **Admin — Role Token Management (`/admin`).** Global view (`/admin` or `/admin/tokens`, requiring `actors:read` to inspect and `actors:write` to mutate) displaying five **Control-Plane Roles** overview cards, pending device-enrollment badges linking to `/device`, role/status/text filters, **New Role Token** (`ActorTokenDialog`), one-time token reveal (`TokenRevealDialog`) retaining only `tokenPrefix`, two-step **Rotate** and **Revoke** actions, and **Activate / Deactivate** toggles with self-lockout protection.
+- **Device Authorization Approval (`/device`).** Approves or denies pending RFC 8628 + Ed25519 worker enrollment requests opened from a terminal QR code or `/device?code=XXXX-XXXX` link (`/setup/worker` also routes here). Displays device metadata, hostname, requested role/project/lane/runtime, and Ed25519 public key fingerprint before minting a scoped actor token.
 
 ## Create a project, repository, and work item
 
@@ -263,7 +265,16 @@ Instead of polling `/mcp` manually, you can run the standalone builder and revie
 
    Pass `--version <vX.Y.Z>`, `--harness <antigravity|claude|codex|all|none>`, `--bin-dir <dir>`, `--install-dir <dir>`, or `--uninstall` after `bash -s --` to customize installation.
 
-2. Inside an onboarded repository (`.projectz.json`, `.agent/projectz.json`, or `.agent/orchestrate.md` paired with `~/.config/projectz/<slug>-tokens.json` or `~/.config/projectz/config.json`), start both daemons without connection flags:
+2. Pair the machine with an Ed25519 device keypair and approve it in `/device` (or skip directly to step 3 if you already have tokens configured by `projectz-onboard`):
+
+   ```bash
+   projectz-worker setup --url https://projectz.virasak.com --project CORE
+   projectz-reviewer setup --url https://projectz.virasak.com --project CORE
+   ```
+
+   Pass `--no-qr`, `--no-wait` (resume later with `--resume`), `--connect`, `--new-key`, or `--expires-in <seconds>` as needed.
+
+3. Inside an onboarded repository (`.projectz.json`, `.agent/projectz.json`, or `.agent/orchestrate.md` paired with `~/.config/projectz/<slug>-tokens.json` or `~/.config/projectz/config.json`), start both daemons without connection flags:
 
    ```bash
    # Auto-resolves URL, project, and builder_agent / reviewer_agent tokens
@@ -291,7 +302,7 @@ Instead of polling `/mcp` manually, you can run the standalone builder and revie
 
    > **Contributor fallback (local repo checkout):** Run `npm run build:worker`, then launch via `npm run worker` and `npm run reviewer` (with zero arguments inside an onboarded repo, or `-- ...` to pass flags).
 
-3. Use `--advisory` on a reviewer daemon for non-blocking checks (such as `security` or `docs` advisory runs), `--dry-run` to preview eligible items without claiming leases, `--once` to execute a single task and exit, and `--version` to print the installed release version. Live builder and reviewer status appears in the workspace header badge and **Telemetry** tab.
+4. Use `--advisory` on a reviewer daemon for non-blocking checks (such as `security` or `docs` advisory runs), `--dry-run` to preview eligible items without claiming leases, `--once` to execute a single task and exit, and `--version` to print the installed release version. Live builder and reviewer status and streamed logs (`worker_logs` over WebSocket, queried via `GET /api/v1/projects/:projectId/worker-logs` or `list_worker_logs`) appear in the sidebar footer badge and **Telemetry** tab.
 
 ## Install portable skills
 

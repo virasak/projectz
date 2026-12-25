@@ -9,18 +9,18 @@ This system replaces GitHub Issues and GitHub Projects as the system of record f
 | Component | Cloudflare primitive | Files | Responsibility |
 | :--- | :--- | :--- | :--- |
 | API, MCP, and SPA gateway | Workers + Static Assets | `src/index.ts`, `src/api/routes.ts` | Serves `/api/v1/*`, Streamable HTTP `/mcp`, `/webhooks/projects/:projectId/:provider`, `/ws/projects/:projectId`, `/ws/projects/:projectId/worker`, and `web/dist` |
-| Lease and DAG coordinator | SQLite Durable Object (`ProjectCoordinatorDO`) | `src/do/ProjectCoordinatorDO.ts` | One DO instance per `projectId` for atomic task claims, monotonic fencing tokens, cycle detection, alarm-based lease expiry, budget quarantine, `worker_clients`, `review_leases`, and hibernatable WebSockets |
-| Relational database | Cloudflare D1 (`DB`) | `migrations/`, `src/services/work-items.ts`, `src/vcs/settings.ts` | Stores projects, repositories, encrypted per-project VCS settings, work items, dependencies, checkpoints, PR links, review findings, approval gates, webhook delivery IDs, and actors |
+| Lease and DAG coordinator | SQLite Durable Object (`ProjectCoordinatorDO`) | `src/do/ProjectCoordinatorDO.ts` | One DO instance per `projectId` for atomic task claims, monotonic fencing tokens, cycle detection, alarm-based lease expiry, budget quarantine, `worker_clients`, `worker_logs`, `review_leases`, and hibernatable WebSockets |
+| Relational database | Cloudflare D1 (`DB`) | `migrations/`, `src/services/work-items.ts`, `src/services/device-auth.ts`, `src/vcs/settings.ts` | Stores projects, repositories, encrypted per-project VCS settings, work items, dependencies, checkpoints, PR links, review findings, approval gates, webhook delivery IDs, actors (with Ed25519 public key fingerprints), and `worker_device_enrollments` |
 | Artifact store | Cloudflare R2 (`ARTIFACTS_BUCKET`) | `src/services/artifacts.ts` | Stores immutable `VerificationPacket` and execution log blobs under `artifacts/<workItemId>/<prefix>-<ulid>.json` and streams reads through `GET /api/v1/artifacts/*` |
 | Async webhook pipeline | Queues (`VCS_EVENTS_QUEUE`) + Workflows (`PrReconciliationWorkflow`) | `src/vcs/webhook.ts`, `src/vcs/providers/` (`github`, `gitlab`, `gitea`), `src/workflows/PrReconciliationWorkflow.ts`, `src/workflows/reconcile.ts` | Verifies per-project webhook signatures, deduplicates `(project_id, provider, delivery_id)`, and reconciles PR/MR, review, and CI check events |
-| Human-on-the-loop UI | Solid 2 + Vite SPA | `web/src/` | Execution Board (Kanban & List views, status/lane filters, transition-driven drag-and-drop), UI Project Creation (`+ New Project`), Dependency DAG view, Approval Inbox, Telemetry & Budget dashboard (with Connected Workers), Project Settings (VCS & repositories), Full-Detail Ticket Page (`/tickets/:idOrKey`), and Global Admin Role Token Management (`/admin`) |
-| Builder & reviewer daemons | Node CLI (`worker-client/`) | `worker-client/src/`, `src/domain/worker-protocol.ts` | Connects over `/ws/projects/:projectId/worker`, claims task or review leases, prepares isolated worktrees, and spawns `agy`, `claude`, `codex`, or `custom` agents |
+| Human-on-the-loop UI | Solid 2 + Vite SPA | `web/src/` | Collapsible left sidebar with footer controls, mobile bottom nav & installable PWA (`web/public/manifest.webmanifest`, `sw.js`), Execution Board (7 Kanban columns & List view, status/lane filters, state-machine-driven drag-and-drop), UI Project Creation (`+ New Project`), Dependency DAG view, Approval Inbox, Telemetry & Budget dashboard (with Connected Workers & live Worker Logs), Project Settings (VCS & repositories), Full-Detail Ticket Page (`/tickets/:idOrKey`), Global Admin Role Token Management (`/admin`), and RFC 8628 device approval (`/device`) |
+| Builder & reviewer daemons | Node CLI (`worker-client/`) | `worker-client/src/`, `src/domain/worker-protocol.ts`, `src/domain/device-auth.ts` | Pairs via Ed25519 device authorization + QR approval (`setup`), connects over `/ws/projects/:projectId/worker`, streams logs and lifecycle events (`worker_logs`), claims task or review leases, prepares isolated worktrees, and spawns `agy`, `claude`, `codex`, or `custom` agents |
 
 ## Local development
 
 Prerequisites are Node.js 24 or newer and `npm`.
 
-1. Install dependencies and copy the local environment template.
+1. Install dependencies (which also runs `npm run prepare` to sync Cloudflare, `node_modules`, and local `skills/projectz-*` skills) and copy the local environment template.
 
    ```bash
    npm install
@@ -173,6 +173,17 @@ Role-scoped actor tokens are selected from the resolved `<slug>-tokens.json` fil
 
 **Security rule:** Never place credentials in repository config files. Plaintext `token` keys in `.projectz.json` or `.agent/projectz.json` (top-level, `worker.token`, or `reviewer.token`) are rejected with an error. Store tokens in `~/.config/projectz/<slug>-tokens.json` or `~/.config/projectz/config.json`.
 
+### Device authorization (`setup`)
+
+`projectz-worker setup` and `projectz-reviewer setup` implement RFC 8628-style device authorization paired with an Ed25519 proof-of-possession keypair (`worker-client/src/device-auth.ts`, `src/auth/device-auth.ts`, `src/services/device-auth.ts`). The CLI generates or reuses a local Ed25519 device keypair, prints a verification URL (`/device?code=XXXX-XXXX`) and terminal QR code (`worker-client/src/qrcode.ts`), and polls `POST /api/v1/device-auth/token` until a human admin approves or denies the request in the `/device` Web UI (or `/admin` pending device requests badge).
+
+- **`--new-key`**: Generates a new Ed25519 device keypair instead of reusing the stored key.
+- **`--no-qr`**: Suppresses terminal QR code rendering.
+- **`--no-wait`**: Prints the approval URL and code, saves a pending session, and exits.
+- **`--resume`**: Resumes polling the saved pending session.
+- **`--connect`**: Starts the worker or reviewer daemon immediately after approval (cannot be combined with `--no-wait`).
+- **`--expires-in <60..1800>`**: Requests a custom enrollment TTL in seconds (default `600`).
+
 ### Runtimes and options
 
 - **`--slug <slug>`**: Selects `~/.config/projectz/<slug>-tokens.json` (env: `PROJECTZ_SLUG`).
@@ -208,16 +219,16 @@ Running `projectz-reviewer` (or `projectz-worker --role reviewer`) runs the daem
 
 ### Endpoints and monitoring
 
-- **Worker WebSocket:** `GET /ws/projects/:projectId/worker` registers builder and reviewer presence (`role`, `reviewFocus`, `isAdvisory`) in `ProjectCoordinatorDO`, delivers `worker_registered`, `ticket_ready`, `ready_snapshot`, `review_ready`, and `review_snapshot` push frames, and ingests `heartbeat` and `worker_status` updates.
-- **REST API:** `GET /api/v1/projects/:projectId/workers?includeDisconnected=true|false` (`tasks:read` scope) returns connected and historical worker records with counts and active jobs; `GET /api/v1/projects/:projectId/review-tasks` (`tasks:read`) lists eligible review items; `POST /api/v1/work-items/:id/claim-review`, `renew-review`, and `release-review` (`reviews:write`) coordinate review leases.
-- **MCP tools:** `list_connected_workers` (`tasks:read`) exposes worker presence; `list_review_tasks` (`tasks:read`) lists eligible `in_review` items; `submit_review_verdict` (`reviews:write`) records SHA-bound review verdicts.
-- **Web UI:** The workspace header shows a live connected-worker badge (with `B/R` breakdown when reviewers are connected) that opens the **Telemetry** tab, which displays worker role, review focus, advisory badges, and active job focus.
+- **Worker WebSocket:** `GET /ws/projects/:projectId/worker` registers builder and reviewer presence (`role`, `reviewFocus`, `isAdvisory`) in `ProjectCoordinatorDO`, delivers `worker_registered`, `ticket_ready`, `ready_snapshot`, `review_ready`, and `review_snapshot` push frames, and ingests `heartbeat`, `worker_status`, and batched `worker_logs` updates.
+- **REST API:** `GET /api/v1/projects/:projectId/workers?includeDisconnected=true|false` (`tasks:read` scope) returns connected and historical worker records with counts and active jobs; `GET /api/v1/projects/:projectId/worker-logs` (`tasks:read`) queries recent logs and lifecycle events filtered by `clientId`, `workItemId`, `runId`, `kind`, `level`, `stream`, `afterId`, `beforeId`, and `limit`; `GET /api/v1/projects/:projectId/review-tasks` (`tasks:read`) lists eligible review items; `POST /api/v1/work-items/:id/claim-review`, `renew-review`, and `release-review` (`reviews:write`) coordinate review leases.
+- **MCP tools:** `list_connected_workers` (`tasks:read`) exposes worker presence; `list_worker_logs` (`tasks:read`) reads recent worker logs and lifecycle events; `list_review_tasks` (`tasks:read`) lists eligible `in_review` items; `submit_review_verdict` (`reviews:write`) records SHA-bound review verdicts.
+- **Web UI:** The sidebar footer shows a live connected-worker badge (with `B/R` breakdown when reviewers are connected) that opens the **Telemetry** tab, which displays worker role, review focus, advisory badges, active job focus, and the live **Worker Logs** panel (`WorkerLogsPanel`).
 
 ## REST API and WebSockets
 
-- **Health and auth.** `GET /api/v1/health`, `GET /api/v1/config`, `GET /api/v1/me`, `GET/POST /api/v1/actors`, `PATCH /api/v1/actors/:actorId`, `POST /api/v1/actors/:actorId/rotate-token`, `POST /api/v1/actors/:actorId/revoke-token`, and dev-only `POST /api/v1/dev/seed` (returns `404` unless `DEV_BYPASS_AUTH=true`).
+- **Health and auth.** `GET /api/v1/health`, `GET /api/v1/config`, `GET /api/v1/me`, `GET/POST /api/v1/actors`, `PATCH /api/v1/actors/:actorId`, `POST /api/v1/actors/:actorId/rotate-token`, `POST /api/v1/actors/:actorId/revoke-token`, device authorization (`POST /api/v1/device-auth/start`, `POST /api/v1/device-auth/token`, `GET /api/v1/device-auth/requests`, `GET /api/v1/device-auth/requests/:code`, `POST /api/v1/device-auth/requests/:code/approve`, `POST /api/v1/device-auth/requests/:code/deny`), and dev-only `POST /api/v1/dev/seed` (returns `404` unless `DEV_BYPASS_AUTH=true`).
 - **Projects, VCS settings, and repositories.** `GET/POST /api/v1/projects`, `GET /api/v1/vcs/providers`, `GET/PUT /api/v1/projects/:projectId/vcs`, `POST /api/v1/projects/:projectId/vcs/test`, `GET/POST /api/v1/projects/:projectId/repositories`, `PATCH/DELETE /api/v1/projects/:projectId/repositories/:repoId`, and project-scoped webhook ingress `POST /webhooks/projects/:projectId/:provider`.
-- **Boards, DAG, inbox, and telemetry.** `GET /api/v1/projects/:projectId/board`, `ready-tasks`, `review-tasks`, `dag`, `inbox`, `telemetry`, `workers`, and `GET/POST /api/v1/projects/:projectId/work-items`.
+- **Boards, DAG, inbox, and telemetry.** `GET /api/v1/projects/:projectId/board`, `ready-tasks`, `review-tasks`, `dag`, `inbox`, `telemetry`, `workers`, `worker-logs`, and `GET/POST /api/v1/projects/:projectId/work-items`.
 - **Work item lifecycle.** `GET /api/v1/work-items/:id`, `PATCH /api/v1/work-items/:id`, `GET /api/v1/work-items/:id/context`, `POST/DELETE /api/v1/work-items/:id/dependencies`, and `POST` actions for `claim`, `renew`, `checkpoint`, `pause-external`, `resume-external`, `submit-review`, `claim-review`, `renew-review`, `release-review`, `review-findings`, `review-verdicts`, `media`, `request-approval`, `block`, and `reset-quarantine`.
 - **Search, coordination, artifacts, and live updates.** `GET /api/v1/projects/:projectId/search`, `boot-report`, `events`, `GET/POST /api/v1/projects/:projectId/role-messages`, `POST /api/v1/role-messages/:id/ack`, `POST /api/v1/approval-gates/:gateId/decide`, authenticated `GET /api/v1/artifacts/*`, public screenshot serving on `GET /media/*`, and WebSocket upgrades on `GET /ws/projects/:projectId?afterSeq=<n>&lane=<lane>` (board stream) and `GET /ws/projects/:projectId/worker` (worker daemon stream).
 
@@ -390,11 +401,12 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 
 ## Documentation
 
-- [Visual user manual](docs/manual/index.html) interactive offline guide (12 chapters) covering every Web UI view, Board List View & Drag-and-Drop, UI Project Creation, Full-Detail Ticket Page, Project Settings, Global Admin Role Token Management (`/admin`), Worker & Reviewer Daemons, GitHub Releases installer & `projectz-onboard`, annotated Light/Dark screenshots, interactive lifecycle statechart, 20 MCP tools, and troubleshooting matrix.
+- [Visual user manual](docs/manual/index.html) interactive offline guide (12 chapters) covering every Web UI view, collapsible sidebar, mobile PWA UX, Board List View & state-machine-driven Drag-and-Drop, `specifying` status, UI Project Creation, Full-Detail Ticket Page, Project Settings, Global Admin Role Token Management (`/admin`), Ed25519 QR device approval (`/device`), Worker & Reviewer Daemons with live logs, GitHub Releases installer & `projectz-onboard`, annotated Light/Dark screenshots, interactive lifecycle statechart, 21 MCP tools, and troubleshooting matrix.
 - [Getting started](docs/getting-started.md) step-by-step setup for local development, Remote MCP agent onboarding, worker/reviewer daemons, and Cloudflare deployment.
 - [Onboarding a project](docs/onboarding-project.md) runbook for registering a repository (`github`, `gitlab`, `gitea`, or `forgejo`), provisioning agent tokens, and verifying Remote MCP on a live deployment.
-- [Glossary of terms](docs/glossary.md) for human operators and coding agents (states, fencing tokens, DAG rules, scopes, review leases, and error codes).
-- [Interactive slide deck](docs/slides/index.html) walking through architecture, 20 MCP tools, worker/reviewer daemons, `/admin` role token management, and every Web UI view across 16 slides.
+- [Glossary of terms](docs/glossary.md) for human operators and coding agents (13 states, fencing tokens, DAG rules, scopes, review leases, device auth, worker logs, and error codes).
+- [Interactive slide deck](docs/slides/index.html) walking through architecture, 21 MCP tools, worker/reviewer daemons, `/admin` role token management, `/device` approval, PWA mobile UX, and every Web UI view across 16 slides.
+- [Changelog](CHANGELOG.md) summarizing release milestones from `v0.0.1` through `v0.1.0`.
 
 ## Scripts and repository layout
 
@@ -412,6 +424,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 | `npm test` | Runs Vitest inside `workerd` via `@cloudflare/vitest-plugin` |
 | `npm run test:worker` | Runs the Node worker-client test suite (`vitest.worker.config.ts`) |
 | `npm run test:web` | Runs the Solid 2 web component test suite (`vitest.web.config.ts`) |
+| `npm run prepare` | Syncs pinned Cloudflare, `node_modules`, and local `skills/projectz-*` skills into `.agents/skills/` and `.claude/skills/` |
 | `npm run check` | Runs `lint`, `typecheck`, `test`, `test:worker`, `test:web`, `build:worker`, and `dry-run` in sequence |
 | `npm run db:migrate:local` | Applies D1 migrations to local `.wrangler` state |
 | `npm run dry-run` | Builds `web/dist` and runs `wrangler deploy --dry-run` |
@@ -422,6 +435,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── ci.yml
 │   └── release-cli.yml
 ├── AGENTS.md                   Project verification gate and architecture invariants
+├── CHANGELOG.md                Release history (`v0.0.1` through `v0.1.0`)
 ├── biome.json                  Biome formatter and lint configuration
 ├── docs/
 │   ├── getting-started.md     Local setup, MCP onboarding, and deployment guide
@@ -434,7 +448,8 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── 0002_agent_skills_workflow.sql
 │   ├── 0003_project_vcs_providers.sql
 │   ├── 0004_multi_git_providers.sql
-│   └── 0005_actor_token_metadata.sql
+│   ├── 0005_actor_token_metadata.sql
+│   └── 0006_worker_device_auth.sql
 ├── scripts/
 │   ├── install.sh              GitHub Release installer and uninstaller for CLI daemons and skills
 │   └── package-cli.sh          Builds release tarball and SHA256SUMS.txt
@@ -444,22 +459,23 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── projectz-review-gate/
 │   ├── projectz-upload-screenshot/
 │   └── projectz-worker/
+├── skills-lock.json            Pinned versions for npm-managed Cloudflare and dependency skills
 ├── templates/
 │   └── orchestrate.md
 ├── src/
 │   ├── api/            Hono REST router, public /media/* serving, and artifact streaming
-│   ├── auth/           Bearer token, Cloudflare Access JWT, and scope guards
-│   ├── do/             ProjectCoordinatorDO (leases, fencing, DAG, alarms, workers, review leases, WS)
-│   ├── domain/         Types, Zod schemas, state machine, worker protocol, event lines, DAG, glob, fencing, ULID
+│   ├── auth/           Bearer token, Cloudflare Access JWT, Ed25519 device-auth PoP, and scope guards
+│   ├── do/             ProjectCoordinatorDO (leases, fencing, DAG, alarms, workers, worker_logs, review leases, WS)
+│   ├── domain/         Types, Zod schemas, roles, state machine, worker protocol, device auth, event lines, DAG, glob, fencing, ULID
 │   ├── lib/            AES-256-GCM secret box, parseJsonWithSchema, structured logger, URL and DomainError helpers
-│   ├── mcp/            Remote Streamable HTTP MCP server (20 tools)
-│   ├── services/       D1 queries, coordination/boot/events, R2 artifacts & media, webhooks, dev seed
+│   ├── mcp/            Remote Streamable HTTP MCP server (21 tools)
+│   ├── services/       D1 queries, coordination/boot/events, device auth, R2 artifacts & media, webhooks, dev seed
 │   ├── vcs/            VCS provider registry, encrypted per-project settings, webhook ingress, and providers/ (github, gitlab, gitea)
 │   └── workflows/      PrReconciliationWorkflow and event reconciliation
 ├── test/               Vitest + workerd unit, integration, guardrail, and concurrent soak suites
 ├── vitest.web.config.ts
 ├── vitest.worker.config.ts
-├── web/                Solid 2 + Vite human oversight SPA (Tailwind CSS v4 + XState v6 + Lucide icons)
-├── worker-client/      Standalone Node CLI builder and reviewer daemons (`projectz-worker`, `projectz-reviewer`)
+├── web/                Solid 2 + Vite human oversight SPA (PWA manifest/sw, Tailwind CSS v4 + XState v6 + Lucide icons)
+├── worker-client/      Standalone Node CLI builder and reviewer daemons (`projectz-worker`, `projectz-reviewer`, Ed25519 setup + QR)
 └── wrangler.jsonc
 ```
