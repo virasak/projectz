@@ -4119,4 +4119,376 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
     const dupRes = await register(projD.id, "gitlab", "Acme", "Shared-Slug");
     expect(dupRes.status).toBe(409);
   });
+
+  it("ignores stale-SHA CI check events without mutating ci_status, review findings, or fixRoundsUsed", async () => {
+    const project = await seedProject({ key: "STALECI" });
+    const repo = await addProjectRepository(env.DB, project.id, {
+      owner: "acme",
+      repo: "stale-ci-repo",
+      installationId: 707,
+    });
+    await upsertProjectVcsSettings(env, project.id, {
+      provider: "github",
+      enabled: true,
+    });
+
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const itemA = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "bug",
+      title: "Guard stale CI",
+      specMarkdown: "Ignore stale CI SHAs",
+      acceptanceCriteria: ["Stale check events are ignored"],
+      targetRepoId: repo.id,
+      createdBy: "dev-human",
+    });
+    const itemB = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "bug",
+      title: "Matching SHA PR",
+      specMarkdown: "Process matching SHA",
+      acceptanceCriteria: ["Matching check events still apply"],
+      targetRepoId: repo.id,
+      createdBy: "dev-human",
+    });
+
+    const leaseA = await stub.claimTask({ workItemId: itemA.id, actorId: "builder-1" });
+    await stub.submitForReview({
+      workItemId: itemA.id,
+      actorId: "builder-1",
+      fencingToken: leaseA.fencingToken,
+      summary: "Updated head commit",
+      filesChanged: ["src/workflows/reconcile.ts"],
+      pullRequest: {
+        repoId: repo.id,
+        prNumber: 50,
+        prUrl: "https://github.com/acme/stale-ci-repo/pull/50",
+        branchName: "fix/projz-12",
+        headSha: "sha-new-50",
+        ciStatus: "success",
+      },
+    });
+
+    const leaseB = await stub.claimTask({ workItemId: itemB.id, actorId: "builder-1" });
+    await stub.submitForReview({
+      workItemId: itemB.id,
+      actorId: "builder-1",
+      fencingToken: leaseB.fencingToken,
+      summary: "At old commit",
+      filesChanged: ["src/workflows/reconcile.ts"],
+      pullRequest: {
+        repoId: repo.id,
+        prNumber: 51,
+        prUrl: "https://github.com/acme/stale-ci-repo/pull/51",
+        branchName: "fix/projz-13",
+        headSha: "sha-old-50",
+        ciStatus: "pending",
+      },
+    });
+
+    const staleCheckRun = await reconcileVcsEvent(env, {
+      kind: "check_run_event",
+      projectId: project.id,
+      provider: "github",
+      deliveryId: "d-stale-check-run",
+      installationId: 707,
+      owner: "acme",
+      repo: "stale-ci-repo",
+      action: "completed",
+      status: "completed",
+      conclusion: "failure",
+      headSha: "sha-old-50",
+      prNumbers: [50],
+      checkName: "ci",
+    });
+    expect(staleCheckRun).toEqual({ handled: false, reason: "stale_head_sha" });
+
+    const staleCheckSuite = await reconcileVcsEvent(env, {
+      kind: "check_suite_event",
+      projectId: project.id,
+      provider: "github",
+      deliveryId: "d-stale-check-suite",
+      installationId: 707,
+      owner: "acme",
+      repo: "stale-ci-repo",
+      action: "completed",
+      status: "completed",
+      conclusion: "failure",
+      headSha: "sha-older-50",
+      prNumbers: [50],
+      appName: "GitHub Actions",
+    });
+    expect(staleCheckSuite).toEqual({ handled: false, reason: "stale_head_sha" });
+
+    const linkAAfterStale = PullRequestLinkRowSchema.parse(
+      await env.DB.prepare("SELECT * FROM pull_request_links WHERE repo_id = ? AND pr_number = 50")
+        .bind(repo.id)
+        .first()
+    );
+    expect(linkAAfterStale.ci_status).toBe("success");
+    expect(linkAAfterStale.head_sha).toBe("sha-new-50");
+
+    const itemAAfterStale = await getWorkItemById(env.DB, itemA.id);
+    expect(itemAAfterStale.status).toBe("in_review");
+    expect(itemAAfterStale.fixRoundsUsed).toBe(0);
+
+    const findingsA = z
+      .object({ cnt: z.number() })
+      .parse(
+        await env.DB.prepare("SELECT COUNT(*) AS cnt FROM review_findings WHERE work_item_id = ?")
+          .bind(itemA.id)
+          .first()
+      );
+    expect(findingsA.cnt).toBe(0);
+
+    const mixedRes = await reconcileVcsEvent(env, {
+      kind: "check_run_event",
+      projectId: project.id,
+      provider: "github",
+      deliveryId: "d-mixed-check-run",
+      installationId: 707,
+      owner: "acme",
+      repo: "stale-ci-repo",
+      action: "completed",
+      status: "completed",
+      conclusion: "failure",
+      headSha: "sha-old-50",
+      prNumbers: [50, 51],
+      checkName: "ci",
+    });
+    expect(mixedRes).toMatchObject({
+      handled: true,
+      workItemId: itemB.id,
+      prNumber: 51,
+      status: "changes_requested",
+    });
+
+    const itemAStillClean = await getWorkItemById(env.DB, itemA.id);
+    expect(itemAStillClean.status).toBe("in_review");
+    expect(itemAStillClean.fixRoundsUsed).toBe(0);
+
+    const itemBUpdated = await getWorkItemById(env.DB, itemB.id);
+    expect(itemBUpdated.status).toBe("changes_requested");
+    expect(itemBUpdated.fixRoundsUsed).toBe(1);
+
+    // Matching SHA check still updates PR #50
+    const matchingRes = await reconcileVcsEvent(env, {
+      kind: "check_run_event",
+      projectId: project.id,
+      provider: "github",
+      deliveryId: "d-matching-check-run",
+      installationId: 707,
+      owner: "acme",
+      repo: "stale-ci-repo",
+      action: "completed",
+      status: "completed",
+      conclusion: "failure",
+      headSha: "sha-new-50",
+      prNumbers: [50],
+      checkName: "ci",
+    });
+    expect(matchingRes).toMatchObject({
+      handled: true,
+      workItemId: itemA.id,
+      prNumber: 50,
+      status: "changes_requested",
+    });
+    expect((await getWorkItemById(env.DB, itemA.id)).fixRoundsUsed).toBe(1);
+    const linkAAfterMatch = PullRequestLinkRowSchema.parse(
+      await env.DB.prepare("SELECT * FROM pull_request_links WHERE repo_id = ? AND pr_number = 50")
+        .bind(repo.id)
+        .first()
+    );
+    expect(linkAAfterMatch.ci_status).toBe("failure");
+
+    // Stale check must also not resume an awaiting_external item
+    const itemC = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "chore",
+      title: "Waiting external item",
+      specMarkdown: "Wait for CI",
+      acceptanceCriteria: ["Resumes only on current SHA"],
+      targetRepoId: repo.id,
+      createdBy: "dev-human",
+    });
+    const leaseC = await stub.claimTask({ workItemId: itemC.id, actorId: "builder-1" });
+    await stub.pauseForExternal({
+      workItemId: itemC.id,
+      actorId: "builder-1",
+      fencingToken: leaseC.fencingToken,
+      externalRef: "pr:52",
+      checkCommand: "gh pr checks 52",
+      remainingWork: "Wait for CI on sha-new-52",
+      gitHeadSha: "sha-new-52",
+    });
+    await env.DB.prepare(
+      `INSERT INTO pull_request_links (
+        id, work_item_id, repo_id, pr_number, pr_url, branch_name, head_sha,
+        pr_state, ci_status, verification_r2_key, last_synced_at
+      ) VALUES (?, ?, ?, 52, ?, ?, 'sha-new-52', 'open', 'pending', NULL, ?)`
+    )
+      .bind(
+        generateUlid(),
+        itemC.id,
+        repo.id,
+        "https://github.com/acme/stale-ci-repo/pull/52",
+        "chore/projz-14",
+        new Date().toISOString()
+      )
+      .run();
+
+    const staleExternalRes = await reconcileVcsEvent(env, {
+      kind: "check_run_event",
+      projectId: project.id,
+      provider: "github",
+      deliveryId: "d-stale-external",
+      installationId: 707,
+      owner: "acme",
+      repo: "stale-ci-repo",
+      action: "completed",
+      status: "completed",
+      conclusion: "success",
+      headSha: "sha-old-52",
+      prNumbers: [52],
+      checkName: "ci",
+    });
+    expect(staleExternalRes).toEqual({ handled: false, reason: "stale_head_sha" });
+    expect((await getWorkItemById(env.DB, itemC.id)).status).toBe("awaiting_external");
+  });
+
+  it("never regresses pull_request_links.pr_state or head_sha from merged on out-of-order PR webhooks", async () => {
+    const project = await seedProject({ key: "NOMERGREG" });
+    const repo = await addProjectRepository(env.DB, project.id, {
+      owner: "acme",
+      repo: "merge-guard-repo",
+      installationId: 808,
+    });
+    await upsertProjectVcsSettings(env, project.id, {
+      provider: "github",
+      enabled: true,
+    });
+
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Merge guard PR",
+      specMarkdown: "Never regress merged PRs",
+      acceptanceCriteria: ["Merged state is terminal"],
+      targetRepoId: repo.id,
+      createdBy: "dev-human",
+    });
+
+    const mergedAt = "2026-12-25T16:00:00Z";
+    const mergedRes = await reconcileVcsEvent(env, {
+      kind: "pull_request_event",
+      projectId: project.id,
+      provider: "github",
+      deliveryId: "d-mg-merged",
+      installationId: 808,
+      owner: "acme",
+      repo: "merge-guard-repo",
+      prNumber: 50,
+      action: "closed",
+      merged: true,
+      mergedAt,
+      headSha: "sha-merged-50",
+      branchName: "feat/merge-guard",
+      prUrl: "https://github.com/acme/merge-guard-repo/pull/50",
+      prState: "merged",
+      prBody: `Work-Item: ${item.itemKey}`,
+    });
+    expect(mergedRes).toMatchObject({
+      handled: true,
+      workItemId: item.id,
+      prNumber: 50,
+      status: "done",
+    });
+
+    await env.DB.prepare(
+      "UPDATE pull_request_links SET ci_status = 'success' WHERE repo_id = ? AND pr_number = 50"
+    )
+      .bind(repo.id)
+      .run();
+
+    const lateActions: Array<{
+      action: string;
+      merged: boolean;
+      prState: "open" | "closed" | "merged";
+      headSha: string;
+    }> = [
+      { action: "opened", merged: false, prState: "open", headSha: "sha-opened-old" },
+      { action: "synchronize", merged: false, prState: "open", headSha: "sha-sync-old" },
+      { action: "reopened", merged: false, prState: "open", headSha: "sha-reopened-old" },
+      { action: "closed", merged: false, prState: "closed", headSha: "sha-closed-old" },
+      { action: "closed", merged: true, prState: "merged", headSha: "sha-dup-merge" },
+    ];
+
+    const commentCalls: number[] = [];
+    const mockClient = {
+      upsertPrComment: async () => {
+        commentCalls.push(1);
+        return {
+          id: 1,
+          htmlUrl: "https://github.com/acme/merge-guard-repo/pull/50#issuecomment-1",
+          updated: false,
+        };
+      },
+      enablePullRequestAutoMerge: async () => ({ pullRequestId: "PR_50", enabledAt: null }),
+      testConnection: async () => ({
+        ok: true,
+        provider: "github" as const,
+        apiBaseUrl: "https://api.github.com",
+        account: "bot",
+        message: "ok",
+      }),
+    };
+
+    for (const [idx, late] of lateActions.entries()) {
+      const res = await reconcileVcsEvent(
+        env,
+        {
+          kind: "pull_request_event",
+          projectId: project.id,
+          provider: "github",
+          deliveryId: `d-mg-late-${idx}`,
+          installationId: 808,
+          owner: "acme",
+          repo: "merge-guard-repo",
+          prNumber: 50,
+          action: late.action,
+          merged: late.merged,
+          headSha: late.headSha,
+          branchName: "feat/merge-guard-old",
+          prUrl: "https://github.com/acme/merge-guard-repo/pull/50",
+          prState: late.prState,
+          prBody: `Work-Item: ${item.itemKey}`,
+        },
+        { vcsClient: mockClient }
+      );
+      expect(res).toEqual({
+        handled: false,
+        reason: "pr_already_merged",
+        workItemId: item.id,
+        prNumber: 50,
+        status: "done",
+      });
+    }
+
+    const linkAfter = PullRequestLinkRowSchema.parse(
+      await env.DB.prepare("SELECT * FROM pull_request_links WHERE repo_id = ? AND pr_number = 50")
+        .bind(repo.id)
+        .first()
+    );
+    expect(linkAfter.pr_state).toBe("merged");
+    expect(linkAfter.head_sha).toBe("sha-merged-50");
+    expect(linkAfter.branch_name).toBe("feat/merge-guard");
+    expect(linkAfter.ci_status).toBe("success");
+    expect(commentCalls).toHaveLength(0);
+    expect((await getWorkItemById(env.DB, item.id)).status).toBe("done");
+  });
 });

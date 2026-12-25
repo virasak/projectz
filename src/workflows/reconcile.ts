@@ -330,7 +330,27 @@ async function reconcilePullRequestEvent(
         ? "closed"
         : "open";
 
-  await env.DB.prepare(
+  if (existingLink?.pr_state === "merged" && (prState !== "merged" || workItem.status === "done")) {
+    logInfo("vcs_reconcile_ignored_merged_pr_event", {
+      projectId: repo.projectId,
+      repoId: repo.id,
+      prNumber: message.prNumber,
+      workItemId: workItem.id,
+      deliveryId: message.deliveryId,
+      action: message.action,
+      incomingHeadSha: message.headSha,
+      mergedHeadSha: existingLink.head_sha,
+    });
+    return {
+      handled: false,
+      reason: "pr_already_merged",
+      workItemId: workItem.id,
+      prNumber: message.prNumber,
+      status: workItem.status,
+    };
+  }
+
+  const upsertResult = await env.DB.prepare(
     `INSERT INTO pull_request_links (
       id, work_item_id, repo_id, pr_number, pr_url, branch_name, head_sha,
       pr_state, ci_status, verification_r2_key, last_synced_at
@@ -345,7 +365,8 @@ async function reconcilePullRequestEvent(
         WHEN pull_request_links.head_sha != excluded.head_sha THEN 'pending'
         ELSE pull_request_links.ci_status
       END,
-      last_synced_at = excluded.last_synced_at`
+      last_synced_at = excluded.last_synced_at
+    WHERE pull_request_links.pr_state != 'merged'`
   )
     .bind(
       generateUlid(),
@@ -359,6 +380,26 @@ async function reconcilePullRequestEvent(
       nowIso
     )
     .run();
+
+  if (upsertResult.meta?.changes === 0 && prState !== "merged") {
+    logInfo("vcs_reconcile_ignored_merged_pr_event", {
+      projectId: repo.projectId,
+      repoId: repo.id,
+      prNumber: message.prNumber,
+      workItemId: workItem.id,
+      deliveryId: message.deliveryId,
+      action: message.action,
+      incomingHeadSha: message.headSha,
+      mergedHeadSha: existingLink?.head_sha ?? null,
+    });
+    return {
+      handled: false,
+      reason: "pr_already_merged",
+      workItemId: workItem.id,
+      prNumber: message.prNumber,
+      status: workItem.status,
+    };
+  }
 
   const stub = env.PROJECT_COORDINATOR.getByName(workItem.projectId);
 
@@ -499,12 +540,54 @@ async function reconcileCheckEvent(
     resolvedLinks.push({ link, workItem });
   }
 
-  for (const { link, workItem } of resolvedLinks) {
-    await env.DB.prepare(
-      "UPDATE pull_request_links SET ci_status = ?, last_synced_at = ? WHERE id = ?"
+  const trimmedMessageSha = message.headSha.trim();
+  const hasMessageHeadSha = trimmedMessageSha.length > 0;
+  const matchingLinks = resolvedLinks.filter(({ link }) => {
+    const hasLinkHeadSha = link.head_sha.trim().length > 0;
+    if (hasLinkHeadSha && hasMessageHeadSha && link.head_sha !== message.headSha) {
+      logInfo("vcs_reconcile_stale_check_sha", {
+        projectId: repo.projectId,
+        repoId: repo.id,
+        prNumber: link.pr_number,
+        workItemId: link.work_item_id,
+        deliveryId: message.deliveryId,
+        checkHeadSha: message.headSha,
+        linkHeadSha: link.head_sha,
+      });
+      return false;
+    }
+    return true;
+  });
+
+  if (matchingLinks.length === 0) {
+    return {
+      handled: false,
+      reason: "stale_head_sha",
+    };
+  }
+
+  let handledAny = false;
+  for (const { link, workItem } of matchingLinks) {
+    const updateRes = await env.DB.prepare(
+      "UPDATE pull_request_links SET ci_status = ?, last_synced_at = ? WHERE id = ? AND (head_sha = ? OR TRIM(head_sha) = '' OR ? = '')"
     )
-      .bind(ciStatus, nowIso, link.id)
+      .bind(ciStatus, nowIso, link.id, message.headSha, trimmedMessageSha)
       .run();
+
+    if (updateRes.meta?.changes === 0) {
+      logInfo("vcs_reconcile_stale_check_sha", {
+        projectId: repo.projectId,
+        repoId: repo.id,
+        prNumber: link.pr_number,
+        workItemId: link.work_item_id,
+        deliveryId: message.deliveryId,
+        checkHeadSha: message.headSha,
+        linkHeadSha: link.head_sha,
+      });
+      continue;
+    }
+
+    handledAny = true;
 
     const updatedLink: PullRequestLinkRow = {
       ...link,
@@ -610,6 +693,13 @@ async function reconcileCheckEvent(
       prNumber: link.pr_number,
       status: workItem.status,
       autoMergeEnabled: false,
+    };
+  }
+
+  if (!handledAny) {
+    return {
+      handled: false,
+      reason: "stale_head_sha",
     };
   }
 
