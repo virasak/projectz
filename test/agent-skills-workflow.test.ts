@@ -699,7 +699,8 @@ describe("Agent Skills Workflow Integration (Phases 1-3)", () => {
     expect(poll1.eventLines).toContain(`worker:${frontItem.itemKey} created ready`);
     expect(poll1.eventLines.some((l) => l.includes("Backend endpoint"))).toBe(false);
     expect(poll1.eventLines.some((l) => l.startsWith(`bus:frontend-lead ${sentMsg1.message.id}`))).toBe(false);
-    expect(poll1.cursor).toBe(boot.latestEventSeq);
+    expect(poll1.cursor).toBe(1);
+    expect(poll1.cursor).toBeLessThan(boot.latestEventSeq);
 
     const sentMsg2 = await callMcpTool(
       "send_role_message",
@@ -723,7 +724,16 @@ describe("Agent Skills Workflow Integration (Phases 1-3)", () => {
     expect(poll2.eventLines).toEqual([
       `bus:frontend-lead ${sentMsg2.message.id} "Follow up"`,
     ]);
-    expect(poll2.cursor).toBeGreaterThan(poll1.cursor);
+    expect(poll2.cursor).toBe(1);
+
+    const pollBackend = await callMcpTool(
+      "poll_lane_events",
+      { projectId: project.id, roleId: "frontend-lead", lane: "backend" },
+      McpPollLaneEventsOutputSchema,
+      pm.token
+    );
+    expect(pollBackend.eventLines.some((l) => l.includes("created ready"))).toBe(true);
+    expect(pollBackend.cursor).toBe(2);
 
     const acked = await callMcpTool(
       "ack_role_message",

@@ -946,7 +946,7 @@ export async function listReadyTasks(
 
 const SQL_IN_CHUNK_SIZE = 90;
 
-function chunkIds(values: readonly string[], size = SQL_IN_CHUNK_SIZE): string[][] {
+export function chunkIds(values: readonly string[], size = SQL_IN_CHUNK_SIZE): string[][] {
   const chunks: string[][] = [];
   for (let i = 0; i < values.length; i += size) {
     chunks.push(values.slice(i, i + size));
