@@ -410,7 +410,41 @@ describe("workItemMachine", () => {
     actor.send({
       type: "REQUEST_HUMAN_APPROVAL",
       actorId: "reviewer-1",
+      actorRole: "reviewer_agent",
       nowMs: now + 2000,
+    });
+    expect(getWorkItemStatus(actor.getSnapshot())).toBe("in_review");
+    const unleasedRejection = explainTransitionRejection(actor.getSnapshot(), {
+      type: "REQUEST_HUMAN_APPROVAL",
+      actorId: "reviewer-1",
+      actorRole: "reviewer_agent",
+      nowMs: now + 2000,
+    });
+    expect(unleasedRejection.code).toBe("CONFLICT");
+    expect(unleasedRejection.message).toContain("reviewLeaseId");
+
+    actor.send({
+      type: "REQUEST_HUMAN_APPROVAL",
+      actorId: "reviewer-1",
+      actorRole: "reviewer_agent",
+      hasValidReviewLease: true,
+      nowMs: now + 2000,
+    });
+    expect(getWorkItemStatus(actor.getSnapshot())).toBe("awaiting_human_approval");
+
+    actor.send({
+      type: "DECIDE_APPROVAL_GATE",
+      actorRole: "human",
+      decision: "approved",
+      remainingPendingGates: 0,
+    });
+    expect(getWorkItemStatus(actor.getSnapshot())).toBe("in_review");
+
+    actor.send({
+      type: "REQUEST_HUMAN_APPROVAL",
+      actorId: "human-1",
+      actorRole: "human",
+      nowMs: now + 2500,
     });
     expect(getWorkItemStatus(actor.getSnapshot())).toBe("awaiting_human_approval");
 
@@ -1277,6 +1311,7 @@ describe("workItemMachine xstate/graph model-based properties", () => {
       events.push({
         type: "REQUEST_HUMAN_APPROVAL",
         actorId: "human-1",
+        actorRole: "human",
         fencingToken: token,
         nowMs,
       });
@@ -2119,6 +2154,11 @@ describe("workItemMachine UPDATE_STATUS role governance", () => {
       toTargets: ["done"],
       messagePart: "PR merge reconciliation",
     },
+    {
+      from: "in_review",
+      toTargets: ["awaiting_human_approval"],
+      messagePart: "request_human_approval",
+    },
   ];
 
   it("rejects privileged UPDATE_STATUS transitions for non-human roles and omitted actorRole with FORBIDDEN", () => {
@@ -2151,7 +2191,7 @@ describe("workItemMachine UPDATE_STATUS role governance", () => {
 
     // Non-restricted transitions remain allowed for non-human actors
     const inReviewSnap = hydrate("in_review");
-    for (const toStatus of ["changes_requested", "awaiting_human_approval", "quarantined", "canceled"] as const) {
+    for (const toStatus of ["changes_requested", "quarantined", "canceled"] as const) {
       expect(
         inReviewSnap.can({
           type: "UPDATE_STATUS",

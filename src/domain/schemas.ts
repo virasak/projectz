@@ -17,6 +17,9 @@ import {
 } from "./roles";
 import type { BoardEvent, VcsQueueMessage } from "./types";
 import {
+  ClaimReviewInputSchema,
+  ReleaseReviewInputSchema,
+  RenewReviewInputSchema,
   WorkerLogKindSchema,
   WorkerLogLevelSchema,
   WorkerLogStreamSchema,
@@ -927,6 +930,7 @@ export const SubmitReviewVerdictInputSchema = z.object({
   summary: z.string().max(4000).optional(),
   errorMessage: z.string().max(2000).nullable().optional(),
   findings: z.array(SubmitReviewVerdictFindingInputSchema).optional(),
+  reviewLeaseId: z.string().trim().min(1).optional(),
 });
 
 export const McpSubmitReviewVerdictInputSchema = SubmitReviewVerdictInputSchema.extend({
@@ -1004,12 +1008,14 @@ export const RecordReviewFindingInputSchema = z.object({
   lineNumber: z.number().int().positive().nullable().optional(),
   severity: ReviewSeveritySchema,
   body: z.string().trim().min(1),
+  reviewLeaseId: z.string().trim().min(1).optional(),
 });
 
 export const RequestHumanApprovalInputSchema = z.object({
   fencingToken: z.number().int().positive().optional(),
   gateType: GateTypeSchema,
   reason: z.string().trim().min(1),
+  reviewLeaseId: z.string().trim().min(1).optional(),
 });
 
 export const DecideApprovalGateInputSchema = z.object({
@@ -1072,6 +1078,18 @@ export const McpListReviewTasksInputSchema = z.object({
   focus: z.string().trim().min(1).max(60).optional(),
   lane: z.string().trim().min(1).max(100).optional(),
   limit: z.number().int().min(1).max(100).optional(),
+});
+
+export const McpClaimReviewInputSchema = ClaimReviewInputSchema.extend({
+  workItemId: z.string().min(1),
+});
+
+export const McpRenewReviewInputSchema = RenewReviewInputSchema.extend({
+  workItemId: z.string().min(1),
+});
+
+export const McpReleaseReviewInputSchema = ReleaseReviewInputSchema.extend({
+  workItemId: z.string().min(1),
 });
 
 export const WorkItemSummaryOutputSchema = z.object({

@@ -23,7 +23,7 @@ You are an independent reviewer running against the `projectz-reviewer` MCP serv
   - `PROJECTZ_REVIEW_FOCUS`: target review `focus` (defaults to `"code"`)
   - `PROJECTZ_REVIEW_ADVISORY`: `"true"` or `"false"` (`isAdvisory`)
   - `PROJECTZ_REVIEW_LEASE_ID`: active review lease ID in `client` claim mode (omitted in `agent` claim mode; daemon handles `/api/v1/work-items/:id/renew-review` and `/api/v1/work-items/:id/release-review`)
-- **Manual fallback (standalone invocation):** Call `list_review_tasks` (`projectId`, optional `focus` and `lane`) to discover `in_review` work items eligible for review (excluding items with active review leases or finalized verdicts for that `(focus, headSha)`). Check out a clean detached-HEAD worktree at `headSha` and record `baseSha` (`git merge-base origin/<default> HEAD`) and `frozenDefaultSha` (`git rev-parse origin/<default>`). To coordinate with concurrent manual reviewers, claim/renew/release a review lease via REST (`POST /api/v1/work-items/:id/claim-review`, `/api/v1/work-items/:id/renew-review`, `/api/v1/work-items/:id/release-review`).
+- **Manual fallback (standalone invocation):** Call `list_review_tasks` (`projectId`, optional `focus` and `lane`) to discover `in_review` work items eligible for review (excluding items with active review leases or finalized verdicts for that `(focus, headSha)`). Check out a clean detached-HEAD worktree at `headSha` and record `baseSha` (`git merge-base origin/<default> HEAD`) and `frozenDefaultSha` (`git rev-parse origin/<default>`). Before mutating an `in_review` work item, claim an exclusive review lease via MCP (`claim_review`, plus `renew_review` / `release_review` as needed) or REST (`POST /api/v1/work-items/:id/claim-review`, `/api/v1/work-items/:id/renew-review`, `/api/v1/work-items/:id/release-review`) and retain the returned `leaseId` as `reviewLeaseId`.
 
 ## 2. Confirm a clean tip
 
@@ -65,6 +65,7 @@ Call `submit_review_verdict` with:
 - `provider` and `model`: optional provenance
 - `summary`: concise verdict summary
 - `errorMessage`: populated when `verdict === "error"`
+- `reviewLeaseId`: active review lease ID (`PROJECTZ_REVIEW_LEASE_ID` in `client` claim mode, or the `leaseId` returned by `claim_review` in `agent`/manual mode). Non-human actors must pass a valid, unexpired `reviewLeaseId` to `submit_review_verdict` (matching `focus` and `reviewedSha`), `record_review_finding`, and `request_human_approval` when the item is `in_review`.
 - `findings`: array of `{ filePath, lineNumber, severity, ruleName, body }`
 
-`projectz` releases any matching review lease on completion, deduplicates `fixRoundsUsed` per `(workItemId, reviewedSha)` on required `block` verdicts, never counts `error` or `isAdvisory` verdicts against `maxFixRounds`, and moves the item to `changes_requested` (or `quarantined` once `maxFixRounds` is reached).
+`projectz` consumes the caller's review lease on `submit_review_verdict` (and on `request_human_approval` from `in_review`), preserves the lease across `record_review_finding`, deduplicates `fixRoundsUsed` per `(workItemId, reviewedSha)` on required `block` verdicts, never counts `error` or `isAdvisory` verdicts against `maxFixRounds`, and moves the item to `changes_requested` (or `quarantined` once `maxFixRounds` is reached).

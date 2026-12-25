@@ -241,14 +241,23 @@ export function buildReviewerAgentPrompt(input: BuildReviewerAgentPromptInput): 
     ? `${input.ticket.lastReviewedSha}...HEAD when lastReviewedSha is an ancestor of HEAD, otherwise ${input.frozenDefaultSha}...HEAD / ${input.baseSha}...HEAD`
     : `lastReviewedSha...HEAD when lastReviewedSha is an ancestor of HEAD, otherwise ${input.frozenDefaultSha}...HEAD / ${input.baseSha}...HEAD`;
 
+  const leaseInstruction = input.reviewLeaseId
+    ? `- Pass reviewLeaseId "${input.reviewLeaseId}" to submit_review_verdict (and to record_review_finding or request_human_approval if called).`
+    : `- Call claim_review first with workItemId "${input.ticket.workItemId}", focus "${input.ticket.focus}", and reviewedSha "${input.reviewedSha}" (call renew_review to extend or release_review if aborting) and pass the returned leaseId as reviewLeaseId to submit_review_verdict (and to record_review_finding or request_human_approval if called).`;
+
+  const verdictLine = input.reviewLeaseId
+    ? `- Submit verdict via submit_review_verdict with workItemId "${input.ticket.workItemId}", focus "${input.ticket.focus}", isAdvisory ${String(input.isAdvisory)}, verdict ("pass" | "block" | "error"), reviewedSha "${input.reviewedSha}", baseSha "${input.baseSha}", frozenDefaultSha "${input.frozenDefaultSha}", reviewLeaseId "${input.reviewLeaseId}", and findings.`
+    : `- Submit verdict via submit_review_verdict with workItemId "${input.ticket.workItemId}", focus "${input.ticket.focus}", isAdvisory ${String(input.isAdvisory)}, verdict ("pass" | "block" | "error"), reviewedSha "${input.reviewedSha}", baseSha "${input.baseSha}", frozenDefaultSha "${input.frozenDefaultSha}", reviewLeaseId (from claim_review), and findings.`;
+
   lines.push(
     "",
     "Instructions:",
     `- Call projectz tools using the "${mcpServer}" MCP server (never use the builder MCP server).`,
     `- Confirm a clean detached-HEAD tip: verify \`git rev-parse HEAD\` equals "${input.reviewedSha}" and \`git status --porcelain\` is empty without fetching or mutating refs.`,
+    leaseInstruction,
     `- Call get_task_context with workItemId "${input.ticket.workItemId}".`,
     `- Review the committed delta (${deltaHint}).`,
-    `- Submit verdict via submit_review_verdict with workItemId "${input.ticket.workItemId}", focus "${input.ticket.focus}", isAdvisory ${String(input.isAdvisory)}, verdict ("pass" | "block" | "error"), reviewedSha "${input.reviewedSha}", baseSha "${input.baseSha}", frozenDefaultSha "${input.frozenDefaultSha}", and findings.`
+    verdictLine
   );
 
   return lines.join("\n");
