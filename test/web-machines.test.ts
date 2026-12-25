@@ -275,7 +275,14 @@ function makeProjectData(project: ProjectRecord, items: WorkItemRecord[] = []): 
       fixRoundsUsed: 0,
       turnsUsed: 0,
       costUsdUsed: 0,
+      runCount: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedTokens: 0,
+      unpricedRunCount: 0,
+      costSources: { reported: 0, estimated: 0, unpriced: 0 },
     },
+    usageByWorkItemId: {},
   };
   const workerClients: WorkerClientsResponse = {
     projectId: project.id,

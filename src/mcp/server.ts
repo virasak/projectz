@@ -239,6 +239,7 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
         const result = await stub.saveCheckpoint({
           workItemId: args.workItemId,
           actorId: actor.id,
+          actorRole: actor.role,
           fencingToken: args.fencingToken,
           summary: args.summary,
           decisions: args.decisions,

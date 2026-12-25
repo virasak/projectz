@@ -23,7 +23,7 @@ You own one `projectz` work item from claim through checks, push, PR submission,
 - Work on a dedicated branch (`feat/<slug>`, `fix/<slug>`, `chore/<slug>`, or `recommendedBranch` from `claim_task`).
 - Work only in your assigned worktree and the paths required by `specMarkdown` and `acceptanceCriteria`.
 - If `openBlockers` exist from a prior `BLOCK` verdict, address each listed defect directly.
-- Call `save_checkpoint` regularly with `workItemId`, `fencingToken`, `summary`, `filesTouched`, `gitBranch`, `gitHeadSha`, `nextStep`, `turnsUsedDelta`, and `costUsdDelta`.
+- Call `save_checkpoint` regularly with `workItemId`, `fencingToken`, `summary`, `filesTouched`, `gitBranch`, `gitHeadSha`, and `nextStep`. The `projectz-worker` daemon captures turns, tokens, and USD cost automatically on run exit (via `POST /api/v1/work-items/:id/usage` for `agy`, `claude`, and `codex`); `turnsUsedDelta` and `costUsdDelta` remain optional for manual MCP sessions.
 - Before `expiresAt`, call `renew_lease` with the same `fencingToken` so another worker cannot steal the item.
 
 ## External waits (`awaiting_external`)

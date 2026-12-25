@@ -163,6 +163,14 @@ export function formatBoardEventLine(
         eventType: event.kind,
         eventLine: `worker:${itemKey ?? event.workItemId} checkpoint ${event.checkpointId} ${event.status}`,
       };
+    case "usage_recorded":
+      return {
+        source: options?.source ?? (event.actorRole === "reviewer_agent" ? "reviewer" : "worker"),
+        lane: fallbackLane,
+        workItemId: event.workItemId,
+        eventType: event.kind,
+        eventLine: `usage:${itemKey ?? event.workItemId} ${event.runtime} ${event.costSource} ${event.status}`,
+      };
     case "review_submitted":
       return {
         source: options?.source ?? "worker",

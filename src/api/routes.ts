@@ -30,9 +30,11 @@ import {
   UpdateProjectVcsSettingsInputSchema,
   UpdateRepoInputSchema,
   UpdateWorkItemInputSchema,
+  UsageReportInputSchema,
   WorkItemStatusSchema,
   WorkItemTypeSchema,
   WorkerClientRoleSchema,
+  hasScope,
 } from "../domain/schemas";
 import { DEFAULT_REVIEW_FOCUS, WorkerLogsQuerySchema } from "../domain/worker-protocol";
 import type { AuthenticatedActor } from "../domain/types";
@@ -842,6 +844,7 @@ export function createApp(): Hono<AppBindings> {
     const result = await stub.saveCheckpoint({
       workItemId,
       actorId: actor.id,
+      actorRole: actor.role,
       fencingToken: input.fencingToken,
       summary: input.summary,
       decisions: input.decisions,
@@ -856,6 +859,46 @@ export function createApp(): Hono<AppBindings> {
         : undefined,
     });
     return c.json(result);
+  });
+
+  app.post("/api/v1/work-items/:id/usage", async (c) => {
+    const actor = c.get("actor");
+    if (actor.role === "reviewer_agent") {
+      requireScope(actor, "reviews:write");
+    } else if (actor.role === "builder_agent") {
+      requireScope(actor, "tasks:write");
+    } else if (actor.role === "human") {
+      if (!hasScope(actor, "tasks:write") && !hasScope(actor, "reviews:write")) {
+        requireScope(actor, "tasks:write");
+      }
+    } else {
+      throw new DomainError(
+        "FORBIDDEN",
+        `Role '${actor.role}' is not allowed to report usage`
+      );
+    }
+
+    const workItemId = c.req.param("id");
+    const input = await parseJsonBody(c.req.raw, UsageReportInputSchema);
+    const workItem = await getWorkItemById(c.env.DB, workItemId);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+    const result = await stub.recordUsage({
+      workItemId: workItem.id,
+      actorId: actor.id,
+      actorRole: actor.role,
+      runId: input.runId,
+      runtime: input.runtime,
+      model: input.model ?? null,
+      turnsDelta: input.turnsDelta,
+      inputTokens: input.inputTokens,
+      outputTokens: input.outputTokens,
+      cachedTokens: input.cachedTokens,
+      costUsdDelta: input.costUsdDelta,
+      costSource: input.costSource,
+      reviewFocus: input.reviewFocus ?? null,
+      source: "daemon",
+    });
+    return c.json(result, 200);
   });
 
   app.post("/api/v1/work-items/:id/submit-review", async (c) => {

@@ -8,10 +8,13 @@ import type {
   ActiveVcsProviderId,
   ActorRecord,
   ActorRole,
+  ActorRoleTelemetry,
   ActorScope,
   AgentCheckpoint,
   ApprovalGateRecord,
   AuthenticatedActor,
+  CostSource,
+  CostSourceBreakdown,
   ExternalWaitInfo,
   GateStatus,
   GateType,
@@ -19,6 +22,8 @@ import type {
   ProjectEventRecord,
   ProjectRecord,
   ProjectRepositoryRecord,
+  ProjectTelemetry,
+  ProjectTelemetryTotals,
   ProjectVcsSettingsView,
   PullRequestLinkRecord,
   RequiredScope,
@@ -32,6 +37,10 @@ import type {
   RoleMessageStatus,
   UpdateActorInput,
   UpdateProjectVcsSettingsInput,
+  UsageEventSource,
+  UsageReportInput,
+  UsageReportResponse,
+  UsageSummary,
   VcsProviderId,
   VcsProviderMetadata,
   VerificationPacket,
@@ -46,10 +55,13 @@ export type {
   ActiveVcsProviderId,
   ActorRecord,
   ActorRole,
+  ActorRoleTelemetry,
   ActorScope,
   AgentCheckpoint,
   ApprovalGateRecord,
   AuthenticatedActor,
+  CostSource,
+  CostSourceBreakdown,
   ExternalWaitInfo,
   GateStatus,
   GateType,
@@ -57,6 +69,8 @@ export type {
   ProjectEventRecord,
   ProjectRecord,
   ProjectRepositoryRecord,
+  ProjectTelemetry,
+  ProjectTelemetryTotals,
   ProjectVcsSettingsView,
   PullRequestLinkRecord,
   RequiredScope,
@@ -70,6 +84,10 @@ export type {
   RoleMessageStatus,
   UpdateActorInput,
   UpdateProjectVcsSettingsInput,
+  UsageEventSource,
+  UsageReportInput,
+  UsageReportResponse,
+  UsageSummary,
   VcsProviderId,
   VcsProviderMetadata,
   VerificationPacket,
@@ -149,6 +167,21 @@ export type BoardEvent =
       fencingToken: number;
       turnsUsed: number;
       costUsdUsed: number;
+      status: WorkItemStatus;
+      timestamp: string;
+    }
+  | {
+      kind: "usage_recorded";
+      projectId: string;
+      workItemId: string;
+      usageEventId: string;
+      runId: string;
+      actorId: string;
+      actorRole: ActorRole;
+      runtime: string;
+      turnsUsed: number;
+      costUsdUsed: number;
+      costSource: CostSource;
       status: WorkItemStatus;
       timestamp: string;
     }

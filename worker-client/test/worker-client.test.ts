@@ -549,6 +549,8 @@ describe("worker-client prompt and command builders", () => {
         "--dangerously-skip-permissions",
         "--mode",
         "auto",
+        "--output-format",
+        "stream-json",
         "--model",
         "gemini-3",
         "--effort",
@@ -574,6 +576,8 @@ describe("worker-client prompt and command builders", () => {
         "-p",
         context.prompt,
         "--dangerously-skip-permissions",
+        "--output-format",
+        "stream-json",
         "--model",
         "sonnet",
         "--verbose",
@@ -593,7 +597,7 @@ describe("worker-client prompt and command builders", () => {
     );
     expect(codexCmd).toEqual({
       bin: "codex",
-      args: ["exec", context.prompt, "-m", "gpt-5"],
+      args: ["exec", context.prompt, "--json", "-m", "gpt-5"],
     });
 
     const customCmd = buildSpawnCommand(
@@ -2457,7 +2461,14 @@ describe("real child process spawn and git worktree preparation", () => {
 
     expect(handle.pid).toBeTypeOf("number");
     const exit = await handle.completion;
-    expect(exit).toEqual({ exitCode: 0, signal: null });
+    expect(exit.exitCode).toBe(0);
+    expect(exit.signal).toBeNull();
+    expect(exit.usage).toMatchObject({
+      runId: "run_real_1",
+      runtime: "custom",
+      costSource: "unpriced",
+      costUsdDelta: 0,
+    });
 
     const stdoutLine = entries.find((e) => e.event === "agent_stdout")?.fields?.line;
     expect(typeof stdoutLine).toBe("string");

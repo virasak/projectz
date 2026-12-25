@@ -5,10 +5,14 @@ import { formatBoardEventLine } from "../domain/event-lines";
 import { fenceUntrustedGitHubText, truncateToTokenBudget } from "../domain/fencing";
 import {
   ActiveVcsProviderIdSchema,
+  ActorRoleSchema,
+  type ActorRoleTelemetry,
   ActorRowSchema,
   ActorScopeSchema,
   ApprovalGateRowSchema,
   CheckpointRowSchema,
+  type CostSourceBreakdown,
+  CostSourceSchema,
   DEFAULT_REVIEW_FOCUS,
   DEFAULT_REVIEW_MAX_ERROR_RETRIES,
   DEFAULT_WORK_ITEM_BUDGET,
@@ -16,12 +20,14 @@ import {
   MAX_VERDICT_SUMMARY_LENGTH,
   ProjectRepositoryRowSchema,
   ProjectRowSchema,
+  type ProjectTelemetry,
   PullRequestLinkRowSchema,
   RepoIdentifierPartSchema,
   ReviewFindingRowSchema,
   ReviewGateVerdictSchema,
   ReviewVerdictRowSchema,
   StringArraySchema,
+  type UsageSummary,
   VcsProviderIdSchema,
   WorkItemBudgetSchema,
   type WorkItemAction,
@@ -2253,7 +2259,23 @@ const CountSchema = z.object({
 const CheckpointAggRowSchema = z.object({
   actor_id: z.string(),
   checkpoints_count: z.number(),
+});
+
+const LegacyCheckpointAggRowSchema = z.object({
+  actor_id: z.string(),
   turns_used: z.number(),
+  cost_usd_used: z.number(),
+});
+
+const UsageAggRowSchema = z.object({
+  work_item_id: z.string(),
+  role: ActorRoleSchema,
+  cost_source: CostSourceSchema,
+  run_count: z.number(),
+  turns_used: z.number(),
+  input_tokens: z.number(),
+  output_tokens: z.number(),
+  cached_tokens: z.number(),
   cost_usd_used: z.number(),
 });
 
@@ -2262,15 +2284,12 @@ const ActorCountAggRowSchema = z.object({
   cnt: z.number(),
 });
 
-export interface ActorRoleTelemetry {
-  role: ActorRole;
-  actorCount: number;
-  activeLeases: number;
-  checkpointsCount: number;
-  turnsUsed: number;
-  costUsdUsed: number;
-  reviewFindingsCount: number;
-  approvalsDecidedCount: number;
+function createEmptyCostSources(): CostSourceBreakdown {
+  return { reported: 0, estimated: 0, unpriced: 0 };
+}
+
+function roundMicroUsd(value: number): number {
+  return Math.round(value * 1_000_000) / 1_000_000;
 }
 
 const TELEMETRY_ROLES: readonly ActorRole[] = [
@@ -2283,22 +2302,7 @@ const TELEMETRY_ROLES: readonly ActorRole[] = [
 export async function getProjectTelemetry(
   db: D1Database,
   projectId: string
-): Promise<{
-  projectId: string;
-  totalWorkItems: number;
-  countsByStatus: Record<WorkItemStatus, number>;
-  activeLeases: number;
-  pendingApprovals: number;
-  openPullRequests: number;
-  totals: {
-    attemptsUsed: number;
-    fixRoundsUsed: number;
-    turnsUsed: number;
-    costUsdUsed: number;
-  };
-  actorRoleBreakdown: ActorRoleTelemetry[];
-  items: WorkItemRecord[];
-}> {
+): Promise<ProjectTelemetry> {
   const items = await listWorkItems(db, projectId);
   const nowIso = new Date().toISOString();
 
@@ -2325,61 +2329,101 @@ export async function getProjectTelemetry(
     }
   }
 
-  const [pendingRes, prsRes, actorsList, cpAggRes, findingsAggRes, gatesAggRes] =
-    await Promise.all([
-      db
-        .prepare(
-          `SELECT COUNT(*) AS cnt
-           FROM approval_gates g
-           JOIN work_items w ON w.id = g.work_item_id
-           WHERE w.project_id = ? AND g.status = 'pending'`
-        )
-        .bind(projectId)
-        .first(),
-      db
-        .prepare(
-          `SELECT COUNT(*) AS cnt
-           FROM pull_request_links p
-           JOIN work_items w ON w.id = p.work_item_id
-           WHERE w.project_id = ? AND p.pr_state = 'open'`
-        )
-        .bind(projectId)
-        .first(),
-      listActors(db),
-      db
-        .prepare(
-          `SELECT c.actor_id,
-                  COUNT(*) AS checkpoints_count,
-                  COALESCE(SUM(c.turns_used_delta), 0) AS turns_used,
-                  COALESCE(SUM(c.cost_usd_delta), 0.0) AS cost_usd_used
-           FROM agent_checkpoints c
-           JOIN work_items w ON w.id = c.work_item_id
-           WHERE w.project_id = ?
-           GROUP BY c.actor_id`
-        )
-        .bind(projectId)
-        .all(),
-      db
-        .prepare(
-          `SELECT f.actor_id, COUNT(*) AS cnt
-           FROM review_findings f
-           JOIN work_items w ON w.id = f.work_item_id
-           WHERE w.project_id = ?
-           GROUP BY f.actor_id`
-        )
-        .bind(projectId)
-        .all(),
-      db
-        .prepare(
-          `SELECT g.decided_by AS actor_id, COUNT(*) AS cnt
-           FROM approval_gates g
-           JOIN work_items w ON w.id = g.work_item_id
-           WHERE w.project_id = ? AND g.decided_by IS NOT NULL
-           GROUP BY g.decided_by`
-        )
-        .bind(projectId)
-        .all(),
-    ]);
+  const [
+    pendingRes,
+    prsRes,
+    actorsList,
+    cpAggRes,
+    legacyCpAggRes,
+    usageAggRes,
+    findingsAggRes,
+    gatesAggRes,
+  ] = await Promise.all([
+    db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM approval_gates g
+         JOIN work_items w ON w.id = g.work_item_id
+         WHERE w.project_id = ? AND g.status = 'pending'`
+      )
+      .bind(projectId)
+      .first(),
+    db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM pull_request_links p
+         JOIN work_items w ON w.id = p.work_item_id
+         WHERE w.project_id = ? AND p.pr_state = 'open'`
+      )
+      .bind(projectId)
+      .first(),
+    listActors(db),
+    db
+      .prepare(
+        `SELECT c.actor_id,
+                COUNT(*) AS checkpoints_count
+         FROM agent_checkpoints c
+         JOIN work_items w ON w.id = c.work_item_id
+         WHERE w.project_id = ?
+         GROUP BY c.actor_id`
+      )
+      .bind(projectId)
+      .all(),
+    db
+      .prepare(
+        `SELECT c.actor_id,
+                COALESCE(SUM(c.turns_used_delta), 0) AS turns_used,
+                COALESCE(SUM(c.cost_usd_delta), 0.0) AS cost_usd_used
+         FROM agent_checkpoints c
+         JOIN work_items w ON w.id = c.work_item_id
+         WHERE w.project_id = ?
+           AND NOT EXISTS (
+             SELECT 1 FROM agent_usage_events e
+             WHERE e.work_item_id = c.work_item_id
+               AND e.run_id = 'checkpoint:' || c.id
+           )
+         GROUP BY c.actor_id`
+      )
+      .bind(projectId)
+      .all(),
+    db
+      .prepare(
+        `SELECT work_item_id,
+                role,
+                cost_source,
+                COUNT(*) AS run_count,
+                COALESCE(SUM(turns_delta), 0) AS turns_used,
+                COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                COALESCE(SUM(cost_usd_delta), 0.0) AS cost_usd_used
+         FROM agent_usage_events
+         WHERE project_id = ?
+         GROUP BY work_item_id, role, cost_source`
+      )
+      .bind(projectId)
+      .all(),
+    db
+      .prepare(
+        `SELECT f.actor_id, COUNT(*) AS cnt
+         FROM review_findings f
+         JOIN work_items w ON w.id = f.work_item_id
+         WHERE w.project_id = ?
+         GROUP BY f.actor_id`
+      )
+      .bind(projectId)
+      .all(),
+    db
+      .prepare(
+        `SELECT g.decided_by AS actor_id, COUNT(*) AS cnt
+         FROM approval_gates g
+         JOIN work_items w ON w.id = g.work_item_id
+         WHERE w.project_id = ? AND g.decided_by IS NOT NULL
+         GROUP BY g.decided_by`
+      )
+      .bind(projectId)
+      .all(),
+  ]);
 
   const pendingApprovals = pendingRes ? CountSchema.parse(pendingRes).cnt : 0;
   const openPullRequests = prsRes ? CountSchema.parse(prsRes).cnt : 0;
@@ -2396,6 +2440,12 @@ export async function getProjectTelemetry(
       costUsdUsed: 0,
       reviewFindingsCount: 0,
       approvalsDecidedCount: 0,
+      runCount: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedTokens: 0,
+      unpricedRunCount: 0,
+      costSources: createEmptyCostSources(),
     });
   }
 
@@ -2438,9 +2488,71 @@ export async function getProjectTelemetry(
     const entry = breakdownMap.get(getRoleForActor(row.actor_id));
     if (entry) {
       entry.checkpointsCount += row.checkpoints_count;
-      entry.turnsUsed += row.turns_used;
-      entry.costUsdUsed = Math.round((entry.costUsdUsed + row.cost_usd_used) * 1_000_000) / 1_000_000;
     }
+  }
+
+  for (const raw of legacyCpAggRes.results) {
+    const row = LegacyCheckpointAggRowSchema.parse(raw);
+    const entry = breakdownMap.get(getRoleForActor(row.actor_id));
+    if (entry) {
+      entry.turnsUsed += row.turns_used;
+      entry.costUsdUsed = roundMicroUsd(entry.costUsdUsed + row.cost_usd_used);
+    }
+  }
+
+  let totalRunCount = 0;
+  let totalInputTokens = 0;
+  let totalOutputTokens = 0;
+  let totalCachedTokens = 0;
+  let totalUnpricedRunCount = 0;
+  const totalCostSources = createEmptyCostSources();
+  const usageByWorkItemId: Record<string, UsageSummary> = {};
+
+  for (const raw of usageAggRes.results) {
+    const row = UsageAggRowSchema.parse(raw);
+    const unpricedDelta = row.cost_source === "unpriced" ? row.run_count : 0;
+
+    totalRunCount += row.run_count;
+    totalInputTokens += row.input_tokens;
+    totalOutputTokens += row.output_tokens;
+    totalCachedTokens += row.cached_tokens;
+    totalUnpricedRunCount += unpricedDelta;
+    totalCostSources[row.cost_source] += row.run_count;
+
+    const entry = breakdownMap.get(row.role);
+    if (entry) {
+      entry.runCount += row.run_count;
+      entry.turnsUsed += row.turns_used;
+      entry.inputTokens += row.input_tokens;
+      entry.outputTokens += row.output_tokens;
+      entry.cachedTokens += row.cached_tokens;
+      entry.costUsdUsed = roundMicroUsd(entry.costUsdUsed + row.cost_usd_used);
+      entry.unpricedRunCount += unpricedDelta;
+      entry.costSources[row.cost_source] += row.run_count;
+    }
+
+    let itemUsage = usageByWorkItemId[row.work_item_id];
+    if (!itemUsage) {
+      itemUsage = {
+        runCount: 0,
+        turnsUsed: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedTokens: 0,
+        costUsdUsed: 0,
+        unpricedRunCount: 0,
+        costSources: createEmptyCostSources(),
+      };
+      usageByWorkItemId[row.work_item_id] = itemUsage;
+    }
+    itemUsage.runCount += row.run_count;
+    itemUsage.turnsUsed += row.turns_used;
+    itemUsage.inputTokens += row.input_tokens;
+    itemUsage.outputTokens += row.output_tokens;
+    itemUsage.cachedTokens += row.cached_tokens;
+    itemUsage.costUsdUsed = roundMicroUsd(itemUsage.costUsdUsed + row.cost_usd_used);
+    itemUsage.unpricedRunCount += unpricedDelta;
+    itemUsage.costSources[row.cost_source] += row.run_count;
   }
 
   for (const raw of findingsAggRes.results) {
@@ -2471,6 +2583,12 @@ export async function getProjectTelemetry(
         costUsdUsed: 0,
         reviewFindingsCount: 0,
         approvalsDecidedCount: 0,
+        runCount: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedTokens: 0,
+        unpricedRunCount: 0,
+        costSources: createEmptyCostSources(),
       };
     }
     return entry;
@@ -2487,9 +2605,16 @@ export async function getProjectTelemetry(
       attemptsUsed,
       fixRoundsUsed,
       turnsUsed,
-      costUsdUsed: Math.round(costUsdUsed * 1_000_000) / 1_000_000,
+      costUsdUsed: roundMicroUsd(costUsdUsed),
+      runCount: totalRunCount,
+      inputTokens: totalInputTokens,
+      outputTokens: totalOutputTokens,
+      cachedTokens: totalCachedTokens,
+      unpricedRunCount: totalUnpricedRunCount,
+      costSources: totalCostSources,
     },
     actorRoleBreakdown,
+    usageByWorkItemId,
     items,
   };
 }

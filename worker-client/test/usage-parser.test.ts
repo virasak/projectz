@@ -1,0 +1,957 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  type UsageReportInput,
+  UsageReportInputSchema,
+  type UsageReportResponse,
+} from "../../src/domain/schemas";
+import type {
+  WorkerReadyTicket,
+  WorkerReviewTicket,
+  WorkerServerToClientMessage,
+} from "../../src/domain/worker-protocol";
+import {
+  buildSpawnCommand,
+  createUsageStreamParser,
+  ProjectzApiClient,
+  type SpawnCommandContext,
+  spawnAgentProcess,
+  type WorkerApiClientLike,
+  type WorkerClientConfig,
+  WorkerClientRunner,
+  type WorkerLogger,
+  type WorkerWebSocketLike,
+} from "../src/index";
+
+class FakeWebSocket implements WorkerWebSocketLike {
+  readyState = 0;
+  private readonly listeners = new Map<string, Array<(event: unknown) => void>>();
+
+  addEventListener(
+    type: "open" | "message" | "close" | "error",
+    listener: (event: unknown) => void
+  ): void {
+    const list = this.listeners.get(type) ?? [];
+    list.push(listener);
+    this.listeners.set(type, list);
+  }
+
+  send(_data: string): void {}
+
+  close(code?: number, reason?: string): void {
+    this.readyState = 3;
+    this.emit("close", { code: code ?? 1000, reason: reason ?? "" });
+  }
+
+  emitOpen(): void {
+    this.readyState = 1;
+    this.emit("open", {});
+  }
+
+  emitServerMessage(msg: WorkerServerToClientMessage): void {
+    this.emit("message", { data: JSON.stringify(msg) });
+  }
+
+  private emit(type: string, event: unknown): void {
+    for (const listener of this.listeners.get(type) ?? []) {
+      listener(event);
+    }
+  }
+}
+
+function createSilentLogger(): {
+  logger: WorkerLogger;
+  entries: Array<{ level: string; event: string; fields?: Record<string, unknown> }>;
+} {
+  const entries: Array<{ level: string; event: string; fields?: Record<string, unknown> }> = [];
+  return {
+    entries,
+    logger: {
+      info(event, fields) {
+        entries.push({ level: "info", event, fields });
+      },
+      warn(event, fields) {
+        entries.push({ level: "warn", event, fields });
+      },
+      error(event, fields) {
+        entries.push({ level: "error", event, fields });
+      },
+    },
+  };
+}
+
+function makeBaseConfig(overrides: Partial<WorkerClientConfig> = {}): WorkerClientConfig {
+  return {
+    url: "http://localhost:8787",
+    project: "PROJ",
+    repoDir: "/tmp/repo",
+    runtime: "claude",
+    role: "builder",
+    reviewFocus: "code",
+    isAdvisory: false,
+    skill: "implement-ticket",
+    mcpServer: "projectz-builder",
+    claimMode: "agent",
+    maxConcurrency: 1,
+    agentArgs: [],
+    clientId: "worker-test-1",
+    name: "Test Worker",
+    hostname: "test-host",
+    pollFallbackMs: 0,
+    leaseTtlSeconds: 600,
+    dryRun: false,
+    once: true,
+    help: false,
+    skillPath: undefined,
+    ...overrides,
+  };
+}
+
+const tempDirs: string[] = [];
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe("createUsageStreamParser", () => {
+  it("parses claude stream-json and avoids double-counting assistant turns vs result summary", () => {
+    const parser = createUsageStreamParser({
+      runId: "run-claude-1",
+      runtime: "claude",
+    });
+
+    expect(
+      parser.handleLine(
+        JSON.stringify({
+          type: "system",
+          subtype: "init",
+          model: "claude-sonnet-4-5-20250929",
+        })
+      )
+    ).toEqual({ logLine: null });
+
+    expect(
+      parser.handleLine(
+        JSON.stringify({
+          type: "assistant",
+          message: {
+            model: "claude-sonnet-4-5-20250929",
+            usage: {
+              input_tokens: 100,
+              output_tokens: 40,
+              cache_read_input_tokens: 20,
+            },
+            content: [
+              { type: "text", text: "First step." },
+              { type: "tool_use", name: "bash", input: {} },
+              { type: "text", text: "Running tests." },
+            ],
+          },
+        })
+      )
+    ).toEqual({ logLine: "First step.\nRunning tests." });
+
+    expect(
+      parser.handleLine(
+        JSON.stringify({
+          type: "assistant",
+          message: {
+            usage: {
+              input_tokens: 200,
+              output_tokens: 60,
+              cache_read_input_tokens: 30,
+            },
+            content: [{ type: "text", text: "Done editing." }],
+          },
+        })
+      )
+    ).toEqual({ logLine: "Done editing." });
+
+    expect(
+      parser.handleLine(
+        JSON.stringify({
+          type: "result",
+          num_turns: 3,
+          total_cost_usd: 0.1234567,
+          usage: {
+            input_tokens: 500,
+            output_tokens: 150,
+            cache_read_input_tokens: 80,
+          },
+          result: "Implemented feature cleanly.",
+        })
+      )
+    ).toEqual({ logLine: "Implemented feature cleanly." });
+
+    const finalized = parser.finalize();
+    expect(UsageReportInputSchema.parse(finalized)).toEqual({
+      runId: "run-claude-1",
+      runtime: "claude",
+      model: "claude-sonnet-4-5-20250929",
+      turnsDelta: 3,
+      inputTokens: 500,
+      outputTokens: 150,
+      cachedTokens: 80,
+      costUsdDelta: 0.123457,
+      costSource: "reported",
+      reviewFocus: null,
+    });
+  });
+
+  it("falls back to first modelUsage key for claude when model is unset", () => {
+    const parser = createUsageStreamParser({
+      runId: "run-claude-model-fallback",
+      runtime: "claude",
+    });
+
+    parser.handleLine(
+      JSON.stringify({
+        type: "result",
+        num_turns: 1,
+        cost_usd: 0.01,
+        usage: { input_tokens: 10, output_tokens: 5 },
+        modelUsage: { "claude-opus-4-1": { costUSD: 0.01 } },
+        result: "ok",
+      })
+    );
+
+    expect(parser.finalize()).toEqual({
+      runId: "run-claude-model-fallback",
+      runtime: "claude",
+      model: "claude-opus-4-1",
+      turnsDelta: 1,
+      inputTokens: 10,
+      outputTokens: 5,
+      cachedTokens: 0,
+      costUsdDelta: 0.01,
+      costSource: "reported",
+      reviewFocus: null,
+    });
+  });
+
+  it("falls back to summed assistant turns for crashed claude runs without terminal result", () => {
+    const parser = createUsageStreamParser({
+      runId: "run-claude-partial",
+      runtime: "claude",
+      model: "sonnet",
+    });
+
+    parser.handleLine(
+      JSON.stringify({
+        type: "assistant",
+        message: {
+          usage: { input_tokens: 120, output_tokens: 30, cache_read_input_tokens: 15 },
+          content: [{ type: "text", text: "Working..." }],
+        },
+      })
+    );
+    parser.handleLine(
+      JSON.stringify({
+        type: "assistant",
+        message: {
+          usage: { input_tokens: 80, output_tokens: 20, cache_read_input_tokens: 5 },
+          content: [{ type: "text", text: "Still working..." }],
+        },
+      })
+    );
+
+    const finalized = parser.finalize();
+    expect(UsageReportInputSchema.parse(finalized)).toEqual({
+      runId: "run-claude-partial",
+      runtime: "claude",
+      model: "sonnet",
+      turnsDelta: 2,
+      inputTokens: 200,
+      outputTokens: 50,
+      cachedTokens: 20,
+      costUsdDelta: 0,
+      costSource: "unpriced",
+      reviewFocus: null,
+    });
+  });
+
+  it("parses codex --json events and sums turn.completed usage", () => {
+    const parser = createUsageStreamParser({
+      runId: "run-codex-1",
+      runtime: "codex",
+    });
+
+    expect(
+      parser.handleLine(
+        JSON.stringify({
+          type: "thread.started",
+          model: "gpt-5-codex",
+        })
+      )
+    ).toEqual({ logLine: null });
+
+    expect(
+      parser.handleLine(
+        JSON.stringify({
+          type: "item.completed",
+          item: { text: "Checked repository layout." },
+        })
+      )
+    ).toEqual({ logLine: "Checked repository layout." });
+
+    expect(
+      parser.handleLine(
+        JSON.stringify({
+          type: "item.completed",
+          item: { command: "npm test" },
+        })
+      )
+    ).toEqual({ logLine: "npm test" });
+
+    expect(
+      parser.handleLine(
+        JSON.stringify({
+          type: "turn.completed",
+          usage: { input_tokens: 400, cached_input_tokens: 100, output_tokens: 50 },
+        })
+      )
+    ).toEqual({ logLine: null });
+
+    expect(
+      parser.handleLine(
+        JSON.stringify({
+          type: "turn.completed",
+          usage: { input_tokens: 600, cached_input_tokens: 250, output_tokens: 90 },
+        })
+      )
+    ).toEqual({ logLine: null });
+
+    const finalized = parser.finalize();
+    expect(UsageReportInputSchema.parse(finalized)).toEqual({
+      runId: "run-codex-1",
+      runtime: "codex",
+      model: "gpt-5-codex",
+      turnsDelta: 2,
+      inputTokens: 1000,
+      outputTokens: 140,
+      cachedTokens: 350,
+      costUsdDelta: 0,
+      costSource: "unpriced",
+      reviewFocus: null,
+    });
+  });
+
+  it("parses agy stream-json camelCase/snake_case usage without double-counting and suppresses noisy metadata", () => {
+    const parser = createUsageStreamParser({
+      runId: "run-agy-1",
+      runtime: "agy",
+      reviewFocus: "security",
+    });
+
+    expect(
+      parser.handleLine(
+        JSON.stringify({
+          type: "init",
+          model: "gemini-3-pro",
+          sessionId: "s-1",
+        })
+      )
+    ).toEqual({ logLine: null });
+
+    expect(
+      parser.handleLine(
+        JSON.stringify({
+          type: "step_finish",
+          delta: "Analyzing diff...",
+          usage: {
+            inputTokens: 300,
+            outputTokens: 80,
+            cachedContentTokenCount: 50,
+          },
+          costUsd: 0.02,
+        })
+      )
+    ).toEqual({ logLine: "Analyzing diff..." });
+
+    expect(
+      parser.handleLine(
+        JSON.stringify({
+          type: "done",
+          turns: 4,
+          totalCostUsd: 0.0954321,
+          usage: {
+            prompt_tokens: 900,
+            completion_tokens: 220,
+            cached_tokens: 120,
+          },
+          result: "Review complete.",
+        })
+      )
+    ).toEqual({ logLine: "Review complete." });
+
+    const finalized = parser.finalize();
+    expect(UsageReportInputSchema.parse(finalized)).toEqual({
+      runId: "run-agy-1",
+      runtime: "agy",
+      model: "gemini-3-pro",
+      turnsDelta: 4,
+      inputTokens: 900,
+      outputTokens: 220,
+      cachedTokens: 120,
+      costUsdDelta: 0.095432,
+      costSource: "reported",
+      reviewFocus: "security",
+    });
+  });
+
+  it("handles agy unpriced turn-only usage", () => {
+    const parser = createUsageStreamParser({
+      runId: "run-agy-unpriced",
+      runtime: "agy",
+    });
+
+    parser.handleLine(
+      JSON.stringify({
+        type: "usage",
+        usage: { input_tokens: 11, output_tokens: 7, cached_input_tokens: 3 },
+      })
+    );
+    expect(parser.finalize()).toEqual({
+      runId: "run-agy-unpriced",
+      runtime: "agy",
+      model: null,
+      turnsDelta: 1,
+      inputTokens: 11,
+      outputTokens: 7,
+      cachedTokens: 3,
+      costUsdDelta: 0,
+      costSource: "unpriced",
+      reviewFocus: null,
+    });
+  });
+
+  it("survives malformed JSON, invalid numbers, missing fields, and plain text passthrough", () => {
+    const longModel = `m-${"x".repeat(200)}`;
+    const parser = createUsageStreamParser({
+      runId: "run-defensive",
+      runtime: "agy",
+      model: longModel,
+    });
+
+    expect(parser.handleLine("plain stdout text")).toEqual({ logLine: "plain stdout text" });
+    expect(parser.handleLine("{not valid json")).toEqual({ logLine: "{not valid json" });
+    expect(parser.handleLine("12345")).toEqual({ logLine: "12345" });
+    expect(
+      parser.handleLine(
+        JSON.stringify({
+          type: "result",
+          num_turns: -5,
+          total_cost_usd: -1.5,
+          usage: {
+            input_tokens: "oops",
+            output_tokens: -10,
+            cached_tokens: null,
+          },
+          error: { message: "recoverable error" },
+        })
+      )
+    ).toEqual({ logLine: "recoverable error" });
+
+    const finalized = parser.finalize();
+    expect(finalized.model?.length).toBe(120);
+    expect(UsageReportInputSchema.parse(finalized)).toEqual({
+      runId: "run-defensive",
+      runtime: "agy",
+      model: longModel.slice(0, 120),
+      turnsDelta: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedTokens: 0,
+      costUsdDelta: 0,
+      costSource: "unpriced",
+      reviewFocus: null,
+    });
+  });
+
+  it("handles custom runtime defensively", () => {
+    const parser = createUsageStreamParser({
+      runId: "run-custom",
+      runtime: "custom",
+    });
+
+    expect(parser.handleLine("hello world")).toEqual({ logLine: "hello world" });
+    parser.handleLine(
+      JSON.stringify({
+        total_cost_usd: 0.25,
+        turns: 2,
+        usage: { input_tokens: 50, output_tokens: 25 },
+      })
+    );
+    expect(UsageReportInputSchema.parse(parser.finalize())).toEqual({
+      runId: "run-custom",
+      runtime: "custom",
+      model: null,
+      turnsDelta: 2,
+      inputTokens: 50,
+      outputTokens: 25,
+      cachedTokens: 0,
+      costUsdDelta: 0.25,
+      costSource: "reported",
+      reviewFocus: null,
+    });
+  });
+});
+
+describe("buildSpawnCommand structured output flags", () => {
+  const context: SpawnCommandContext = {
+    prompt: "do task",
+    workItemId: "wi_1",
+    itemKey: "PROJ-1",
+    projectId: "proj_1",
+    projectKey: "PROJ",
+    branch: "feat/proj-1",
+    repoDir: "/tmp/repo",
+    fencingToken: 1,
+  };
+
+  it("adds structured output flags for agy, claude, and codex when absent", () => {
+    const agy = buildSpawnCommand(
+      { runtime: "agy", agentArgs: [], model: "gemini-3", effort: "high" },
+      context
+    );
+    expect(agy.args).toContain("--output-format");
+    expect(agy.args[agy.args.indexOf("--output-format") + 1]).toBe("stream-json");
+
+    const claude = buildSpawnCommand(
+      { runtime: "claude", agentArgs: [], model: "sonnet" },
+      context
+    );
+    expect(claude.args).toContain("--output-format");
+    expect(claude.args[claude.args.indexOf("--output-format") + 1]).toBe("stream-json");
+    expect(claude.args).toContain("--verbose");
+
+    const codex = buildSpawnCommand({ runtime: "codex", agentArgs: [], model: "gpt-5" }, context);
+    expect(codex.args).toContain("--json");
+  });
+
+  it("does not duplicate flags already provided in agentArgs", () => {
+    const agy = buildSpawnCommand(
+      { runtime: "agy", agentArgs: ["--output-format=json"] },
+      context
+    );
+    expect(agy.args.filter((arg) => arg.startsWith("--output-format"))).toEqual([
+      "--output-format=json",
+    ]);
+
+    const claude = buildSpawnCommand(
+      { runtime: "claude", agentArgs: ["--output-format", "stream-json", "--verbose"] },
+      context
+    );
+    expect(claude.args.filter((arg) => arg === "--output-format")).toHaveLength(1);
+    expect(claude.args.filter((arg) => arg === "--verbose")).toHaveLength(1);
+
+    const codex = buildSpawnCommand({ runtime: "codex", agentArgs: ["--json"] }, context);
+    expect(codex.args.filter((arg) => arg === "--json")).toHaveLength(1);
+  });
+});
+
+describe("spawnAgentProcess NDJSON capture and buffer guard", () => {
+  it("parses NDJSON usage, forwards readable logs, and caps lines over 1 MiB", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "projectz-usage-spawn-"));
+    tempDirs.push(dir);
+    const scriptPath = path.join(dir, "fake-claude.mjs");
+    await writeFile(
+      scriptPath,
+      [
+        `console.log(JSON.stringify({ type: "system", subtype: "init", model: "claude-sonnet-4-5" }));`,
+        `console.log(JSON.stringify({ type: "assistant", message: { usage: { input_tokens: 10, output_tokens: 5 }, content: [{ type: "text", text: "Step one" }] } }));`,
+        `process.stdout.write("A".repeat(1_200_000) + "\\n");`,
+        `console.log(JSON.stringify({ type: "result", num_turns: 2, total_cost_usd: 0.042, usage: { input_tokens: 100, output_tokens: 40, cache_read_input_tokens: 10 }, result: "All done" }));`,
+      ].join("\n"),
+      "utf8"
+    );
+
+    const { logger, entries } = createSilentLogger();
+    const handle = spawnAgentProcess({
+      runId: "run-spawn-1",
+      config: makeBaseConfig({
+        runtime: "custom",
+        customCmd: `node ${scriptPath}`,
+        repoDir: dir,
+      }),
+      project: { id: "proj_1", key: "PROJ", name: "Project" },
+      ticket: {
+        workItemId: "wi_1",
+        itemKey: "PROJ-1",
+        title: "Test",
+        type: "feature",
+        status: "ready",
+        priority: 1,
+        lane: null,
+        targetRepoId: null,
+        labels: [],
+      },
+      cwd: dir,
+      branch: "feat/proj-1",
+      prompt: "ignored",
+      logger,
+    });
+
+    const exit = await handle.completion;
+    expect(exit.exitCode).toBe(0);
+    expect(exit.usage).toEqual({
+      runId: "run-spawn-1",
+      runtime: "custom",
+      model: "claude-sonnet-4-5",
+      turnsDelta: 2,
+      inputTokens: 100,
+      outputTokens: 40,
+      cachedTokens: 10,
+      costUsdDelta: 0.042,
+      costSource: "reported",
+      reviewFocus: null,
+    });
+
+    const stdoutLines = entries
+      .filter((entry) => entry.event === "agent_stdout")
+      .map((entry) => String(entry.fields?.line ?? ""));
+    expect(stdoutLines.some((line) => line.length === 1_048_576 && line.startsWith("AAA"))).toBe(
+      true
+    );
+    expect(stdoutLines.some((line) => line.includes("All done"))).toBe(true);
+  });
+
+  it("suppresses raw claude metadata frames while forwarding readable text", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "projectz-usage-claude-"));
+    tempDirs.push(dir);
+    const wrapperPath = path.join(dir, "fake-claude.mjs");
+    await writeFile(
+      wrapperPath,
+      [
+        `#!/usr/bin/env node`,
+        `console.log(JSON.stringify({ type: "system", subtype: "init", model: "claude-sonnet-4-5" }));`,
+        `console.log(JSON.stringify({ type: "assistant", message: { usage: { input_tokens: 10, output_tokens: 5 }, content: [{ type: "text", text: "Hello builder" }] } }));`,
+        `console.log(JSON.stringify({ type: "result", num_turns: 1, total_cost_usd: 0.015, usage: { input_tokens: 50, output_tokens: 20, cache_read_input_tokens: 5 }, result: "Finished" }));`,
+      ].join("\n"),
+      { encoding: "utf8", mode: 0o755 }
+    );
+
+    const { logger, entries } = createSilentLogger();
+    const handle = spawnAgentProcess({
+      runId: "run-claude-spawn",
+      config: makeBaseConfig({
+        runtime: "claude",
+        agentBin: wrapperPath,
+        repoDir: dir,
+      }),
+      project: { id: "proj_1", key: "PROJ", name: "Project" },
+      ticket: {
+        workItemId: "wi_2",
+        itemKey: "PROJ-2",
+        title: "Test",
+        type: "feature",
+        status: "ready",
+        priority: 1,
+        lane: null,
+        targetRepoId: null,
+        labels: [],
+      },
+      cwd: dir,
+      branch: "feat/proj-2",
+      prompt: "ignored",
+      logger,
+    });
+
+    const exit = await handle.completion;
+    expect(exit.exitCode).toBe(0);
+    expect(exit.usage).toEqual({
+      runId: "run-claude-spawn",
+      runtime: "claude",
+      model: "claude-sonnet-4-5",
+      turnsDelta: 1,
+      inputTokens: 50,
+      outputTokens: 20,
+      cachedTokens: 5,
+      costUsdDelta: 0.015,
+      costSource: "reported",
+      reviewFocus: null,
+    });
+    const stdoutLines = entries
+      .filter((entry) => entry.event === "agent_stdout")
+      .map((entry) => entry.fields?.line);
+    expect(stdoutLines).toEqual(["Hello builder", "Finished"]);
+  });
+});
+
+describe("ProjectzApiClient.reportUsage", () => {
+  it("POSTs usage payload and validates response", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      new Response(
+        JSON.stringify({
+          id: "ue_1",
+          workItemId: "wi_1",
+          runId: "run_1",
+          deduplicated: false,
+          status: "in_progress",
+          turnsUsed: 3,
+          costUsdUsed: 0.05,
+          budgetExceeded: false,
+          terminal: false,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+
+    const client = new ProjectzApiClient({
+      baseUrl: "http://localhost:8787",
+      token: "tok",
+      fetchImpl: fetchMock,
+    });
+
+    const input: UsageReportInput = {
+      runId: "run_1",
+      runtime: "claude",
+      model: "claude-sonnet-4-5",
+      turnsDelta: 3,
+      inputTokens: 100,
+      outputTokens: 50,
+      cachedTokens: 10,
+      costUsdDelta: 0.05,
+      costSource: "reported",
+      reviewFocus: null,
+    };
+
+    const result = await client.reportUsage("wi_1", input);
+    expect(result.id).toBe("ue_1");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] ?? [];
+    expect(url).toBe("http://localhost:8787/api/v1/work-items/wi_1/usage");
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init?.body))).toEqual(input);
+  });
+});
+
+describe("WorkerClientRunner usage reporting", () => {
+  const project = { id: "proj_1", key: "PROJ", name: "Project" };
+  const usageResponse: UsageReportResponse = {
+    id: "ue_1",
+    workItemId: "wi_1",
+    runId: "run_1",
+    deduplicated: false,
+    status: "in_progress",
+    turnsUsed: 2,
+    costUsdUsed: 0.03,
+    budgetExceeded: false,
+    terminal: false,
+  };
+
+  it("reports usage for builder runs and does not fail the job if reportUsage rejects", async () => {
+    const ticket: WorkerReadyTicket = {
+      workItemId: "wi_1",
+      itemKey: "PROJ-1",
+      title: "Build thing",
+      type: "feature",
+      status: "ready",
+      priority: 1,
+      lane: null,
+      targetRepoId: null,
+      labels: [],
+    };
+    const reportUsage = vi.fn(async () => {
+      throw new Error("control plane unreachable");
+    });
+    const api: WorkerApiClientLike = {
+      resolveProject: async () => project,
+      listReadyTasks: async () => [ticket],
+      claimTask: async () => ({
+        ok: true,
+        leaseId: "lease_1",
+        fencingToken: 1,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        recommendedBranch: "feat/proj-1",
+      }),
+      renewLease: async () => ({
+        fencingToken: 1,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      }),
+      reportUsage,
+    };
+
+    const ws = new FakeWebSocket();
+    const { logger, entries } = createSilentLogger();
+    const runner = new WorkerClientRunner(makeBaseConfig({ role: "builder", once: true }), {
+      api,
+      logger,
+      wsFactory: () => ws,
+      spawner: {
+        prepareWorktree: async () => "/tmp/repo",
+        spawnAgent: (opts) => ({
+          runId: opts.runId,
+          pid: 123,
+          workItemId: opts.ticket.workItemId,
+          itemKey: opts.ticket.itemKey,
+          branch: opts.branch,
+          completion: Promise.resolve({
+            exitCode: 0,
+            signal: null,
+            usage: {
+              runId: opts.runId,
+              runtime: "claude",
+              model: "claude-sonnet-4-5",
+              turnsDelta: 2,
+              inputTokens: 100,
+              outputTokens: 40,
+              cachedTokens: 5,
+              costUsdDelta: 0.03,
+              costSource: "reported",
+              reviewFocus: null,
+            },
+          }),
+          terminate: () => {},
+        }),
+      },
+    });
+
+    const runPromise = runner.start();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    ws.emitOpen();
+    ws.emitServerMessage({
+      kind: "worker_registered",
+      projectId: project.id,
+      clientId: "worker-test-1",
+      actorId: "actor_1",
+      serverTime: new Date().toISOString(),
+      heartbeatIntervalMs: 30_000,
+      heartbeatTimeoutMs: 90_000,
+      role: "builder",
+      reviewFocus: null,
+      readyTickets: [ticket],
+      reviewTickets: [],
+    });
+
+    const summary = await runPromise;
+    expect(summary).toEqual({ completedCount: 1, failedCount: 0 });
+    expect(reportUsage).toHaveBeenCalledTimes(1);
+    expect(reportUsage).toHaveBeenCalledWith(
+      "wi_1",
+      expect.objectContaining({
+        costSource: "reported",
+        costUsdDelta: 0.03,
+        reviewFocus: null,
+      })
+    );
+    expect(entries.some((entry) => entry.event === "worker_usage_report_failed")).toBe(true);
+  });
+
+  it("reports usage for reviewer runs with ticket.focus", async () => {
+    const ticket: WorkerReviewTicket = {
+      workItemId: "wi_1",
+      itemKey: "PROJ-1",
+      title: "Review thing",
+      type: "feature",
+      status: "in_review",
+      priority: 1,
+      lane: null,
+      targetRepoId: null,
+      labels: [],
+      focus: "security",
+      headSha: "abc1234",
+      branchName: "feat/proj-1",
+      prNumber: 7,
+      prUrl: null,
+      lastReviewedSha: null,
+    };
+    const reportUsage = vi.fn(async () => usageResponse);
+    const api: WorkerApiClientLike = {
+      resolveProject: async () => project,
+      listReadyTasks: async () => [],
+      claimTask: async () => ({
+        ok: false,
+        conflict: true,
+        status: 409,
+        code: "CONFLICT",
+        message: "unused",
+      }),
+      renewLease: async () => ({
+        fencingToken: 1,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      }),
+      reportUsage,
+    };
+
+    const ws = new FakeWebSocket();
+    const { logger, entries } = createSilentLogger();
+    const runner = new WorkerClientRunner(
+      makeBaseConfig({ role: "reviewer", reviewFocus: "security", once: true }),
+      {
+        api,
+        logger,
+        wsFactory: () => ws,
+        spawner: {
+          prepareReviewWorktree: async () => ({
+            cwd: "/tmp/rev",
+            reviewedSha: "abc1234",
+            baseSha: "0001111",
+            frozenDefaultSha: "0001111",
+            cleanup: async () => {},
+          }),
+          spawnAgent: (opts) => ({
+            runId: opts.runId,
+            pid: 456,
+            workItemId: opts.ticket.workItemId,
+            itemKey: opts.ticket.itemKey,
+            branch: opts.branch,
+            completion: Promise.resolve({
+              exitCode: 0,
+              signal: null,
+              usage: {
+                runId: opts.runId,
+                runtime: "codex",
+                model: "gpt-5",
+                turnsDelta: 1,
+                inputTokens: 80,
+                outputTokens: 20,
+                cachedTokens: 0,
+                costUsdDelta: 0,
+                costSource: "unpriced",
+                reviewFocus: null,
+              },
+            }),
+            terminate: () => {},
+          }),
+        },
+      }
+    );
+
+    const runPromise = runner.start();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    ws.emitOpen();
+    ws.emitServerMessage({
+      kind: "worker_registered",
+      projectId: project.id,
+      clientId: "worker-test-1",
+      actorId: "actor_2",
+      serverTime: new Date().toISOString(),
+      heartbeatIntervalMs: 30_000,
+      heartbeatTimeoutMs: 90_000,
+      role: "reviewer",
+      reviewFocus: "security",
+      readyTickets: [],
+      reviewTickets: [ticket],
+    });
+
+    const summary = await runPromise;
+    expect(summary).toEqual({ completedCount: 1, failedCount: 0 });
+    expect(reportUsage).toHaveBeenCalledTimes(1);
+    expect(reportUsage).toHaveBeenCalledWith(
+      "wi_1",
+      expect.objectContaining({
+        runtime: "codex",
+        costSource: "unpriced",
+        reviewFocus: "security",
+      })
+    );
+    expect(entries.some((entry) => entry.event === "worker_usage_reported")).toBe(true);
+  });
+});

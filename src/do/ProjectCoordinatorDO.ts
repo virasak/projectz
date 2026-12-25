@@ -12,6 +12,8 @@ import {
   ProjectEventRowSchema,
   ReviewGateVerdictSchema,
   StringArraySchema,
+  UsageEventSourceSchema,
+  UsageReportInputSchema,
   WorkItemBudgetSchema,
   WorkItemStatusSchema,
   WorkItemTypeSchema,
@@ -32,6 +34,7 @@ import type {
   AgentCheckpoint,
   ApprovalGateRecord,
   BoardEvent,
+  CostSource,
   ExternalWaitInfo,
   GateType,
   ProjectEventRecord,
@@ -40,6 +43,8 @@ import type {
   ReviewSeverity,
   ReviewVerdict,
   ReviewVerdictRecord,
+  UsageEventSource,
+  UsageReportResponse,
   VerificationPacket,
   WorkItemBudget,
   WorkItemRecord,
@@ -122,6 +127,10 @@ const DoWorkItemRowSchema = z.object({
 
 type DoWorkItemRow = z.infer<typeof DoWorkItemRowSchema>;
 type WorkItemActor = Actor<typeof workItemMachine>;
+
+const DoUsageEventIdRowSchema = z.object({
+  id: z.string(),
+});
 
 const DoDagEdgeRowSchema = z.object({
   blocker_id: z.string(),
@@ -477,6 +486,7 @@ export interface RenewLeaseInput {
 export interface SaveCheckpointInput {
   workItemId: string;
   actorId: string;
+  actorRole?: ActorRole;
   fencingToken: number;
   summary: string;
   decisions?: string[];
@@ -488,6 +498,23 @@ export interface SaveCheckpointInput {
   costUsdDelta?: number;
   artifactR2Key?: string | null;
   artifactPayloadJson?: string;
+}
+
+export interface RecordUsageInput {
+  workItemId: string;
+  actorId: string;
+  actorRole: ActorRole;
+  runId: string;
+  runtime: string;
+  model?: string | null;
+  turnsDelta: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  costUsdDelta: number;
+  costSource: CostSource;
+  reviewFocus?: string | null;
+  source?: UsageEventSource;
 }
 
 export type VerificationPacketInput = Omit<
@@ -733,6 +760,30 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
         CREATE INDEX IF NOT EXISTS idx_do_worker_logs_kind_level_id
           ON worker_logs(kind, level, id DESC);
+
+        CREATE TABLE IF NOT EXISTS agent_usage_events (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          work_item_id TEXT NOT NULL,
+          run_id TEXT NOT NULL,
+          actor_id TEXT NOT NULL,
+          role TEXT NOT NULL,
+          runtime TEXT NOT NULL,
+          model TEXT,
+          review_focus TEXT,
+          turns_delta INTEGER NOT NULL DEFAULT 0,
+          input_tokens INTEGER NOT NULL DEFAULT 0,
+          output_tokens INTEGER NOT NULL DEFAULT 0,
+          cached_tokens INTEGER NOT NULL DEFAULT 0,
+          cost_usd_delta REAL NOT NULL DEFAULT 0.0,
+          cost_source TEXT NOT NULL,
+          source TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          UNIQUE (work_item_id, run_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_do_agent_usage_events_work_item
+          ON agent_usage_events(work_item_id);
       `);
 
       const tableCols = new Set(
@@ -3822,6 +3873,11 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
     const checkpointId = generateUlid(nowMs);
+    const shouldRecordUsage = turnsUsedDelta > 0 || costUsdDelta > 0;
+    const usageEventId = shouldRecordUsage ? generateUlid(nowMs) : null;
+    const usageRunId = shouldRecordUsage ? `checkpoint:${checkpointId}` : null;
+    const usageRole: ActorRole = input.actorRole ?? "builder_agent";
+    const usageCostSource: CostSource = costUsdDelta > 0 ? "reported" : "unpriced";
 
     const txResult = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
@@ -3835,6 +3891,26 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         nowMs,
       });
       this.persistActorRowSync(input.workItemId, actor, nowIso);
+
+      if (usageEventId && usageRunId) {
+        this.ctx.storage.sql.exec(
+          `INSERT OR IGNORE INTO agent_usage_events (
+            id, project_id, work_item_id, run_id, actor_id, role, runtime,
+            model, review_focus, turns_delta, input_tokens, output_tokens,
+            cached_tokens, cost_usd_delta, cost_source, source, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, 'mcp', NULL, NULL, ?, 0, 0, 0, ?, ?, 'checkpoint', ?)`,
+          usageEventId,
+          row.project_id,
+          input.workItemId,
+          usageRunId,
+          input.actorId,
+          usageRole,
+          turnsUsedDelta,
+          costUsdDelta,
+          usageCostSource,
+          nowIso
+        );
+      }
 
       const nextStatus = getWorkItemStatus(nextSnap);
       const budgetExceeded = nextStatus === "quarantined";
@@ -3858,50 +3934,73 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       };
     });
 
-    await this.enqueueD1Sync(() =>
-      this.env.DB.batch([
+    const d1Statements: D1PreparedStatement[] = [
+      this.env.DB.prepare(
+        `INSERT INTO agent_checkpoints (
+          id, work_item_id, fencing_token, actor_id, summary, decisions_json,
+          files_touched_json, git_branch, git_head_sha, next_step,
+          turns_used_delta, cost_usd_delta, artifact_r2_key, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        checkpointId,
+        input.workItemId,
+        input.fencingToken,
+        input.actorId,
+        input.summary,
+        JSON.stringify(decisions),
+        JSON.stringify(filesTouched),
+        input.gitBranch ?? null,
+        input.gitHeadSha ?? null,
+        input.nextStep,
+        turnsUsedDelta,
+        costUsdDelta,
+        artifactR2Key,
+        nowIso
+      ),
+      this.env.DB.prepare(
+        `UPDATE work_items
+         SET status = ?,
+             turns_used = ?,
+             cost_usd_used = ?,
+             active_lease_actor_id = CASE WHEN ? = 'quarantined' THEN NULL ELSE active_lease_actor_id END,
+             lease_expires_at = CASE WHEN ? = 'quarantined' THEN NULL ELSE lease_expires_at END,
+             updated_at = ?
+         WHERE id = ?`
+      ).bind(
+        txResult.nextStatus,
+        txResult.nextTurnsUsed,
+        txResult.nextCostUsdUsed,
+        txResult.nextStatus,
+        txResult.nextStatus,
+        nowIso,
+        input.workItemId
+      ),
+    ];
+
+    if (usageEventId && usageRunId) {
+      d1Statements.push(
         this.env.DB.prepare(
-          `INSERT INTO agent_checkpoints (
-            id, work_item_id, fencing_token, actor_id, summary, decisions_json,
-            files_touched_json, git_branch, git_head_sha, next_step,
-            turns_used_delta, cost_usd_delta, artifact_r2_key, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT OR IGNORE INTO agent_usage_events (
+            id, project_id, work_item_id, run_id, actor_id, role, runtime,
+            model, review_focus, turns_delta, input_tokens, output_tokens,
+            cached_tokens, cost_usd_delta, cost_source, source, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, 'mcp', NULL, NULL, ?, 0, 0, 0, ?, ?, 'checkpoint', ?)`
         ).bind(
-          checkpointId,
+          usageEventId,
+          txResult.projectId,
           input.workItemId,
-          input.fencingToken,
+          usageRunId,
           input.actorId,
-          input.summary,
-          JSON.stringify(decisions),
-          JSON.stringify(filesTouched),
-          input.gitBranch ?? null,
-          input.gitHeadSha ?? null,
-          input.nextStep,
+          usageRole,
           turnsUsedDelta,
           costUsdDelta,
-          artifactR2Key,
+          usageCostSource,
           nowIso
-        ),
-        this.env.DB.prepare(
-          `UPDATE work_items
-           SET status = ?,
-               turns_used = ?,
-               cost_usd_used = ?,
-               active_lease_actor_id = CASE WHEN ? = 'quarantined' THEN NULL ELSE active_lease_actor_id END,
-               lease_expires_at = CASE WHEN ? = 'quarantined' THEN NULL ELSE lease_expires_at END,
-               updated_at = ?
-           WHERE id = ?`
-        ).bind(
-          txResult.nextStatus,
-          txResult.nextTurnsUsed,
-          txResult.nextCostUsdUsed,
-          txResult.nextStatus,
-          txResult.nextStatus,
-          nowIso,
-          input.workItemId
-        ),
-      ])
-    );
+        )
+      );
+    }
+
+    await this.enqueueD1Sync(() => this.env.DB.batch(d1Statements));
 
     if (txResult.shouldRescheduleAlarm || txResult.budgetExceeded) {
       await this.rescheduleAlarm();
@@ -3965,6 +4064,282 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       },
       status: txResult.nextStatus,
       budgetExceeded: txResult.budgetExceeded,
+    };
+  }
+
+  async recordUsage(input: RecordUsageInput): Promise<UsageReportResponse> {
+    const parsedInput = UsageReportInputSchema.safeParse({
+      runId: input.runId,
+      runtime: input.runtime,
+      model: input.model ?? null,
+      turnsDelta: input.turnsDelta,
+      inputTokens: input.inputTokens,
+      outputTokens: input.outputTokens,
+      cachedTokens: input.cachedTokens,
+      costUsdDelta: input.costUsdDelta,
+      costSource: input.costSource,
+      reviewFocus: input.reviewFocus ?? null,
+    });
+    if (!parsedInput.success) {
+      throw new DomainError(
+        "BAD_REQUEST",
+        parsedInput.error.issues.map((i) => i.message).join("; ")
+      );
+    }
+    const parsedSource = UsageEventSourceSchema.safeParse(input.source ?? "daemon");
+    if (!parsedSource.success) {
+      throw new DomainError("BAD_REQUEST", "Invalid usage event source");
+    }
+    const validated = parsedInput.data;
+    const source = parsedSource.data;
+    const model = validated.model ?? null;
+    const reviewFocus = validated.reviewFocus ?? null;
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    const txResult = this.ctx.storage.transactionSync(() => {
+      const row = this.getWorkItemRowSync(input.workItemId);
+      const existingRows = this.ctx.storage.sql
+        .exec(
+          "SELECT id FROM agent_usage_events WHERE work_item_id = ? AND run_id = ? LIMIT 1",
+          input.workItemId,
+          validated.runId
+        )
+        .toArray();
+      if (existingRows[0]) {
+        const existing = DoUsageEventIdRowSchema.parse(existingRows[0]);
+        return {
+          deduplicated: true,
+          id: existing.id,
+          projectId: row.project_id,
+          itemKey: row.item_key,
+          fromStatus: row.status,
+          nextStatus: row.status,
+          nextTurnsUsed: row.turns_used,
+          nextCostUsdUsed: row.cost_usd_used,
+          nextExternalWaitJson: row.external_wait_json ?? null,
+          terminal: row.status === "done" || row.status === "canceled",
+          newlyQuarantined: false,
+          breachReasons: [] as string[],
+          supersedeReason: null as string | null,
+          shouldRescheduleAlarm: false,
+        };
+      }
+
+      const usageEventId = generateUlid(nowMs);
+      this.ctx.storage.sql.exec(
+        `INSERT INTO agent_usage_events (
+          id, project_id, work_item_id, run_id, actor_id, role, runtime,
+          model, review_focus, turns_delta, input_tokens, output_tokens,
+          cached_tokens, cost_usd_delta, cost_source, source, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        usageEventId,
+        row.project_id,
+        input.workItemId,
+        validated.runId,
+        input.actorId,
+        input.actorRole,
+        validated.runtime,
+        model,
+        reviewFocus,
+        validated.turnsDelta,
+        validated.inputTokens,
+        validated.outputTokens,
+        validated.cachedTokens,
+        validated.costUsdDelta,
+        validated.costSource,
+        source,
+        nowIso
+      );
+
+      const isTerminal = row.status === "done" || row.status === "canceled";
+      if (isTerminal) {
+        return {
+          deduplicated: false,
+          id: usageEventId,
+          projectId: row.project_id,
+          itemKey: row.item_key,
+          fromStatus: row.status,
+          nextStatus: row.status,
+          nextTurnsUsed: row.turns_used,
+          nextCostUsdUsed: row.cost_usd_used,
+          nextExternalWaitJson: row.external_wait_json ?? null,
+          terminal: true,
+          newlyQuarantined: false,
+          breachReasons: [] as string[],
+          supersedeReason: null as string | null,
+          shouldRescheduleAlarm: false,
+        };
+      }
+
+      const { actor, emitted } = this.hydrateActorFromRow(row);
+      const nextSnap = this.sendEventOrThrow(actor, {
+        type: "RECORD_USAGE",
+        actorId: input.actorId,
+        actorRole: input.actorRole,
+        turnsDelta: validated.turnsDelta,
+        costUsdDelta: validated.costUsdDelta,
+      });
+      this.persistActorRowSync(input.workItemId, actor, nowIso);
+
+      const nextStatus = getWorkItemStatus(nextSnap);
+      const quarantinedEvent = emitted.find(
+        (e): e is Extract<WorkItemEmittedEvent, { type: "QUARANTINED" }> =>
+          e.type === "QUARANTINED"
+      );
+      const supersedeEvent = emitted.find(
+        (e): e is Extract<WorkItemEmittedEvent, { type: "SUPERSEDE_PENDING_GATES" }> =>
+          e.type === "SUPERSEDE_PENDING_GATES"
+      );
+      const breachReasons =
+        quarantinedEvent?.reasons ?? (quarantinedEvent ? [quarantinedEvent.reason] : []);
+
+      return {
+        deduplicated: false,
+        id: usageEventId,
+        projectId: row.project_id,
+        itemKey: row.item_key,
+        fromStatus: row.status,
+        nextStatus,
+        nextTurnsUsed: nextSnap.context.turnsUsed,
+        nextCostUsdUsed: nextSnap.context.costUsdUsed,
+        nextExternalWaitJson: nextSnap.context.externalWait
+          ? JSON.stringify(nextSnap.context.externalWait)
+          : null,
+        terminal: false,
+        newlyQuarantined: row.status !== "quarantined" && nextStatus === "quarantined",
+        breachReasons,
+        supersedeReason: supersedeEvent?.reason ?? null,
+        shouldRescheduleAlarm: emitted.some((e) => e.type === "RESCHEDULE_ALARM"),
+      };
+    });
+
+    if (!txResult.deduplicated) {
+      const statements: D1PreparedStatement[] = [
+        this.env.DB.prepare(
+          `INSERT OR IGNORE INTO agent_usage_events (
+            id, project_id, work_item_id, run_id, actor_id, role, runtime,
+            model, review_focus, turns_delta, input_tokens, output_tokens,
+            cached_tokens, cost_usd_delta, cost_source, source, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(
+          txResult.id,
+          txResult.projectId,
+          input.workItemId,
+          validated.runId,
+          input.actorId,
+          input.actorRole,
+          validated.runtime,
+          model,
+          reviewFocus,
+          validated.turnsDelta,
+          validated.inputTokens,
+          validated.outputTokens,
+          validated.cachedTokens,
+          validated.costUsdDelta,
+          validated.costSource,
+          source,
+          nowIso
+        ),
+      ];
+
+      if (!txResult.terminal) {
+        statements.push(
+          this.env.DB.prepare(
+            `UPDATE work_items
+             SET status = ?,
+                 turns_used = ?,
+                 cost_usd_used = ?,
+                 active_lease_actor_id = CASE WHEN ? = 'quarantined' THEN NULL ELSE active_lease_actor_id END,
+                 lease_expires_at = CASE WHEN ? = 'quarantined' THEN NULL ELSE lease_expires_at END,
+                 external_wait_json = ?,
+                 updated_at = ?
+             WHERE id = ?`
+          ).bind(
+            txResult.nextStatus,
+            txResult.nextTurnsUsed,
+            txResult.nextCostUsdUsed,
+            txResult.nextStatus,
+            txResult.nextStatus,
+            txResult.nextExternalWaitJson,
+            nowIso,
+            input.workItemId
+          )
+        );
+      }
+
+      if (txResult.supersedeReason) {
+        statements.push(
+          this.supersedePendingGatesStatement(
+            input.workItemId,
+            "system",
+            txResult.supersedeReason,
+            nowIso
+          )
+        );
+      }
+
+      await this.enqueueD1Sync(() => this.env.DB.batch(statements));
+    }
+
+    if (txResult.shouldRescheduleAlarm || txResult.newlyQuarantined) {
+      await this.rescheduleAlarm();
+    }
+
+    if (txResult.newlyQuarantined) {
+      await this.emitProjectEvent(
+        {
+          kind: "work_item_transitioned",
+          projectId: txResult.projectId,
+          workItemId: input.workItemId,
+          fromStatus: txResult.fromStatus,
+          toStatus: "quarantined",
+          reason: txResult.breachReasons.join("; "),
+          timestamp: nowIso,
+        },
+        { itemKey: txResult.itemKey }
+      );
+      this.scheduleAlertWebhook({
+        event: "work_item_quarantined",
+        projectId: txResult.projectId,
+        workItemId: input.workItemId,
+        itemKey: txResult.itemKey,
+        reasons: txResult.breachReasons,
+        timestamp: nowIso,
+      });
+    }
+
+    if (!txResult.deduplicated) {
+      await this.emitProjectEvent(
+        {
+          kind: "usage_recorded",
+          projectId: txResult.projectId,
+          workItemId: input.workItemId,
+          usageEventId: txResult.id,
+          runId: validated.runId,
+          actorId: input.actorId,
+          actorRole: input.actorRole,
+          runtime: validated.runtime,
+          turnsUsed: txResult.nextTurnsUsed,
+          costUsdUsed: txResult.nextCostUsdUsed,
+          costSource: validated.costSource,
+          status: txResult.nextStatus,
+          timestamp: nowIso,
+        },
+        { itemKey: txResult.itemKey }
+      );
+    }
+
+    return {
+      id: txResult.id,
+      workItemId: input.workItemId,
+      runId: validated.runId,
+      deduplicated: txResult.deduplicated,
+      status: txResult.nextStatus,
+      turnsUsed: txResult.nextTurnsUsed,
+      costUsdUsed: txResult.nextCostUsdUsed,
+      budgetExceeded: txResult.nextStatus === "quarantined",
+      terminal: txResult.terminal,
     };
   }
 

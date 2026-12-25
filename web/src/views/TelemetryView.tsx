@@ -73,6 +73,31 @@ function getWorkerRolePillClass(role: string): string {
     : "bg-status-ready-bg text-status-ready-fg";
 }
 
+function formatTokenCount(count: number): string {
+  if (count === 0) {
+    return "0";
+  }
+  if (count < 1000) {
+    return String(count);
+  }
+  if (count < 1_000_000) {
+    return `${(count / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+  }
+  return `${(count / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M`;
+}
+
+function formatUsd(amount: number): string {
+  return `$${amount.toFixed(amount > 0 && amount < 0.01 ? 4 : 2)}`;
+}
+
+function formatTokenBreakdownTitle(
+  inputTokens: number,
+  outputTokens: number,
+  cachedTokens: number
+): string {
+  return `${inputTokens.toLocaleString()} in · ${outputTokens.toLocaleString()} out · ${cachedTokens.toLocaleString()} cached`;
+}
+
 function formatTimestamp(iso: string): string {
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) {
@@ -220,12 +245,56 @@ export function TelemetryView(props: TelemetryViewProps) {
             <span>Total Spend &amp; Turns</span>
             <Coins class="size-4 text-status-active-fg" aria-hidden="true" />
           </div>
-          <div class="text-2xl font-semibold tracking-tight tabular-nums text-text-primary">
-            ${props.telemetry.totals.costUsdUsed.toFixed(2)}
+          <div class="flex flex-wrap items-center gap-2">
+            <Show
+              when={
+                props.telemetry.totals.costUsdUsed === 0 &&
+                (props.telemetry.totals.unpricedRunCount ?? 0) > 0
+              }
+              fallback={
+                <>
+                  <span class="text-2xl font-semibold tracking-tight tabular-nums text-text-primary">
+                    {formatUsd(props.telemetry.totals.costUsdUsed)}
+                  </span>
+                  <Show when={(props.telemetry.totals.unpricedRunCount ?? 0) > 0}>
+                    <span
+                      class={cx(PILL_BASE, "bg-status-active-bg text-status-active-fg")}
+                      data-cost-source="unpriced"
+                    >
+                      +{props.telemetry.totals.unpricedRunCount} unpriced
+                    </span>
+                  </Show>
+                </>
+              }
+            >
+              <span class="text-2xl font-semibold tracking-tight text-text-primary">Unpriced</span>
+              <span
+                class={cx(PILL_BASE, "bg-status-active-bg text-status-active-fg")}
+                data-cost-source="unpriced"
+              >
+                unpriced
+              </span>
+            </Show>
           </div>
           <div class="text-xs text-text-secondary tabular-nums">
             {props.telemetry.totals.turnsUsed} turns · {props.telemetry.totals.attemptsUsed} lease
             attempt(s)
+          </div>
+          <div
+            class="text-[11px] text-text-muted tabular-nums"
+            title={formatTokenBreakdownTitle(
+              props.telemetry.totals.inputTokens ?? 0,
+              props.telemetry.totals.outputTokens ?? 0,
+              props.telemetry.totals.cachedTokens ?? 0
+            )}
+          >
+            {formatTokenCount(props.telemetry.totals.inputTokens ?? 0)} in ·{" "}
+            {formatTokenCount(props.telemetry.totals.outputTokens ?? 0)} out ·{" "}
+            {formatTokenCount(props.telemetry.totals.cachedTokens ?? 0)} cached
+            <Show when={(props.telemetry.totals.unpricedRunCount ?? 0) > 0}>
+              {" "}
+              · {props.telemetry.totals.unpricedRunCount} unpriced run(s)
+            </Show>
           </div>
         </div>
 
@@ -536,6 +605,9 @@ export function TelemetryView(props: TelemetryViewProps) {
                   Turns Used
                 </th>
                 <th scope="col" class="px-3.5 py-2.5">
+                  Tokens (In / Out / Cached)
+                </th>
+                <th scope="col" class="px-3.5 py-2.5">
                   Spend USD
                 </th>
                 <th scope="col" class="px-3.5 py-2.5">
@@ -548,34 +620,93 @@ export function TelemetryView(props: TelemetryViewProps) {
             </thead>
             <tbody class="divide-y divide-border-subtle">
               <For each={stats().roleRows}>
-                {(row) => (
-                  <tr class="transition-colors hover:bg-surface-muted/40">
-                    <th scope="row" class="px-3.5 py-2.5 text-xs font-semibold text-text-primary">
-                      {ROLE_LABELS[row.role]}
-                    </th>
-                    <td data-label="Actors" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
-                      {row.actorCount}
-                    </td>
-                    <td data-label="Active Leases" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
-                      {row.activeLeases}
-                    </td>
-                    <td data-label="Checkpoints" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
-                      {row.checkpointsCount}
-                    </td>
-                    <td data-label="Turns Used" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
-                      {row.turnsUsed}
-                    </td>
-                    <td data-label="Spend USD" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-primary">
-                      ${row.costUsdUsed.toFixed(2)}
-                    </td>
-                    <td data-label="Review Findings" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
-                      {row.reviewFindingsCount}
-                    </td>
-                    <td data-label="Approvals Decided" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
-                      {row.approvalsDecidedCount}
-                    </td>
-                  </tr>
-                )}
+                {(row) => {
+                  const inputTokens = () => row.inputTokens ?? 0;
+                  const outputTokens = () => row.outputTokens ?? 0;
+                  const cachedTokens = () => row.cachedTokens ?? 0;
+                  const unpricedRuns = () => row.unpricedRunCount ?? 0;
+                  const hasTokens = () =>
+                    inputTokens() > 0 || outputTokens() > 0 || cachedTokens() > 0;
+                  return (
+                    <tr class="transition-colors hover:bg-surface-muted/40">
+                      <th scope="row" class="px-3.5 py-2.5 text-xs font-semibold text-text-primary">
+                        {ROLE_LABELS[row.role]}
+                      </th>
+                      <td data-label="Actors" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                        {row.actorCount}
+                      </td>
+                      <td data-label="Active Leases" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                        {row.activeLeases}
+                      </td>
+                      <td data-label="Checkpoints" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                        {row.checkpointsCount}
+                      </td>
+                      <td data-label="Turns Used" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                        {row.turnsUsed}
+                      </td>
+                      <td
+                        data-label="Tokens (In / Out / Cached)"
+                        data-stack="true"
+                        class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary whitespace-nowrap"
+                      >
+                        <Show when={hasTokens()} fallback={<span>—</span>}>
+                          <span
+                            title={formatTokenBreakdownTitle(
+                              inputTokens(),
+                              outputTokens(),
+                              cachedTokens()
+                            )}
+                          >
+                            {formatTokenCount(inputTokens())} / {formatTokenCount(outputTokens())} /{" "}
+                            {formatTokenCount(cachedTokens())}
+                          </span>
+                        </Show>
+                      </td>
+                      <td data-label="Spend USD" data-stack="true" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-primary whitespace-nowrap">
+                        <Show
+                          when={row.costUsdUsed === 0 && unpricedRuns() > 0}
+                          fallback={
+                            <div class="flex flex-wrap items-center gap-1.5">
+                              <span>{formatUsd(row.costUsdUsed)}</span>
+                              <Show when={unpricedRuns() > 0}>
+                                <span
+                                  class={cx(
+                                    PILL_BASE,
+                                    "font-sans bg-status-active-bg text-status-active-fg"
+                                  )}
+                                  data-cost-source="unpriced"
+                                >
+                                  +{unpricedRuns()} unpriced
+                                </span>
+                              </Show>
+                            </div>
+                          }
+                        >
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <span
+                              class={cx(
+                                PILL_BASE,
+                                "font-sans bg-status-active-bg text-status-active-fg"
+                              )}
+                              data-cost-source="unpriced"
+                            >
+                              Unpriced
+                            </span>
+                            <span class="font-sans text-[11px] text-text-muted">
+                              {unpricedRuns()} run(s)
+                            </span>
+                          </div>
+                        </Show>
+                      </td>
+                      <td data-label="Review Findings" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                        {row.reviewFindingsCount}
+                      </td>
+                      <td data-label="Approvals Decided" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                        {row.approvalsDecidedCount}
+                      </td>
+                    </tr>
+                  );
+                }}
               </For>
             </tbody>
           </table>
@@ -611,51 +742,110 @@ export function TelemetryView(props: TelemetryViewProps) {
                   Agent Turns
                 </th>
                 <th scope="col" class="px-3.5 py-2.5">
+                  Tokens
+                </th>
+                <th scope="col" class="px-3.5 py-2.5">
                   Spend USD
                 </th>
               </tr>
             </thead>
             <tbody class="divide-y divide-border-subtle">
               <For each={stats().items}>
-                {(item) => (
-                  <tr class="transition-colors hover:bg-surface-muted/40">
-                    <th scope="row" class="px-3.5 py-2.5 font-normal">
-                      <button
-                        type="button"
-                        class="cursor-pointer border-0 bg-transparent p-0 text-left text-sm font-medium text-text-primary hover:text-accent hover:underline"
-                        onClick={() => props.onSelectWorkItem(item.id)}
+                {(item) => {
+                  const itemUsage = () => props.telemetry.usageByWorkItemId?.[item.id];
+                  const inputTokens = () => itemUsage()?.inputTokens ?? 0;
+                  const outputTokens = () => itemUsage()?.outputTokens ?? 0;
+                  const cachedTokens = () => itemUsage()?.cachedTokens ?? 0;
+                  const unpricedRuns = () => itemUsage()?.unpricedRunCount ?? 0;
+                  const hasTokens = () =>
+                    inputTokens() > 0 || outputTokens() > 0 || cachedTokens() > 0;
+                  return (
+                    <tr class="transition-colors hover:bg-surface-muted/40">
+                      <th scope="row" class="px-3.5 py-2.5 font-normal">
+                        <button
+                          type="button"
+                          class="cursor-pointer border-0 bg-transparent p-0 text-left text-sm font-medium text-text-primary hover:text-accent hover:underline"
+                          onClick={() => props.onSelectWorkItem(item.id)}
+                        >
+                          <span class="font-mono text-xs text-text-secondary">{item.itemKey}</span> —{" "}
+                          {item.title}
+                        </button>
+                      </th>
+                      <td data-label="Status" class="px-3.5 py-2.5 whitespace-nowrap">
+                        <StatusBadge status={item.status} />
+                      </td>
+                      <td data-label="Attempts" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                        {item.attemptsUsed} / {item.budget.maxAttempts}
+                      </td>
+                      <td data-label="Fix Rounds" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                        {item.fixRoundsUsed} / {item.budget.maxFixRounds}
+                      </td>
+                      <td data-label="Agent Turns" data-stack="true" class="min-w-40 px-3.5 py-2.5">
+                        <BudgetMeter
+                          label="Turns"
+                          used={item.turnsUsed}
+                          max={item.budget.maxAgentTurns}
+                          formatValue={(v) => String(v)}
+                        />
+                      </td>
+                      <td
+                        data-label="Tokens"
+                        class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary whitespace-nowrap"
                       >
-                        <span class="font-mono text-xs text-text-secondary">{item.itemKey}</span> —{" "}
-                        {item.title}
-                      </button>
-                    </th>
-                    <td data-label="Status" class="px-3.5 py-2.5 whitespace-nowrap">
-                      <StatusBadge status={item.status} />
-                    </td>
-                    <td data-label="Attempts" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
-                      {item.attemptsUsed} / {item.budget.maxAttempts}
-                    </td>
-                    <td data-label="Fix Rounds" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
-                      {item.fixRoundsUsed} / {item.budget.maxFixRounds}
-                    </td>
-                    <td data-label="Agent Turns" data-stack="true" class="min-w-40 px-3.5 py-2.5">
-                      <BudgetMeter
-                        label="Turns"
-                        used={item.turnsUsed}
-                        max={item.budget.maxAgentTurns}
-                        formatValue={(v) => String(v)}
-                      />
-                    </td>
-                    <td data-label="Spend USD" data-stack="true" class="min-w-40 px-3.5 py-2.5">
-                      <BudgetMeter
-                        label="USD"
-                        used={item.costUsdUsed}
-                        max={item.budget.maxCostUsd}
-                        formatValue={(v) => `$${v.toFixed(2)}`}
-                      />
-                    </td>
-                  </tr>
-                )}
+                        <Show when={hasTokens()} fallback={<span>—</span>}>
+                          <span
+                            title={formatTokenBreakdownTitle(
+                              inputTokens(),
+                              outputTokens(),
+                              cachedTokens()
+                            )}
+                          >
+                            {formatTokenCount(inputTokens())} / {formatTokenCount(outputTokens())} /{" "}
+                            {formatTokenCount(cachedTokens())}
+                          </span>
+                        </Show>
+                      </td>
+                      <td data-label="Spend USD" data-stack="true" class="min-w-40 px-3.5 py-2.5">
+                        <Show
+                          when={item.costUsdUsed === 0 && unpricedRuns() > 0}
+                          fallback={
+                            <div class="flex flex-col gap-1">
+                              <BudgetMeter
+                                label="USD"
+                                used={item.costUsdUsed}
+                                max={item.budget.maxCostUsd}
+                                formatValue={formatUsd}
+                              />
+                              <Show when={unpricedRuns() > 0}>
+                                <span
+                                  class={cx(
+                                    PILL_BASE,
+                                    "w-fit bg-status-active-bg text-status-active-fg"
+                                  )}
+                                  data-cost-source="unpriced"
+                                >
+                                  +{unpricedRuns()} unpriced
+                                </span>
+                              </Show>
+                            </div>
+                          }
+                        >
+                          <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                            <span
+                              class={cx(PILL_BASE, "bg-status-active-bg text-status-active-fg")}
+                              data-cost-source="unpriced"
+                            >
+                              Unpriced
+                            </span>
+                            <span class="text-[11px] text-text-muted tabular-nums">
+                              {unpricedRuns()} unpriced run(s) · max {formatUsd(item.budget.maxCostUsd)}
+                            </span>
+                          </div>
+                        </Show>
+                      </td>
+                    </tr>
+                  );
+                }}
               </For>
             </tbody>
           </table>
