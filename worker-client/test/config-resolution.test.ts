@@ -1,5 +1,15 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  access,
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -1293,6 +1303,278 @@ describe("project + global config resolution", () => {
 
       expect(server.uploads).toHaveLength(2);
       expect(server.uploads[1]?.authorization).toBeUndefined();
+    });
+
+    it("safely parses allowlisted env entries (single-quoted, double-quoted, export, comments) and ignores unknown keys", async () => {
+      const server = await startUploadMockServer();
+      cleanups.push(() => server.close());
+
+      const { root, homeDir, configDir, repoDir } = await createSandbox();
+      const shotPath = path.join(repoDir, "shot.png");
+      await writeFile(shotPath, MINIMAL_1X1_PNG);
+
+      const sentinel = path.join(root, "evil-sentinel");
+      const envFile = path.join(configDir, "upload-screenshot.env");
+      // Intentionally omit trailing newline to verify last-line handling.
+      await writeText(
+        envFile,
+        [
+          "# leading comment",
+          "   ",
+          `  EVIL=$(touch ${sentinel})`,
+          "PATH=/nonexistent/evil-path",
+          `export PROJECTZ_URL="${server.baseUrl}"`,
+          "PROJECTZ_TOKEN='tok'\\''single'",
+        ].join("\n")
+      );
+      await chmod(envFile, 0o600);
+
+      const { stdout, stderr } = await execFileAsync(
+        "bash",
+        [UPLOAD_SCRIPT_PATH, "wi_safe_single", shotPath],
+        {
+          cwd: repoDir,
+          env: buildCleanProcessEnv({
+            HOME: homeDir,
+            PROJECTZ_CONFIG_DIR: configDir,
+          }),
+        }
+      );
+
+      expect(stdout.trim()).toBe("![screenshot](https://cdn.example/shot.png)");
+      expect(stderr).not.toMatch(/insecure permissions/i);
+      await expect(access(sentinel)).rejects.toThrow();
+      expect(server.uploads).toHaveLength(1);
+      expect(server.uploads[0]?.authorization).toBe("Bearer tok'single");
+
+      // Double-quoted escapes: \", \\, \$, \`
+      await writeText(
+        envFile,
+        [
+          `PROJECTZ_URL=${server.baseUrl}`,
+          'export PROJECTZ_TOKEN="tok\\"with\\\\slash\\$and\\`tick"',
+        ].join("\n")
+      );
+      await chmod(envFile, 0o600);
+
+      await execFileAsync("bash", [UPLOAD_SCRIPT_PATH, "wi_safe_double", shotPath], {
+        cwd: repoDir,
+        env: buildCleanProcessEnv({
+          HOME: homeDir,
+          PROJECTZ_CONFIG_DIR: configDir,
+        }),
+      });
+
+      expect(server.uploads).toHaveLength(2);
+      expect(server.uploads[1]?.authorization).toBe('Bearer tok"with\\slash$and`tick');
+    });
+
+    it("rejects command substitution and invalid syntax in upload-screenshot.env and warns on insecure permissions", async () => {
+      const server = await startUploadMockServer();
+      cleanups.push(() => server.close());
+
+      const { root, homeDir, configDir, repoDir } = await createSandbox();
+      const shotPath = path.join(repoDir, "shot.png");
+      await writeFile(shotPath, MINIMAL_1X1_PNG);
+
+      const envFile = path.join(configDir, "upload-screenshot.env");
+      const sentinel = path.join(root, "cmd-sub-sentinel");
+
+      const rejectedCases = [
+        {
+          name: "bare command line",
+          content: `PROJECTZ_URL=${server.baseUrl}\ntouch ${sentinel}\n`,
+        },
+        {
+          name: "unquoted command substitution",
+          content: `PROJECTZ_URL=${server.baseUrl}\nPROJECTZ_TOKEN=$(touch ${sentinel})\n`,
+        },
+        {
+          name: "double-quoted command substitution",
+          content: `PROJECTZ_URL=${server.baseUrl}\nPROJECTZ_TOKEN="$(touch ${sentinel})"\n`,
+        },
+        {
+          name: "double-quoted backtick substitution",
+          content: `PROJECTZ_URL=${server.baseUrl}\nPROJECTZ_TOKEN="\`touch ${sentinel}\`"\n`,
+        },
+        {
+          name: "unclosed single quote",
+          content: `PROJECTZ_URL=${server.baseUrl}\nPROJECTZ_TOKEN='abc\n`,
+        },
+        {
+          name: "trailing junk after closing quote",
+          content: `PROJECTZ_URL=${server.baseUrl}\nPROJECTZ_TOKEN='abc'; touch ${sentinel}\n`,
+        },
+      ];
+
+      for (const tc of rejectedCases) {
+        await writeText(envFile, tc.content);
+        await chmod(envFile, 0o600);
+        await expect(
+          execFileAsync("bash", [UPLOAD_SCRIPT_PATH, "wi_reject", shotPath], {
+            cwd: repoDir,
+            env: buildCleanProcessEnv({
+              HOME: homeDir,
+              PROJECTZ_CONFIG_DIR: configDir,
+            }),
+          }),
+          tc.name
+        ).rejects.toThrow();
+        await expect(access(sentinel), `${tc.name} sentinel`).rejects.toThrow();
+      }
+      expect(server.uploads).toHaveLength(0);
+
+      // Single-quoted $(...) is treated strictly as literal text and never executed.
+      await writeText(
+        envFile,
+        `PROJECTZ_URL=${server.baseUrl}\nPROJECTZ_TOKEN='$(touch ${sentinel})'\n`
+      );
+      await chmod(envFile, 0o644);
+      const { stderr: warnStderr } = await execFileAsync(
+        "bash",
+        [UPLOAD_SCRIPT_PATH, "wi_literal_sq", shotPath],
+        {
+          cwd: repoDir,
+          env: buildCleanProcessEnv({
+            HOME: homeDir,
+            PROJECTZ_CONFIG_DIR: configDir,
+          }),
+        }
+      );
+      await expect(access(sentinel)).rejects.toThrow();
+      expect(warnStderr).toMatch(/Warning: insecure permissions \(644\)/);
+      expect(server.uploads).toHaveLength(1);
+      expect(server.uploads[0]?.authorization).toBe(`Bearer $(touch ${sentinel})`);
+
+      // chmod 0600 suppresses the insecure permissions warning.
+      await chmod(envFile, 0o600);
+      const { stderr: cleanStderr } = await execFileAsync(
+        "bash",
+        [UPLOAD_SCRIPT_PATH, "wi_mode_0600", shotPath],
+        {
+          cwd: repoDir,
+          env: buildCleanProcessEnv({
+            HOME: homeDir,
+            PROJECTZ_CONFIG_DIR: configDir,
+          }),
+        }
+      );
+      expect(cleanStderr).not.toMatch(/insecure permissions/i);
+    });
+
+    it("passes Authorization bearer token via curl -K - stdin (never argv), handles quotes/backslashes, and rejects CR/LF tokens", async () => {
+      const server = await startUploadMockServer();
+      cleanups.push(() => server.close());
+
+      const { root, homeDir, configDir, repoDir } = await createSandbox();
+      const shotPath = path.join(repoDir, "shot.png");
+      await writeFile(shotPath, MINIMAL_1X1_PNG);
+
+      // 1. Fake curl shim to inspect argv and stdin directly.
+      const fakeBin = path.join(root, "fake-bin");
+      const argvLog = path.join(root, "curl-argv.log");
+      const stdinLog = path.join(root, "curl-stdin.log");
+      const fakeCurl = path.join(fakeBin, "curl");
+      await mkdir(fakeBin, { recursive: true });
+      await writeText(
+        fakeCurl,
+        [
+          "#!/usr/bin/env bash",
+          `printf '%s\\n' "$@" > "${argvLog}"`,
+          `cat > "${stdinLog}"`,
+          `printf '%s\\n' '{"media":{"url":"https://cdn.example/shot.png"}}'`,
+          "",
+        ].join("\n")
+      );
+      await chmod(fakeCurl, 0o755);
+
+      const secretToken = "super_secret_argv_check_token";
+      await execFileAsync("bash", [UPLOAD_SCRIPT_PATH, "wi_shim", shotPath], {
+        cwd: repoDir,
+        env: buildCleanProcessEnv({
+          HOME: homeDir,
+          PROJECTZ_CONFIG_DIR: configDir,
+          PROJECTZ_URL: "https://shim.example",
+          PROJECTZ_TOKEN: secretToken,
+          PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+        }),
+      });
+
+      const recordedArgv = (await readFile(argvLog, "utf8")).split("\n");
+      const recordedStdin = await readFile(stdinLog, "utf8");
+      expect(recordedArgv.join("\n")).not.toContain(secretToken);
+      const kIdx = recordedArgv.indexOf("-K");
+      expect(kIdx).toBeGreaterThanOrEqual(0);
+      expect(recordedArgv[kIdx + 1]).toBe("-");
+      expect(recordedStdin.trim()).toBe(`header = "Authorization: Bearer ${secretToken}"`);
+
+      // 2. Real curl against mock HTTP server with quote and backslash in token.
+      const specialToken = 'tok"with\\slash';
+      await execFileAsync("bash", [UPLOAD_SCRIPT_PATH, "wi_special_tok", shotPath], {
+        cwd: repoDir,
+        env: buildCleanProcessEnv({
+          HOME: homeDir,
+          PROJECTZ_CONFIG_DIR: configDir,
+          PROJECTZ_URL: server.baseUrl,
+          PROJECTZ_TOKEN: specialToken,
+        }),
+      });
+      expect(server.uploads).toHaveLength(1);
+      expect(server.uploads[0]?.authorization).toBe(`Bearer ${specialToken}`);
+
+      // 3. Reject tokens containing newline or carriage return before invoking curl.
+      for (const badToken of ["tok\ninjected", "tok\rinjected"]) {
+        await expect(
+          execFileAsync("bash", [UPLOAD_SCRIPT_PATH, "wi_bad_tok", shotPath], {
+            cwd: repoDir,
+            env: buildCleanProcessEnv({
+              HOME: homeDir,
+              PROJECTZ_CONFIG_DIR: configDir,
+              PROJECTZ_URL: server.baseUrl,
+              PROJECTZ_TOKEN: badToken,
+            }),
+          })
+        ).rejects.toThrow();
+      }
+      expect(server.uploads).toHaveLength(1);
+    });
+
+    it("percent-encodes work_item_id path segments and rejects '.' and '..'", async () => {
+      const server = await startUploadMockServer();
+      cleanups.push(() => server.close());
+
+      const { homeDir, configDir, repoDir } = await createSandbox();
+      const shotPath = path.join(repoDir, "shot.png");
+      await writeFile(shotPath, MINIMAL_1X1_PNG);
+
+      await execFileAsync("bash", [UPLOAD_SCRIPT_PATH, "wi 1/2?a=b#c%d+e", shotPath], {
+        cwd: repoDir,
+        env: buildCleanProcessEnv({
+          HOME: homeDir,
+          PROJECTZ_CONFIG_DIR: configDir,
+          PROJECTZ_URL: server.baseUrl,
+        }),
+      });
+
+      expect(server.uploads).toHaveLength(1);
+      expect(server.uploads[0]?.url).toBe(
+        "/api/v1/work-items/wi%201%2F2%3Fa%3Db%23c%25d%2Be/media"
+      );
+
+      for (const badId of [".", ".."]) {
+        await expect(
+          execFileAsync("bash", [UPLOAD_SCRIPT_PATH, badId, shotPath], {
+            cwd: repoDir,
+            env: buildCleanProcessEnv({
+              HOME: homeDir,
+              PROJECTZ_CONFIG_DIR: configDir,
+              PROJECTZ_URL: server.baseUrl,
+            }),
+          }),
+          `reject work_item_id=${badId}`
+        ).rejects.toThrow();
+      }
+      expect(server.uploads).toHaveLength(1);
     });
   });
 });

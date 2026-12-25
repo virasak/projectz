@@ -568,27 +568,176 @@ resolve_from_project_and_global_config() {
   fi
 }
 
+get_file_mode() {
+  local target="$1"
+  local mode=""
+  if mode=$(stat -Lc '%a' "$target" 2>/dev/null) && [[ "$mode" =~ ^[0-7]+$ ]]; then
+    printf '%s\n' "$mode"
+    return 0
+  fi
+  if mode=$(stat -Lf '%Lp' "$target" 2>/dev/null) && [[ "$mode" =~ ^[0-7]+$ ]]; then
+    printf '%s\n' "$mode"
+    return 0
+  fi
+  return 1
+}
+
+PARSED_ENV_VALUE=""
+parse_env_value() {
+  local LC_ALL=C
+  local raw_val="$1"
+  local env_file="$2"
+  local lineno="$3"
+  local key="$4"
+
+  # Trim leading/trailing whitespace
+  raw_val="${raw_val#"${raw_val%%[![:space:]]*}"}"
+  raw_val="${raw_val%"${raw_val##*[![:space:]]}"}"
+
+  local out=""
+  local len=${#raw_val}
+  local i=0 ch next closed=0
+
+  if (( len > 0 )) && [[ "${raw_val:0:1}" == "'" ]]; then
+    i=1
+    while (( i < len )); do
+      ch="${raw_val:i:1}"
+      if [[ "$ch" == "'" ]]; then
+        if [[ "${raw_val:i:4}" == "'\\''" ]]; then
+          out+="'"
+          i=$((i + 4))
+        else
+          closed=1
+          i=$((i + 1))
+          break
+        fi
+      else
+        out+="$ch"
+        i=$((i + 1))
+      fi
+    done
+    if (( closed == 0 )); then
+      echo "Error: unclosed single quote on line ${lineno} in ${env_file}" >&2
+      return 1
+    fi
+    if (( i < len )); then
+      echo "Error: unexpected trailing characters after closing quote on line ${lineno} in ${env_file}" >&2
+      return 1
+    fi
+  elif (( len > 0 )) && [[ "${raw_val:0:1}" == '"' ]]; then
+    i=1
+    while (( i < len )); do
+      ch="${raw_val:i:1}"
+      if [[ "$ch" == '\' ]]; then
+        if (( i + 1 >= len )); then
+          echo "Error: unclosed double quote on line ${lineno} in ${env_file}" >&2
+          return 1
+        fi
+        next="${raw_val:i+1:1}"
+        case "$next" in
+          '"'|'\'|'$'|'`')
+            out+="$next"
+            ;;
+          *)
+            out+="\\${next}"
+            ;;
+        esac
+        i=$((i + 2))
+      elif [[ "$ch" == '"' ]]; then
+        closed=1
+        i=$((i + 1))
+        break
+      elif [[ "$ch" == '`' ]]; then
+        echo "Error: unescaped backtick is not allowed on line ${lineno} in ${env_file}" >&2
+        return 1
+      elif [[ "$ch" == '$' && "${raw_val:i+1:1}" == '(' ]]; then
+        echo "Error: command substitution is not allowed on line ${lineno} in ${env_file}" >&2
+        return 1
+      else
+        out+="$ch"
+        i=$((i + 1))
+      fi
+    done
+    if (( closed == 0 )); then
+      echo "Error: unclosed double quote on line ${lineno} in ${env_file}" >&2
+      return 1
+    fi
+    if (( i < len )); then
+      echo "Error: unexpected trailing characters after closing quote on line ${lineno} in ${env_file}" >&2
+      return 1
+    fi
+  else
+    local forbidden_re='[[:space:][:cntrl:];|&<>()`'\''"]'
+    if [[ "$raw_val" =~ $forbidden_re ]]; then
+      echo "Error: invalid character in unquoted value on line ${lineno} in ${env_file}" >&2
+      return 1
+    fi
+    out="$raw_val"
+  fi
+
+  if [[ "$out" =~ [[:cntrl:]] ]]; then
+    echo "Error: control character in ${key} value on line ${lineno} in ${env_file}" >&2
+    return 1
+  fi
+
+  PARSED_ENV_VALUE="$out"
+}
+
 load_env_file() {
+  local LC_ALL=C
   local config_dir="$1"
   local env_file="${config_dir}/upload-screenshot.env"
   [[ -f "$env_file" ]] || return 0
 
+  local perms=""
+  if perms=$(get_file_mode "$env_file"); then
+    if [[ "$perms" =~ ^[0-7]+$ ]] && (( (8#$perms & 8#077) != 0 )); then
+      echo "Warning: insecure permissions (${perms}) on ${env_file}; expected 0600 (run: chmod 600 ${env_file})" >&2
+    fi
+  fi
+
   local saved_url="${PROJECTZ_URL-}"
   local saved_token="${PROJECTZ_TOKEN-}"
+  local file_url=""
+  local file_token=""
 
-  local env_vals
-  env_vals=$(
-    set -e
-    unset PROJECTZ_URL PROJECTZ_TOKEN
-    set -a
-    # shellcheck disable=SC1090
-    source "$env_file"
-    set +a
-    printf '%s\x1f%s\x1fEND\n' "${PROJECTZ_URL-}" "${PROJECTZ_TOKEN-}"
-  )
+  local kv_re='^(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$'
+  local lineno=0
+  local line="" key="" raw_val=""
 
-  local file_url="" file_token="" _end=""
-  IFS=$'\x1f' read -r file_url file_token _end <<< "$env_vals"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    lineno=$((lineno + 1))
+    line="${line%$'\r'}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+
+    if [[ -z "$line" || "$line" == \#* ]]; then
+      continue
+    fi
+
+    if [[ ! "$line" =~ $kv_re ]]; then
+      echo "Error: invalid line ${lineno} in ${env_file} (expected KEY=VALUE)" >&2
+      exit 1
+    fi
+
+    key="${BASH_REMATCH[2]}"
+    raw_val="${BASH_REMATCH[3]}"
+
+    case "$key" in
+      PROJECTZ_URL|PROJECTZ_TOKEN)
+        parse_env_value "$raw_val" "$env_file" "$lineno" "$key" || exit 1
+        if [[ "$key" == "PROJECTZ_URL" ]]; then
+          file_url="$PARSED_ENV_VALUE"
+        else
+          file_token="$PARSED_ENV_VALUE"
+        fi
+        ;;
+      *)
+        # Ignore all non-allowlisted keys
+        continue
+        ;;
+    esac
+  done < "$env_file"
 
   if [[ -n "$saved_url" ]]; then
     PROJECTZ_URL="$saved_url"
@@ -605,6 +754,42 @@ load_env_file() {
       PROJECTZ_TOKEN="$file_token"
     fi
   fi
+}
+
+emit_curl_auth_config() {
+  local LC_ALL=C
+  local token="$1"
+  if [[ "$token" =~ [[:cntrl:]] ]]; then
+    echo "Error: PROJECTZ_TOKEN contains invalid control characters" >&2
+    return 1
+  fi
+  local escaped="$token"
+  escaped="${escaped//\\/\\\\}"
+  escaped="${escaped//\"/\\\"}"
+  printf 'header = "Authorization: Bearer %s"\n' "$escaped"
+}
+
+percent_encode_path_segment() {
+  local LC_ALL=C
+  local raw="$1"
+  local encoded=""
+  local len=${#raw}
+  local i ch hex
+
+  for (( i = 0; i < len; i++ )); do
+    ch="${raw:i:1}"
+    case "$ch" in
+      [a-zA-Z0-9.~_-])
+        encoded+="$ch"
+        ;;
+      *)
+        printf -v hex '%%%02X' "'$ch"
+        encoded+="$hex"
+        ;;
+    esac
+  done
+
+  printf '%s' "$encoded"
 }
 
 validate_file() {
@@ -725,7 +910,9 @@ upload_one() {
 
   prepare_upload_file "$src_file" "$tag"
 
-  local endpoint="${PROJECTZ_URL%/}/api/v1/work-items/${work_item_id}/media"
+  local encoded_work_item_id
+  encoded_work_item_id=$(percent_encode_path_segment "$work_item_id")
+  local endpoint="${PROJECTZ_URL%/}/api/v1/work-items/${encoded_work_item_id}/media"
   local -a curl_args=(
     -fsS
     -X POST
@@ -733,16 +920,18 @@ upload_one() {
     --form-string "label=${label}"
   )
 
-  if [[ -n "${PROJECTZ_TOKEN:-}" ]]; then
-    curl_args+=(-H "Authorization: Bearer ${PROJECTZ_TOKEN}")
-  fi
-
   if [[ -n "$pair_group" ]]; then
     curl_args+=(--form-string "pairGroup=${pair_group}" --form-string "pairRole=${pair_role}")
   fi
 
   local response
-  response=$(curl "${curl_args[@]}" "$endpoint")
+  if [[ -n "${PROJECTZ_TOKEN:-}" ]]; then
+    local curl_auth_config
+    curl_auth_config=$(emit_curl_auth_config "$PROJECTZ_TOKEN") || exit 1
+    response=$(printf '%s\n' "$curl_auth_config" | curl "${curl_args[@]}" -K - "$endpoint")
+  else
+    response=$(curl "${curl_args[@]}" "$endpoint" </dev/null)
+  fi
 
   local url
   if ! url=$(extract_media_url "$response"); then
@@ -802,6 +991,10 @@ main() {
 
   if [[ -z "$work_item_id" ]]; then
     echo "Error: work-item-id must not be empty" >&2
+    exit 1
+  fi
+  if [[ "$work_item_id" == "." || "$work_item_id" == ".." ]]; then
+    echo "Error: work-item-id must not be '.' or '..'" >&2
     exit 1
   fi
 
