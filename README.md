@@ -479,3 +479,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 ├── worker-client/      Standalone Node CLI builder and reviewer daemons (`projectz-worker`, `projectz-reviewer`, Ed25519 setup + QR)
 └── wrangler.jsonc
 ```
+
+## License
+
+Released under the [MIT License](LICENSE).
