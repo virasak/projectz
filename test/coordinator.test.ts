@@ -1,4 +1,4 @@
-import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { addProjectRepository } from "../src/services/work-items";
 import { applyTestMigrations, seedActor, seedProject } from "./helpers";
@@ -423,5 +423,217 @@ describe("ProjectCoordinatorDO", () => {
       reason: "External fixture resolved",
     });
     expect(webhookUnblocked.status).toBe("ready");
+  });
+
+  it("enforces actorRole on UPDATE_STATUS, supersedes pending gates, and unlocks dependents on done", async () => {
+    const project = await seedProject({ key: "GOV" });
+    const human = await seedActor({
+      id: "gov-human",
+      displayName: "Governance Human",
+      role: "human",
+      scopes: ["tasks:read", "tasks:write", "approvals:decide"],
+    });
+    const builder = await seedActor({
+      id: "gov-builder",
+      displayName: "Governance Builder",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "tasks:write", "approvals:request"],
+    });
+    const reviewer = await seedActor({
+      id: "gov-reviewer",
+      displayName: "Governance Reviewer",
+      role: "reviewer_agent",
+      scopes: ["tasks:read", "tasks:write", "reviews:write"],
+    });
+    const triage = await seedActor({
+      id: "gov-triage",
+      displayName: "Governance Triage",
+      role: "triage_agent",
+      scopes: ["tasks:read", "tasks:write"],
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+
+    const patchStatus = (workItemId: string, token: string, status: string) =>
+      SELF.fetch(`https://example.com/api/v1/work-items/${workItemId}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ status }),
+      });
+
+    // 1. in_review -> done restricted for non-human actors; human unlocks eligible dependents
+    const blockerDone = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Blocker entering review",
+      specMarkdown: "Ship feature",
+      acceptanceCriteria: ["Done"],
+      createdBy: human.actor.id,
+    });
+    const otherBlocker = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Still open blocker",
+      specMarkdown: "Still open",
+      acceptanceCriteria: ["Open"],
+      createdBy: human.actor.id,
+    });
+    const childUnlocked = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Dependent unlocked",
+      specMarkdown: "Unlocks when blockerDone -> done",
+      acceptanceCriteria: ["Unlocked"],
+      createdBy: human.actor.id,
+    });
+    const childStillBlocked = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Dependent still blocked",
+      specMarkdown: "Waits on both blockers",
+      acceptanceCriteria: ["Waits"],
+      createdBy: human.actor.id,
+    });
+
+    await stub.addDependency(blockerDone.id, childUnlocked.id);
+    await stub.addDependency(blockerDone.id, childStillBlocked.id);
+    await stub.addDependency(otherBlocker.id, childStillBlocked.id);
+
+    const lease1 = await stub.claimTask({ workItemId: blockerDone.id, actorId: builder.actor.id });
+    await stub.submitForReview({
+      workItemId: blockerDone.id,
+      actorId: builder.actor.id,
+      fencingToken: lease1.fencingToken,
+      summary: "Ready for review",
+      filesChanged: ["src/index.ts"],
+    });
+
+    for (const nonHuman of [builder, reviewer, triage]) {
+      const res = await patchStatus(blockerDone.id, nonHuman.token, "done");
+      expect(res.status).toBe(403);
+      const body = (await res.json()) as { error: { code: string } };
+      expect(body.error.code).toBe("FORBIDDEN");
+    }
+
+    const humanDoneRes = await patchStatus(blockerDone.id, human.token, "done");
+    expect(humanDoneRes.status).toBe(200);
+    expect((await stub.getLeaseSnapshot(blockerDone.id))?.status).toBe("done");
+    expect((await stub.getLeaseSnapshot(childUnlocked.id))?.status).toBe("ready");
+    expect((await stub.getLeaseSnapshot(childStillBlocked.id))?.status).toBe("blocked");
+
+    const d1Unlocked = await env.DB.prepare("SELECT status FROM work_items WHERE id = ?")
+      .bind(childUnlocked.id)
+      .first<{ status: string }>();
+    const d1StillBlocked = await env.DB.prepare("SELECT status FROM work_items WHERE id = ?")
+      .bind(childStillBlocked.id)
+      .first<{ status: string }>();
+    expect(d1Unlocked?.status).toBe("ready");
+    expect(d1StillBlocked?.status).toBe("blocked");
+
+    // 2. awaiting_human_approval restricted for non-human actors; human exit supersedes pending gates
+    const gatedItem = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Gated item",
+      specMarkdown: "Touches trust boundary",
+      acceptanceCriteria: ["Approved"],
+      createdBy: human.actor.id,
+    });
+    const gateChild = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Gate dependent",
+      specMarkdown: "Unlocks when gatedItem -> done",
+      acceptanceCriteria: ["Unlocked"],
+      createdBy: human.actor.id,
+    });
+    await stub.addDependency(gatedItem.id, gateChild.id);
+
+    const lease2 = await stub.claimTask({ workItemId: gatedItem.id, actorId: builder.actor.id });
+    const approval = await stub.requestHumanApproval({
+      workItemId: gatedItem.id,
+      actorId: builder.actor.id,
+      fencingToken: lease2.fencingToken,
+      gateType: "trust_boundary",
+      reason: "Needs human approval",
+    });
+    expect(approval.status).toBe("awaiting_human_approval");
+
+    for (const target of ["in_review", "changes_requested", "ready", "done", "quarantined", "canceled"]) {
+      const res = await patchStatus(gatedItem.id, builder.token, target);
+      expect(res.status).toBe(403);
+      const body = (await res.json()) as { error: { code: string } };
+      expect(body.error.code).toBe("FORBIDDEN");
+    }
+
+    const humanGateDone = await patchStatus(gatedItem.id, human.token, "done");
+    expect(humanGateDone.status).toBe(200);
+    expect((await stub.getLeaseSnapshot(gatedItem.id))?.status).toBe("done");
+    expect((await stub.getLeaseSnapshot(gateChild.id))?.status).toBe("ready");
+
+    const gateRow = await env.DB.prepare(
+      "SELECT status, decided_by, decision_note, decided_at FROM approval_gates WHERE id = ?"
+    )
+      .bind(approval.gate.id)
+      .first<{
+        status: string;
+        decided_by: string | null;
+        decision_note: string | null;
+        decided_at: string | null;
+      }>();
+    expect(gateRow?.status).toBe("rejected");
+    expect(gateRow?.decided_by).toBe(human.actor.id);
+    expect(gateRow?.decision_note).toContain("Superseded");
+    expect(gateRow?.decided_at).toBeTruthy();
+
+    // 3. quarantined exit restricted for non-human actors; system/human exit allowed
+    const quarantinedItem = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Quarantined item",
+      specMarkdown: "Locked after breach",
+      acceptanceCriteria: ["Reset by human"],
+      budget: { maxAttempts: 1 },
+      createdBy: human.actor.id,
+    });
+    await stub.claimTask({
+      workItemId: quarantinedItem.id,
+      actorId: builder.actor.id,
+    });
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.sql.exec(
+        "UPDATE work_item_state SET lease_expires_at = ? WHERE work_item_id = ?",
+        Date.now() - 1000,
+        quarantinedItem.id
+      );
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect((await stub.getLeaseSnapshot(quarantinedItem.id))?.status).toBe("quarantined");
+
+    for (const nonHuman of [builder, reviewer, triage]) {
+      for (const target of ["ready", "backlog", "canceled"]) {
+        const res = await patchStatus(quarantinedItem.id, nonHuman.token, target);
+        expect(res.status).toBe(403);
+        const body = (await res.json()) as { error: { code: string } };
+        expect(body.error.code).toBe("FORBIDDEN");
+      }
+    }
+
+    const systemExit = await stub.updateWorkItem({
+      workItemId: quarantinedItem.id,
+      actorId: "system-ops",
+      actorRole: "system",
+      status: "ready",
+    });
+    expect(systemExit.status).toBe("ready");
   });
 });

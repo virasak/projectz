@@ -270,7 +270,12 @@ describe("PROJZ-7 usage tracking, authorization, idempotency, and telemetry", ()
     });
 
     const canceledItem = await createReadyItem(project);
-    await stub.updateWorkItem({ workItemId: canceledItem.id, status: "canceled" });
+    await stub.updateWorkItem({
+      workItemId: canceledItem.id,
+      actorId: builder.actor.id,
+      actorRole: builder.actor.role,
+      status: "canceled",
+    });
 
     for (const item of [doneItem, canceledItem]) {
       const res = await SELF.fetch(

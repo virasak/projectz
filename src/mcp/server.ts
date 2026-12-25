@@ -446,6 +446,8 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
         const stub = env.PROJECT_COORDINATOR.getByName(existing.projectId);
         const updated = await stub.updateWorkItem({
           workItemId: existing.id,
+          actorId: actor.id,
+          actorRole: actor.role,
           title: args.title,
           specMarkdown: args.specMarkdown,
           acceptanceCriteria: args.acceptanceCriteria,

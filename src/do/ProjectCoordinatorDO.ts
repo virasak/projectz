@@ -400,6 +400,8 @@ export interface RegisterWorkItemInput {
 
 export interface UpdateWorkItemInput {
   workItemId: string;
+  actorId: string;
+  actorRole: ActorRole;
   title?: string;
   specMarkdown?: string;
   acceptanceCriteria?: string[];
@@ -1051,6 +1053,76 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
            decided_at = ?
        WHERE work_item_id = ? AND status = 'pending'`
     ).bind(actorId, reason, decidedAt, workItemId);
+  }
+
+  private unlockEligibleDependentsSync(blockerId: string, nowIso: string): string[] {
+    const dependentRows = this.ctx.storage.sql
+      .exec("SELECT blocked_id FROM dag_edges WHERE blocker_id = ?", blockerId)
+      .toArray();
+
+    const unlockedWorkItemIds: string[] = [];
+    for (const rawDep of dependentRows) {
+      const { blocked_id: candidateId } = BlockedIdRowSchema.parse(rawDep);
+      const candidate = this.getWorkItemRowSync(candidateId);
+      if (candidate.status !== "blocked") {
+        continue;
+      }
+
+      const unfinishedRow = this.ctx.storage.sql
+        .exec(
+          `SELECT COUNT(*) AS cnt
+           FROM dag_edges d
+           JOIN work_item_state w ON w.work_item_id = d.blocker_id
+           WHERE d.blocked_id = ? AND w.status != 'done'`,
+          candidateId
+        )
+        .one();
+      const unfinishedCount = CountRowSchema.parse(unfinishedRow).cnt;
+
+      if (unfinishedCount === 0) {
+        const { actor: depActor } = this.hydrateActorFromRow(candidate);
+        const depEvent: WorkItemMachineEvent = {
+          type: "DEPENDENCY_REMOVED",
+          unfinishedBlockersCount: 0,
+        };
+        if (depActor.getSnapshot().can(depEvent)) {
+          this.sendEventOrThrow(depActor, depEvent);
+          this.persistActorRowSync(candidateId, depActor, nowIso);
+          unlockedWorkItemIds.push(candidateId);
+        }
+      }
+    }
+
+    return unlockedWorkItemIds;
+  }
+
+  private async emitUnlockedDependents(
+    projectId: string,
+    triggerWorkItemId: string,
+    unlockedWorkItemIds: string[],
+    nowIso: string
+  ): Promise<void> {
+    if (unlockedWorkItemIds.length === 0) {
+      return;
+    }
+    await this.emitProjectEvent({
+      kind: "items_unlocked",
+      projectId,
+      triggerWorkItemId,
+      unlockedWorkItemIds,
+      timestamp: nowIso,
+    });
+    this.scheduleReadyWebhook({
+      event: "work_items_unlocked",
+      projectId,
+      workItemIds: unlockedWorkItemIds,
+      timestamp: nowIso,
+    });
+    await this.notifyWorkersReady(
+      projectId,
+      unlockedWorkItemIds,
+      "dependency_unlocked"
+    );
   }
 
   private rescheduleAlarm(): Promise<void> {
@@ -2908,6 +2980,8 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         input.isBrief !== undefined ? (input.isBrief ? 1 : 0) : (row.is_brief ?? 0);
       let nextStatus = row.status;
       let shouldRescheduleAlarm = false;
+      let supersedeReason: string | null = null;
+      let unlockedWorkItemIds: string[] = [];
 
       if (input.status !== undefined && input.status !== row.status) {
         const { actor, emitted } = this.hydrateActorFromRow(row);
@@ -2916,6 +2990,8 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           toStatus: input.status,
           nowMs,
           specComplete,
+          actorRole: input.actorRole,
+          actorId: input.actorId,
         });
         this.persistActorRowSync(input.workItemId, actor, nowIso, {
           priority: nextPriority,
@@ -2924,6 +3000,14 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         });
         nextStatus = getWorkItemStatus(nextSnap);
         shouldRescheduleAlarm = emitted.some((e) => e.type === "RESCHEDULE_ALARM");
+        const supersedeEvent = emitted.find(
+          (e): e is Extract<WorkItemEmittedEvent, { type: "SUPERSEDE_PENDING_GATES" }> =>
+            e.type === "SUPERSEDE_PENDING_GATES"
+        );
+        supersedeReason = supersedeEvent?.reason ?? null;
+        if (nextStatus === "done" && row.status !== "done") {
+          unlockedWorkItemIds = this.unlockEligibleDependentsSync(input.workItemId, nowIso);
+        }
       } else {
         this.ctx.storage.sql.exec(
           `UPDATE work_item_state
@@ -2949,6 +3033,8 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         nextLane,
         nextIsBrief,
         shouldRescheduleAlarm,
+        supersedeReason,
+        unlockedWorkItemIds,
       };
     });
 
@@ -2985,12 +3071,33 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     }
     params.push(input.workItemId);
 
-    const updatedRaw = await this.enqueueD1Sync(async () => {
-      await this.env.DB.prepare(
+    const statements: D1PreparedStatement[] = [
+      this.env.DB.prepare(
         `UPDATE work_items SET ${sets.join(", ")} WHERE id = ?`
-      )
-        .bind(...params)
-        .run();
+      ).bind(...params),
+    ];
+
+    if (txResult.supersedeReason) {
+      statements.push(
+        this.supersedePendingGatesStatement(
+          input.workItemId,
+          input.actorId,
+          txResult.supersedeReason,
+          nowIso
+        )
+      );
+    }
+
+    for (const unlockedId of txResult.unlockedWorkItemIds) {
+      statements.push(
+        this.env.DB.prepare(
+          "UPDATE work_items SET status = 'ready', updated_at = ? WHERE id = ?"
+        ).bind(nowIso, unlockedId)
+      );
+    }
+
+    const updatedRaw = await this.enqueueD1Sync(async () => {
+      await this.env.DB.batch(statements);
       return this.env.DB.prepare("SELECT * FROM work_items WHERE id = ? LIMIT 1")
         .bind(input.workItemId)
         .first();
@@ -3037,6 +3144,13 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     if (txResult.fromStatus !== "in_review" && txResult.nextStatus === "in_review") {
       await this.notifyReviewersReady(txResult.projectId, [input.workItemId], "work_item_updated");
     }
+
+    await this.emitUnlockedDependents(
+      txResult.projectId,
+      input.workItemId,
+      txResult.unlockedWorkItemIds,
+      nowIso
+    );
 
     return mapWorkItemRow(updatedRaw);
   }
@@ -5094,42 +5208,10 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         }
       }
 
-      const dependentRows = this.ctx.storage.sql
-        .exec("SELECT blocked_id FROM dag_edges WHERE blocker_id = ?", input.workItemId)
-        .toArray();
-
-      const unlockedWorkItemIds: string[] = [];
-      for (const rawDep of dependentRows) {
-        const { blocked_id: candidateId } = BlockedIdRowSchema.parse(rawDep);
-        const candidate = this.getWorkItemRowSync(candidateId);
-        if (candidate.status !== "blocked") {
-          continue;
-        }
-
-        const unfinishedRow = this.ctx.storage.sql
-          .exec(
-            `SELECT COUNT(*) AS cnt
-             FROM dag_edges d
-             JOIN work_item_state w ON w.work_item_id = d.blocker_id
-             WHERE d.blocked_id = ? AND w.status != 'done'`,
-            candidateId
-          )
-          .one();
-        const unfinishedCount = CountRowSchema.parse(unfinishedRow).cnt;
-
-        if (unfinishedCount === 0) {
-          const { actor: depActor } = this.hydrateActorFromRow(candidate);
-          const depEvent: WorkItemMachineEvent = {
-            type: "DEPENDENCY_REMOVED",
-            unfinishedBlockersCount: 0,
-          };
-          if (depActor.getSnapshot().can(depEvent)) {
-            this.sendEventOrThrow(depActor, depEvent);
-            this.persistActorRowSync(candidateId, depActor, input.mergedAt);
-            unlockedWorkItemIds.push(candidateId);
-          }
-        }
-      }
+      const unlockedWorkItemIds = this.unlockEligibleDependentsSync(
+        input.workItemId,
+        input.mergedAt
+      );
 
       return {
         projectId: row.project_id,
@@ -5178,26 +5260,12 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       });
     }
 
-    if (txResult.unlockedWorkItemIds.length > 0) {
-      await this.emitProjectEvent({
-        kind: "items_unlocked",
-        projectId: txResult.projectId,
-        triggerWorkItemId: input.workItemId,
-        unlockedWorkItemIds: txResult.unlockedWorkItemIds,
-        timestamp: input.mergedAt,
-      });
-      this.scheduleReadyWebhook({
-        event: "work_items_unlocked",
-        projectId: txResult.projectId,
-        workItemIds: txResult.unlockedWorkItemIds,
-        timestamp: input.mergedAt,
-      });
-      await this.notifyWorkersReady(
-        txResult.projectId,
-        txResult.unlockedWorkItemIds,
-        "dependency_unlocked"
-      );
-    }
+    await this.emitUnlockedDependents(
+      txResult.projectId,
+      input.workItemId,
+      txResult.unlockedWorkItemIds,
+      input.mergedAt
+    );
 
     return {
       status: "done",

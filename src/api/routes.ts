@@ -749,13 +749,16 @@ export function createApp(): Hono<AppBindings> {
   });
 
   app.patch("/api/v1/work-items/:id", async (c) => {
-    requireScope(c.get("actor"), "tasks:write");
+    const actor = c.get("actor");
+    requireScope(actor, "tasks:write");
     const workItemId = c.req.param("id");
     const input = await parseJsonBody(c.req.raw, UpdateWorkItemInputSchema);
     const existing = await getWorkItemByIdOrKey(c.env.DB, workItemId);
     const stub = c.env.PROJECT_COORDINATOR.getByName(existing.projectId);
     const workItem = await stub.updateWorkItem({
       workItemId: existing.id,
+      actorId: actor.id,
+      actorRole: actor.role,
       title: input.title,
       specMarkdown: input.specMarkdown,
       acceptanceCriteria: input.acceptanceCriteria,

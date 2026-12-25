@@ -296,6 +296,8 @@ export type WorkItemMachineEvent =
       nowMs: number;
       reason?: string;
       specComplete?: boolean;
+      actorRole?: ActorRole;
+      actorId?: string;
     }
   | {
       type: "WEBHOOK_TRANSITION";
@@ -755,8 +757,50 @@ interface UpdateRouteSpec {
   status: WorkItemStatus;
   target?: string;
   emitReady?: boolean;
+  supersedeGates?: boolean;
   requireExpiredLease?: boolean;
   requireSpecComplete?: boolean;
+  requireHumanOrSystem?: boolean;
+}
+
+const PRIVILEGED_UPDATE_MESSAGES: Partial<Record<WorkItemStatus, string>> = {
+  quarantined:
+    "Only human or system actors can leave 'quarantined'; use human-only reset-quarantine",
+  awaiting_human_approval:
+    "Only human or system actors can leave 'awaiting_human_approval'; use human-only approval gate decision",
+  in_review:
+    "Only human or system actors can transition 'in_review' to 'done'; use PR merge reconciliation",
+};
+
+const PRIVILEGED_UPDATE_TARGETS: Partial<Record<WorkItemStatus, readonly WorkItemStatus[]>> = {
+  quarantined: ["ready", "backlog", "canceled"],
+  awaiting_human_approval: [
+    "in_review",
+    "changes_requested",
+    "ready",
+    "done",
+    "quarantined",
+    "canceled",
+  ],
+  in_review: ["done"],
+};
+
+function isHumanOrSystemRole(actorRole: ActorRole | undefined): boolean {
+  return actorRole === "human" || actorRole === "system";
+}
+
+function getPrivilegedUpdateRejectionMessage(
+  fromStatus: WorkItemStatus,
+  toStatus: WorkItemStatus
+): string | null {
+  const restrictedTargets = PRIVILEGED_UPDATE_TARGETS[fromStatus];
+  if (!restrictedTargets?.includes(toStatus)) {
+    return null;
+  }
+  return (
+    PRIVILEGED_UPDATE_MESSAGES[fromStatus] ??
+    `Only human or system actors can transition '${fromStatus}' to '${toStatus}'`
+  );
 }
 
 /** A spec is complete when it has non-blank markdown and at least one non-blank acceptance criterion. */
@@ -787,11 +831,20 @@ function buildUpdateRoutes(routes: UpdateRouteSpec[]) {
       if (!route) {
         return;
       }
+      if (route.requireHumanOrSystem && !isHumanOrSystemRole(event.actorRole)) {
+        return;
+      }
       if (route.requireExpiredLease && !isLeaseExpired(context, event.nowMs)) {
         return;
       }
       if (route.requireSpecComplete && event.specComplete !== true) {
         return;
+      }
+      if (route.supersedeGates) {
+        enq.emit({
+          type: "SUPERSEDE_PENDING_GATES",
+          reason: event.reason ?? `Superseded by status update to '${route.status}'`,
+        });
       }
       if (route.emitReady) {
         enq.emit({
@@ -1508,7 +1561,7 @@ export const workItemMachine = createMachine({
                       { status: "in_review" },
                     ]),
                     UPDATE_STATUS: buildUpdateRoutes([
-                      { status: "done", target: "#workItem.done" },
+                      { status: "done", target: "#workItem.done", requireHumanOrSystem: true },
                       {
                         status: "changes_requested",
                         target: "#workItem.running.lifecycle.changes_requested",
@@ -1563,15 +1616,43 @@ export const workItemMachine = createMachine({
                       { status: "awaiting_human_approval" },
                     ]),
                     UPDATE_STATUS: buildUpdateRoutes([
-                      { status: "in_review", target: "in_review" },
+                      {
+                        status: "in_review",
+                        target: "in_review",
+                        requireHumanOrSystem: true,
+                        supersedeGates: true,
+                      },
                       {
                         status: "changes_requested",
                         target: "#workItem.running.lifecycle.changes_requested",
+                        requireHumanOrSystem: true,
+                        supersedeGates: true,
                       },
-                      { status: "ready", target: "#workItem.running.lifecycle.ready", emitReady: true },
-                      { status: "done", target: "#workItem.done" },
-                      { status: "quarantined", target: "#workItem.running.lifecycle.quarantined" },
-                      { status: "canceled", target: "#workItem.canceled" },
+                      {
+                        status: "ready",
+                        target: "#workItem.running.lifecycle.ready",
+                        requireHumanOrSystem: true,
+                        supersedeGates: true,
+                        emitReady: true,
+                      },
+                      {
+                        status: "done",
+                        target: "#workItem.done",
+                        requireHumanOrSystem: true,
+                        supersedeGates: true,
+                      },
+                      {
+                        status: "quarantined",
+                        target: "#workItem.running.lifecycle.quarantined",
+                        requireHumanOrSystem: true,
+                        supersedeGates: true,
+                      },
+                      {
+                        status: "canceled",
+                        target: "#workItem.canceled",
+                        requireHumanOrSystem: true,
+                        supersedeGates: true,
+                      },
                       { status: "awaiting_human_approval" },
                     ]),
                   },
@@ -1670,9 +1751,14 @@ export const workItemMachine = createMachine({
                   { status: "quarantined" },
                 ]),
                 UPDATE_STATUS: buildUpdateRoutes([
-                  { status: "ready", target: "ready", emitReady: true },
-                  { status: "backlog", target: "backlog" },
-                  { status: "canceled", target: "#workItem.canceled" },
+                  {
+                    status: "ready",
+                    target: "ready",
+                    requireHumanOrSystem: true,
+                    emitReady: true,
+                  },
+                  { status: "backlog", target: "backlog", requireHumanOrSystem: true },
+                  { status: "canceled", target: "#workItem.canceled", requireHumanOrSystem: true },
                   { status: "quarantined" },
                 ]),
               },
@@ -2269,7 +2355,16 @@ export function explainTransitionRejection(
         message: `Cannot cancel work item when status is '${status}'`,
       };
 
-    case "UPDATE_STATUS":
+    case "UPDATE_STATUS": {
+      const privilegedMessage = !isHumanOrSystemRole(event.actorRole)
+        ? getPrivilegedUpdateRejectionMessage(status, event.toStatus)
+        : null;
+      if (privilegedMessage !== null) {
+        return {
+          code: "FORBIDDEN",
+          message: privilegedMessage,
+        };
+      }
       if (
         (status === "leased" || status === "in_progress") &&
         ctx.leaseExpiresAt !== null &&
@@ -2284,6 +2379,7 @@ export function explainTransitionRejection(
         code: "INVALID_TRANSITION",
         message: `Transition from '${status}' to '${event.toStatus}' is not allowed`,
       };
+    }
 
     case "WEBHOOK_TRANSITION": {
       const targetStatus = resolveWebhookTargetStatus(ctx, event);
@@ -2567,10 +2663,11 @@ export function getAvailableEventSummaries(
 export function getAllowedUpdateStatuses(
   snapshot: WorkItemSnapshot,
   nowMs: number = Date.now(),
-  specComplete = false
+  specComplete = false,
+  actorRole: ActorRole = "human"
 ): WorkItemStatus[] {
   return ALL_WORK_ITEM_STATUSES.filter((status) =>
-    snapshot.can({ type: "UPDATE_STATUS", toStatus: status, nowMs, specComplete })
+    snapshot.can({ type: "UPDATE_STATUS", toStatus: status, nowMs, specComplete, actorRole })
   );
 }
 
@@ -2660,9 +2757,12 @@ export function getWorkItemCapabilities(
   const statusTargets =
     permissions.canWriteTasks === false
       ? []
-      : getAllowedUpdateStatuses(snapshot, nowMs, hints.specComplete ?? false).filter(
-          (status) => status !== getWorkItemStatus(snapshot)
-        );
+      : getAllowedUpdateStatuses(
+          snapshot,
+          nowMs,
+          hints.specComplete ?? false,
+          permissions.actorRole ?? "human"
+        ).filter((status) => status !== getWorkItemStatus(snapshot));
 
   const leaseExpiresAt = snapshot.context.leaseExpiresAt;
   return {
