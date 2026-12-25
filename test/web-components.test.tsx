@@ -2148,6 +2148,219 @@ describe("View state management", () => {
     );
   });
 
+  function makeDagFixture(): ProjectDag {
+    return {
+      projectId: "proj-1",
+      nodes: [
+        {
+          id: "wi-1",
+          itemKey: "CORE-1",
+          title: "First item",
+          status: "ready",
+          priority: 1,
+          type: "feature",
+        },
+        {
+          id: "wi-2",
+          itemKey: "CORE-2",
+          title: "Second item",
+          status: "blocked",
+          priority: 1,
+          type: "feature",
+        },
+        {
+          id: "wi-3",
+          itemKey: "CORE-3",
+          title: "Parallel item",
+          status: "ready",
+          priority: 2,
+          type: "feature",
+        },
+      ],
+      edges: [
+        { blockerId: "wi-1", blockedId: "wi-2" },
+        { blockerId: "wi-1", blockedId: "wi-3" },
+      ],
+      metrics: {
+        layers: { "wi-1": 0, "wi-2": 1, "wi-3": 1 },
+        criticalPathIds: ["wi-1", "wi-2"],
+        unlockImpact: { "wi-1": 2, "wi-2": 0, "wi-3": 0 },
+      },
+    };
+  }
+
+  it("DagView exposes interactive SVG nodes using role=group with labelled title and description", () => {
+    const dag = makeDagFixture();
+    const host = mountSolid(() => (
+      <DagView dag={dag} onSelectWorkItem={vi.fn()} onMutated={vi.fn()} />
+    ));
+
+    const svg = host.querySelector("svg");
+    expect(svg).not.toBeNull();
+    expect(svg?.getAttribute("role")).toBe("group");
+    expect(svg?.getAttribute("role")).not.toBe("img");
+
+    const titleId = svg?.getAttribute("aria-labelledby");
+    const descId = svg?.getAttribute("aria-describedby");
+    expect(titleId).toBeTruthy();
+    expect(descId).toBeTruthy();
+
+    const title = svg?.querySelector("title");
+    const desc = svg?.querySelector("desc");
+    expect(title?.getAttribute("id")).toBe(titleId);
+    expect(title?.textContent).toBe("Project dependency graph");
+    expect(desc?.getAttribute("id")).toBe(descId);
+    expect(desc?.textContent).toContain("3 work items");
+    expect(desc?.textContent).toContain("2 blocking edges");
+
+    const nodeButtons = svg?.querySelectorAll('g[role="button"][tabindex="0"]') ?? [];
+    expect(nodeButtons.length).toBe(3);
+  });
+
+  it("DagView scopes arrow marker IDs per instance without collisions", () => {
+    const dag = makeDagFixture();
+    const hostA = mountSolid(() => (
+      <DagView dag={dag} onSelectWorkItem={vi.fn()} onMutated={vi.fn()} />
+    ));
+    const hostB = mountSolid(() => (
+      <DagView dag={dag} onSelectWorkItem={vi.fn()} onMutated={vi.fn()} />
+    ));
+
+    const svgs = [hostA.querySelector("svg"), hostB.querySelector("svg")];
+    const allMarkerIds: string[] = [];
+
+    for (const svg of svgs) {
+      expect(svg).not.toBeNull();
+      const markers = Array.from(svg?.querySelectorAll("defs marker") ?? []);
+      expect(markers.length).toBe(2);
+
+      const markerIds = markers.map((marker) => marker.getAttribute("id") ?? "");
+      for (const id of markerIds) {
+        expect(id).toBeTruthy();
+        allMarkerIds.push(id);
+      }
+
+      const edgePaths = Array.from(svg?.querySelectorAll("path[marker-end]") ?? []);
+      expect(edgePaths.length).toBe(2);
+
+      const referencedIds = new Set<string>();
+      const criticalEdges = edgePaths.filter(
+        (path) => path.getAttribute("stroke") === "var(--accent)"
+      );
+      const normalEdges = edgePaths.filter(
+        (path) => path.getAttribute("stroke") === "var(--border-strong)"
+      );
+      expect(criticalEdges.length).toBe(1);
+      expect(normalEdges.length).toBe(1);
+
+      for (const path of edgePaths) {
+        const markerEnd = path.getAttribute("marker-end") ?? "";
+        const match = /^url\(#(.+)\)$/.exec(markerEnd);
+        expect(match).not.toBeNull();
+        const refId = match?.[1] ?? "";
+        expect(markerIds).toContain(refId);
+        referencedIds.add(refId);
+      }
+      expect(referencedIds.size).toBe(2);
+    }
+
+    expect(allMarkerIds.length).toBe(4);
+    expect(new Set(allMarkerIds).size).toBe(4);
+  });
+
+  it("DagView renders distinct focus-visible ring and halo for normal and critical-path nodes", () => {
+    const dag = makeDagFixture();
+    const host = mountSolid(() => (
+      <DagView dag={dag} onSelectWorkItem={vi.fn()} onMutated={vi.fn()} />
+    ));
+
+    const nodes = Array.from(host.querySelectorAll('svg g[role="button"]'));
+    const criticalNode = nodes.find((g) => g.getAttribute("aria-label")?.startsWith("CORE-1:"));
+    const normalNode = nodes.find((g) => g.getAttribute("aria-label")?.startsWith("CORE-3:"));
+    expect(criticalNode).toBeDefined();
+    expect(normalNode).toBeDefined();
+
+    for (const [node, isCritical] of [
+      [criticalNode, true],
+      [normalNode, false],
+    ] as const) {
+      const cls = node?.getAttribute("class") ?? "";
+      expect(cls).toContain("dag-node");
+      expect(cls).toContain("focus:outline-none");
+      expect(cls).toContain("[&:hover_.dag-node-box]:stroke-accent");
+      expect(cls).toContain("[&:focus-visible_.dag-node-focus-halo]:opacity-100");
+      expect(cls).toContain("[&:focus-visible_.dag-node-focus-ring]:opacity-100");
+      expect(cls).not.toContain("rect:first-child");
+
+      const halo = node?.querySelector(".dag-node-focus-halo");
+      const ring = node?.querySelector(".dag-node-focus-ring");
+      const box = node?.querySelector(".dag-node-box");
+      expect(halo).not.toBeNull();
+      expect(ring).not.toBeNull();
+      expect(box).not.toBeNull();
+
+      const haloCls = halo?.getAttribute("class") ?? "";
+      expect(haloCls).toContain("opacity-0");
+      expect(haloCls).toContain("pointer-events-none");
+      expect(halo?.getAttribute("stroke")).toBe("var(--bg-surface)");
+      expect(halo?.getAttribute("aria-hidden")).toBe("true");
+
+      const ringCls = ring?.getAttribute("class") ?? "";
+      expect(ringCls).toContain("opacity-0");
+      expect(ringCls).toContain("pointer-events-none");
+      expect(ringCls).toContain("forced-colors:stroke-[Highlight]");
+      expect(ring?.getAttribute("stroke")).toBe("var(--text-primary)");
+      expect(ring?.getAttribute("aria-hidden")).toBe("true");
+
+      if (isCritical) {
+        expect(box?.getAttribute("stroke")).toBe("var(--accent)");
+        expect(ring?.getAttribute("stroke")).not.toBe(box?.getAttribute("stroke"));
+      }
+    }
+  });
+
+  it("DagView activates nodes on Enter and Space keys", () => {
+    const dag = makeDagFixture();
+    const onSelectWorkItem = vi.fn();
+    const host = mountSolid(() => (
+      <DagView dag={dag} onSelectWorkItem={onSelectWorkItem} onMutated={vi.fn()} />
+    ));
+
+    const node = Array.from(host.querySelectorAll('svg g[role="button"]')).find((g) =>
+      g.getAttribute("aria-label")?.startsWith("CORE-1:")
+    );
+    expect(node).toBeDefined();
+
+    const enterEvent = new KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+    });
+    node?.dispatchEvent(enterEvent);
+    expect(enterEvent.defaultPrevented).toBe(true);
+    expect(onSelectWorkItem).toHaveBeenCalledTimes(1);
+    expect(onSelectWorkItem).toHaveBeenLastCalledWith("wi-1");
+
+    const spaceDown = new KeyboardEvent("keydown", {
+      key: " ",
+      bubbles: true,
+      cancelable: true,
+    });
+    node?.dispatchEvent(spaceDown);
+    expect(spaceDown.defaultPrevented).toBe(true);
+    expect(onSelectWorkItem).toHaveBeenCalledTimes(1);
+
+    const spaceUp = new KeyboardEvent("keyup", {
+      key: " ",
+      bubbles: true,
+      cancelable: true,
+    });
+    node?.dispatchEvent(spaceUp);
+    expect(spaceUp.defaultPrevented).toBe(true);
+    expect(onSelectWorkItem).toHaveBeenCalledTimes(2);
+    expect(onSelectWorkItem).toHaveBeenLastCalledWith("wi-1");
+  });
+
   it("InboxView maintains independent per-gate notes and per-item quarantine budget drafts", () => {
     const inbox: ProjectInbox = {
       projectId: "proj-1",
