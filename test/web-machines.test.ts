@@ -467,7 +467,7 @@ describe("workspaceMachine", () => {
     expect(actor.getSnapshot().context.refreshNonce).toBe(2);
   });
 
-  it("tracks socket lifecycle across SOCKET_OPEN, SOCKET_CLOSED exponential backoff, and offline status after >3 disconnects", async () => {
+  it("tracks socket lifecycle across SOCKET_OPEN, SOCKET_CLOSED exponential backoff, reconnecting status beyond 3 disconnects, and offline when no project is selected", async () => {
     vi.useFakeTimers();
 
     const proj1 = makeProject({ id: "proj-1" });
@@ -504,7 +504,7 @@ describe("workspaceMachine", () => {
     expect(getSocketDisplayStatus(actor.getSnapshot())).toBe("connected");
     expect(actor.getSnapshot().context.reconnectAttempt).toBe(0);
 
-    const expectedBackoffsMs = [2000, 4000, 8000, 16000];
+    const expectedBackoffsMs = [2000, 4000, 8000, 16000, 30000, 30000];
     for (const [i, delayMs] of expectedBackoffsMs.entries()) {
       const attempt = i + 1;
 
@@ -512,7 +512,7 @@ describe("workspaceMachine", () => {
       const snap = actor.getSnapshot();
       expect(snap.matches({ socket: "reconnecting" })).toBe(true);
       expect(snap.context.reconnectAttempt).toBe(attempt);
-      expect(getSocketDisplayStatus(snap)).toBe(attempt > 3 ? "offline" : "reconnecting");
+      expect(getSocketDisplayStatus(snap)).toBe("reconnecting");
 
       await vi.advanceTimersByTimeAsync(delayMs - 1);
       expect(actor.getSnapshot().matches({ socket: "reconnecting" })).toBe(true);
@@ -524,6 +524,400 @@ describe("workspaceMachine", () => {
     actor.send({ type: "SOCKET_OPEN" });
     expect(getSocketDisplayStatus(actor.getSnapshot())).toBe("connected");
     expect(actor.getSnapshot().context.reconnectAttempt).toBe(0);
+
+    actor.send({ type: "SELECT_PROJECT", projectId: null });
+    expect(actor.getSnapshot().matches({ socket: "offline" })).toBe(true);
+    expect(getSocketDisplayStatus(actor.getSnapshot())).toBe("offline");
+  });
+
+  it("does not double-fetch on initial SOCKET_OPEN, and resyncs once on SOCKET_OPEN after SOCKET_CLOSED", async () => {
+    vi.useFakeTimers();
+
+    const proj1 = makeProject({ id: "proj-1" });
+    const loadProjectData = vi.fn(
+      async (): Promise<ProjectDataOutput> => makeProjectData(proj1, [makeWorkItem()])
+    );
+
+    const machine = workspaceMachine.provide({
+      actors: {
+        bootWorkspace: createAsyncLogic({
+          run: async (): Promise<BootWorkspaceOutput> => ({
+            devMode: false,
+            actor: makeActorUser(),
+            projects: [proj1],
+          }),
+        }),
+        loadProjectData: createAsyncLogic({ run: loadProjectData }),
+        seedDemoProject: createAsyncLogic({
+          run: async (): Promise<SeedDemoOutput> => ({
+            seedRes: { ok: true, seeded: false, projectId: proj1.id },
+            projects: [proj1],
+          }),
+        }),
+        projectSocket: createCallbackLogic(() => () => {}),
+      },
+    });
+
+    const actor = createActor(machine).start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(actor.getSnapshot().matches({ workspace: { ready: "idle" } })).toBe(true);
+    expect(loadProjectData).toHaveBeenCalledTimes(1);
+
+    actor.send({ type: "SOCKET_OPEN" });
+    expect(actor.getSnapshot().matches({ socket: { session: "live" } })).toBe(true);
+    expect(actor.getSnapshot().matches({ workspace: { ready: "idle" } })).toBe(true);
+    expect(loadProjectData).toHaveBeenCalledTimes(1);
+
+    actor.send({ type: "SOCKET_CLOSED" });
+    expect(actor.getSnapshot().matches({ socket: "reconnecting" })).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(actor.getSnapshot().matches({ socket: { session: "connecting" } })).toBe(true);
+
+    actor.send({ type: "SOCKET_OPEN" });
+    expect(actor.getSnapshot().matches({ socket: { session: "live" } })).toBe(true);
+    expect(actor.getSnapshot().matches({ workspace: { ready: "loadingProject" } })).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(actor.getSnapshot().matches({ workspace: { ready: "idle" } })).toBe(true);
+    expect(loadProjectData).toHaveBeenCalledTimes(2);
+    expect(actor.getSnapshot().context.refreshNonce).toBe(2);
+
+    actor.send({ type: "SOCKET_OPEN" });
+    expect(actor.getSnapshot().matches({ workspace: { ready: "idle" } })).toBe(true);
+    expect(loadProjectData).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not abort in-flight loadProjectData on SOCKET_OPEN after SOCKET_CLOSED and queues one coalesced refresh", async () => {
+    vi.useFakeTimers();
+
+    const proj1 = makeProject({ id: "proj-1" });
+    const item1 = makeWorkItem({ id: "wi-1" });
+    const item2 = makeWorkItem({ id: "wi-2" });
+    const item3 = makeWorkItem({ id: "wi-3" });
+    const deferreds: Array<(data: ProjectDataOutput) => void> = [];
+    let callCount = 0;
+
+    const loadProjectData = vi.fn(async (): Promise<ProjectDataOutput> => {
+      callCount += 1;
+      if (callCount === 1) {
+        return makeProjectData(proj1, [item1]);
+      }
+      return new Promise<ProjectDataOutput>((resolve) => {
+        deferreds.push(resolve);
+      });
+    });
+
+    const machine = workspaceMachine.provide({
+      actors: {
+        bootWorkspace: createAsyncLogic({
+          run: async (): Promise<BootWorkspaceOutput> => ({
+            devMode: false,
+            actor: makeActorUser(),
+            projects: [proj1],
+          }),
+        }),
+        loadProjectData: createAsyncLogic({ run: loadProjectData }),
+        seedDemoProject: createAsyncLogic({
+          run: async (): Promise<SeedDemoOutput> => ({
+            seedRes: { ok: true, seeded: false, projectId: proj1.id },
+            projects: [proj1],
+          }),
+        }),
+        projectSocket: createCallbackLogic(() => () => {}),
+      },
+    });
+
+    const actor = createActor(machine).start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(loadProjectData).toHaveBeenCalledTimes(1);
+
+    actor.send({ type: "SOCKET_CLOSED" });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(actor.getSnapshot().matches({ socket: { session: "connecting" } })).toBe(true);
+
+    actor.send({ type: "RESUME_SYNC" });
+    expect(actor.getSnapshot().matches({ workspace: { ready: "loadingProject" } })).toBe(true);
+    expect(loadProjectData).toHaveBeenCalledTimes(2);
+    expect(deferreds).toHaveLength(1);
+
+    actor.send({ type: "SOCKET_OPEN" });
+    expect(actor.getSnapshot().matches({ socket: { session: "live" } })).toBe(true);
+    expect(actor.getSnapshot().matches({ workspace: { ready: "loadingProject" } })).toBe(true);
+    expect(loadProjectData).toHaveBeenCalledTimes(2);
+
+    deferreds[0]?.(makeProjectData(proj1, [item2]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(actor.getSnapshot().matches({ workspace: { ready: "debouncingRefresh" } })).toBe(true);
+    expect(actor.getSnapshot().context.board?.items).toEqual([item2]);
+    expect(actor.getSnapshot().context.refreshNonce).toBe(2);
+
+    await vi.advanceTimersByTimeAsync(149);
+    expect(actor.getSnapshot().matches({ workspace: { ready: "debouncingRefresh" } })).toBe(true);
+    expect(loadProjectData).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(actor.getSnapshot().matches({ workspace: { ready: "loadingProject" } })).toBe(true);
+    expect(loadProjectData).toHaveBeenCalledTimes(3);
+    expect(deferreds).toHaveLength(2);
+
+    deferreds[1]?.(makeProjectData(proj1, [item3]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(actor.getSnapshot().matches({ workspace: { ready: "idle" } })).toBe(true);
+    expect(actor.getSnapshot().context.board?.items).toEqual([item3]);
+    expect(actor.getSnapshot().context.refreshNonce).toBe(3);
+
+    actor.send({ type: "SOCKET_OPEN" });
+    expect(actor.getSnapshot().matches({ workspace: { ready: "idle" } })).toBe(true);
+    expect(loadProjectData).toHaveBeenCalledTimes(3);
+  });
+
+  it("coalesces multiple WS_BOARD_EVENTs during loadingProject without aborting the in-flight batch", async () => {
+    vi.useFakeTimers();
+
+    const proj1 = makeProject({ id: "proj-1" });
+    const item1 = makeWorkItem({ id: "wi-1" });
+    const item2 = makeWorkItem({ id: "wi-2" });
+    const item3 = makeWorkItem({ id: "wi-3" });
+    const deferreds: Array<(data: ProjectDataOutput) => void> = [];
+    let callCount = 0;
+
+    const loadProjectData = vi.fn(async (): Promise<ProjectDataOutput> => {
+      callCount += 1;
+      if (callCount === 1) {
+        return makeProjectData(proj1, [item1]);
+      }
+      return new Promise<ProjectDataOutput>((resolve) => {
+        deferreds.push(resolve);
+      });
+    });
+
+    const machine = workspaceMachine.provide({
+      actors: {
+        bootWorkspace: createAsyncLogic({
+          run: async (): Promise<BootWorkspaceOutput> => ({
+            devMode: false,
+            actor: makeActorUser(),
+            projects: [proj1],
+          }),
+        }),
+        loadProjectData: createAsyncLogic({ run: loadProjectData }),
+        seedDemoProject: createAsyncLogic({
+          run: async (): Promise<SeedDemoOutput> => ({
+            seedRes: { ok: true, seeded: false, projectId: proj1.id },
+            projects: [proj1],
+          }),
+        }),
+        projectSocket: createCallbackLogic(() => () => {}),
+      },
+    });
+
+    const actor = createActor(machine).start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(loadProjectData).toHaveBeenCalledTimes(1);
+
+    actor.send({ type: "RESUME_SYNC" });
+    expect(actor.getSnapshot().matches({ workspace: { ready: "loadingProject" } })).toBe(true);
+    expect(loadProjectData).toHaveBeenCalledTimes(2);
+    expect(deferreds).toHaveLength(1);
+
+    for (const seq of [1, 2, 3]) {
+      actor.send({
+        type: "WS_BOARD_EVENT",
+        event: {
+          kind: "work_item_updated",
+          projectId: proj1.id,
+          workItemId: `wi-${seq}`,
+          timestamp: `2026-01-01T00:00:0${seq}.000Z`,
+        },
+      });
+    }
+
+    expect(actor.getSnapshot().matches({ workspace: { ready: "loadingProject" } })).toBe(true);
+    expect(loadProjectData).toHaveBeenCalledTimes(2);
+
+    deferreds[0]?.(makeProjectData(proj1, [item2]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(actor.getSnapshot().matches({ workspace: { ready: "debouncingRefresh" } })).toBe(true);
+    expect(actor.getSnapshot().context.board?.items).toEqual([item2]);
+    expect(actor.getSnapshot().context.refreshNonce).toBe(2);
+
+    await vi.advanceTimersByTimeAsync(149);
+    expect(actor.getSnapshot().matches({ workspace: { ready: "debouncingRefresh" } })).toBe(true);
+    expect(loadProjectData).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(actor.getSnapshot().matches({ workspace: { ready: "loadingProject" } })).toBe(true);
+    expect(loadProjectData).toHaveBeenCalledTimes(3);
+
+    deferreds[1]?.(makeProjectData(proj1, [item3]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(actor.getSnapshot().matches({ workspace: { ready: "idle" } })).toBe(true);
+    expect(actor.getSnapshot().context.board?.items).toEqual([item3]);
+    expect(actor.getSnapshot().context.refreshNonce).toBe(3);
+  });
+
+  it("cancels debounce wait and loads immediately on RESUME_SYNC during debouncingRefresh", async () => {
+    vi.useFakeTimers();
+
+    const proj1 = makeProject({ id: "proj-1" });
+    const loadProjectData = vi.fn(
+      async (): Promise<ProjectDataOutput> => makeProjectData(proj1, [makeWorkItem()])
+    );
+
+    const machine = workspaceMachine.provide({
+      actors: {
+        bootWorkspace: createAsyncLogic({
+          run: async (): Promise<BootWorkspaceOutput> => ({
+            devMode: false,
+            actor: makeActorUser(),
+            projects: [proj1],
+          }),
+        }),
+        loadProjectData: createAsyncLogic({ run: loadProjectData }),
+        seedDemoProject: createAsyncLogic({
+          run: async (): Promise<SeedDemoOutput> => ({
+            seedRes: { ok: true, seeded: false, projectId: proj1.id },
+            projects: [proj1],
+          }),
+        }),
+        projectSocket: createCallbackLogic(() => () => {}),
+      },
+    });
+
+    const actor = createActor(machine).start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(loadProjectData).toHaveBeenCalledTimes(1);
+
+    actor.send({
+      type: "WS_BOARD_EVENT",
+      event: {
+        kind: "work_item_updated",
+        projectId: proj1.id,
+        workItemId: "wi-1",
+        timestamp: "2026-01-01T00:00:01.000Z",
+      },
+    });
+    expect(actor.getSnapshot().matches({ workspace: { ready: "debouncingRefresh" } })).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(50);
+    expect(actor.getSnapshot().matches({ workspace: { ready: "debouncingRefresh" } })).toBe(true);
+    expect(loadProjectData).toHaveBeenCalledTimes(1);
+
+    actor.send({ type: "RESUME_SYNC" });
+    expect(actor.getSnapshot().matches({ workspace: { ready: "loadingProject" } })).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(actor.getSnapshot().matches({ workspace: { ready: "idle" } })).toBe(true);
+    expect(loadProjectData).toHaveBeenCalledTimes(2);
+    expect(actor.getSnapshot().context.refreshNonce).toBe(2);
+
+    await vi.advanceTimersByTimeAsync(200);
+    expect(actor.getSnapshot().matches({ workspace: { ready: "idle" } })).toBe(true);
+    expect(loadProjectData).toHaveBeenCalledTimes(2);
+  });
+
+  it("surfaces fetchMe and fetchConfig failures in bootWorkspace without blocking project loading", async () => {
+    const proj1 = makeProject({ id: "proj-1", key: "CORE" });
+
+    const runBootCase = async (options: {
+      configResponse: () => Response;
+      meResponse: () => Response;
+    }) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url === "/api/v1/config") {
+            return options.configResponse();
+          }
+          if (url === "/api/v1/me") {
+            return options.meResponse();
+          }
+          if (url === "/api/v1/projects") {
+            return new Response(JSON.stringify({ projects: [proj1] }), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          throw new Error(`Unexpected fetch: ${url}`);
+        })
+      );
+
+      const machine = workspaceMachine.provide({
+        actors: {
+          loadProjectData: createAsyncLogic({
+            run: async (): Promise<ProjectDataOutput> => makeProjectData(proj1),
+          }),
+          projectSocket: createCallbackLogic(() => () => {}),
+        },
+      });
+
+      const emitted: WorkspaceMachineEmittedEvent[] = [];
+      const actor = createActor(machine);
+      actor.on("NOTIFY", (event) => emitted.push(event));
+      actor.start();
+
+      const snapshot = await waitFor(actor, (s) => s.matches({ workspace: { ready: "idle" } }));
+      return { snapshot, emitted };
+    };
+
+    const meFail = await runBootCase({
+      configResponse: () =>
+        new Response(JSON.stringify({ devMode: false }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      meResponse: () =>
+        new Response(
+          JSON.stringify({ error: { code: "INTERNAL_ERROR", message: "Auth service down" } }),
+          { status: 500, headers: { "Content-Type": "application/json" } }
+        ),
+    });
+
+    expect(meFail.snapshot.context.actor).toBeNull();
+    expect(meFail.snapshot.context.projects).toEqual([proj1]);
+    expect(meFail.snapshot.context.selectedProjectId).toBe(proj1.id);
+    expect(meFail.snapshot.context.banner?.tone).toBe("error");
+    expect(meFail.snapshot.context.banner?.text).toContain("Failed to load current actor");
+    expect(meFail.snapshot.context.banner?.text).toContain("Auth service down");
+    expect(meFail.emitted).toContainEqual({
+      type: "NOTIFY",
+      tone: "error",
+      title: "Workspace initialization error",
+      description: meFail.snapshot.context.banner?.text,
+    });
+
+    const bothFail = await runBootCase({
+      configResponse: () =>
+        new Response(
+          JSON.stringify({ error: { code: "UNAVAILABLE", message: "Config unavailable" } }),
+          { status: 503, headers: { "Content-Type": "application/json" } }
+        ),
+      meResponse: () =>
+        new Response(
+          JSON.stringify({ error: { code: "UNAUTHORIZED", message: "Session expired" } }),
+          { status: 401, headers: { "Content-Type": "application/json" } }
+        ),
+    });
+
+    expect(bothFail.snapshot.context.actor).toBeNull();
+    expect(bothFail.snapshot.context.projects).toEqual([proj1]);
+    expect(bothFail.snapshot.context.selectedProjectId).toBe(proj1.id);
+    expect(bothFail.snapshot.context.banner?.tone).toBe("error");
+    expect(bothFail.snapshot.context.banner?.text).toContain("Failed to load workspace config");
+    expect(bothFail.snapshot.context.banner?.text).toContain("Config unavailable");
+    expect(bothFail.snapshot.context.banner?.text).toContain("Failed to load current actor");
+    expect(bothFail.snapshot.context.banner?.text).toContain("Session expired");
+    expect(bothFail.emitted).toContainEqual({
+      type: "NOTIFY",
+      tone: "error",
+      title: "Workspace initialization error",
+      description: bothFail.snapshot.context.banner?.text,
+    });
+
+    vi.unstubAllGlobals();
   });
 
   it("handles RESUME_SYNC during exponential backoff by reconnecting immediately, resetting attempt, and reloading project data", async () => {
