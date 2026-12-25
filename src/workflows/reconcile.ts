@@ -8,7 +8,7 @@ import {
   formatGitHubPrSyncedLine,
 } from "../domain/event-lines";
 import { fenceUntrustedGitHubText } from "../domain/fencing";
-import { ApprovalGateRowSchema, PullRequestLinkRowSchema } from "../domain/schemas";
+import { PullRequestLinkRowSchema } from "../domain/schemas";
 import type {
   ProjectRepositoryRecord,
   VcsQueueMessage,
@@ -17,7 +17,7 @@ import type {
 } from "../domain/types";
 import { generateUlid } from "../domain/ulid";
 import { logInfo, logWarn } from "../lib/logger";
-import { getWorkItemById, mapActorRow, mapRepositoryRow, mapWorkItemRow } from "../services/work-items";
+import { getWorkItemById, mapRepositoryRow, mapWorkItemRow } from "../services/work-items";
 import { isTrackingCommentBody } from "../vcs/comments";
 import { extractWorkItemKey } from "../vcs/parser";
 import { createVcsClient, getVcsProviderAdapter } from "../vcs/registry";
@@ -145,23 +145,6 @@ async function countPendingApprovalGates(db: D1Database, workItemId: string): Pr
   return raw ? CountRowSchema.parse(raw).cnt : 0;
 }
 
-async function resolveMatchedActor(
-  db: D1Database,
-  externalLogin: string
-): Promise<{ id: string; role: string } | null> {
-  const raw = await db
-    .prepare(
-      "SELECT id, display_name, role, token_hash, scopes_json, is_active, created_at FROM actors WHERE id = ? AND is_active = 1 LIMIT 1"
-    )
-    .bind(externalLogin)
-    .first();
-  if (!raw) {
-    return null;
-  }
-  const actor = mapActorRow(raw);
-  return { id: actor.id, role: actor.role };
-}
-
 function mapCheckConclusion(conclusion: string | null): "success" | "failure" | "pending" {
   switch (conclusion) {
     case "success":
@@ -207,16 +190,6 @@ function createOptionalClient(params: {
     allowLocalHttp: params.allowLocalHttp,
     installationId: params.installationId,
   });
-}
-
-function isBotAuthor(
-  message: Extract<VcsQueueMessage, { kind: "pull_request_review_event" }>
-): boolean {
-  return (
-    message.authorIsBot === true ||
-    message.authorLogin.endsWith("[bot]") ||
-    /^(?:project|group)_\d+_bot/i.test(message.authorLogin)
-  );
 }
 
 async function maybeEnableAutoMerge(params: {
@@ -736,7 +709,6 @@ async function reconcilePullRequestReviewEvent(
   if (mismatch) {
     return mismatch;
   }
-  const matchedActor = await resolveMatchedActor(env.DB, message.authorLogin);
   const reviewState = message.reviewState.toLowerCase();
   const rawBody = message.body.trim();
   const bodyToFence =
@@ -762,7 +734,7 @@ async function reconcilePullRequestReviewEvent(
     .bind(
       generateUlid(),
       workItem.id,
-      matchedActor?.id ?? `${message.provider}-reviewer`,
+      `${message.provider}-reviewer`,
       verdict,
       severity,
       fencedBody,
@@ -813,34 +785,11 @@ async function reconcilePullRequestReviewEvent(
   }
 
   if (reviewState === "approved") {
-    const canApproveAsHuman = matchedActor ? matchedActor.role === "human" : !isBotAuthor(message);
-    let currentStatus = workItem.status;
-
-    if (canApproveAsHuman) {
-      const pendingGatesRes = await env.DB.prepare(
-        "SELECT * FROM approval_gates WHERE work_item_id = ? AND gate_type = 'pr_merge' AND status = 'pending' ORDER BY created_at ASC"
-      )
-        .bind(workItem.id)
-        .all();
-
-      for (const rawGate of pendingGatesRes.results) {
-        const gate = ApprovalGateRowSchema.parse(rawGate);
-        const decided = await stub.decideApprovalGate({
-          gateId: gate.id,
-          actorId: matchedActor?.id ?? `${message.provider}:${message.authorLogin}`,
-          actorRole: "human",
-          decision: "approved",
-          decisionNote: `Approved via ${providerLabel} ${prLabel} review by @${message.authorLogin}`,
-        });
-        currentStatus = decided.status;
-      }
-    }
-
-    const refreshedItem = await getWorkItemById(env.DB, workItem.id);
+    // Fail closed: external VCS approvals cannot satisfy human approval gates without an explicit verified identity mapping.
     const autoMergeEnabled = await maybeEnableAutoMerge({
       env,
       repo,
-      workItem: refreshedItem,
+      workItem,
       prLink: link,
       installationId,
       client,
@@ -850,7 +799,7 @@ async function reconcilePullRequestReviewEvent(
       handled: true,
       workItemId: workItem.id,
       prNumber: message.prNumber,
-      status: currentStatus,
+      status: workItem.status,
       autoMergeEnabled,
     };
   }
@@ -890,7 +839,6 @@ async function reconcileIssueCommentEvent(
   if (mismatch) {
     return mismatch;
   }
-  const matchedActor = await resolveMatchedActor(env.DB, message.authorLogin);
   const fencedBody = fenceUntrustedGitHubText(message.body);
   const nowIso = new Date().toISOString();
 
@@ -899,13 +847,7 @@ async function reconcileIssueCommentEvent(
       id, work_item_id, actor_id, verdict, file_path, line_number, severity, body, is_resolved, created_at
     ) VALUES (?, ?, ?, 'comment', NULL, NULL, 'info', ?, 0, ?)`
   )
-    .bind(
-      generateUlid(),
-      link.work_item_id,
-      matchedActor?.id ?? `${message.provider}-reviewer`,
-      fencedBody,
-      nowIso
-    )
+    .bind(generateUlid(), link.work_item_id, `${message.provider}-reviewer`, fencedBody, nowIso)
     .run();
 
   const stub = env.PROJECT_COORDINATOR.getByName(workItem.projectId);
