@@ -578,7 +578,7 @@ export function App() {
 
   const canReadActors = () => {
     const currentActor = actor();
-    return currentActor === null || hasScope(currentActor, "actors:read");
+    return currentActor !== null && hasScope(currentActor, "actors:read");
   };
 
   const navTabs: readonly TabNavItem<ActiveTab>[] = [

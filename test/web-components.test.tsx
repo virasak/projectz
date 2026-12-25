@@ -3741,6 +3741,40 @@ describe("App collapsible project sidebar", () => {
     expect(wasDefaultPrevented).toBe(false);
     expect(sidebar?.getAttribute("data-state")).toBe("closed");
   });
+
+  it("renders error alert banner and omits Admin link when /api/v1/me fails", async () => {
+    stubMemoryLocalStorage();
+    stubMatchMedia(true);
+    const { fetchMock } = stubWorkspaceApi();
+    const baseImpl = fetchMock.getMockImplementation();
+    if (!baseImpl) {
+      throw new Error("Expected stubWorkspaceApi fetch mock implementation");
+    }
+    fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/api/v1/me")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ error: { code: "INTERNAL_ERROR", message: "Auth backend down" } }),
+            { status: 500, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      return baseImpl(input, init);
+    });
+    window.history.replaceState(null, "", "/?project=CORE&tab=board");
+
+    const host = mountSolid(() => <App />);
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("CORE-1");
+    });
+
+    const alert = host.querySelector('[role="alert"]');
+    expect(alert).not.toBeNull();
+    expect(alert?.textContent).toContain("Failed to load current actor");
+    expect(alert?.textContent).toContain("Auth backend down");
+    expect(host.querySelector('aside a[href="/admin"]')).toBeNull();
+  });
 });
 
 describe("App mobile PWA UX", () => {
