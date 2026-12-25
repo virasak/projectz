@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { DEVICE_AUTH_MAX_EXPIRES_IN_SECONDS } from "../../src/domain/device-auth";
 import { HttpUrlSchema } from "../../src/domain/schemas";
 import {
   DEFAULT_REVIEW_FOCUS,
@@ -10,7 +11,16 @@ import {
   type WorkerClientRole,
   WorkerClientRoleSchema,
 } from "../../src/domain/worker-protocol";
-import { type ResolveProjectzConfigCliOverrides, resolveProjectzConfig } from "./project-config";
+import {
+  deriveDefaultSlug,
+  DEFAULT_PENDING_AUTH_FILENAME,
+  loadPendingDeviceAuth,
+} from "./device-auth";
+import {
+  type ResolveProjectzConfigCliOverrides,
+  resolveConfigDir,
+  resolveProjectzConfig,
+} from "./project-config";
 
 export const CLIENT_ID_REGEX = /^[a-zA-Z0-9._:-]{2,80}$/;
 
@@ -157,6 +167,72 @@ export type ParsedWorkerCliResult =
   | { help: true; usage: string }
   | { help: false; config: WorkerClientConfig };
 
+export const WorkerSetupConfigSchema = z
+  .object({
+    url: HttpUrlSchema.transform((val) => val.replace(/\/+$/, "")).optional(),
+    project: z.string().trim().min(1).optional(),
+    slug: z.string().trim().min(1).optional(),
+    configDir: z.string().trim().min(1),
+    role: WorkerClientRoleSchema.default("builder"),
+    name: z.string().trim().min(1).max(120).optional(),
+    hostname: z.string().trim().min(1).max(120).optional(),
+    lane: z.string().trim().min(1).max(80).optional(),
+    runtime: WorkerAgentRuntimeSchema.default("agy"),
+    reviewFocus: z.string().trim().min(1).max(60).optional(),
+    isAdvisory: z.boolean().default(false),
+    expiresIn: z.number().int().min(60).max(DEVICE_AUTH_MAX_EXPIRES_IN_SECONDS).optional(),
+    newKey: z.boolean().default(false),
+    noQr: z.boolean().default(false),
+    noWait: z.boolean().default(false),
+    resume: z.boolean().default(false),
+    connect: z.boolean().default(false),
+    help: z.boolean().default(false),
+    repoDir: z
+      .string()
+      .trim()
+      .min(1)
+      .default(process.cwd())
+      .transform((dir) => path.resolve(dir)),
+  })
+  .superRefine((value, ctx) => {
+    if (!value.resume && !value.url) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["url"],
+        message: "--url is required unless --resume is specified",
+      });
+    }
+    if (value.noWait && value.connect) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["connect"],
+        message: "--connect cannot be combined with --no-wait",
+      });
+    }
+  })
+  .transform((value) => {
+    const resolvedHostname = value.hostname ?? (os.hostname().trim() || "localhost");
+    const resolvedName = value.name ?? resolvedHostname;
+    const resolvedSlug = deriveDefaultSlug({
+      slug: value.slug,
+      project: value.project,
+      url: value.url ?? "",
+      hostname: resolvedHostname,
+    });
+    return {
+      ...value,
+      hostname: resolvedHostname,
+      name: resolvedName,
+      slug: resolvedSlug,
+    };
+  });
+
+export type WorkerSetupConfig = z.output<typeof WorkerSetupConfigSchema>;
+
+export type ParsedWorkerSetupResult =
+  | { help: true; usage: string }
+  | { help: false; config: WorkerSetupConfig };
+
 export interface ParseWorkerCliOptions {
   cwd?: string;
   configDir?: string;
@@ -165,7 +241,18 @@ export interface ParseWorkerCliOptions {
 export function formatUsage(): string {
   return [
     "Usage: projectz-worker [options]",
+    "       projectz-worker setup [options]",
     "       projectz-reviewer [options]",
+    "       projectz-reviewer setup [options]",
+    "",
+    "Setup subcommand (device authorization):",
+    "  projectz-worker setup --url <url> [--project <idOrKey>] [--slug <slug>]",
+    "  --new-key                  Generate a new Ed25519 device keypair",
+    "  --no-qr                    Do not print the terminal QR code",
+    "  --no-wait                  Print URL/code, save pending session, and exit",
+    "  --resume                   Resume polling the saved pending session",
+    "  --connect                  Start the worker immediately after approval",
+    "  --expires-in <seconds>     Requested enrollment TTL (60..1800)",
     "",
     "Options:",
     "  --url <url>                Control plane base URL (env: PROJECTZ_URL)",
@@ -460,4 +547,194 @@ export function parseWorkerCliArgs(
       : parsed.data;
 
   return { help: false, config };
+}
+
+export function parseWorkerSetupArgs(
+  argv: readonly string[],
+  env?: Record<string, string | undefined>,
+  options?: ParseWorkerCliOptions
+): ParsedWorkerSetupResult {
+  const cli: ResolveProjectzConfigCliOverrides = {};
+  let newKey = false;
+  let noQr = false;
+  let noWait = false;
+  let resume = false;
+  let connect = false;
+  let expiresIn: number | undefined;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (token === undefined) {
+      continue;
+    }
+    if (token === "-h" || token === "--help") {
+      return { help: true, usage: formatUsage() };
+    }
+    if (token === "--new-key") {
+      newKey = true;
+      continue;
+    }
+    if (token === "--no-qr") {
+      noQr = true;
+      continue;
+    }
+    if (token === "--no-wait") {
+      noWait = true;
+      continue;
+    }
+    if (token === "--resume") {
+      resume = true;
+      continue;
+    }
+    if (token === "--connect") {
+      connect = true;
+      continue;
+    }
+
+    if (!token.startsWith("--")) {
+      throw new Error(`Unexpected positional argument: '${token}'`);
+    }
+
+    const eqIndex = token.indexOf("=");
+    const flag = eqIndex >= 0 ? token.slice(0, eqIndex) : token;
+    const inlineValue = eqIndex >= 0 ? token.slice(eqIndex + 1) : undefined;
+
+    const readValue = (): string => {
+      if (inlineValue !== undefined) {
+        return inlineValue;
+      }
+      const next = argv[i + 1];
+      if (next === undefined) {
+        throw new Error(`Missing value for ${flag}`);
+      }
+      i += 1;
+      return next;
+    };
+
+    switch (flag) {
+      case "--url":
+        cli.url = readValue();
+        break;
+      case "--project":
+        cli.project = readValue();
+        break;
+      case "--slug":
+        cli.slug = readValue();
+        break;
+      case "--config-dir":
+        cli.configDir = readValue();
+        break;
+      case "--name":
+        cli.name = readValue();
+        break;
+      case "--hostname":
+        cli.hostname = readValue();
+        break;
+      case "--lane":
+        cli.lane = readValue();
+        break;
+      case "--role":
+        cli.role = readValue();
+        break;
+      case "--runtime":
+        cli.runtime = readValue();
+        break;
+      case "--focus":
+        cli.reviewFocus = readValue();
+        break;
+      case "--advisory":
+        cli.isAdvisory =
+          inlineValue !== undefined ? parseBooleanFlag(inlineValue, "--advisory") : true;
+        break;
+      case "--repo-dir":
+        cli.repoDir = readValue();
+        break;
+      case "--expires-in":
+        expiresIn = parseStrictInt(readValue(), "--expires-in");
+        break;
+      default:
+        throw new Error(`Unknown setup option: '${flag}'`);
+    }
+  }
+
+  const activeEnv = env ?? process.env;
+  const cwd = path.resolve(options?.cwd ?? process.cwd());
+  const useHostHomeFallback = env === undefined || env === process.env;
+
+  const resolvedConfigDir = resolveConfigDir(
+    activeEnv,
+    cli.configDir ?? options?.configDir,
+    useHostHomeFallback,
+    cwd
+  );
+
+  const pendingSession =
+    resume && resolvedConfigDir
+      ? loadPendingDeviceAuth(path.join(resolvedConfigDir, DEFAULT_PENDING_AUTH_FILENAME))
+      : undefined;
+
+  const resolved = resolveProjectzConfig({
+    cli: {
+      ...cli,
+      configDir: cli.configDir ?? options?.configDir,
+      token: "__setup_placeholder__",
+    },
+    env: activeEnv,
+    cwd,
+    useHostHomeFallback,
+    failOnMissingCliSlugTokenFile: false,
+  });
+
+  const explicitEmptyUrl = cli.url !== undefined && cli.url.trim() === "";
+  const explicitCliOrEnvUrl = nonEmpty(cli.url) ?? nonEmpty(activeEnv.PROJECTZ_URL);
+  const urlCandidate = explicitEmptyUrl
+    ? cli.url
+    : (explicitCliOrEnvUrl ?? pendingSession?.serverUrl ?? resolved.url);
+  const projectCandidate =
+    nonEmpty(cli.project) ??
+    nonEmpty(activeEnv.PROJECTZ_PROJECT) ??
+    pendingSession?.project ??
+    resolved.project;
+  const slugCandidate =
+    nonEmpty(cli.slug) ??
+    nonEmpty(activeEnv.PROJECTZ_SLUG) ??
+    pendingSession?.slug ??
+    resolved.slug;
+  const roleCandidate =
+    nonEmpty(cli.role) ??
+    nonEmpty(activeEnv.PROJECTZ_ROLE) ??
+    pendingSession?.role ??
+    resolved.role;
+
+  const raw: Record<string, unknown> = {
+    url: urlCandidate,
+    project: projectCandidate,
+    slug: slugCandidate,
+    configDir: resolved.configDir ?? resolvedConfigDir,
+    role: roleCandidate,
+    name: resolved.name,
+    hostname: resolved.hostname,
+    lane: resolved.lane,
+    runtime: resolved.runtime,
+    reviewFocus: resolved.reviewFocus,
+    isAdvisory: resolved.isAdvisory,
+    expiresIn,
+    newKey,
+    noQr,
+    noWait,
+    resume,
+    connect,
+    help: false,
+    repoDir: resolved.repoDir,
+  };
+
+  const parsed = WorkerSetupConfigSchema.safeParse(raw);
+  if (!parsed.success) {
+    const details = parsed.error.issues
+      .map((issue) => `${issue.path.join(".") || "config"}: ${issue.message}`)
+      .join("; ");
+    throw new Error(`Invalid worker setup configuration: ${details}`);
+  }
+
+  return { help: false, config: parsed.data };
 }

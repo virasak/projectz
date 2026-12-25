@@ -120,6 +120,11 @@ projectz-worker --version
 projectz-reviewer --version
 projectz-onboard --version
 
+# Pair a worker using Ed25519 device authorization + admin approval link/QR
+projectz-worker setup --url https://projectz.virasak.com --project CORE
+projectz-reviewer setup --url https://projectz.virasak.com --project CORE
+# Optional flags: --no-qr, --no-wait (resume later with --resume), --connect, --new-key
+
 # Inside an onboarded repository (auto-resolves URL, project, and role token)
 projectz-worker
 projectz-reviewer
