@@ -64,6 +64,8 @@ export interface WorkspaceMachineContext {
   refreshNonce: number;
   reconnectAttempt: number;
   socketConnected: boolean;
+  needsResync: boolean;
+  pendingRefresh: boolean;
 }
 
 export type WorkspaceMachineEvent =
@@ -109,6 +111,7 @@ export interface BootWorkspaceOutput {
   devMode: boolean;
   actor: AuthenticatedActor | null;
   projects: ProjectRecord[];
+  bootErrors?: string[];
 }
 
 export interface ProjectDataOutput {
@@ -219,15 +222,27 @@ const workspaceSetup = setup({
         output: types<BootWorkspaceOutput>(),
       },
       run: async (): Promise<BootWorkspaceOutput> => {
+        const bootErrors: string[] = [];
         const [cfg, meRes, projects] = await Promise.all([
-          fetchConfig().catch(() => ({ devMode: false })),
-          fetchMe().catch(() => null),
+          fetchConfig().catch((error: unknown) => {
+            bootErrors.push(
+              `Failed to load workspace config: ${getErrorMessage(error, "request failed")}`
+            );
+            return { devMode: false };
+          }),
+          fetchMe().catch((error: unknown) => {
+            bootErrors.push(
+              `Failed to load current actor: ${getErrorMessage(error, "request failed")}`
+            );
+            return null;
+          }),
           fetchProjects(),
         ]);
         return {
           devMode: cfg.devMode || Boolean(meRes?.devBypassAuth),
           actor: meRes?.actor ?? null,
           projects,
+          ...(bootErrors.length > 0 ? { bootErrors } : {}),
         };
       },
     }),
@@ -389,6 +404,8 @@ export const workspaceMachine = workspaceSetup.createMachine({
       refreshNonce: 0,
       reconnectAttempt: 0,
       socketConnected: false,
+      needsResync: false,
+      pendingRefresh: false,
     };
   },
   states: {
@@ -398,7 +415,7 @@ export const workspaceMachine = workspaceSetup.createMachine({
         booting: {
           invoke: {
             src: "bootWorkspace",
-            onDone: ({ context, event }) => {
+            onDone: ({ context, event }, enq) => {
               const resolvedId = resolveInitialProjectId(
                 event.output.projects,
                 context.initialProjectKey
@@ -409,6 +426,19 @@ export const workspaceMachine = workspaceSetup.createMachine({
                 projects: event.output.projects,
                 selectedProjectId: resolvedId,
               };
+              if (event.output.bootErrors && event.output.bootErrors.length > 0) {
+                const description = event.output.bootErrors.join("; ");
+                enq.emit({
+                  type: "NOTIFY",
+                  tone: "error",
+                  title: "Workspace initialization error",
+                  description,
+                });
+                baseContext.banner = {
+                  tone: "error" as const,
+                  text: description,
+                };
+              }
               if (resolvedId !== null) {
                 return {
                   target: "ready.loadingProject",
@@ -477,6 +507,8 @@ export const workspaceMachine = workspaceSetup.createMachine({
                   selectedProjectId: event.project.id,
                   activeTab: "get-started" as const,
                   ...CLEARED_PROJECT_DATA_PATCH,
+                  needsResync: false,
+                  pendingRefresh: false,
                   newProjectDialogOpen: false,
                   banner: {
                     tone: "success" as const,
@@ -499,7 +531,13 @@ export const workspaceMachine = workspaceSetup.createMachine({
                   reenter: true,
                   context: {
                     selectedProjectId: event.projectId,
-                    ...(changed ? CLEARED_PROJECT_DATA_PATCH : {}),
+                    ...(changed
+                      ? {
+                          ...CLEARED_PROJECT_DATA_PATCH,
+                          needsResync: false,
+                          pendingRefresh: false,
+                        }
+                      : {}),
                   },
                 };
               }
@@ -508,6 +546,8 @@ export const workspaceMachine = workspaceSetup.createMachine({
                 context: {
                   selectedProjectId: null,
                   ...CLEARED_PROJECT_DATA_PATCH,
+                  needsResync: false,
+                  pendingRefresh: false,
                 },
               };
             },
@@ -553,6 +593,18 @@ export const workspaceMachine = workspaceSetup.createMachine({
                   }
                   return { target: "loadingProject" };
                 },
+                SOCKET_OPEN: ({ context }) => {
+                  if (context.selectedProjectId === null || !context.needsResync) {
+                    return;
+                  }
+                  return {
+                    target: "loadingProject",
+                    context: {
+                      needsResync: false,
+                      pendingRefresh: false,
+                    },
+                  };
+                },
               },
             },
             debouncingRefresh: {
@@ -575,17 +627,37 @@ export const workspaceMachine = workspaceSetup.createMachine({
                   target: "seeding",
                   context: { banner: null },
                 },
+                RESUME_SYNC: ({ context }) => {
+                  if (context.selectedProjectId === null) {
+                    return;
+                  }
+                  return { target: "loadingProject" };
+                },
+                SOCKET_OPEN: ({ context }) => {
+                  if (context.selectedProjectId === null || !context.needsResync) {
+                    return;
+                  }
+                  return {
+                    target: "loadingProject",
+                    context: {
+                      needsResync: false,
+                      pendingRefresh: false,
+                    },
+                  };
+                },
               },
             },
             loadingProject: {
+              entry: () => ({
+                context: { pendingRefresh: false },
+              }),
               invoke: {
                 src: "loadProjectData",
                 input: ({ context }) => ({
                   projectId: context.selectedProjectId ?? "",
                 }),
-                onDone: ({ context, event }) => ({
-                  target: "idle",
-                  context: {
+                onDone: ({ context, event }) => {
+                  const nextContext: Partial<WorkspaceMachineContext> = {
                     repositories: event.output.repositories,
                     vcsSettings: event.output.vcsSettings,
                     vcsProviders: event.output.vcsProviders,
@@ -595,8 +667,21 @@ export const workspaceMachine = workspaceSetup.createMachine({
                     telemetry: event.output.telemetry,
                     workerClients: event.output.workerClients,
                     refreshNonce: context.refreshNonce + 1,
-                  },
-                }),
+                  };
+                  if (context.pendingRefresh && context.selectedProjectId !== null) {
+                    return {
+                      target: "debouncingRefresh",
+                      context: {
+                        ...nextContext,
+                        pendingRefresh: false,
+                      },
+                    };
+                  }
+                  return {
+                    target: "idle",
+                    context: nextContext,
+                  };
+                },
                 onError: ({ event }, enq) => {
                   const description = getErrorMessage(
                     event.error,
@@ -611,6 +696,7 @@ export const workspaceMachine = workspaceSetup.createMachine({
                   return {
                     target: "idle",
                     context: {
+                      pendingRefresh: false,
                       banner: {
                         tone: "error" as const,
                         text: description,
@@ -624,7 +710,20 @@ export const workspaceMachine = workspaceSetup.createMachine({
                   if (context.selectedProjectId === null) {
                     return;
                   }
-                  return { target: "debouncingRefresh" };
+                  return {
+                    context: { pendingRefresh: true },
+                  };
+                },
+                SOCKET_OPEN: ({ context }) => {
+                  if (context.selectedProjectId === null || !context.needsResync) {
+                    return;
+                  }
+                  return {
+                    context: {
+                      needsResync: false,
+                      pendingRefresh: true,
+                    },
+                  };
                 },
                 SEED_DEMO: {
                   target: "seeding",
@@ -633,6 +732,16 @@ export const workspaceMachine = workspaceSetup.createMachine({
               },
             },
             seeding: {
+              on: {
+                SOCKET_OPEN: ({ context }) => {
+                  if (!context.needsResync) {
+                    return;
+                  }
+                  return {
+                    context: { needsResync: false },
+                  };
+                },
+              },
               invoke: {
                 src: "seedDemoProject",
                 onDone: ({ event }, enq) => {
@@ -650,6 +759,8 @@ export const workspaceMachine = workspaceSetup.createMachine({
                     context: {
                       projects: event.output.projects,
                       selectedProjectId: event.output.seedRes.projectId,
+                      needsResync: false,
+                      pendingRefresh: false,
                       banner: {
                         tone: "success" as const,
                         text: message,
@@ -726,6 +837,7 @@ export const workspaceMachine = workspaceSetup.createMachine({
               context: {
                 socketConnected: false,
                 reconnectAttempt: context.reconnectAttempt + 1,
+                needsResync: true,
               },
             }),
             SELECT_PROJECT: ({ context, event }) => {
@@ -834,10 +946,7 @@ export function getSocketDisplayStatus(snapshot: WorkspaceSnapshot): SocketStatu
   if (snapshot.matches({ socket: { session: "live" } })) {
     return "connected";
   }
-  if (
-    snapshot.matches({ socket: "offline" }) ||
-    (snapshot.matches({ socket: "reconnecting" }) && snapshot.context.reconnectAttempt > 3)
-  ) {
+  if (snapshot.matches({ socket: "offline" })) {
     return "offline";
   }
   return "reconnecting";
