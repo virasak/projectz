@@ -29,6 +29,7 @@ import {
   STATUS_PILL_CLASSES,
   StatusBadge,
 } from "../components/StatusBadge";
+import { VerdictSummaryPills } from "../components/VerdictSummaryPills";
 import { Button } from "../components/ui/Button";
 import { cx } from "../components/ui/classes";
 import { Field, FieldLabel, TextInput } from "../components/ui/Field";
@@ -629,6 +630,23 @@ export function InboxView(props: InboxViewProps) {
                   )}
                 </Show>
 
+                <div class="flex flex-col gap-2">
+                  <strong class="text-xs font-semibold uppercase tracking-wider text-text-muted">
+                    Latest Reviewer Verdicts
+                  </strong>
+                  <Show
+                    when={(props.inbox.verdictsByWorkItemId[gate.workItemId] ?? []).length > 0}
+                    fallback={
+                      <p class="m-0 text-xs text-text-muted">No reviewer verdicts recorded yet</p>
+                    }
+                  >
+                    <VerdictSummaryPills
+                      verdicts={props.inbox.verdictsByWorkItemId[gate.workItemId] ?? []}
+                      mode="detailed"
+                    />
+                  </Show>
+                </div>
+
                 <div class="flex flex-wrap items-end gap-3 border-t border-border-subtle pt-3">
                   <Field class="min-w-0 w-full sm:min-w-64 sm:flex-1">
                     <FieldLabel>Decision Note</FieldLabel>
@@ -769,6 +787,23 @@ export function InboxView(props: InboxViewProps) {
                     </div>
                   )}
                 </Show>
+
+                <div class="flex flex-col gap-2">
+                  <strong class="text-xs font-semibold uppercase tracking-wider text-text-muted">
+                    Latest Reviewer Verdicts
+                  </strong>
+                  <Show
+                    when={(props.inbox.verdictsByWorkItemId[item.id] ?? []).length > 0}
+                    fallback={
+                      <p class="m-0 text-xs text-text-muted">No reviewer verdicts recorded yet</p>
+                    }
+                  >
+                    <VerdictSummaryPills
+                      verdicts={props.inbox.verdictsByWorkItemId[item.id] ?? []}
+                      mode="detailed"
+                    />
+                  </Show>
+                </div>
 
                 <div class="flex flex-wrap items-end gap-3 border-t border-border-subtle pt-3">
                   <div class="grid w-full grid-cols-2 gap-2.5 sm:flex sm:flex-1 sm:gap-3">

@@ -26,6 +26,7 @@ import {
   STATUS_PILL_CLASSES,
   StatusBadge,
 } from "../components/StatusBadge";
+import { VerdictSummaryPills } from "../components/VerdictSummaryPills";
 import { Button } from "../components/ui/Button";
 import { cx } from "../components/ui/classes";
 import { Dialog, DialogClose } from "../components/ui/Dialog";
@@ -917,6 +918,16 @@ export function BoardView(props: BoardViewProps) {
                                 <div>
                                   <StatusBadge status={item().status} />
                                 </div>
+                                <Show
+                                  when={
+                                    (props.board.verdictsByWorkItemId[item().id] ?? []).length > 0
+                                  }
+                                >
+                                  <VerdictSummaryPills
+                                    verdicts={props.board.verdictsByWorkItemId[item().id] ?? []}
+                                    mode="compact"
+                                  />
+                                </Show>
                                 <Show when={item().activeLeaseActorId && item().leaseExpiresAt}>
                                   <LeaseCountdown
                                     actorId={item().activeLeaseActorId}
@@ -1053,6 +1064,9 @@ export function BoardView(props: BoardViewProps) {
                   }}
                 </For>
                 <th scope="col" class="px-3 py-2.5">
+                  Verdicts
+                </th>
+                <th scope="col" class="px-3 py-2.5">
                   Lease / Agent
                 </th>
                 <th scope="col" class="px-3 py-2.5">
@@ -1065,7 +1079,7 @@ export function BoardView(props: BoardViewProps) {
                 when={sortedListItems().length > 0}
                 fallback={
                   <tr>
-                    <td colspan={8} class="px-4 py-8 text-center text-sm text-text-muted">
+                    <td colspan={9} class="px-4 py-8 text-center text-sm text-text-muted">
                       No work items match the current filters.
                     </td>
                   </tr>
@@ -1113,6 +1127,17 @@ export function BoardView(props: BoardViewProps) {
                       </td>
                       <td data-label="Type" class="px-3 py-2.5 whitespace-nowrap">
                         <span class={PILL_NEUTRAL}>{item().type}</span>
+                      </td>
+                      <td data-label="Verdicts" class="px-3 py-2.5">
+                        <Show
+                          when={(props.board.verdictsByWorkItemId[item().id] ?? []).length > 0}
+                          fallback={<span class="text-text-muted">—</span>}
+                        >
+                          <VerdictSummaryPills
+                            verdicts={props.board.verdictsByWorkItemId[item().id] ?? []}
+                            mode="compact"
+                          />
+                        </Show>
                       </td>
                       <td data-label="Lease / Agent" class="px-3 py-2.5 whitespace-nowrap">
                         <Show

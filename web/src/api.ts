@@ -70,6 +70,7 @@ import {
   type PullRequestLinkRecord,
   PullRequestLinkRecordSchema,
   REQUIRED_SCOPES,
+  MAX_VERDICT_SUMMARY_LENGTH,
   type ReviewFinding,
   ReviewFindingSchema,
   type ReviewGateVerdict,
@@ -80,6 +81,8 @@ import {
   type ReviewVerdictRecord,
   ReviewVerdictRecordSchema,
   ReviewVerdictSchema,
+  type ReviewVerdictSummary,
+  ReviewVerdictSummarySchema,
   ROLE_DEFAULT_SCOPES,
   type RoleMessageRecord,
   RoleMessageRecordSchema,
@@ -178,6 +181,7 @@ export type {
   ReviewSeverity,
   ReviewVerdict,
   ReviewVerdictRecord,
+  ReviewVerdictSummary,
   RoleMessageRecord,
   RoleMessageStatus,
   ScopeGroupMetadata,
@@ -248,11 +252,13 @@ export {
   ProjectVcsSettingsViewSchema as ProjectVcsSettingsSchema,
   PullRequestLinkRecordSchema,
   REQUIRED_SCOPES,
+  MAX_VERDICT_SUMMARY_LENGTH,
   ReviewFindingSchema,
   ReviewGateVerdictSchema,
   ReviewSeveritySchema,
   ReviewVerdictRecordSchema,
   ReviewVerdictSchema,
+  ReviewVerdictSummarySchema,
   ROLE_DEFAULT_SCOPES,
   RoleMessageRecordSchema,
   RoleMessageStatusSchema,
@@ -331,6 +337,7 @@ export const ProjectBoardSchema = z.object({
   project: ProjectRecordSchema,
   items: z.array(WorkItemRecordSchema),
   countsByStatus: z.record(WorkItemStatusSchema, z.number()),
+  verdictsByWorkItemId: z.record(z.string(), z.array(ReviewVerdictSummarySchema)).optional().default({}),
 });
 export type ProjectBoard = z.infer<typeof ProjectBoardSchema>;
 
@@ -373,6 +380,7 @@ export const ProjectInboxSchema = z.object({
   trustBoundaryGlobs: z.array(z.string()).optional(),
   pendingGates: z.array(PendingGateInboxItemSchema),
   quarantinedItems: z.array(WorkItemRecordSchema),
+  verdictsByWorkItemId: z.record(z.string(), z.array(ReviewVerdictSummarySchema)).optional().default({}),
 });
 export type ProjectInbox = z.infer<typeof ProjectInboxSchema>;
 

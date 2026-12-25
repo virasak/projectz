@@ -350,6 +350,22 @@ export const ReviewVerdictRecordSchema = z.object({
 });
 export type ReviewVerdictRecord = z.infer<typeof ReviewVerdictRecordSchema>;
 
+export const MAX_VERDICT_SUMMARY_LENGTH = 240;
+
+export const ReviewVerdictSummarySchema = z.object({
+  id: z.string(),
+  workItemId: z.string(),
+  focus: z.string(),
+  verdict: ReviewGateVerdictSchema,
+  isAdvisory: z.boolean(),
+  reviewedSha: z.string(),
+  actorId: z.string(),
+  summary: z.string().max(MAX_VERDICT_SUMMARY_LENGTH),
+  blockerCount: z.number().int().nonnegative(),
+  createdAt: z.string(),
+});
+export type ReviewVerdictSummary = z.infer<typeof ReviewVerdictSummarySchema>;
+
 export const WorkItemMediaRecordSchema = z.object({
   id: z.string(),
   workItemId: z.string(),
