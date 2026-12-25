@@ -175,7 +175,7 @@
             <a class="toc-link" href="#ch-lifecycle"><span class="toc-num">12</span><span>Agent Lifecycle &amp; Troubleshooting</span></a>
             <ol class="toc-sublist">
               <li><a class="toc-sublink" href="#sec-e2e-workflow">End-to-End Agent Workflow</a></li>
-              <li><a class="toc-sublink" href="#sec-skills-mcp">5 Portable Skills &amp; 21 MCP Tools</a></li>
+              <li><a class="toc-sublink" href="#sec-skills-mcp">5 Portable Skills &amp; 24 MCP Tools</a></li>
               <li><a class="toc-sublink" href="#sec-troubleshooting">Troubleshooting Matrix</a></li>
             </ol>
           </li>
@@ -192,11 +192,11 @@
             Operate deterministic work items, atomic leases, dependency graphs, multi-VCS webhooks, global role tokens, worker and reviewer daemons, R2 verification packets, and human trust-boundary gates from one control plane. Click any screenshot to zoom, toggle numbered pins, or switch between System, Light, and Dark themes.
           </p>
           <div class="hero-meta-row">
-            <span class="pill pill-accent">v0.1.0 · 100% Offline Ready</span>
+            <span class="pill pill-accent">v0.2.0 · 100% Offline Ready</span>
             <span class="pill pill-neutral">Solid 2 + Tailwind v4 + PWA</span>
             <span class="pill pill-neutral">5 Tabs + Ticket, Admin &amp; Device Pages</span>
             <span class="pill pill-neutral">13 XState v6 Lifecycle States</span>
-            <span class="pill pill-neutral">21 Streamable HTTP MCP Tools</span>
+            <span class="pill pill-neutral">24 Streamable HTTP MCP Tools</span>
             <span class="pill pill-neutral">18 D1 (6 Migrations) &amp; 6 DO Tables</span>
             <span class="pill pill-neutral">10 Domain Error Codes</span>
           </div>
@@ -215,7 +215,7 @@
           <div id="sec-system-architecture" data-toc-section data-keywords="workers hono projectcoordinatordo d1 r2 queues prreconciliationworkflow websocket webhooks github gitlab gitea forgejo worker_clients review_leases admin tokens cf_authorization">
             <h3>System Architecture</h3>
             <p>
-              Human operators use an installable Solid 2, <code>@ui-sdk/solid</code>, Tailwind CSS v4, and XState v6 PWA spanning five workspace tabs (<code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code>, <code>Telemetry</code>, and <code>Settings</code>), direct ticket permalinks at <code>/tickets/:itemKey</code>, global role token management at <code>/admin</code>, and worker device enrollment approval at <code>/device</code> (and <code>/setup/worker</code>), authenticating via Cloudflare Access <code>Cf-Access-Jwt-Assertion</code> or <code>CF_Authorization</code> cookie with same-origin CSRF checks. Autonomous agents call 21 tools over Streamable HTTP at <code>/mcp</code>, builder and reviewer CLI daemons (installed via GitHub Releases or built from <code>worker-client/</code>) stream push updates and batched <code>worker_logs</code> over <code>/ws/projects/:projectId/worker</code>, and project-scoped webhooks at <code>/webhooks/projects/:projectId/:provider</code> reconcile GitHub, GitLab, Gitea, and Forgejo events through <code>VCS_EVENTS_QUEUE</code> and <code>PrReconciliationWorkflow</code>. State persists across 18 Cloudflare D1 tables (migrations <code>0001</code> through <code>0006</code>), 6 <code>ProjectCoordinatorDO</code> SQLite tables, and Cloudflare R2.
+              Human operators use an installable Solid 2, <code>@ui-sdk/solid</code>, Tailwind CSS v4, and XState v6 PWA spanning five workspace tabs (<code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code>, <code>Telemetry</code>, and <code>Settings</code>), direct ticket permalinks at <code>/tickets/:itemKey</code>, global role token management at <code>/admin</code>, and worker device enrollment approval at <code>/device</code> (and <code>/setup/worker</code>), authenticating via Cloudflare Access <code>Cf-Access-Jwt-Assertion</code> or <code>CF_Authorization</code> cookie with same-origin CSRF checks. Autonomous agents call 24 tools over Streamable HTTP at <code>/mcp</code>, builder and reviewer CLI daemons (installed via GitHub Releases or built from <code>worker-client/</code>) stream push updates and batched <code>worker_logs</code> over <code>/ws/projects/:projectId/worker</code>, and project-scoped webhooks at <code>/webhooks/projects/:projectId/:provider</code> reconcile GitHub, GitLab, Gitea, and Forgejo events through <code>VCS_EVENTS_QUEUE</code> and <code>PrReconciliationWorkflow</code>. State persists across 18 Cloudflare D1 tables (migrations <code>0001</code> through <code>0006</code>), 6 <code>ProjectCoordinatorDO</code> SQLite tables, and Cloudflare R2.
             </p>
 
             <div class="diagram-card">
@@ -245,7 +245,7 @@
                   <rect x="16" y="158" width="224" height="114" rx="10" fill="var(--bg-surface-muted)" stroke="var(--status-active-fg)" stroke-width="1.6" />
                   <text x="32" y="184" font-size="13" font-weight="700" fill="var(--text-primary)">Agents &amp; CLI Daemons</text>
                   <text x="32" y="204" font-size="11" fill="var(--text-secondary)">worker · reviewer · onboard CLIs</text>
-                  <text x="32" y="224" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">Per-role /mcp (21 tools)</text>
+                  <text x="32" y="224" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">Per-role /mcp (24 tools)</text>
                   <text x="32" y="244" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">/ws/projects/:projectId/worker</text>
 
                   <rect x="16" y="300" width="224" height="114" rx="10" fill="var(--bg-surface-muted)" stroke="var(--border-strong)" stroke-width="1.6" />
@@ -263,7 +263,7 @@
                   <text x="309" y="126" font-size="11.5" font-family="var(--font-mono)" fill="var(--text-primary)">/api/v1/* REST API</text>
 
                   <rect x="298" y="152" width="186" height="40" rx="6" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
-                  <text x="309" y="176" font-size="11.5" font-family="var(--font-mono)" fill="var(--text-primary)">/mcp (21 MCP Tools)</text>
+                  <text x="309" y="176" font-size="11.5" font-family="var(--font-mono)" fill="var(--text-primary)">/mcp (24 MCP Tools)</text>
 
                   <rect x="298" y="202" width="186" height="50" rx="6" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
                   <text x="309" y="223" font-size="11" font-family="var(--font-mono)" fill="var(--text-primary)">/ws/projects/:projectId</text>
@@ -1500,13 +1500,13 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
         </section>
 
         <!-- Chapter 12 -->
-        <section id="ch-lifecycle" class="manual-chapter" data-toc-section data-keywords="end-to-end lifecycle skills projectz-onboard projectz-pm projectz-worker projectz-review-gate projectz-upload-screenshot 21 mcp tools list_connected_workers list_worker_logs list_review_tasks troubleshooting error recovery cf_authorization">
+        <section id="ch-lifecycle" class="manual-chapter" data-toc-section data-keywords="end-to-end lifecycle skills projectz-onboard projectz-pm projectz-worker projectz-review-gate projectz-upload-screenshot 24 mcp tools list_connected_workers list_worker_logs list_review_tasks troubleshooting error recovery cf_authorization">
           <header class="chapter-header">
             <span class="chapter-badge">Chapter 12</span>
             <h2>End-to-End Agent Lifecycle &amp; Quick Troubleshooting Matrix</h2>
           </header>
           <p>
-            Autonomous runs coordinate across five portable skills, per-role MCP server entries (<code>projectz-triage</code>, <code>projectz-builder</code>, <code>projectz-reviewer</code>), builder and reviewer CLI daemons, and 21 MCP tools while preserving actor separation, lease fencing, and human trust-boundary review.
+            Autonomous runs coordinate across five portable skills, per-role MCP server entries (<code>projectz-triage</code>, <code>projectz-builder</code>, <code>projectz-reviewer</code>), builder and reviewer CLI daemons, and 24 MCP tools while preserving actor separation, lease fencing, and human trust-boundary review.
           </p>
 
           <div id="sec-e2e-workflow" data-toc-section data-keywords="workflow pm builder screenshot upload projectz-reviewer daemon human gate multi-vcs merge">
@@ -1595,8 +1595,8 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
             </div>
           </div>
 
-          <div id="sec-skills-mcp" data-toc-section data-keywords="skills mcp tools list_ready_tasks search_work_items get_task_context get_boot_report poll_lane_events list_connected_workers list_worker_logs list_review_tasks create_work_item update_work_item create_subtask claim_task renew_lease save_checkpoint pause_for_external submit_for_review record_review_finding submit_review_verdict request_human_approval send_role_message ack_role_message projectz-onboard">
-            <h3>5 Portable Skills &amp; 21 MCP Tools</h3>
+          <div id="sec-skills-mcp" data-toc-section data-keywords="skills mcp tools claim_review renew_review release_review list_ready_tasks search_work_items get_task_context get_boot_report poll_lane_events list_connected_workers list_worker_logs list_review_tasks create_work_item update_work_item create_subtask claim_task renew_lease save_checkpoint pause_for_external submit_for_review record_review_finding submit_review_verdict request_human_approval send_role_message ack_role_message projectz-onboard">
+            <h3>5 Portable Skills &amp; 24 MCP Tools</h3>
 
             <div class="table-wrap">
               <table>
@@ -1640,7 +1640,7 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
 
             <div class="table-wrap">
               <table>
-                <caption>Table 12.2 · All 21 MCP Tools Grouped by Lifecycle Phase (<code>/mcp</code>)</caption>
+                <caption>Table 12.2 · All 24 MCP Tools Grouped by Lifecycle Phase (<code>/mcp</code>)</caption>
                 <thead>
                   <tr>
                     <th scope="col">Phase</th>
@@ -1691,6 +1691,10 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
                     <td><code>tasks:read</code></td>
                     <td>Lists <code>in_review</code> work items eligible for review in a given <code>focus</code>, excluding items with active review leases or finalized verdicts.</td>
                   </tr>
+
+                  <tr><th scope="row" rowspan="3">Review Leases</th><td><code>claim_review</code></td><td><code>reviews:write</code></td><td>Claims an exclusive time-bounded review lease keyed by <code>(workItemId, focus, reviewedSha)</code>; required before non-human mutations on <code>in_review</code> items.</td></tr>
+                  <tr><td><code>renew_review</code></td><td><code>reviews:write</code></td><td>Extends the expiration of an active review lease held by the calling actor.</td></tr>
+                  <tr><td><code>release_review</code></td><td><code>reviews:write</code></td><td>Releases an active review lease without submitting a verdict.</td></tr>
 
                   <tr>
                     <th scope="row" rowspan="5">Planning &amp; Role Bus</th>

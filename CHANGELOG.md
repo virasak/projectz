@@ -2,6 +2,34 @@
 
 All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-worker`, `projectz-reviewer`, `projectz-onboard`, and portable skills).
 
+## v0.2.0 (2026-12-26)
+
+Minor release adding end-to-end agent spend and token telemetry, a mandatory review-lease protocol for `in_review` mutations (bringing the MCP server to 24 tools), a self-hosted manual at `/manual/`, and a broad security and reliability hardening sweep across auth, governance, VCS reconciliation, the worker client, the Durable Object, and the web app.
+
+### Added
+
+- **Review-lease enforcement (`#68`, PROJZ-46).** Non-human actors must hold an active review lease (`reviewLeaseId`) to call `record_review_finding`, `request_human_approval`, and `submit_review_verdict` on `in_review` items. Adds the `claim_review`, `renew_review`, and `release_review` MCP tools (24 total).
+- **End-to-end spend and token telemetry (`#51`).** Tracks turns, input/output/cached tokens, and USD cost across runtimes through the `agent_usage_events` D1 table (`migrations/0007_agent_usage_events.sql`) and `POST /api/v1/work-items/:id/usage`, with usage parsers in `worker-client`.
+- **Review verdict summaries (`#50`).** Surfaces the latest review verdict summaries in the Approval Inbox and Board.
+- **Guided Get Started page (`#49`).** Adds a project onboarding walkthrough in the Web UI.
+- **Self-hosted manual (`#53`).** Serves the visual manual at `/manual/` and exposes UI links.
+- **Repo-internal `projectz-release` skill (`#52`) and MIT license (`#62`).**
+
+### Security and reliability
+
+- Strictly validates the Cloudflare Access JWT `iss` claim (`#55`); scrubs privileged parent tokens from spawned agent environments (`#56`).
+- Enforces `actorRole` on privileged `UPDATE_STATUS` transitions (`#54`); fails closed on unmapped reviewers approving `pr_merge` gates (`#60`); derives role-bus `fromRole` from the authenticated actor for non-human roles (`#67`).
+- Guards VCS reconciliation against stale CI SHAs and merged regressions (`#57`).
+- Fixes DO/D1/WebSocket/R2 ordering and adds a durable outbox retry (`#63`).
+- Worker client: retries transient lease renewals and terminates on lease loss (`#58`); isolates POSIX process groups and escalates to SIGKILL on shutdown (`#61`).
+- Web: gates service worker updates and handles offline asset failures (`#59`); exposes `DagView` nodes via `role=group` with a distinct focus ring and scoped marker IDs (`#64`); applies consistent URL safety checks and R2 key encoding (`#65`); resyncs on WebSocket reconnect, coalesces in-flight loads, and surfaces boot errors (`#66`).
+
+### Upgrade notes
+
+- Apply D1 migration `0007_agent_usage_events.sql` (automated by `.github/workflows/ci.yml` on `main` and `v*` tags).
+- Reviewer agents calling `record_review_finding`, `request_human_approval`, or `submit_review_verdict` on `in_review` items must first call `claim_review` and pass `reviewLeaseId`; upgrade `projectz-reviewer` together with the Worker.
+- UI screenshot PNGs under `docs/manual/assets/` and `docs/slides/assets/` were not recaptured for this release.
+
 ## v0.1.0 (2026-12-25)
 
 Minor release adding RFC 8628 + Ed25519 worker device authorization, live worker log streaming, the `specifying` lifecycle state with state-machine-driven UI controls, installable PWA and mobile navigation, collapsible sidebar navigation, npm-managed skills, and upgraded dependencies.

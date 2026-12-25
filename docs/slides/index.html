@@ -1586,7 +1586,7 @@
 
               <div class="kpi-quad" aria-label="Key platform metrics">
                 <div class="cover-stat">
-                  <span class="cover-stat-val">21</span>
+                  <span class="cover-stat-val">24</span>
                   <span class="cover-stat-label">MCP tools</span>
                   <span class="cover-stat-sub">Scoped Streamable HTTP tools on <code>/mcp</code> with per-role Bearer SHA-256 auth</span>
                 </div>
@@ -1603,7 +1603,7 @@
                 <div class="cover-stat">
                   <span class="cover-stat-val">246/246</span>
                   <span class="cover-stat-label">Passing tests</span>
-                  <span class="cover-stat-sub"><code>127/127</code> workerd tests (16 suites), <code>76/76</code> worker-client tests (6 suites), <code>43/43</code> Solid 2 web tests (2 suites)</span>
+                  <span class="cover-stat-sub"><code>175/175</code> workerd tests (16 suites), <code>113/113</code> worker-client tests (6 suites), <code>83/83</code> Solid 2 web tests (2 suites)</span>
                 </div>
               </div>
             </div>
@@ -1786,7 +1786,7 @@
 
                   <rect x="344" y="86" width="216" height="62" rx="8" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
                   <text x="356" y="108" font-size="12.5" font-weight="700" fill="var(--text-primary)">Remote MCP Server</text>
-                  <text x="356" y="126" font-size="11" fill="var(--text-secondary)">21 tools · Zod I/O · 10k char bundle</text>
+                  <text x="356" y="126" font-size="11" fill="var(--text-secondary)">24 tools · Zod I/O · 10k char bundle</text>
                   <text x="356" y="140" font-size="10" font-family="var(--font-mono)" fill="var(--accent)">/mcp</text>
 
                   <rect x="344" y="160" width="216" height="62" rx="8" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
@@ -1895,7 +1895,7 @@
             <div class="slide-head-left">
               <div class="eyebrow-row">
                 <span class="eyebrow">Agent interface</span>
-                <span class="eyebrow-sub">21 Streamable HTTP tools via createMcpHandler on /mcp plus 5 portable skills</span>
+                <span class="eyebrow-sub">24 Streamable HTTP tools via createMcpHandler on /mcp plus 5 portable skills</span>
               </div>
               <h2 class="slide-title">Remote MCP server (/mcp)</h2>
             </div>
@@ -1909,7 +1909,7 @@
                     <tr>
                       <th scope="col">Role Group</th>
                       <th scope="col">Scopes</th>
-                      <th scope="col">21 MCP tools &amp; control plane behavior</th>
+                      <th scope="col">24 MCP tools &amp; control plane behavior</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1988,6 +1988,9 @@
                           <span class="tool-chip">ack_role_message</span>
                           <span class="tool-chip">list_connected_workers</span>
                           <span class="tool-chip">list_worker_logs</span>
+                          <span class="tool-chip">claim_review</span>
+                          <span class="tool-chip">renew_review</span>
+                          <span class="tool-chip">release_review</span>
                         </div>
                         <p class="tool-group-desc">Delivers lane boot snapshots, compact <code>EVENTS.md</code>-style cursors, cross-role bus handoffs, live daemon presence, and streamed <code>worker_logs</code>.</p>
                       </td>
@@ -2649,7 +2652,7 @@ projectz-reviewer --project CORE --focus security --advisory</pre>
         </section>
 
         <!-- SLIDE 15: VERIFICATION, SECURITY & QUICKSTART -->
-        <section class="slide" data-slide="15" data-tag="Verification" data-title="Verification, security, and quickstart" data-desc="246 passing tests across workerd, Node, and Solid 2 jsdom, npm run check gate, Access cookie CSRF guard, PWA shell, and local setup commands." aria-label="Slide 15 of 16">
+        <section class="slide" data-slide="15" data-tag="Verification" data-title="Verification, security, and quickstart" data-desc="371 passing tests across workerd, Node, and Solid 2 jsdom, npm run check gate, Access cookie CSRF guard, PWA shell, and local setup commands." aria-label="Slide 15 of 16">
           <header class="slide-head">
             <div class="slide-head-left">
               <div class="eyebrow-row">
@@ -2666,7 +2669,7 @@ projectz-reviewer --project CORE --focus security --advisory</pre>
                 <h3>Verification receipts</h3>
                 <ul class="receipt-list">
                   <li>
-                    <strong>246/246 passing tests.</strong> Runs <code>127/127</code> workerd Vitest tests (16 suites), <code>76/76</code> Node worker-client tests (6 suites), and <code>43/43</code> Solid 2 jsdom component tests (2 suites, <code>vitest.web.config.ts</code>).
+                    <strong>371/371 passing tests.</strong> Runs <code>175/175</code> workerd Vitest tests (18 suites), <code>113/113</code> Node worker-client tests (7 suites), and <code>83/83</code> Solid 2 jsdom component tests (4 suites, <code>vitest.web.config.ts</code>).
                   </li>
                   <li>
                     <strong>Multi-agent soak test.</strong> Races concurrent builder, reviewer, and human actors across a multi-item DAG with zero split-brain leases and exact D1 and DO parity.
@@ -2729,7 +2732,7 @@ npm run check</pre>
         </section>
 
         <!-- SLIDE 16: GLOSSARY OF TERMS -->
-        <section class="slide" data-slide="16" data-tag="Glossary" data-title="Glossary for users and coding agents" data-desc="Shared definitions for 13 states, 21 MCP tools, getWorkItemCapabilities, fencing tokens, review_leases, /admin role tokens, /device enrollment, and error codes." aria-label="Slide 16 of 16">
+        <section class="slide" data-slide="16" data-tag="Glossary" data-title="Glossary for users and coding agents" data-desc="Shared definitions for 13 states, 24 MCP tools, getWorkItemCapabilities, fencing tokens, review_leases, /admin role tokens, /device enrollment, and error codes." aria-label="Slide 16 of 16">
           <header class="slide-head">
             <div class="slide-head-left">
               <div class="eyebrow-row">
@@ -2776,7 +2779,7 @@ npm run check</pre>
                 <h3>MCP, /admin tokens, and onboarding</h3>
                 <ul class="receipt-list">
                   <li>
-                    <strong>21 MCP tools &amp; per-role servers.</strong> Exposes 21 tools on <code>/mcp</code> (including <code>list_worker_logs</code>) via <code>projectz-triage</code>, <code>projectz-builder</code>, and <code>projectz-reviewer</code> wired by <code>projectz-onboard</code>.
+                    <strong>24 MCP tools &amp; per-role servers.</strong> Exposes 24 tools on <code>/mcp</code> (including <code>list_worker_logs</code>) via <code>projectz-triage</code>, <code>projectz-builder</code>, and <code>projectz-reviewer</code> wired by <code>projectz-onboard</code>.
                   </li>
                   <li>
                     <strong><code>/admin</code> tokens &amp; <code>/device</code> auth.</strong> Manages one-time Bearer tokens (<code>tokenPrefix</code>), rotations, revocations, RFC 8628 + Ed25519 worker setup, and <code>CF_Authorization</code> cookie auth.

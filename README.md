@@ -404,12 +404,12 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 
 ## Documentation
 
-- [Visual user manual](docs/manual/index.html) interactive offline guide (12 chapters) covering every Web UI view, collapsible sidebar, mobile PWA UX, Board List View & state-machine-driven Drag-and-Drop, `specifying` status, UI Project Creation, Full-Detail Ticket Page, Project Settings, Global Admin Role Token Management (`/admin`), Ed25519 QR device approval (`/device`), Worker & Reviewer Daemons with live logs, GitHub Releases installer & `projectz-onboard`, annotated Light/Dark screenshots, interactive lifecycle statechart, 21 MCP tools, and troubleshooting matrix.
+- [Visual user manual](docs/manual/index.html) interactive offline guide (12 chapters) covering every Web UI view, collapsible sidebar, mobile PWA UX, Board List View & state-machine-driven Drag-and-Drop, `specifying` status, UI Project Creation, Full-Detail Ticket Page, Project Settings, Global Admin Role Token Management (`/admin`), Ed25519 QR device approval (`/device`), Worker & Reviewer Daemons with live logs, GitHub Releases installer & `projectz-onboard`, annotated Light/Dark screenshots, interactive lifecycle statechart, 24 MCP tools, and troubleshooting matrix.
 - [Getting started](docs/getting-started.md) step-by-step setup for local development, Remote MCP agent onboarding, worker/reviewer daemons, and Cloudflare deployment.
 - [Onboarding a project](docs/onboarding-project.md) runbook for registering a repository (`github`, `gitlab`, `gitea`, or `forgejo`), provisioning agent tokens, and verifying Remote MCP on a live deployment.
 - [Glossary of terms](docs/glossary.md) for human operators and coding agents (13 states, fencing tokens, DAG rules, scopes, review leases, device auth, worker logs, and error codes).
-- [Interactive slide deck](docs/slides/index.html) walking through architecture, 21 MCP tools, worker/reviewer daemons, `/admin` role token management, `/device` approval, PWA mobile UX, and every Web UI view across 16 slides.
-- [Changelog](CHANGELOG.md) summarizing release milestones from `v0.0.1` through `v0.1.0`.
+- [Interactive slide deck](docs/slides/index.html) walking through architecture, 24 MCP tools, worker/reviewer daemons, `/admin` role token management, `/device` approval, PWA mobile UX, and every Web UI view across 16 slides.
+- [Changelog](CHANGELOG.md) summarizing release milestones from `v0.0.1` through `v0.2.0`.
 
 ## Scripts and repository layout
 
@@ -438,7 +438,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── ci.yml
 │   └── release-cli.yml
 ├── AGENTS.md                   Project verification gate and architecture invariants
-├── CHANGELOG.md                Release history (`v0.0.1` through `v0.1.0`)
+├── CHANGELOG.md                Release history (`v0.0.1` through `v0.2.0`)
 ├── biome.json                  Biome formatter and lint configuration
 ├── docs/
 │   ├── getting-started.md     Local setup, MCP onboarding, and deployment guide

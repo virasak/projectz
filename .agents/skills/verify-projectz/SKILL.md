@@ -99,5 +99,5 @@ Read the index first, then follow the matching feature recipe in [features/READM
 - [Telemetry dashboard](./features/telemetry-dashboard.md) covers KPI cards, Connected Worker Clients, actor role breakdowns, per-item budget tables, and cross-checking REST totals.
 - [Project settings](./features/project-settings.md) covers multi-VCS provider selection, generated webhook secrets, encrypted credentials, Test Connection, and Connected Repositories CRUD.
 - [Admin role tokens](./features/admin-tokens.md) covers `/admin` role overview cards, token creation, one-time reveal, scope editing, two-step rotation/revocation, activation toggles, and self-lockout rules.
-- [MCP agent lifecycle](./features/mcp-agent-lifecycle.md) covers Bearer-token actor creation, `/mcp` Streamable HTTP handshake across all 21 tools, task claim, checkpoints, review submission, and actor separation enforcement.
+- [MCP agent lifecycle](./features/mcp-agent-lifecycle.md) covers Bearer-token actor creation, `/mcp` Streamable HTTP handshake across all 24 tools, task claim, checkpoints, review submission, and actor separation enforcement.
 - [Worker and reviewer daemons](./features/worker-reviewer-daemons.md) covers `/ws/projects/:projectId/worker` registration, `list_review_tasks`, `review_leases`, `ACTOR_SEPARATION_VIOLATION`, and Telemetry UI presence.
