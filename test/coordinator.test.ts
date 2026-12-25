@@ -636,4 +636,635 @@ describe("ProjectCoordinatorDO", () => {
     });
     expect(systemExit.status).toBe("ready");
   });
+
+  it("queues failed D1 sync batches in d1_sync_outbox with FIFO ordering and exponential backoff", async () => {
+    const project = await seedProject({ key: "OUTBOX" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Outbox sync resilience",
+      specMarkdown: "Survive transient D1 failures",
+      acceptanceCriteria: ["Replays in FIFO order"],
+      createdBy: "dev-human",
+    });
+    const lease = await stub.claimTask({
+      workItemId: item.id,
+      actorId: "builder-outbox",
+    });
+
+    const originalBatch = await runInDurableObject(stub, async (instance) => {
+      const doEnv = (instance as unknown as { env: Env }).env;
+      const orig = doEnv.DB.batch.bind(doEnv.DB);
+      (instance as unknown as { __origBatch?: typeof doEnv.DB.batch }).__origBatch = orig;
+      doEnv.DB.batch = (async () => {
+        throw new Error("D1 unavailable");
+      }) as typeof doEnv.DB.batch;
+      return true;
+    });
+    expect(originalBatch).toBe(true);
+
+    try {
+      const cp1Start = Date.now();
+      const cp1 = await stub.saveCheckpoint({
+        workItemId: item.id,
+        actorId: "builder-outbox",
+        fencingToken: lease.fencingToken,
+        summary: "First checkpoint during outage",
+        nextStep: "Retry later",
+        turnsUsedDelta: 2,
+        costUsdDelta: 0.25,
+      });
+      expect(cp1.status).toBe("in_progress");
+
+      const snapAfterCp1 = await stub.getLeaseSnapshot(item.id);
+      expect(snapAfterCp1?.status).toBe("in_progress");
+      expect(snapAfterCp1?.turnsUsed).toBe(2);
+
+      const rowsAfterCp1 = await runInDurableObject(stub, async (_instance, state) => {
+        const tableRow = state.storage.sql
+          .exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'd1_sync_outbox'")
+          .toArray();
+        expect(tableRow.length).toBe(1);
+        return state.storage.sql
+          .exec(
+            "SELECT id, attempts, last_error, next_retry_at_ms FROM d1_sync_outbox ORDER BY id ASC"
+          )
+          .toArray() as Array<{
+          id: number;
+          attempts: number;
+          last_error: string | null;
+          next_retry_at_ms: number;
+        }>;
+      });
+      expect(rowsAfterCp1.length).toBeGreaterThanOrEqual(1);
+      expect(rowsAfterCp1[0]?.attempts).toBe(1);
+      expect(rowsAfterCp1[0]?.last_error).toContain("D1 unavailable");
+      expect(rowsAfterCp1[0]?.next_retry_at_ms).toBeGreaterThan(cp1Start - 1000);
+
+      await runInDurableObject(stub, async (instance) => {
+        const holder = instance as unknown as {
+          env: Env;
+          __origBatch?: Env["DB"]["batch"];
+        };
+        if (holder.__origBatch) {
+          holder.env.DB.batch = holder.__origBatch;
+        }
+      });
+
+      await stub.saveCheckpoint({
+        workItemId: item.id,
+        actorId: "builder-outbox",
+        fencingToken: lease.fencingToken,
+        summary: "Second checkpoint while row 1 pending",
+        nextStep: "Stay queued behind row 1",
+        turnsUsedDelta: 3,
+        costUsdDelta: 0.5,
+      });
+
+      const rowsAfterCp2 = await runInDurableObject(stub, async (_instance, state) => {
+        return state.storage.sql
+          .exec(
+            "SELECT id, attempts, last_error, next_retry_at_ms FROM d1_sync_outbox ORDER BY id ASC"
+          )
+          .toArray() as Array<{
+          id: number;
+          attempts: number;
+          last_error: string | null;
+          next_retry_at_ms: number;
+        }>;
+      });
+      expect(rowsAfterCp2.length).toBeGreaterThan(rowsAfterCp1.length);
+
+      const d1MidCheckpoints = await env.DB.prepare(
+        "SELECT COUNT(*) AS cnt FROM agent_checkpoints WHERE work_item_id = ?"
+      )
+        .bind(item.id)
+        .first<{ cnt: number }>();
+      expect(d1MidCheckpoints?.cnt).toBe(0);
+
+      const d1MidItem = await env.DB.prepare("SELECT turns_used FROM work_items WHERE id = ?")
+        .bind(item.id)
+        .first<{ turns_used: number }>();
+      expect(d1MidItem?.turns_used).toBe(0);
+
+      const retryTriggerMs = Date.now();
+      await runInDurableObject(stub, async (instance, state) => {
+        state.storage.sql.exec("UPDATE d1_sync_outbox SET next_retry_at_ms = ?", retryTriggerMs - 1000);
+        const doEnv = (instance as unknown as { env: Env }).env;
+        doEnv.DB.batch = (async () => {
+          throw new Error("D1 still unavailable");
+        }) as typeof doEnv.DB.batch;
+      });
+
+      await runDurableObjectAlarm(stub);
+
+      const rowsAfterFailedRetry = await runInDurableObject(stub, async (_instance, state) => {
+        return state.storage.sql
+          .exec(
+            "SELECT id, attempts, last_error, next_retry_at_ms FROM d1_sync_outbox ORDER BY id ASC"
+          )
+          .toArray() as Array<{
+          id: number;
+          attempts: number;
+          last_error: string | null;
+          next_retry_at_ms: number;
+        }>;
+      });
+      expect(rowsAfterFailedRetry[0]?.attempts).toBe(2);
+      expect(rowsAfterFailedRetry[0]?.last_error).toContain("D1 still unavailable");
+      expect(rowsAfterFailedRetry[0]?.next_retry_at_ms).toBeGreaterThan(retryTriggerMs);
+
+      await runInDurableObject(stub, async (instance, state) => {
+        state.storage.sql.exec("UPDATE d1_sync_outbox SET next_retry_at_ms = ?", Date.now() - 1000);
+        const holder = instance as unknown as {
+          env: Env;
+          __origBatch?: Env["DB"]["batch"];
+        };
+        if (holder.__origBatch) {
+          holder.env.DB.batch = holder.__origBatch;
+        }
+      });
+
+      await runDurableObjectAlarm(stub);
+
+      const rowsAfterRecovery = await runInDurableObject(stub, async (_instance, state) => {
+        return state.storage.sql.exec("SELECT id FROM d1_sync_outbox").toArray();
+      });
+      expect(rowsAfterRecovery.length).toBe(0);
+
+      const finalDoSnap = await stub.getLeaseSnapshot(item.id);
+      const finalD1Item = await env.DB.prepare(
+        "SELECT status, turns_used, cost_usd_used FROM work_items WHERE id = ?"
+      )
+        .bind(item.id)
+        .first<{ status: string; turns_used: number; cost_usd_used: number }>();
+      expect(finalD1Item?.status).toBe(finalDoSnap?.status);
+      expect(finalD1Item?.turns_used).toBe(finalDoSnap?.turnsUsed);
+      expect(finalD1Item?.cost_usd_used).toBeCloseTo(finalDoSnap?.costUsdUsed ?? -1);
+
+      const finalD1Checkpoints = await env.DB.prepare(
+        "SELECT summary FROM agent_checkpoints WHERE work_item_id = ? ORDER BY created_at ASC, id ASC"
+      )
+        .bind(item.id)
+        .all<{ summary: string }>();
+      expect(finalD1Checkpoints.results.map((r) => r.summary)).toEqual([
+        "First checkpoint during outage",
+        "Second checkpoint while row 1 pending",
+      ]);
+    } finally {
+      await runInDurableObject(stub, async (instance) => {
+        const holder = instance as unknown as {
+          env: Env;
+          __origBatch?: Env["DB"]["batch"];
+        };
+        if (holder.__origBatch) {
+          holder.env.DB.batch = holder.__origBatch;
+          delete holder.__origBatch;
+        }
+      });
+    }
+  });
+
+  it("leaves approval_gates pending in D1 when decideApprovalGate fails inside the DO", async () => {
+    const project = await seedProject({ key: "GATE" });
+    const human = await seedActor({
+      id: "gate-human",
+      displayName: "Gate Human",
+      role: "human",
+      scopes: ["tasks:read", "approvals:decide"],
+    });
+    const builder = await seedActor({
+      id: "gate-builder",
+      displayName: "Gate Builder",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "approvals:request"],
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Approval gate rollback",
+      specMarkdown: "Do not persist decision if DO fails",
+      acceptanceCriteria: ["Gate stays pending"],
+      createdBy: human.actor.id,
+    });
+    const lease = await stub.claimTask({
+      workItemId: item.id,
+      actorId: builder.actor.id,
+    });
+    const approval = await stub.requestHumanApproval({
+      workItemId: item.id,
+      actorId: builder.actor.id,
+      fencingToken: lease.fencingToken,
+      gateType: "production_action",
+      reason: "Confirm deployment",
+    });
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.sql.exec("DELETE FROM work_item_state WHERE work_item_id = ?", item.id);
+    });
+
+    await expectRpcReject(
+      stub.decideApprovalGate({
+        gateId: approval.gate.id,
+        actorId: human.actor.id,
+        actorRole: "human",
+        decision: "approved",
+      }),
+      /NOT_FOUND/
+    );
+
+    const gateRow = await env.DB.prepare(
+      "SELECT status, decided_by, decided_at FROM approval_gates WHERE id = ?"
+    )
+      .bind(approval.gate.id)
+      .first<{
+        status: string;
+        decided_by: string | null;
+        decided_at: string | null;
+      }>();
+    expect(gateRow?.status).toBe("pending");
+    expect(gateRow?.decided_by).toBeNull();
+    expect(gateRow?.decided_at).toBeNull();
+  });
+
+  it("persists project_events to D1 before broadcasting to viewer WebSockets", async () => {
+    const project = await seedProject({ key: "EVTORDER" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Event ordering normal path",
+      specMarkdown: "D1 before WS",
+      acceptanceCriteria: ["Inserted before send"],
+      createdBy: "dev-human",
+    });
+
+    const trace: string[] = [];
+    const sentSeqs: number[] = [];
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const holder = instance as unknown as {
+        env: Env;
+        __origPrepare?: Env["DB"]["prepare"];
+        __origGetWebSockets?: DurableObjectState["getWebSockets"];
+      };
+      const origPrepare = holder.env.DB.prepare.bind(holder.env.DB);
+      const origGetWebSockets = state.getWebSockets.bind(state);
+      holder.__origPrepare = origPrepare;
+      holder.__origGetWebSockets = origGetWebSockets;
+
+      const fakeSocket = {
+        send(raw: string) {
+          const parsed = JSON.parse(raw) as { seq?: number };
+          if (typeof parsed.seq === "number") {
+            sentSeqs.push(parsed.seq);
+            trace.push(`ws_send:${parsed.seq}`);
+          }
+        },
+      } as unknown as WebSocket;
+
+      state.getWebSockets = ((tag?: string) => {
+        if (tag === "viewer") {
+          return [fakeSocket];
+        }
+        return origGetWebSockets(tag);
+      }) as DurableObjectState["getWebSockets"];
+
+      holder.env.DB.prepare = ((query: string) => {
+        const stmt = origPrepare(query);
+        if (!(query.includes("INSERT") && query.includes("project_events"))) {
+          return stmt;
+        }
+        const origBind = stmt.bind.bind(stmt);
+        stmt.bind = (...values: unknown[]) => {
+          const bound = origBind(...values);
+          const origRun = bound.run.bind(bound);
+          const seq = typeof values[1] === "number" ? values[1] : -1;
+          bound.run = (async () => {
+            trace.push(`d1_start:${seq}`);
+            const res = await origRun();
+            trace.push(`d1_done:${seq}`);
+            return res;
+          }) as typeof bound.run;
+          return bound;
+        };
+        return stmt;
+      }) as Env["DB"]["prepare"];
+    });
+
+    try {
+      await stub.claimTask({
+        workItemId: item.id,
+        actorId: "builder-evt",
+      });
+
+      expect(sentSeqs.length).toBeGreaterThanOrEqual(1);
+      const seq = sentSeqs[0] as number;
+      const d1DoneIdx = trace.indexOf(`d1_done:${seq}`);
+      const wsSendIdx = trace.indexOf(`ws_send:${seq}`);
+      expect(d1DoneIdx).toBeGreaterThanOrEqual(0);
+      expect(wsSendIdx).toBeGreaterThan(d1DoneIdx);
+
+      const d1Event = await env.DB.prepare(
+        "SELECT seq, event_type FROM project_events WHERE project_id = ? AND seq = ?"
+      )
+        .bind(project.id, seq)
+        .first<{ seq: number; event_type: string }>();
+      expect(d1Event?.seq).toBe(seq);
+    } finally {
+      await runInDurableObject(stub, async (instance, state) => {
+        const holder = instance as unknown as {
+          env: Env;
+          __origPrepare?: Env["DB"]["prepare"];
+          __origGetWebSockets?: DurableObjectState["getWebSockets"];
+        };
+        if (holder.__origPrepare) {
+          holder.env.DB.prepare = holder.__origPrepare;
+          delete holder.__origPrepare;
+        }
+        if (holder.__origGetWebSockets) {
+          state.getWebSockets = holder.__origGetWebSockets;
+          delete holder.__origGetWebSockets;
+        }
+      });
+    }
+  });
+
+  it("defers viewer WebSocket broadcast via outbox broadcast_json until project_events insert succeeds", async () => {
+    const project = await seedProject({ key: "EVTFAIL" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Event ordering failure path",
+      specMarkdown: "Queue broadcast_json until D1 recovers",
+      acceptanceCriteria: ["No broadcast before D1 commit"],
+      createdBy: "dev-human",
+    });
+    const lease = await stub.claimTask({
+      workItemId: item.id,
+      actorId: "builder-evt-fail",
+    });
+
+    const sentMessages: Array<{ seq?: number; kind?: string }> = [];
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const holder = instance as unknown as {
+        env: Env;
+        __origPrepare?: Env["DB"]["prepare"];
+        __origGetWebSockets?: DurableObjectState["getWebSockets"];
+      };
+      const origPrepare = holder.env.DB.prepare.bind(holder.env.DB);
+      const origGetWebSockets = state.getWebSockets.bind(state);
+      holder.__origPrepare = origPrepare;
+      holder.__origGetWebSockets = origGetWebSockets;
+
+      const fakeSocket = {
+        send(raw: string) {
+          sentMessages.push(JSON.parse(raw) as { seq?: number; kind?: string });
+        },
+      } as unknown as WebSocket;
+
+      state.getWebSockets = ((tag?: string) => {
+        if (tag === "viewer") {
+          return [fakeSocket];
+        }
+        return origGetWebSockets(tag);
+      }) as DurableObjectState["getWebSockets"];
+
+      holder.env.DB.prepare = ((query: string) => {
+        const stmt = origPrepare(query);
+        if (!(query.includes("INSERT") && query.includes("project_events"))) {
+          return stmt;
+        }
+        const origBind = stmt.bind.bind(stmt);
+        stmt.bind = (...values: unknown[]) => {
+          const bound = origBind(...values);
+          bound.run = async () => {
+            throw new Error("D1 events unavailable");
+          };
+          return bound;
+        };
+        return stmt;
+      }) as Env["DB"]["prepare"];
+    });
+
+    try {
+      await stub.renewLease({
+        workItemId: item.id,
+        actorId: "builder-evt-fail",
+        fencingToken: lease.fencingToken,
+        ttlSeconds: 600,
+      });
+
+      expect(sentMessages).toEqual([]);
+
+      const outboxRows = await runInDurableObject(stub, async (_instance, state) => {
+        const tableRow = state.storage.sql
+          .exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'd1_sync_outbox'")
+          .toArray();
+        expect(tableRow.length).toBe(1);
+        return state.storage.sql
+          .exec("SELECT id, broadcast_json FROM d1_sync_outbox WHERE broadcast_json IS NOT NULL")
+          .toArray() as Array<{ id: number; broadcast_json: string }>;
+      });
+      expect(outboxRows.length).toBeGreaterThanOrEqual(1);
+      const queuedPayload = JSON.parse(outboxRows[0]?.broadcast_json ?? "{}") as {
+        seq?: number;
+        kind?: string;
+      };
+      expect(queuedPayload.kind).toBe("lease_renewed");
+      expect(typeof queuedPayload.seq).toBe("number");
+
+      await runInDurableObject(stub, async (instance, state) => {
+        state.storage.sql.exec("UPDATE d1_sync_outbox SET next_retry_at_ms = ?", Date.now() - 1000);
+        const holder = instance as unknown as {
+          env: Env;
+          __origPrepare?: Env["DB"]["prepare"];
+        };
+        if (holder.__origPrepare) {
+          holder.env.DB.prepare = holder.__origPrepare;
+        }
+      });
+
+      await runDurableObjectAlarm(stub);
+
+      const d1Event = await env.DB.prepare(
+        "SELECT seq, event_type FROM project_events WHERE project_id = ? AND seq = ?"
+      )
+        .bind(project.id, queuedPayload.seq)
+        .first<{ seq: number; event_type: string }>();
+      expect(d1Event?.event_type).toBe("lease_renewed");
+      expect(sentMessages.some((m) => m.seq === queuedPayload.seq && m.kind === "lease_renewed")).toBe(
+        true
+      );
+    } finally {
+      await runInDurableObject(stub, async (instance, state) => {
+        const holder = instance as unknown as {
+          env: Env;
+          __origPrepare?: Env["DB"]["prepare"];
+          __origGetWebSockets?: DurableObjectState["getWebSockets"];
+        };
+        if (holder.__origPrepare) {
+          holder.env.DB.prepare = holder.__origPrepare;
+          delete holder.__origPrepare;
+        }
+        if (holder.__origGetWebSockets) {
+          state.getWebSockets = holder.__origGetWebSockets;
+          delete holder.__origGetWebSockets;
+        }
+      });
+    }
+  });
+
+  it("deletes orphan R2 artifact when saveCheckpoint hits STALE_FENCING_TOKEN", async () => {
+    const project = await seedProject({ key: "R2CP" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Checkpoint R2 orphan cleanup",
+      specMarkdown: "Remove uploaded artifact on conflict",
+      acceptanceCriteria: ["Orphan deleted"],
+      createdBy: "dev-human",
+    });
+    const lease = await stub.claimTask({
+      workItemId: item.id,
+      actorId: "builder-r2",
+    });
+
+    let capturedKey: string | null = null;
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const holder = instance as unknown as {
+        env: Env;
+        __origPut?: Env["ARTIFACTS_BUCKET"]["put"];
+      };
+      const origPut = holder.env.ARTIFACTS_BUCKET.put.bind(holder.env.ARTIFACTS_BUCKET);
+      holder.__origPut = origPut;
+      holder.env.ARTIFACTS_BUCKET.put = (async (
+        key: string,
+        value: unknown,
+        options?: R2PutOptions
+      ) => {
+        capturedKey = key;
+        const result = await origPut(key, value as never, options);
+        state.storage.sql.exec(
+          "UPDATE work_item_state SET active_fencing_token = active_fencing_token + 1, snapshot_json = NULL WHERE work_item_id = ?",
+          item.id
+        );
+        return result;
+      }) as Env["ARTIFACTS_BUCKET"]["put"];
+    });
+
+    try {
+      await expectRpcReject(
+        stub.saveCheckpoint({
+          workItemId: item.id,
+          actorId: "builder-r2",
+          fencingToken: lease.fencingToken,
+          summary: "Checkpoint with artifact",
+          nextStep: "Should conflict",
+          artifactPayloadJson: JSON.stringify({ trace: "orphan-check" }),
+        }),
+        /STALE_FENCING_TOKEN/
+      );
+
+      expect(capturedKey).not.toBeNull();
+      expect(await env.ARTIFACTS_BUCKET.get(capturedKey ?? "")).toBeNull();
+    } finally {
+      await runInDurableObject(stub, async (instance) => {
+        const holder = instance as unknown as {
+          env: Env;
+          __origPut?: Env["ARTIFACTS_BUCKET"]["put"];
+        };
+        if (holder.__origPut) {
+          holder.env.ARTIFACTS_BUCKET.put = holder.__origPut;
+          delete holder.__origPut;
+        }
+      });
+    }
+  });
+
+  it("deletes orphan R2 verification packet when submitForReview hits STALE_FENCING_TOKEN", async () => {
+    const project = await seedProject({ key: "R2REV" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Review R2 orphan cleanup",
+      specMarkdown: "Remove uploaded packet on conflict",
+      acceptanceCriteria: ["Orphan deleted"],
+      createdBy: "dev-human",
+    });
+    const lease = await stub.claimTask({
+      workItemId: item.id,
+      actorId: "builder-r2-rev",
+    });
+
+    let capturedKey: string | null = null;
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const holder = instance as unknown as {
+        env: Env;
+        __origPut?: Env["ARTIFACTS_BUCKET"]["put"];
+      };
+      const origPut = holder.env.ARTIFACTS_BUCKET.put.bind(holder.env.ARTIFACTS_BUCKET);
+      holder.__origPut = origPut;
+      holder.env.ARTIFACTS_BUCKET.put = (async (
+        key: string,
+        value: unknown,
+        options?: R2PutOptions
+      ) => {
+        capturedKey = key;
+        const result = await origPut(key, value as never, options);
+        state.storage.sql.exec(
+          "UPDATE work_item_state SET active_fencing_token = active_fencing_token + 1, snapshot_json = NULL WHERE work_item_id = ?",
+          item.id
+        );
+        return result;
+      }) as Env["ARTIFACTS_BUCKET"]["put"];
+    });
+
+    try {
+      await expectRpcReject(
+        stub.submitForReview({
+          workItemId: item.id,
+          actorId: "builder-r2-rev",
+          fencingToken: lease.fencingToken,
+          summary: "Submitting with packet",
+          verificationPacket: {
+            summary: "All tests ran",
+            testsRun: [{ command: "vitest", passed: true }],
+            filesChanged: ["src/index.ts"],
+            diffSummary: "1 file changed",
+            artifacts: [],
+          },
+        }),
+        /STALE_FENCING_TOKEN/
+      );
+
+      expect(capturedKey).not.toBeNull();
+      expect(await env.ARTIFACTS_BUCKET.get(capturedKey ?? "")).toBeNull();
+    } finally {
+      await runInDurableObject(stub, async (instance) => {
+        const holder = instance as unknown as {
+          env: Env;
+          __origPut?: Env["ARTIFACTS_BUCKET"]["put"];
+        };
+        if (holder.__origPut) {
+          holder.env.ARTIFACTS_BUCKET.put = holder.__origPut;
+          delete holder.__origPut;
+        }
+      });
+    }
+  });
 });
