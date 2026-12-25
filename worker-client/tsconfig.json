@@ -17,5 +17,11 @@
     "resolveJsonModule": true,
     "isolatedModules": true
   },
-  "include": ["src/**/*.ts", "test/**/*.ts", "../src/domain/worker-protocol.ts"]
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts",
+    "../src/domain/roles.ts",
+    "../src/domain/device-auth.ts",
+    "../src/domain/worker-protocol.ts"
+  ]
 }
