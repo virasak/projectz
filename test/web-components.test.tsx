@@ -3509,10 +3509,15 @@ describe("App collapsible project sidebar", () => {
     expect(mobileFooter?.querySelector('[title="Operator (human)"]')).not.toBeNull();
 
     const backdrop = host.querySelector('[data-sidebar-backdrop="true"]') as HTMLElement | null;
+    const toastRegion = document.body.querySelector(
+      'section[data-side="bottom"][data-align="end"]'
+    ) as HTMLElement | null;
     expect(backdrop).not.toBeNull();
     expect(skipLink?.hasAttribute("inert")).toBe(true);
     expect(header?.hasAttribute("inert")).toBe(true);
     expect(main?.hasAttribute("inert")).toBe(true);
+    expect(toastRegion).not.toBeNull();
+    expect(toastRegion?.hasAttribute("inert")).toBe(true);
 
     backdrop?.click();
     flush();
@@ -3521,6 +3526,8 @@ describe("App collapsible project sidebar", () => {
     expect(skipLink?.hasAttribute("inert")).toBe(false);
     expect(header?.hasAttribute("inert")).toBe(false);
     expect(main?.hasAttribute("inert")).toBe(false);
+    expect(toastRegion?.hasAttribute("inert")).toBe(false);
+    expect(document.activeElement).toBe(toggleButton);
 
     toggleButton?.click();
     flush();
@@ -3529,6 +3536,20 @@ describe("App collapsible project sidebar", () => {
     flush();
     expect(sidebar?.getAttribute("data-state")).toBe("closed");
     expect(skipLink?.hasAttribute("inert")).toBe(false);
+    expect(toastRegion?.hasAttribute("inert")).toBe(false);
+    expect(document.activeElement).toBe(toggleButton);
+
+    toggleButton?.click();
+    flush();
+    expect(sidebar?.getAttribute("data-state")).toBe("open");
+    const closeButton = sidebar?.querySelector(
+      'button[aria-label="Close navigation sidebar"]'
+    ) as HTMLButtonElement | null;
+    expect(closeButton).not.toBeNull();
+    closeButton?.click();
+    flush();
+    expect(sidebar?.getAttribute("data-state")).toBe("closed");
+    expect(document.activeElement).toBe(toggleButton);
 
     toggleButton?.click();
     flush();
@@ -3540,6 +3561,7 @@ describe("App collapsible project sidebar", () => {
     telemetryTab?.click();
     flush();
     expect(sidebar?.getAttribute("data-state")).toBe("closed");
+    expect(document.activeElement).toBe(toggleButton);
     await vi.waitFor(() => {
       expect(window.location.search).toContain("tab=telemetry");
     });
@@ -3553,6 +3575,7 @@ describe("App collapsible project sidebar", () => {
     activeTelemetryTab?.click();
     flush();
     expect(sidebar?.getAttribute("data-state")).toBe("closed");
+    expect(document.activeElement).toBe(toggleButton);
 
     toggleButton?.click();
     flush();
@@ -3565,6 +3588,8 @@ describe("App collapsible project sidebar", () => {
     flush();
     expect(sidebar?.getAttribute("data-state")).toBe("closed");
     expect(skipLink?.hasAttribute("inert")).toBe(false);
+    expect(toastRegion?.hasAttribute("inert")).toBe(false);
+    expect(document.activeElement).toBe(toggleButton);
     await vi.waitFor(() => {
       expect(window.location.pathname).toBe("/admin");
     });
@@ -3579,6 +3604,7 @@ describe("App collapsible project sidebar", () => {
     mobileWorkersBtn?.click();
     flush();
     expect(sidebar?.getAttribute("data-state")).toBe("closed");
+    expect(document.activeElement).toBe(toggleButton);
     await vi.waitFor(() => {
       expect(window.location.pathname).toBe("/");
       expect(window.location.search).toContain("tab=telemetry");
@@ -3590,6 +3616,173 @@ describe("App collapsible project sidebar", () => {
     flush();
     expect(sidebar?.getAttribute("data-sidebar-mode")).toBe("desktop");
     expect(sidebar?.getAttribute("data-state")).toBe("open");
+  });
+
+  it("traps Tab and Shift+Tab focus inside the open mobile drawer while skipping hidden and disabled elements", async () => {
+    const storage = stubMemoryLocalStorage();
+    stubMatchMedia(false);
+    stubWorkspaceApi({ pendingGateCount: 1, quarantinedCount: 0 });
+    storage.setItem(SIDEBAR_OPEN_STORAGE_KEY, "true");
+    window.history.replaceState(null, "", "/?project=CORE&tab=board");
+
+    const host = mountSolid(() => <App />);
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("CORE-1");
+    });
+
+    const toggleButton = host.querySelector(
+      'header button[aria-label="Show navigation sidebar"]'
+    ) as HTMLButtonElement | null;
+    toggleButton?.click();
+    flush();
+
+    const dialog = host.querySelector(
+      'aside [role="dialog"][aria-modal="true"]'
+    ) as HTMLElement | null;
+    expect(dialog).not.toBeNull();
+
+    // Inject hidden, disabled, aria-disabled, aria-hidden, and inert elements to verify filtering
+    const ignoredHidden = document.createElement("button");
+    ignoredHidden.hidden = true;
+    ignoredHidden.textContent = "Hidden";
+    const ignoredDisplayNone = document.createElement("button");
+    ignoredDisplayNone.style.display = "none";
+    ignoredDisplayNone.textContent = "DisplayNone";
+    const ignoredDisabled = document.createElement("button");
+    ignoredDisabled.disabled = true;
+    ignoredDisabled.textContent = "Disabled";
+    const ignoredAriaDisabled = document.createElement("button");
+    ignoredAriaDisabled.setAttribute("aria-disabled", "true");
+    ignoredAriaDisabled.textContent = "AriaDisabled";
+    const ignoredInert = document.createElement("button");
+    ignoredInert.setAttribute("inert", "");
+    ignoredInert.textContent = "Inert";
+    dialog?.append(
+      ignoredHidden,
+      ignoredDisplayNone,
+      ignoredDisabled,
+      ignoredAriaDisabled,
+      ignoredInert
+    );
+
+    const focusables = Array.from(
+      dialog?.querySelectorAll<HTMLElement>("a[href], button:not([disabled]), [tabindex]") ?? []
+    ).filter(
+      (el) =>
+        !el.hidden &&
+        el.tabIndex >= 0 &&
+        el.style.display !== "none" &&
+        el.getAttribute("aria-disabled") !== "true" &&
+        !el.hasAttribute("inert")
+    );
+    expect(focusables.length).toBeGreaterThanOrEqual(2);
+    const first = focusables[0] as HTMLElement;
+    const last = focusables[focusables.length - 1] as HTMLElement;
+
+    // Wait for initial focus microtask to place focus on close button (first focusable)
+    await Promise.resolve();
+    expect(document.activeElement).toBe(first);
+
+    // Shift+Tab from first element wraps to last visible enabled element
+    const shiftTabEvent = new KeyboardEvent("keydown", {
+      key: "Tab",
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(shiftTabEvent);
+    expect(shiftTabEvent.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(last);
+
+    // Tab from last element wraps back to first
+    const tabEvent = new KeyboardEvent("keydown", {
+      key: "Tab",
+      bubbles: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(tabEvent);
+    expect(tabEvent.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(first);
+
+    // Tab while focus is outside the dialog pulls focus back to first element
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(document.activeElement).toBe(document.body);
+    const outsideTabEvent = new KeyboardEvent("keydown", {
+      key: "Tab",
+      bubbles: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(outsideTabEvent);
+    expect(outsideTabEvent.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(first);
+
+    // Shift+Tab while focus is outside the dialog pulls focus back to last element
+    (document.activeElement as HTMLElement | null)?.blur();
+    const outsideShiftTabEvent = new KeyboardEvent("keydown", {
+      key: "Tab",
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(outsideShiftTabEvent);
+    expect(outsideShiftTabEvent.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(last);
+
+    // Tab from a middle focusable element does not get intercepted
+    if (focusables.length >= 3) {
+      const middle = focusables[1] as HTMLElement;
+      middle.focus();
+      expect(document.activeElement).toBe(middle);
+      expect(middle).not.toBe(first);
+      expect(middle).not.toBe(last);
+      const middleTabEvent = new KeyboardEvent("keydown", {
+        key: "Tab",
+        bubbles: true,
+        cancelable: true,
+      });
+      document.dispatchEvent(middleTabEvent);
+      expect(middleTabEvent.defaultPrevented).toBe(false);
+    }
+
+    // Pressing Escape restores focus to the sidebar toggle button and releases the trap
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    flush();
+    expect(document.activeElement).toBe(toggleButton);
+
+    const postCloseTabEvent = new KeyboardEvent("keydown", {
+      key: "Tab",
+      bubbles: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(postCloseTabEvent);
+    expect(postCloseTabEvent.defaultPrevented).toBe(false);
+  });
+
+  it("does not steal focus to the sidebar toggle when switching tabs on desktop", async () => {
+    const storage = stubMemoryLocalStorage();
+    stubMatchMedia(true);
+    stubWorkspaceApi({ pendingGateCount: 0, quarantinedCount: 0 });
+    storage.setItem(SIDEBAR_OPEN_STORAGE_KEY, "true");
+    window.history.replaceState(null, "", "/?project=CORE&tab=board");
+
+    const host = mountSolid(() => <App />);
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("CORE-1");
+    });
+
+    const toggleButton = host.querySelector(
+      'header button[aria-label="Hide navigation sidebar"]'
+    ) as HTMLButtonElement | null;
+    const telemetryTab = Array.from(host.querySelectorAll('aside [role="tab"]')).find((el) =>
+      (el.textContent ?? "").includes("Telemetry")
+    ) as HTMLElement | undefined;
+    expect(telemetryTab).toBeDefined();
+    telemetryTab?.focus();
+    telemetryTab?.click();
+    flush();
+    expect(document.activeElement).not.toBe(toggleButton);
   });
 
   it("keeps sidebar and toggle visible across ticket and /admin routes and navigates back to workspace tabs from /admin", async () => {
