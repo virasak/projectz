@@ -10,10 +10,12 @@ export type AppRoute =
       view: BoardViewMode | null;
     }
   | { kind: "ticket"; idOrKey: string }
-  | { kind: "admin" };
+  | { kind: "admin" }
+  | { kind: "device"; code: string | null };
 
 const TICKET_PATH_RE = /^\/tickets\/([^/]+)\/?$/;
 const ADMIN_PATH_RE = /^\/admin(?:\/tokens)?\/?$/;
+const DEVICE_PATH_RE = /^\/(?:device|setup\/worker)\/?$/;
 
 function parseTab(value: string | null): ActiveTab | null {
   switch (value) {
@@ -52,6 +54,10 @@ export function parseLocation(pathname: string, search: string): AppRoute {
   }
 
   const params = new URLSearchParams(search);
+  if (DEVICE_PATH_RE.test(pathname)) {
+    const rawCode = params.get("code")?.trim() ?? "";
+    return { kind: "device", code: rawCode.length > 0 ? rawCode : null };
+  }
   if (ADMIN_PATH_RE.test(pathname) || params.get("tab") === "admin") {
     return { kind: "admin" };
   }
@@ -64,6 +70,11 @@ export function parseLocation(pathname: string, search: string): AppRoute {
 
 export function buildAdminPath(): string {
   return "/admin";
+}
+
+export function buildDevicePath(code?: string | null): string {
+  const trimmed = code?.trim() ?? "";
+  return trimmed.length > 0 ? `/device?code=${encodeURIComponent(trimmed)}` : "/device";
 }
 
 export function buildTicketPath(itemKey: string): string {
