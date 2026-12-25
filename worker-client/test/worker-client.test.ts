@@ -1150,6 +1150,316 @@ describe("worker-client API and WebSocket clients", () => {
     expect(builderUrl.searchParams.get("reviewFocus")).toBeNull();
     expect(builderUrl.searchParams.get("isAdvisory")).toBeNull();
   });
+
+  it("detects silent half-open sockets with a pong liveness watchdog and reconnects once", () => {
+    vi.useFakeTimers();
+
+    const sockets: FakeWebSocket[] = [];
+    const closeEvents: Array<{ code: number; reason: string }> = [];
+    const { logger, entries } = createSilentLogger();
+
+    const wsClient = new WorkerWebSocketClient({
+      baseUrl: "https://projectz.example.com",
+      projectId: "proj_1",
+      clientId: "wrk-1",
+      name: "worker-one",
+      hostname: "host-one",
+      runtime: "agy",
+      maxConcurrency: 1,
+      logger,
+      statusSupplier: () => ({ status: "idle", activeJobs: [] }),
+      onMessage: () => {},
+      onClose: (info) => closeEvents.push(info),
+      webSocketFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      reconnectBaseMs: 100,
+      reconnectMaxMs: 400,
+      reconnectJitterMs: 0,
+    });
+
+    wsClient.connect();
+    const firstSocket = sockets[0];
+    if (!firstSocket) {
+      throw new Error("Expected first socket");
+    }
+
+    firstSocket.emitOpen();
+    firstSocket.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: "wrk-1",
+      actorId: "actor-1",
+      serverTime: "2026-12-07T15:00:00.000Z",
+      heartbeatIntervalMs: 500,
+      heartbeatTimeoutMs: 1500,
+      role: "builder",
+      reviewFocus: null,
+      readyTickets: [],
+      reviewTickets: [],
+    });
+
+    vi.advanceTimersByTime(500);
+    expect(firstSocket.parsedSentMessages().filter((m) => m.kind === "heartbeat")).toHaveLength(1);
+    firstSocket.emitServerMessage({
+      kind: "pong",
+      serverTime: "2026-12-07T15:00:00.500Z",
+      clientId: "wrk-1",
+    });
+    expect(firstSocket.closedCalls).toEqual([]);
+
+    vi.advanceTimersByTime(1000);
+    expect(firstSocket.closedCalls).toEqual([]);
+    expect(closeEvents).toEqual([]);
+
+    vi.advanceTimersByTime(500);
+    expect(firstSocket.closedCalls).toEqual([{ code: 4000, reason: "heartbeat_timeout" }]);
+    expect(closeEvents).toEqual([{ code: 4000, reason: "heartbeat_timeout" }]);
+    expect(
+      entries.filter((e) => e.level === "warn" && e.event === "worker_ws_heartbeat_timeout")
+    ).toHaveLength(1);
+
+    vi.advanceTimersByTime(99);
+    expect(sockets).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(2);
+
+    vi.advanceTimersByTime(2000);
+    expect(sockets).toHaveLength(2);
+    expect(closeEvents).toHaveLength(1);
+
+    wsClient.close();
+  });
+
+  it("handles half-open sockets whose close() does not emit a close event after pong timeout", () => {
+    vi.useFakeTimers();
+
+    class SilentCloseWebSocket extends FakeWebSocket {
+      override close(code?: number, reason?: string): void {
+        this.closedCalls.push({ code, reason });
+        this.readyState = 3;
+      }
+    }
+
+    const sockets: SilentCloseWebSocket[] = [];
+    const closeEvents: Array<{ code: number; reason: string }> = [];
+
+    const wsClient = new WorkerWebSocketClient({
+      baseUrl: "https://projectz.example.com",
+      projectId: "proj_1",
+      clientId: "wrk-1",
+      name: "worker-one",
+      hostname: "host-one",
+      runtime: "agy",
+      maxConcurrency: 1,
+      statusSupplier: () => ({ status: "idle", activeJobs: [] }),
+      onMessage: () => {},
+      onClose: (info) => closeEvents.push(info),
+      webSocketFactory: () => {
+        const socket = new SilentCloseWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      reconnectBaseMs: 100,
+      reconnectMaxMs: 400,
+      reconnectJitterMs: 0,
+    });
+
+    wsClient.connect();
+    const firstSocket = sockets[0];
+    if (!firstSocket) {
+      throw new Error("Expected first socket");
+    }
+
+    firstSocket.emitOpen();
+    firstSocket.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: "wrk-1",
+      actorId: "actor-1",
+      serverTime: "2026-12-07T15:00:00.000Z",
+      heartbeatIntervalMs: 500,
+      heartbeatTimeoutMs: 1500,
+      role: "builder",
+      reviewFocus: null,
+      readyTickets: [],
+      reviewTickets: [],
+    });
+
+    vi.advanceTimersByTime(1500);
+    expect(firstSocket.closedCalls).toEqual([{ code: 4000, reason: "heartbeat_timeout" }]);
+    expect(closeEvents).toEqual([{ code: 4000, reason: "heartbeat_timeout" }]);
+
+    // Delayed close event on the stale socket must be ignored.
+    firstSocket.emitUnexpectedClose(1006, "late_close");
+    expect(closeEvents).toEqual([{ code: 4000, reason: "heartbeat_timeout" }]);
+
+    vi.advanceTimersByTime(99);
+    expect(sockets).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(2);
+
+    vi.advanceTimersByTime(1000);
+    expect(sockets).toHaveLength(2);
+
+    wsClient.close();
+  });
+
+  it("applies reconnect backoff on immediate 1011 registration_failed close and resets on worker_registered", () => {
+    vi.useFakeTimers();
+
+    const sockets: FakeWebSocket[] = [];
+
+    const wsClient = new WorkerWebSocketClient({
+      baseUrl: "https://projectz.example.com",
+      projectId: "proj_1",
+      clientId: "wrk-1",
+      name: "worker-one",
+      hostname: "host-one",
+      runtime: "agy",
+      maxConcurrency: 1,
+      statusSupplier: () => ({ status: "idle", activeJobs: [] }),
+      onMessage: () => {},
+      webSocketFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      reconnectBaseMs: 100,
+      reconnectMaxMs: 400,
+      reconnectJitterMs: 0,
+    });
+
+    wsClient.connect();
+    expect(sockets).toHaveLength(1);
+
+    sockets[0]?.emitOpen();
+    sockets[0]?.emitUnexpectedClose(1011, "registration_failed");
+    vi.advanceTimersByTime(99);
+    expect(sockets).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(2);
+
+    sockets[1]?.emitOpen();
+    sockets[1]?.emitUnexpectedClose(1011, "registration_failed");
+    vi.advanceTimersByTime(199);
+    expect(sockets).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(3);
+
+    sockets[2]?.emitOpen();
+    sockets[2]?.emitUnexpectedClose(1011, "registration_failed");
+    vi.advanceTimersByTime(399);
+    expect(sockets).toHaveLength(3);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(4);
+
+    sockets[3]?.emitOpen();
+    sockets[3]?.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: "wrk-1",
+      actorId: "actor-1",
+      serverTime: "2026-12-07T15:00:00.000Z",
+      heartbeatIntervalMs: 500,
+      heartbeatTimeoutMs: 1500,
+      role: "builder",
+      reviewFocus: null,
+      readyTickets: [],
+      reviewTickets: [],
+    });
+    sockets[3]?.emitUnexpectedClose(1006, "dropped");
+    vi.advanceTimersByTime(99);
+    expect(sockets).toHaveLength(4);
+    vi.advanceTimersByTime(1);
+    expect(sockets).toHaveLength(5);
+
+    wsClient.close();
+  });
+
+  it("supports heartbeatTimeoutMs override option and clears watchdog timer on close()", () => {
+    vi.useFakeTimers();
+
+    const sockets: FakeWebSocket[] = [];
+    const closeEvents: Array<{ code: number; reason: string }> = [];
+    const { logger, entries } = createSilentLogger();
+
+    const wsClient = new WorkerWebSocketClient({
+      baseUrl: "https://projectz.example.com",
+      projectId: "proj_1",
+      clientId: "wrk-1",
+      name: "worker-one",
+      hostname: "host-one",
+      runtime: "agy",
+      maxConcurrency: 1,
+      heartbeatTimeoutMs: 1000,
+      logger,
+      statusSupplier: () => ({ status: "idle", activeJobs: [] }),
+      onMessage: () => {},
+      onClose: (info) => closeEvents.push(info),
+      webSocketFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      reconnectBaseMs: 100,
+      reconnectMaxMs: 400,
+      reconnectJitterMs: 0,
+    });
+
+    wsClient.connect();
+    sockets[0]?.emitOpen();
+    sockets[0]?.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: "wrk-1",
+      actorId: "actor-1",
+      serverTime: "2026-12-07T15:00:00.000Z",
+      heartbeatIntervalMs: 500,
+      heartbeatTimeoutMs: 5000,
+      role: "builder",
+      reviewFocus: null,
+      readyTickets: [],
+      reviewTickets: [],
+    });
+
+    vi.advanceTimersByTime(500);
+    expect(sockets[0]?.closedCalls).toEqual([]);
+    vi.advanceTimersByTime(500);
+    expect(sockets[0]?.closedCalls).toEqual([{ code: 4000, reason: "heartbeat_timeout" }]);
+    expect(closeEvents).toEqual([{ code: 4000, reason: "heartbeat_timeout" }]);
+
+    vi.advanceTimersByTime(100);
+    expect(sockets).toHaveLength(2);
+
+    const warnCountBeforeClose = entries.filter(
+      (e) => e.level === "warn" && e.event === "worker_ws_heartbeat_timeout"
+    ).length;
+    sockets[1]?.emitOpen();
+    sockets[1]?.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: "wrk-1",
+      actorId: "actor-1",
+      serverTime: "2026-12-07T15:00:01.100Z",
+      heartbeatIntervalMs: 500,
+      heartbeatTimeoutMs: 5000,
+      role: "builder",
+      reviewFocus: null,
+      readyTickets: [],
+      reviewTickets: [],
+    });
+
+    wsClient.close();
+    vi.advanceTimersByTime(5000);
+    expect(
+      entries.filter((e) => e.level === "warn" && e.event === "worker_ws_heartbeat_timeout")
+    ).toHaveLength(warnCountBeforeClose);
+    expect(closeEvents).toHaveLength(1);
+    expect(sockets).toHaveLength(2);
+  });
 });
 
 describe("WorkerClientRunner", () => {
