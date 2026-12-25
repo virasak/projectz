@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
@@ -837,6 +837,36 @@ export function buildChildAgentEnv(
   return childEnv;
 }
 
+function isErrnoCode(error: unknown, code: string): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === code;
+}
+
+export function signalSpawnedProcess(
+  child: Pick<ChildProcess, "pid" | "kill">,
+  signal: NodeJS.Signals,
+  platform: NodeJS.Platform = process.platform,
+  killProcess: (pid: number, sig: NodeJS.Signals) => void = process.kill
+): void {
+  if (platform !== "win32" && typeof child.pid === "number" && child.pid > 0) {
+    try {
+      killProcess(-child.pid, signal);
+      return;
+    } catch (error) {
+      if (isErrnoCode(error, "ESRCH")) {
+        return;
+      }
+      // Fall back to direct child signaling if process-group signaling fails.
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch (error) {
+    if (!isErrnoCode(error, "ESRCH")) {
+      throw error;
+    }
+  }
+}
+
 export function spawnAgentProcess(options: SpawnAgentProcessOptions): SpawnedAgentHandle {
   const claimResult = options.claimResult ?? null;
   const command = buildSpawnCommand(options.config, {
@@ -869,6 +899,7 @@ export function spawnAgentProcess(options: SpawnAgentProcessOptions): SpawnedAge
     cwd: options.cwd,
     env: childEnv,
     stdio: ["ignore", "pipe", "pipe"],
+    detached: process.platform !== "win32",
   });
 
   const usageParser = createUsageStreamParser({
@@ -932,8 +963,8 @@ export function spawnAgentProcess(options: SpawnAgentProcessOptions): SpawnedAge
     branch: options.branch,
     completion,
     terminate(signal = "SIGTERM") {
-      if (!settled && !child.killed) {
-        child.kill(signal);
+      if (!settled) {
+        signalSpawnedProcess(child, signal);
       }
     },
   };

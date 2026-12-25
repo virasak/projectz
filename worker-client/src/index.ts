@@ -133,6 +133,7 @@ export {
   type SpawnCommandSpec,
   type SpawnedAgentExit,
   type SpawnedAgentHandle,
+  signalSpawnedProcess,
   spawnAgentProcess,
   tokenizeCommandTemplate,
 } from "./spawner";

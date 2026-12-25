@@ -90,6 +90,7 @@ export interface WorkerRunnerDeps {
   spawner?: WorkerSpawnerLike;
   logger?: WorkerLogger;
   stopGraceMs?: number;
+  stopKillGraceMs?: number;
   cooldownMs?: number;
   version?: string;
 }
@@ -123,8 +124,23 @@ interface StartLeaseRenewalOptions {
 
 const DEFAULT_COOLDOWN_MS = 15_000;
 const DEFAULT_STOP_GRACE_MS = 15_000;
+const DEFAULT_STOP_KILL_GRACE_MS = 5_000;
 const LEASE_RENEW_RETRY_DELAYS_MS = [1_000, 2_000, 4_000] as const;
 const PERMANENT_LEASE_ERROR_STATUSES = new Set([401, 403, 404, 409]);
+
+async function waitWithTimeout(promise: Promise<unknown>, timeoutMs: number): Promise<boolean> {
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  const timedOut = await Promise.race([
+    promise.then(() => false),
+    new Promise<boolean>((resolve) => {
+      timeoutId = setTimeout(() => resolve(true), timeoutMs);
+    }),
+  ]);
+  if (timeoutId !== null) {
+    clearTimeout(timeoutId);
+  }
+  return timedOut;
+}
 
 function computeLeaseRenewIntervalMs(ttlSeconds: number): number {
   return Math.max(10_000, Math.floor((ttlSeconds * 1_000) / 3));
@@ -289,6 +305,7 @@ export class WorkerClientRunner {
   private readonly logger: WorkerLogger;
   private readonly logForwarder: WorkerLogForwarder;
   private readonly stopGraceMs: number;
+  private readonly stopKillGraceMs: number;
   private readonly cooldownMs: number;
   private readonly version: string;
 
@@ -336,6 +353,7 @@ export class WorkerClientRunner {
       this.logForwarder.enqueue(entry);
     });
     this.stopGraceMs = deps.stopGraceMs ?? DEFAULT_STOP_GRACE_MS;
+    this.stopKillGraceMs = deps.stopKillGraceMs ?? DEFAULT_STOP_KILL_GRACE_MS;
     this.cooldownMs = deps.cooldownMs ?? DEFAULT_COOLDOWN_MS;
     this.version = deps.version ?? "0.1.0";
   }
@@ -470,27 +488,41 @@ export class WorkerClientRunner {
     }
 
     const allDone = Promise.allSettled(activeStates.map((state) => state.donePromise));
-    let timeoutId: ReturnType<typeof setTimeout> | null = null;
-    const timedOut = await Promise.race([
-      allDone.then(() => false),
-      new Promise<boolean>((resolve) => {
-        timeoutId = setTimeout(() => resolve(true), this.stopGraceMs);
-      }),
-    ]);
-
-    if (timeoutId !== null) {
-      clearTimeout(timeoutId);
+    const graceTimedOut = await waitWithTimeout(allDone, this.stopGraceMs);
+    if (!graceTimedOut) {
+      return;
     }
 
-    if (timedOut) {
-      this.logger.warn("worker_stop_grace_timeout", {
+    this.logger.warn("worker_stop_grace_timeout", {
+      clientId: this.config.clientId,
+      activeCount: this.activeJobs.size,
+      killGraceMs: this.stopKillGraceMs,
+    });
+    for (const state of this.activeJobs.values()) {
+      state.handle?.terminate("SIGTERM");
+    }
+
+    const killTimedOut = await waitWithTimeout(allDone, this.stopKillGraceMs);
+    if (!killTimedOut) {
+      return;
+    }
+
+    this.logger.warn("worker_stop_force_kill", {
+      clientId: this.config.clientId,
+      activeCount: this.activeJobs.size,
+      killGraceMs: this.stopKillGraceMs,
+    });
+    for (const state of this.activeJobs.values()) {
+      state.handle?.terminate("SIGKILL");
+    }
+
+    const finalTimedOut = await waitWithTimeout(allDone, this.stopKillGraceMs);
+    if (finalTimedOut) {
+      this.logger.error("worker_stop_kill_timeout", {
         clientId: this.config.clientId,
         activeCount: this.activeJobs.size,
+        waitMs: this.stopKillGraceMs,
       });
-      for (const state of this.activeJobs.values()) {
-        state.handle?.terminate("SIGTERM");
-      }
-      await allDone;
     }
   }
 
