@@ -691,4 +691,58 @@ describe("Remote MCP server (/mcp)", () => {
     expect(errorText).not.toContain("secret database connection string leaked");
     await waitOnExecutionContext(execCtx);
   });
+
+  it("rejects privileged update_work_item status transitions for non-human MCP actors with FORBIDDEN", async () => {
+    const project = await seedProject({ key: "MCPGOV", name: "MCP Governance Test" });
+    const builder = await seedActor({
+      id: "mcp-gov-builder",
+      displayName: "MCP Governance Builder",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "tasks:write", "approvals:request"],
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Review-protected item",
+      specMarkdown: "Cannot self-complete via update_work_item",
+      acceptanceCriteria: ["Reviewed"],
+      createdBy: builder.actor.id,
+    });
+    const lease = await stub.claimTask({ workItemId: item.id, actorId: builder.actor.id });
+    await stub.submitForReview({
+      workItemId: item.id,
+      actorId: builder.actor.id,
+      fencingToken: lease.fencingToken,
+      summary: "Submitted",
+      filesChanged: ["src/index.ts"],
+    });
+
+    const callRes = await callMcp(
+      "tools/call",
+      {
+        name: "update_work_item",
+        arguments: { workItemId: item.id, status: "done" },
+      },
+      { token: builder.token }
+    );
+    const toolResult = ToolCallResultSchema.parse(callRes.body.result);
+    expect(toolResult.isError).toBe(true);
+    const payload = JSON.parse(toolResult.content[0]?.text ?? "{}") as {
+      error?: { code?: string };
+    };
+    expect(payload.error?.code).toBe("FORBIDDEN");
+    expect((await stub.getLeaseSnapshot(item.id))?.status).toBe("in_review");
+
+    // Same non-human actor can still update metadata on the item
+    const metadataUpdate = await callMcpTool(
+      "update_work_item",
+      { workItemId: item.id, priority: 1 },
+      McpUpdateWorkItemOutputSchema,
+      builder.token
+    );
+    expect(metadataUpdate.workItem.priority).toBe(1);
+    expect(metadataUpdate.workItem.status).toBe("in_review");
+  });
 });

@@ -37,6 +37,7 @@ import {
   createSnapshotFromWorkItem,
   explainTransitionRejection,
   getAllowedUpdateStatuses,
+  getWorkItemCapabilities,
   isSpecComplete,
   getAvailableEventSummaries,
   getBudgetHealth,
@@ -2072,5 +2073,161 @@ describe("RECORD_USAGE state machine behavior", () => {
         "INVALID_TRANSITION"
       );
     }
+  });
+});
+
+describe("workItemMachine UPDATE_STATUS role governance", () => {
+  const nowMs = 10_000;
+  const nonHumanRoles = ["builder_agent", "reviewer_agent", "triage_agent"] as const;
+  const privilegedRoles = ["human", "system"] as const;
+
+  const hydrate = (status: WorkItemStatus) =>
+    createSnapshotFromWorkItem({
+      workItemId: `wi-gov-${status}`,
+      projectId: "proj-1",
+      itemKey: `GOV-${status}`,
+      type: "feature",
+      status,
+      budget: { ...DEFAULT_BUDGET },
+      attemptsUsed: 0,
+      fixRoundsUsed: 0,
+      turnsUsed: 0,
+      costUsdUsed: 0,
+      activeLeaseActorId: null,
+      activeFencingToken: 0,
+      leaseExpiresAt: null,
+    });
+
+  const restrictedCases: Array<{
+    from: WorkItemStatus;
+    toTargets: WorkItemStatus[];
+    messagePart: string;
+  }> = [
+    {
+      from: "quarantined",
+      toTargets: ["ready", "backlog", "canceled"],
+      messagePart: "reset-quarantine",
+    },
+    {
+      from: "awaiting_human_approval",
+      toTargets: ["in_review", "changes_requested", "ready", "done", "quarantined", "canceled"],
+      messagePart: "approval gate",
+    },
+    {
+      from: "in_review",
+      toTargets: ["done"],
+      messagePart: "PR merge reconciliation",
+    },
+  ];
+
+  it("rejects privileged UPDATE_STATUS transitions for non-human roles and omitted actorRole with FORBIDDEN", () => {
+    for (const { from, toTargets, messagePart } of restrictedCases) {
+      const snap = hydrate(from);
+      for (const toStatus of toTargets) {
+        for (const actorRole of [...nonHumanRoles, undefined]) {
+          const event: WorkItemMachineEvent = {
+            type: "UPDATE_STATUS",
+            toStatus,
+            nowMs,
+            ...(actorRole !== undefined ? { actorRole } : {}),
+          };
+          expect(snap.can(event)).toBe(false);
+          const rejection = explainTransitionRejection(snap, event);
+          expect(rejection.code).toBe("FORBIDDEN");
+          expect(rejection.message).toContain(messagePart);
+        }
+      }
+      // Self-transitions stay permitted for non-human actors
+      expect(
+        snap.can({
+          type: "UPDATE_STATUS",
+          toStatus: from,
+          nowMs,
+          actorRole: "builder_agent",
+        })
+      ).toBe(true);
+    }
+
+    // Non-restricted transitions remain allowed for non-human actors
+    const inReviewSnap = hydrate("in_review");
+    for (const toStatus of ["changes_requested", "awaiting_human_approval", "quarantined", "canceled"] as const) {
+      expect(
+        inReviewSnap.can({
+          type: "UPDATE_STATUS",
+          toStatus,
+          nowMs,
+          actorRole: "builder_agent",
+        })
+      ).toBe(true);
+    }
+
+    // Invalid targets that do not exist even for humans stay INVALID_TRANSITION
+    const quarantinedSnap = hydrate("quarantined");
+    const invalidEvent: WorkItemMachineEvent = {
+      type: "UPDATE_STATUS",
+      toStatus: "in_review",
+      nowMs,
+      actorRole: "builder_agent",
+    };
+    expect(quarantinedSnap.can(invalidEvent)).toBe(false);
+    expect(explainTransitionRejection(quarantinedSnap, invalidEvent).code).toBe("INVALID_TRANSITION");
+  });
+
+  it("allows privileged UPDATE_STATUS transitions for human and system and supersedes pending gates on awaiting_human_approval exits", () => {
+    for (const { from, toTargets } of restrictedCases) {
+      for (const toStatus of toTargets) {
+        for (const actorRole of privilegedRoles) {
+          const actor = restoreActor(workItemMachine, hydrate(from));
+          const emitted: WorkItemEmittedEvent[] = [];
+          actor.on("*", (ev) => emitted.push(ev));
+          actor.start();
+
+          const event: WorkItemMachineEvent = {
+            type: "UPDATE_STATUS",
+            toStatus,
+            nowMs,
+            actorRole,
+            actorId: `${actorRole}-1`,
+          };
+          expect(actor.getSnapshot().can(event)).toBe(true);
+          actor.send(event);
+          expect(getWorkItemStatus(actor.getSnapshot())).toBe(toStatus);
+
+          if (from === "awaiting_human_approval") {
+            expect(emitted.some((e) => e.type === "SUPERSEDE_PENDING_GATES")).toBe(true);
+          }
+        }
+      }
+    }
+  });
+
+  it("filters allowed UPDATE_STATUS targets and capabilities by actorRole", () => {
+    const approvalSnap = hydrate("awaiting_human_approval");
+    expect(getAllowedUpdateStatuses(approvalSnap, nowMs, false, "builder_agent")).toEqual([
+      "awaiting_human_approval",
+    ]);
+    expect(
+      getWorkItemCapabilities(approvalSnap, {
+        nowMs,
+        permissions: { actorRole: "builder_agent" },
+      }).statusTargets
+    ).toEqual([]);
+    expect(
+      getWorkItemCapabilities(approvalSnap, {
+        nowMs,
+        permissions: { actorRole: "human" },
+      }).statusTargets
+    ).toEqual(["ready", "in_review", "changes_requested", "done", "quarantined", "canceled"]);
+
+    const quarantinedSnap = hydrate("quarantined");
+    expect(getAllowedUpdateStatuses(quarantinedSnap, nowMs, false, "triage_agent")).toEqual([
+      "quarantined",
+    ]);
+
+    const inReviewSnap = hydrate("in_review");
+    expect(getAllowedUpdateStatuses(inReviewSnap, nowMs, false, "reviewer_agent")).not.toContain(
+      "done"
+    );
+    expect(getAllowedUpdateStatuses(inReviewSnap, nowMs, false, "system")).toContain("done");
   });
 });
