@@ -835,6 +835,22 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
         CREATE INDEX IF NOT EXISTS idx_do_d1_sync_outbox_next_retry
           ON d1_sync_outbox(next_retry_at_ms, id);
+
+        CREATE TABLE IF NOT EXISTS approval_gates (
+          id TEXT PRIMARY KEY,
+          work_item_id TEXT NOT NULL,
+          gate_type TEXT NOT NULL,
+          reason TEXT NOT NULL,
+          requested_by TEXT NOT NULL,
+          status TEXT NOT NULL,
+          decided_by TEXT,
+          decision_note TEXT,
+          created_at TEXT NOT NULL,
+          decided_at TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_do_approval_gates_work_item_status
+          ON approval_gates(work_item_id, status);
       `);
 
       const tableCols = new Set(
@@ -1230,6 +1246,140 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     return snap;
   }
 
+  private insertApprovalGateSync(gate: ApprovalGateRecord): void {
+    this.ctx.storage.sql.exec(
+      `INSERT OR IGNORE INTO approval_gates (
+        id, work_item_id, gate_type, reason, requested_by, status,
+        decided_by, decision_note, created_at, decided_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      gate.id,
+      gate.workItemId,
+      gate.gateType,
+      gate.reason,
+      gate.requestedBy,
+      gate.status,
+      gate.decidedBy,
+      gate.decisionNote,
+      gate.createdAt,
+      gate.decidedAt
+    );
+  }
+
+  private supersedePendingGatesSync(
+    workItemId: string,
+    actorId: string,
+    reason: string,
+    decidedAt: string
+  ): void {
+    this.ctx.storage.sql.exec(
+      `UPDATE approval_gates
+       SET status = 'rejected',
+           decided_by = ?,
+           decision_note = ?,
+           decided_at = ?
+       WHERE work_item_id = ? AND status = 'pending'`,
+      actorId,
+      reason,
+      decidedAt,
+      workItemId
+    );
+  }
+
+  private hasPendingApprovalGateOutboxSync(workItemId: string): boolean {
+    const rows = this.ctx.storage.sql
+      .exec(
+        "SELECT 1 FROM d1_sync_outbox WHERE work_item_id = ? AND statements_json LIKE '%approval_gates%' LIMIT 1",
+        workItemId
+      )
+      .toArray();
+    return rows.length > 0;
+  }
+
+  private async hydrateApprovalGatesFromD1IfSafe(gateId: string): Promise<void> {
+    const localRows = this.ctx.storage.sql
+      .exec("SELECT * FROM approval_gates WHERE id = ? LIMIT 1", gateId)
+      .toArray();
+    const localRow = localRows[0];
+    if (localRow) {
+      const parsedLocal = GateLookupSchema.parse(localRow);
+      if (this.hasPendingApprovalGateOutboxSync(parsedLocal.work_item_id)) {
+        return;
+      }
+      try {
+        const d1Rows = await this.enqueueD1Sync(() =>
+          this.env.DB.prepare("SELECT * FROM approval_gates WHERE work_item_id = ?")
+            .bind(parsedLocal.work_item_id)
+            .all()
+        );
+        for (const raw of d1Rows.results) {
+          const parsed = GateLookupSchema.parse(raw);
+          this.insertApprovalGateSync({
+            id: parsed.id,
+            workItemId: parsed.work_item_id,
+            gateType: parsed.gate_type,
+            reason: parsed.reason,
+            requestedBy: parsed.requested_by,
+            status: parsed.status,
+            decidedBy: parsed.decided_by,
+            decisionNote: parsed.decision_note,
+            createdAt: parsed.created_at,
+            decidedAt: parsed.decided_at,
+          });
+        }
+      } catch {
+        return;
+      }
+      return;
+    }
+
+    const rawGate = await this.enqueueD1Sync(() =>
+      this.env.DB.prepare("SELECT * FROM approval_gates WHERE id = ? LIMIT 1")
+        .bind(gateId)
+        .first()
+    );
+    if (!rawGate) {
+      throw new DomainError("NOT_FOUND", `Approval gate '${gateId}' not found`);
+    }
+    const parsedGate = GateLookupSchema.parse(rawGate);
+    if (this.hasPendingApprovalGateOutboxSync(parsedGate.work_item_id)) {
+      throw new DomainError("CONFLICT", "Approval gate state is syncing to D1; retry shortly");
+    }
+    const d1Rows = await this.enqueueD1Sync(() =>
+      this.env.DB.prepare("SELECT * FROM approval_gates WHERE work_item_id = ?")
+        .bind(parsedGate.work_item_id)
+        .all()
+    );
+    this.ctx.storage.transactionSync(() => {
+      this.insertApprovalGateSync({
+        id: parsedGate.id,
+        workItemId: parsedGate.work_item_id,
+        gateType: parsedGate.gate_type,
+        reason: parsedGate.reason,
+        requestedBy: parsedGate.requested_by,
+        status: parsedGate.status,
+        decidedBy: parsedGate.decided_by,
+        decisionNote: parsedGate.decision_note,
+        createdAt: parsedGate.created_at,
+        decidedAt: parsedGate.decided_at,
+      });
+      for (const raw of d1Rows.results) {
+        const parsed = GateLookupSchema.parse(raw);
+        this.insertApprovalGateSync({
+          id: parsed.id,
+          workItemId: parsed.work_item_id,
+          gateType: parsed.gate_type,
+          reason: parsed.reason,
+          requestedBy: parsed.requested_by,
+          status: parsed.status,
+          decidedBy: parsed.decided_by,
+          decisionNote: parsed.decision_note,
+          createdAt: parsed.created_at,
+          decidedAt: parsed.decided_at,
+        });
+      }
+    });
+  }
+
   private supersedePendingGatesOutboxStatement(
     workItemId: string,
     actorId: string,
@@ -1338,10 +1488,9 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         .one();
       const parsedReviewLease = MinExpiryRowSchema.parse(reviewLeaseRow);
 
-      const outboxRow = this.ctx.storage.sql
-        .exec("SELECT MIN(next_retry_at_ms) AS next_retry_at_ms FROM d1_sync_outbox")
-        .one();
-      const parsedOutbox = MinOutboxRetryRowSchema.parse(outboxRow);
+      const outboxRows = this.ctx.storage.sql
+        .exec("SELECT next_retry_at_ms FROM d1_sync_outbox ORDER BY id ASC LIMIT 1")
+        .toArray();
 
       const candidates: number[] = [];
       if (parsedLease.next_expiry !== null) {
@@ -1353,8 +1502,11 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       if (parsedReviewLease.next_expiry !== null) {
         candidates.push(parsedReviewLease.next_expiry);
       }
-      if (parsedOutbox.next_retry_at_ms !== null) {
-        candidates.push(parsedOutbox.next_retry_at_ms);
+      if (outboxRows.length > 0) {
+        const nextRetryAtMs = MinOutboxRetryRowSchema.parse(outboxRows[0]).next_retry_at_ms;
+        if (nextRetryAtMs !== null) {
+          candidates.push(nextRetryAtMs);
+        }
       }
 
       if (candidates.length > 0) {
@@ -3216,6 +3368,14 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
             e.type === "SUPERSEDE_PENDING_GATES"
         );
         supersedeReason = supersedeEvent?.reason ?? null;
+        if (supersedeReason) {
+          this.supersedePendingGatesSync(
+            input.workItemId,
+            input.actorId,
+            supersedeReason,
+            nowIso
+          );
+        }
         if (nextStatus === "done" && row.status !== "done") {
           unlockedWorkItemIds = this.unlockEligibleDependentsSync(input.workItemId, nowIso);
         }
@@ -3235,6 +3395,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         );
       }
 
+      const doRow = this.getWorkItemRowSync(input.workItemId);
       return {
         projectId: row.project_id,
         itemKey: row.item_key,
@@ -3246,6 +3407,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         shouldRescheduleAlarm,
         supersedeReason,
         unlockedWorkItemIds,
+        doRow,
       };
     });
 
@@ -3309,31 +3471,83 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
     const syncRes = await this.syncD1Statements(statements, { workItemId: input.workItemId });
 
-    const updatedRaw = await this.enqueueD1Sync(() =>
-      this.env.DB.prepare("SELECT * FROM work_items WHERE id = ? LIMIT 1")
-        .bind(input.workItemId)
-        .first()
-    );
+    let updatedRaw: unknown = null;
+    let d1ReadFailed = false;
+    try {
+      updatedRaw = await this.enqueueD1Sync(() =>
+        this.env.DB.prepare("SELECT * FROM work_items WHERE id = ? LIMIT 1")
+          .bind(input.workItemId)
+          .first()
+      );
+    } catch {
+      d1ReadFailed = true;
+      updatedRaw = null;
+    }
 
-    if (!updatedRaw) {
+    if (syncRes.synced && !d1ReadFailed && !updatedRaw) {
       throw new DomainError("NOT_FOUND", `Work item '${input.workItemId}' not found`);
     }
 
-    const mergedRaw = syncRes.synced
-      ? updatedRaw
+    const workItem: WorkItemRecord = updatedRaw
+      ? mapWorkItemRow(
+          syncRes.synced
+            ? updatedRaw
+            : {
+                ...updatedRaw,
+                status: txResult.nextStatus,
+                priority: txResult.nextPriority,
+                lane: txResult.nextLane,
+                is_brief: txResult.nextIsBrief,
+                attempts_used: txResult.doRow.attempts_used,
+                fix_rounds_used: txResult.doRow.fix_rounds_used,
+                turns_used: txResult.doRow.turns_used,
+                cost_usd_used: txResult.doRow.cost_usd_used,
+                active_lease_actor_id: txResult.doRow.active_lease_actor_id,
+                active_fencing_token: txResult.doRow.active_fencing_token,
+                lease_expires_at:
+                  txResult.doRow.lease_expires_at !== null
+                    ? new Date(txResult.doRow.lease_expires_at).toISOString()
+                    : null,
+                external_wait_json: txResult.doRow.external_wait_json ?? null,
+                updated_at: nowIso,
+                ...(input.title !== undefined ? { title: input.title } : {}),
+                ...(input.specMarkdown !== undefined ? { spec_markdown: input.specMarkdown } : {}),
+                ...(input.acceptanceCriteria !== undefined
+                  ? { acceptance_criteria_json: JSON.stringify(input.acceptanceCriteria) }
+                  : {}),
+                ...(input.labels !== undefined ? { labels_json: JSON.stringify(input.labels) } : {}),
+              }
+        )
       : {
-          ...updatedRaw,
+          id: txResult.doRow.work_item_id,
+          projectId: txResult.doRow.project_id,
+          itemKey: txResult.doRow.item_key,
+          parentId: null,
+          type: txResult.doRow.type,
+          title: input.title ?? "",
+          specMarkdown: input.specMarkdown ?? "",
+          acceptanceCriteria: input.acceptanceCriteria ?? [],
           status: txResult.nextStatus,
           priority: txResult.nextPriority,
+          targetRepoId: null,
+          labels: input.labels ?? [],
           lane: txResult.nextLane,
-          is_brief: txResult.nextIsBrief,
-          updated_at: nowIso,
-          ...(input.title !== undefined ? { title: input.title } : {}),
-          ...(input.specMarkdown !== undefined ? { spec_markdown: input.specMarkdown } : {}),
-          ...(input.acceptanceCriteria !== undefined
-            ? { acceptance_criteria_json: JSON.stringify(input.acceptanceCriteria) }
-            : {}),
-          ...(input.labels !== undefined ? { labels_json: JSON.stringify(input.labels) } : {}),
+          isBrief: txResult.nextIsBrief === 1,
+          externalWait: parseExternalWait(txResult.doRow.external_wait_json),
+          budget: parseBudget(txResult.doRow.budget_json),
+          attemptsUsed: txResult.doRow.attempts_used,
+          fixRoundsUsed: txResult.doRow.fix_rounds_used,
+          turnsUsed: txResult.doRow.turns_used,
+          costUsdUsed: txResult.doRow.cost_usd_used,
+          activeLeaseActorId: txResult.doRow.active_lease_actor_id,
+          activeFencingToken: txResult.doRow.active_fencing_token,
+          leaseExpiresAt:
+            txResult.doRow.lease_expires_at !== null
+              ? new Date(txResult.doRow.lease_expires_at).toISOString()
+              : null,
+          createdBy: "",
+          createdAt: txResult.doRow.created_at,
+          updatedAt: nowIso,
         };
 
     if (txResult.shouldRescheduleAlarm) {
@@ -3381,7 +3595,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       nowIso
     );
 
-    return mapWorkItemRow(mergedRaw);
+    return workItem;
   }
 
   async pauseForExternal(input: PauseForExternalInput): Promise<{
@@ -3562,6 +3776,14 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         (e): e is Extract<WorkItemEmittedEvent, { type: "SUPERSEDE_PENDING_GATES" }> =>
           e.type === "SUPERSEDE_PENDING_GATES"
       );
+      if (supersedeEvent?.reason) {
+        this.supersedePendingGatesSync(
+          input.workItemId,
+          input.actorId,
+          supersedeEvent.reason,
+          nowIso
+        );
+      }
       const quarantinedEvent = emitted.find(
         (e): e is Extract<WorkItemEmittedEvent, { type: "QUARANTINED" }> =>
           e.type === "QUARANTINED"
@@ -4566,6 +4788,14 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         (e): e is Extract<WorkItemEmittedEvent, { type: "SUPERSEDE_PENDING_GATES" }> =>
           e.type === "SUPERSEDE_PENDING_GATES"
       );
+      if (supersedeEvent?.reason) {
+        this.supersedePendingGatesSync(
+          input.workItemId,
+          "system",
+          supersedeEvent.reason,
+          nowIso
+        );
+      }
       const breachReasons =
         quarantinedEvent?.reasons ?? (quarantinedEvent ? [quarantinedEvent.reason] : []);
 
@@ -4803,6 +5033,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       itemKey: string;
       nextStatus: WorkItemStatus;
       matchedFiles: string[];
+      gateId: string | null;
     };
     try {
       txResult = this.ctx.storage.transactionSync(() => {
@@ -4821,12 +5052,28 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
         const nextStatus = getWorkItemStatus(nextSnap);
         const matchedFiles = getTrustBoundaryMatches(combinedFiles, globs);
+        const gateId = matchedFiles.length > 0 ? generateUlid(nowMs) : null;
+        if (gateId) {
+          this.insertApprovalGateSync({
+            id: gateId,
+            workItemId: input.workItemId,
+            gateType: "trust_boundary",
+            reason: `Files matched trust boundary globs: ${matchedFiles.join(", ")}`,
+            requestedBy: input.actorId,
+            status: "pending",
+            decidedBy: null,
+            decisionNote: null,
+            createdAt: nowIso,
+            decidedAt: null,
+          });
+        }
 
         return {
           projectId: row.project_id,
           itemKey: row.item_key,
           nextStatus,
           matchedFiles,
+          gateId,
         };
       });
     } catch (error) {
@@ -4836,7 +5083,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       throw error;
     }
 
-    const gateId = txResult.matchedFiles.length > 0 ? generateUlid(nowMs) : null;
+    const gateId = txResult.gateId;
     const statements: D1OutboxStatement[] = [
       {
         sql: `UPDATE work_items
@@ -4964,6 +5211,14 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         (e): e is Extract<WorkItemEmittedEvent, { type: "SUPERSEDE_PENDING_GATES" }> =>
           e.type === "SUPERSEDE_PENDING_GATES"
       );
+      if (supersedeEvent?.reason) {
+        this.supersedePendingGatesSync(
+          input.workItemId,
+          input.actorId,
+          supersedeEvent.reason,
+          nowIso
+        );
+      }
       const quarantinedEvent = emitted.find(
         (e): e is Extract<WorkItemEmittedEvent, { type: "QUARANTINED" }> =>
           e.type === "QUARANTINED"
@@ -5089,6 +5344,18 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         nowMs,
       });
       this.persistActorRowSync(input.workItemId, actor, nowIso);
+      this.insertApprovalGateSync({
+        id: gateId,
+        workItemId: input.workItemId,
+        gateType: input.gateType,
+        reason: input.reason,
+        requestedBy: input.actorId,
+        status: "pending",
+        decidedBy: null,
+        decisionNote: null,
+        createdAt: nowIso,
+        decidedAt: null,
+      });
 
       return {
         projectId: row.project_id,
@@ -5178,42 +5445,35 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     }
 
     return this.enqueueGateDecision(async () => {
-      const { rawGate, otherPendingCount } = await this.enqueueD1Sync(async () => {
-        const raw = await this.env.DB.prepare(
-          "SELECT * FROM approval_gates WHERE id = ? LIMIT 1"
-        )
-          .bind(input.gateId)
-          .first();
-        if (!raw) {
-          return { rawGate: null, otherPendingCount: 0 };
-        }
-        const parsed = GateLookupSchema.parse(raw);
-        const pendingRow = await this.env.DB.prepare(
-          "SELECT COUNT(*) AS cnt FROM approval_gates WHERE work_item_id = ? AND status = 'pending' AND id != ?"
-        )
-          .bind(parsed.work_item_id, parsed.id)
-          .first();
-        return {
-          rawGate: raw,
-          otherPendingCount: pendingRow ? CountRowSchema.parse(pendingRow).cnt : 0,
-        };
-      });
-
-      if (!rawGate) {
-        throw new DomainError("NOT_FOUND", `Approval gate '${input.gateId}' not found`);
-      }
-
-      const gateRow = GateLookupSchema.parse(rawGate);
-      if (gateRow.status !== "pending") {
-        throw new DomainError(
-          "CONFLICT",
-          `Approval gate '${input.gateId}' is already '${gateRow.status}'`
-        );
-      }
+      await this.hydrateApprovalGatesFromD1IfSafe(input.gateId);
 
       const nowIso = new Date().toISOString();
 
       const txResult = this.ctx.storage.transactionSync(() => {
+        const localRows = this.ctx.storage.sql
+          .exec("SELECT * FROM approval_gates WHERE id = ? LIMIT 1", input.gateId)
+          .toArray();
+        const rawGate = localRows[0];
+        if (!rawGate) {
+          throw new DomainError("NOT_FOUND", `Approval gate '${input.gateId}' not found`);
+        }
+        const gateRow = GateLookupSchema.parse(rawGate);
+        if (gateRow.status !== "pending") {
+          throw new DomainError(
+            "CONFLICT",
+            `Approval gate '${input.gateId}' is already '${gateRow.status}'`
+          );
+        }
+
+        const pendingRow = this.ctx.storage.sql
+          .exec(
+            "SELECT COUNT(*) AS cnt FROM approval_gates WHERE work_item_id = ? AND status = 'pending' AND id != ?",
+            gateRow.work_item_id,
+            gateRow.id
+          )
+          .one();
+        const otherPendingCount = CountRowSchema.parse(pendingRow).cnt;
+
         const row = this.getWorkItemRowSync(gateRow.work_item_id);
         const { actor } = this.hydrateActorFromRow(row);
         const currentStatus = getWorkItemStatus(actor.getSnapshot());
@@ -5230,15 +5490,28 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           nextStatus = getWorkItemStatus(nextSnap);
         }
 
+        this.ctx.storage.sql.exec(
+          `UPDATE approval_gates
+           SET status = ?, decided_by = ?, decision_note = ?, decided_at = ?
+           WHERE id = ? AND status = 'pending'`,
+          input.decision,
+          input.actorId,
+          input.decisionNote ?? null,
+          nowIso,
+          input.gateId
+        );
+
         const changed = nextStatus !== row.status;
 
         return {
+          gateRow,
           projectId: row.project_id,
           nextStatus,
           changed,
         };
       });
 
+      const { gateRow } = txResult;
       const statements: D1OutboxStatement[] = [
         {
           sql: `UPDATE approval_gates
@@ -5260,17 +5533,9 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         });
       }
 
-      const syncRes = await this.syncD1Statements(statements, {
+      await this.syncD1Statements(statements, {
         workItemId: gateRow.work_item_id,
       });
-
-      if (
-        syncRes.synced &&
-        !txResult.changed &&
-        (syncRes.results?.[0]?.meta.changes ?? 0) === 0
-      ) {
-        throw new DomainError("CONFLICT", "Approval gate was decided concurrently");
-      }
 
       await this.emitProjectEvent({
         kind: "approval_decided",
@@ -5392,6 +5657,13 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         (e): e is Extract<WorkItemEmittedEvent, { type: "SUPERSEDE_PENDING_GATES" }> =>
           e.type === "SUPERSEDE_PENDING_GATES"
       );
+      const supersedeReason = supersedeEvent?.reason ?? "Superseded by quarantine reset";
+      this.supersedePendingGatesSync(
+        input.workItemId,
+        input.actorId,
+        supersedeReason,
+        nowIso
+      );
       const ctx = nextSnap.context;
 
       return {
@@ -5403,7 +5675,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         nextFixRounds: ctx.fixRoundsUsed,
         nextTurns: ctx.turnsUsed,
         nextCost: ctx.costUsdUsed,
-        supersedeReason: supersedeEvent?.reason ?? "Superseded by quarantine reset",
+        supersedeReason,
       };
     });
 
@@ -5594,6 +5866,14 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         (e): e is Extract<WorkItemEmittedEvent, { type: "SUPERSEDE_PENDING_GATES" }> =>
           e.type === "SUPERSEDE_PENDING_GATES"
       );
+      if (supersedeEvent?.reason) {
+        this.supersedePendingGatesSync(
+          input.workItemId,
+          "system",
+          supersedeEvent.reason,
+          nowIso
+        );
+      }
       const quarantinedEvent = emitted.find(
         (e): e is Extract<WorkItemEmittedEvent, { type: "QUARANTINED" }> =>
           e.type === "QUARANTINED"
