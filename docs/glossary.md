@@ -117,3 +117,4 @@ Transitions are enforced deterministically inside `ProjectCoordinatorDO`.
 | `CYCLE_DETECTED` | `409` | Proposed dependency edge is a self-loop or introduces a cycle | Remove the cyclic `blockedBy` edge before creating subtasks |
 | `BUDGET_EXCEEDED` | `409` | Operation breached configured attempt, turn, fix-round, or USD limits | Stop and escalate to human triage (`quarantined`) |
 | `INVALID_TRANSITION` | `409` | Requested state change is disallowed by the state machine | Fetch `get_task_context` and align with current `status` |
+| `PAYLOAD_TOO_LARGE` | `413` | Uploaded media payload exceeds the 5 MiB limit | Resize or compress the media asset below 5 MiB and retry |

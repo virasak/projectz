@@ -42,7 +42,12 @@ import { DomainError, parseDomainError } from "../lib/errors";
 import { logError } from "../lib/logger";
 import { buildWorkItemPermalink } from "../lib/urls";
 import { handleMcpRequest } from "../mcp/server";
-import { getArtifactObject, getPublicMediaObject } from "../services/artifacts";
+import {
+  MAX_MEDIA_BYTES,
+  getArtifactObject,
+  getPublicMediaObject,
+  readStreamWithByteLimit,
+} from "../services/artifacts";
 import {
   ackRoleMessage,
   buildBootReport,
@@ -135,6 +140,16 @@ async function parseOptionalJsonBody<T>(
     throw new DomainError("BAD_REQUEST", "Request body must be valid JSON");
   }
   return schema.parse(raw);
+}
+
+const MULTIPART_OVERHEAD_BYTES = 256 * 1024;
+
+function parseContentLength(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) ? parsed : Number.MAX_SAFE_INTEGER;
 }
 
 export function createApp(): Hono<AppBindings> {
@@ -1065,6 +1080,7 @@ export function createApp(): Hono<AppBindings> {
     requireScope(actor, "tasks:write");
     const workItemId = c.req.param("id");
     const contentType = c.req.header("Content-Type") ?? "";
+    const contentLength = parseContentLength(c.req.header("Content-Length"));
 
     let label: string;
     let pairGroup: string | null = null;
@@ -1073,12 +1089,15 @@ export function createApp(): Hono<AppBindings> {
     let mediaMimeType: string;
 
     if (contentType.toLowerCase().includes("multipart/form-data")) {
+      if (contentLength !== null && contentLength > MAX_MEDIA_BYTES + MULTIPART_OVERHEAD_BYTES) {
+        throw new DomainError("PAYLOAD_TOO_LARGE", "Media upload exceeds 5 MiB limit");
+      }
       const form = await c.req.raw.formData();
       const fileEntry = form.get("file");
       if (!fileEntry || typeof fileEntry === "string") {
         throw new DomainError("BAD_REQUEST", "Multipart field 'file' is required");
       }
-      const file = fileEntry as File;
+      const file = fileEntry;
       const labelEntry = form.get("label");
       const pairGroupEntry = form.get("pairGroup");
       const pairRoleEntry = form.get("pairRole");
@@ -1094,7 +1113,13 @@ export function createApp(): Hono<AppBindings> {
         typeof pairRoleEntry === "string" && pairRoleEntry.trim().length > 0
           ? z.enum(["before", "after"]).parse(pairRoleEntry.trim())
           : null;
-      bytes = await file.arrayBuffer();
+      if (file.size > MAX_MEDIA_BYTES) {
+        throw new DomainError(
+          "PAYLOAD_TOO_LARGE",
+          `Media payload exceeds 5 MiB limit (${file.size} bytes)`
+        );
+      }
+      bytes = await readStreamWithByteLimit(file.stream(), MAX_MEDIA_BYTES);
       mediaMimeType = file.type || "application/octet-stream";
     } else {
       const labelQuery = c.req.query("label")?.trim();
@@ -1109,7 +1134,13 @@ export function createApp(): Hono<AppBindings> {
         pairRoleQuery && pairRoleQuery.length > 0
           ? z.enum(["before", "after"]).parse(pairRoleQuery)
           : null;
-      bytes = await c.req.raw.arrayBuffer();
+      if (contentLength !== null && contentLength > MAX_MEDIA_BYTES) {
+        throw new DomainError(
+          "PAYLOAD_TOO_LARGE",
+          `Media payload exceeds 5 MiB limit (${contentLength} bytes)`
+        );
+      }
+      bytes = await readStreamWithByteLimit(c.req.raw.body, MAX_MEDIA_BYTES);
       mediaMimeType = contentType || "application/octet-stream";
     }
 
