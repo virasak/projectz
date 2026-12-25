@@ -101,14 +101,145 @@ export interface WorkerRunSummary {
 
 interface ActiveJobState {
   job: WorkerActiveJob;
-  leaseTimer: ReturnType<typeof setInterval> | null;
+  leaseRenewal: LeaseRenewalController | null;
+  leaseLost: boolean;
   handle: SpawnedAgentHandle | null;
   donePromise: Promise<void>;
   resolveDone: () => void;
 }
 
+interface LeaseRenewalController {
+  stop(): void;
+}
+
+interface StartLeaseRenewalOptions {
+  renew: () => Promise<unknown>;
+  ttlSeconds: number;
+  logger: WorkerLogger;
+  failEvent: string;
+  logFields: Record<string, unknown>;
+  onPermanentLoss: (error: ProjectzApiError) => void;
+}
+
 const DEFAULT_COOLDOWN_MS = 15_000;
 const DEFAULT_STOP_GRACE_MS = 15_000;
+const LEASE_RENEW_RETRY_DELAYS_MS = [1_000, 2_000, 4_000] as const;
+const PERMANENT_LEASE_ERROR_STATUSES = new Set([401, 403, 404, 409]);
+
+function computeLeaseRenewIntervalMs(ttlSeconds: number): number {
+  return Math.max(10_000, Math.floor((ttlSeconds * 1_000) / 3));
+}
+
+function isPermanentLeaseError(error: unknown): error is ProjectzApiError {
+  return error instanceof ProjectzApiError && PERMANENT_LEASE_ERROR_STATUSES.has(error.status);
+}
+
+function isTransientLeaseError(error: unknown): boolean {
+  if (error instanceof ProjectzApiError) {
+    return error.status === 429 || error.status >= 500;
+  }
+  return true;
+}
+
+function startLeaseRenewal(options: StartLeaseRenewalOptions): LeaseRenewalController {
+  const intervalMs = computeLeaseRenewIntervalMs(options.ttlSeconds);
+  let stopped = false;
+  let retryAttempt = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearTimer = (): void => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+
+  const stop = (): void => {
+    stopped = true;
+    clearTimer();
+  };
+
+  // Chained setTimeout prevents overlapping renewal requests and preserves exact backoff delays.
+  const schedule = (delayMs: number): void => {
+    clearTimer();
+    if (stopped) {
+      return;
+    }
+    timer = setTimeout(() => {
+      void runAttempt();
+    }, delayMs);
+  };
+
+  const runAttempt = async (): Promise<void> => {
+    timer = null;
+    if (stopped) {
+      return;
+    }
+    try {
+      await options.renew();
+      if (stopped) {
+        return;
+      }
+      retryAttempt = 0;
+      schedule(intervalMs);
+    } catch (error: unknown) {
+      if (stopped) {
+        return;
+      }
+      if (isPermanentLeaseError(error)) {
+        stop();
+        options.logger.warn(options.failEvent, {
+          ...options.logFields,
+          status: error.status,
+          code: error.code,
+          permanent: true,
+          error,
+        });
+        options.onPermanentLoss(error);
+        return;
+      }
+      if (isTransientLeaseError(error)) {
+        if (retryAttempt < LEASE_RENEW_RETRY_DELAYS_MS.length) {
+          const retryDelayMs =
+            LEASE_RENEW_RETRY_DELAYS_MS[retryAttempt] ?? LEASE_RENEW_RETRY_DELAYS_MS[0];
+          retryAttempt += 1;
+          options.logger.warn(options.failEvent, {
+            ...options.logFields,
+            transient: true,
+            attempt: retryAttempt,
+            maxRetries: LEASE_RENEW_RETRY_DELAYS_MS.length,
+            retryDelayMs,
+            error,
+          });
+          schedule(retryDelayMs);
+          return;
+        }
+        options.logger.warn(options.failEvent, {
+          ...options.logFields,
+          transient: true,
+          attempt: retryAttempt,
+          maxRetries: LEASE_RENEW_RETRY_DELAYS_MS.length,
+          retriesExhausted: true,
+          retryDelayMs: intervalMs,
+          error,
+        });
+        retryAttempt = 0;
+        schedule(intervalMs);
+        return;
+      }
+      options.logger.warn(options.failEvent, {
+        ...options.logFields,
+        transient: false,
+        error,
+      });
+      retryAttempt = 0;
+      schedule(intervalMs);
+    }
+  };
+
+  schedule(intervalMs);
+  return { stop };
+}
 
 function buildSortedQueue<T extends { priority: number }>(
   items: readonly T[],
@@ -907,6 +1038,35 @@ export class WorkerClientRunner {
     }
   }
 
+  private attachLeaseRenewal(
+    activeState: ActiveJobState,
+    options: {
+      renew: () => Promise<unknown>;
+      failEvent: string;
+      lostEvent: string;
+      logFields: Record<string, unknown>;
+    }
+  ): void {
+    activeState.leaseRenewal = startLeaseRenewal({
+      renew: options.renew,
+      ttlSeconds: this.config.leaseTtlSeconds,
+      logger: this.logger,
+      failEvent: options.failEvent,
+      logFields: options.logFields,
+      onPermanentLoss: (error) => {
+        activeState.leaseLost = true;
+        this.logger.error(options.lostEvent, {
+          ...options.logFields,
+          status: error.status,
+          code: error.code,
+          terminatingAgent: activeState.handle !== null,
+          error,
+        });
+        activeState.handle?.terminate("SIGTERM");
+      },
+    });
+  }
+
   private launchReviewJob(
     project: ResolvedProject,
     ticket: WorkerReviewTicket,
@@ -933,7 +1093,8 @@ export class WorkerClientRunner {
         focus: ticket.focus,
         reviewedSha: ticket.headSha,
       },
-      leaseTimer: null,
+      leaseRenewal: null,
+      leaseLost: false,
       handle: null,
       donePromise,
       resolveDone,
@@ -942,30 +1103,19 @@ export class WorkerClientRunner {
     if (this.config.claimMode === "client" && reviewLeaseId !== null && this.api.renewReview) {
       const leaseId = reviewLeaseId;
       const renewReview = this.api.renewReview.bind(this.api);
-      const renewIntervalMs = Math.max(10_000, Math.floor(this.config.leaseTtlSeconds * 500));
-      activeState.leaseTimer = setInterval(() => {
-        void renewReview(ticket.workItemId, leaseId, this.config.leaseTtlSeconds).catch(
-          (error: unknown) => {
-            this.logger.warn("worker_review_lease_renew_failed", {
-              clientId: this.config.clientId,
-              workItemId: ticket.workItemId,
-              itemKey: ticket.itemKey,
-              focus: ticket.focus,
-              leaseId,
-              error,
-            });
-            if (
-              error instanceof ProjectzApiError &&
-              (error.status === 409 || error.status === 404 || error.status === 403)
-            ) {
-              if (activeState.leaseTimer !== null) {
-                clearInterval(activeState.leaseTimer);
-                activeState.leaseTimer = null;
-              }
-            }
-          }
-        );
-      }, renewIntervalMs);
+      this.attachLeaseRenewal(activeState, {
+        renew: () => renewReview(ticket.workItemId, leaseId, this.config.leaseTtlSeconds),
+        failEvent: "worker_review_lease_renew_failed",
+        lostEvent: "worker_review_lease_lost",
+        logFields: {
+          clientId: this.config.clientId,
+          runId,
+          workItemId: ticket.workItemId,
+          itemKey: ticket.itemKey,
+          focus: ticket.focus,
+          leaseId,
+        },
+      });
     }
 
     this.activeJobs.set(jobKey, activeState);
@@ -996,6 +1146,9 @@ export class WorkerClientRunner {
     let prepared: PreparedReviewWorktree | null = null;
     try {
       prepared = await this.prepareReviewWorktreeFn(this.config, ticket);
+      if (activeState.leaseLost) {
+        return;
+      }
       const prompt = buildReviewerAgentPrompt({
         skill: this.config.skill,
         skillPath: this.config.skillPath,
@@ -1051,7 +1204,7 @@ export class WorkerClientRunner {
 
       const exit = await handle.completion;
       await this.reportUsageBestEffort(ticket.workItemId, ticket.itemKey, exit.usage, ticket.focus);
-      succeeded = exit.exitCode === 0 && !exit.error;
+      succeeded = !activeState.leaseLost && exit.exitCode === 0 && !exit.error;
 
       const exitFields = {
         clientId: this.config.clientId,
@@ -1079,10 +1232,8 @@ export class WorkerClientRunner {
         error,
       });
     } finally {
-      if (activeState.leaseTimer !== null) {
-        clearInterval(activeState.leaseTimer);
-        activeState.leaseTimer = null;
-      }
+      activeState.leaseRenewal?.stop();
+      activeState.leaseRenewal = null;
 
       if (prepared !== null) {
         try {
@@ -1097,7 +1248,7 @@ export class WorkerClientRunner {
         }
       }
 
-      if (!succeeded && reviewLeaseId !== null) {
+      if (!succeeded && !activeState.leaseLost && reviewLeaseId !== null) {
         await this.releaseReviewBestEffort(ticket.workItemId, reviewLeaseId, "agent_failed");
       }
 
@@ -1188,7 +1339,8 @@ export class WorkerClientRunner {
         pid: null,
         branch,
       },
-      leaseTimer: null,
+      leaseRenewal: null,
+      leaseLost: false,
       handle: null,
       donePromise,
       resolveDone,
@@ -1196,29 +1348,19 @@ export class WorkerClientRunner {
 
     if (this.config.claimMode === "client" && claimResult !== null) {
       const fencingToken = claimResult.fencingToken;
-      const renewIntervalMs = Math.max(10_000, Math.floor(this.config.leaseTtlSeconds * 500));
-      activeState.leaseTimer = setInterval(() => {
-        void this.api
-          .renewLease(ticket.workItemId, fencingToken, this.config.leaseTtlSeconds)
-          .catch((error: unknown) => {
-            this.logger.warn("worker_lease_renew_failed", {
-              clientId: this.config.clientId,
-              workItemId: ticket.workItemId,
-              itemKey: ticket.itemKey,
-              fencingToken,
-              error,
-            });
-            if (
-              error instanceof ProjectzApiError &&
-              (error.status === 409 || error.status === 404)
-            ) {
-              if (activeState.leaseTimer !== null) {
-                clearInterval(activeState.leaseTimer);
-                activeState.leaseTimer = null;
-              }
-            }
-          });
-      }, renewIntervalMs);
+      this.attachLeaseRenewal(activeState, {
+        renew: () =>
+          this.api.renewLease(ticket.workItemId, fencingToken, this.config.leaseTtlSeconds),
+        failEvent: "worker_lease_renew_failed",
+        lostEvent: "worker_lease_lost",
+        logFields: {
+          clientId: this.config.clientId,
+          runId,
+          workItemId: ticket.workItemId,
+          itemKey: ticket.itemKey,
+          fencingToken,
+        },
+      });
     }
 
     this.activeJobs.set(ticket.workItemId, activeState);
@@ -1249,6 +1391,9 @@ export class WorkerClientRunner {
     try {
       const branch = activeState.job.branch ?? buildDefaultBranchName(ticket);
       const cwd = await this.prepareWorktree(this.config, branch);
+      if (activeState.leaseLost) {
+        return;
+      }
       const prompt = buildWorkerAgentPrompt({
         skill: this.config.skill,
         skillPath: this.config.skillPath,
@@ -1291,7 +1436,7 @@ export class WorkerClientRunner {
 
       const exit = await handle.completion;
       await this.reportUsageBestEffort(ticket.workItemId, ticket.itemKey, exit.usage, null);
-      succeeded = exit.exitCode === 0 && !exit.error;
+      succeeded = !activeState.leaseLost && exit.exitCode === 0 && !exit.error;
 
       const exitFields = {
         clientId: this.config.clientId,
@@ -1316,10 +1461,8 @@ export class WorkerClientRunner {
         error,
       });
     } finally {
-      if (activeState.leaseTimer !== null) {
-        clearInterval(activeState.leaseTimer);
-        activeState.leaseTimer = null;
-      }
+      activeState.leaseRenewal?.stop();
+      activeState.leaseRenewal = null;
 
       this.activeJobs.delete(ticket.workItemId);
       if (succeeded) {

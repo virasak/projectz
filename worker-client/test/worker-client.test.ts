@@ -2503,7 +2503,9 @@ describe("WorkerClientRunner", () => {
               completion,
               terminate(signal) {
                 terminatedSignals.push(signal);
-                resolveExit(options.terminateExit ?? { exitCode: null, signal: signal ?? "SIGTERM" });
+                resolveExit(
+                  options.terminateExit ?? { exitCode: null, signal: signal ?? "SIGTERM" }
+                );
               },
             };
           },
@@ -2526,9 +2528,12 @@ describe("WorkerClientRunner", () => {
         heartbeatTimeoutMs: 180_000,
         role,
         reviewFocus: role === "reviewer" ? "code" : null,
-        readyTickets: role === "builder" ? [makeTicket({ workItemId: "wi_l1", itemKey: "PROJ-L1" })] : [],
+        readyTickets:
+          role === "builder" ? [makeTicket({ workItemId: "wi_l1", itemKey: "PROJ-L1" })] : [],
         reviewTickets:
-          role === "reviewer" ? [makeReviewTicket({ workItemId: "wi_l1", itemKey: "PROJ-L1" })] : [],
+          role === "reviewer"
+            ? [makeReviewTicket({ workItemId: "wi_l1", itemKey: "PROJ-L1" })]
+            : [],
       });
       await vi.advanceTimersByTimeAsync(0);
 
