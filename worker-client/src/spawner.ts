@@ -308,7 +308,7 @@ export function buildPmAgentPrompt(input: BuildPmAgentPromptInput): string {
 
   const claimInstruction = input.preClaimed
     ? `- This item has already been pre-claimed (status moved to "specifying"). Do NOT move it back to "backlog" before editing; start immediately by calling get_task_context with workItemId "${input.ticket.workItemId}".`
-    : `- Claim mode is "${input.claimMode}". Call get_task_context with workItemId "${input.ticket.workItemId}", then call update_work_item with status "specifying" before writing the spec.`;
+    : `- Claim mode is "${input.claimMode}". Call get_task_context with workItemId "${input.ticket.workItemId}", then call update_work_item with status: "specifying" and expectedStatus: "backlog" before writing the spec. If you receive a CONFLICT error, abort immediately without modifying the ticket.`;
 
   lines.push(
     "Instructions:",
@@ -880,6 +880,12 @@ export function buildChildAgentEnv(
   } else if (options.config.role === "pm") {
     delete childEnv.PROJECTZ_BUILDER_TOKEN;
     delete childEnv.PROJECTZ_REVIEWER_TOKEN;
+    if (options.config.runtime === "codex") {
+      const triageToken = parentEnv.PROJECTZ_TRIAGE_TOKEN || options.config.token;
+      if (triageToken) {
+        childEnv.PROJECTZ_TRIAGE_TOKEN = triageToken;
+      }
+    }
     if (options.config.token) {
       childEnv.PROJECTZ_TOKEN = options.config.token;
     } else {

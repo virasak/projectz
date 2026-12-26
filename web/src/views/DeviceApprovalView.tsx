@@ -150,7 +150,23 @@ function formatTimestamp(iso: string): string {
 }
 
 function resolveDefaultRole(enrollment: DeviceEnrollmentSummary): ActorRole {
-  return enrollment.requestedRole === "reviewer" ? "reviewer_agent" : "builder_agent";
+  if (enrollment.requestedRole === "reviewer") {
+    return "reviewer_agent";
+  }
+  if (enrollment.requestedRole === "pm") {
+    return "triage_agent";
+  }
+  return "builder_agent";
+}
+
+function getRequestedRolePillClass(requestedRole: DeviceEnrollmentSummary["requestedRole"]): string {
+  if (requestedRole === "reviewer") {
+    return ROLE_PILL_CLASSES.reviewer_agent;
+  }
+  if (requestedRole === "pm") {
+    return ROLE_PILL_CLASSES.triage_agent;
+  }
+  return ROLE_PILL_CLASSES.builder_agent;
 }
 
 function resolveMatchedProjectId(
@@ -735,9 +751,7 @@ export function DeviceApprovalView(props: DeviceApprovalViewProps) {
                                 <span
                                   class={cx(
                                     PILL_BASE,
-                                    req().requestedRole === "reviewer"
-                                      ? ROLE_PILL_CLASSES.reviewer_agent
-                                      : ROLE_PILL_CLASSES.builder_agent
+                                    getRequestedRolePillClass(req().requestedRole)
                                   )}
                                 >
                                   {req().requestedRole}
@@ -937,9 +951,7 @@ export function DeviceApprovalView(props: DeviceApprovalViewProps) {
                               <span
                                 class={cx(
                                   PILL_BASE,
-                                  enrollment().requestedRole === "reviewer"
-                                    ? ROLE_PILL_CLASSES.reviewer_agent
-                                    : ROLE_PILL_CLASSES.builder_agent
+                                  getRequestedRolePillClass(enrollment().requestedRole)
                                 )}
                               >
                                 {enrollment().requestedRole}

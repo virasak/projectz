@@ -1945,7 +1945,11 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       return;
     }
 
-    const backlogItems = await listBacklogTasks(this.env.DB, { projectId, limit: 100 });
+    const backlogItems = await listBacklogTasks(this.env.DB, {
+      projectId,
+      workItemIds,
+      limit: Math.min(100, workItemIds.length),
+    });
     const targetIds = new Set(workItemIds);
     const matchingTickets = backlogItems
       .filter((item) => targetIds.has(item.id) && item.status === "backlog")
@@ -6160,7 +6164,6 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     });
 
     await this.notifyWorkersReady(txResult.projectId, [input.workItemId], "quarantine_reset");
-    await this.notifyPmWorkersBacklog(txResult.projectId, [input.workItemId], "quarantine_reset");
 
     return {
       status: txResult.status,

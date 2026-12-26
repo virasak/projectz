@@ -37,7 +37,5 @@ ALTER TABLE worker_device_enrollments_new RENAME TO worker_device_enrollments;
 
 CREATE INDEX idx_worker_device_enrollments_status_expires
   ON worker_device_enrollments(status, expires_at);
-CREATE INDEX idx_worker_device_enrollments_user_code
-  ON worker_device_enrollments(user_code);
 CREATE INDEX idx_worker_device_enrollments_public_key_fingerprint
   ON worker_device_enrollments(public_key_fingerprint);

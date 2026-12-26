@@ -3233,6 +3233,60 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
         moveBackStart
       );
       expect(moveBackPush.reason).toBe("work_item_updated");
+
+      // Create >100 higher-priority unblocked backlog items directly in D1 so a newly
+      // created lower-priority backlog item ranks past position 100 and still pushes backlog_ready.
+      const nowIso = new Date().toISOString();
+      const budgetJson = JSON.stringify(project.defaultBudget);
+      const fillerStmts = Array.from({ length: 105 }, (_, idx) =>
+        env.DB.prepare(
+          `INSERT INTO work_items (
+            id, project_id, item_key, type, title, spec_markdown, acceptance_criteria_json,
+            status, priority, labels_json, lane, is_brief, budget_json,
+            created_by, created_at, updated_at
+          ) VALUES (?, ?, ?, 'chore', ?, 'Filler spec', '[]', 'backlog', 0, '[]', 'backend', 0, ?, ?, ?, ?)`
+        ).bind(
+          `filler-backlog-${String(idx).padStart(3, "0")}`,
+          project.id,
+          `${project.key}-F${idx}`,
+          `Filler backlog ${idx}`,
+          budgetJson,
+          humanActor.actor.id,
+          nowIso,
+          nowIso
+        )
+      );
+      await env.DB.batch(fillerStmts);
+
+      const overflowStart = pmWs.messages.length;
+      const overflowRes = await postJson(
+        `/api/v1/projects/${project.id}/work-items`,
+        humanActor.token,
+        {
+          type: "chore",
+          title: "Overflow backlog item past 100",
+          specMarkdown: "Ranked past position 100",
+          acceptanceCriteria: [],
+          status: "backlog",
+          priority: 3,
+          lane: "backend",
+        }
+      );
+      expect(overflowRes.status).toBe(201);
+      const overflowCreated = await parseJsonResponse(
+        overflowRes,
+        z.object({ workItem: z.object({ id: z.string() }) })
+      );
+
+      const overflowPush = await pmWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "backlog_ready" }> =>
+          msg.kind === "backlog_ready" && msg.ticket.workItemId === overflowCreated.workItem.id,
+        "pm backlog_ready for item ranked past 100",
+        3000,
+        overflowStart
+      );
+      expect(overflowPush.reason).toBe("work_item_created");
     } finally {
       for (const s of sockets) {
         await s.closeAndWait(1000, "test_cleanup");

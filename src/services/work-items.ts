@@ -969,34 +969,80 @@ export async function listBacklogTasks(
     type?: WorkItemType;
     label?: string;
     lane?: string;
+    workItemIds?: string[];
   }
 ): Promise<WorkItemRecord[]> {
   await getProjectById(db, options.projectId);
   const effectiveLimit = Math.min(100, Math.max(1, options.limit ?? 20));
 
-  const clauses = [
-    "w.project_id = ?",
-    "w.status = 'backlog'",
-    `NOT EXISTS (
-      SELECT 1 FROM work_item_dependencies d
-      JOIN work_items b ON b.id = d.blocker_id
-      WHERE d.blocked_id = w.id AND b.status != 'done'
-    )`,
-  ];
-  const params: Array<string | number> = [options.projectId];
-
-  if (options.type) {
-    clauses.push("w.type = ?");
-    params.push(options.type);
-  }
-  if (options.lane) {
-    clauses.push("w.lane = ?");
-    params.push(options.lane);
+  if (options.workItemIds !== undefined && options.workItemIds.length === 0) {
+    return [];
   }
 
-  const sql = `SELECT w.* FROM work_items w WHERE ${clauses.join(" AND ")} ORDER BY w.priority ASC, w.created_at ASC`;
-  const result = await db.prepare(sql).bind(...params).all();
-  const items = result.results.map((row) => mapWorkItemRow(row));
+  let items: WorkItemRecord[];
+  if (options.workItemIds !== undefined) {
+    const requestedIds = Array.from(new Set(options.workItemIds));
+    const chunks = chunkIds(requestedIds);
+    const chunkResults = await Promise.all(
+      chunks.map(async (chunk) => {
+        const placeholders = chunk.map(() => "?").join(", ");
+        const clauses = [
+          "w.project_id = ?",
+          "w.status = 'backlog'",
+          `w.id IN (${placeholders})`,
+          `NOT EXISTS (
+            SELECT 1 FROM work_item_dependencies d
+            JOIN work_items b ON b.id = d.blocker_id
+            WHERE d.blocked_id = w.id AND b.status != 'done'
+          )`,
+        ];
+        const params: Array<string | number> = [options.projectId, ...chunk];
+        if (options.type) {
+          clauses.push("w.type = ?");
+          params.push(options.type);
+        }
+        if (options.lane) {
+          clauses.push("w.lane = ?");
+          params.push(options.lane);
+        }
+        const sql = `SELECT w.* FROM work_items w WHERE ${clauses.join(" AND ")} ORDER BY w.priority ASC, w.created_at ASC`;
+        const result = await db.prepare(sql).bind(...params).all();
+        return result.results.map((row) => mapWorkItemRow(row));
+      })
+    );
+    items = chunkResults.flat();
+    if (chunks.length > 1) {
+      items.sort(
+        (a, b) =>
+          a.priority - b.priority ||
+          (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0)
+      );
+    }
+  } else {
+    const clauses = [
+      "w.project_id = ?",
+      "w.status = 'backlog'",
+      `NOT EXISTS (
+        SELECT 1 FROM work_item_dependencies d
+        JOIN work_items b ON b.id = d.blocker_id
+        WHERE d.blocked_id = w.id AND b.status != 'done'
+      )`,
+    ];
+    const params: Array<string | number> = [options.projectId];
+
+    if (options.type) {
+      clauses.push("w.type = ?");
+      params.push(options.type);
+    }
+    if (options.lane) {
+      clauses.push("w.lane = ?");
+      params.push(options.lane);
+    }
+
+    const sql = `SELECT w.* FROM work_items w WHERE ${clauses.join(" AND ")} ORDER BY w.priority ASC, w.created_at ASC`;
+    const result = await db.prepare(sql).bind(...params).all();
+    items = result.results.map((row) => mapWorkItemRow(row));
+  }
 
   const filtered = options.label
     ? items.filter((item) => item.labels.includes(options.label ?? ""))

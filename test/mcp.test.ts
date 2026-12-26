@@ -835,6 +835,23 @@ describe("Remote MCP server (/mcp)", () => {
     );
     expect(metadataUpdate.workItem.priority).toBe(1);
     expect(metadataUpdate.workItem.status).toBe("in_review");
+
+    // Forwarding expectedStatus rejects mismatched status with CONFLICT
+    const conflictRes = await callMcp(
+      "tools/call",
+      {
+        name: "update_work_item",
+        arguments: { workItemId: item.id, priority: 0, expectedStatus: "ready" },
+      },
+      { token: builder.token }
+    );
+    const conflictResult = ToolCallResultSchema.parse(conflictRes.body.result);
+    expect(conflictResult.isError).toBe(true);
+    const conflictPayload = JSON.parse(conflictResult.content[0]?.text ?? "{}") as {
+      error?: { code?: string };
+    };
+    expect(conflictPayload.error?.code).toBe("CONFLICT");
+    expect((await stub.getLeaseSnapshot(item.id))?.status).toBe("in_review");
   });
 
   it("prevents non-human MCP actors from spoofing send_role_message fromRole while preserving human overrides", async () => {

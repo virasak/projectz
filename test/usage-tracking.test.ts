@@ -95,9 +95,19 @@ describe("PROJZ-7 usage tracking, authorization, idempotency, and telemetry", ()
       role: "human",
       scopes: ["tasks:read"],
     });
-    const triage = await seedActor({
-      displayName: "Triage",
+    const triageOk = await seedActor({
+      displayName: "Triage OK",
       role: "triage_agent",
+      scopes: ["tasks:write"],
+    });
+    const triageMissing = await seedActor({
+      displayName: "Triage ReadOnly",
+      role: "triage_agent",
+      scopes: ["tasks:read"],
+    });
+    const systemActor = await seedActor({
+      displayName: "System",
+      role: "system",
       scopes: ["*"],
     });
 
@@ -126,7 +136,9 @@ describe("PROJZ-7 usage tracking, authorization, idempotency, and telemetry", ()
     expect((await postUsage(reviewerMissing.token, "r-reviewer-no")).status).toBe(403);
     expect((await postUsage(humanOk.token, "r-human-ok")).status).toBe(200);
     expect((await postUsage(humanMissing.token, "r-human-no")).status).toBe(403);
-    expect((await postUsage(triage.token, "r-triage-no")).status).toBe(403);
+    expect((await postUsage(triageOk.token, "r-triage-ok")).status).toBe(200);
+    expect((await postUsage(triageMissing.token, "r-triage-no")).status).toBe(403);
+    expect((await postUsage(systemActor.token, "r-system-no")).status).toBe(403);
   });
 
   it("deduplicates by (workItemId, runId) and accepts post-submit/post-verdict usage without fencingToken", async () => {

@@ -899,7 +899,7 @@ export function createApp(): Hono<AppBindings> {
     const actor = c.get("actor");
     if (actor.role === "reviewer_agent") {
       requireScope(actor, "reviews:write");
-    } else if (actor.role === "builder_agent") {
+    } else if (actor.role === "builder_agent" || actor.role === "triage_agent") {
       requireScope(actor, "tasks:write");
     } else if (actor.role === "human") {
       if (!hasScope(actor, "tasks:write") && !hasScope(actor, "reviews:write")) {

@@ -785,7 +785,12 @@ export async function runDeviceAuthSetup(
         tokenData: outcome.data,
       });
       clearPendingDeviceAuth(pendingFilePath);
-      const nextCommand = role === "reviewer" ? "projectz-reviewer" : "projectz-worker";
+      const nextCommand =
+        role === "reviewer"
+          ? "projectz-reviewer"
+          : role === "pm"
+            ? "projectz-pm"
+            : "projectz-worker";
       writeOutput(
         [
           `Approved! Actor: ${outcome.data.actorId} (${outcome.data.role})`,

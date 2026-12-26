@@ -73,7 +73,11 @@ export interface WorkerApiClientLike {
     leaseId: string,
     reason?: string
   ): Promise<ReleaseReviewResponse>;
-  listBacklogTasks?(projectId: string, lane?: string): Promise<WorkerBacklogTicket[]>;
+  listBacklogTasks?(
+    projectId: string,
+    lane?: string,
+    limit?: number
+  ): Promise<WorkerBacklogTicket[]>;
   claimBacklogTask?(workItemId: string): Promise<ClaimBacklogTaskOutcome>;
   releaseBacklogTask?(workItemId: string): Promise<boolean>;
   reportUsage?(workItemId: string, input: UsageReportInput): Promise<UsageReportResponse>;
@@ -323,6 +327,7 @@ export class WorkerClientRunner {
   private pendingQueue: WorkerReadyTicket[] = [];
   private pendingReviewQueue: WorkerReviewTicket[] = [];
   private readonly backlogQueue = new Map<string, WorkerBacklogTicket>();
+  private readonly inFlightBacklogClaims = new Set<string>();
   private readonly activeJobs = new Map<string, ActiveJobState>();
   private readonly cooldownUntil = new Map<string, number>();
 
@@ -406,7 +411,7 @@ export class WorkerClientRunner {
     }
 
     if (this.config.dryRun && this.config.role === "pm" && this.api.listBacklogTasks) {
-      const tickets = await this.api.listBacklogTasks(project.id, this.config.lane);
+      const tickets = await this.api.listBacklogTasks(project.id, this.config.lane, 50);
       const sorted = [...tickets]
         .filter((ticket) => this.config.lane === undefined || ticket.lane === this.config.lane)
         .sort((a, b) => a.priority - b.priority);
@@ -729,6 +734,9 @@ export class WorkerClientRunner {
     if (this.config.lane !== undefined && ticket.lane !== this.config.lane) {
       return false;
     }
+    if (this.inFlightBacklogClaims.has(ticket.workItemId)) {
+      return false;
+    }
     if (this.activeJobs.has(ticket.workItemId)) {
       return false;
     }
@@ -792,6 +800,9 @@ export class WorkerClientRunner {
       return false;
     }
     if (this.config.lane !== undefined && ticket.lane !== this.config.lane) {
+      return false;
+    }
+    if (this.inFlightBacklogClaims.has(ticket.workItemId)) {
       return false;
     }
     if (this.activeJobs.has(ticket.workItemId)) {
@@ -993,6 +1004,7 @@ export class WorkerClientRunner {
           throw new Error("Configured API client does not support claimBacklogTask");
         }
         let outcome: ClaimBacklogTaskOutcome;
+        this.inFlightBacklogClaims.add(ticket.workItemId);
         try {
           outcome = await this.api.claimBacklogTask(ticket.workItemId);
         } catch (error) {
@@ -1002,8 +1014,11 @@ export class WorkerClientRunner {
             itemKey: ticket.itemKey,
             error,
           });
+          await this.releaseBacklogTaskBestEffort(ticket.workItemId);
           this.cooldownUntil.set(ticket.workItemId, Date.now() + this.cooldownMs);
           continue;
+        } finally {
+          this.inFlightBacklogClaims.delete(ticket.workItemId);
         }
 
         if (!outcome.ok) {
@@ -1025,8 +1040,8 @@ export class WorkerClientRunner {
               code: outcome.code,
               message: outcome.message,
             });
-            this.cooldownUntil.set(ticket.workItemId, Date.now() + this.cooldownMs);
           }
+          this.cooldownUntil.set(ticket.workItemId, Date.now() + this.cooldownMs);
           continue;
         }
 
@@ -1085,14 +1100,15 @@ export class WorkerClientRunner {
     this.onceDispatched = true;
   }
 
-  private async releaseBacklogTaskBestEffort(workItemId: string): Promise<void> {
+  private async releaseBacklogTaskBestEffort(workItemId: string): Promise<boolean> {
     if (!this.api.releaseBacklogTask) {
-      return;
+      return false;
     }
     try {
-      await this.api.releaseBacklogTask(workItemId);
+      return await this.api.releaseBacklogTask(workItemId);
     } catch {
       // Ignore errors: the agent may have already moved the item to ready or blocked.
+      return false;
     }
   }
 
@@ -1217,8 +1233,24 @@ export class WorkerClientRunner {
         error,
       });
     } finally {
-      if (!succeeded && preClaimed && this.config.claimMode === "client") {
-        await this.releaseBacklogTaskBestEffort(ticket.workItemId);
+      if (preClaimed && this.config.claimMode === "client") {
+        const released = await this.releaseBacklogTaskBestEffort(ticket.workItemId);
+        if (succeeded && released) {
+          this.logger.warn("pm_agent_exited_without_transition", {
+            clientId: this.config.clientId,
+            runId: activeState.job.runId,
+            workItemId: ticket.workItemId,
+            itemKey: ticket.itemKey,
+          });
+          succeeded = false;
+        } else if (!succeeded && !released) {
+          this.logger.warn("pm_release_backlog_failed", {
+            clientId: this.config.clientId,
+            runId: activeState.job.runId,
+            workItemId: ticket.workItemId,
+            itemKey: ticket.itemKey,
+          });
+        }
       }
 
       this.activeJobs.delete(ticket.workItemId);

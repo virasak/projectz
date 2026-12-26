@@ -279,12 +279,19 @@ export class ProjectzApiClient {
     return tickets;
   }
 
-  async listBacklogTasks(projectId: string, lane?: string): Promise<WorkerBacklogTicket[]> {
+  async listBacklogTasks(
+    projectId: string,
+    lane?: string,
+    limit?: number
+  ): Promise<WorkerBacklogTicket[]> {
     const url = new URL(
       `${this.baseUrl}/api/v1/projects/${encodeURIComponent(projectId)}/backlog-tasks`
     );
     if (lane) {
       url.searchParams.set("lane", lane);
+    }
+    if (limit !== undefined) {
+      url.searchParams.set("limit", String(limit));
     }
 
     const response = await this.fetchImpl(url.toString(), {
