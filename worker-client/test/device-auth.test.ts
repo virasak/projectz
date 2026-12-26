@@ -1,9 +1,18 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { decodeBase64Url } from "../../src/domain/device-auth";
 import { parseWorkerSetupArgs } from "../src/config";
 import {
@@ -12,9 +21,11 @@ import {
   generateDeviceKeyPair,
   loadOrCreateDeviceKey,
   loadPendingDeviceAuth,
+  pollDeviceAuthToken,
   runDeviceAuthSetup,
   saveApprovedCredentials,
   signDeviceMessage,
+  writePrivateFileAtomic,
 } from "../src/device-auth";
 
 const tempDirs: string[] = [];
@@ -50,6 +61,7 @@ function sendJson(res: http.ServerResponse, status: number, payload: unknown): v
 }
 
 afterEach(async () => {
+  vi.useRealTimers();
   while (servers.length > 0) {
     const server = servers.pop();
     if (server) {
@@ -482,5 +494,379 @@ describe("device-auth", () => {
     ).toThrow(/already belongs to https:\/\/old\.example\.com.*--slug/);
 
     expect(readFileSync(tokensFile, "utf8")).toBe(originalContent);
+  });
+
+  it("tightens existing configDir permissions to 0700 without changing parent directory", () => {
+    const parentDir = createTempDir();
+    const configDir = path.join(parentDir, "config");
+    mkdirSync(configDir, { mode: 0o755 });
+    if (process.platform !== "win32") {
+      chmodSync(parentDir, 0o755);
+      chmodSync(configDir, 0o755);
+      expect(statSync(parentDir).mode & 0o777).toBe(0o755);
+      expect(statSync(configDir).mode & 0o777).toBe(0o755);
+    }
+
+    const filePath = path.join(configDir, "secret.json");
+    writePrivateFileAtomic(filePath, '{"ok":true}\n');
+
+    expect(readFileSync(filePath, "utf8")).toBe('{"ok":true}\n');
+    if (process.platform !== "win32") {
+      expect(statSync(parentDir).mode & 0o777).toBe(0o755);
+      expect(statSync(configDir).mode & 0o777).toBe(0o700);
+      expect(statSync(filePath).mode & 0o777).toBe(0o600);
+    }
+  });
+
+  it("retries transient network error, HTTP 503 HTML, and HTTP 429 JSON responses until approved", async () => {
+    const configDir = createTempDir();
+    const serverUrl = "https://cp.example.com";
+    const keyPair = await generateDeviceKeyPair();
+    const html503 = "<html><body>\n  503 Service Unavailable\n</body></html>";
+
+    const directNetworkRetry = await pollDeviceAuthToken({
+      serverUrl,
+      keyPair,
+      deviceCode: "devcode_retry_1234567890abcdef",
+      fetchImpl: async () => {
+        throw new TypeError("fetch failed\nECONNRESET");
+      },
+    });
+    expect(directNetworkRetry).toEqual({
+      status: "retry",
+      message: "fetch failed ECONNRESET",
+    });
+
+    const directHtml503Retry = await pollDeviceAuthToken({
+      serverUrl,
+      keyPair,
+      deviceCode: "devcode_retry_1234567890abcdef",
+      fetchImpl: async () =>
+        new Response(html503, { status: 503, headers: { "Content-Type": "text/html" } }),
+    });
+    expect(directHtml503Retry).toEqual({
+      status: "retry",
+      message: "HTTP 503: <html><body> 503 Service Unavailable </body></html>",
+    });
+
+    const directBare503Retry = await pollDeviceAuthToken({
+      serverUrl,
+      keyPair,
+      deviceCode: "devcode_retry_1234567890abcdef",
+      fetchImpl: async () => new Response("", { status: 503 }),
+    });
+    expect(directBare503Retry).toEqual({
+      status: "retry",
+      message: "HTTP 503",
+    });
+
+    const directLong502Retry = await pollDeviceAuthToken({
+      serverUrl,
+      keyPair,
+      deviceCode: "devcode_retry_1234567890abcdef",
+      fetchImpl: async () => new Response(`<html>${"x".repeat(400)}</html>`, { status: 502 }),
+    });
+    expect(directLong502Retry.status).toBe("retry");
+    if (directLong502Retry.status === "retry") {
+      expect(directLong502Retry.message.startsWith("HTTP 502: ")).toBe(true);
+      expect(directLong502Retry.message.length).toBeLessThanOrEqual(160);
+    }
+
+    const direct429Retry = await pollDeviceAuthToken({
+      serverUrl,
+      keyPair,
+      deviceCode: "devcode_retry_1234567890abcdef",
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({ error: { code: "RATE_LIMITED", message: "Too many requests" } }),
+          { status: 429, headers: { "Content-Type": "application/json" } }
+        ),
+    });
+    expect(direct429Retry).toEqual({
+      status: "retry",
+      message: "HTTP 429: Too many requests",
+    });
+
+    let pollCount = 0;
+    const outputChunks: string[] = [];
+    const sleeps: number[] = [];
+
+    const result = await runDeviceAuthSetup({
+      configDir,
+      serverUrl,
+      slug: "transient",
+      hostname: "devbox",
+      noQr: true,
+      writeOutput: (chunk) => outputChunks.push(chunk),
+      sleepFn: async (ms) => {
+        sleeps.push(ms);
+      },
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/device-auth/start")) {
+          return new Response(
+            JSON.stringify({
+              deviceCode: "devcode_transient_1234567890ab",
+              userCode: "TRNS-2345",
+              verificationUri: "https://cp.example.com/device",
+              verificationUriComplete: "https://cp.example.com/device?code=TRNS-2345",
+              expiresIn: 600,
+              expiresAt: new Date(Date.now() + 600_000).toISOString(),
+              interval: 5,
+              publicKeyFingerprint: keyPair.publicKeyFingerprint,
+            }),
+            { status: 201, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        pollCount += 1;
+        if (pollCount === 1) {
+          throw new TypeError("socket hang up");
+        }
+        if (pollCount === 2) {
+          return new Response(html503, { status: 503, headers: { "Content-Type": "text/html" } });
+        }
+        if (pollCount === 3) {
+          return new Response(
+            JSON.stringify({ error: { code: "RATE_LIMITED", message: "Slow down please" } }),
+            { status: 429, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            status: "approved",
+            token: "pz_recovered_token",
+            actorId: "transient-builder",
+            displayName: "Transient Builder",
+            role: "builder_agent",
+            scopes: ["tasks:read"],
+            tokenPrefix: "pz_recov",
+            projectId: null,
+            projectKey: null,
+            publicKeyFingerprint: "SHA256:fp",
+            serverUrl,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      },
+    });
+
+    expect(result.status).toBe("approved");
+    expect(sleeps).toEqual([5000, 5000, 10_000, 20_000]);
+    const output = outputChunks.join("");
+    expect(output).toContain("Transient poll error (socket hang up); retrying in 5s...");
+    expect(output).toContain("HTTP 503");
+    expect(output).toContain("retrying in 10s...");
+    expect(output).toContain("HTTP 429: Slow down please");
+    expect(output).toContain("retrying in 20s...");
+    expect(existsSync(path.join(configDir, DEFAULT_PENDING_AUTH_FILENAME))).toBe(false);
+  });
+
+  it("caps transient backoff at 30s, clamps sleep to expiresAt, clears pending file on expiry, and resets backoff on pending/slow_down", async () => {
+    vi.useFakeTimers();
+    const baseTime = new Date("2026-01-01T00:00:00.000Z");
+    vi.setSystemTime(baseTime);
+
+    const serverUrl = "https://cp.example.com";
+
+    const expiryConfigDir = createTempDir();
+    const expirySleeps: number[] = [];
+    const expiresAt = new Date(baseTime.getTime() + 125_000).toISOString();
+
+    await expect(
+      runDeviceAuthSetup({
+        configDir: expiryConfigDir,
+        serverUrl,
+        slug: "backoff-expiry",
+        hostname: "devbox",
+        noQr: true,
+        writeOutput: () => {},
+        sleepFn: async (ms) => {
+          expirySleeps.push(ms);
+          vi.advanceTimersByTime(ms);
+        },
+        fetchImpl: async (input) => {
+          const url = String(input);
+          if (url.endsWith("/api/v1/device-auth/start")) {
+            return new Response(
+              JSON.stringify({
+                deviceCode: "devcode_backoff_1234567890abcd",
+                userCode: "BACK-2345",
+                verificationUri: "https://cp.example.com/device",
+                verificationUriComplete: "https://cp.example.com/device?code=BACK-2345",
+                expiresIn: 125,
+                expiresAt,
+                interval: 5,
+                publicKeyFingerprint: "SHA256:fp",
+              }),
+              { status: 201, headers: { "Content-Type": "application/json" } }
+            );
+          }
+          return new Response("upstream unavailable", { status: 503 });
+        },
+      })
+    ).rejects.toThrow(/expired/i);
+
+    expect(expirySleeps).toEqual([5000, 5000, 10_000, 20_000, 30_000, 30_000, 25_000]);
+    expect(existsSync(path.join(expiryConfigDir, DEFAULT_PENDING_AUTH_FILENAME))).toBe(false);
+
+    vi.setSystemTime(baseTime);
+    const resetConfigDir = createTempDir();
+    const resetSleeps: number[] = [];
+    const responses: Array<() => Response> = [
+      () => new Response("err1", { status: 503 }),
+      () => new Response("err2", { status: 503 }),
+      () =>
+        new Response(
+          JSON.stringify({ error: { code: "AUTHORIZATION_PENDING", message: "waiting" } }),
+          { status: 400, headers: { "Content-Type": "application/json" } }
+        ),
+      () => new Response("err3", { status: 502 }),
+      () =>
+        new Response(
+          JSON.stringify({ error: { code: "SLOW_DOWN", message: "slow down" } }),
+          { status: 400, headers: { "Content-Type": "application/json" } }
+        ),
+      () => new Response("err4", { status: 502 }),
+      () => new Response("err5", { status: 502 }),
+      () =>
+        new Response(
+          JSON.stringify({ error: { code: "SLOW_DOWN", message: "slow down" } }),
+          { status: 400, headers: { "Content-Type": "application/json" } }
+        ),
+      () =>
+        new Response(
+          JSON.stringify({
+            status: "approved",
+            token: "pz_reset_token",
+            actorId: "reset-builder",
+            displayName: "Reset Builder",
+            role: "builder_agent",
+            scopes: ["tasks:read"],
+            tokenPrefix: "pz_reset",
+            projectId: null,
+            projectKey: null,
+            publicKeyFingerprint: "SHA256:fp",
+            serverUrl,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        ),
+    ];
+    let idx = 0;
+
+    const resetResult = await runDeviceAuthSetup({
+      configDir: resetConfigDir,
+      serverUrl,
+      slug: "backoff-reset",
+      hostname: "devbox",
+      noQr: true,
+      writeOutput: () => {},
+      sleepFn: async (ms) => {
+        resetSleeps.push(ms);
+        vi.advanceTimersByTime(ms);
+      },
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/device-auth/start")) {
+          return new Response(
+            JSON.stringify({
+              deviceCode: "devcode_reset_1234567890abcdef",
+              userCode: "RSET-2345",
+              verificationUri: "https://cp.example.com/device",
+              verificationUriComplete: "https://cp.example.com/device?code=RSET-2345",
+              expiresIn: 600,
+              expiresAt: new Date(baseTime.getTime() + 600_000).toISOString(),
+              interval: 5,
+              publicKeyFingerprint: "SHA256:fp",
+            }),
+            { status: 201, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        const handler = responses[idx];
+        idx += 1;
+        if (!handler) {
+          throw new Error(`Unexpected poll call ${idx}`);
+        }
+        return handler();
+      },
+    });
+
+    expect(resetResult.status).toBe("approved");
+    expect(resetSleeps).toEqual([5000, 5000, 10_000, 5000, 5000, 10_000, 10_000, 20_000, 15_000]);
+  });
+
+  it("propagates abort errors without retrying or clearing pending session, and fails fast on non-retryable 4xx", async () => {
+    const serverUrl = "https://cp.example.com";
+    const keyPair = await generateDeviceKeyPair();
+
+    const abortConfigDir = createTempDir();
+    const controller = new AbortController();
+    const abortError = new DOMException("The operation was aborted.", "AbortError");
+    let abortPollCalls = 0;
+
+    await expect(
+      runDeviceAuthSetup({
+        configDir: abortConfigDir,
+        serverUrl,
+        slug: "abort-case",
+        hostname: "devbox",
+        noQr: true,
+        signal: controller.signal,
+        writeOutput: () => {},
+        sleepFn: async () => {},
+        fetchImpl: async (input) => {
+          const url = String(input);
+          if (url.endsWith("/api/v1/device-auth/start")) {
+            return new Response(
+              JSON.stringify({
+                deviceCode: "devcode_abort_1234567890abcdef",
+                userCode: "ABRT-2345",
+                verificationUri: "https://cp.example.com/device",
+                verificationUriComplete: "https://cp.example.com/device?code=ABRT-2345",
+                expiresIn: 600,
+                expiresAt: new Date(Date.now() + 600_000).toISOString(),
+                interval: 5,
+                publicKeyFingerprint: keyPair.publicKeyFingerprint,
+              }),
+              { status: 201, headers: { "Content-Type": "application/json" } }
+            );
+          }
+          abortPollCalls += 1;
+          controller.abort();
+          throw abortError;
+        },
+      })
+    ).rejects.toBe(abortError);
+
+    expect(abortPollCalls).toBe(1);
+    expect(existsSync(path.join(abortConfigDir, DEFAULT_PENDING_AUTH_FILENAME))).toBe(true);
+
+    const invalidGrant = await pollDeviceAuthToken({
+      serverUrl,
+      keyPair,
+      deviceCode: "devcode_4xx_1234567890abcdefgh",
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({ error: { code: "INVALID_GRANT", message: "Invalid grant" } }),
+          { status: 400, headers: { "Content-Type": "application/json" } }
+        ),
+    });
+    expect(invalidGrant).toEqual({
+      status: "invalid_grant",
+      code: "INVALID_GRANT",
+      message: "Invalid grant",
+    });
+
+    await expect(
+      pollDeviceAuthToken({
+        serverUrl,
+        keyPair,
+        deviceCode: "devcode_401_1234567890abcdefgh",
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({ error: { code: "UNAUTHORIZED", message: "Bad token" } }),
+            { status: 401, headers: { "Content-Type": "application/json" } }
+          ),
+      })
+    ).rejects.toThrow(/UNAUTHORIZED.*Bad token/);
   });
 });

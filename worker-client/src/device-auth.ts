@@ -35,6 +35,7 @@ export const DEFAULT_PENDING_AUTH_FILENAME = "pending-device-auth.json";
 
 const SLOW_DOWN_INCREMENT_SECONDS = 5;
 const MAX_POLL_INTERVAL_SECONDS = 30;
+const MAX_TRANSIENT_ERROR_LENGTH = 160;
 
 export const DeviceKeyPairSchema = z.object({
   version: z.literal(1),
@@ -73,6 +74,7 @@ export type PollDeviceAuthResult =
   | { status: "approved"; data: DeviceAuthTokenSuccessResponse }
   | { status: "pending"; message: string }
   | { status: "slow_down"; message: string }
+  | { status: "retry"; message: string }
   | {
       status:
         | "denied"
@@ -213,11 +215,16 @@ export function deriveDefaultSlug(params: {
 export function writePrivateFileAtomic(filePath: string, content: string): void {
   const dir = path.dirname(filePath);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") {
+    chmodSync(dir, 0o700);
+  }
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   try {
     writeFileSync(tmpPath, content, { encoding: "utf8", mode: 0o600 });
     renameSync(tmpPath, filePath);
-    chmodSync(filePath, 0o600);
+    if (process.platform !== "win32") {
+      chmodSync(filePath, 0o600);
+    }
   } catch (error) {
     if (existsSync(tmpPath)) {
       try {
@@ -400,6 +407,15 @@ async function parseErrorResponse(response: Response): Promise<{ code: string; m
   };
 }
 
+function formatTransientErrorMessage(raw: string, fallback: string): string {
+  const collapsed = raw.replace(/\s+/g, " ").trim();
+  const text = collapsed.length > 0 ? collapsed : fallback;
+  if (text.length <= MAX_TRANSIENT_ERROR_LENGTH) {
+    return text;
+  }
+  return `${text.slice(0, MAX_TRANSIENT_ERROR_LENGTH - 3).trimEnd()}...`;
+}
+
 export async function requestDeviceAuthStart(
   params: RequestDeviceAuthStartParams
 ): Promise<DeviceAuthStartResponse> {
@@ -463,16 +479,28 @@ export async function pollDeviceAuthToken(
     buildDeviceTokenMessage(params.deviceCode, timestamp)
   );
 
-  const response = await fetchImpl(`${serverUrl}/api/v1/device-auth/token`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      deviceCode: params.deviceCode,
-      timestamp,
-      signature,
-    }),
-    signal: params.signal,
-  });
+  let response: Response;
+  try {
+    response = await fetchImpl(`${serverUrl}/api/v1/device-auth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        deviceCode: params.deviceCode,
+        timestamp,
+        signature,
+      }),
+      signal: params.signal,
+    });
+  } catch (error) {
+    if (params.signal?.aborted) {
+      throw error;
+    }
+    const raw = error instanceof Error ? error.message : String(error);
+    return {
+      status: "retry",
+      message: formatTransientErrorMessage(raw, "Network error"),
+    };
+  }
 
   if (response.ok) {
     const rawJson: unknown = await response.json();
@@ -483,6 +511,17 @@ export async function pollDeviceAuthToken(
       );
     }
     return { status: "approved", data: parsed.data };
+  }
+
+  if (response.status >= 500 || response.status === 429) {
+    const err = await parseErrorResponse(response);
+    const statusLabel = `HTTP ${response.status}`;
+    const detail = formatTransientErrorMessage(err.message, "");
+    const message =
+      detail.length === 0 || detail === statusLabel
+        ? statusLabel
+        : formatTransientErrorMessage(`${statusLabel}: ${detail}`, statusLabel);
+    return { status: "retry", message };
   }
 
   const err = await parseErrorResponse(response);
@@ -685,6 +724,8 @@ export async function runDeviceAuthSetup(
   }
 
   let intervalSeconds = start.interval;
+  let transientRetryCount = 0;
+  let nextSleepSeconds = intervalSeconds;
   const expiresAtMs = Date.parse(start.expiresAt);
   writeOutput("Waiting for approval...\n");
 
@@ -692,12 +733,15 @@ export async function runDeviceAuthSetup(
     if (options.signal?.aborted) {
       throw new Error("Device setup cancelled");
     }
-    if (Number.isFinite(expiresAtMs) && Date.now() >= expiresAtMs) {
+    const remainingMs = Number.isFinite(expiresAtMs)
+      ? expiresAtMs - Date.now()
+      : Number.POSITIVE_INFINITY;
+    if (remainingMs <= 0) {
       clearPendingDeviceAuth(pendingFilePath);
       throw new Error("Device authorization code has expired. Run setup again.");
     }
 
-    await sleepFn(intervalSeconds * 1000, options.signal);
+    await sleepFn(Math.min(nextSleepSeconds * 1000, remainingMs), options.signal);
 
     const outcome = await pollDeviceAuthToken({
       serverUrl,
@@ -708,12 +752,28 @@ export async function runDeviceAuthSetup(
     });
 
     if (outcome.status === "pending") {
+      transientRetryCount = 0;
+      nextSleepSeconds = intervalSeconds;
       continue;
     }
     if (outcome.status === "slow_down") {
+      transientRetryCount = 0;
       intervalSeconds = Math.min(
         MAX_POLL_INTERVAL_SECONDS,
         intervalSeconds + SLOW_DOWN_INCREMENT_SECONDS
+      );
+      nextSleepSeconds = intervalSeconds;
+      continue;
+    }
+    if (outcome.status === "retry") {
+      const retryDelaySeconds = Math.min(
+        MAX_POLL_INTERVAL_SECONDS,
+        intervalSeconds * 2 ** Math.min(transientRetryCount, 6)
+      );
+      transientRetryCount += 1;
+      nextSleepSeconds = retryDelaySeconds;
+      writeOutput(
+        `Transient poll error (${outcome.message}); retrying in ${retryDelaySeconds}s...\n`
       );
       continue;
     }
