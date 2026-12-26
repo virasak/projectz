@@ -16,6 +16,7 @@ import {
   encodeBase64Url,
   normalizeUserCode,
 } from "../src/domain/device-auth";
+import { approveDeviceEnrollment } from "../src/services/device-auth";
 import { applyTestMigrations, parseJsonResponse, seedActor, seedProject } from "./helpers";
 
 const TEXT_ENCODER = new TextEncoder();
@@ -434,5 +435,88 @@ describe("RFC 8628 worker device authorization API", () => {
     );
     expect(afterConflict.enrollment.status).toBe("pending");
     expect(afterConflict.enrollment.approvedActorId).toBeNull();
+  });
+
+  it("defaults requestedRole=pm approval to triage_agent with pm- actorId prefix", async () => {
+    const nowIso = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + 600_000).toISOString();
+    const row: Record<string, unknown> = {
+      id: "enr-pm-1",
+      device_code_hash: "hash-pm-1",
+      user_code: "PMCD1234",
+      status: "pending",
+      public_key_spki: "spki-pm",
+      public_key_fingerprint: "fp-pm-1234567890",
+      device_name: "PM Daemon",
+      hostname: "pm-host-01",
+      requested_role: "pm",
+      requested_project: null,
+      lane: "backend",
+      runtime: "claude",
+      review_focus: null,
+      is_advisory: 0,
+      client_version: "1.0.0",
+      interval_seconds: 5,
+      expires_at: expiresAt,
+      last_polled_at: null,
+      approved_by: null,
+      approved_at: null,
+      approved_actor_id: null,
+      approved_project_id: null,
+      denied_by: null,
+      denied_at: null,
+      decision_note: null,
+      consumed_at: null,
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+
+    const fakeDb = {
+      prepare(sql: string) {
+        let bound: unknown[] = [];
+        return {
+          bind(...args: unknown[]) {
+            bound = args;
+            return this;
+          },
+          async first() {
+            if (sql.includes("FROM worker_device_enrollments")) {
+              return { ...row };
+            }
+            return null;
+          },
+          async run() {
+            if (sql.includes("UPDATE worker_device_enrollments") && sql.includes("status = 'approved'")) {
+              row.status = "approved";
+              row.approved_by = bound[0];
+              row.approved_at = bound[1];
+              row.approved_actor_id = bound[2];
+              row.approved_project_id = bound[3];
+              row.decision_note = bound[4];
+              row.updated_at = bound[5];
+              return { meta: { changes: 1 } };
+            }
+            return { meta: { changes: 1 } };
+          },
+        };
+      },
+    } as unknown as D1Database;
+
+    const result = await approveDeviceEnrollment(
+      fakeDb,
+      "enr-pm-1",
+      {},
+      {
+        id: "admin@example.com",
+        displayName: "Admin",
+        role: "human",
+        scopes: ["*"],
+        authSource: "bearer",
+      }
+    );
+
+    expect(result.actor.role).toBe("triage_agent");
+    expect(result.actor.id).toMatch(/^pm-pm-host-01-/);
+    expect(result.enrollment.requestedRole).toBe("pm");
   });
 });

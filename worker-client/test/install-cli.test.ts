@@ -497,6 +497,18 @@ describe("projectz CLI packaging and GitHub Release installer", () => {
     );
     expect(reviewerVersion.stdout.trim()).toBe("v0.1.0-test.1");
 
+    const pmHelp = await execFileAsync(path.join(binDir, "projectz-pm"), ["--help"], {
+      cwd: outsideCwd,
+      env: baseEnv,
+    });
+    expect(pmHelp.stdout).toContain("projectz-pm");
+
+    const pmVersion = await execFileAsync(path.join(binDir, "projectz-pm"), ["--version"], {
+      cwd: outsideCwd,
+      env: baseEnv,
+    });
+    expect(pmVersion.stdout.trim()).toBe("v0.1.0-test.1");
+
     const onboardHelp = await execFileAsync(path.join(binDir, "projectz-onboard"), ["--help"], {
       cwd: outsideCwd,
       env: baseEnv,
@@ -568,6 +580,12 @@ describe("projectz CLI packaging and GitHub Release installer", () => {
     });
     expect(reviewerV2.stdout.trim()).toBe("v0.1.0-test.2");
 
+    const pmV2 = await execFileAsync(path.join(binDir, "projectz-pm"), ["--version"], {
+      cwd: outsideCwd,
+      env: baseEnv,
+    });
+    expect(pmV2.stdout.trim()).toBe("v0.1.0-test.2");
+
     const onboardV2 = await execFileAsync(path.join(binDir, "projectz-onboard"), ["--version"], {
       cwd: outsideCwd,
       env: baseEnv,
@@ -587,13 +605,14 @@ describe("projectz CLI packaging and GitHub Release installer", () => {
       [INSTALL_SCRIPT, "--uninstall", "--bin-dir", binDir, "--install-dir", installDir],
       { cwd: outsideCwd, env: baseEnv }
     );
-    expect(uninstallRes.stdout).toContain("bin links removed:   3");
+    expect(uninstallRes.stdout).toContain("bin links removed:   4");
     expect(uninstallRes.stdout).toContain("skill links removed: 15");
     expect(uninstallRes.stdout).toContain("install dir removed: yes");
 
     expect(existsSync(installDir)).toBe(false);
     expect(existsSync(path.join(binDir, "projectz-worker"))).toBe(false);
     expect(existsSync(path.join(binDir, "projectz-reviewer"))).toBe(false);
+    expect(existsSync(path.join(binDir, "projectz-pm"))).toBe(false);
     expect(existsSync(path.join(binDir, "projectz-onboard"))).toBe(false);
     expect(existsSync(unrelatedBin)).toBe(true);
     expect(existsSync(unrelatedSkillLink)).toBe(true);

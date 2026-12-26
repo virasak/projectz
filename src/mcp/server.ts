@@ -465,6 +465,8 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
           labels: args.labels,
           isBrief: args.isBrief,
           status: args.status,
+          expectedStatus: args.expectedStatus,
+          leaseTtlSeconds: args.leaseTtlSeconds,
         });
         return {
           workItem: toWorkItemSummary(updated, env),

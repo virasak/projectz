@@ -85,6 +85,7 @@ import {
   type WorkerLogsAppendedEvent,
   type WorkerLogsResponse,
   type WorkerLogStream,
+  type WorkerBacklogTicket,
   type WorkerReadyTicket,
   type WorkerReviewTicket,
   type WorkerServerToClientMessage,
@@ -97,9 +98,15 @@ import {
   putImmutableJsonArtifact,
   putImmutableJsonStringArtifact,
 } from "../services/artifacts";
-import { listCandidateReviewItems, listReadyTasks, mapWorkItemRow } from "../services/work-items";
+import {
+  listBacklogTasks,
+  listCandidateReviewItems,
+  listReadyTasks,
+  mapWorkItemRow,
+} from "../services/work-items";
 
 const ALARM_COALESCE_WINDOW_MS = 5_000;
+const DEFAULT_SPECIFYING_LEASE_TTL_SECONDS = 900;
 const WORKER_LOG_PRUNE_EVERY = 50;
 const RETENTION_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 const DISCONNECTED_WORKER_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -382,6 +389,20 @@ function toWorkerReadyTicket(item: WorkItemRecord): WorkerReadyTicket {
   };
 }
 
+function toWorkerBacklogTicket(item: WorkItemRecord): WorkerBacklogTicket {
+  return {
+    workItemId: item.id,
+    itemKey: item.itemKey,
+    title: item.title,
+    type: item.type,
+    status: "backlog",
+    priority: Math.trunc(item.priority),
+    lane: item.lane,
+    targetRepoId: item.targetRepoId,
+    labels: item.labels,
+  };
+}
+
 function compareIsoDesc(a: string | null, b: string | null): number {
   const left = a ?? "";
   const right = b ?? "";
@@ -453,6 +474,8 @@ export interface UpdateWorkItemInput {
   labels?: string[];
   isBrief?: boolean;
   status?: WorkItemStatus;
+  expectedStatus?: WorkItemStatus;
+  leaseTtlSeconds?: number;
 }
 
 export interface PauseForExternalInput {
@@ -1151,6 +1174,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       row.snapshot_json && row.snapshot_json.length > 0
         ? reconcilePersistedSnapshot(row.snapshot_json, {
             leaseExpiresAt: row.lease_expires_at,
+            activeLeaseActorId: row.active_lease_actor_id,
             externalWait,
             lastBlockedReviewSha: row.last_blocked_review_sha ?? null,
           })
@@ -1486,7 +1510,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     const run = this.alarmQueue.then(async () => {
       const leaseRow = this.ctx.storage.sql
         .exec(
-          "SELECT MIN(lease_expires_at) AS next_expiry FROM work_item_state WHERE lease_expires_at IS NOT NULL AND status IN ('leased', 'in_progress')"
+          "SELECT MIN(lease_expires_at) AS next_expiry FROM work_item_state WHERE lease_expires_at IS NOT NULL AND status IN ('leased', 'in_progress', 'specifying')"
         )
         .one();
       const parsedLease = MinExpiryRowSchema.parse(leaseRow);
@@ -1911,6 +1935,55 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     }
   }
 
+  private async notifyPmWorkersBacklog(
+    projectId: string,
+    workItemIds: string[],
+    reason: string
+  ): Promise<void> {
+    if (workItemIds.length === 0) {
+      return;
+    }
+    const pmSockets = this.getEligibleWorkerSockets("pm");
+    if (pmSockets.length === 0) {
+      return;
+    }
+
+    const backlogItems = await listBacklogTasks(this.env.DB, {
+      projectId,
+      workItemIds,
+      limit: Math.min(100, workItemIds.length),
+    });
+    const targetIds = new Set(workItemIds);
+    const matchingTickets = backlogItems
+      .filter((item) => targetIds.has(item.id) && item.status === "backlog")
+      .map(toWorkerBacklogTicket);
+
+    if (matchingTickets.length === 0) {
+      return;
+    }
+
+    const timestamp = new Date().toISOString();
+    for (const { socket, attachment } of pmSockets) {
+      for (const ticket of matchingTickets) {
+        if (attachment.lane !== null && attachment.lane !== ticket.lane) {
+          continue;
+        }
+        const message: WorkerServerToClientMessage = {
+          kind: "backlog_ready",
+          projectId,
+          ticket,
+          reason,
+          timestamp,
+        };
+        try {
+          socket.send(JSON.stringify(message));
+        } catch {
+          // Closed or broken socket will be cleaned up by runtime.
+        }
+      }
+    }
+  }
+
   private async notifyReviewersReady(
     projectId: string,
     workItemIds: string[],
@@ -2120,6 +2193,30 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           reviewFocus,
           readyTickets: [],
           reviewTickets,
+          backlogTickets: [],
+        };
+      } else if (role === "pm") {
+        const backlogItems = await listBacklogTasks(this.env.DB, {
+          projectId,
+          lane: lane ?? undefined,
+          limit: 50,
+        });
+        const backlogTickets = backlogItems
+          .filter((item) => item.status === "backlog")
+          .map(toWorkerBacklogTicket);
+        registeredMsg = {
+          kind: "worker_registered",
+          projectId,
+          clientId,
+          actorId,
+          serverTime: nowIso,
+          heartbeatIntervalMs: WORKER_HEARTBEAT_INTERVAL_MS,
+          heartbeatTimeoutMs: WORKER_HEARTBEAT_TIMEOUT_MS,
+          role: "pm",
+          reviewFocus: null,
+          readyTickets: [],
+          reviewTickets: [],
+          backlogTickets,
         };
       } else {
         const readyItems = await listReadyTasks(this.env.DB, {
@@ -2142,6 +2239,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           reviewFocus: null,
           readyTickets,
           reviewTickets: [],
+          backlogTickets: [],
         };
       }
       server.send(JSON.stringify(registeredMsg));
@@ -2512,6 +2610,25 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           kind: "review_snapshot",
           projectId: attachment.projectId,
           reviewTickets,
+          timestamp: nowIso,
+        };
+        ws.send(JSON.stringify(snapshotMsg));
+        return;
+      }
+
+      if (attachment.role === "pm") {
+        const backlogItems = await listBacklogTasks(this.env.DB, {
+          projectId: attachment.projectId,
+          lane: attachment.lane ?? undefined,
+          limit: 50,
+        });
+        const backlogTickets = backlogItems
+          .filter((item) => item.status === "backlog")
+          .map(toWorkerBacklogTicket);
+        const snapshotMsg: WorkerServerToClientMessage = {
+          kind: "backlog_snapshot",
+          projectId: attachment.projectId,
+          backlogTickets,
           timestamp: nowIso,
         };
         ws.send(JSON.stringify(snapshotMsg));
@@ -3537,6 +3654,8 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         timestamp: nowIso,
       });
       await this.notifyWorkersReady(input.projectId, [id], "work_item_created");
+    } else if (txResult.status === "backlog") {
+      await this.notifyPmWorkersBacklog(input.projectId, [id], "work_item_created");
     }
 
     return {
@@ -3599,6 +3718,12 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
     const txResult = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
+      if (input.expectedStatus !== undefined && row.status !== input.expectedStatus) {
+        throw new DomainError(
+          "CONFLICT",
+          `Work item '${row.item_key}' is in status '${row.status}', expected '${input.expectedStatus}'`
+        );
+      }
       if (
         row.status === "specifying" &&
         input.status === "ready" &&
@@ -3615,6 +3740,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         input.isBrief !== undefined ? (input.isBrief ? 1 : 0) : (row.is_brief ?? 0);
       let nextStatus = row.status;
       let shouldRescheduleAlarm = false;
+      let specifyingLeaseUpdated = false;
       let supersedeReason: string | null = null;
       let unlockedWorkItemIds: string[] = [];
 
@@ -3635,6 +3761,26 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         });
         nextStatus = getWorkItemStatus(nextSnap);
         shouldRescheduleAlarm = emitted.some((e) => e.type === "RESCHEDULE_ALARM");
+        if (nextStatus === "specifying") {
+          const ttlSeconds = input.leaseTtlSeconds ?? DEFAULT_SPECIFYING_LEASE_TTL_SECONDS;
+          const expiresAtMs = nowMs + ttlSeconds * 1000;
+          this.ctx.storage.sql.exec(
+            `UPDATE work_item_state
+             SET active_lease_actor_id = ?,
+                 lease_expires_at = ?,
+                 updated_at = ?
+             WHERE work_item_id = ?`,
+            input.actorId,
+            expiresAtMs,
+            nowIso,
+            input.workItemId
+          );
+          shouldRescheduleAlarm = true;
+          specifyingLeaseUpdated = true;
+        } else if (row.status === "specifying") {
+          shouldRescheduleAlarm = true;
+          specifyingLeaseUpdated = true;
+        }
         const supersedeEvent = emitted.find(
           (e): e is Extract<WorkItemEmittedEvent, { type: "SUPERSEDE_PENDING_GATES" }> =>
             e.type === "SUPERSEDE_PENDING_GATES"
@@ -3651,6 +3797,37 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         if (nextStatus === "done" && row.status !== "done") {
           unlockedWorkItemIds = this.unlockEligibleDependentsSync(input.workItemId, nowIso);
         }
+      } else if (
+        row.status === "specifying" &&
+        input.status === "specifying" &&
+        input.leaseTtlSeconds !== undefined
+      ) {
+        if (row.active_lease_actor_id && row.active_lease_actor_id !== input.actorId) {
+          throw new DomainError(
+            "CONFLICT",
+            `Work item '${row.item_key}' specifying lease is held by '${row.active_lease_actor_id}'`
+          );
+        }
+        const expiresAtMs = nowMs + input.leaseTtlSeconds * 1000;
+        this.ctx.storage.sql.exec(
+          `UPDATE work_item_state
+           SET priority = ?,
+               lane = ?,
+               is_brief = ?,
+               active_lease_actor_id = ?,
+               lease_expires_at = ?,
+               updated_at = ?
+           WHERE work_item_id = ?`,
+          nextPriority,
+          nextLane,
+          nextIsBrief,
+          input.actorId,
+          expiresAtMs,
+          nowIso,
+          input.workItemId
+        );
+        shouldRescheduleAlarm = true;
+        specifyingLeaseUpdated = true;
       } else {
         this.ctx.storage.sql.exec(
           `UPDATE work_item_state
@@ -3677,6 +3854,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         nextLane,
         nextIsBrief,
         shouldRescheduleAlarm,
+        specifyingLeaseUpdated,
         supersedeReason,
         unlockedWorkItemIds,
         doRow,
@@ -3713,6 +3891,16 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     if (input.labels !== undefined) {
       sets.push("labels_json = ?");
       params.push(JSON.stringify(input.labels));
+    }
+    if (txResult.specifyingLeaseUpdated) {
+      sets.push("active_lease_actor_id = ?");
+      params.push(txResult.doRow.active_lease_actor_id);
+      sets.push("lease_expires_at = ?");
+      params.push(
+        txResult.doRow.lease_expires_at !== null
+          ? new Date(txResult.doRow.lease_expires_at).toISOString()
+          : null
+      );
     }
     params.push(input.workItemId);
 
@@ -3854,6 +4042,12 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       (txResult.nextStatus === "ready" || txResult.nextStatus === "changes_requested")
     ) {
       await this.notifyWorkersReady(txResult.projectId, [input.workItemId], "work_item_updated");
+    } else if (txResult.fromStatus !== txResult.nextStatus && txResult.nextStatus === "backlog") {
+      await this.notifyPmWorkersBacklog(
+        txResult.projectId,
+        [input.workItemId],
+        "work_item_updated"
+      );
     }
 
     if (txResult.fromStatus !== "in_review" && txResult.nextStatus === "in_review") {
@@ -6255,6 +6449,12 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
       if (txResult.targetStatus === "ready" || txResult.targetStatus === "changes_requested") {
         await this.notifyWorkersReady(txResult.projectId, [input.workItemId], "webhook_transition");
+      } else if (txResult.targetStatus === "backlog") {
+        await this.notifyPmWorkersBacklog(
+          txResult.projectId,
+          [input.workItemId],
+          "webhook_transition"
+        );
       } else if (txResult.targetStatus === "in_review") {
         await this.notifyReviewersReady(
           txResult.projectId,
@@ -6315,7 +6515,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     const expiredUpdates = this.ctx.storage.transactionSync(() => {
       const rows = this.ctx.storage.sql
         .exec(
-          "SELECT * FROM work_item_state WHERE lease_expires_at IS NOT NULL AND lease_expires_at <= ? AND status IN ('leased', 'in_progress')",
+          "SELECT * FROM work_item_state WHERE lease_expires_at IS NOT NULL AND lease_expires_at <= ? AND status IN ('leased', 'in_progress', 'specifying')",
           nowMs
         )
         .toArray();
@@ -6389,7 +6589,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
             reason: `Lease expired and attempts_used (${item.nextAttempts}) reached max_attempts`,
             timestamp: nowIso,
           });
-        } else {
+        } else if (item.nextStatus === "ready") {
           this.scheduleReadyWebhook({
             event: "work_item_ready",
             projectId: item.projectId,
@@ -6401,15 +6601,23 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       }
 
       const readyByProject = new Map<string, string[]>();
+      const backlogByProject = new Map<string, string[]>();
       for (const item of expiredUpdates) {
         if (item.nextStatus === "ready") {
           const list = readyByProject.get(item.projectId) ?? [];
           list.push(item.workItemId);
           readyByProject.set(item.projectId, list);
+        } else if (item.nextStatus === "backlog") {
+          const list = backlogByProject.get(item.projectId) ?? [];
+          list.push(item.workItemId);
+          backlogByProject.set(item.projectId, list);
         }
       }
       for (const [projectId, workItemIds] of readyByProject.entries()) {
         await this.notifyWorkersReady(projectId, workItemIds, "lease_expired");
+      }
+      for (const [projectId, workItemIds] of backlogByProject.entries()) {
+        await this.notifyPmWorkersBacklog(projectId, workItemIds, "lease_expired");
       }
     }
 

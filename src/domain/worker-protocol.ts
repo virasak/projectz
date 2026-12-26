@@ -84,7 +84,7 @@ export const WorkerLogsQuerySchema = z.object({
 });
 export type WorkerLogsQuery = z.infer<typeof WorkerLogsQuerySchema>;
 
-export const WorkerClientRoleSchema = z.enum(["builder", "reviewer"]);
+export const WorkerClientRoleSchema = z.enum(["builder", "reviewer", "pm"]);
 export type WorkerClientRole = z.infer<typeof WorkerClientRoleSchema>;
 
 export const WorkerClientStatusSchema = z.enum(["idle", "busy", "draining", "disconnected"]);
@@ -157,6 +157,19 @@ export const WorkerReadyTicketSchema = z.object({
   labels: z.array(z.string()),
 });
 export type WorkerReadyTicket = z.infer<typeof WorkerReadyTicketSchema>;
+
+export const WorkerBacklogTicketSchema = z.object({
+  workItemId: z.string(),
+  itemKey: z.string(),
+  title: z.string(),
+  type: z.enum(["epic", "feature", "bug", "chore", "spike"]),
+  status: z.literal("backlog"),
+  priority: z.number().int(),
+  lane: z.string().nullable(),
+  targetRepoId: z.string().nullable(),
+  labels: z.array(z.string()),
+});
+export type WorkerBacklogTicket = z.infer<typeof WorkerBacklogTicketSchema>;
 
 export const WorkerReviewTicketSchema = z.object({
   workItemId: z.string(),
@@ -284,6 +297,7 @@ export const WorkerServerToClientMessageSchema = z.discriminatedUnion("kind", [
     reviewFocus: z.string().nullable().default(null),
     readyTickets: z.array(WorkerReadyTicketSchema),
     reviewTickets: z.array(WorkerReviewTicketSchema).default([]),
+    backlogTickets: z.array(WorkerBacklogTicketSchema).default([]),
   }),
   z.object({
     kind: z.literal("ticket_ready"),
@@ -309,6 +323,19 @@ export const WorkerServerToClientMessageSchema = z.discriminatedUnion("kind", [
     kind: z.literal("review_snapshot"),
     projectId: z.string(),
     reviewTickets: z.array(WorkerReviewTicketSchema),
+    timestamp: z.string(),
+  }),
+  z.object({
+    kind: z.literal("backlog_ready"),
+    projectId: z.string(),
+    ticket: WorkerBacklogTicketSchema,
+    reason: z.string(),
+    timestamp: z.string(),
+  }),
+  z.object({
+    kind: z.literal("backlog_snapshot"),
+    projectId: z.string(),
+    backlogTickets: z.array(WorkerBacklogTicketSchema),
     timestamp: z.string(),
   }),
   z.object({

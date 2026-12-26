@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createApp } from "../src/api/routes";
 import type { ProjectCoordinatorDO } from "../src/do/ProjectCoordinatorDO";
+import { WorkItemRecordSchema } from "../src/domain/schemas";
 import type { AuthenticatedActor } from "../src/domain/types";
 import {
   ClaimReviewResponseSchema,
@@ -3023,6 +3024,495 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
       for (const s of sockets) {
         await s.closeAndWait(1000, "test_cleanup");
       }
+    }
+  });
+
+  it("supports pm worker backlog tasks, expectedStatus conflicts, and backlog WebSocket events", async () => {
+    const project = await seedProject({ key: "PMROLE" });
+    const pmActor = await seedActor({
+      id: "pm-agent-1",
+      displayName: "PM Agent",
+      role: "triage_agent",
+      scopes: ["tasks:read", "tasks:create", "tasks:write"],
+    });
+    const humanActor = await seedActor({
+      id: "pm-human-1",
+      displayName: "Human",
+      role: "human",
+      scopes: ["*"],
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+
+    const blocker = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Unfinished blocker",
+      specMarkdown: "Blocking item",
+      acceptanceCriteria: ["Done"],
+      status: "ready",
+      lane: "backend",
+      budget: project.defaultBudget,
+      trustBoundaryGlobs: [],
+      createdBy: humanActor.actor.id,
+    });
+
+    const backendBacklog = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Backend backlog item",
+      specMarkdown: "Needs spec",
+      acceptanceCriteria: [],
+      status: "backlog",
+      lane: "backend",
+      budget: project.defaultBudget,
+      trustBoundaryGlobs: [],
+      createdBy: humanActor.actor.id,
+    });
+
+    const frontendBacklog = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Frontend backlog item",
+      specMarkdown: "Needs UI spec",
+      acceptanceCriteria: [],
+      status: "backlog",
+      lane: "frontend",
+      budget: project.defaultBudget,
+      trustBoundaryGlobs: [],
+      createdBy: humanActor.actor.id,
+    });
+
+    const blockedBacklog = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Blocked backlog item",
+      specMarkdown: "Waiting on blocker",
+      acceptanceCriteria: [],
+      status: "backlog",
+      lane: "backend",
+      blockerIds: [blocker.id],
+      budget: project.defaultBudget,
+      trustBoundaryGlobs: [],
+      createdBy: humanActor.actor.id,
+    });
+
+    const allBacklogRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/backlog-tasks`,
+      { headers: { Authorization: `Bearer ${pmActor.token}` } }
+    );
+    expect(allBacklogRes.status).toBe(200);
+    const allBacklog = await parseJsonResponse(
+      allBacklogRes,
+      z.object({ items: z.array(z.object({ id: z.string(), status: z.string() })) })
+    );
+    expect(allBacklog.items.map((item) => item.id).sort()).toEqual(
+      [backendBacklog.id, frontendBacklog.id].sort()
+    );
+    expect(allBacklog.items.some((item) => item.id === blockedBacklog.id)).toBe(false);
+
+    const laneBacklogRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/backlog-tasks?lane=backend`,
+      { headers: { Authorization: `Bearer ${pmActor.token}` } }
+    );
+    expect(laneBacklogRes.status).toBe(200);
+    const laneBacklog = await parseJsonResponse(
+      laneBacklogRes,
+      z.object({ items: z.array(z.object({ id: z.string() })) })
+    );
+    expect(laneBacklog.items.map((item) => item.id)).toEqual([backendBacklog.id]);
+
+    const sockets: TrackedSocket[] = [];
+    try {
+      const pmWs = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=pm-backend-1&name=PMBackend&role=pm&lane=backend&runtime=claude`,
+        { Authorization: `Bearer ${pmActor.token}` },
+        sockets
+      );
+
+      const regMsg = await pmWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "worker_registered" }> =>
+          msg.kind === "worker_registered",
+        "pm worker_registered"
+      );
+      expect(regMsg.role).toBe("pm");
+      expect(regMsg.reviewFocus).toBeNull();
+      expect(regMsg.readyTickets).toEqual([]);
+      expect(regMsg.reviewTickets).toEqual([]);
+      expect(regMsg.backlogTickets.map((t) => t.workItemId)).toEqual([backendBacklog.id]);
+
+      const syncStart = pmWs.messages.length;
+      pmWs.ws.send(JSON.stringify({ kind: "sync_ready" }));
+      const snapshotMsg = await pmWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "backlog_snapshot" }> =>
+          msg.kind === "backlog_snapshot",
+        "pm backlog_snapshot",
+        3000,
+        syncStart
+      );
+      expect(snapshotMsg.backlogTickets.map((t) => t.workItemId)).toEqual([backendBacklog.id]);
+
+      const createBacklogRes = await postJson(
+        `/api/v1/projects/${project.id}/work-items`,
+        humanActor.token,
+        {
+          type: "chore",
+          title: "New live backlog item",
+          specMarkdown: "Initial brief",
+          acceptanceCriteria: [],
+          status: "backlog",
+          lane: "backend",
+        }
+      );
+      expect(createBacklogRes.status).toBe(201);
+      const created = await parseJsonResponse(
+        createBacklogRes,
+        z.object({ workItem: z.object({ id: z.string() }) })
+      );
+
+      const createdPush = await pmWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "backlog_ready" }> =>
+          msg.kind === "backlog_ready" && msg.ticket.workItemId === created.workItem.id,
+        "pm backlog_ready on create"
+      );
+      expect(createdPush.reason).toBe("work_item_created");
+
+      const mismatchPatch = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${backendBacklog.id}`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${pmActor.token}`,
+          },
+          body: JSON.stringify({ status: "specifying", expectedStatus: "ready" }),
+        }
+      );
+      expect(mismatchPatch.status).toBe(409);
+      const mismatchErr = await parseJsonResponse(mismatchPatch, ErrorEnvelopeSchema);
+      expect(mismatchErr.error.code).toBe("CONFLICT");
+
+      const claimPatch = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${backendBacklog.id}`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${pmActor.token}`,
+          },
+          body: JSON.stringify({ status: "specifying", expectedStatus: "backlog" }),
+        }
+      );
+      expect(claimPatch.status).toBe(200);
+
+      const moveBackStart = pmWs.messages.length;
+      const moveBackPatch = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${backendBacklog.id}`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${pmActor.token}`,
+          },
+          body: JSON.stringify({ status: "backlog", expectedStatus: "specifying" }),
+        }
+      );
+      expect(moveBackPatch.status).toBe(200);
+
+      const moveBackPush = await pmWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "backlog_ready" }> =>
+          msg.kind === "backlog_ready" && msg.ticket.workItemId === backendBacklog.id,
+        "pm backlog_ready on move back to backlog",
+        3000,
+        moveBackStart
+      );
+      expect(moveBackPush.reason).toBe("work_item_updated");
+
+      // Create >100 higher-priority unblocked backlog items directly in D1 so a newly
+      // created lower-priority backlog item ranks past position 100 and still pushes backlog_ready.
+      const nowIso = new Date().toISOString();
+      const budgetJson = JSON.stringify(project.defaultBudget);
+      const fillerStmts = Array.from({ length: 105 }, (_, idx) =>
+        env.DB.prepare(
+          `INSERT INTO work_items (
+            id, project_id, item_key, type, title, spec_markdown, acceptance_criteria_json,
+            status, priority, labels_json, lane, is_brief, budget_json,
+            created_by, created_at, updated_at
+          ) VALUES (?, ?, ?, 'chore', ?, 'Filler spec', '[]', 'backlog', 0, '[]', 'backend', 0, ?, ?, ?, ?)`
+        ).bind(
+          `filler-backlog-${String(idx).padStart(3, "0")}`,
+          project.id,
+          `${project.key}-F${idx}`,
+          `Filler backlog ${idx}`,
+          budgetJson,
+          humanActor.actor.id,
+          nowIso,
+          nowIso
+        )
+      );
+      await env.DB.batch(fillerStmts);
+
+      const overflowStart = pmWs.messages.length;
+      const overflowRes = await postJson(
+        `/api/v1/projects/${project.id}/work-items`,
+        humanActor.token,
+        {
+          type: "chore",
+          title: "Overflow backlog item past 100",
+          specMarkdown: "Ranked past position 100",
+          acceptanceCriteria: [],
+          status: "backlog",
+          priority: 3,
+          lane: "backend",
+        }
+      );
+      expect(overflowRes.status).toBe(201);
+      const overflowCreated = await parseJsonResponse(
+        overflowRes,
+        z.object({ workItem: z.object({ id: z.string() }) })
+      );
+
+      const overflowPush = await pmWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "backlog_ready" }> =>
+          msg.kind === "backlog_ready" && msg.ticket.workItemId === overflowCreated.workItem.id,
+        "pm backlog_ready for item ranked past 100",
+        3000,
+        overflowStart
+      );
+      expect(overflowPush.reason).toBe("work_item_created");
+    } finally {
+      for (const s of sockets) {
+        await s.closeAndWait(1000, "test_cleanup");
+      }
+      await stub.listWorkerClients({ projectId: project.id });
+    }
+  });
+
+  it("acquires, renews, clears, and expires specifying leases via DO alarm", async () => {
+    const project = await seedProject({ key: "SPL" });
+    const humanActor = await seedActor({
+      id: "human-spec-lease",
+      displayName: "Human",
+      role: "human",
+      scopes: ["*"],
+    });
+    const pmActor = await seedActor({
+      id: "pm-spec-lease-1",
+      displayName: "PM Agent 1",
+      role: "triage_agent",
+      scopes: ["projects:read", "tasks:read", "tasks:write"],
+    });
+    const otherPmActor = await seedActor({
+      id: "pm-spec-lease-2",
+      displayName: "PM Agent 2",
+      role: "triage_agent",
+      scopes: ["projects:read", "tasks:read", "tasks:write"],
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+
+    const createBacklog = async (title: string, acceptanceCriteria: string[] = []) => {
+      return stub.registerWorkItem({
+        projectId: project.id,
+        projectKey: project.key,
+        type: "feature",
+        title,
+        specMarkdown: "Initial brief spec",
+        acceptanceCriteria,
+        status: "backlog",
+        priority: 2,
+        lane: "backend",
+        budget: { ...project.defaultBudget, maxAttempts: 1 },
+        trustBoundaryGlobs: [],
+        createdBy: humanActor.actor.id,
+      });
+    };
+
+    const itemToClear = await createBacklog("Spec item cleared on ready", ["Works"]);
+    const itemToExpire = await createBacklog("Spec item expires to backlog");
+
+    const sockets: TrackedSocket[] = [];
+    try {
+      const pmWs = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=pm-spec-lease-client&name=PMSpecLease&role=pm&lane=backend&runtime=claude`,
+        { Authorization: `Bearer ${pmActor.token}` },
+        sockets
+      );
+
+      await pmWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "worker_registered" }> =>
+          msg.kind === "worker_registered",
+        "pm worker_registered"
+      );
+
+      // 1. backlog -> specifying sets activeLeaseActorId and leaseExpiresAt
+      const enterRes = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${itemToClear.id}`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${pmActor.token}`,
+          },
+          body: JSON.stringify({
+            status: "specifying",
+            expectedStatus: "backlog",
+            leaseTtlSeconds: 60,
+          }),
+        }
+      );
+      expect(enterRes.status).toBe(200);
+      const entered = (
+        await parseJsonResponse(enterRes, z.object({ workItem: WorkItemRecordSchema }))
+      ).workItem;
+      expect(entered.status).toBe("specifying");
+      expect(entered.activeLeaseActorId).toBe(pmActor.actor.id);
+      expect(entered.leaseExpiresAt).not.toBeNull();
+      const initialExpiryMs = Date.parse(entered.leaseExpiresAt ?? "");
+      expect(Number.isFinite(initialExpiryMs)).toBe(true);
+
+      // 2. Renewing by a different actor fails with 409 CONFLICT
+      const conflictRenewRes = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${itemToClear.id}`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${otherPmActor.token}`,
+          },
+          body: JSON.stringify({
+            status: "specifying",
+            leaseTtlSeconds: 120,
+          }),
+        }
+      );
+      expect(conflictRenewRes.status).toBe(409);
+      const conflictErr = await parseJsonResponse(conflictRenewRes, ErrorEnvelopeSchema);
+      expect(conflictErr.error.code).toBe("CONFLICT");
+
+      // 3. Renewing by the owning actor extends leaseExpiresAt
+      const renewRes = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${itemToClear.id}`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${pmActor.token}`,
+          },
+          body: JSON.stringify({
+            status: "specifying",
+            leaseTtlSeconds: 600,
+          }),
+        }
+      );
+      expect(renewRes.status).toBe(200);
+      const renewed = (
+        await parseJsonResponse(renewRes, z.object({ workItem: WorkItemRecordSchema }))
+      ).workItem;
+      expect(renewed.status).toBe("specifying");
+      expect(renewed.activeLeaseActorId).toBe(pmActor.actor.id);
+      expect(Date.parse(renewed.leaseExpiresAt ?? "")).toBeGreaterThan(initialExpiryMs);
+
+      // 4. Transitioning specifying -> ready clears activeLeaseActorId and leaseExpiresAt
+      const readyRes = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${itemToClear.id}`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${pmActor.token}`,
+          },
+          body: JSON.stringify({
+            status: "ready",
+            expectedStatus: "specifying",
+          }),
+        }
+      );
+      expect(readyRes.status).toBe(200);
+      const readyItem = (
+        await parseJsonResponse(readyRes, z.object({ workItem: WorkItemRecordSchema }))
+      ).workItem;
+      expect(readyItem.status).toBe("ready");
+      expect(readyItem.activeLeaseActorId).toBeNull();
+      expect(readyItem.leaseExpiresAt).toBeNull();
+
+      // 5. Specifying lease expiration via DO alarm transitions back to backlog without incrementing attemptsUsed
+      const expireEnterRes = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${itemToExpire.id}`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${pmActor.token}`,
+          },
+          body: JSON.stringify({
+            status: "specifying",
+            expectedStatus: "backlog",
+            leaseTtlSeconds: 30,
+          }),
+        }
+      );
+      expect(expireEnterRes.status).toBe(200);
+
+      const pastMs = Date.now() - 10_000;
+      const pastIso = new Date(pastMs).toISOString();
+      await env.DB.prepare("UPDATE work_items SET lease_expires_at = ? WHERE id = ?")
+        .bind(pastIso, itemToExpire.id)
+        .run();
+
+      await runInDurableObject(stub, async (instance) => {
+        const doCtx = (instance as unknown as { ctx: DurableObjectState }).ctx;
+        doCtx.storage.sql.exec(
+          "UPDATE work_item_state SET lease_expires_at = ? WHERE work_item_id = ?",
+          pastMs,
+          itemToExpire.id
+        );
+      });
+
+      const alarmMsgStart = pmWs.messages.length;
+      await runInDurableObject(stub, async (instance) => {
+        await instance.alarm();
+      });
+
+      const expiredRow = await env.DB.prepare(
+        "SELECT status, attempts_used, active_lease_actor_id, lease_expires_at FROM work_items WHERE id = ?"
+      )
+        .bind(itemToExpire.id)
+        .first<{
+          status: string;
+          attempts_used: number;
+          active_lease_actor_id: string | null;
+          lease_expires_at: string | null;
+        }>();
+      expect(expiredRow).toEqual({
+        status: "backlog",
+        attempts_used: 0,
+        active_lease_actor_id: null,
+        lease_expires_at: null,
+      });
+
+      const expirePush = await pmWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "backlog_ready" }> =>
+          msg.kind === "backlog_ready" && msg.ticket.workItemId === itemToExpire.id,
+        "pm backlog_ready on specifying lease_expired",
+        3000,
+        alarmMsgStart
+      );
+      expect(expirePush.reason).toBe("lease_expired");
+    } finally {
+      for (const s of sockets) {
+        await s.closeAndWait(1000, "test_cleanup");
+      }
+      await stub.listWorkerClients({ projectId: project.id });
     }
   });
 });

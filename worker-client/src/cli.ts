@@ -111,7 +111,12 @@ export async function runWorkerSetupCli(argv: readonly string[]): Promise<number
   }
 
   if (result.status === "pending") {
-    const cliName = config.role === "reviewer" ? "projectz-reviewer" : "projectz-worker";
+    const cliName =
+      config.role === "pm"
+        ? "projectz-pm"
+        : config.role === "reviewer"
+          ? "projectz-reviewer"
+          : "projectz-worker";
     process.stdout.write(
       `Pending session saved to: ${result.pendingFilePath}\nResume later with: ${cliName} setup --resume\n`
     );
@@ -224,7 +229,12 @@ export async function runWorkerCli(argv: readonly string[]): Promise<number> {
       !parsed.config.token &&
       !parsed.config.devActorId
     ) {
-      const cliName = parsed.config.role === "reviewer" ? "projectz-reviewer" : "projectz-worker";
+      const cliName =
+        parsed.config.role === "pm"
+          ? "projectz-pm"
+          : parsed.config.role === "reviewer"
+            ? "projectz-reviewer"
+            : "projectz-worker";
       process.stderr.write(
         `Hint: authorize this machine with: ${cliName} setup --url ${parsed.config.url}\n`
       );

@@ -89,6 +89,7 @@ import {
   getWorkItemByIdOrKey,
   getWorkItemDetail,
   listActors,
+  listBacklogTasks,
   listProjectRepositories,
   listProjects,
   listReadyTasks,
@@ -580,6 +581,19 @@ export function createApp(): Hono<AppBindings> {
     return c.json({ items });
   });
 
+  app.get("/api/v1/projects/:projectId/backlog-tasks", async (c) => {
+    requireScope(c.get("actor"), "tasks:read");
+    const projectId = c.req.param("projectId");
+    const limitParam = c.req.query("limit");
+    const typeParam = c.req.query("type");
+    const label = c.req.query("label");
+    const lane = c.req.query("lane");
+    const limit = limitParam ? z.coerce.number().int().min(1).max(100).parse(limitParam) : undefined;
+    const type = typeParam ? WorkItemTypeSchema.parse(typeParam) : undefined;
+    const items = await listBacklogTasks(c.env.DB, { projectId, limit, type, label, lane });
+    return c.json({ items });
+  });
+
   app.get("/api/v1/projects/:projectId/search", async (c) => {
     requireScope(c.get("actor"), "tasks:read");
     const projectId = c.req.param("projectId");
@@ -783,6 +797,8 @@ export function createApp(): Hono<AppBindings> {
       labels: input.labels,
       isBrief: input.isBrief,
       status: input.status,
+      expectedStatus: input.expectedStatus,
+      leaseTtlSeconds: input.leaseTtlSeconds,
     });
     return c.json({
       workItem,
@@ -884,7 +900,7 @@ export function createApp(): Hono<AppBindings> {
     const actor = c.get("actor");
     if (actor.role === "reviewer_agent") {
       requireScope(actor, "reviews:write");
-    } else if (actor.role === "builder_agent") {
+    } else if (actor.role === "builder_agent" || actor.role === "triage_agent") {
       requireScope(actor, "tasks:write");
     } else if (actor.role === "human") {
       if (!hasScope(actor, "tasks:write") && !hasScope(actor, "reviews:write")) {
@@ -1255,6 +1271,8 @@ export function createApp(): Hono<AppBindings> {
     requireScope(actor, "tasks:read");
     if (parsedRole.data === "reviewer") {
       requireScope(actor, "reviews:write");
+    } else if (parsedRole.data === "pm") {
+      requireScope(actor, "tasks:write");
     } else {
       requireScope(actor, "tasks:claim");
     }

@@ -4,11 +4,13 @@ import type {
   ReleaseReviewResponse,
   RenewReviewResponse,
   WorkerActiveJob,
+  WorkerBacklogTicket,
   WorkerReadyTicket,
   WorkerReviewTicket,
   WorkerServerToClientMessage,
 } from "../../src/domain/worker-protocol";
 import {
+  type ClaimBacklogTaskOutcome,
   type ClaimReviewOutcome,
   type ClaimTaskOutcome,
   ProjectzApiClient,
@@ -25,6 +27,7 @@ import {
 } from "./logger";
 import {
   buildDefaultBranchName,
+  buildPmAgentPrompt,
   buildReviewerAgentPrompt,
   buildSpawnCommand,
   buildWorkerAgentPrompt,
@@ -70,6 +73,14 @@ export interface WorkerApiClientLike {
     leaseId: string,
     reason?: string
   ): Promise<ReleaseReviewResponse>;
+  listBacklogTasks?(
+    projectId: string,
+    lane?: string,
+    limit?: number
+  ): Promise<WorkerBacklogTicket[]>;
+  claimBacklogTask?(workItemId: string, ttlSeconds?: number): Promise<ClaimBacklogTaskOutcome>;
+  renewBacklogLease?(workItemId: string, ttlSeconds?: number): Promise<void>;
+  releaseBacklogTask?(workItemId: string): Promise<boolean>;
   reportUsage?(workItemId: string, input: UsageReportInput): Promise<UsageReportResponse>;
 }
 
@@ -316,6 +327,8 @@ export class WorkerClientRunner {
 
   private pendingQueue: WorkerReadyTicket[] = [];
   private pendingReviewQueue: WorkerReviewTicket[] = [];
+  private readonly backlogQueue = new Map<string, WorkerBacklogTicket>();
+  private readonly inFlightBacklogClaims = new Set<string>();
   private readonly activeJobs = new Map<string, ActiveJobState>();
   private readonly cooldownUntil = new Map<string, number>();
 
@@ -398,6 +411,21 @@ export class WorkerClientRunner {
       return this.runPromise;
     }
 
+    if (this.config.dryRun && this.config.role === "pm" && this.api.listBacklogTasks) {
+      const tickets = await this.api.listBacklogTasks(project.id, this.config.lane, 50);
+      const sorted = [...tickets]
+        .filter((ticket) => this.config.lane === undefined || ticket.lane === this.config.lane)
+        .sort((a, b) => a.priority - b.priority);
+      for (const ticket of sorted) {
+        if (this.config.once && this.onceDispatched) {
+          break;
+        }
+        this.handleDryRunPmTicket(project, ticket);
+      }
+      this.finishRun();
+      return this.runPromise;
+    }
+
     const wsClient = new WorkerWebSocketClient({
       baseUrl: this.config.url,
       projectId: project.id,
@@ -470,6 +498,7 @@ export class WorkerClientRunner {
     this.draining = true;
     this.pendingQueue = [];
     this.pendingReviewQueue = [];
+    this.backlogQueue.clear();
 
     if (this.fallbackPollTimer !== null) {
       clearInterval(this.fallbackPollTimer);
@@ -595,10 +624,13 @@ export class WorkerClientRunner {
           role: this.config.role,
           readyCount: message.readyTickets.length,
           reviewCount: message.reviewTickets.length,
+          backlogCount: message.backlogTickets.length,
         });
         this.logForwarder.flush();
         if (this.config.role === "reviewer") {
           this.replacePendingReviewQueue(message.reviewTickets);
+        } else if (this.config.role === "pm") {
+          this.replaceBacklogQueue(message.backlogTickets);
         } else {
           this.replacePendingQueue(message.readyTickets);
         }
@@ -644,6 +676,24 @@ export class WorkerClientRunner {
         break;
       }
 
+      case "backlog_snapshot": {
+        if (this.config.role === "pm") {
+          this.replaceBacklogQueue(message.backlogTickets);
+          void this.drainQueue().then(() => {
+            this.maybeStopForOnce();
+          });
+        }
+        break;
+      }
+
+      case "backlog_ready": {
+        if (this.config.role === "pm") {
+          this.enqueueBacklogTicket(message.ticket);
+          void this.drainQueue();
+        }
+        break;
+      }
+
       case "pong": {
         break;
       }
@@ -683,6 +733,9 @@ export class WorkerClientRunner {
 
   private isTicketEligible(ticket: WorkerReadyTicket, nowMs: number): boolean {
     if (this.config.lane !== undefined && ticket.lane !== this.config.lane) {
+      return false;
+    }
+    if (this.inFlightBacklogClaims.has(ticket.workItemId)) {
       return false;
     }
     if (this.activeJobs.has(ticket.workItemId)) {
@@ -743,12 +796,65 @@ export class WorkerClientRunner {
     enqueueIntoQueue(this.pendingReviewQueue, ticket, (entry) => this.reviewKey(entry));
   }
 
+  private isBacklogTicketEligible(ticket: WorkerBacklogTicket, nowMs: number): boolean {
+    if (ticket.status !== "backlog") {
+      return false;
+    }
+    if (this.config.lane !== undefined && ticket.lane !== this.config.lane) {
+      return false;
+    }
+    if (this.inFlightBacklogClaims.has(ticket.workItemId)) {
+      return false;
+    }
+    if (this.activeJobs.has(ticket.workItemId)) {
+      return false;
+    }
+    return !this.isOnCooldown(ticket.workItemId, nowMs);
+  }
+
+  private replaceBacklogQueue(tickets: WorkerBacklogTicket[]): void {
+    if (this.draining) {
+      return;
+    }
+    const nowMs = Date.now();
+    this.backlogQueue.clear();
+    for (const ticket of tickets) {
+      if (this.isBacklogTicketEligible(ticket, nowMs)) {
+        this.backlogQueue.set(ticket.workItemId, ticket);
+      }
+    }
+  }
+
+  private enqueueBacklogTicket(ticket: WorkerBacklogTicket): void {
+    if (this.draining || !this.isBacklogTicketEligible(ticket, Date.now())) {
+      return;
+    }
+    this.backlogQueue.set(ticket.workItemId, ticket);
+  }
+
+  private shiftNextBacklogTicket(): WorkerBacklogTicket | undefined {
+    let best: WorkerBacklogTicket | undefined;
+    for (const ticket of this.backlogQueue.values()) {
+      if (!best || ticket.priority < best.priority) {
+        best = ticket;
+      }
+    }
+    if (best) {
+      this.backlogQueue.delete(best.workItemId);
+    }
+    return best;
+  }
+
   private maybeStopForOnce(): void {
     if (!this.config.once || this.draining) {
       return;
     }
     const pendingCount =
-      this.config.role === "reviewer" ? this.pendingReviewQueue.length : this.pendingQueue.length;
+      this.config.role === "pm"
+        ? this.backlogQueue.size
+        : this.config.role === "reviewer"
+          ? this.pendingReviewQueue.length
+          : this.pendingQueue.length;
     if (this.activeJobs.size === 0 && (this.onceDispatched || pendingCount === 0)) {
       void this.stop("once_completed");
     }
@@ -783,6 +889,11 @@ export class WorkerClientRunner {
 
     if (this.config.role === "reviewer") {
       await this.runReviewerDrainLoop(project, concurrencyLimit);
+      return;
+    }
+
+    if (this.config.role === "pm") {
+      await this.runPmDrainLoop(project, concurrencyLimit);
       return;
     }
 
@@ -861,6 +972,342 @@ export class WorkerClientRunner {
       }
 
       this.launchJob(project, ticket, claimResult);
+    }
+  }
+
+  private async runPmDrainLoop(project: ResolvedProject, concurrencyLimit: number): Promise<void> {
+    while (
+      !this.draining &&
+      this.activeJobs.size < concurrencyLimit &&
+      this.backlogQueue.size > 0
+    ) {
+      if (this.config.once && this.onceDispatched) {
+        break;
+      }
+
+      const ticket = this.shiftNextBacklogTicket();
+      if (!ticket) {
+        break;
+      }
+
+      if (!this.isBacklogTicketEligible(ticket, Date.now())) {
+        continue;
+      }
+
+      if (this.config.dryRun) {
+        this.handleDryRunPmTicket(project, ticket);
+        continue;
+      }
+
+      let preClaimed = false;
+      if (this.config.claimMode === "client") {
+        if (!this.api.claimBacklogTask) {
+          throw new Error("Configured API client does not support claimBacklogTask");
+        }
+        let outcome: ClaimBacklogTaskOutcome;
+        this.inFlightBacklogClaims.add(ticket.workItemId);
+        try {
+          outcome = await this.api.claimBacklogTask(ticket.workItemId, this.config.leaseTtlSeconds);
+        } catch (error) {
+          this.logger.error("worker_pm_claim_error", {
+            clientId: this.config.clientId,
+            workItemId: ticket.workItemId,
+            itemKey: ticket.itemKey,
+            error,
+          });
+          await this.releaseBacklogTaskBestEffort(ticket.workItemId);
+          this.cooldownUntil.set(ticket.workItemId, Date.now() + this.cooldownMs);
+          continue;
+        } finally {
+          this.inFlightBacklogClaims.delete(ticket.workItemId);
+        }
+
+        if (!outcome.ok) {
+          if (outcome.conflict) {
+            this.logger.info("worker_pm_claim_conflict", {
+              clientId: this.config.clientId,
+              workItemId: ticket.workItemId,
+              itemKey: ticket.itemKey,
+              status: outcome.status,
+              code: outcome.code,
+              message: outcome.message,
+            });
+          } else {
+            this.logger.warn("worker_pm_claim_failed", {
+              clientId: this.config.clientId,
+              workItemId: ticket.workItemId,
+              itemKey: ticket.itemKey,
+              status: outcome.status,
+              code: outcome.code,
+              message: outcome.message,
+            });
+          }
+          this.cooldownUntil.set(ticket.workItemId, Date.now() + this.cooldownMs);
+          continue;
+        }
+
+        preClaimed = true;
+      }
+
+      if (this.draining) {
+        if (preClaimed) {
+          await this.releaseBacklogTaskBestEffort(ticket.workItemId);
+        }
+        break;
+      }
+
+      this.launchPmJob(project, ticket, preClaimed);
+    }
+  }
+
+  private handleDryRunPmTicket(project: ResolvedProject, ticket: WorkerBacklogTicket): void {
+    const prompt = buildPmAgentPrompt({
+      skill: this.config.skill,
+      skillPath: this.config.skillPath,
+      mcpServer: this.config.mcpServer,
+      url: this.config.url,
+      mcpUrl: `${this.config.url}/mcp`,
+      projectId: project.id,
+      projectKey: project.key,
+      ticket,
+      claimMode: this.config.claimMode,
+      preClaimed: false,
+    });
+    const commandPreview =
+      this.config.runtime === "custom" && !this.config.customCmd
+        ? { bin: "<custom-cmd-not-set>", args: [] }
+        : buildSpawnCommand(this.config, {
+            prompt,
+            workItemId: ticket.workItemId,
+            itemKey: ticket.itemKey,
+            projectId: project.id,
+            projectKey: project.key,
+            branch: "",
+            repoDir: this.config.repoDir,
+            mcpServer: this.config.mcpServer,
+            fencingToken: null,
+          });
+
+    this.logger.info("worker_dry_run_pm_ticket", {
+      clientId: this.config.clientId,
+      workItemId: ticket.workItemId,
+      itemKey: ticket.itemKey,
+      title: ticket.title,
+      lane: ticket.lane,
+      commandBin: commandPreview.bin,
+      commandArgsCount: commandPreview.args.length,
+    });
+    this.completedCount += 1;
+    this.onceDispatched = true;
+  }
+
+  private async releaseBacklogTaskBestEffort(workItemId: string): Promise<boolean> {
+    if (!this.api.releaseBacklogTask) {
+      return false;
+    }
+    try {
+      return await this.api.releaseBacklogTask(workItemId);
+    } catch {
+      // Ignore errors: the agent may have already moved the item to ready or blocked.
+      return false;
+    }
+  }
+
+  private launchPmJob(
+    project: ResolvedProject,
+    ticket: WorkerBacklogTicket,
+    preClaimed: boolean
+  ): void {
+    const runId = randomUUID();
+    const startedAt = new Date().toISOString();
+
+    let resolveDone = (): void => {};
+    const donePromise = new Promise<void>((resolve) => {
+      resolveDone = resolve;
+    });
+
+    const activeState: ActiveJobState = {
+      job: {
+        runId,
+        workItemId: ticket.workItemId,
+        itemKey: ticket.itemKey,
+        startedAt,
+        fencingToken: null,
+        pid: null,
+        branch: null,
+      },
+      leaseRenewal: null,
+      leaseLost: false,
+      handle: null,
+      donePromise,
+      resolveDone,
+    };
+
+    this.activeJobs.set(ticket.workItemId, activeState);
+    if (this.config.once) {
+      this.onceDispatched = true;
+    }
+
+    this.sendStatusUpdate("busy");
+    this.logger.info("worker_pm_job_started", {
+      clientId: this.config.clientId,
+      runId,
+      workItemId: ticket.workItemId,
+      itemKey: ticket.itemKey,
+      preClaimed,
+    });
+
+    void this.executePmJob(project, ticket, preClaimed, activeState);
+  }
+
+  private async executePmJob(
+    project: ResolvedProject,
+    ticket: WorkerBacklogTicket,
+    preClaimed: boolean,
+    activeState: ActiveJobState
+  ): Promise<void> {
+    let succeeded = false;
+    try {
+      if (preClaimed && this.config.claimMode === "client" && this.api.renewBacklogLease) {
+        const renewBacklogLease = this.api.renewBacklogLease.bind(this.api);
+        const logFields = {
+          clientId: this.config.clientId,
+          runId: activeState.job.runId,
+          workItemId: ticket.workItemId,
+          itemKey: ticket.itemKey,
+        };
+        activeState.leaseRenewal = startLeaseRenewal({
+          renew: () => renewBacklogLease(ticket.workItemId, this.config.leaseTtlSeconds),
+          ttlSeconds: this.config.leaseTtlSeconds,
+          logger: this.logger,
+          failEvent: "pm_lease_renew_failed",
+          logFields,
+          onPermanentLoss: (error) => {
+            if (error.status === 409) {
+              // Item may have just transitioned out of specifying (e.g. to ready/blocked)
+              // right before this renewal tick; stop renewing without killing the agent.
+              return;
+            }
+            activeState.leaseLost = true;
+            this.logger.error("pm_lease_lost", {
+              ...logFields,
+              status: error.status,
+              code: error.code,
+              terminatingAgent: activeState.handle !== null,
+              error,
+            });
+            activeState.handle?.terminate("SIGTERM");
+          },
+        });
+      }
+
+      const prompt = buildPmAgentPrompt({
+        skill: this.config.skill,
+        skillPath: this.config.skillPath,
+        mcpServer: this.config.mcpServer,
+        url: this.config.url,
+        mcpUrl: `${this.config.url}/mcp`,
+        projectId: project.id,
+        projectKey: project.key,
+        ticket,
+        claimMode: this.config.claimMode,
+        preClaimed,
+      });
+
+      const handle = this.spawnAgent({
+        runId: activeState.job.runId,
+        config: this.config,
+        project,
+        ticket,
+        claimResult: null,
+        cwd: this.config.repoDir,
+        branch: "",
+        prompt,
+        logger: this.logger,
+      });
+
+      activeState.handle = handle;
+      if (handle.pid !== null) {
+        activeState.job.pid = handle.pid;
+        this.sendStatusUpdate();
+      }
+      this.logger.info("worker_pm_agent_spawned", {
+        clientId: this.config.clientId,
+        runId: activeState.job.runId,
+        workItemId: ticket.workItemId,
+        itemKey: ticket.itemKey,
+        pid: handle.pid,
+        runtime: this.config.runtime,
+      });
+
+      const exit = await handle.completion;
+      await this.reportUsageBestEffort(ticket.workItemId, ticket.itemKey, exit.usage, null);
+      succeeded = !activeState.leaseLost && exit.exitCode === 0 && !exit.signal && !exit.error;
+
+      const exitFields = {
+        clientId: this.config.clientId,
+        runId: activeState.job.runId,
+        workItemId: ticket.workItemId,
+        itemKey: ticket.itemKey,
+        exitCode: exit.exitCode,
+        signal: exit.signal,
+        error: exit.error,
+      };
+      if (succeeded) {
+        this.logger.info("worker_pm_agent_exited", exitFields);
+      } else {
+        this.logger.error("worker_pm_agent_exited", exitFields);
+      }
+    } catch (error) {
+      this.logger.error("worker_pm_job_failed", {
+        clientId: this.config.clientId,
+        runId: activeState.job.runId,
+        workItemId: ticket.workItemId,
+        itemKey: ticket.itemKey,
+        error,
+      });
+    } finally {
+      activeState.leaseRenewal?.stop();
+      activeState.leaseRenewal = null;
+
+      if (preClaimed && this.config.claimMode === "client") {
+        const released = await this.releaseBacklogTaskBestEffort(ticket.workItemId);
+        if (succeeded && released) {
+          this.logger.warn("pm_agent_exited_without_transition", {
+            clientId: this.config.clientId,
+            runId: activeState.job.runId,
+            workItemId: ticket.workItemId,
+            itemKey: ticket.itemKey,
+          });
+          succeeded = false;
+        } else if (!succeeded && !released) {
+          this.logger.warn("pm_release_backlog_failed", {
+            clientId: this.config.clientId,
+            runId: activeState.job.runId,
+            workItemId: ticket.workItemId,
+            itemKey: ticket.itemKey,
+          });
+        }
+      }
+
+      this.activeJobs.delete(ticket.workItemId);
+      if (succeeded) {
+        this.completedCount += 1;
+      } else {
+        this.failedCount += 1;
+        this.cooldownUntil.set(ticket.workItemId, Date.now() + this.cooldownMs);
+      }
+
+      this.sendStatusUpdate();
+      activeState.resolveDone();
+
+      if (this.config.once) {
+        if (this.activeJobs.size === 0) {
+          void this.stop("once_completed");
+        }
+      } else if (!this.draining) {
+        void this.drainQueue();
+      }
     }
   }
 

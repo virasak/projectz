@@ -6,7 +6,8 @@
   "type": "module",
   "bin": {
     "projectz-worker": "./worker-client/dist/cli.js",
-    "projectz-reviewer": "./worker-client/dist/reviewer-cli.js"
+    "projectz-reviewer": "./worker-client/dist/reviewer-cli.js",
+    "projectz-pm": "./worker-client/dist/pm-cli.js"
   },
   "scripts": {
     "dev": "wrangler dev",
@@ -21,6 +22,7 @@
     "test:web": "vitest run --config vitest.web.config.ts",
     "worker": "node worker-client/dist/cli.js",
     "reviewer": "node worker-client/dist/reviewer-cli.js",
+    "pm": "node worker-client/dist/pm-cli.js",
     "check": "npm run lint && npm run typecheck && npm test && npm run test:worker && npm run test:web && npm run build:worker && npm run dry-run",
     "db:migrate:local": "wrangler d1 migrations apply agent-pm-db --local",
     "dry-run": "npm run build:web && wrangler deploy --dry-run",

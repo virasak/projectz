@@ -7,6 +7,7 @@ import { formatBoardEventLine } from "../src/domain/event-lines";
 import { fenceUntrustedGitHubText, truncateToTokenBudget } from "../src/domain/fencing";
 import { matchGlob, matchesTrustBoundary } from "../src/domain/glob";
 import { resolveRoleMessageFromRole } from "../src/domain/roles";
+import { WorkerBacklogTicketSchema } from "../src/domain/worker-protocol";
 import {
   AuthenticatedActorSchema,
   BOARD_EVENT_KINDS,
@@ -1145,6 +1146,52 @@ describe("workItemMachine", () => {
     expect(isSpecComplete({ specMarkdown: "  ", acceptanceCriteria: ["Works"] })).toBe(false);
     expect(isSpecComplete({ specMarkdown: "Spec", acceptanceCriteria: [" "] })).toBe(false);
     expect(isSpecComplete({ specMarkdown: "Spec", acceptanceCriteria: [] })).toBe(false);
+
+    // specifying LEASE_EXPIRED returns to backlog without incrementing attemptsUsed or quarantining
+    const expiringSnap = createSnapshotFromWorkItem({
+      workItemId: "wi-spec-expire",
+      projectId: "proj-1",
+      itemKey: "PROJ-SPEC",
+      type: "feature",
+      status: "specifying",
+      budget: {
+        maxAttempts: 1,
+        maxFixRounds: 3,
+        maxAgentTurns: 100,
+        maxCostUsd: 5,
+      },
+      attemptsUsed: 0,
+      fixRoundsUsed: 0,
+      turnsUsed: 0,
+      costUsdUsed: 0,
+      activeLeaseActorId: "pm-1",
+      activeFencingToken: 0,
+      leaseExpiresAt: 5_000,
+    });
+    const activeExp = restoreActor(workItemMachine, expiringSnap);
+    const emittedExp: WorkItemEmittedEvent[] = [];
+    activeExp.on("*", (evt) => emittedExp.push(evt));
+    activeExp.start();
+    // Not expired yet -> no-op
+    activeExp.send({ type: "LEASE_EXPIRED", nowMs: 4_999 });
+    expect(getWorkItemStatus(activeExp.getSnapshot())).toBe("specifying");
+    // Expired -> transitions to backlog, clears lease, attemptsUsed remains 0
+    activeExp.send({ type: "LEASE_EXPIRED", nowMs: 5_000 });
+    expect(getWorkItemStatus(activeExp.getSnapshot())).toBe("backlog");
+    expect(activeExp.getSnapshot().context.activeLeaseActorId).toBeNull();
+    expect(activeExp.getSnapshot().context.leaseExpiresAt).toBeNull();
+    expect(activeExp.getSnapshot().context.attemptsUsed).toBe(0);
+    expect(emittedExp).toContainEqual({
+      type: "LEASE_EXPIRED_EFFECT",
+      fencingToken: 0,
+      toStatus: "backlog",
+      attemptsUsed: 0,
+    });
+    expect(emittedExp).toContainEqual({ type: "RESCHEDULE_ALARM" });
+    expect(emittedExp.some((e) => e.type === "QUARANTINED")).toBe(false);
+    expect(emittedExp.some((e) => e.type === "READY_NOTIFICATION")).toBe(false);
+    activeExp.stop();
+
     expect(getAllowedUpdateStatuses(hydrateStatus("ready"), 10_000)).toEqual([
       "backlog",
       "ready",
@@ -2352,5 +2399,60 @@ describe("resolveRoleMessageFromRole", () => {
         }
       }
     }
+  });
+});
+
+describe("pm worker protocol schemas", () => {
+  it("accepts pm role and validates backlog ticket and server messages", () => {
+    expect(WorkerClientRoleSchema.parse("pm")).toBe("pm");
+
+    const ticket = WorkerBacklogTicketSchema.parse({
+      workItemId: "wi-1",
+      itemKey: "CORE-1",
+      title: "Clarify checkout flow",
+      type: "feature",
+      status: "backlog",
+      priority: 1,
+      lane: "backend",
+      targetRepoId: null,
+      labels: ["triage"],
+    });
+
+    const registered = WorkerServerToClientMessageSchema.parse({
+      kind: "worker_registered",
+      projectId: "proj-1",
+      clientId: "pm-1",
+      actorId: "actor-pm-1",
+      serverTime: "2026-12-26T00:00:00.000Z",
+      heartbeatIntervalMs: 30_000,
+      heartbeatTimeoutMs: 90_000,
+      role: "pm",
+      reviewFocus: null,
+      readyTickets: [],
+      reviewTickets: [],
+      backlogTickets: [ticket],
+    });
+    expect(registered.kind).toBe("worker_registered");
+    if (registered.kind === "worker_registered") {
+      expect(registered.role).toBe("pm");
+      expect(registered.backlogTickets).toEqual([ticket]);
+    }
+
+    const ready = WorkerServerToClientMessageSchema.parse({
+      kind: "backlog_ready",
+      projectId: "proj-1",
+      ticket,
+      reason: "work_item_created",
+      timestamp: "2026-12-26T00:00:01.000Z",
+    });
+    expect(ready.kind).toBe("backlog_ready");
+
+    const snapshot = WorkerServerToClientMessageSchema.parse({
+      kind: "backlog_snapshot",
+      projectId: "proj-1",
+      backlogTickets: [ticket],
+      timestamp: "2026-12-26T00:00:02.000Z",
+    });
+    expect(snapshot.kind).toBe("backlog_snapshot");
   });
 });

@@ -7,6 +7,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import type { UsageReportInput } from "../../src/domain/schemas";
 import type {
+  WorkerBacklogTicket,
   WorkerClientRole,
   WorkerReadyTicket,
   WorkerReviewTicket,
@@ -71,6 +72,19 @@ export interface BuildReviewerAgentPromptInput {
   reviewLeaseId: string | null;
 }
 
+export interface BuildPmAgentPromptInput {
+  skill: string;
+  skillPath?: string;
+  mcpServer?: string;
+  url: string;
+  mcpUrl: string;
+  projectId: string;
+  projectKey: string;
+  ticket: WorkerBacklogTicket;
+  claimMode: WorkerClaimMode;
+  preClaimed: boolean;
+}
+
 export interface SpawnCommandContext {
   prompt: string;
   workItemId: string;
@@ -98,7 +112,10 @@ export interface BuildChildAgentEnvOptions {
     "url" | "mcpServer" | "skill" | "role" | "runtime" | "token" | "devActorId"
   >;
   project: Pick<ResolvedProject, "id" | "key">;
-  ticket: Pick<WorkerReadyTicket | WorkerReviewTicket, "workItemId" | "itemKey">;
+  ticket: Pick<
+    WorkerReadyTicket | WorkerReviewTicket | WorkerBacklogTicket,
+    "workItemId" | "itemKey"
+  >;
   claimResult?: PreClaimResult | null;
   reviewContext?: ReviewAgentEnvContext;
   branch: string;
@@ -109,7 +126,7 @@ export interface SpawnAgentProcessOptions {
   runId: string;
   config: WorkerClientConfig;
   project: ResolvedProject;
-  ticket: WorkerReadyTicket | WorkerReviewTicket;
+  ticket: WorkerReadyTicket | WorkerReviewTicket | WorkerBacklogTicket;
   claimResult?: PreClaimResult | null;
   reviewContext?: ReviewAgentEnvContext;
   cwd: string;
@@ -258,6 +275,48 @@ export function buildReviewerAgentPrompt(input: BuildReviewerAgentPromptInput): 
     `- Call get_task_context with workItemId "${input.ticket.workItemId}".`,
     `- Review the committed delta (${deltaHint}).`,
     verdictLine
+  );
+
+  return lines.join("\n");
+}
+
+export function buildPmAgentPrompt(input: BuildPmAgentPromptInput): string {
+  const mcpServer = input.mcpServer ?? "projectz-triage";
+  const lines: string[] = [
+    `Execute /${input.skill} for the assigned projectz backlog item.`,
+    "",
+    `Control plane URL: ${input.url}`,
+    `MCP endpoint: ${input.mcpUrl}`,
+    `MCP server: ${mcpServer}`,
+    `projectId: ${input.projectId}`,
+    `projectKey: ${input.projectKey}`,
+    `workItemId: ${input.ticket.workItemId}`,
+    `itemKey: ${input.ticket.itemKey}`,
+    `title: ${input.ticket.title}`,
+    `type: ${input.ticket.type}`,
+    `status: ${input.ticket.status}`,
+  ];
+
+  if (input.ticket.lane) {
+    lines.push(`lane: ${input.ticket.lane}`);
+  }
+  if (input.skillPath) {
+    lines.push(`Skill instructions: ${input.skillPath}`);
+  }
+
+  lines.push("");
+
+  const claimInstruction = input.preClaimed
+    ? `- This item has already been pre-claimed (status moved to "specifying"). Do NOT move it back to "backlog" before editing; start immediately by calling get_task_context with workItemId "${input.ticket.workItemId}".`
+    : `- Claim mode is "${input.claimMode}". Call get_task_context with workItemId "${input.ticket.workItemId}", then call update_work_item with status: "specifying" and expectedStatus: "backlog" before writing the spec. If you receive a CONFLICT error, abort immediately without modifying the ticket.`;
+
+  lines.push(
+    "Instructions:",
+    `- Call projectz tools using the "${mcpServer}" MCP server (never use projectz-builder or projectz-reviewer).`,
+    claimInstruction,
+    "- **Autonomous mode (no human wait)**: Do NOT wait for or ask the human to decide. Read .agent/orchestrate.md, relevant repo docs, and existing code, choose the best/recommended option grounded in repository conventions and architecture invariants, and record the chosen approach and concise rationale inside specMarkdown.",
+    `- Produce complete, actionable specMarkdown and non-empty acceptanceCriteria, then call update_work_item with workItemId "${input.ticket.workItemId}" and status "ready".`,
+    `- If a spec genuinely cannot be created (e.g., contradictory requirements, missing external asset/credentials/product decision that cannot be reasonably inferred, or missing target repo/dependency), call update_work_item with workItemId "${input.ticket.workItemId}" and status "blocked", and write a clear "## Blocked Reason" section in specMarkdown detailing what is missing and how to unblock.`
   );
 
   return lines.join("\n");
@@ -817,6 +876,20 @@ export function buildChildAgentEnv(
     delete childEnv.PROJECTZ_TOKEN;
     if (options.config.runtime !== "codex") {
       delete childEnv.PROJECTZ_REVIEWER_TOKEN;
+    }
+  } else if (options.config.role === "pm") {
+    delete childEnv.PROJECTZ_BUILDER_TOKEN;
+    delete childEnv.PROJECTZ_REVIEWER_TOKEN;
+    if (options.config.runtime === "codex") {
+      const triageToken = parentEnv.PROJECTZ_TRIAGE_TOKEN || options.config.token;
+      if (triageToken) {
+        childEnv.PROJECTZ_TRIAGE_TOKEN = triageToken;
+      }
+    }
+    if (options.config.token) {
+      childEnv.PROJECTZ_TOKEN = options.config.token;
+    } else {
+      delete childEnv.PROJECTZ_TOKEN;
     }
   } else {
     delete childEnv.PROJECTZ_REVIEWER_TOKEN;
