@@ -78,7 +78,6 @@ import {
   buildTicketPath,
   buildWorkspaceUrl,
   isPlainLeftClick,
-  parseLocation,
 } from "./router";
 import { BoardView } from "./views/BoardView";
 
@@ -396,15 +395,20 @@ export function App() {
   window.addEventListener("storage", handleStorage);
   onCleanup(() => window.removeEventListener("storage", handleStorage));
 
-  const handlePopStateSync = () => {
+  let hasSyncedInitialRoute = false;
+  createEffect(route, (nextRoute) => {
+    if (!hasSyncedInitialRoute) {
+      hasSyncedInitialRoute = true;
+      return;
+    }
     setMobileDrawerOpen(false);
-    const nextRoute = parseLocation(window.location.pathname, window.location.search);
     if (nextRoute.kind === "ticket" || nextRoute.kind === "admin" || nextRoute.kind === "device") {
       send({ type: "CLOSE_WORK_ITEM" });
       return;
     }
+    const ctx = actorRef.getSnapshot().context;
     const nextTab = nextRoute.tab ?? "board";
-    if (nextTab !== activeTab()) {
+    if (nextTab !== ctx.activeTab) {
       send({ type: "SET_TAB", tab: nextTab });
     }
     if (nextRoute.view) {
@@ -414,21 +418,20 @@ export function App() {
     }
     if (nextRoute.projectKey) {
       const lower = nextRoute.projectKey.toLowerCase();
-      const matched = projects().find(
+      const matched = ctx.projects.find(
         (p) => p.key.toLowerCase() === lower || p.id === nextRoute.projectKey
       );
-      if (matched && matched.id !== selectedProjectId()) {
+      if (matched && matched.id !== ctx.selectedProjectId) {
         send({ type: "SELECT_PROJECT", projectId: matched.id });
       }
     }
-  };
-  window.addEventListener("popstate", handlePopStateSync);
-  onCleanup(() => window.removeEventListener("popstate", handlePopStateSync));
+  });
 
   const selectedProject = createMemo(
     () => projects().find((p) => p.id === selectedProjectId()) ?? null
   );
 
+  let hasCanonicalizedWorkspace = false;
   const workspaceSyncUrl = createMemo<string | null>(() => {
     if (route().kind !== "workspace" || projects().length === 0) {
       return null;
@@ -446,12 +449,13 @@ export function App() {
   });
 
   createEffect(workspaceSyncUrl, (targetUrl) => {
-    if (!targetUrl) {
+    if (!targetUrl || hasCanonicalizedWorkspace) {
       return;
     }
+    hasCanonicalizedWorkspace = true;
     const currentUrl = `${window.location.pathname}${window.location.search}`;
     if (targetUrl !== currentUrl) {
-      window.history.replaceState(null, "", targetUrl);
+      navigate(targetUrl, { replace: true });
     }
   });
 
@@ -509,20 +513,25 @@ export function App() {
   const navigateToWorkspace = (options?: {
     tab?: ActiveTab;
     projectKey?: string | null;
+    view?: BoardViewMode | null;
     replace?: boolean;
   }) => {
-    const selectedProject = projects().find((p) => p.id === selectedProjectId()) ?? null;
+    const selectedProj = projects().find((p) => p.id === selectedProjectId()) ?? null;
     const nextTab = options?.tab ?? activeTab();
     const nextProjectKey =
       options?.projectKey !== undefined
         ? options.projectKey
-        : (selectedProject?.key ?? loadedTicket()?.projectKey ?? null);
-    const nextView = nextTab === "board" ? boardView() : null;
+        : (selectedProj?.key ?? loadedTicket()?.projectKey ?? null);
+    const nextView =
+      nextTab === "board" ? (options?.view !== undefined ? options.view : boardView()) : null;
     const targetUrl = buildWorkspaceUrl({
       projectKey: nextProjectKey,
       tab: nextTab,
       view: nextView,
     });
+    if (nextProjectKey) {
+      hasCanonicalizedWorkspace = true;
+    }
     navigate(targetUrl, options);
     if (!options?.replace) {
       window.scrollTo(0, 0);
@@ -550,7 +559,6 @@ export function App() {
   };
 
   const handleTicketLoaded = (detail: WorkItemDetail) => {
-    document.title = `${detail.workItem.itemKey}: ${detail.workItem.title} | Agent PM Control Plane`;
     setLoadedTicket({
       id: detail.workItem.id,
       itemKey: detail.workItem.itemKey,
@@ -716,9 +724,7 @@ export function App() {
       onValueChange={(tab) => {
         send({ type: "SET_TAB", tab });
         closeMobileDrawer({ restoreFocus: true });
-        if (route().kind !== "workspace") {
-          navigateToWorkspace({ tab });
-        }
+        navigateToWorkspace({ tab });
       }}
       class="flex min-h-dvh flex-col bg-canvas text-text-primary"
     >
@@ -803,7 +809,7 @@ export function App() {
                     onValueChange={(next) => {
                       const nextId = next || null;
                       send({ type: "SELECT_PROJECT", projectId: nextId });
-                      if (route().kind !== "workspace") {
+                      if (nextId) {
                         const nextProj = projects().find((p) => p.id === nextId);
                         navigateToWorkspace({
                           projectKey: nextProj?.key ?? nextId,
@@ -892,9 +898,7 @@ export function App() {
                   onClick={() => {
                     send({ type: "SET_TAB", tab: "telemetry" });
                     closeMobileDrawer({ restoreFocus: true });
-                    if (route().kind !== "workspace") {
-                      navigateToWorkspace({ tab: "telemetry" });
-                    }
+                    navigateToWorkspace({ tab: "telemetry" });
                   }}
                 >
                   <Cpu class="size-3.5 shrink-0" aria-hidden="true" />
@@ -1116,7 +1120,10 @@ export function App() {
                             board={board()}
                             canWriteProjects={canCreateProject()}
                             canWriteTasks={canWriteTasks()}
-                            onNavigateTab={(tab) => send({ type: "SET_TAB", tab })}
+                            onNavigateTab={(tab) => {
+                              send({ type: "SET_TAB", tab });
+                              navigateToWorkspace({ tab });
+                            }}
                             onOpenNewItem={() => send({ type: "SET_NEW_ITEM_DIALOG", open: true })}
                             onNavigateAdmin={() => navigateToAdmin()}
                             onNavigateDevice={() => navigateToDevice(null)}
@@ -1140,6 +1147,7 @@ export function App() {
                           onViewModeChange={(nextView) => {
                             setBoardView(nextView);
                             writeStoredBoardView(nextView);
+                            navigateToWorkspace({ tab: "board", view: nextView });
                           }}
                           canWriteTasks={canWriteTasks()}
                           onSelectWorkItem={(id) =>
@@ -1369,10 +1377,13 @@ export function App() {
             open={newProjectDialogOpen()}
             onClose={() => send({ type: "SET_NEW_PROJECT_DIALOG", open: false })}
             onCreated={(project) => {
+              const replace = route().kind === "workspace" && !hasCanonicalizedWorkspace;
               send({ type: "PROJECT_CREATED", project });
-              if (route().kind !== "workspace") {
-                navigateToWorkspace({ projectKey: project.key, tab: "get-started" });
-              }
+              navigateToWorkspace({
+                projectKey: project.key,
+                tab: "get-started",
+                replace,
+              });
             }}
           />
         </ViewErrorBoundary>
@@ -1386,9 +1397,7 @@ export function App() {
           onSelect={(tab) => {
             send({ type: "SET_TAB", tab });
             closeMobileDrawer();
-            if (route().kind !== "workspace") {
-              navigateToWorkspace({ tab });
-            }
+            navigateToWorkspace({ tab });
           }}
         />
       </Show>
