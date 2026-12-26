@@ -1681,6 +1681,10 @@ export const WorkItemRowSchema = z.object({
   updated_at: z.string(),
 });
 
+export const WorkItemSummaryRowSchema = WorkItemRowSchema.omit({
+  spec_markdown: true,
+});
+
 export const CheckpointRowSchema = z.object({
   id: z.string(),
   work_item_id: z.string(),

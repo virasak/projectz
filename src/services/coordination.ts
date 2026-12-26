@@ -4,6 +4,7 @@ import { resolveRoleMessageFromRole } from "../domain/roles";
 import {
   RoleCursorRowSchema,
   RoleMessageRowSchema,
+  WorkItemStatusSchema,
 } from "../domain/schemas";
 import type {
   AuthenticatedActor,
@@ -12,18 +13,20 @@ import type {
   RoleMessageRecord,
   RoleMessageStatus,
   WorkItemRecord,
+  WorkItemStatus,
 } from "../domain/types";
 import { generateUlid } from "../domain/ulid";
 import { DomainError } from "../lib/errors";
 import { mapProjectEventRow, mapRoleMessageRow } from "./event-mappers";
 import {
+  WORK_ITEM_SUMMARY_COLUMNS,
   chunkIds,
   createEmptyStatusCounts,
   getApprovalInbox,
   getProjectById,
   getWorkItemById,
-  listWorkItems,
   mapPullRequestRow,
+  mapWorkItemSummaryRow,
 } from "./work-items";
 
 const MaxSeqRowSchema = z.object({
@@ -38,6 +41,41 @@ const MessageStatusRowSchema = z.object({
   id: z.string(),
   status: RoleMessageRowSchema.shape.status,
 });
+
+const StatusCountRowSchema = z.object({
+  status: WorkItemStatusSchema,
+  count: z.number().int().nonnegative(),
+});
+
+const BOOT_REPORT_BUCKET_LIMIT = 50;
+
+async function queryBootReportBucket(
+  db: D1Database,
+  projectId: string,
+  statuses: readonly WorkItemStatus[],
+  lane: string | null
+): Promise<WorkItemRecord[]> {
+  const placeholders = statuses.map(() => "?").join(", ");
+  const orderBy = lane
+    ? "CASE WHEN lane = ? THEN 0 ELSE 1 END, priority ASC, created_at ASC"
+    : "priority ASC, created_at ASC";
+  const bindings: Array<string | number> = [projectId, ...statuses];
+  if (lane) {
+    bindings.push(lane);
+  }
+  bindings.push(BOOT_REPORT_BUCKET_LIMIT);
+  const res = await db
+    .prepare(
+      `SELECT ${WORK_ITEM_SUMMARY_COLUMNS}
+       FROM work_items
+       WHERE project_id = ? AND status IN (${placeholders})
+       ORDER BY ${orderBy}
+       LIMIT ?`
+    )
+    .bind(...bindings)
+    .all();
+  return res.results.map((r) => mapWorkItemSummaryRow(r));
+}
 
 function prioritizeByLane(items: WorkItemRecord[], lane?: string | null): WorkItemRecord[] {
   if (!lane) {
@@ -66,8 +104,28 @@ export async function buildBootReport(
   await getProjectById(db, options.projectId);
   const lane = options.lane ?? null;
 
-  const [items, inbox, openPrsRes, unreadRes, maxSeqRaw] = await Promise.all([
-    listWorkItems(db, options.projectId),
+  const [
+    countsRes,
+    readyItems,
+    activeItems,
+    awaitingExternalItems,
+    inbox,
+    openPrsRes,
+    unreadRes,
+    maxSeqRaw,
+  ] = await Promise.all([
+    db
+      .prepare("SELECT status, COUNT(*) AS count FROM work_items WHERE project_id = ? GROUP BY status")
+      .bind(options.projectId)
+      .all(),
+    queryBootReportBucket(db, options.projectId, ["ready", "changes_requested"], lane),
+    queryBootReportBucket(
+      db,
+      options.projectId,
+      ["leased", "in_progress", "in_review", "awaiting_human_approval"],
+      lane
+    ),
+    queryBootReportBucket(db, options.projectId, ["awaiting_external"], lane),
     getApprovalInbox(db, options.projectId),
     db
       .prepare(
@@ -94,24 +152,9 @@ export async function buildBootReport(
   ]);
 
   const countsByStatus = createEmptyStatusCounts();
-  const readyRaw: WorkItemRecord[] = [];
-  const activeRaw: WorkItemRecord[] = [];
-  const awaitingExternalRaw: WorkItemRecord[] = [];
-
-  for (const item of items) {
-    countsByStatus[item.status] += 1;
-    if (item.status === "ready" || item.status === "changes_requested") {
-      readyRaw.push(item);
-    } else if (
-      item.status === "leased" ||
-      item.status === "in_progress" ||
-      item.status === "in_review" ||
-      item.status === "awaiting_human_approval"
-    ) {
-      activeRaw.push(item);
-    } else if (item.status === "awaiting_external") {
-      awaitingExternalRaw.push(item);
-    }
+  for (const rawRow of countsRes.results) {
+    const row = StatusCountRowSchema.parse(rawRow);
+    countsByStatus[row.status] = row.count;
   }
 
   const unreadMessages = unreadRes.results.map((r) => mapRoleMessageRow(r));
@@ -133,9 +176,9 @@ export async function buildBootReport(
     lane,
     latestEventSeq,
     countsByStatus,
-    readyItems: prioritizeByLane(readyRaw, lane).slice(0, 50),
-    activeItems: prioritizeByLane(activeRaw, lane).slice(0, 50),
-    awaitingExternalItems: prioritizeByLane(awaitingExternalRaw, lane).slice(0, 50),
+    readyItems,
+    activeItems,
+    awaitingExternalItems,
     openPullRequests: openPrsRes.results.map((r) => mapPullRequestRow(r)),
     pendingGates: inbox.pendingGates,
     quarantinedItems: prioritizeByLane(inbox.quarantinedItems, lane),
