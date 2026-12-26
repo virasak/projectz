@@ -2,6 +2,22 @@
 
 All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-worker`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and portable skills).
 
+## v0.5.0 (2026-12-26)
+
+Minor release adding the quick-create work item dialog with `NewWorkItemMenu` and accurate PM worker counts/display across the Solid 2 web app (489/489 tests across 35 suites, 9 D1 migrations, 73 REST routes, 24 MCP tools).
+
+### Added
+
+- **Quick-create work item dialog & `NewWorkItemMenu` (`#97`).** Adds `QuickWorkItemDialog` and `NewWorkItemMenu` to `web/src/components/`, wired into `App.tsx`, `BoardView`, and `GetStartedView` so operators can capture backlog items quickly or open the full creation dialog.
+
+### Fixed
+
+- **PM worker display across web UI surfaces (`#96`).** Adds `web/src/lib/workerCounts.ts` and updates `TelemetryView`, `onboardingProgress`, and `workspaceMachine` so connected `pm` daemons are counted and rendered accurately alongside builder and reviewer workers.
+
+### Upgrade notes
+
+- No new D1 migrations since `v0.4.0`.
+
 ## v0.4.0 (2026-12-26)
 
 Minor release adding the autonomous `projectz-pm` backlog worker daemon, a GitHub Pages documentation site, release-tag-gated production deploys, and `verify-projectz` feature-map updates (481/481 tests across 35 suites, 9 D1 migrations, 73 REST routes, 24 MCP tools).
