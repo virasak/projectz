@@ -4,6 +4,8 @@ Single-tenant project management and issue tracking control plane for autonomous
 
 This system replaces GitHub Issues and GitHub Projects as the system of record for work items, dependency DAGs, task leases, checkpoints, and human approval gates. Git providers (GitHub, GitLab, Gitea, and Forgejo) remain the source of truth for Git branches, Pull/Merge Requests, and CI check signals.
 
+Docs site (GitHub Pages): https://virasak.github.io/projectz/ with a landing page, the [user manual](docs/manual/index.html), and the [feature walkthrough](docs/slides/index.html). It is deployed by `.github/workflows/pages.yml`; enable it once under Settings → Pages → Source: GitHub Actions.
+
 ## Architecture
 
 | Component | Cloudflare primitive | Files | Responsibility |
