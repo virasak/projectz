@@ -33,6 +33,7 @@ import {
   type WorkItemAction,
   WorkItemMediaRowSchema,
   WorkItemRowSchema,
+  WorkItemSummaryRowSchema,
   WorkerReviewTicketSchema,
   hasScope,
 } from "../domain/schemas";
@@ -156,8 +157,14 @@ export function mapRepositoryRow(rawRow: unknown): ProjectRepositoryRecord {
   };
 }
 
-export function mapWorkItemRow(rawRow: unknown): WorkItemRecord {
-  const row = WorkItemRowSchema.parse(rawRow);
+export const WORK_ITEM_SUMMARY_COLUMNS = Object.keys(
+  WorkItemSummaryRowSchema.shape
+).join(", ");
+
+function mapWorkItemRowFields(
+  row: z.infer<typeof WorkItemSummaryRowSchema>,
+  specMarkdown: string
+): WorkItemRecord {
   return {
     id: row.id,
     projectId: row.project_id,
@@ -165,7 +172,7 @@ export function mapWorkItemRow(rawRow: unknown): WorkItemRecord {
     parentId: row.parent_id,
     type: row.type,
     title: row.title,
-    specMarkdown: row.spec_markdown,
+    specMarkdown,
     acceptanceCriteria: parseJsonWithSchema(
       row.acceptance_criteria_json,
       StringArraySchema,
@@ -200,6 +207,16 @@ export function mapWorkItemRow(rawRow: unknown): WorkItemRecord {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+export function mapWorkItemRow(rawRow: unknown): WorkItemRecord {
+  const row = WorkItemRowSchema.parse(rawRow);
+  return mapWorkItemRowFields(row, row.spec_markdown);
+}
+
+export function mapWorkItemSummaryRow(rawRow: unknown): WorkItemRecord {
+  const row = WorkItemSummaryRowSchema.parse(rawRow);
+  return mapWorkItemRowFields(row, "");
 }
 
 function extractTokenPrefix(rawToken: string): string {

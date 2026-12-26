@@ -1,6 +1,10 @@
 import { env } from "cloudflare:test";
-import { beforeEach, describe, expect, it } from "vitest";
-import { pollLaneEvents } from "../src/services/coordination";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import { DEFAULT_WORK_ITEM_BUDGET } from "../src/domain/schemas";
+import type { WorkItemStatus } from "../src/domain/types";
+import { buildBootReport, pollLaneEvents } from "../src/services/coordination";
+import { addProjectRepository } from "../src/services/work-items";
 import { applyTestMigrations, seedProject } from "./helpers";
 
 async function insertProjectEvent(input: {
@@ -264,5 +268,279 @@ describe("pollLaneEvents", () => {
     expect(result.events.map((ev) => ev.seq)).toEqual(expectedUnreadSeqs);
     expect(result.cursor).toBe(125);
     expect(await readCursor(project.id, "pm")).toBe(125);
+  });
+});
+
+const MessageStatusSchema = z.object({
+  id: z.string(),
+  status: z.string(),
+});
+
+function buildWorkItemInsert(input: {
+  id: string;
+  projectId: string;
+  itemKey: string;
+  status: WorkItemStatus;
+  priority: number;
+  lane: string | null;
+  specMarkdown: string;
+  createdAt: string;
+}) {
+  return env.DB.prepare(
+    `INSERT INTO work_items (
+      id, project_id, item_key, type, title, spec_markdown,
+      acceptance_criteria_json, status, priority, labels_json, lane,
+      budget_json, created_by, created_at, updated_at
+    ) VALUES (?, ?, ?, 'chore', ?, ?, '[]', ?, ?, '[]', ?, ?, 'human-1', ?, ?)`
+  ).bind(
+    input.id,
+    input.projectId,
+    input.itemKey,
+    `Title ${input.itemKey}`,
+    input.specMarkdown,
+    input.status,
+    input.priority,
+    input.lane,
+    JSON.stringify(DEFAULT_WORK_ITEM_BUDGET),
+    input.createdAt,
+    input.createdAt
+  );
+}
+
+describe("buildBootReport", () => {
+  beforeEach(async () => {
+    await applyTestMigrations();
+  });
+
+  it("computes SQL counts, caps buckets at 50, prioritizes lane, omits spec_markdown, and preserves inbox metadata", async () => {
+    const project = await seedProject({ key: "BOOT" });
+    const repo = await addProjectRepository(env.DB, project.id, {
+      owner: "acme",
+      repo: "widget",
+    });
+
+    const largeSpec = "x".repeat(4096);
+    const statements: D1PreparedStatement[] = [];
+    let keyNum = 1;
+    const nextKey = () => `BOOT-${keyNum++}`;
+    const ts = (offsetSeconds: number) =>
+      new Date(Date.UTC(2026, 0, 1, 0, 0, offsetSeconds)).toISOString();
+
+    for (let i = 0; i < 53; i += 1) {
+      const status: WorkItemStatus = i < 40 ? "ready" : "changes_requested";
+      const lane = i < 25 ? "other" : i < 50 ? null : "lane-a";
+      const priority = lane === "lane-a" ? 5 : 1;
+      statements.push(
+        buildWorkItemInsert({
+          id: `ready-${String(i).padStart(2, "0")}`,
+          projectId: project.id,
+          itemKey: nextKey(),
+          status,
+          priority,
+          lane,
+          specMarkdown: largeSpec,
+          createdAt: ts(i),
+        })
+      );
+    }
+    statements.push(
+      buildWorkItemInsert({
+        id: "ready-lane-a-late",
+        projectId: project.id,
+        itemKey: nextKey(),
+        status: "ready",
+        priority: 4,
+        lane: "lane-a",
+        specMarkdown: largeSpec,
+        createdAt: ts(200),
+      }),
+      buildWorkItemInsert({
+        id: "ready-lane-a-early",
+        projectId: project.id,
+        itemKey: nextKey(),
+        status: "changes_requested",
+        priority: 4,
+        lane: "lane-a",
+        specMarkdown: largeSpec,
+        createdAt: ts(100),
+      })
+    );
+
+    const activeStatuses: WorkItemStatus[] = [
+      "leased",
+      "in_progress",
+      "in_review",
+      "awaiting_human_approval",
+    ];
+    for (let i = 0; i < 52; i += 1) {
+      const status = activeStatuses[i % activeStatuses.length] ?? "leased";
+      const lane = i === 51 ? "lane-a" : "other";
+      statements.push(
+        buildWorkItemInsert({
+          id: `active-${String(i).padStart(2, "0")}`,
+          projectId: project.id,
+          itemKey: nextKey(),
+          status,
+          priority: i === 51 ? 5 : 1,
+          lane,
+          specMarkdown: largeSpec,
+          createdAt: ts(300 + i),
+        })
+      );
+    }
+
+    for (let i = 0; i < 51; i += 1) {
+      const lane = i === 50 ? "lane-a" : null;
+      statements.push(
+        buildWorkItemInsert({
+          id: `wait-${String(i).padStart(2, "0")}`,
+          projectId: project.id,
+          itemKey: nextKey(),
+          status: "awaiting_external",
+          priority: i === 50 ? 5 : 1,
+          lane,
+          specMarkdown: largeSpec,
+          createdAt: ts(600 + i),
+        })
+      );
+    }
+
+    statements.push(
+      buildWorkItemInsert({
+        id: "backlog-1",
+        projectId: project.id,
+        itemKey: nextKey(),
+        status: "backlog",
+        priority: 2,
+        lane: null,
+        specMarkdown: largeSpec,
+        createdAt: ts(900),
+      }),
+      buildWorkItemInsert({
+        id: "done-1",
+        projectId: project.id,
+        itemKey: nextKey(),
+        status: "done",
+        priority: 2,
+        lane: null,
+        specMarkdown: largeSpec,
+        createdAt: ts(901),
+      }),
+      buildWorkItemInsert({
+        id: "quar-other",
+        projectId: project.id,
+        itemKey: nextKey(),
+        status: "quarantined",
+        priority: 1,
+        lane: "other",
+        specMarkdown: largeSpec,
+        createdAt: ts(902),
+      }),
+      buildWorkItemInsert({
+        id: "quar-lane-a",
+        projectId: project.id,
+        itemKey: nextKey(),
+        status: "quarantined",
+        priority: 3,
+        lane: "lane-a",
+        specMarkdown: largeSpec,
+        createdAt: ts(901),
+      })
+    );
+
+    await env.DB.batch(statements);
+
+    await env.DB.prepare(
+      `INSERT INTO pull_request_links (
+        id, work_item_id, repo_id, pr_number, pr_url, branch_name, head_sha,
+        pr_state, ci_status, last_synced_at
+      ) VALUES (?, ?, ?, 42, 'https://github.com/acme/widget/pull/42', 'feat/x', 'sha1', 'open', 'pending', ?)`
+    )
+      .bind("pr-1", "active-00", repo.id, ts(950))
+      .run();
+
+    await env.DB.prepare(
+      `INSERT INTO approval_gates (
+        id, work_item_id, gate_type, reason, requested_by, status, created_at
+      ) VALUES (?, ?, 'trust_boundary', 'Needs approval', 'builder-1', 'pending', ?)`
+    )
+      .bind("gate-1", "active-03", ts(951))
+      .run();
+
+    await insertProjectEvent({ projectId: project.id, seq: 7, lane: "lane-a" });
+    await insertRoleMessage({ id: "unread-1", projectId: project.id, lane: "lane-a" });
+
+    const prepareSpy = vi.spyOn(env.DB, "prepare");
+    const report = await buildBootReport(env.DB, {
+      projectId: project.id,
+      roleId: "pm",
+      lane: "lane-a",
+    });
+    const queries = prepareSpy.mock.calls.map(([sql]) => sql);
+    prepareSpy.mockRestore();
+
+    expect(queries.some((sql) => /GROUP BY status/i.test(sql))).toBe(true);
+    expect(queries.some((sql) => /LIMIT \?/i.test(sql))).toBe(true);
+    expect(queries.some((sql) => /spec_markdown/i.test(sql))).toBe(false);
+    expect(
+      queries.some((sql) =>
+        /SELECT \* FROM work_items WHERE project_id = \? ORDER BY/i.test(sql)
+      )
+    ).toBe(false);
+
+    expect(report.countsByStatus).toEqual({
+      backlog: 1,
+      specifying: 0,
+      ready: 41,
+      leased: 13,
+      in_progress: 13,
+      awaiting_external: 51,
+      in_review: 13,
+      changes_requested: 14,
+      awaiting_human_approval: 13,
+      blocked: 0,
+      done: 1,
+      quarantined: 2,
+      canceled: 0,
+    });
+
+    expect(report.readyItems).toHaveLength(50);
+    expect(report.activeItems).toHaveLength(50);
+    expect(report.awaitingExternalItems).toHaveLength(50);
+
+    expect(report.readyItems.slice(0, 5).map((item) => item.id)).toEqual([
+      "ready-lane-a-early",
+      "ready-lane-a-late",
+      "ready-50",
+      "ready-51",
+      "ready-52",
+    ]);
+    expect(report.activeItems[0]?.id).toBe("active-51");
+    expect(report.awaitingExternalItems[0]?.id).toBe("wait-50");
+
+    for (const item of [
+      ...report.readyItems,
+      ...report.activeItems,
+      ...report.awaitingExternalItems,
+    ]) {
+      expect(item.specMarkdown).toBe("");
+    }
+
+    expect(report.latestEventSeq).toBe(7);
+    expect(report.openPullRequests.map((pr) => pr.id)).toEqual(["pr-1"]);
+    expect(report.pendingGates.map((gate) => gate.id)).toEqual(["gate-1"]);
+    expect(report.quarantinedItems.map((item) => item.id)).toEqual([
+      "quar-lane-a",
+      "quar-other",
+    ]);
+    expect(report.unreadMessages.map((msg) => msg.id)).toEqual(["unread-1"]);
+
+    const msgAfterRaw = await env.DB.prepare(
+      "SELECT id, status FROM role_messages WHERE id = 'unread-1'"
+    ).first();
+    expect(MessageStatusSchema.parse(msgAfterRaw)).toEqual({
+      id: "unread-1",
+      status: "seen",
+    });
   });
 });
