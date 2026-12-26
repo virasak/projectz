@@ -2,6 +2,12 @@
 
 All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-worker`, `projectz-reviewer`, `projectz-onboard`, and portable skills).
 
+## Unreleased
+
+### Added
+
+- **GitHub Pages docs site (`#90`).** Adds a landing page at `docs/index.html` and `.github/workflows/pages.yml`, which publishes the landing page, the visual manual, and the feature walkthrough to https://virasak.github.io/projectz/ on `docs/**` changes to `main`.
+
 ## v0.3.0 (2026-12-26)
 
 Minor release completing the post-`v0.2.0` hardening, performance, security, UX, and developer-experience sweep across the Worker, Durable Object, D1 schema, CI pipeline, worker/reviewer CLIs, portable skills, and Solid 2 web app (454/454 tests across 34 suites).
