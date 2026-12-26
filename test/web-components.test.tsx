@@ -350,9 +350,9 @@ describe("TelemetryView", () => {
     const emptyText = emptyHost.textContent ?? "";
     expect(emptyText).toContain("Connected Workers");
     expect(emptyText).toContain("Connected Worker Clients");
-    expect(emptyText).toContain("0 idle · 0 busy · 0 draining · 0 builder · 0 reviewer");
+    expect(emptyText).toContain("0 idle · 0 busy · 0 draining · 0 builder · 0 reviewer · 0 pm");
     expect(emptyText).toContain(
-      "0 connected (0 idle · 0 busy · 0 draining) · 0 builder · 0 reviewer"
+      "0 connected (0 idle · 0 busy · 0 draining) · 0 builder · 0 reviewer · 0 pm"
     );
     expect(emptyText).toContain(
       "npm run worker -- --url <origin> --project CORE --token <BUILDER_TOKEN>"
@@ -360,11 +360,14 @@ describe("TelemetryView", () => {
     expect(emptyText).toContain(
       "npm run reviewer -- --url <origin> --project CORE --token <REVIEWER_TOKEN> --focus code"
     );
+    expect(emptyText).toContain(
+      "npm run pm -- --url <origin> --project CORE --token <TRIAGE_TOKEN>"
+    );
 
     const populatedClients: WorkerClientsResponse = {
       projectId: project.id,
-      connectedCount: 3,
-      idleCount: 1,
+      connectedCount: 4,
+      idleCount: 2,
       busyCount: 1,
       drainingCount: 1,
       workers: [
@@ -459,6 +462,52 @@ describe("TelemetryView", () => {
           version: null,
         },
         {
+          clientId: "wc-pm-1",
+          projectId: project.id,
+          clientName: "PM Triage",
+          actorId: "triage-1",
+          actorDisplayName: "Triage Agent 1",
+          role: "pm",
+          reviewFocus: null,
+          isAdvisory: false,
+          runtime: "codex",
+          lane: null,
+          status: "idle",
+          connected: true,
+          maxConcurrency: 1,
+          activeJobs: [],
+          completedCount: 3,
+          failedCount: 0,
+          lastHeartbeatAt: "2026-01-01T00:05:00.000Z",
+          connectedAt: "2026-01-01T00:00:00.000Z",
+          disconnectedAt: null,
+          hostname: "pm-host-1",
+          version: "1.0.0",
+        },
+        {
+          clientId: "wc-pm-offline",
+          projectId: project.id,
+          clientName: "Offline PM",
+          actorId: "triage-2",
+          actorDisplayName: "Triage Agent 2",
+          role: "pm",
+          reviewFocus: null,
+          isAdvisory: false,
+          runtime: "claude",
+          lane: null,
+          status: "disconnected",
+          connected: false,
+          maxConcurrency: 1,
+          activeJobs: [],
+          completedCount: 0,
+          failedCount: 0,
+          lastHeartbeatAt: "2026-01-01T00:01:00.000Z",
+          connectedAt: "2026-01-01T00:00:00.000Z",
+          disconnectedAt: "2026-01-01T00:02:00.000Z",
+          hostname: "pm-host-2",
+          version: null,
+        },
+        {
           clientId: "wc-4",
           projectId: project.id,
           clientName: "Offline Builder",
@@ -520,6 +569,17 @@ describe("TelemetryView", () => {
     const popText = populatedHost.textContent ?? "";
     const popHtml = populatedHost.innerHTML;
     expect(popText).toContain("Builder One");
+    expect(popText).toContain("PM Triage");
+    expect(popText).toContain("2 idle · 1 busy · 1 draining · 2 builder · 1 reviewer · 1 pm");
+    expect(popText).toContain(
+      "4 connected (2 idle · 1 busy · 1 draining) · 2 builder · 1 reviewer · 1 pm"
+    );
+    const pmRolePill = populatedHost.querySelector('[data-worker-role="pm"]') as HTMLElement | null;
+    expect(pmRolePill).not.toBeNull();
+    expect(pmRolePill?.className).toContain("bg-status-done-bg");
+    expect(pmRolePill?.className).toContain("text-status-done-fg");
+    expect(pmRolePill?.className).not.toContain("bg-status-ready-bg");
+    expect(pmRolePill?.className).not.toContain("text-status-ready-fg");
     expect(popText).toContain("all lanes");
     expect(popText).toContain("1 / 2");
     expect(popText).toContain("CORE-12");
@@ -4383,6 +4443,207 @@ describe("App collapsible project sidebar", () => {
     });
   });
 
+  it("includes PM workers in sidebar footer badge counts and aria-label", async () => {
+    stubMemoryLocalStorage();
+    stubMatchMedia(true);
+    stubWorkspaceApi({
+      devMode: true,
+      actor: makeActorUser({ displayName: "Jane Operator", role: "human", scopes: ["*"] }),
+      workers: {
+        connectedCount: 3,
+        idleCount: 2,
+        busyCount: 1,
+        drainingCount: 0,
+        workers: [
+          {
+            clientId: "wc-1",
+            projectId: "proj-1",
+            clientName: "Builder One",
+            actorId: "builder-1",
+            actorDisplayName: "Builder Agent 1",
+            role: "builder",
+            reviewFocus: null,
+            isAdvisory: false,
+            runtime: "claude",
+            lane: null,
+            status: "busy",
+            connected: true,
+            maxConcurrency: 1,
+            activeJobs: [],
+            completedCount: 0,
+            failedCount: 0,
+            lastHeartbeatAt: "2026-01-01T00:00:00.000Z",
+            connectedAt: "2026-01-01T00:00:00.000Z",
+            disconnectedAt: null,
+            hostname: "host-1",
+            version: "1.0.0",
+          },
+          {
+            clientId: "wc-2",
+            projectId: "proj-1",
+            clientName: "Reviewer One",
+            actorId: "reviewer-1",
+            actorDisplayName: "Reviewer Agent 1",
+            role: "reviewer",
+            reviewFocus: "code",
+            isAdvisory: false,
+            runtime: "codex",
+            lane: null,
+            status: "idle",
+            connected: true,
+            maxConcurrency: 1,
+            activeJobs: [],
+            completedCount: 0,
+            failedCount: 0,
+            lastHeartbeatAt: "2026-01-01T00:00:00.000Z",
+            connectedAt: "2026-01-01T00:00:00.000Z",
+            disconnectedAt: null,
+            hostname: "host-2",
+            version: "1.0.0",
+          },
+          {
+            clientId: "wc-3",
+            projectId: "proj-1",
+            clientName: "PM One",
+            actorId: "triage-1",
+            actorDisplayName: "PM Agent 1",
+            role: "pm",
+            reviewFocus: null,
+            isAdvisory: false,
+            runtime: "codex",
+            lane: null,
+            status: "idle",
+            connected: true,
+            maxConcurrency: 1,
+            activeJobs: [],
+            completedCount: 0,
+            failedCount: 0,
+            lastHeartbeatAt: "2026-01-01T00:00:00.000Z",
+            connectedAt: "2026-01-01T00:00:00.000Z",
+            disconnectedAt: null,
+            hostname: "host-3",
+            version: "1.0.0",
+          },
+          {
+            clientId: "wc-4",
+            projectId: "proj-1",
+            clientName: "Offline PM",
+            actorId: "triage-2",
+            actorDisplayName: "PM Agent 2",
+            role: "pm",
+            reviewFocus: null,
+            isAdvisory: false,
+            runtime: "claude",
+            lane: null,
+            status: "disconnected",
+            connected: false,
+            maxConcurrency: 1,
+            activeJobs: [],
+            completedCount: 0,
+            failedCount: 0,
+            lastHeartbeatAt: "2026-01-01T00:00:00.000Z",
+            connectedAt: "2026-01-01T00:00:00.000Z",
+            disconnectedAt: "2026-01-01T00:01:00.000Z",
+            hostname: "host-4",
+            version: "1.0.0",
+          },
+        ],
+      },
+    });
+    window.history.replaceState(null, "", "/?project=CORE&tab=board");
+
+    const mixedHost = mountSolid(() => <App />);
+    await vi.waitFor(() => {
+      expect(mixedHost.textContent).toContain("CORE-1");
+    });
+
+    const mixedWorkersBtn = mixedHost.querySelector(
+      'aside [data-sidebar-footer="true"] button[aria-label*="view in Telemetry"]'
+    ) as HTMLButtonElement | null;
+    expect(mixedWorkersBtn).not.toBeNull();
+    expect(mixedWorkersBtn?.getAttribute("title")).toBe("3 Workers (1B/1R/1P · 1 busy)");
+    expect(mixedWorkersBtn?.getAttribute("aria-label")).toBe(
+      "3 Workers (1 builder, 1 reviewer, 1 PM) — view in Telemetry"
+    );
+    expect(mixedWorkersBtn?.textContent).toContain("3 Workers (1B/1R/1P · 1 busy)");
+
+    cleanupAll();
+    stubWorkspaceApi({
+      devMode: true,
+      actor: makeActorUser({ displayName: "Jane Operator", role: "human", scopes: ["*"] }),
+      workers: {
+        connectedCount: 2,
+        idleCount: 2,
+        busyCount: 0,
+        drainingCount: 0,
+        workers: [
+          {
+            clientId: "wc-1",
+            projectId: "proj-1",
+            clientName: "Builder One",
+            actorId: "builder-1",
+            actorDisplayName: "Builder Agent 1",
+            role: "builder",
+            reviewFocus: null,
+            isAdvisory: false,
+            runtime: "claude",
+            lane: null,
+            status: "idle",
+            connected: true,
+            maxConcurrency: 1,
+            activeJobs: [],
+            completedCount: 0,
+            failedCount: 0,
+            lastHeartbeatAt: "2026-01-01T00:00:00.000Z",
+            connectedAt: "2026-01-01T00:00:00.000Z",
+            disconnectedAt: null,
+            hostname: "host-1",
+            version: "1.0.0",
+          },
+          {
+            clientId: "wc-3",
+            projectId: "proj-1",
+            clientName: "PM One",
+            actorId: "triage-1",
+            actorDisplayName: "PM Agent 1",
+            role: "pm",
+            reviewFocus: null,
+            isAdvisory: false,
+            runtime: "codex",
+            lane: null,
+            status: "idle",
+            connected: true,
+            maxConcurrency: 1,
+            activeJobs: [],
+            completedCount: 0,
+            failedCount: 0,
+            lastHeartbeatAt: "2026-01-01T00:00:00.000Z",
+            connectedAt: "2026-01-01T00:00:00.000Z",
+            disconnectedAt: null,
+            hostname: "host-3",
+            version: "1.0.0",
+          },
+        ],
+      },
+    });
+    window.history.replaceState(null, "", "/?project=CORE&tab=board");
+
+    const builderPmHost = mountSolid(() => <App />);
+    await vi.waitFor(() => {
+      expect(builderPmHost.textContent).toContain("CORE-1");
+    });
+
+    const builderPmBtn = builderPmHost.querySelector(
+      'aside [data-sidebar-footer="true"] button[aria-label*="view in Telemetry"]'
+    ) as HTMLButtonElement | null;
+    expect(builderPmBtn).not.toBeNull();
+    expect(builderPmBtn?.getAttribute("title")).toBe("2 Workers (1B/0R/1P)");
+    expect(builderPmBtn?.getAttribute("aria-label")).toBe(
+      "2 Workers (1 builder, 0 reviewer, 1 PM) — view in Telemetry"
+    );
+    expect(builderPmBtn?.textContent).toContain("2 Workers (1B/0R/1P)");
+  });
+
   it("shows idle workers state and omits Admin and Load Demo Data when actor lacks actors:read and devMode is false", async () => {
     stubMemoryLocalStorage();
     stubMatchMedia(true);
@@ -5149,8 +5410,8 @@ describe("GetStartedView", () => {
     };
     const workers: WorkerClientsResponse = {
       projectId: project.id,
-      connectedCount: 2,
-      idleCount: 1,
+      connectedCount: 3,
+      idleCount: 2,
       busyCount: 1,
       drainingCount: 0,
       workers: [
@@ -5200,6 +5461,52 @@ describe("GetStartedView", () => {
           lastHeartbeatAt: "2026-01-01T00:00:00.000Z",
           disconnectedAt: null,
         },
+        {
+          clientId: "pm1",
+          projectId: project.id,
+          actorId: "triage-1",
+          actorDisplayName: "PM 1",
+          clientName: "pm-1",
+          role: "pm",
+          reviewFocus: null,
+          isAdvisory: false,
+          hostname: "dev-3",
+          lane: null,
+          runtime: "codex",
+          maxConcurrency: 1,
+          activeJobs: [],
+          completedCount: 0,
+          failedCount: 0,
+          version: "0.1.0",
+          status: "idle",
+          connected: true,
+          connectedAt: "2026-01-01T00:00:00.000Z",
+          lastHeartbeatAt: "2026-01-01T00:00:00.000Z",
+          disconnectedAt: null,
+        },
+        {
+          clientId: "pm-offline",
+          projectId: project.id,
+          actorId: "triage-2",
+          actorDisplayName: "PM 2",
+          clientName: "pm-2",
+          role: "pm",
+          reviewFocus: null,
+          isAdvisory: false,
+          hostname: "dev-4",
+          lane: null,
+          runtime: "claude",
+          maxConcurrency: 1,
+          activeJobs: [],
+          completedCount: 0,
+          failedCount: 0,
+          version: "0.1.0",
+          status: "disconnected",
+          connected: false,
+          connectedAt: "2026-01-01T00:00:00.000Z",
+          lastHeartbeatAt: "2026-01-01T00:00:00.000Z",
+          disconnectedAt: "2026-01-01T00:01:00.000Z",
+        },
       ],
     };
 
@@ -5235,10 +5542,14 @@ describe("GetStartedView", () => {
     expect(host.textContent).toContain("src/auth/**");
     expect(host.textContent).toContain("acme/gs-app");
     expect(host.textContent).toContain("https://pm.example.com/webhooks/projects/proj-gs/github");
-    expect(host.textContent).toContain("1 builder");
-    expect(host.textContent).toContain("1 reviewer");
-    expect(host.textContent).toContain("1 idle");
-    expect(host.textContent).toContain("1 busy");
+    const workerBreakdown = host.querySelector('[data-worker-breakdown="true"]') as HTMLElement | null;
+    expect(workerBreakdown).not.toBeNull();
+    expect(workerBreakdown?.textContent).toContain("3 connected");
+    expect(workerBreakdown?.textContent).toContain("1 builder");
+    expect(workerBreakdown?.textContent).toContain("1 reviewer");
+    expect(workerBreakdown?.textContent).toContain("1 PM");
+    expect(workerBreakdown?.textContent).toContain("2 idle");
+    expect(workerBreakdown?.textContent).toContain("1 busy");
     expect(host.textContent).toContain(
       "projectz-worker setup --url https://pm.example.com --project GSAPP"
     );

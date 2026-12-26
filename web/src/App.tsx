@@ -65,6 +65,7 @@ import {
   type ThemePreference,
 } from "./lib/pwa";
 import { createAppRouter } from "./lib/routerSignal";
+import { countConnectedWorkersByRole } from "./lib/workerCounts";
 import {
   type ActiveTab,
   getSocketDisplayStatus,
@@ -696,23 +697,30 @@ export function App() {
     const wc = workerClients();
     const connectedWorkers = wc?.connectedCount ?? 0;
     const busyWorkers = wc?.busyCount ?? 0;
-    const connectedReviewers = (wc?.workers ?? []).filter(
-      (w) => w.connected && w.role === "reviewer"
-    ).length;
-    const connectedBuilders = connectedWorkers - connectedReviewers;
+    const {
+      builder: connectedBuilders,
+      reviewer: connectedReviewers,
+      pm: connectedPms,
+    } = countConnectedWorkersByRole(wc?.workers ?? []);
     const workersUnit = connectedWorkers === 1 ? "Worker" : "Workers";
     const workersLabel =
-      connectedReviewers > 0
+      connectedPms > 0
         ? busyWorkers > 0
-          ? `${connectedWorkers} ${workersUnit} (${connectedBuilders}B/${connectedReviewers}R · ${busyWorkers} busy)`
-          : `${connectedWorkers} ${workersUnit} (${connectedBuilders}B/${connectedReviewers}R)`
-        : busyWorkers > 0
-          ? `${connectedWorkers} ${workersUnit} (${busyWorkers} busy)`
-          : `${connectedWorkers} ${workersUnit}`;
+          ? `${connectedWorkers} ${workersUnit} (${connectedBuilders}B/${connectedReviewers}R/${connectedPms}P · ${busyWorkers} busy)`
+          : `${connectedWorkers} ${workersUnit} (${connectedBuilders}B/${connectedReviewers}R/${connectedPms}P)`
+        : connectedReviewers > 0
+          ? busyWorkers > 0
+            ? `${connectedWorkers} ${workersUnit} (${connectedBuilders}B/${connectedReviewers}R · ${busyWorkers} busy)`
+            : `${connectedWorkers} ${workersUnit} (${connectedBuilders}B/${connectedReviewers}R)`
+          : busyWorkers > 0
+            ? `${connectedWorkers} ${workersUnit} (${busyWorkers} busy)`
+            : `${connectedWorkers} ${workersUnit}`;
     const workersAriaLabel =
-      connectedReviewers > 0
-        ? `${connectedWorkers} ${workersUnit} (${connectedBuilders} builder, ${connectedReviewers} reviewer) — view in Telemetry`
-        : `${workersLabel} — view in Telemetry`;
+      connectedPms > 0
+        ? `${connectedWorkers} ${workersUnit} (${connectedBuilders} builder, ${connectedReviewers} reviewer, ${connectedPms} PM) — view in Telemetry`
+        : connectedReviewers > 0
+          ? `${connectedWorkers} ${workersUnit} (${connectedBuilders} builder, ${connectedReviewers} reviewer) — view in Telemetry`
+          : `${workersLabel} — view in Telemetry`;
     return { connectedWorkers, workersLabel, workersAriaLabel };
   });
 

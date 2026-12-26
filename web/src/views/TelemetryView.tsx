@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, createUniqueId, For, Show } fro
 import type {
   ActorRole,
   ProjectTelemetry,
+  WorkerClientRole,
   WorkerClientStatus,
   WorkerClientsResponse,
   WorkerLogEntry,
@@ -13,6 +14,7 @@ import {
   PILL_BASE,
   PILL_LANE,
   PILL_NEUTRAL,
+  ROLE_PILL_CLASSES,
   StatusBadge,
 } from "../components/StatusBadge";
 import { Button } from "../components/ui/Button";
@@ -27,6 +29,7 @@ import {
   Terminal,
 } from "../components/ui/icons";
 import { WorkerLogsPanel } from "../components/WorkerLogsPanel";
+import { countConnectedWorkersByRole } from "../lib/workerCounts";
 
 interface TelemetryViewProps {
   telemetry: ProjectTelemetry;
@@ -67,11 +70,11 @@ const WORKER_EVENT_LEVEL_CLASSES: Record<WorkerLogLevel, string> = {
   error: "bg-status-quarantine-bg text-status-quarantine-fg",
 };
 
-function getWorkerRolePillClass(role: string): string {
-  return role === "reviewer"
-    ? "bg-status-review-bg text-status-review-fg"
-    : "bg-status-ready-bg text-status-ready-fg";
-}
+const WORKER_ROLE_PILL_CLASSES: Record<WorkerClientRole, string> = {
+  builder: ROLE_PILL_CLASSES.builder_agent,
+  reviewer: ROLE_PILL_CLASSES.reviewer_agent,
+  pm: ROLE_PILL_CLASSES.triage_agent,
+};
 
 function formatTokenCount(count: number): string {
   if (count === 0) {
@@ -159,9 +162,7 @@ export function TelemetryView(props: TelemetryViewProps) {
     const busyCount = props.workerClients?.busyCount ?? 0;
     const drainingCount = props.workerClients?.drainingCount ?? 0;
     const workers = props.workerClients?.workers ?? [];
-    const connectedWorkersList = workers.filter((w) => w.connected);
-    const builderCount = connectedWorkersList.filter((w) => w.role === "builder").length;
-    const reviewerCount = connectedWorkersList.filter((w) => w.role === "reviewer").length;
+    const roleCounts = countConnectedWorkersByRole(workers);
     const resolvedProjectKey = props.projectKey ?? "<PROJECT_KEY>";
 
     return {
@@ -177,10 +178,12 @@ export function TelemetryView(props: TelemetryViewProps) {
       busyCount,
       drainingCount,
       workers,
-      builderCount,
-      reviewerCount,
+      builderCount: roleCounts.builder,
+      reviewerCount: roleCounts.reviewer,
+      pmCount: roleCounts.pm,
       connectCommand: `npm run worker -- --url <origin> --project ${resolvedProjectKey} --token <BUILDER_TOKEN>`,
       reviewerConnectCommand: `npm run reviewer -- --url <origin> --project ${resolvedProjectKey} --token <REVIEWER_TOKEN> --focus code`,
+      pmConnectCommand: `npm run pm -- --url <origin> --project ${resolvedProjectKey} --token <TRIAGE_TOKEN>`,
     };
   });
 
@@ -308,7 +311,7 @@ export function TelemetryView(props: TelemetryViewProps) {
           </div>
           <div class="text-xs text-text-secondary tabular-nums">
             {stats().idleCount} idle · {stats().busyCount} busy · {stats().drainingCount} draining ·{" "}
-            {stats().builderCount} builder · {stats().reviewerCount} reviewer
+            {stats().builderCount} builder · {stats().reviewerCount} reviewer · {stats().pmCount} pm
           </div>
         </div>
       </div>
@@ -327,7 +330,7 @@ export function TelemetryView(props: TelemetryViewProps) {
               <p class="mt-0.5 mb-0 text-xs text-text-secondary tabular-nums">
                 {stats().connectedCount} connected ({stats().idleCount} idle · {stats().busyCount}{" "}
                 busy · {stats().drainingCount} draining) · {stats().builderCount} builder ·{" "}
-                {stats().reviewerCount} reviewer
+                {stats().reviewerCount} reviewer · {stats().pmCount} pm
               </p>
             </div>
           </div>
@@ -350,6 +353,12 @@ export function TelemetryView(props: TelemetryViewProps) {
                 </p>
                 <pre class="m-0 overflow-x-auto rounded-md border border-border-subtle bg-surface p-2.5 font-mono text-xs text-text-primary">
                   <code>{stats().reviewerConnectCommand}</code>
+                </pre>
+                <p class="mt-1 mb-0 text-xs text-text-muted">
+                  Connect a PM backlog daemon to specify and triage backlog items:
+                </p>
+                <pre class="m-0 overflow-x-auto rounded-md border border-border-subtle bg-surface p-2.5 font-mono text-xs text-text-primary">
+                  <code>{stats().pmConnectCommand}</code>
                 </pre>
               </div>
             }
@@ -426,7 +435,7 @@ export function TelemetryView(props: TelemetryViewProps) {
                             <span
                               class={cx(
                                 PILL_BASE,
-                                getWorkerRolePillClass(worker.role),
+                                WORKER_ROLE_PILL_CLASSES[worker.role],
                                 "font-mono"
                               )}
                               data-worker-role={worker.role}
