@@ -8,7 +8,7 @@ The Execution Board lets an operator create projects, seed the `CORE` demo works
 - `board-create-project` opens `Create Project` via `New Project` in the header and registers a project from the UI.
 - `board-filter` narrows visible items by key, title, actor, status, type, lane, or label.
 - `board-status-filter` filters by `All statuses`, `Open only`, or any of the 13 `WorkItemStatus` options (including `specifying`) with live counts.
-- `board-list-view` toggles between `Board` and `List` (`?view=list`) with a sortable 8-column work-items table.
+- `board-list-view` toggles between `Board` and `List` (`?view=list`) with a 9-column work-items table (first six columns sortable).
 - `board-dnd` drags unleased, non-terminal cards to valid target statuses derived from `getWorkItemCapabilities` and `getAllowedUpdateStatuses` (with terminal move confirmation).
 - `board-create` creates a new work item through the `Create Work Item` dialog and validates required fields.
 - `board-inspect` opens `WorkItemDialog` with specification, acceptance criteria, budget utilization, and checkpoint timeline.
@@ -20,7 +20,7 @@ The Execution Board lets an operator create projects, seed the `CORE` demo works
 - Click the `Board` tab in the `Control plane sections` navigation bar from another view.
 - Click `New Project` in the top header to create a new project (`projects:write` required).
 - Toggle `Board` / `List` inside `Board display mode`.
-- Click `Load Demo Data` in the empty state or top header when `DEV_BYPASS_AUTH=true`.
+- Click `Load Demo Data` in the empty state or sidebar footer when `DEV_BYPASS_AUTH=true`.
 - Click `New Work Item` on the Execution Board header.
 - Click any work-card title button (in `Board`) or item key/title button (in `List`).
 
@@ -31,13 +31,13 @@ Preconditions:
 - Isolated instance is running and `verify-env.sh doctor "$RUN_ID"` passed.
 - No project exists yet in the fresh `--persist-to` state directory.
 
-- **Seed from empty state.** Open `$BASE_URL` with `browser_subagent`. Confirm heading `No Projects Found` and button `Load Demo Data` appear, then click `Load Demo Data`. Heading `Execution Board` renders, the `Project` combobox selects `CORE — Agent PM Core`, the header shows `Live WS`, and the status banner reads `Seeded CORE demo project with 8 DAG work items, approval gate, R2 packet, and quarantined incident.`
+- **Seed from empty state.** Open `$BASE_URL` with `browser_subagent`. Confirm heading `No Projects Found` and button `Load Demo Data` appear, then click `Load Demo Data`. Heading `Execution Board` renders, the `Project` combobox selects `CORE — Agent PM Core`, the header shows `Live WS`, and the status banner reads `Seeded CORE demo project with 8 DAG work items, approval gate, R2 verification packet, and quarantined incident.`
 - **Verify seeded columns.** Inspect the seven column headings (`Backlog / Blocked`, `Specifying`, `Ready`, `Active / Waiting`, `In Review`, `Awaiting Approval`, `Quarantined / Done`) and summary pills (`Ready: 0`, `Active: 2`, `Blocked: 2`, `Done: 1`). Confirm `CORE-2` is in `Awaiting Approval` and `CORE-8` is in `Quarantined / Done`.
 - **Filter cards and statuses.** Fill the `searchbox` with placeholder `Filter by key, title, agent, lane, or label…` with `CORE-2`. Only the `CORE-2` card remains visible; clear the searchbox to restore all 8 cards. Open `Filter by status`, select `Open only (7)`, confirm `CORE-1` (`done`) is hidden while active/open items remain, then reset to `All statuses`.
-- **Switch to List view and sort.** Click `List` inside `Board display mode`, confirm the URL updates to `?project=CORE&tab=board&view=list` and an 8-column table renders (`Key`, `Title`, `Status`, `Priority`, `Lane`, `Type`, `Lease / Agent`, `Budget`). Click column header `Priority` or `Key` to toggle `aria-sort` between `ascending` and `descending`, then switch back to `Board`.
+- **Switch to List view and sort.** Click `List` inside `Board display mode`, confirm the URL updates to `?project=CORE&tab=board&view=list` and a 9-column table renders (`Key`, `Title`, `Status`, `Priority`, `Lane`, `Type`, `Lease / Agent`, `Budget`, `Verdicts`). Click column header `Priority` or `Key` to toggle `aria-sort` between `ascending` and `descending`, then switch back to `Board`.
 - **Create a work item.** Click button `New Work Item` to open dialog `Create Work Item`. Fill `Title *` with `Verify board persistence`, `Specification Markdown *` with `End-to-end verification item created through the Execution Board dialog.`, `Acceptance Criteria (one per line)` with `Persists across reload`, and `Labels (comma-separated)` with `qa, verify`. Click `Create Work Item`.
 - **Test transition-driven drag-and-drop (optional).** Drag the newly created unleased `CORE-9` card (`ready`) over the `Backlog / Blocked` column drop target (`Backlog`), confirm invalid columns dim and `CORE-9` moves to `Backlog` (`Moved CORE-9 to Backlog`), or drag to `Quarantined / Done` -> `Done` and confirm the terminal confirmation dialog (`Mark as Done`) if testing terminal moves. Restore `CORE-9` to `Ready` via drag-and-drop if continuing board persistence checks.
-- **Test UI project creation (optional).** Click `New Project` in the header to open `Create Project`, fill `Project Key *` (e.g. `QAAPP`), `Project Name *`, and `Description *`, and submit to confirm the new project becomes selected in the `Project` combobox.
+- **Test UI project creation (optional).** Click `New Project` in the header to open `Create Project`, fill `Project Key *` (e.g. `QAAPP`), `Project Name *`, and `Description (optional)`, and submit to confirm the new project becomes selected in the `Project` combobox.
 - **Confirm immediate update and reload persistence.** Confirm a status banner reports `Created CORE-9: Verify board persistence` and `CORE-9` appears under `Ready` (`Ready: 1`). Reload the browser page, confirm `CORE-9` remains in `Ready`, then click the `Verify board persistence` card button to open `WorkItemDialog` and verify `Specification` and `Acceptance Criteria` render. Click `Close`.
 - **Cross-check REST state and capture proof.** Save the verified browser screenshot to `$EVIDENCE_DIR/execution-board.png` and query the board API with `curl`.
   ```bash
@@ -52,4 +52,4 @@ Preconditions:
 - `CORE` starts with `0` items in `Ready` (`Ready: 0`), so verifying a ready item on the board or dragging an unleased `ready` item requires creating one (`CORE-9`) or resetting `CORE-8`.
 - Cards holding an active lease (`leased` or `in_progress` with unexpired `leaseExpiresAt`) or in terminal statuses (`done`, `canceled`) do not render drag grips and cannot be dragged on the board.
 - `Create Work Item` and `Create Project` use `noValidate` on `<form>`, so submitting with empty required fields shows inline `FieldError` messages and alerts instead of browser native validation bubbles.
-- If `projects` already exists in the run, the header `Load Demo Data` button is still visible in dev mode, while the `No Projects Found` empty state is not shown.
+- If `projects` already exists in the run, the sidebar-footer `Load Demo Data` button is still visible in dev mode, while the `No Projects Found` empty state is not shown.

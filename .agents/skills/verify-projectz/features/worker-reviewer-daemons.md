@@ -5,14 +5,14 @@ The worker and reviewer daemon subsystem (`worker-client/`, `/ws/projects/:proje
 ## Sub-features
 
 - `workers-ws-register` authenticates builder and reviewer clients over `GET /ws/projects/:projectId/worker` and tracks presence in `ProjectCoordinatorDO`.
-- `workers-ui-telemetry` updates the header connected-worker badge (with `B/R` breakdown) and the `Connected Worker Clients` table in `Telemetry`.
+- `workers-ui-telemetry` updates the sidebar-footer connected-worker badge (with `B/R` breakdown) and the `Connected Worker Clients` table in `Telemetry`.
 - `workers-mcp-discovery` exposes live workers via `list_connected_workers` and eligible `in_review` items via `list_review_tasks`.
 - `review-lease-lifecycle` claims, renews, and releases exclusive `(workItemId, focus, reviewedSha)` leases via `claim-review`, `renew-review`, and `release-review`, while rejecting builder self-review with `403 ACTOR_SEPARATION_VIOLATION`.
 
 ## How to get to it (user POV)
 
 - Run installed `projectz-worker -- ...` / `projectz-reviewer -- ...` (or local `npm run worker -- ...` / `npm run reviewer -- ...`) against `$BASE_URL`.
-- Observe the live connected-worker badge in the top header and click it to jump to `Telemetry` -> `Connected Worker Clients`.
+- Observe the live connected-worker badge (`<N> Workers`) in the sidebar footer and click it to jump to `Telemetry` -> `Connected Worker Clients`.
 
 ## Driving it with curl, WebSocket, and browser_subagent
 
@@ -30,13 +30,13 @@ Preconditions:
   ```
   Confirm `--dry-run` resolves `--mcp-server` (`projectz-builder` for builders, `projectz-reviewer` for reviewers, overridable via `--mcp-server` or `PROJECTZ_MCP_SERVER`).
 - **Verify review lease exclusivity and actor separation.**
-  Use `CORE-3` (which is `in_review` in the `CORE` seed and built by `builder-alpha` or inspect `lastBuilderActorId` via `GET /api/v1/work-items/CORE-3`). Call `POST /api/v1/work-items/CORE-3/claim-review` with `X-Dev-Actor-Id: builder-alpha` (or the item's `lastBuilderActorId`) and assert HTTP `403` with `ACTOR_SEPARATION_VIOLATION`. Next call `claim-review` with `X-Dev-Actor-Id: reviewer-omega` (`{"focus":"code","reviewedSha":"deadbeef"}`), verify HTTP `200` and `lease.id`, renew via `renew-review`, and release via `release-review`.
+  Resolve the ULID `ITEM_ID` of `CORE-3` (`in_review` in the seed) from `GET /api/v1/work-items/CORE-3` (`.workItem.id`); the `claim-review`, `renew-review`, and `release-review` routes reject item keys with `404`. Seeded builders (`builder-alpha`, `builder-beta`) lack `reviews:write` and get `403 FORBIDDEN` on `POST /api/v1/work-items/$ITEM_ID/claim-review`. Call `claim-review` with `X-Dev-Actor-Id: reviewer-omega` (`{"focus":"code","reviewedSha":"c300c0re30000003"}`), verify HTTP `200` and top-level `leaseId`, renew via `renew-review` and release via `release-review` (both take `{"leaseId":...}`).
 - **Inspect `list_connected_workers` and `list_review_tasks` via REST and MCP.**
   Query `GET $BASE_URL/api/v1/projects/$PROJECT_ID/workers` and `GET $BASE_URL/api/v1/projects/$PROJECT_ID/review-tasks?focus=code` into `$EVIDENCE_DIR/workers-review-tasks.json`.
-- **Verify UI presence.** If a WebSocket worker or reviewer client is connected, open `$BASE_URL` with `browser_subagent`, verify the header badge (`Workers`), click it to open `Telemetry`, and confirm `Connected Worker Clients` renders the active rows.
+- **Verify UI presence.** If a WebSocket worker or reviewer client is connected, open `$BASE_URL` with `browser_subagent`, verify the sidebar-footer badge (`<N> Workers`), click it to open `Telemetry`, and confirm `Connected Worker Clients` renders the active rows.
 
 ## Gotchas
 
-- `claim-review`, `renew-review`, and `release-review` require `reviews:write` scope and a `headSha` matching the item's latest linked PR or explicit `reviewedSha`.
-- `GET /api/v1/projects/:projectId/workers` includes disconnected history only when `includeDisconnected=true`; default queries return connected workers or recent active rows per `includeDisconnected` filter.
+- `claim-review`, `renew-review`, and `release-review` require `reviews:write` scope and an explicit `reviewedSha` (7–64 chars; it is not checked against the linked PR `headSha`).
+- `GET /api/v1/projects/:projectId/workers` includes disconnected history only when `includeDisconnected=true`; default queries return connected workers only (the Telemetry UI requests `includeDisconnected=true`).
 - `submit_review_verdict` automatically releases the matching review lease on completion; use `release-review` only when aborting before verdict submission.

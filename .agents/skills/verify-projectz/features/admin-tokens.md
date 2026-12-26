@@ -13,7 +13,7 @@ The Global Admin Role Token Management page (`/admin` or `/admin/tokens`) lets o
 
 ## How to get to it (user POV)
 
-- Click the `Admin` link in the global top header (`aria-current="page"` when active).
+- Click the `Admin` link in the sidebar footer (`aria-current="page"` when active).
 - Navigate directly to `$BASE_URL/admin` or `$BASE_URL/admin/tokens` (or `$BASE_URL/?tab=admin`).
 - Click `+ New <Role> Token` on any role card, or `New Role Token` in the page header.
 - Click `Edit`, `Rotate Token`, `Revoke Token`, or `Activate` / `Deactivate` on any row in `Role Actors & Bearer Tokens`.
@@ -25,7 +25,7 @@ Preconditions:
 - Isolated instance is running, `verify-env.sh doctor "$RUN_ID"` passed, and `CORE` demo data is seeded (`verify-env.sh seed "$RUN_ID"`).
 - `DEV_BYPASS_AUTH=true` provides `Local Developer (human)` with `["*"]` (includes `actors:read` and `actors:write`).
 
-- **Open Admin page.** Click link `Admin` in the header (or visit `$BASE_URL/admin`). Confirm heading `Admin — Role Token Management`, `Global` badge, five `Control-Plane Roles` cards, and the 5 seeded actors (`human-admin`, `builder-alpha`, `builder-beta`, `reviewer-omega`, `triage-bot`) inside `Role Actors & Bearer Tokens`.
+- **Open Admin page.** Click link `Admin` in the sidebar footer (or visit `$BASE_URL/admin`). Confirm heading `Admin — Role Token Management`, `Global` badge, five `Control-Plane Roles` cards, and the 5 seeded actors (`human-admin`, `builder-alpha`, `builder-beta`, `reviewer-omega`, `triage-bot`) inside `Role Actors & Bearer Tokens`.
 - **Create a new role token and verify one-time reveal.** Click `New Role Token` to open `Create Role Token`. Select `Role` `Reviewer Agent (reviewer_agent)`, fill `Display Name *` with `Verify Admin Reviewer`, fill `Actor ID (optional)` with `verify-admin-rev`, and click `Create Token`. Confirm dialog `Role Token Created` displays the raw `apm_...` token, `tokenPrefix` warning, and `npm run reviewer -- ...` quickstart snippet. Click `I Have Saved This Token`.
 - **Filter and edit scopes.** Type `verify-admin-rev` in `Filter by actor ID, display name, role, or scope…`, confirm only `verify-admin-rev` renders with its `tokenPrefix…`. Click `Edit verify-admin-rev` to open `Edit Actor — verify-admin-rev`, check `artifacts:read` if unchecked or toggle a scope, and click `Save Changes`.
 - **Rotate, revoke, and deactivate.** Click `Rotate Token verify-admin-rev` then `Confirm Rotate verify-admin-rev`, confirm `Role Token Rotated` reveals a new token, and click `I Have Saved This Token`. Next click `Revoke Token verify-admin-rev` then `Confirm Revoke verify-admin-rev`, confirm the `Token` column shows `No token`. Click `Deactivate verify-admin-rev` and confirm status changes to `Inactive`.

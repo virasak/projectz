@@ -6,7 +6,7 @@ The Telemetry dashboard aggregates pass rate, fix-round averages, quarantine rat
 
 - `telemetry-kpis` renders the five top KPI cards (`Pass Rate`, `Avg Fix Rounds`, `Quarantine Rate`, `Total Spend & Turns`, and `Connected Workers`).
 - `telemetry-workers` renders the `Connected Worker Clients` table (or empty CLI connection hints) showing role (`builder` or `reviewer`), `reviewFocus`, `advisory` badge, runtime, lane, and active jobs.
-- `telemetry-roles` renders the `Actor Role Breakdown` table across human, builder, reviewer, triage, and system roles.
+- `telemetry-roles` renders the `Actor Role Breakdown` table across human, builder, reviewer, and triage roles (`system` is not reported).
 - `telemetry-items` renders `Per-Item Budget Utilization` meters and links each row to `WorkItemDialog`.
 - `telemetry-api-parity` verifies UI figures match `GET /api/v1/projects/:projectId/telemetry` and `GET /api/v1/projects/:projectId/workers`.
 
