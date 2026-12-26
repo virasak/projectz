@@ -1,5 +1,6 @@
 import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { generateUlid } from "../src/domain/ulid";
 import { addProjectRepository } from "../src/services/work-items";
 import { applyTestMigrations, seedActor, seedProject } from "./helpers";
@@ -1728,5 +1729,262 @@ describe("ProjectCoordinatorDO", () => {
         }
       });
     }
+  });
+
+  it("coalesces alarm writes within 5s window and updates for earlier or significantly later deadlines", async () => {
+    const project = await seedProject({ key: "ALRM" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Coalesce alarm test",
+      specMarkdown: "Verify setAlarm coalescing",
+      acceptanceCriteria: ["Alarm coalesces"],
+      createdBy: "dev-human",
+    });
+
+    await stub.claimTask({
+      workItemId: item.id,
+      actorId: "builder-1",
+      ttlSeconds: 60,
+    });
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const doInstance = instance as unknown as { rescheduleAlarm: () => Promise<void> };
+      const setAlarmSpy = vi.spyOn(state.storage, "setAlarm");
+      const deleteAlarmSpy = vi.spyOn(state.storage, "deleteAlarm");
+      try {
+        const baseNow = Date.now();
+        const baseExpiry = baseNow + 60_000;
+        state.storage.sql.exec(
+          "UPDATE work_item_state SET lease_expires_at = ? WHERE work_item_id = ?",
+          baseExpiry,
+          item.id
+        );
+        await state.storage.setAlarm(baseExpiry);
+        setAlarmSpy.mockClear();
+
+        state.storage.sql.exec(
+          "UPDATE work_item_state SET lease_expires_at = ? WHERE work_item_id = ?",
+          baseExpiry + 3_000,
+          item.id
+        );
+        await doInstance.rescheduleAlarm();
+        expect(setAlarmSpy).not.toHaveBeenCalled();
+
+        state.storage.sql.exec(
+          "UPDATE work_item_state SET lease_expires_at = ? WHERE work_item_id = ?",
+          baseExpiry - 1_000,
+          item.id
+        );
+        await doInstance.rescheduleAlarm();
+        expect(setAlarmSpy).toHaveBeenCalledTimes(1);
+        expect(setAlarmSpy).toHaveBeenLastCalledWith(baseExpiry - 1_000);
+
+        state.storage.sql.exec(
+          "UPDATE work_item_state SET lease_expires_at = ? WHERE work_item_id = ?",
+          baseExpiry - 1_000 + 5_000,
+          item.id
+        );
+        await doInstance.rescheduleAlarm();
+        expect(setAlarmSpy).toHaveBeenCalledTimes(2);
+        expect(setAlarmSpy).toHaveBeenLastCalledWith(baseExpiry + 4_000);
+
+        state.storage.sql.exec(
+          "UPDATE work_item_state SET lease_expires_at = NULL WHERE work_item_id = ?",
+          item.id
+        );
+        await doInstance.rescheduleAlarm();
+        expect(deleteAlarmSpy).toHaveBeenCalledTimes(1);
+
+        deleteAlarmSpy.mockClear();
+        await doInstance.rescheduleAlarm();
+        expect(deleteAlarmSpy).not.toHaveBeenCalled();
+      } finally {
+        setAlarmSpy.mockRestore();
+        deleteAlarmSpy.mockRestore();
+      }
+    });
+  });
+
+  it("runs hourly retention sweep in alarm, preserves active/recent data and project_events, and tolerates D1 errors", async () => {
+    const project = await seedProject({ key: "RETN" });
+    const otherProject = await seedProject({ key: "OTHR" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+
+    const nowMs = Date.now();
+    const oldWorkerDisconnectedIso = new Date(nowMs - 8 * 24 * 60 * 60 * 1000).toISOString();
+    const recentWorkerDisconnectedIso = new Date(nowMs - 2 * 24 * 60 * 60 * 1000).toISOString();
+    const connectedIso = new Date(nowMs - 10_000).toISOString();
+    const oldD1Iso = new Date(nowMs - 31 * 24 * 60 * 60 * 1000).toISOString();
+    const recentD1Iso = new Date(nowMs - 5 * 24 * 60 * 60 * 1000).toISOString();
+    const futureExpiresIso = new Date(nowMs + 24 * 60 * 60 * 1000).toISOString();
+
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO vcs_webhook_deliveries (project_id, provider, delivery_id, event_type, received_at) VALUES (?, 'github', 'del-old-proj', 'push', ?)"
+      ).bind(project.id, oldD1Iso),
+      env.DB.prepare(
+        "INSERT INTO vcs_webhook_deliveries (project_id, provider, delivery_id, event_type, received_at) VALUES (?, 'github', 'del-recent-proj', 'push', ?)"
+      ).bind(project.id, recentD1Iso),
+      env.DB.prepare(
+        "INSERT INTO vcs_webhook_deliveries (project_id, provider, delivery_id, event_type, received_at) VALUES (?, 'github', 'del-old-other', 'push', ?)"
+      ).bind(otherProject.id, oldD1Iso),
+      env.DB.prepare(
+        "INSERT INTO worker_device_enrollments (id, device_code_hash, user_code, status, public_key_spki, public_key_fingerprint, device_name, hostname, requested_role, expires_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'spki', 'fp', 'dev', 'host', 'builder', ?, ?, ?)"
+      ).bind("enr-old-expired", "hash-1", "CODE-1", "expired", futureExpiresIso, oldD1Iso, oldD1Iso),
+      env.DB.prepare(
+        "INSERT INTO worker_device_enrollments (id, device_code_hash, user_code, status, public_key_spki, public_key_fingerprint, device_name, hostname, requested_role, expires_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'spki', 'fp', 'dev', 'host', 'builder', ?, ?, ?)"
+      ).bind("enr-old-denied", "hash-2", "CODE-2", "denied", futureExpiresIso, oldD1Iso, oldD1Iso),
+      env.DB.prepare(
+        "INSERT INTO worker_device_enrollments (id, device_code_hash, user_code, status, public_key_spki, public_key_fingerprint, device_name, hostname, requested_role, expires_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'spki', 'fp', 'dev', 'host', 'builder', ?, ?, ?)"
+      ).bind("enr-old-consumed", "hash-3", "CODE-3", "consumed", futureExpiresIso, oldD1Iso, oldD1Iso),
+      env.DB.prepare(
+        "INSERT INTO worker_device_enrollments (id, device_code_hash, user_code, status, public_key_spki, public_key_fingerprint, device_name, hostname, requested_role, expires_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'spki', 'fp', 'dev', 'host', 'builder', ?, ?, ?)"
+      ).bind("enr-recent-expired", "hash-4", "CODE-4", "expired", futureExpiresIso, recentD1Iso, recentD1Iso),
+      env.DB.prepare(
+        "INSERT INTO worker_device_enrollments (id, device_code_hash, user_code, status, public_key_spki, public_key_fingerprint, device_name, hostname, requested_role, expires_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'spki', 'fp', 'dev', 'host', 'builder', ?, ?, ?)"
+      ).bind("enr-old-pending", "hash-5", "CODE-5", "pending", futureExpiresIso, oldD1Iso, oldD1Iso),
+      env.DB.prepare(
+        "INSERT INTO worker_device_enrollments (id, device_code_hash, user_code, status, public_key_spki, public_key_fingerprint, device_name, hostname, requested_role, expires_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'spki', 'fp', 'dev', 'host', 'builder', ?, ?, ?)"
+      ).bind("enr-old-approved", "hash-6", "CODE-6", "approved", futureExpiresIso, oldD1Iso, oldD1Iso),
+      env.DB.prepare(
+        "INSERT INTO project_events (project_id, seq, lane, source, work_item_id, event_type, event_line, payload_json, created_at) VALUES (?, 1, NULL, 'system', NULL, 'note', 'keep event', '{}', ?)"
+      ).bind(project.id, oldD1Iso),
+    ]);
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const insertWorker = (
+        clientId: string,
+        status: string,
+        disconnectedAt: string | null,
+        heartbeatMs: number
+      ) => {
+        state.storage.sql.exec(
+          `INSERT INTO worker_clients (
+            client_id, project_id, actor_id, actor_display_name, client_name, hostname,
+            lane, runtime, max_concurrency, role, review_focus, is_advisory,
+            status, active_jobs_json, completed_count, failed_count, version,
+            connected_at, last_heartbeat_at, last_heartbeat_ms, disconnected_at
+          ) VALUES (?, ?, 'actor-1', 'Actor', ?, 'host', NULL, 'codex', 1, 'builder', NULL, 0, ?, '[]', 0, 0, '1.0.0', ?, ?, ?, ?)`,
+          clientId,
+          project.id,
+          clientId,
+          status,
+          connectedIso,
+          connectedIso,
+          heartbeatMs,
+          disconnectedAt
+        );
+      };
+      insertWorker("w-old-disc", "disconnected", oldWorkerDisconnectedIso, nowMs - 8 * 86_400_000);
+      insertWorker(
+        "w-recent-disc",
+        "disconnected",
+        recentWorkerDisconnectedIso,
+        nowMs - 2 * 86_400_000
+      );
+      insertWorker("w-connected", "idle", null, nowMs);
+      await state.storage.setAlarm(nowMs + 10_000);
+    });
+
+    await runDurableObjectAlarm(stub);
+
+    const ClientIdRowSchema = z.object({ client_id: z.string() });
+    await runInDurableObject(stub, async (_instance, state) => {
+      const remainingWorkers = state.storage.sql
+        .exec("SELECT client_id FROM worker_clients ORDER BY client_id ASC")
+        .toArray()
+        .map((row) => ClientIdRowSchema.parse(row).client_id);
+      expect(remainingWorkers).toEqual(["w-connected", "w-recent-disc"]);
+      const lastSweep = await state.storage.get<number>("last_retention_sweep_at");
+      expect(typeof lastSweep).toBe("number");
+    });
+
+    const deliveries = await env.DB.prepare(
+      "SELECT delivery_id FROM vcs_webhook_deliveries ORDER BY delivery_id ASC"
+    ).all<{ delivery_id: string }>();
+    expect(deliveries.results.map((r) => r.delivery_id)).toEqual([
+      "del-old-other",
+      "del-recent-proj",
+    ]);
+
+    const enrollments = await env.DB.prepare(
+      "SELECT id FROM worker_device_enrollments ORDER BY id ASC"
+    ).all<{ id: string }>();
+    expect(enrollments.results.map((r) => r.id)).toEqual([
+      "enr-old-approved",
+      "enr-old-pending",
+      "enr-recent-expired",
+    ]);
+
+    const events = await env.DB.prepare(
+      "SELECT seq FROM project_events WHERE project_id = ?"
+    )
+      .bind(project.id)
+      .all<{ seq: number }>();
+    expect(events.results).toHaveLength(1);
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO worker_clients (
+          client_id, project_id, actor_id, actor_display_name, client_name, hostname,
+          lane, runtime, max_concurrency, role, review_focus, is_advisory,
+          status, active_jobs_json, completed_count, failed_count, version,
+          connected_at, last_heartbeat_at, last_heartbeat_ms, disconnected_at
+        ) VALUES ('w-old-disc-2', ?, 'actor-1', 'Actor', 'w-old-disc-2', 'host', NULL, 'codex', 1, 'builder', NULL, 0, 'disconnected', '[]', 0, 0, '1.0.0', ?, ?, ?, ?)`,
+        project.id,
+        connectedIso,
+        connectedIso,
+        nowMs - 8 * 86_400_000,
+        oldWorkerDisconnectedIso
+      );
+      await state.storage.setAlarm(nowMs + 10_000);
+    });
+
+    await runDurableObjectAlarm(stub);
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const remainingWorkers = state.storage.sql
+        .exec("SELECT client_id FROM worker_clients WHERE client_id = 'w-old-disc-2'")
+        .toArray();
+      expect(remainingWorkers).toHaveLength(1);
+    });
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const holder = instance as unknown as { env: Env };
+      const origPrepare = holder.env.DB.prepare.bind(holder.env.DB);
+      const prepareSpy = vi.spyOn(holder.env.DB, "prepare").mockImplementation((query: string) => {
+        if (query.includes("DELETE FROM vcs_webhook_deliveries")) {
+          throw new Error("simulated D1 outage during retention sweep");
+        }
+        return origPrepare(query);
+      });
+      const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const setAlarmSpy = vi.spyOn(state.storage, "setAlarm");
+      const prevSweepAt = Date.now() - 2 * 60 * 60 * 1000;
+      await state.storage.put("last_retention_sweep_at", prevSweepAt);
+      await state.storage.setAlarm(Date.now() + 10_000);
+      setAlarmSpy.mockClear();
+
+      try {
+        await expect(instance.alarm()).resolves.toBeUndefined();
+        expect(consoleErrorSpy).toHaveBeenCalledWith(
+          "retention_sweep_d1_error",
+          expect.objectContaining({
+            projectId: project.id,
+          })
+        );
+        const updatedSweepAt = await state.storage.get<number>("last_retention_sweep_at");
+        expect(updatedSweepAt).toBeGreaterThan(prevSweepAt);
+        expect(setAlarmSpy).toHaveBeenCalled();
+      } finally {
+        prepareSpy.mockRestore();
+        consoleErrorSpy.mockRestore();
+        setAlarmSpy.mockRestore();
+      }
+    });
   });
 });

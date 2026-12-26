@@ -2389,6 +2389,17 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
         const row = state.storage.sql
           .exec("SELECT COUNT(*) AS cnt FROM worker_logs WHERE client_id = ?", "wrk-log-a")
           .one();
+        expect(ReviewLeaseCountRowSchema.parse(row).cnt).toBe(
+          WORKER_LOG_RETENTION_PER_CLIENT + 15
+        );
+      });
+
+      await runDurableObjectAlarm(stub);
+
+      await runInDurableObject(stub, async (_instance, state) => {
+        const row = state.storage.sql
+          .exec("SELECT COUNT(*) AS cnt FROM worker_logs WHERE client_id = ?", "wrk-log-a")
+          .one();
         expect(ReviewLeaseCountRowSchema.parse(row).cnt).toBe(WORKER_LOG_RETENTION_PER_CLIENT);
       });
 
@@ -2756,5 +2767,247 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
         })
       ).status
     ).toBe(200);
+  });
+
+  it("skips setAlarm on active ping/heartbeat while preserving heartbeat timeout and re-arming disconnected workers", async () => {
+    const project = await seedProject({ key: "HBT" });
+    const builderActor = await seedActor({
+      id: "hbt-builder",
+      displayName: "Heartbeat Builder",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "tasks:write"],
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const sockets: TrackedSocket[] = [];
+    try {
+      const worker = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-hbt-1&name=HbtWorker&hostname=host-hbt&runtime=codex&maxConcurrency=1`,
+        { Authorization: `Bearer ${builderActor.token}` },
+        sockets
+      );
+      await worker.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "worker_registered" }> =>
+          msg.kind === "worker_registered",
+        "worker registered"
+      );
+
+      let setAlarmSpy: ReturnType<typeof vi.spyOn> | undefined;
+      await runInDurableObject(stub, async (_instance, state) => {
+        const armed = await state.storage.getAlarm();
+        expect(armed).not.toBeNull();
+        expect(armed ?? 0).toBeGreaterThan(Date.now());
+        setAlarmSpy = vi.spyOn(state.storage, "setAlarm");
+      });
+
+      try {
+        const pingIdx = worker.messages.length;
+        worker.ws.send("ping");
+        await worker.waitForJson(
+          WorkerServerToClientMessageSchema,
+          (msg) => msg.kind === "pong",
+          "ping pong",
+          3000,
+          pingIdx
+        );
+
+        const hbIdx = worker.messages.length;
+        worker.ws.send(JSON.stringify({ kind: "heartbeat", status: "idle" }));
+        await worker.waitForJson(
+          WorkerServerToClientMessageSchema,
+          (msg) => msg.kind === "pong",
+          "json heartbeat pong",
+          3000,
+          hbIdx
+        );
+
+        expect(setAlarmSpy).not.toHaveBeenCalled();
+
+        await runInDurableObject(stub, async (_instance, state) => {
+          state.storage.sql.exec(
+            "UPDATE worker_clients SET last_heartbeat_ms = ? WHERE client_id = ?",
+            Date.now() - WORKER_HEARTBEAT_TIMEOUT_MS - 1_000,
+            "wrk-hbt-1"
+          );
+        });
+
+        await runDurableObjectAlarm(stub);
+
+        await runInDurableObject(stub, async (_instance, state) => {
+          const row = state.storage.sql
+            .exec("SELECT status FROM worker_clients WHERE client_id = ?", "wrk-hbt-1")
+            .one();
+          expect(z.object({ status: z.string() }).parse(row).status).toBe("disconnected");
+        });
+
+        const reconnectWorker = await openTrackedWs(
+          `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-hbt-2&name=HbtWorker2&hostname=host-hbt&runtime=codex&maxConcurrency=1`,
+          { Authorization: `Bearer ${builderActor.token}` },
+          sockets
+        );
+        await reconnectWorker.waitForJson(
+          WorkerServerToClientMessageSchema,
+          (msg): msg is Extract<WorkerServerToClientMessage, { kind: "worker_registered" }> =>
+            msg.kind === "worker_registered",
+          "reconnect worker registered"
+        );
+
+        setAlarmSpy?.mockClear();
+        await runInDurableObject(stub, async (_instance, state) => {
+          state.storage.sql.exec(
+            "UPDATE worker_clients SET status = 'disconnected', disconnected_at = ? WHERE client_id = ?",
+            new Date().toISOString(),
+            "wrk-hbt-2"
+          );
+          await state.storage.deleteAlarm();
+        });
+
+        const reactivateIdx = reconnectWorker.messages.length;
+        reconnectWorker.ws.send(JSON.stringify({ kind: "heartbeat", status: "idle" }));
+        await reconnectWorker.waitForJson(
+          WorkerServerToClientMessageSchema,
+          (msg) => msg.kind === "pong",
+          "reactivate heartbeat pong",
+          3000,
+          reactivateIdx
+        );
+
+        expect(setAlarmSpy).toHaveBeenCalledTimes(1);
+        await runInDurableObject(stub, async (_instance, state) => {
+          expect(await state.storage.getAlarm()).not.toBeNull();
+        });
+      } finally {
+        setAlarmSpy?.mockRestore();
+      }
+    } finally {
+      for (const s of sockets) {
+        await s.closeAndWait(1000, "test_cleanup");
+      }
+    }
+  });
+
+  it("throttles worker_logs pruning until threshold and flushes pending clients on alarm", async () => {
+    const project = await seedProject({ key: "LPRN" });
+    const humanActor = await seedActor({
+      id: "lprn-human",
+      displayName: "Log Prune Human",
+      role: "human",
+      scopes: ["tasks:read"],
+    });
+    const builderActor = await seedActor({
+      id: "lprn-builder",
+      displayName: "Log Prune Builder",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "tasks:write"],
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+
+    const seedLogs = async (clientId: string, count: number) => {
+      await runInDurableObject(stub, async (_instance, state) => {
+        const nowIso = new Date().toISOString();
+        for (let i = 0; i < count; i += 1) {
+          state.storage.sql.exec(
+            `INSERT INTO worker_logs (
+              project_id, client_id, client_name, actor_id, kind, level, stream,
+              event, message, work_item_id, item_key, run_id, details_json, timestamp
+            ) VALUES (?, ?, ?, ?, 'log', 'info', 'stdout', 'stdout', ?, NULL, NULL, NULL, NULL, ?)`,
+            project.id,
+            clientId,
+            clientId,
+            builderActor.actor.id,
+            `seed-${clientId}-${i}`,
+            nowIso
+          );
+        }
+      });
+    };
+
+    const getLogCount = async (clientId: string): Promise<number> => {
+      let count = 0;
+      await runInDurableObject(stub, async (_instance, state) => {
+        const row = state.storage.sql
+          .exec("SELECT COUNT(*) AS cnt FROM worker_logs WHERE client_id = ?", clientId)
+          .one();
+        count = ReviewLeaseCountRowSchema.parse(row).cnt;
+      });
+      return count;
+    };
+
+    await seedLogs("wrk-lprn-a", WORKER_LOG_RETENTION_PER_CLIENT + 5);
+    await seedLogs("wrk-lprn-b", WORKER_LOG_RETENTION_PER_CLIENT + 5);
+
+    const sockets: TrackedSocket[] = [];
+    try {
+      const viewer = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}`,
+        { Authorization: `Bearer ${humanActor.token}` },
+        sockets
+      );
+      const workerA = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-lprn-a&name=PruneA&hostname=host-a&runtime=codex&maxConcurrency=1`,
+        { Authorization: `Bearer ${builderActor.token}` },
+        sockets
+      );
+      await workerA.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg) => msg.kind === "worker_registered",
+        "workerA registered"
+      );
+      const workerB = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-lprn-b&name=PruneB&hostname=host-b&runtime=codex&maxConcurrency=1`,
+        { Authorization: `Bearer ${builderActor.token}` },
+        sockets
+      );
+      await workerB.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg) => msg.kind === "worker_registered",
+        "workerB registered"
+      );
+
+      const sendBatch = async (ws: WebSocket, clientId: string, count: number, prefix: string) => {
+        const startIdx = viewer.messages.length;
+        ws.send(
+          JSON.stringify({
+            kind: "worker_logs",
+            entries: Array.from({ length: count }, (_, idx) => ({
+              kind: "log",
+              level: "info",
+              stream: "stdout",
+              event: "stdout",
+              message: `${prefix}-${idx}`,
+            })),
+          })
+        );
+        await viewer.waitForJson(
+          WorkerLogsAppendedEventSchema,
+          (ev) => ev.clientId === clientId,
+          `${prefix} batch`,
+          3000,
+          startIdx
+        );
+      };
+
+      await sendBatch(workerA.ws, "wrk-lprn-a", 10, "a-small");
+      expect(await getLogCount("wrk-lprn-a")).toBe(WORKER_LOG_RETENTION_PER_CLIENT + 15);
+
+      await sendBatch(workerB.ws, "wrk-lprn-b", 40, "b-trigger");
+      expect(await getLogCount("wrk-lprn-a")).toBe(WORKER_LOG_RETENTION_PER_CLIENT);
+      expect(await getLogCount("wrk-lprn-b")).toBe(WORKER_LOG_RETENTION_PER_CLIENT);
+
+      await seedLogs("wrk-lprn-a", 3);
+      await seedLogs("wrk-lprn-b", 3);
+      await sendBatch(workerA.ws, "wrk-lprn-a", 2, "a-pending");
+      await sendBatch(workerB.ws, "wrk-lprn-b", 2, "b-pending");
+      expect(await getLogCount("wrk-lprn-a")).toBe(WORKER_LOG_RETENTION_PER_CLIENT + 5);
+      expect(await getLogCount("wrk-lprn-b")).toBe(WORKER_LOG_RETENTION_PER_CLIENT + 5);
+
+      await runDurableObjectAlarm(stub);
+      expect(await getLogCount("wrk-lprn-a")).toBe(WORKER_LOG_RETENTION_PER_CLIENT);
+      expect(await getLogCount("wrk-lprn-b")).toBe(WORKER_LOG_RETENTION_PER_CLIENT);
+    } finally {
+      for (const s of sockets) {
+        await s.closeAndWait(1000, "test_cleanup");
+      }
+    }
   });
 });
