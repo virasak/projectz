@@ -9,7 +9,7 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
-    include: ["test/web-*.test.tsx"],
+    include: ["test/web-*.test.tsx", "web/src/**/*.test.ts"],
     server: {
       deps: {
         inline: [/@xstate\/solid/, /@ui-sdk\/solid/, /solid-js/, /@solidjs\/web/],
