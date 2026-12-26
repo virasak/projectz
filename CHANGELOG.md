@@ -2,6 +2,45 @@
 
 All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-worker`, `projectz-reviewer`, `projectz-onboard`, and portable skills).
 
+## v0.3.0 (2026-12-26)
+
+Minor release completing the post-`v0.2.0` hardening, performance, security, UX, and developer-experience sweep across the Worker, Durable Object, D1 schema, CI pipeline, worker/reviewer CLIs, portable skills, and Solid 2 web app (454/454 tests across 34 suites).
+
+### Security & reliability
+
+- **Bounded media upload limits (`#75`, PROJZ-16).** Adds `PAYLOAD_TOO_LARGE` (`413`, 11 domain error codes total) and rejects oversized raw and multipart media uploads via early `Content-Length` checks and a streaming byte-cap reader before buffering the full payload.
+- **Secret redaction in logs and errors (`#69`, PROJZ-35).** Redacts secret key/value tokens in streamed agent logs and serialized error payloads in `worker-client`.
+- **Hardened `upload-screenshot.sh` (`#73`, PROJZ-34).** Fixes env parsing, avoids passing bearer tokens on CLI argv, and properly URL-encodes request segments.
+- **Hardened device auth (`#77`, PROJZ-39).** Tightens existing `configDir` permissions to `0700` on write and retries transient network, HTTP `5xx`, and HTTP `429` polling errors with bounded backoff until approval or expiry.
+- **Queue, DO & MCP edge-case hardening (`#87`, PROJZ-20).** Acks Zod-invalid queue payloads immediately, guards malformed `%`-encoding and trailing slashes on DO WebSocket paths with `replay_truncated` markers past 200 events, verifies `status === "in_review"` in `renewReview`, and replaces wildcard MCP `allowedOriginHostnames: "*"` with same-origin / `APP_BASE_URL` hostnames.
+- **Worker WebSocket liveness (`#74`, PROJZ-36).** Adds pong liveness watchdog and resets reconnect backoff on `worker_registered`.
+- **Contiguous lane cursors (`#72`, PROJZ-15).** Keeps `pollLaneEvents` cursors contiguous across lanes and chunks large `role_messages` `IN` queries.
+- **Consistent scope gating (`#88`, PROJZ-26).** Threads `ActorScope` checks across `DagView`, `InboxView`, `ProjectSettingsView`, `TicketDetailView`, and `WorkItemDialog`, unifying action gating on server `allowedActions`.
+
+### Performance & CI
+
+- **D1 composite indexes & bounded boot reports (`#81`, PROJZ-17).** Adds `migrations/0008_composite_indexes.sql` (8 migrations, 19 D1 tables), drops duplicate `idx_worker_device_enrollments_user_code`, and replaces unbounded `listWorkItems` scans in `buildBootReport` with `GROUP BY status` and bounded summary queries.
+- **DO alarm coalescing & retention sweep (`#84`, PROJZ-18).** Coalesces heartbeat alarm rescheduling, throttles `worker_logs` pruning, and adds an hourly retention sweep for old disconnected `worker_clients`, `vcs_webhook_deliveries`, and terminal `worker_device_enrollments`.
+- **Full `npm run check` in CI (`#78`, PROJZ-19).** Runs the full check suite in GitHub Actions, scopes `pull-requests: write` to preview/cleanup jobs only, and serializes production deploys with `concurrency: production-deploy`.
+- **Orphaned guardrail test enabled (`#80`, PROJZ-30).** Includes `web/src/**/*.test.ts` in `vitest.web.config.ts` so `noStatusBranching.test.ts` runs in `npm run check`.
+
+### Web UX & CLI DX
+
+- **Mobile sidebar accessibility (`#71`, PROJZ-25).** Adds focus trap, `ToastRegion` inertness, and focus restoration to the mobile project drawer.
+- **`WorkerLogsPanel` reliability (`#76`, PROJZ-29).** Fetches `warn` and `error` in parallel for `warn_error`, aborts superseded requests, scrolls to tail after DOM commit, pauses follow on scroll-up with a **Jump to latest** button.
+- **`InboxView` resilience (`#83`, PROJZ-28).** Uses `Promise.allSettled` with per-card inline errors, aborts stale fetches on refresh/unmount, and clears submitted gate notes.
+- **Routing consolidation (`#85`, PROJZ-27).** Keeps a single `popstate` listener in `createAppRouter()`, pushes history entries on user navigation, and removes duplicate `document.title` writes.
+- **CLI & installer polish (`#79`, `#82`, `#86`; PROJZ-37, PROJZ-38, PROJZ-40).** Fixes `--version` after boolean setup flags, preserves full resolved config on `setup --connect`, defaults headless `codex` to `--full-auto` and warns on unsupported `--effort`, adds `curl` timeouts and visible `link-skills` output in `scripts/install.sh`, aligns `leaseTtlSeconds` / review lease `ttlSeconds` min bound to `30..3600`, and adds cross-resolver config parity tests.
+
+### Upgrade notes
+
+- Apply D1 migration `0008_composite_indexes.sql` (automated by `.github/workflows/ci.yml` on `main` and `v*` tags).
+- Oversized media uploads (> 5 MiB) now return HTTP `413` (`PAYLOAD_TOO_LARGE`).
+- Browser-initiated cross-origin requests to `/mcp` are restricted to the Worker hostname and configured `APP_BASE_URL` (non-browser MCP clients without `Origin` are unaffected).
+- Headless `codex` runs now default to `--full-auto` unless explicit sandbox/approval flags are passed via `--agent-arg`.
+- Upgrade `projectz-worker` and `projectz-reviewer` together with the Worker to pick up `leaseTtlSeconds` (`30..3600`) alignment, WS watchdog, secret redaction, and `setup --connect` config fixes.
+- UI screenshot PNGs under `docs/manual/assets/` and `docs/slides/assets/` were not recaptured for this release.
+
 ## v0.2.0 (2026-12-26)
 
 Minor release adding end-to-end agent spend and token telemetry, a mandatory review-lease protocol for `in_review` mutations (bringing the MCP server to 24 tools), a self-hosted manual at `/manual/`, and a broad security and reliability hardening sweep across auth, governance, VCS reconciliation, the worker client, the Durable Object, and the web app.
