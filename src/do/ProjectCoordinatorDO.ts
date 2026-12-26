@@ -263,6 +263,15 @@ const ProjectIdRowSchema = z.object({
   project_id: z.string(),
 });
 
+const DoWorkerDispatchStateRowSchema = z.object({
+  project_id: z.string(),
+  paused: z.number().int(),
+  paused_at: z.string().nullable(),
+  paused_by: z.string().nullable(),
+  paused_reason: z.string().nullable(),
+  updated_at: z.string(),
+});
+
 const PragmaColumnRowSchema = z.object({
   name: z.string(),
 });
@@ -788,6 +797,15 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         CREATE INDEX IF NOT EXISTS idx_do_worker_clients_heartbeat
           ON worker_clients(last_heartbeat_ms)
           WHERE status != 'disconnected';
+
+        CREATE TABLE IF NOT EXISTS worker_dispatch_state (
+          project_id TEXT PRIMARY KEY,
+          paused INTEGER NOT NULL DEFAULT 0,
+          paused_at TEXT,
+          paused_by TEXT,
+          paused_reason TEXT,
+          updated_at TEXT NOT NULL
+        );
 
         CREATE TABLE IF NOT EXISTS review_leases (
           work_item_id TEXT NOT NULL,
@@ -1886,12 +1904,164 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     return matches;
   }
 
+  private getWorkerDispatchStateSync(projectId: string): {
+    dispatchPaused: boolean;
+    dispatchPausedAt: string | null;
+    dispatchPausedBy: string | null;
+    dispatchPausedReason: string | null;
+  } {
+    const raw = this.ctx.storage.sql
+      .exec("SELECT * FROM worker_dispatch_state WHERE project_id = ? LIMIT 1", projectId)
+      .toArray()[0];
+    if (!raw) {
+      return {
+        dispatchPaused: false,
+        dispatchPausedAt: null,
+        dispatchPausedBy: null,
+        dispatchPausedReason: null,
+      };
+    }
+    const row = DoWorkerDispatchStateRowSchema.parse(raw);
+    return {
+      dispatchPaused: row.paused !== 0,
+      dispatchPausedAt: row.paused_at,
+      dispatchPausedBy: row.paused_by,
+      dispatchPausedReason: row.paused_reason,
+    };
+  }
+
+  private isDispatchPausedSync(projectId: string): boolean {
+    return this.getWorkerDispatchStateSync(projectId).dispatchPaused;
+  }
+
+  private async pushReadySnapshotsToBuilders(
+    projectId: string,
+    clearOnly: boolean
+  ): Promise<void> {
+    const builderSockets = this.getEligibleWorkerSockets("builder");
+    if (builderSockets.length === 0) {
+      return;
+    }
+
+    const timestamp = new Date().toISOString();
+    if (clearOnly) {
+      for (const { socket } of builderSockets) {
+        const message: WorkerServerToClientMessage = {
+          kind: "ready_snapshot",
+          projectId,
+          readyTickets: [],
+          timestamp,
+        };
+        try {
+          socket.send(JSON.stringify(message));
+        } catch {
+          // Closed or broken socket will be cleaned up by runtime.
+        }
+      }
+      return;
+    }
+
+    const readyItems = await listReadyTasks(this.env.DB, { projectId, limit: 100 });
+    const tickets = readyItems
+      .filter((item) => item.status === "ready" || item.status === "changes_requested")
+      .map(toWorkerReadyTicket);
+
+    if (this.isDispatchPausedSync(projectId)) {
+      return;
+    }
+
+    for (const { socket, attachment } of builderSockets) {
+      const readyTickets =
+        attachment.lane === null
+          ? tickets
+          : tickets.filter((ticket) => ticket.lane === attachment.lane);
+      const message: WorkerServerToClientMessage = {
+        kind: "ready_snapshot",
+        projectId,
+        readyTickets,
+        timestamp,
+      };
+      try {
+        socket.send(JSON.stringify(message));
+      } catch {
+        // Closed or broken socket will be cleaned up by runtime.
+      }
+    }
+  }
+
+  private async pushReviewSnapshotsToReviewers(
+    projectId: string,
+    clearOnly: boolean
+  ): Promise<void> {
+    const reviewerSockets = this.getEligibleWorkerSockets("reviewer");
+    if (reviewerSockets.length === 0) {
+      return;
+    }
+
+    const timestamp = new Date().toISOString();
+    if (clearOnly) {
+      for (const { socket } of reviewerSockets) {
+        const message: WorkerServerToClientMessage = {
+          kind: "review_snapshot",
+          projectId,
+          reviewTickets: [],
+          timestamp,
+        };
+        try {
+          socket.send(JSON.stringify(message));
+        } catch {
+          // Closed or broken socket will be cleaned up by runtime.
+        }
+      }
+      return;
+    }
+
+    const socketsByFocus = new Map<
+      string,
+      Array<{ socket: WebSocket; attachment: Extract<WsAttachment, { kind: "worker" }> }>
+    >();
+    for (const entry of reviewerSockets) {
+      const focus = entry.attachment.reviewFocus ?? DEFAULT_REVIEW_FOCUS;
+      const list = socketsByFocus.get(focus) ?? [];
+      list.push(entry);
+      socketsByFocus.set(focus, list);
+    }
+
+    for (const [focus, entries] of socketsByFocus.entries()) {
+      const { items } = await this.listReviewTasks({
+        projectId,
+        focus,
+        limit: 50,
+      });
+      if (this.isDispatchPausedSync(projectId)) {
+        return;
+      }
+      for (const { socket, attachment } of entries) {
+        const reviewTickets =
+          attachment.lane === null
+            ? items
+            : items.filter((ticket) => ticket.lane === attachment.lane);
+        const message: WorkerServerToClientMessage = {
+          kind: "review_snapshot",
+          projectId,
+          reviewTickets,
+          timestamp,
+        };
+        try {
+          socket.send(JSON.stringify(message));
+        } catch {
+          // Closed or broken socket will be cleaned up by runtime.
+        }
+      }
+    }
+  }
+
   private async notifyWorkersReady(
     projectId: string,
     workItemIds: string[],
     reason: string
   ): Promise<void> {
-    if (workItemIds.length === 0) {
+    if (workItemIds.length === 0 || this.isDispatchPausedSync(projectId)) {
       return;
     }
     const builderSockets = this.getEligibleWorkerSockets("builder");
@@ -1909,7 +2079,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       )
       .map(toWorkerReadyTicket);
 
-    if (matchingTickets.length === 0) {
+    if (matchingTickets.length === 0 || this.isDispatchPausedSync(projectId)) {
       return;
     }
 
@@ -1989,7 +2159,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     workItemIds: string[],
     reason: string
   ): Promise<void> {
-    if (workItemIds.length === 0) {
+    if (workItemIds.length === 0 || this.isDispatchPausedSync(projectId)) {
       return;
     }
     const reviewerSockets = this.getEligibleWorkerSockets("reviewer");
@@ -2018,6 +2188,9 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       });
       if (items.length === 0) {
         continue;
+      }
+      if (this.isDispatchPausedSync(projectId)) {
+        return;
       }
       for (const { socket, attachment } of entries) {
         for (const ticket of items) {
@@ -2175,12 +2348,16 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     try {
       let registeredMsg: WorkerServerToClientMessage;
       if (role === "reviewer") {
-        const { items: reviewTickets } = await this.listReviewTasks({
-          projectId,
-          focus: reviewFocus ?? DEFAULT_REVIEW_FOCUS,
-          lane: lane ?? undefined,
-          limit: 50,
-        });
+        const reviewTickets = this.isDispatchPausedSync(projectId)
+          ? []
+          : (
+              await this.listReviewTasks({
+                projectId,
+                focus: reviewFocus ?? DEFAULT_REVIEW_FOCUS,
+                lane: lane ?? undefined,
+                limit: 50,
+              })
+            ).items;
         registeredMsg = {
           kind: "worker_registered",
           projectId,
@@ -2219,14 +2396,17 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           backlogTickets,
         };
       } else {
-        const readyItems = await listReadyTasks(this.env.DB, {
-          projectId,
-          lane: lane ?? undefined,
-          limit: 50,
-        });
-        const readyTickets = readyItems
-          .filter((item) => item.status === "ready" || item.status === "changes_requested")
-          .map(toWorkerReadyTicket);
+        const readyTickets = this.isDispatchPausedSync(projectId)
+          ? []
+          : (
+              await listReadyTasks(this.env.DB, {
+                projectId,
+                lane: lane ?? undefined,
+                limit: 50,
+              })
+            )
+              .filter((item) => item.status === "ready" || item.status === "changes_requested")
+              .map(toWorkerReadyTicket);
         registeredMsg = {
           kind: "worker_registered",
           projectId,
@@ -2600,6 +2780,16 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     const payload = parsed.data;
     if (payload.kind === "sync_ready") {
       if (attachment.role === "reviewer") {
+        if (this.isDispatchPausedSync(attachment.projectId)) {
+          const snapshotMsg: WorkerServerToClientMessage = {
+            kind: "review_snapshot",
+            projectId: attachment.projectId,
+            reviewTickets: [],
+            timestamp: nowIso,
+          };
+          ws.send(JSON.stringify(snapshotMsg));
+          return;
+        }
         const { items: reviewTickets } = await this.listReviewTasks({
           projectId: attachment.projectId,
           focus: attachment.reviewFocus ?? DEFAULT_REVIEW_FOCUS,
@@ -2635,6 +2825,16 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         return;
       }
 
+      if (this.isDispatchPausedSync(attachment.projectId)) {
+        const snapshotMsg: WorkerServerToClientMessage = {
+          kind: "ready_snapshot",
+          projectId: attachment.projectId,
+          readyTickets: [],
+          timestamp: nowIso,
+        };
+        ws.send(JSON.stringify(snapshotMsg));
+        return;
+      }
       const readyItems = await listReadyTasks(this.env.DB, {
         projectId: attachment.projectId,
         lane: attachment.lane ?? undefined,
@@ -2976,14 +3176,126 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       ? [...connectedWorkers, ...disconnectedWorkers.slice(0, 50)]
       : connectedWorkers;
 
+    const dispatchState = this.getWorkerDispatchStateSync(resolvedProjectId);
+
     return {
       projectId: resolvedProjectId,
       connectedCount: connectedWorkers.length,
       idleCount,
       busyCount,
       drainingCount,
+      ...dispatchState,
       workers,
     };
+  }
+
+  async pauseWorkerDispatch(input: {
+    projectId: string;
+    actorId: string;
+    reason?: string | null;
+    includeDisconnected?: boolean;
+  }): Promise<WorkerClientsResponse> {
+    const nowIso = new Date().toISOString();
+    const { changed, nextReason } = this.ctx.storage.transactionSync(() => {
+      const prev = this.getWorkerDispatchStateSync(input.projectId);
+      const hasReason = input.reason !== undefined;
+      const normalizedReason = hasReason
+        ? input.reason?.trim() || null
+        : prev.dispatchPaused
+          ? prev.dispatchPausedReason
+          : null;
+      const pausedAt = prev.dispatchPaused ? (prev.dispatchPausedAt ?? nowIso) : nowIso;
+      const pausedBy = prev.dispatchPaused ? (prev.dispatchPausedBy ?? input.actorId) : input.actorId;
+      this.ctx.storage.sql.exec(
+        `INSERT INTO worker_dispatch_state (
+          project_id, paused, paused_at, paused_by, paused_reason, updated_at
+        ) VALUES (?, 1, ?, ?, ?, ?)
+        ON CONFLICT(project_id) DO UPDATE SET
+          paused = 1,
+          paused_at = excluded.paused_at,
+          paused_by = excluded.paused_by,
+          paused_reason = excluded.paused_reason,
+          updated_at = excluded.updated_at`,
+        input.projectId,
+        pausedAt,
+        pausedBy,
+        normalizedReason,
+        nowIso
+      );
+      return {
+        changed: !prev.dispatchPaused || prev.dispatchPausedReason !== normalizedReason,
+        nextReason: normalizedReason,
+      };
+    });
+
+    await this.pushReadySnapshotsToBuilders(input.projectId, true);
+    await this.pushReviewSnapshotsToReviewers(input.projectId, true);
+
+    if (changed) {
+      await this.emitProjectEvent(
+        {
+          kind: "worker_dispatch_updated",
+          projectId: input.projectId,
+          paused: true,
+          actorId: input.actorId,
+          reason: nextReason,
+          timestamp: nowIso,
+        },
+        { lane: null, workItemId: null }
+      );
+    }
+
+    return this.listWorkerClients({
+      projectId: input.projectId,
+      includeDisconnected: input.includeDisconnected,
+    });
+  }
+
+  async resumeWorkerDispatch(input: {
+    projectId: string;
+    actorId: string;
+    includeDisconnected?: boolean;
+  }): Promise<WorkerClientsResponse> {
+    const nowIso = new Date().toISOString();
+    const { changed } = this.ctx.storage.transactionSync(() => {
+      const prev = this.getWorkerDispatchStateSync(input.projectId);
+      this.ctx.storage.sql.exec(
+        `INSERT INTO worker_dispatch_state (
+          project_id, paused, paused_at, paused_by, paused_reason, updated_at
+        ) VALUES (?, 0, NULL, NULL, NULL, ?)
+        ON CONFLICT(project_id) DO UPDATE SET
+          paused = 0,
+          paused_at = NULL,
+          paused_by = NULL,
+          paused_reason = NULL,
+          updated_at = excluded.updated_at`,
+        input.projectId,
+        nowIso
+      );
+      return { changed: prev.dispatchPaused };
+    });
+
+    await this.pushReadySnapshotsToBuilders(input.projectId, false);
+    await this.pushReviewSnapshotsToReviewers(input.projectId, false);
+
+    if (changed) {
+      await this.emitProjectEvent(
+        {
+          kind: "worker_dispatch_updated",
+          projectId: input.projectId,
+          paused: false,
+          actorId: input.actorId,
+          reason: null,
+          timestamp: nowIso,
+        },
+        { lane: null, workItemId: null }
+      );
+    }
+
+    return this.listWorkerClients({
+      projectId: input.projectId,
+      includeDisconnected: input.includeDisconnected,
+    });
   }
 
   async listWorkerLogs(options: {
@@ -3280,6 +3592,12 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
     const leaseId = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
+      if (this.isDispatchPausedSync(row.project_id)) {
+        throw new DomainError(
+          "CONFLICT",
+          "Worker dispatch is paused for this project. Resume workers to claim new review tasks."
+        );
+      }
       if (row.status !== "in_review") {
         throw new DomainError(
           "INVALID_TRANSITION",
@@ -4662,6 +4980,12 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
     const txResult = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
+      if (this.isDispatchPausedSync(row.project_id)) {
+        throw new DomainError(
+          "CONFLICT",
+          "Worker dispatch is paused for this project. Resume workers to claim new work items."
+        );
+      }
       const unfinishedRow = this.ctx.storage.sql
         .exec(
           `SELECT COUNT(*) AS cnt
