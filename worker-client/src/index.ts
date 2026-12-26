@@ -127,6 +127,7 @@ export {
   buildReviewerAgentPrompt,
   buildSpawnCommand,
   buildWorkerAgentPrompt,
+  getEffortWarning,
   type PreClaimResult,
   type PreparedReviewWorktree,
   prepareReviewWorktree,

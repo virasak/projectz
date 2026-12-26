@@ -1440,7 +1440,7 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
                   <tr>
                     <th scope="row"><code>--runtime &lt;name&gt;</code></th>
                     <td><code>PROJECTZ_RUNTIME</code></td>
-                    <td>Selects <code>agy</code> (default), <code>claude</code>, <code>codex</code>, or <code>custom</code> (paired with <code>--custom-cmd</code>, <code>--model</code>, and <code>--effort</code>).</td>
+                    <td>Selects <code>agy</code> (default), <code>claude</code>, <code>codex</code> (defaults to <code>--full-auto</code> unless overridden via <code>--agent-arg</code>), or <code>custom</code> (paired with <code>--custom-cmd</code>, <code>--model</code>, and <code>--effort</code>; note <code>--effort</code> applies only to <code>agy</code> and is ignored with a warning on other runtimes).</td>
                   </tr>
                   <tr>
                     <th scope="row"><code>--mcp-server &lt;name&gt;</code></th>

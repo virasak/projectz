@@ -28,6 +28,7 @@ import {
   buildReviewerAgentPrompt,
   buildSpawnCommand,
   buildWorkerAgentPrompt,
+  getEffortWarning,
   type PreClaimResult,
   type PreparedReviewWorktree,
   prepareReviewWorktree,
@@ -377,6 +378,16 @@ export class WorkerClientRunner {
       claimMode: this.config.claimMode,
       maxConcurrency: this.getEffectiveConcurrency(),
     });
+
+    const effortWarning = getEffortWarning(this.config.runtime, this.config.effort);
+    if (effortWarning !== null) {
+      this.logger.warn("worker_effort_ignored", {
+        clientId: this.config.clientId,
+        runtime: this.config.runtime,
+        effort: this.config.effort,
+        message: effortWarning,
+      });
+    }
 
     this.runPromise = new Promise<WorkerRunSummary>((resolve) => {
       this.resolveRun = resolve;

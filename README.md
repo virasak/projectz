@@ -197,7 +197,7 @@ Role-scoped actor tokens are selected from the resolved `<slug>-tokens.json` fil
 - **`--focus <name>`**: Review focus filter in reviewer mode (default: `code`, env: `PROJECTZ_REVIEW_FOCUS`).
 - **`--advisory`**: Marks reviewer verdicts as advisory (`isAdvisory: true`) so findings do not transition status or count against `maxFixRounds` (env: `PROJECTZ_REVIEW_ADVISORY`).
 - **`--base-branch <branch>`**: Overrides the default base branch used when computing `baseSha` and `frozenDefaultSha` for review diffs (env: `PROJECTZ_BASE_BRANCH`).
-- **`--runtime <name>`**: Selects the headless coding agent runtime: `agy` (default), `claude`, `codex`, or `custom` (pair with `--custom-cmd "<template>"` using `{prompt}`, `{workItemId}`, `{itemKey}`, `{projectId}`, `{projectKey}`, `{branch}`, `{repoDir}`, and `{fencingToken}` placeholders).
+- **`--runtime <name>`**: Selects the headless coding agent runtime: `agy` (default), `claude`, `codex` (defaults to `--full-auto` unless `--full-auto`, `--dangerously-bypass-approvals-and-sandbox`, `--sandbox`, or `-s` is passed via `--agent-arg`), or `custom` (pair with `--custom-cmd "<template>"` using `{prompt}`, `{workItemId}`, `{itemKey}`, `{projectId}`, `{projectKey}`, `{branch}`, `{repoDir}`, and `{fencingToken}` placeholders). `--effort` applies only to `agy` (ignored with a warning on other runtimes).
 - **`--lane <lane>`**: Restricts pushed and polled tasks to a single execution lane.
 - **`--concurrency <1..16>`**: Runs up to `N` work items in parallel (default: `1`).
 - **`--claim-mode <client|agent>`**: `client` (default) pre-claims the work item (or review lease) atomically and renews it in the background; `agent` defers claiming to the spawned agent.
