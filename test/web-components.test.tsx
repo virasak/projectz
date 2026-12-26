@@ -1157,6 +1157,473 @@ describe("WorkerLogsPanel", () => {
     expect(host.querySelector('[role="alert"]')).toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+
+  async function selectDropdownOption(
+    host: HTMLElement,
+    labelText: string,
+    optionText: string
+  ): Promise<void> {
+    const label = Array.from(host.querySelectorAll("label")).find(
+      (el) => (el.textContent ?? "").trim() === labelText
+    );
+    const triggerId = label?.getAttribute("for");
+    const trigger = triggerId ? document.getElementById(triggerId) : null;
+    expect(trigger).not.toBeNull();
+    (trigger as HTMLElement).click();
+    flush();
+    const option = await vi.waitFor(() => {
+      const found = Array.from(document.body.querySelectorAll('[role="option"]')).find((el) =>
+        (el.textContent ?? "").includes(optionText)
+      );
+      expect(found).toBeDefined();
+      return found as HTMLElement;
+    });
+    option.click();
+    flush();
+  }
+
+  function jsonResponse(payload: WorkerLogsResponse): Response {
+    return new Response(JSON.stringify(payload), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  it("queries warn and error in parallel for warn_error, merges/dedupes, paginates earlier, and respects hasMore", async () => {
+    const calls: Array<{ url: URL; signal: AbortSignal | null | undefined }> = [];
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = new URL(String(input), "http://localhost");
+      calls.push({ url, signal: init?.signal });
+
+      const level = url.searchParams.get("level");
+      const beforeId = url.searchParams.get("beforeId");
+
+      if (beforeId === "20") {
+        if (level === "warn") {
+          const entries = Array.from({ length: 55 }, (_, i) =>
+            makeLogEntry({
+              id: -200 + i * 2,
+              level: "warn",
+              stream: "daemon",
+              message: `Old warn ${i}`,
+            })
+          );
+          return jsonResponse({
+            projectId: "proj-1",
+            entries,
+            latestId: 22,
+            hasMore: false,
+          });
+        }
+        if (level === "error") {
+          const entries = Array.from({ length: 55 }, (_, i) =>
+            makeLogEntry({
+              id: -199 + i * 2,
+              level: "error",
+              stream: "daemon",
+              message: `Old error ${i}`,
+            })
+          );
+          return jsonResponse({
+            projectId: "proj-1",
+            entries,
+            latestId: 22,
+            hasMore: false,
+          });
+        }
+      }
+
+      if (level === "warn") {
+        return jsonResponse({
+          projectId: "proj-1",
+          entries: [
+            makeLogEntry({ id: 22, level: "warn", stream: "daemon", message: "Shared id 22" }),
+            makeLogEntry({ id: 20, level: "warn", stream: "daemon", message: "Warn 20" }),
+          ],
+          latestId: 22,
+          hasMore: false,
+        });
+      }
+      if (level === "error") {
+        return jsonResponse({
+          projectId: "proj-1",
+          entries: [
+            makeLogEntry({ id: 21, level: "error", stream: "daemon", message: "Error 21" }),
+            makeLogEntry({ id: 22, level: "error", stream: "daemon", message: "Shared id 22 err" }),
+          ],
+          latestId: 22,
+          hasMore: true,
+        });
+      }
+      return jsonResponse({
+        projectId: "proj-1",
+        entries: [],
+        latestId: 0,
+        hasMore: false,
+      });
+    });
+
+    const host = mountSolid(() => (
+      <WorkerLogsPanel
+        projectId="proj-1"
+        workers={makeWorkers()}
+        selectedClientId="wc-1"
+        onSelectClientId={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    await selectDropdownOption(host, "Category", "Daemon Logs");
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    calls.length = 0;
+    await selectDropdownOption(host, "Level", "Warnings & Errors");
+
+    await vi.waitFor(() => {
+      expect(host.querySelectorAll("ol li")).toHaveLength(3);
+    });
+
+    expect(calls).toHaveLength(2);
+    const levels = calls.map((c) => c.url.searchParams.get("level")).sort();
+    expect(levels).toEqual(["error", "warn"]);
+    for (const c of calls) {
+      expect(c.url.searchParams.get("clientId")).toBe("wc-1");
+      expect(c.url.searchParams.get("kind")).toBe("log");
+      expect(c.url.searchParams.get("stream")).toBe("daemon");
+      expect(c.url.searchParams.get("limit")).toBe("100");
+      expect(c.url.searchParams.get("beforeId")).toBeNull();
+    }
+    expect(calls[0]?.signal).toBeDefined();
+    expect(calls[0]?.signal).toBe(calls[1]?.signal);
+
+    const renderedMessages = Array.from(host.querySelectorAll("ol li")).map((li) => li.textContent ?? "");
+    expect(renderedMessages[0]).toContain("Warn 20");
+    expect(renderedMessages[1]).toContain("Error 21");
+    expect(renderedMessages[2]).toContain("Shared id 22");
+
+    const loadEarlierBtn = findButtonByText(host, "Load earlier");
+    expect(loadEarlierBtn).toBeDefined();
+
+    calls.length = 0;
+    loadEarlierBtn?.click();
+
+    await vi.waitFor(() => {
+      expect(host.querySelectorAll("ol li")).toHaveLength(113);
+    });
+
+    expect(calls).toHaveLength(2);
+    expect(calls.map((c) => c.url.searchParams.get("level")).sort()).toEqual(["error", "warn"]);
+    for (const c of calls) {
+      expect(c.url.searchParams.get("clientId")).toBe("wc-1");
+      expect(c.url.searchParams.get("kind")).toBe("log");
+      expect(c.url.searchParams.get("stream")).toBe("daemon");
+      expect(c.url.searchParams.get("beforeId")).toBe("20");
+      expect(c.url.searchParams.get("limit")).toBe("100");
+    }
+    expect(calls[0]?.signal).toBeDefined();
+    expect(calls[0]?.signal).toBe(calls[1]?.signal);
+    expect(findButtonByText(host, "Load earlier")).toBeUndefined();
+  });
+
+  it("truncates warn_error initial load to newest 100 entries and flags hasMore when truncated", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = new URL(String(input), "http://localhost");
+      const level = url.searchParams.get("level");
+      if (level === "warn") {
+        return jsonResponse({
+          projectId: "proj-1",
+          entries: Array.from({ length: 60 }, (_, i) =>
+            makeLogEntry({ id: i * 2 + 1, level: "warn", message: `Warn #${i * 2 + 1}` })
+          ),
+          latestId: 120,
+          hasMore: false,
+        });
+      }
+      if (level === "error") {
+        return jsonResponse({
+          projectId: "proj-1",
+          entries: Array.from({ length: 60 }, (_, i) =>
+            makeLogEntry({ id: i * 2 + 2, level: "error", message: `Error #${i * 2 + 2}` })
+          ),
+          latestId: 120,
+          hasMore: false,
+        });
+      }
+      return jsonResponse({
+        projectId: "proj-1",
+        entries: [],
+        latestId: 0,
+        hasMore: false,
+      });
+    });
+
+    const host = mountSolid(() => (
+      <WorkerLogsPanel
+        projectId="proj-1"
+        workers={makeWorkers()}
+        selectedClientId={null}
+        onSelectClientId={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+
+    await selectDropdownOption(host, "Level", "Warnings & Errors");
+
+    await vi.waitFor(() => {
+      expect(host.querySelectorAll("ol li")).toHaveLength(100);
+    });
+
+    const items = Array.from(host.querySelectorAll("ol li"));
+    expect(items[0]?.textContent).toContain("Warn #21");
+    expect(items[99]?.textContent).toContain("Error #120");
+    expect(host.textContent).not.toContain("Error #20");
+    expect(findButtonByText(host, "Load earlier")).toBeDefined();
+  });
+
+  it("hides Load earlier for warn_error when neither response hasMore and nothing was truncated", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = new URL(String(input), "http://localhost");
+      const level = url.searchParams.get("level");
+      if (level === "warn") {
+        return jsonResponse({
+          projectId: "proj-1",
+          entries: [makeLogEntry({ id: 1, level: "warn", message: "Only warn" })],
+          latestId: 2,
+          hasMore: false,
+        });
+      }
+      if (level === "error") {
+        return jsonResponse({
+          projectId: "proj-1",
+          entries: [makeLogEntry({ id: 2, level: "error", message: "Only error" })],
+          latestId: 2,
+          hasMore: false,
+        });
+      }
+      return jsonResponse({
+        projectId: "proj-1",
+        entries: [],
+        latestId: 0,
+        hasMore: false,
+      });
+    });
+
+    const host = mountSolid(() => (
+      <WorkerLogsPanel
+        projectId="proj-1"
+        workers={makeWorkers()}
+        selectedClientId={null}
+        onSelectClientId={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+
+    await selectDropdownOption(host, "Level", "Warnings & Errors");
+
+    await vi.waitFor(() => {
+      expect(host.querySelectorAll("ol li")).toHaveLength(2);
+    });
+    expect(findButtonByText(host, "Load earlier")).toBeUndefined();
+  });
+
+  it("scrolls to the committed scrollHeight after initial load flushes rows to the DOM", async () => {
+    let resolveInitial!: (res: Response) => void;
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveInitial = resolve;
+        })
+    );
+
+    const host = mountSolid(() => (
+      <WorkerLogsPanel
+        projectId="proj-1"
+        workers={makeWorkers()}
+        selectedClientId={null}
+        onSelectClientId={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+
+    const scrollEl = host.querySelector(
+      '[aria-label="Worker logs and events output"]'
+    ) as HTMLElement;
+    expect(scrollEl).not.toBeNull();
+    Object.defineProperty(scrollEl, "scrollHeight", {
+      get: () => scrollEl.querySelectorAll("ol li").length * 40,
+      configurable: true,
+    });
+    Object.defineProperty(scrollEl, "clientHeight", {
+      get: () => 160,
+      configurable: true,
+    });
+
+    resolveInitial(
+      jsonResponse({
+        projectId: "proj-1",
+        entries: Array.from({ length: 10 }, (_, i) => makeLogEntry({ id: i + 1 })),
+        latestId: 10,
+        hasMore: false,
+      })
+    );
+
+    await vi.waitFor(() => {
+      expect(scrollEl.querySelectorAll("ol li")).toHaveLength(10);
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(scrollEl.scrollHeight).toBe(400);
+    expect(scrollEl.scrollTop).toBe(400);
+  });
+
+  it("pauses follow on scroll away, suppresses live yank, shows Jump to latest, and keeps following within 40px", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      jsonResponse({
+        projectId: "proj-1",
+        entries: Array.from({ length: 10 }, (_, i) => makeLogEntry({ id: i + 1 })),
+        latestId: 10,
+        hasMore: false,
+      })
+    );
+
+    const [batch, setBatch] = createSignal<{
+      seq: number;
+      entries: readonly WorkerLogEntry[];
+    } | null>(null);
+
+    const host = mountSolid(() => (
+      <WorkerLogsPanel
+        projectId="proj-1"
+        workers={makeWorkers()}
+        selectedClientId={null}
+        onSelectClientId={vi.fn()}
+        latestWorkerLogBatch={batch()}
+        socketConnected={true}
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(host.querySelectorAll("ol li")).toHaveLength(10);
+    });
+
+    const scrollEl = host.querySelector(
+      '[aria-label="Worker logs and events output"]'
+    ) as HTMLElement;
+    let currentScrollHeight = 800;
+    Object.defineProperty(scrollEl, "scrollHeight", {
+      get: () => currentScrollHeight,
+      configurable: true,
+    });
+    Object.defineProperty(scrollEl, "clientHeight", {
+      get: () => 200,
+      configurable: true,
+    });
+
+    scrollEl.scrollTop = 570;
+    scrollEl.dispatchEvent(new Event("scroll"));
+    flush();
+
+    expect(findButtonByText(host, "Follow")?.getAttribute("aria-pressed")).toBe("true");
+    expect(findButtonByText(host, "Jump to latest")).toBeUndefined();
+
+    scrollEl.scrollTop = 100;
+    scrollEl.dispatchEvent(new Event("scroll"));
+    flush();
+
+    expect(findButtonByText(host, "Paused")?.getAttribute("aria-pressed")).toBe("false");
+    const jumpBtn = findButtonByText(host, "Jump to latest");
+    expect(jumpBtn).toBeDefined();
+
+    currentScrollHeight = 840;
+    setBatch({
+      seq: 1,
+      entries: [makeLogEntry({ id: 11, message: "Paused live line" })],
+    });
+    flush();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(host.textContent).toContain("Paused live line");
+    expect(scrollEl.scrollTop).toBe(100);
+
+    jumpBtn?.click();
+    flush();
+
+    expect(findButtonByText(host, "Follow")?.getAttribute("aria-pressed")).toBe("true");
+    expect(findButtonByText(host, "Jump to latest")).toBeUndefined();
+    expect(scrollEl.scrollTop).toBe(840);
+
+    setBatch({
+      seq: 2,
+      entries: [makeLogEntry({ id: 12, message: "Resumed live line" })],
+    });
+    currentScrollHeight = 880;
+    flush();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(host.textContent).toContain("Resumed live line");
+    expect(scrollEl.scrollTop).toBe(880);
+  });
+
+  it("aborts superseded requests on rapid filter changes without showing an alert or overwriting newer entries", async () => {
+    let firstSignal: AbortSignal | undefined;
+    let callCount = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+      callCount += 1;
+      if (callCount === 1) {
+        firstSignal = init?.signal ?? undefined;
+        return new Promise<Response>((_resolve, reject) => {
+          firstSignal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        });
+      }
+      return Promise.resolve(
+        jsonResponse({
+          projectId: "proj-1",
+          entries: [makeLogEntry({ id: 50, level: "error", message: "Fresh error entry" })],
+          latestId: 50,
+          hasMore: false,
+        })
+      );
+    });
+
+    const host = mountSolid(() => (
+      <WorkerLogsPanel
+        projectId="proj-1"
+        workers={makeWorkers()}
+        selectedClientId={null}
+        onSelectClientId={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(callCount).toBe(1);
+    });
+
+    await selectDropdownOption(host, "Level", "Errors only");
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("Fresh error entry");
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(firstSignal?.aborted).toBe(true);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(host.textContent).toContain("Fresh error entry");
+  });
 });
 
 describe("ProjectSettingsView", () => {
