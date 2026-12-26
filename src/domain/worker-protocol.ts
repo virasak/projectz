@@ -141,9 +141,18 @@ export const WorkerClientsResponseSchema = z.object({
   idleCount: z.number().int().min(0),
   busyCount: z.number().int().min(0),
   drainingCount: z.number().int().min(0),
+  dispatchPaused: z.boolean().default(false),
+  dispatchPausedAt: z.string().nullable().default(null),
+  dispatchPausedBy: z.string().nullable().default(null),
+  dispatchPausedReason: z.string().nullable().default(null),
   workers: z.array(WorkerClientRecordSchema),
 });
 export type WorkerClientsResponse = z.infer<typeof WorkerClientsResponseSchema>;
+
+export const PauseWorkerDispatchInputSchema = z.object({
+  reason: z.string().trim().min(1).max(300).optional(),
+});
+export type PauseWorkerDispatchInput = z.infer<typeof PauseWorkerDispatchInputSchema>;
 
 export const WorkerReadyTicketSchema = z.object({
   workItemId: z.string(),

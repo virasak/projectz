@@ -292,6 +292,10 @@ function makeProjectData(project: ProjectRecord, items: WorkItemRecord[] = []): 
     idleCount: 0,
     busyCount: 0,
     drainingCount: 0,
+    dispatchPaused: false,
+    dispatchPausedAt: null,
+    dispatchPausedBy: null,
+    dispatchPausedReason: null,
     workers: [],
   };
   return {
@@ -393,6 +397,10 @@ describe("workspaceMachine", () => {
       idleCount: 0,
       busyCount: 0,
       drainingCount: 0,
+      dispatchPaused: false,
+      dispatchPausedAt: null,
+      dispatchPausedBy: null,
+      dispatchPausedReason: null,
       workers: [],
     });
     expect(snapshot.context.refreshNonce).toBe(1);
@@ -2232,6 +2240,10 @@ describe("api extensions", () => {
       idleCount: 0,
       busyCount: 1,
       drainingCount: 0,
+      dispatchPaused: false,
+      dispatchPausedAt: null,
+      dispatchPausedBy: null,
+      dispatchPausedReason: null,
       workers: [
         {
           clientId: "wrk-mac-101",
@@ -3352,6 +3364,10 @@ describe("onboardingProgress", () => {
       idleCount: 2,
       busyCount: 1,
       drainingCount: 0,
+      dispatchPaused: false,
+      dispatchPausedAt: null,
+      dispatchPausedBy: null,
+      dispatchPausedReason: null,
       workers: [
         {
           ...baseWorker,
@@ -3475,6 +3491,10 @@ describe("onboardingProgress", () => {
       idleCount: 2,
       busyCount: 1,
       drainingCount: 0,
+      dispatchPaused: false,
+      dispatchPausedAt: null,
+      dispatchPausedBy: null,
+      dispatchPausedReason: null,
       workers: [
         {
           ...baseWorker,

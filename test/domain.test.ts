@@ -1598,7 +1598,7 @@ describe("workItemMachine xstate/graph model-based properties", () => {
   });
 
   it("validates BOARD_EVENT_KINDS, AuthenticatedActorSchema scopes, and WorkItemRecordSchema defaults", () => {
-    expect(new Set(BOARD_EVENT_KINDS).size).toBe(25);
+    expect(new Set(BOARD_EVENT_KINDS).size).toBe(26);
     for (const kind of BOARD_EVENT_KINDS) {
       expect(BoardEventKindSchema.safeParse(kind).success).toBe(true);
     }

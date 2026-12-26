@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createApp } from "../src/api/routes";
 import type { ProjectCoordinatorDO } from "../src/do/ProjectCoordinatorDO";
-import { WorkItemRecordSchema } from "../src/domain/schemas";
+import { ROLE_DEFAULT_SCOPES, WorkItemRecordSchema } from "../src/domain/schemas";
 import type { AuthenticatedActor } from "../src/domain/types";
 import {
   ClaimReviewResponseSchema,
@@ -3508,6 +3508,756 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
         alarmMsgStart
       );
       expect(expirePush.reason).toBe("lease_expired");
+    } finally {
+      for (const s of sockets) {
+        await s.closeAndWait(1000, "test_cleanup");
+      }
+      await stub.listWorkerClients({ projectId: project.id });
+    }
+  });
+});
+
+describe("Worker dispatch pause and resume", () => {
+  beforeEach(async () => {
+    await applyTestMigrations();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("enforces projects:write on pause and resume endpoints for non-human default roles", async () => {
+    const project = await seedProject({ key: "PAUSESC" });
+    const roles = ["builder_agent", "reviewer_agent", "triage_agent", "system"] as const;
+
+    for (const role of roles) {
+      const seeded = await seedActor({
+        id: `pause-deny-${role}`,
+        displayName: `Denied ${role}`,
+        role,
+        scopes: [...ROLE_DEFAULT_SCOPES[role]],
+      });
+
+      const pauseRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/workers/pause`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${seeded.token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ reason: "maintenance" }),
+        }
+      );
+      expect(pauseRes.status).toBe(403);
+      expect(ErrorEnvelopeSchema.parse(await pauseRes.json()).error.code).toBe("FORBIDDEN");
+
+      const resumeRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/workers/resume`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${seeded.token}`,
+          },
+        }
+      );
+      expect(resumeRes.status).toBe(403);
+      expect(ErrorEnvelopeSchema.parse(await resumeRes.json()).error.code).toBe("FORBIDDEN");
+    }
+  });
+
+  it("pauses and resumes dispatch with snapshot pushes, claim gating, idempotency, event lines, and unaffected read/in-flight flows", async () => {
+    const project = await seedProject({ key: "PAUSEOP" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+
+    const human = await seedActor({
+      id: "pause-human",
+      displayName: "Human Operator",
+      role: "human",
+      scopes: ["*"],
+    });
+    const builder = await seedActor({
+      id: "pause-builder",
+      displayName: "Builder Worker",
+      role: "builder_agent",
+      scopes: [...ROLE_DEFAULT_SCOPES.builder_agent],
+    });
+    const reviewer = await seedActor({
+      id: "pause-reviewer",
+      displayName: "Reviewer Worker",
+      role: "reviewer_agent",
+      scopes: [...ROLE_DEFAULT_SCOPES.reviewer_agent],
+    });
+
+    const sockets: TrackedSocket[] = [];
+    try {
+      const initialListRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/workers`,
+        { headers: { Authorization: `Bearer ${human.token}` } }
+      );
+      expect(initialListRes.status).toBe(200);
+      const initialList = WorkerClientsResponseSchema.parse(await initialListRes.json());
+      expect(initialList.dispatchPaused).toBe(false);
+      expect(initialList.dispatchPausedAt).toBeNull();
+      expect(initialList.dispatchPausedBy).toBeNull();
+      expect(initialList.dispatchPausedReason).toBeNull();
+
+      const initialMcp = await callMcpDirect(
+        { ...human.actor, authSource: "bearer" },
+        "list_connected_workers",
+        { projectId: project.id },
+        WorkerClientsResponseSchema
+      );
+      expect(initialMcp.dispatchPaused).toBe(false);
+      expect(initialMcp.dispatchPausedAt).toBeNull();
+      expect(initialMcp.dispatchPausedBy).toBeNull();
+      expect(initialMcp.dispatchPausedReason).toBeNull();
+
+      const readyBackend = await stub.registerWorkItem({
+        projectId: project.id,
+        projectKey: project.key,
+        type: "feature",
+        title: "Backend ready task",
+        specMarkdown: "Ready for backend builder",
+        acceptanceCriteria: ["Done"],
+        lane: "backend",
+        priority: 1,
+        budget: project.defaultBudget,
+        trustBoundaryGlobs: [],
+        createdBy: human.actor.id,
+      });
+
+      const readyFrontend = await stub.registerWorkItem({
+        projectId: project.id,
+        projectKey: project.key,
+        type: "feature",
+        title: "Frontend ready task",
+        specMarkdown: "Ready for frontend builder",
+        acceptanceCriteria: ["Done"],
+        lane: "frontend",
+        priority: 2,
+        budget: project.defaultBudget,
+        trustBoundaryGlobs: [],
+        createdBy: human.actor.id,
+      });
+
+      const inFlightBuilderItem = await stub.registerWorkItem({
+        projectId: project.id,
+        projectKey: project.key,
+        type: "feature",
+        title: "In-flight builder task",
+        specMarkdown: "Already leased before pause",
+        acceptanceCriteria: ["Done"],
+        lane: "backend",
+        priority: 1,
+        budget: project.defaultBudget,
+        trustBoundaryGlobs: [],
+        createdBy: human.actor.id,
+      });
+      const inFlightBuilderLease = await stub.claimTask({
+        workItemId: inFlightBuilderItem.id,
+        actorId: builder.actor.id,
+      });
+      await stub.saveCheckpoint({
+        workItemId: inFlightBuilderItem.id,
+        actorId: builder.actor.id,
+        fencingToken: inFlightBuilderLease.fencingToken,
+        summary: "Initial work",
+        nextStep: "Finish during pause",
+        gitBranch: "feat/inflight",
+        gitHeadSha: "sha111111",
+      });
+
+      const reviewItemBackend = await stub.registerWorkItem({
+        projectId: project.id,
+        projectKey: project.key,
+        type: "feature",
+        title: "Review item backend",
+        specMarkdown: "Submitted before pause",
+        acceptanceCriteria: ["Reviewed"],
+        lane: "backend",
+        priority: 1,
+        budget: project.defaultBudget,
+        trustBoundaryGlobs: [],
+        createdBy: human.actor.id,
+      });
+      const revItemLease = await stub.claimTask({
+        workItemId: reviewItemBackend.id,
+        actorId: builder.actor.id,
+      });
+      await stub.saveCheckpoint({
+        workItemId: reviewItemBackend.id,
+        actorId: builder.actor.id,
+        fencingToken: revItemLease.fencingToken,
+        summary: "Checkpoint for review",
+        nextStep: "Submit",
+        gitBranch: "feat/rev-backend",
+        gitHeadSha: "sha222222",
+      });
+      await stub.submitForReview({
+        workItemId: reviewItemBackend.id,
+        actorId: builder.actor.id,
+        fencingToken: revItemLease.fencingToken,
+        summary: "Ready for review",
+        filesChanged: ["src/a.ts"],
+      });
+
+      const inFlightReviewItem = await stub.registerWorkItem({
+        projectId: project.id,
+        projectKey: project.key,
+        type: "feature",
+        title: "In-flight review item",
+        specMarkdown: "Review lease claimed before pause",
+        acceptanceCriteria: ["Reviewed"],
+        lane: "backend",
+        priority: 1,
+        budget: project.defaultBudget,
+        trustBoundaryGlobs: [],
+        createdBy: human.actor.id,
+      });
+      const inflightRevBuildLease = await stub.claimTask({
+        workItemId: inFlightReviewItem.id,
+        actorId: builder.actor.id,
+      });
+      await stub.saveCheckpoint({
+        workItemId: inFlightReviewItem.id,
+        actorId: builder.actor.id,
+        fencingToken: inflightRevBuildLease.fencingToken,
+        summary: "Checkpoint for inflight review",
+        nextStep: "Submit",
+        gitBranch: "feat/rev-inflight",
+        gitHeadSha: "sha333333",
+      });
+      await stub.submitForReview({
+        workItemId: inFlightReviewItem.id,
+        actorId: builder.actor.id,
+        fencingToken: inflightRevBuildLease.fencingToken,
+        summary: "Submitted",
+        filesChanged: ["src/b.ts"],
+      });
+      const inFlightReviewLease = await stub.claimReview({
+        workItemId: inFlightReviewItem.id,
+        actorId: reviewer.actor.id,
+        actorRole: reviewer.actor.role,
+        focus: "code",
+        reviewedSha: "sha333333",
+      });
+
+      const viewerWs = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}`,
+        { Authorization: `Bearer ${human.token}` },
+        sockets
+      );
+      const builderWs = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-pause-builder&lane=backend&role=builder`,
+        { Authorization: `Bearer ${builder.token}` },
+        sockets
+      );
+      const reviewerWs = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-pause-reviewer&lane=backend&role=reviewer&reviewFocus=code`,
+        { Authorization: `Bearer ${reviewer.token}` },
+        sockets
+      );
+      const securityReviewerWs = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-pause-sec-reviewer&lane=backend&role=reviewer&reviewFocus=security`,
+        { Authorization: `Bearer ${reviewer.token}` },
+        sockets
+      );
+
+      const builderReg = await builderWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "worker_registered" }> =>
+          msg.kind === "worker_registered",
+        "builder initial registration"
+      );
+      expect(builderReg.readyTickets.map((t) => t.workItemId)).toEqual([readyBackend.id]);
+
+      const reviewerReg = await reviewerWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "worker_registered" }> =>
+          msg.kind === "worker_registered",
+        "reviewer initial registration"
+      );
+      expect(reviewerReg.reviewTickets.map((t) => t.workItemId)).toEqual([reviewItemBackend.id]);
+
+      await securityReviewerWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "worker_registered" }> =>
+          msg.kind === "worker_registered",
+        "security reviewer initial registration"
+      );
+
+      builderWs.ws.send(
+        JSON.stringify({
+          kind: "worker_status",
+          status: "busy",
+          activeJobs: [
+            {
+              runId: "run-inflight",
+              workItemId: inFlightBuilderItem.id,
+              itemKey: inFlightBuilderItem.itemKey,
+              startedAt: new Date().toISOString(),
+              fencingToken: inFlightBuilderLease.fencingToken,
+              pid: 1234,
+              branch: "feat/inflight",
+            },
+          ],
+        })
+      );
+      await viewerWs.waitForJson(
+        ViewerBoardEventSchema,
+        (ev) => ev.kind === "worker_status_updated" && ev.status === "busy",
+        "builder busy status"
+      );
+
+      const builderPauseIdx = builderWs.messages.length;
+      const reviewerPauseIdx = reviewerWs.messages.length;
+      const viewerPauseIdx = viewerWs.messages.length;
+
+      const pauseRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/workers/pause`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${human.token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ reason: "Deploying hotfix" }),
+        }
+      );
+      expect(pauseRes.status).toBe(200);
+      const pausedState = WorkerClientsResponseSchema.parse(await pauseRes.json());
+      expect(pausedState.dispatchPaused).toBe(true);
+      expect(pausedState.dispatchPausedBy).toBe(human.actor.id);
+      expect(pausedState.dispatchPausedReason).toBe("Deploying hotfix");
+      expect(pausedState.dispatchPausedAt).toBeTruthy();
+
+      const pausedBuilderRecord = pausedState.workers.find((w) => w.clientId === "wrk-pause-builder");
+      const pausedReviewerRecord = pausedState.workers.find(
+        (w) => w.clientId === "wrk-pause-reviewer"
+      );
+      expect(pausedBuilderRecord?.status).toBe("busy");
+      expect(pausedReviewerRecord?.status).toBe("idle");
+
+      const pausedReadySnap = await builderWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "ready_snapshot" }> =>
+          msg.kind === "ready_snapshot",
+        "builder cleared ready_snapshot on pause",
+        3000,
+        builderPauseIdx
+      );
+      expect(pausedReadySnap.readyTickets).toEqual([]);
+
+      const pausedReviewSnap = await reviewerWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "review_snapshot" }> =>
+          msg.kind === "review_snapshot",
+        "reviewer cleared review_snapshot on pause",
+        3000,
+        reviewerPauseIdx
+      );
+      expect(pausedReviewSnap.reviewTickets).toEqual([]);
+
+      const pauseEvent = await viewerWs.waitForJson(
+        ViewerBoardEventSchema,
+        (ev) => ev.kind === "worker_dispatch_updated",
+        "worker_dispatch_updated paused",
+        3000,
+        viewerPauseIdx
+      );
+      expect(pauseEvent.eventLine).toBe(`workers:paused ${human.actor.id} "Deploying hotfix"`);
+
+      const mcpPaused = await callMcpDirect(
+        { ...human.actor, authSource: "bearer" },
+        "list_connected_workers",
+        { projectId: project.id },
+        WorkerClientsResponseSchema
+      );
+      expect(mcpPaused.dispatchPaused).toBe(true);
+      expect(mcpPaused.dispatchPausedBy).toBe(human.actor.id);
+      expect(mcpPaused.dispatchPausedReason).toBe("Deploying hotfix");
+
+      const eventsBeforeDup = await env.DB.prepare(
+        "SELECT COUNT(*) AS cnt FROM project_events WHERE project_id = ? AND event_type = 'worker_dispatch_updated'"
+      )
+        .bind(project.id)
+        .first<{ cnt: number }>();
+      expect(eventsBeforeDup?.cnt).toBe(1);
+
+      const dupPauseRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/workers/pause`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${human.token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ reason: "Deploying hotfix" }),
+        }
+      );
+      expect(dupPauseRes.status).toBe(200);
+      const dupPaused = WorkerClientsResponseSchema.parse(await dupPauseRes.json());
+      expect(dupPaused.dispatchPausedAt).toBe(pausedState.dispatchPausedAt);
+      expect(dupPaused.dispatchPausedBy).toBe(pausedState.dispatchPausedBy);
+      const eventsAfterDup = await env.DB.prepare(
+        "SELECT COUNT(*) AS cnt FROM project_events WHERE project_id = ? AND event_type = 'worker_dispatch_updated'"
+      )
+        .bind(project.id)
+        .first<{ cnt: number }>();
+      expect(eventsAfterDup?.cnt).toBe(1);
+
+      const viewerReasonIdx = viewerWs.messages.length;
+      const updateReasonRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/workers/pause`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${human.token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ reason: "Extending maintenance" }),
+        }
+      );
+      expect(updateReasonRes.status).toBe(200);
+      const updatedReasonState = WorkerClientsResponseSchema.parse(await updateReasonRes.json());
+      expect(updatedReasonState.dispatchPausedAt).toBe(pausedState.dispatchPausedAt);
+      expect(updatedReasonState.dispatchPausedReason).toBe("Extending maintenance");
+      const reasonEvent = await viewerWs.waitForJson(
+        ViewerBoardEventSchema,
+        (ev) => ev.kind === "worker_dispatch_updated",
+        "worker_dispatch_updated reason update",
+        3000,
+        viewerReasonIdx
+      );
+      expect(reasonEvent.eventLine).toBe(
+        `workers:paused ${human.actor.id} "Extending maintenance"`
+      );
+
+      const beforeClaimRow = await env.DB.prepare(
+        "SELECT status, attempts_used, active_fencing_token, active_lease_actor_id FROM work_items WHERE id = ?"
+      )
+        .bind(readyBackend.id)
+        .first<{
+          status: string;
+          attempts_used: number;
+          active_fencing_token: number;
+          active_lease_actor_id: string | null;
+        }>();
+
+      const blockedClaimRes = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${readyBackend.id}/claim`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${builder.token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({}),
+        }
+      );
+      expect(blockedClaimRes.status).toBe(409);
+      const blockedClaimErr = ErrorEnvelopeSchema.parse(await blockedClaimRes.json());
+      expect(blockedClaimErr.error.code).toBe("CONFLICT");
+      expect(blockedClaimErr.error.message).toContain("Worker dispatch is paused");
+
+      const afterClaimRow = await env.DB.prepare(
+        "SELECT status, attempts_used, active_fencing_token, active_lease_actor_id FROM work_items WHERE id = ?"
+      )
+        .bind(readyBackend.id)
+        .first<{
+          status: string;
+          attempts_used: number;
+          active_fencing_token: number;
+          active_lease_actor_id: string | null;
+        }>();
+      expect(afterClaimRow).toEqual(beforeClaimRow);
+
+      const blockedReviewClaimRes = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${reviewItemBackend.id}/claim-review`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${reviewer.token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ focus: "code", reviewedSha: "sha222222" }),
+        }
+      );
+      expect(blockedReviewClaimRes.status).toBe(409);
+      const blockedReviewErr = ErrorEnvelopeSchema.parse(await blockedReviewClaimRes.json());
+      expect(blockedReviewErr.error.code).toBe("CONFLICT");
+      expect(blockedReviewErr.error.message).toContain("Worker dispatch is paused");
+      await assertReviewLeaseCount(stub, reviewItemBackend.id, 0);
+
+      const lateBuilderWs = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-pause-late-builder&lane=backend&role=builder`,
+        { Authorization: `Bearer ${builder.token}` },
+        sockets
+      );
+      const lateBuilderReg = await lateBuilderWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "worker_registered" }> =>
+          msg.kind === "worker_registered",
+        "late builder worker_registered while paused"
+      );
+      expect(lateBuilderReg.readyTickets).toEqual([]);
+
+      const lateReviewerWs = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-pause-late-reviewer&lane=backend&role=reviewer&reviewFocus=code`,
+        { Authorization: `Bearer ${reviewer.token}` },
+        sockets
+      );
+      const lateReviewerReg = await lateReviewerWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "worker_registered" }> =>
+          msg.kind === "worker_registered",
+        "late reviewer worker_registered while paused"
+      );
+      expect(lateReviewerReg.reviewTickets).toEqual([]);
+
+      expect((await syncReadySnapshot(lateBuilderWs)).readyTickets).toEqual([]);
+      expect((await syncReviewSnapshot(lateReviewerWs)).reviewTickets).toEqual([]);
+
+      const readyTasksRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/ready-tasks`,
+        { headers: { Authorization: `Bearer ${builder.token}` } }
+      );
+      expect(readyTasksRes.status).toBe(200);
+      const readyTasksBody = z
+        .object({ items: z.array(WorkItemRecordSchema) })
+        .parse(await readyTasksRes.json());
+      expect(readyTasksBody.items.map((item) => item.id)).toContain(readyBackend.id);
+
+      const reviewTasksRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/review-tasks?focus=code`,
+        { headers: { Authorization: `Bearer ${reviewer.token}` } }
+      );
+      expect(reviewTasksRes.status).toBe(200);
+      const reviewTasksBody = ReviewTasksResponseSchema.parse(await reviewTasksRes.json());
+      expect(reviewTasksBody.items.map((item) => item.workItemId)).toContain(reviewItemBackend.id);
+
+      const mcpReadyTasks = await callMcpDirect(
+        { ...builder.actor, authSource: "bearer" },
+        "list_ready_tasks",
+        { projectId: project.id },
+        z.object({ items: z.array(z.object({ id: z.string() })) })
+      );
+      expect(mcpReadyTasks.items.map((item) => item.id)).toContain(readyBackend.id);
+
+      const mcpReviewTasks = await callMcpDirect(
+        { ...reviewer.actor, authSource: "bearer" },
+        "list_review_tasks",
+        { projectId: project.id, focus: "code" },
+        ReviewTasksResponseSchema
+      );
+      expect(mcpReviewTasks.items.map((item) => item.workItemId)).toContain(reviewItemBackend.id);
+
+      const builderMsgCountBeforePush = builderWs.messages.length;
+      const reviewerMsgCountBeforePush = reviewerWs.messages.length;
+
+      const createdWhilePaused = await stub.registerWorkItem({
+        projectId: project.id,
+        projectKey: project.key,
+        type: "feature",
+        title: "Created while paused",
+        specMarkdown: "Should not push ticket_ready",
+        acceptanceCriteria: ["Done"],
+        lane: "backend",
+        priority: 1,
+        budget: project.defaultBudget,
+        trustBoundaryGlobs: [],
+        createdBy: human.actor.id,
+      });
+
+      const renewRes = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${inFlightBuilderItem.id}/renew`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${builder.token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ fencingToken: inFlightBuilderLease.fencingToken }),
+        }
+      );
+      expect(renewRes.status).toBe(200);
+
+      const checkpointRes = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${inFlightBuilderItem.id}/checkpoint`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${builder.token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            fencingToken: inFlightBuilderLease.fencingToken,
+            summary: "Saved while paused",
+            nextStep: "Submit review",
+            gitBranch: "feat/inflight",
+            gitHeadSha: "sha444444",
+          }),
+        }
+      );
+      expect(checkpointRes.status).toBe(200);
+
+      const submitReviewRes = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${inFlightBuilderItem.id}/submit-review`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${builder.token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            fencingToken: inFlightBuilderLease.fencingToken,
+            summary: "Submitted while paused",
+            filesChanged: ["src/inflight.ts"],
+          }),
+        }
+      );
+      expect(submitReviewRes.status).toBe(200);
+
+      const renewReviewRes = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${inFlightReviewItem.id}/renew-review`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${reviewer.token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ leaseId: inFlightReviewLease.leaseId }),
+        }
+      );
+      expect(renewReviewRes.status).toBe(200);
+
+      const verdictRes = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${inFlightReviewItem.id}/review-verdicts`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${reviewer.token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            focus: "code",
+            verdict: "pass",
+            reviewedSha: "sha333333",
+            summary: "Looks good",
+            isAdvisory: false,
+            reviewLeaseId: inFlightReviewLease.leaseId,
+          }),
+        }
+      );
+      expect(verdictRes.status).toBe(201);
+
+      expect(
+        parseWorkerMessages(builderWs)
+          .slice(builderMsgCountBeforePush)
+          .filter((m) => m.kind === "ticket_ready")
+      ).toEqual([]);
+      expect(
+        parseWorkerMessages(reviewerWs)
+          .slice(reviewerMsgCountBeforePush)
+          .filter((m) => m.kind === "review_ready")
+      ).toEqual([]);
+
+      const builderResumeIdx = builderWs.messages.length;
+      const reviewerResumeIdx = reviewerWs.messages.length;
+      const secReviewerResumeIdx = securityReviewerWs.messages.length;
+      const viewerResumeIdx = viewerWs.messages.length;
+
+      const resumeRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/workers/resume`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${human.token}` },
+        }
+      );
+      expect(resumeRes.status).toBe(200);
+      const resumedState = WorkerClientsResponseSchema.parse(await resumeRes.json());
+      expect(resumedState.dispatchPaused).toBe(false);
+      expect(resumedState.dispatchPausedAt).toBeNull();
+      expect(resumedState.dispatchPausedBy).toBeNull();
+      expect(resumedState.dispatchPausedReason).toBeNull();
+
+      const resumedBuilderSnap = await builderWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "ready_snapshot" }> =>
+          msg.kind === "ready_snapshot",
+        "builder refreshed ready_snapshot on resume",
+        3000,
+        builderResumeIdx
+      );
+      expect(resumedBuilderSnap.readyTickets.map((t) => t.workItemId)).toEqual(
+        expect.arrayContaining([readyBackend.id, createdWhilePaused.id])
+      );
+      expect(resumedBuilderSnap.readyTickets.map((t) => t.workItemId)).not.toContain(
+        readyFrontend.id
+      );
+
+      const resumedReviewerSnap = await reviewerWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "review_snapshot" }> =>
+          msg.kind === "review_snapshot",
+        "reviewer refreshed review_snapshot on resume",
+        3000,
+        reviewerResumeIdx
+      );
+      expect(resumedReviewerSnap.reviewTickets.map((t) => t.workItemId)).toEqual(
+        expect.arrayContaining([reviewItemBackend.id, inFlightBuilderItem.id])
+      );
+      expect(resumedReviewerSnap.reviewTickets.map((t) => t.workItemId)).not.toContain(
+        inFlightReviewItem.id
+      );
+
+      const resumedSecReviewerSnap = await securityReviewerWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "review_snapshot" }> =>
+          msg.kind === "review_snapshot",
+        "security reviewer refreshed review_snapshot on resume",
+        3000,
+        secReviewerResumeIdx
+      );
+      expect(resumedSecReviewerSnap.reviewTickets.map((t) => t.workItemId)).toEqual(
+        expect.arrayContaining([reviewItemBackend.id, inFlightBuilderItem.id, inFlightReviewItem.id])
+      );
+
+      const resumeEvent = await viewerWs.waitForJson(
+        ViewerBoardEventSchema,
+        (ev) => ev.kind === "worker_dispatch_updated",
+        "worker_dispatch_updated resumed",
+        3000,
+        viewerResumeIdx
+      );
+      expect(resumeEvent.eventLine).toBe(`workers:resumed ${human.actor.id}`);
+
+      const unblockedClaimRes = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${readyBackend.id}/claim`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${builder.token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({}),
+        }
+      );
+      expect(unblockedClaimRes.status).toBe(200);
+
+      const unblockedReviewClaimRes = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${reviewItemBackend.id}/claim-review`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${reviewer.token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ focus: "code", reviewedSha: "sha222222" }),
+        }
+      );
+      expect(unblockedReviewClaimRes.status).toBe(200);
     } finally {
       for (const s of sockets) {
         await s.closeAndWait(1000, "test_cleanup");

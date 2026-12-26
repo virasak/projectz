@@ -319,6 +319,17 @@ export function formatBoardEventLine(
         eventLine: `worker-client:${event.clientName} ${event.level} ${event.event}${itemPart}${msgPart}`,
       };
     }
+    case "worker_dispatch_updated": {
+      const action = event.paused ? "paused" : "resumed";
+      const reasonPart = event.reason?.trim() ? ` ${quoteEventText(event.reason)}` : "";
+      return {
+        source: options?.source ?? "worker-client",
+        lane: fallbackLane,
+        workItemId: null,
+        eventType: event.kind,
+        eventLine: `workers:${action} ${event.actorId}${reasonPart}`,
+      };
+    }
     default: {
       const _exhaustive: never = event;
       return _exhaustive;

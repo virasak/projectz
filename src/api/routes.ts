@@ -36,7 +36,11 @@ import {
   WorkerClientRoleSchema,
   hasScope,
 } from "../domain/schemas";
-import { DEFAULT_REVIEW_FOCUS, WorkerLogsQuerySchema } from "../domain/worker-protocol";
+import {
+  DEFAULT_REVIEW_FOCUS,
+  PauseWorkerDispatchInputSchema,
+  WorkerLogsQuerySchema,
+} from "../domain/worker-protocol";
 import type { AuthenticatedActor } from "../domain/types";
 import { DomainError, parseDomainError } from "../lib/errors";
 import { logError } from "../lib/logger";
@@ -733,6 +737,34 @@ export function createApp(): Hono<AppBindings> {
     const stub = c.env.PROJECT_COORDINATOR.getByName(project.id);
     const includeDisconnected = c.req.query("includeDisconnected") === "true";
     return c.json(await stub.listWorkerClients({ projectId: project.id, includeDisconnected }));
+  });
+
+  app.post("/api/v1/projects/:projectId/workers/pause", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "projects:write");
+    const project = await getProjectById(c.env.DB, c.req.param("projectId"));
+    const input = await parseOptionalJsonBody(c.req.raw, PauseWorkerDispatchInputSchema);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(project.id);
+    return c.json(
+      await stub.pauseWorkerDispatch({
+        projectId: project.id,
+        actorId: actor.id,
+        reason: input.reason,
+      })
+    );
+  });
+
+  app.post("/api/v1/projects/:projectId/workers/resume", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "projects:write");
+    const project = await getProjectById(c.env.DB, c.req.param("projectId"));
+    const stub = c.env.PROJECT_COORDINATOR.getByName(project.id);
+    return c.json(
+      await stub.resumeWorkerDispatch({
+        projectId: project.id,
+        actorId: actor.id,
+      })
+    );
   });
 
   app.get("/api/v1/projects/:projectId/worker-logs", async (c) => {

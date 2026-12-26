@@ -1,13 +1,15 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
-import type {
-  ActorRole,
-  ProjectTelemetry,
-  WorkerClientRole,
-  WorkerClientStatus,
-  WorkerClientsResponse,
-  WorkerLogEntry,
-  WorkerLogLevel,
-  WorkItemRecord,
+import {
+  type ActorRole,
+  pauseProjectWorkers,
+  type ProjectTelemetry,
+  resumeProjectWorkers,
+  type WorkerClientRole,
+  type WorkerClientStatus,
+  type WorkerClientsResponse,
+  type WorkerLogEntry,
+  type WorkerLogLevel,
+  type WorkItemRecord,
 } from "../api";
 import {
   BudgetMeter,
@@ -25,6 +27,8 @@ import {
   CheckCircle2,
   Coins,
   Cpu,
+  Pause,
+  Play,
   RefreshCw,
   Terminal,
 } from "../components/ui/icons";
@@ -39,6 +43,8 @@ interface TelemetryViewProps {
   projectId?: string | null;
   latestWorkerLogBatch?: { seq: number; entries: readonly WorkerLogEntry[] } | null;
   socketConnected?: boolean;
+  canWriteProjects?: boolean;
+  onMutated?: (message: string) => void;
   onSelectWorkItem: (id: string) => void;
 }
 
@@ -119,14 +125,65 @@ export function TelemetryView(props: TelemetryViewProps) {
   const budgetCaptionId = createUniqueId();
 
   const [selectedClientId, setSelectedClientId] = createSignal<string | null>(null);
+  const [dispatchBusy, setDispatchBusy] = createSignal(false);
+  const [dispatchError, setDispatchError] = createSignal<string | null>(null);
+  const [pauseReason, setPauseReason] = createSignal("");
   let logsPanelRef: HTMLDivElement | undefined;
+
+  const canWriteProjects = () => props.canWriteProjects === true;
+  const dispatchPaused = () => props.workerClients?.dispatchPaused === true;
+  const dispatchPausedAt = () => props.workerClients?.dispatchPausedAt ?? null;
+  const dispatchPausedBy = () => props.workerClients?.dispatchPausedBy ?? null;
+  const dispatchPausedReason = () => props.workerClients?.dispatchPausedReason ?? null;
 
   createEffect(
     () => props.projectId ?? null,
     () => {
       setSelectedClientId(null);
+      setDispatchError(null);
+      setPauseReason("");
     }
   );
+
+  const handlePauseWorkers = async () => {
+    const projectId = props.projectId;
+    if (!projectId || dispatchBusy()) {
+      return;
+    }
+    setDispatchBusy(true);
+    setDispatchError(null);
+    try {
+      const trimmedReason = pauseReason().trim();
+      await pauseProjectWorkers(projectId, trimmedReason ? { reason: trimmedReason } : undefined);
+      setPauseReason("");
+      props.onMutated?.("Worker dispatch paused.");
+    } catch (error) {
+      setDispatchError(
+        error instanceof Error ? error.message : "Failed to update worker dispatch state."
+      );
+    } finally {
+      setDispatchBusy(false);
+    }
+  };
+
+  const handleResumeWorkers = async () => {
+    const projectId = props.projectId;
+    if (!projectId || dispatchBusy()) {
+      return;
+    }
+    setDispatchBusy(true);
+    setDispatchError(null);
+    try {
+      await resumeProjectWorkers(projectId);
+      props.onMutated?.("Worker dispatch resumed.");
+    } catch (error) {
+      setDispatchError(
+        error instanceof Error ? error.message : "Failed to update worker dispatch state."
+      );
+    } finally {
+      setDispatchBusy(false);
+    }
+  };
 
   const handleToggleWorkerLogs = (clientId: string) => {
     if (selectedClientId() === clientId) {
@@ -201,7 +258,109 @@ export function TelemetryView(props: TelemetryViewProps) {
             <span class="tabular-nums">{props.telemetry.openPullRequests}</span> open PR(s)
           </p>
         </div>
+
+        <Show when={canWriteProjects() && Boolean(props.projectId)}>
+          <div class="flex flex-wrap items-center gap-2">
+            <Show
+              when={dispatchPaused()}
+              fallback={
+                <>
+                  <input
+                    type="text"
+                    aria-label="Pause reason (optional)"
+                    placeholder="Pause reason (optional)"
+                    maxlength={300}
+                    value={pauseReason()}
+                    disabled={dispatchBusy()}
+                    onInput={(e) => setPauseReason(e.currentTarget.value)}
+                    class="h-8 w-52 rounded-md border border-border-subtle bg-surface px-2.5 text-xs text-text-primary placeholder:text-text-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                  />
+                  <Button
+                    variant="default"
+                    size="sm"
+                    data-action="pause-workers"
+                    disabled={dispatchBusy()}
+                    onClick={handlePauseWorkers}
+                  >
+                    <Pause class="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>{dispatchBusy() ? "Pausing…" : "Pause Workers"}</span>
+                  </Button>
+                </>
+              }
+            >
+              <Button
+                variant="primary"
+                size="sm"
+                data-action="resume-workers"
+                disabled={dispatchBusy()}
+                onClick={handleResumeWorkers}
+              >
+                <Play class="size-3.5 shrink-0" aria-hidden="true" />
+                <span>{dispatchBusy() ? "Resuming…" : "Resume Workers"}</span>
+              </Button>
+            </Show>
+          </div>
+        </Show>
       </div>
+
+      <Show when={dispatchError()}>
+        {(msg) => (
+          <div
+            role="alert"
+            class="rounded-lg border border-status-quarantine-fg/40 bg-status-quarantine-bg px-3.5 py-2 text-xs font-medium text-status-quarantine-fg"
+          >
+            {msg()}
+          </div>
+        )}
+      </Show>
+
+      <Show when={dispatchPaused()}>
+        <div
+          role="status"
+          data-dispatch-paused-banner="true"
+          class="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-status-active-fg/40 bg-status-active-bg/60 p-3.5 text-text-primary sm:p-4"
+        >
+          <div class="flex min-w-0 items-start gap-2.5">
+            <Pause class="mt-0.5 size-4 shrink-0 text-status-active-fg" aria-hidden="true" />
+            <div class="flex min-w-0 flex-col gap-0.5">
+              <span class="text-sm font-semibold text-status-active-fg">Dispatch Paused</span>
+              <p class="m-0 text-xs text-text-secondary">
+                New task and review claims are halted.
+                <Show when={dispatchPausedBy()}>
+                  {(actorId) => <> Paused by {actorId()}</>}
+                </Show>
+                <Show when={dispatchPausedAt()}>
+                  {(ts) => (
+                    <>
+                      {" "}
+                      at{" "}
+                      <time datetime={ts()} title={ts()}>
+                        {formatTimestamp(ts())}
+                      </time>
+                    </>
+                  )}
+                </Show>
+                <Show when={dispatchPausedReason()}>
+                  {(reason) => <> · Reason: {reason()}</>}
+                </Show>
+              </p>
+            </div>
+          </div>
+          <Show
+            when={stats().busyCount > 0}
+            fallback={
+              <span class={cx(PILL_BASE, "bg-status-done-bg text-status-done-fg")}>
+                0 busy — safe to upgrade
+              </span>
+            }
+          >
+            <span class={cx(PILL_BASE, "bg-status-active-bg text-status-active-fg tabular-nums")}>
+              Draining: {stats().busyCount} busy {stats().busyCount === 1 ? "job" : "jobs"} in
+              flight
+            </span>
+          </Show>
+        </div>
+      </Show>
 
       <div class="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-5">
         <div class="flex flex-col gap-1.5 rounded-xl border border-border-subtle bg-surface p-3.5 sm:p-4 shadow-2xs">
@@ -306,8 +465,19 @@ export function TelemetryView(props: TelemetryViewProps) {
             <span>Connected Workers</span>
             <Cpu class="size-4 text-accent" aria-hidden="true" />
           </div>
-          <div class="text-2xl font-semibold tracking-tight tabular-nums text-text-primary">
-            {stats().connectedCount}
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-2xl font-semibold tracking-tight tabular-nums text-text-primary">
+              {stats().connectedCount}
+            </span>
+            <Show when={dispatchPaused()}>
+              <span
+                data-dispatch-paused="true"
+                class={cx(PILL_BASE, "bg-status-active-bg text-status-active-fg")}
+              >
+                <Pause class="size-3 shrink-0" aria-hidden="true" />
+                <span>Paused</span>
+              </span>
+            </Show>
           </div>
           <div class="text-xs text-text-secondary tabular-nums">
             {stats().idleCount} idle · {stats().busyCount} busy · {stats().drainingCount} draining ·{" "}

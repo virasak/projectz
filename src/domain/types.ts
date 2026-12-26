@@ -369,6 +369,14 @@ export type BoardEvent =
       runId?: string | null;
       lane?: string | null;
       timestamp: string;
+    }
+  | {
+      kind: "worker_dispatch_updated";
+      projectId: string;
+      paused: boolean;
+      actorId: string;
+      reason?: string | null;
+      timestamp: string;
     };
 
 export type VcsQueueMessage =

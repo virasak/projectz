@@ -191,11 +191,51 @@ async function startMockWorkerControlPlane(options: {
     };
     netSocket.write(encodeWsTextFrame(JSON.stringify(registeredPayload)));
 
+    let pending = Buffer.alloc(0);
+    let closed = false;
     netSocket.on("data", (chunk: Buffer) => {
-      const firstByte = chunk[0];
-      if (firstByte !== undefined && (firstByte & 0x0f) === 0x08) {
-        netSocket.write(Buffer.from([0x88, 0x00]));
-        netSocket.end();
+      if (closed) {
+        return;
+      }
+      pending = Buffer.concat([pending, chunk]);
+      while (pending.length >= 2) {
+        const firstByte = pending[0];
+        const secondByte = pending[1];
+        if (firstByte === undefined || secondByte === undefined) {
+          return;
+        }
+        const opcode = firstByte & 0x0f;
+        const isMasked = (secondByte & 0x80) !== 0;
+        let payloadLen = secondByte & 0x7f;
+        let offset = 2;
+        if (payloadLen === 126) {
+          if (pending.length < 4) {
+            return;
+          }
+          payloadLen = pending.readUInt16BE(2);
+          offset = 4;
+        } else if (payloadLen === 127) {
+          if (pending.length < 10) {
+            return;
+          }
+          const bigLen = pending.readBigUInt64BE(2);
+          if (bigLen > BigInt(pending.length)) {
+            return;
+          }
+          payloadLen = Number(bigLen);
+          offset = 10;
+        }
+        const frameLen = offset + (isMasked ? 4 : 0) + payloadLen;
+        if (pending.length < frameLen) {
+          return;
+        }
+        pending = pending.subarray(frameLen);
+        if (opcode === 0x08) {
+          closed = true;
+          netSocket.write(Buffer.from([0x88, 0x00]));
+          netSocket.end();
+          return;
+        }
       }
     });
   });
