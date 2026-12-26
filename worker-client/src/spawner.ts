@@ -384,9 +384,26 @@ function substituteCommandPlaceholders(token: string, context: SpawnCommandConte
   });
 }
 
+const CODEX_HEADLESS_OVERRIDE_FLAGS = [
+  "--full-auto",
+  "--dangerously-bypass-approvals-and-sandbox",
+  "--sandbox",
+  "-s",
+] as const;
+
 function hasFlag(args: readonly string[], flag: string): boolean {
   const prefix = `${flag}=`;
   return args.some((arg) => arg === flag || arg.startsWith(prefix));
+}
+
+export function getEffortWarning(
+  runtime: WorkerClientConfig["runtime"],
+  effort: string | undefined
+): string | null {
+  if (!effort || effort.trim().length === 0 || runtime === "agy") {
+    return null;
+  }
+  return `--effort is only applied for agy and is ignored for runtime '${runtime}'.`;
 }
 
 export function buildSpawnCommand(
@@ -435,6 +452,9 @@ export function buildSpawnCommand(
 
     case "codex": {
       const args = ["exec", context.prompt];
+      if (!CODEX_HEADLESS_OVERRIDE_FLAGS.some((flag) => hasFlag(config.agentArgs, flag))) {
+        args.push("--full-auto");
+      }
       if (!hasFlag(config.agentArgs, "--json")) {
         args.push("--json");
       }

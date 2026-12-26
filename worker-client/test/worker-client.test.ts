@@ -26,7 +26,9 @@ import {
   type ClaimTaskOutcome,
   createConsoleWorkerLogger,
   createForwardingWorkerLogger,
+  formatUsage,
   formatWorkerLogEntry,
+  getEffortWarning,
   IMPORTANT_WORKER_EVENTS,
   type PreparedReviewWorktree,
   ProjectzApiClient,
@@ -601,7 +603,7 @@ describe("worker-client prompt and command builders", () => {
     );
     expect(codexCmd).toEqual({
       bin: "codex",
-      args: ["exec", context.prompt, "--json", "-m", "gpt-5"],
+      args: ["exec", context.prompt, "--full-auto", "--json", "-m", "gpt-5"],
     });
 
     const customCmd = buildSpawnCommand(
@@ -638,6 +640,75 @@ describe("worker-client prompt and command builders", () => {
     });
 
     expect(() => tokenizeCommandTemplate('node "unterminated')).toThrow(/Unterminated quote/i);
+  });
+
+  it("defaults codex to --full-auto unless overridden by explicit sandbox/approval flags", () => {
+    const context = {
+      prompt: "Execute /projectz-worker",
+      workItemId: "wi_1",
+      itemKey: "PROJ-1",
+      projectId: "proj_1",
+      projectKey: "PROJ",
+      branch: "feat/proj-1",
+      repoDir: "/repos/app",
+      fencingToken: 12,
+    };
+
+    const defaultCmd = buildSpawnCommand(
+      {
+        runtime: "codex",
+        agentBin: undefined,
+        agentArgs: [],
+        customCmd: undefined,
+        model: undefined,
+        effort: undefined,
+      },
+      context
+    );
+    expect(defaultCmd.args).toContain("--full-auto");
+
+    const overrideCases: string[][] = [
+      ["--full-auto"],
+      ["--dangerously-bypass-approvals-and-sandbox"],
+      ["--sandbox", "read-only"],
+      ["--sandbox=workspace-write"],
+      ["-s", "read-only"],
+      ["-s=workspace-write"],
+    ];
+
+    for (const agentArgs of overrideCases) {
+      const cmd = buildSpawnCommand(
+        {
+          runtime: "codex",
+          agentBin: undefined,
+          agentArgs,
+          customCmd: undefined,
+          model: undefined,
+          effort: undefined,
+        },
+        context
+      );
+      const expectedFullAutoCount = agentArgs.includes("--full-auto") ? 1 : 0;
+      expect(cmd.args.filter((arg) => arg === "--full-auto")).toHaveLength(expectedFullAutoCount);
+    }
+  });
+
+  it("returns an --effort warning only for non-agy runtimes and documents defaults in usage", () => {
+    expect(getEffortWarning("agy", "high")).toBeNull();
+    expect(getEffortWarning("codex", undefined)).toBeNull();
+    expect(getEffortWarning("codex", "   ")).toBeNull();
+
+    for (const runtime of ["claude", "codex", "custom"] as const) {
+      const warning = getEffortWarning(runtime, "high");
+      expect(warning).not.toBeNull();
+      expect(warning).toContain("--effort");
+      expect(warning).toContain("agy");
+      expect(warning).toContain(runtime);
+    }
+
+    const usage = formatUsage();
+    expect(usage).toContain("--full-auto");
+    expect(usage).toContain("agy only");
   });
 
   it("builds reviewer prompts and substitutes reviewer placeholders in custom commands", () => {
@@ -1838,6 +1909,84 @@ describe("WorkerClientRunner", () => {
     const drySummary = await dryRunPromise;
     expect(drySummary).toEqual({ completedCount: 1, failedCount: 0 });
     expect(entries.some((e) => e.event === "worker_dry_run_ticket")).toBe(true);
+
+    const warnCases: Array<{
+      runtime: "codex" | "claude" | "custom" | "agy";
+      customCmd?: string;
+      expectWarning: boolean;
+    }> = [
+      { runtime: "codex", expectWarning: true },
+      { runtime: "claude", expectWarning: true },
+      { runtime: "custom", customCmd: "echo {prompt}", expectWarning: true },
+      { runtime: "agy", expectWarning: false },
+    ];
+    for (const testCase of warnCases) {
+      const sockets: FakeWebSocket[] = [];
+      const { entries: caseEntries, logger: caseLogger } = createSilentLogger();
+      const runner = new WorkerClientRunner(
+        makeConfig({
+          dryRun: true,
+          once: true,
+          runtime: testCase.runtime,
+          customCmd: testCase.customCmd,
+          effort: "high",
+        }),
+        {
+          api: {
+            async resolveProject() {
+              return { id: "proj_1", key: "PROJ", name: "Project Z" };
+            },
+            async listReadyTasks() {
+              return [];
+            },
+            async claimTask() {
+              throw new Error("Should not claim in dry-run");
+            },
+            async renewLease() {
+              throw new Error("Should not renew in dry-run");
+            },
+          },
+          wsFactory: () => {
+            const socket = new FakeWebSocket();
+            sockets.push(socket);
+            return socket;
+          },
+          spawner: {
+            spawnAgent() {
+              throw new Error("Should not spawn in dry-run");
+            },
+          },
+          logger: caseLogger,
+        }
+      );
+
+      const runPromise = runner.start();
+      await vi.advanceTimersByTimeAsync(10);
+      sockets[0]?.emitOpen();
+      sockets[0]?.emitServerMessage({
+        kind: "worker_registered",
+        projectId: "proj_1",
+        clientId: "wrk-test-1",
+        actorId: "actor-1",
+        serverTime: "2026-12-07T15:00:00.000Z",
+        heartbeatIntervalMs: 60_000,
+        heartbeatTimeoutMs: 180_000,
+        role: "builder",
+        reviewFocus: null,
+        readyTickets: [],
+        reviewTickets: [],
+      });
+      await runPromise;
+
+      const effortWarnings = caseEntries.filter(
+        (entry) => entry.level === "warn" && entry.event === "worker_effort_ignored"
+      );
+      expect(effortWarnings).toHaveLength(testCase.expectWarning ? 1 : 0);
+      if (testCase.expectWarning) {
+        expect(String(effortWarnings[0]?.fields?.message)).toContain(testCase.runtime);
+        expect(String(effortWarnings[0]?.fields?.message)).toContain("--effort");
+      }
+    }
 
     const pollSockets: FakeWebSocket[] = [];
     const { spawned, spawnAgent } = createDeferredSpawner();
