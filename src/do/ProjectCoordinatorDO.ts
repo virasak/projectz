@@ -99,6 +99,14 @@ import {
 } from "../services/artifacts";
 import { listCandidateReviewItems, listReadyTasks, mapWorkItemRow } from "../services/work-items";
 
+const ALARM_COALESCE_WINDOW_MS = 5_000;
+const WORKER_LOG_PRUNE_EVERY = 50;
+const RETENTION_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
+const DISCONNECTED_WORKER_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const WEBHOOK_DELIVERY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const DEVICE_ENROLLMENT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const LAST_RETENTION_SWEEP_AT_KEY = "last_retention_sweep_at";
+
 const DoWorkItemRowSchema = z.object({
   work_item_id: z.string(),
   project_id: z.string(),
@@ -685,6 +693,9 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
   private d1Queue: Promise<void> = Promise.resolve();
   private alarmQueue: Promise<void> = Promise.resolve();
   private gateDecisionQueue: Promise<void> = Promise.resolve();
+  private logsSincePrune = 0;
+  private pendingLogPruneClients = new Set<string>();
+  private pendingLogPruneProjects = new Set<string>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -1513,10 +1524,18 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         }
       }
 
+      const currentAlarm = await this.ctx.storage.getAlarm();
       if (candidates.length > 0) {
         const earliest = Math.max(Date.now() + 100, Math.min(...candidates));
+        if (
+          currentAlarm !== null &&
+          earliest >= currentAlarm &&
+          earliest - currentAlarm < ALARM_COALESCE_WINDOW_MS
+        ) {
+          return;
+        }
         await this.ctx.storage.setAlarm(earliest);
-      } else {
+      } else if (currentAlarm !== null) {
         await this.ctx.storage.deleteAlarm();
       }
     });
@@ -1525,6 +1544,106 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       () => undefined
     );
     return run;
+  }
+
+  private async ensureAlarmArmed(nowMs: number): Promise<void> {
+    const currentAlarm = await this.ctx.storage.getAlarm();
+    if (currentAlarm === null || currentAlarm <= nowMs) {
+      await this.rescheduleAlarm();
+    }
+  }
+
+  private resolveProjectIdSync(): string | null {
+    const queries = [
+      "SELECT project_id FROM work_item_state LIMIT 1",
+      "SELECT project_id FROM worker_clients LIMIT 1",
+      "SELECT project_id FROM worker_logs LIMIT 1",
+      "SELECT project_id FROM review_leases LIMIT 1",
+      "SELECT project_id FROM agent_usage_events LIMIT 1",
+    ];
+    for (const query of queries) {
+      const rows = this.ctx.storage.sql.exec(query).toArray();
+      if (rows.length > 0) {
+        return ProjectIdRowSchema.parse(rows[0]).project_id;
+      }
+    }
+    return null;
+  }
+
+  private pruneWorkerLogsSync(
+    projectIds: Iterable<string>,
+    clientIds: Iterable<string>
+  ): void {
+    for (const clientId of clientIds) {
+      this.ctx.storage.sql.exec(
+        `DELETE FROM worker_logs
+         WHERE client_id = ?
+           AND id NOT IN (
+             SELECT id FROM worker_logs WHERE client_id = ? ORDER BY id DESC LIMIT ?
+           )`,
+        clientId,
+        clientId,
+        WORKER_LOG_RETENTION_PER_CLIENT
+      );
+    }
+
+    for (const projectId of projectIds) {
+      this.ctx.storage.sql.exec(
+        `DELETE FROM worker_logs
+         WHERE project_id = ?
+           AND id NOT IN (
+             SELECT id FROM worker_logs WHERE project_id = ? ORDER BY id DESC LIMIT ?
+           )`,
+        projectId,
+        projectId,
+        WORKER_LOG_RETENTION_PER_PROJECT
+      );
+    }
+  }
+
+  private async runRetentionSweep(nowMs: number): Promise<void> {
+    const lastSweepAt = await this.ctx.storage.get<number>(LAST_RETENTION_SWEEP_AT_KEY);
+    if (typeof lastSweepAt === "number" && nowMs - lastSweepAt < RETENTION_SWEEP_INTERVAL_MS) {
+      return;
+    }
+
+    const projectId = this.resolveProjectIdSync();
+    const workerCutoffIso = new Date(nowMs - DISCONNECTED_WORKER_RETENTION_MS).toISOString();
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        `DELETE FROM worker_clients
+         WHERE status = 'disconnected'
+           AND disconnected_at IS NOT NULL
+           AND disconnected_at < ?`,
+        workerCutoffIso
+      );
+    });
+
+    const webhookCutoffIso = new Date(nowMs - WEBHOOK_DELIVERY_RETENTION_MS).toISOString();
+    const enrollmentCutoffIso = new Date(nowMs - DEVICE_ENROLLMENT_RETENTION_MS).toISOString();
+    try {
+      if (projectId) {
+        await this.env.DB.prepare(
+          "DELETE FROM vcs_webhook_deliveries WHERE project_id = ? AND received_at < ?"
+        )
+          .bind(projectId, webhookCutoffIso)
+          .run();
+      }
+      await this.env.DB.prepare(
+        `DELETE FROM worker_device_enrollments
+         WHERE status IN ('expired', 'denied', 'consumed')
+           AND updated_at < ?`
+      )
+        .bind(enrollmentCutoffIso)
+        .run();
+    } catch (error) {
+      console.error("retention_sweep_d1_error", {
+        projectId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+
+    await this.ctx.storage.put(LAST_RETENTION_SWEEP_AT_KEY, nowMs);
   }
 
   private broadcast(payload: Record<string, unknown>): void {
@@ -2141,7 +2260,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     entries: WorkerLogInput[],
     nowIso: string
   ): Promise<void> {
-    const insertedEntries = this.ctx.storage.transactionSync(() => {
+    const { insertedEntries, pruned, nextLogsSincePrune } = this.ctx.storage.transactionSync(() => {
       const inserted: WorkerLogEntry[] = [];
       let lastEventEntry: WorkerLogEntry | null = null;
 
@@ -2220,30 +2339,32 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         );
       }
 
-      this.ctx.storage.sql.exec(
-        `DELETE FROM worker_logs
-         WHERE client_id = ?
-           AND id NOT IN (
-             SELECT id FROM worker_logs WHERE client_id = ? ORDER BY id DESC LIMIT ?
-           )`,
-        attachment.clientId,
-        attachment.clientId,
-        WORKER_LOG_RETENTION_PER_CLIENT
-      );
+      const nextCount = this.logsSincePrune + inserted.length;
+      const shouldPrune = nextCount >= WORKER_LOG_PRUNE_EVERY;
+      if (shouldPrune) {
+        const projectIds = new Set(this.pendingLogPruneProjects);
+        projectIds.add(attachment.projectId);
+        const clientIds = new Set(this.pendingLogPruneClients);
+        clientIds.add(attachment.clientId);
+        this.pruneWorkerLogsSync(projectIds, clientIds);
+      }
 
-      this.ctx.storage.sql.exec(
-        `DELETE FROM worker_logs
-         WHERE project_id = ?
-           AND id NOT IN (
-             SELECT id FROM worker_logs WHERE project_id = ? ORDER BY id DESC LIMIT ?
-           )`,
-        attachment.projectId,
-        attachment.projectId,
-        WORKER_LOG_RETENTION_PER_PROJECT
-      );
-
-      return inserted;
+      return {
+        insertedEntries: inserted,
+        pruned: shouldPrune,
+        nextLogsSincePrune: nextCount,
+      };
     });
+
+    if (pruned) {
+      this.logsSincePrune = 0;
+      this.pendingLogPruneClients.clear();
+      this.pendingLogPruneProjects.clear();
+    } else {
+      this.logsSincePrune = nextLogsSincePrune;
+      this.pendingLogPruneClients.add(attachment.clientId);
+      this.pendingLogPruneProjects.add(attachment.projectId);
+    }
 
     const appendedEvent: WorkerLogsAppendedEvent = {
       kind: "worker_logs_appended",
@@ -2327,7 +2448,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         clientId: attachment.clientId,
       };
       ws.send(JSON.stringify(pongMsg));
-      await this.rescheduleAlarm();
+      await this.ensureAlarmArmed(nowMs);
       return;
     }
 
@@ -2434,6 +2555,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         );
         return {
           statusChanged: true,
+          wasInactive: true,
           nextStatus,
           nextJobs,
         };
@@ -2470,6 +2592,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
       return {
         statusChanged: nextStatus !== existing.status || nextJobsJson !== existingJobsJson,
+        wasInactive: existing.status === "disconnected",
         nextStatus,
         nextJobs,
       };
@@ -2500,7 +2623,11 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       ws.send(JSON.stringify(pongMsg));
     }
 
-    await this.rescheduleAlarm();
+    if (updateResult.wasInactive) {
+      await this.rescheduleAlarm();
+    } else {
+      await this.ensureAlarmArmed(nowMs);
+    }
   }
 
   private async handleWebSocketClosed(ws: WebSocket, reason: string): Promise<void> {
@@ -6320,6 +6447,23 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       }
     }
 
+    if (this.logsSincePrune > 0) {
+      this.ctx.storage.transactionSync(() => {
+        const projectIds = new Set(this.pendingLogPruneProjects);
+        if (projectIds.size === 0) {
+          const fallbackProjectId = this.resolveProjectIdSync();
+          if (fallbackProjectId) {
+            projectIds.add(fallbackProjectId);
+          }
+        }
+        this.pruneWorkerLogsSync(projectIds, this.pendingLogPruneClients);
+      });
+      this.logsSincePrune = 0;
+      this.pendingLogPruneClients.clear();
+      this.pendingLogPruneProjects.clear();
+    }
+
+    await this.runRetentionSweep(nowMs);
     await this.rescheduleAlarm();
   }
 }
