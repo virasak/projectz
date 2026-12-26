@@ -34,6 +34,12 @@ import { ActorTokenDialog } from "../web/src/components/ActorTokenDialog";
 import { MarkdownView } from "../web/src/components/MarkdownView";
 import { NewProjectDialog } from "../web/src/components/NewProjectDialog";
 import { NewWorkItemDialog } from "../web/src/components/NewWorkItemDialog";
+import { NewWorkItemMenu } from "../web/src/components/NewWorkItemMenu";
+import {
+  QUICK_WORK_ITEM_PRESETS,
+  QuickWorkItemDialog,
+  type QuickWorkItemPreset,
+} from "../web/src/components/QuickWorkItemDialog";
 import {
   readStoredSidebarOpen,
   SIDEBAR_OPEN_STORAGE_KEY,
@@ -1940,6 +1946,7 @@ describe("BoardView", () => {
     expect(
       writableHost.querySelector('[data-item-key="CORE-3"]')?.getAttribute("data-draggable")
     ).toBe("false");
+    expect(findButtonByText(writableHost, "New Work Item")).toBeDefined();
 
     const readonlyHost = mountSolid(() => (
       <BoardView
@@ -1962,6 +1969,7 @@ describe("BoardView", () => {
     expect(
       readonlyHost.querySelector('[data-item-key="CORE-3"]')?.getAttribute("data-draggable")
     ).toBe("false");
+    expect(findButtonByText(readonlyHost, "New Work Item")).toBeUndefined();
   });
 
   it("renders mobile column jump strip for all columns, ignores touch pointer drags, and renders responsive list table markers", () => {
@@ -5614,7 +5622,292 @@ describe("GetStartedView", () => {
     const newItemBtn = findButtonByText(writerHost, "New Work Item");
     expect(newItemBtn).toBeDefined();
     newItemBtn?.click();
+    flush();
+
+    const menuItems = Array.from(document.body.querySelectorAll('[role="menuitem"]'));
+    expect(menuItems.map((el) => el.getAttribute("data-create-mode"))).toEqual([
+      "bug",
+      "feature",
+      "improvement",
+      "full",
+    ]);
+    expect(document.body.textContent).toContain("Bug");
+    expect(document.body.textContent).toContain("Feature");
+    expect(document.body.textContent).toContain("Improvement");
+    expect(document.body.textContent).toContain("Full form…");
+
+    const bugItem = document.body.querySelector('[data-create-mode="bug"]') as HTMLElement | null;
+    bugItem?.click();
+    flush();
     expect(onOpenNewItem).toHaveBeenCalledTimes(1);
+    expect(onOpenNewItem).toHaveBeenCalledWith("bug");
+  });
+});
+
+describe("NewWorkItemMenu", () => {
+  it("opens dropdown with ordered presets, separator, and full form, invoking onSelectMode and closing", () => {
+    const onSelectMode = vi.fn();
+    const host = mountSolid(() => <NewWorkItemMenu onSelectMode={onSelectMode} />);
+
+    const trigger = findButtonByText(host, "New Work Item");
+    expect(trigger).toBeDefined();
+
+    const modes = ["bug", "feature", "improvement", "full"] as const;
+    for (const mode of modes) {
+      trigger?.click();
+      flush();
+
+      const popup = document.body.querySelector('[role="menu"]');
+      expect(popup).not.toBeNull();
+      const children = Array.from(popup?.children ?? []);
+      expect(children.map((el) => el.getAttribute("data-create-mode") ?? el.getAttribute("role"))).toEqual([
+        "bug",
+        "feature",
+        "improvement",
+        "separator",
+        "full",
+      ]);
+
+      const item = document.body.querySelector(`[data-create-mode="${mode}"]`) as HTMLElement | null;
+      expect(item).not.toBeNull();
+      item?.click();
+      flush();
+
+      expect(onSelectMode).toHaveBeenLastCalledWith(mode);
+      expect(document.body.querySelector('[role="menu"]')).toBeNull();
+    }
+
+    expect(onSelectMode).toHaveBeenCalledTimes(modes.length);
+  });
+});
+
+describe("QuickWorkItemDialog", () => {
+  it("renders distinct copy, badge, placeholders, and strictly two editable inputs for each preset", () => {
+    const presets: QuickWorkItemPreset[] = ["bug", "feature", "improvement"];
+
+    for (const preset of presets) {
+      cleanupAll();
+      mountSolid(() => (
+        <QuickWorkItemDialog
+          preset={preset}
+          projectId="proj-1"
+          onClose={vi.fn()}
+          onCreated={vi.fn()}
+        />
+      ));
+      flush();
+
+      const config = QUICK_WORK_ITEM_PRESETS[preset];
+      expect(document.body.textContent).toContain(config.dialogTitle);
+      expect(document.body.textContent).toContain(config.badgeLabel);
+      expect(document.body.textContent).toContain(config.submitLabel);
+      expect(document.body.textContent).toContain("Created in Backlog for PM triage.");
+
+      const form = document.body.querySelector("form") as HTMLFormElement;
+      const inputs = form.querySelectorAll("input, textarea, select");
+      expect(inputs).toHaveLength(2);
+
+      const titleInput = form.querySelector("input") as HTMLInputElement;
+      const descriptionArea = form.querySelector("textarea") as HTMLTextAreaElement;
+      expect(titleInput.type).toBe("text");
+      expect(titleInput.hasAttribute("data-autofocus")).toBe(true);
+      expect(titleInput.getAttribute("placeholder")).toBe(config.titlePlaceholder);
+      expect(descriptionArea.getAttribute("placeholder")).toBe(config.descriptionPlaceholder);
+    }
+  });
+
+  it("validates empty, whitespace, and >240-char title plus empty description without calling fetch", () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    mountSolid(() => (
+      <QuickWorkItemDialog
+        preset="bug"
+        projectId="proj-1"
+        onClose={vi.fn()}
+        onCreated={vi.fn()}
+      />
+    ));
+    flush();
+
+    const form = document.body.querySelector("form") as HTMLFormElement;
+    const titleInput = form.querySelector("input") as HTMLInputElement;
+    const descriptionArea = form.querySelector("textarea") as HTMLTextAreaElement;
+
+    // Empty submit
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    flush();
+    expect(form.querySelector('[role="alert"]')).not.toBeNull();
+    expect(form.textContent).toContain("Enter a concise title for the work item.");
+    expect(form.textContent).toContain("Provide a short description for PM triage.");
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Whitespace-only title & description
+    setInputValue(titleInput, "   ");
+    setInputValue(descriptionArea, "   \n  ");
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    flush();
+    expect(form.textContent).toContain("Enter a concise title for the work item.");
+    expect(form.textContent).toContain("Provide a short description for PM triage.");
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Title > 240 chars with valid description
+    setInputValue(titleInput, "x".repeat(241));
+    setInputValue(descriptionArea, "Valid description");
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    flush();
+    expect(form.textContent).toContain("Title must be 240 characters or fewer.");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("posts backlog brief payload with exact preset mapping and resets on success", async () => {
+    const cases: Array<{
+      preset: QuickWorkItemPreset;
+      expectedType: string;
+      expectedLabels: string[];
+    }> = [
+      { preset: "bug", expectedType: "bug", expectedLabels: [] },
+      { preset: "feature", expectedType: "feature", expectedLabels: [] },
+      { preset: "improvement", expectedType: "chore", expectedLabels: ["improvement"] },
+    ];
+
+    for (const testCase of cases) {
+      cleanupAll();
+      const createdItem = makeWorkItem({
+        id: `wi-${testCase.preset}`,
+        itemKey: "CORE-99",
+        title: `Quick ${testCase.preset}`,
+        status: "backlog",
+      });
+      const fetchMock = vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ workItem: createdItem }), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const onCreated = vi.fn();
+      const onClose = vi.fn();
+      mountSolid(() => (
+        <QuickWorkItemDialog
+          preset={testCase.preset}
+          projectId="proj-1"
+          onClose={onClose}
+          onCreated={onCreated}
+        />
+      ));
+      flush();
+
+      const form = document.body.querySelector("form") as HTMLFormElement;
+      const titleInput = form.querySelector("input") as HTMLInputElement;
+      const descriptionArea = form.querySelector("textarea") as HTMLTextAreaElement;
+      setInputValue(titleInput, `  Quick ${testCase.preset}  `);
+      setInputValue(descriptionArea, `  Short description for ${testCase.preset}  `);
+      flush();
+
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await vi.waitFor(() => {
+        expect(onCreated).toHaveBeenCalledWith(createdItem);
+      });
+      expect(onClose).toHaveBeenCalledTimes(1);
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/v1/projects/proj-1/work-items",
+        expect.objectContaining({ method: "POST" })
+      );
+      const reqInit = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
+      expect(JSON.parse(String(reqInit?.body ?? "{}"))).toEqual({
+        type: testCase.expectedType,
+        title: `Quick ${testCase.preset}`,
+        specMarkdown: `Short description for ${testCase.preset}`,
+        acceptanceCriteria: [],
+        status: "backlog",
+        priority: 2,
+        labels: testCase.expectedLabels,
+        isBrief: true,
+      });
+      expect(titleInput.value).toBe("");
+      expect(descriptionArea.value).toBe("");
+    }
+  });
+
+  it("keeps dialog open and preserves input when API returns an error", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({ error: { code: "INTERNAL_ERROR", message: "Server rejected item" } }),
+        {
+          status: 500,
+          headers: { "Content-Type": "application/json" },
+        }
+      )
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const onCreated = vi.fn();
+    const onClose = vi.fn();
+    mountSolid(() => (
+      <QuickWorkItemDialog
+        preset="feature"
+        projectId="proj-1"
+        onClose={onClose}
+        onCreated={onCreated}
+      />
+    ));
+    flush();
+
+    const form = document.body.querySelector("form") as HTMLFormElement;
+    const titleInput = form.querySelector("input") as HTMLInputElement;
+    const descriptionArea = form.querySelector("textarea") as HTMLTextAreaElement;
+    setInputValue(titleInput, "Add search shortcut");
+    setInputValue(descriptionArea, "Open search with Cmd+K");
+    flush();
+
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => {
+      expect(form.querySelector('[role="alert"]')).not.toBeNull();
+    });
+    expect(form.textContent).toContain("Server rejected item");
+    expect(onCreated).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(titleInput.value).toBe("Add search shortcut");
+    expect(descriptionArea.value).toBe("Open search with Cmd+K");
+  });
+
+  it("resets fields when switching between presets and clears errors on reopen", () => {
+    const [preset, setPreset] = createSignal<QuickWorkItemPreset | null>("bug");
+    mountSolid(() => (
+      <QuickWorkItemDialog
+        preset={preset()}
+        projectId="proj-1"
+        onClose={vi.fn()}
+        onCreated={vi.fn()}
+      />
+    ));
+    flush();
+
+    const form = document.body.querySelector("form") as HTMLFormElement;
+    const titleInput = form.querySelector("input") as HTMLInputElement;
+    const descriptionArea = form.querySelector("textarea") as HTMLTextAreaElement;
+    setInputValue(titleInput, "Bug draft");
+    setInputValue(descriptionArea, "Bug details");
+    setPreset("feature");
+    flush();
+
+    expect(document.body.textContent).toContain("New Feature");
+    expect(titleInput.value).toBe("");
+    expect(descriptionArea.value).toBe("");
+
+    // Submit empty to trigger error, close and reopen same preset
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    flush();
+    expect(form.querySelector('[role="alert"]')).not.toBeNull();
+
+    setPreset(null);
+    flush();
+    setPreset("feature");
+    flush();
+    expect(form.querySelector('[role="alert"]')).toBeNull();
   });
 });
 

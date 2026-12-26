@@ -9,6 +9,7 @@ import {
   ArrowUpDown as ArrowUpDownNode,
   ArrowUp as ArrowUpNode,
   BookOpen as BookOpenNode,
+  Bug as BugNode,
   CheckCircle2 as CheckCircle2Node,
   Check as CheckNode,
   ChevronDown as ChevronDownNode,
@@ -45,9 +46,11 @@ import {
   ShieldAlert as ShieldAlertNode,
   ShieldCheck as ShieldCheckNode,
   Shield as ShieldNode,
+  SlidersHorizontal as SlidersHorizontalNode,
   Sparkles as SparklesNode,
   Terminal as TerminalNode,
   Trash2 as Trash2Node,
+  TrendingUp as TrendingUpNode,
   XCircle as XCircleNode,
   X as XNode,
 } from "lucide";
@@ -112,6 +115,7 @@ export const ArrowRight = createLucideIcon(ArrowRightNode);
 export const ArrowUp = createLucideIcon(ArrowUpNode);
 export const ArrowUpDown = createLucideIcon(ArrowUpDownNode);
 export const BookOpen = createLucideIcon(BookOpenNode);
+export const Bug = createLucideIcon(BugNode);
 export const Check = createLucideIcon(CheckNode);
 export const CheckCircle2 = createLucideIcon(CheckCircle2Node);
 export const ChevronDown = createLucideIcon(ChevronDownNode);
@@ -147,8 +151,10 @@ export const Settings = createLucideIcon(SettingsNode);
 export const Shield = createLucideIcon(ShieldNode);
 export const ShieldAlert = createLucideIcon(ShieldAlertNode);
 export const ShieldCheck = createLucideIcon(ShieldCheckNode);
+export const SlidersHorizontal = createLucideIcon(SlidersHorizontalNode);
 export const Sparkles = createLucideIcon(SparklesNode);
 export const Terminal = createLucideIcon(TerminalNode);
 export const Trash2 = createLucideIcon(Trash2Node);
+export const TrendingUp = createLucideIcon(TrendingUpNode);
 export const X = createLucideIcon(XNode);
 export const XCircle = createLucideIcon(XCircleNode);

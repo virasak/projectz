@@ -1190,6 +1190,44 @@ describe("workspaceMachine", () => {
     expect(actor.getSnapshot().matches({ socket: { session: "live" } })).toBe(true);
   });
 
+  it("tracks createWorkItemDialog mutually exclusively across all modes", async () => {
+    const machine = workspaceMachine.provide({
+      actors: {
+        bootWorkspace: createAsyncLogic({
+          run: async (): Promise<BootWorkspaceOutput> => ({
+            devMode: false,
+            actor: makeActorUser(),
+            projects: [],
+          }),
+        }),
+        loadProjectData: createAsyncLogic({
+          run: async ({ input }: { input: { projectId: string } }): Promise<ProjectDataOutput> =>
+            makeProjectData(makeProject({ id: input.projectId }), []),
+        }),
+        seedDemoProject: createAsyncLogic({
+          run: async (): Promise<SeedDemoOutput> => ({
+            seedRes: { ok: true, seeded: false, projectId: "proj-1" },
+            projects: [],
+          }),
+        }),
+        projectSocket: createCallbackLogic(() => () => {}),
+      },
+    });
+
+    const actor = createActor(machine);
+    actor.start();
+    await waitFor(actor, (s) => s.matches({ workspace: { ready: "idle" } }));
+
+    expect(actor.getSnapshot().context.createWorkItemDialog).toBeNull();
+
+    for (const mode of ["bug", "feature", "improvement", "full", null] as const) {
+      actor.send({ type: "SET_CREATE_WORK_ITEM_DIALOG", mode });
+      expect(actor.getSnapshot().context.createWorkItemDialog).toBe(mode);
+    }
+
+    actor.stop();
+  });
+
   it("handles PROJECT_CREATED from an existing project by prepending, clearing stale data, and re-entering socket.session", async () => {
     const existingProject = makeProject({ id: "proj-1", key: "CORE", name: "Core Platform" });
     const createdProject = makeProject({ id: "proj-2", key: "BETA", name: "Beta Platform" });
