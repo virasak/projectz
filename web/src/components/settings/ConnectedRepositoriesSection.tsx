@@ -27,11 +27,13 @@ export interface ConnectedRepositoriesSectionProps {
   providers: readonly VcsProviderMetadata[];
   activeProviders: readonly (VcsProviderMetadata & { id: ActiveVcsProviderId })[];
   defaultRepoProvider: ActiveVcsProviderId;
+  canWriteProjects?: boolean;
   onMutated: (message: string) => Promise<void> | void;
 }
 
 /** Connected repositories table with auto-merge toggle, removal confirmation, and add form. */
 export function ConnectedRepositoriesSection(props: ConnectedRepositoriesSectionProps) {
+  const canWriteProjects = () => props.canWriteProjects !== false;
   const repoSectionHeadingId = createUniqueId();
   const reposCaptionId = createUniqueId();
 
@@ -75,6 +77,9 @@ export function ConnectedRepositoriesSection(props: ConnectedRepositoriesSection
   );
 
   const handleToggleAutoMerge = async (repo: ProjectRepositoryRecord) => {
+    if (!canWriteProjects()) {
+      return;
+    }
     setRepoTable((draft) => {
       draft.busyRepoId = repo.id;
       draft.error = null;
@@ -101,6 +106,9 @@ export function ConnectedRepositoriesSection(props: ConnectedRepositoriesSection
   };
 
   const handleConfirmRemoveRepo = async (repo: ProjectRepositoryRecord) => {
+    if (!canWriteProjects()) {
+      return;
+    }
     setRepoTable((draft) => {
       draft.busyRepoId = repo.id;
       draft.error = null;
@@ -228,7 +236,7 @@ export function ConnectedRepositoriesSection(props: ConnectedRepositoriesSection
                           variant={repo().autoMergeEnabled ? "approve" : "default"}
                           aria-pressed={repo().autoMergeEnabled ? "true" : "false"}
                           aria-label={`Auto-merge for ${repo().owner}/${repo().repo}`}
-                          disabled={isBusy()}
+                          disabled={!canWriteProjects() || isBusy()}
                           onClick={() => void handleToggleAutoMerge(repo())}
                         >
                           {repo().autoMergeEnabled ? "Enabled" : "Disabled"}
@@ -236,72 +244,77 @@ export function ConnectedRepositoriesSection(props: ConnectedRepositoriesSection
                       </td>
                       <td data-label="Actions" data-stack="true" class="px-3.5 py-2.5 whitespace-nowrap">
                         <Show
-                          when={confirmingRemove()}
-                          fallback={
-                            <Button
-                              ref={(el) => {
-                                removeButtonRefs.set(repoId, el);
-                              }}
-                              type="button"
-                              size="sm"
-                              variant="danger"
-                              disabled={isBusy()}
-                              onClick={() => {
-                                pendingRepoFocus = {
-                                  projectId: props.projectId,
-                                  repoId,
-                                  target: "confirm",
-                                };
-                                setRepoTable((draft) => {
-                                  draft.confirmRemoveRepoId = repoId;
-                                });
-                              }}
-                            >
-                              <Trash2 class="size-3.5 shrink-0" aria-hidden="true" />
-                              <span>
-                                Remove{" "}
+                          when={canWriteProjects()}
+                          fallback={<span class="text-xs text-text-muted">Read-only</span>}
+                        >
+                          <Show
+                            when={confirmingRemove()}
+                            fallback={
+                              <Button
+                                ref={(el) => {
+                                  removeButtonRefs.set(repoId, el);
+                                }}
+                                type="button"
+                                size="sm"
+                                variant="danger"
+                                disabled={isBusy()}
+                                onClick={() => {
+                                  pendingRepoFocus = {
+                                    projectId: props.projectId,
+                                    repoId,
+                                    target: "confirm",
+                                  };
+                                  setRepoTable((draft) => {
+                                    draft.confirmRemoveRepoId = repoId;
+                                  });
+                                }}
+                              >
+                                <Trash2 class="size-3.5 shrink-0" aria-hidden="true" />
+                                <span>
+                                  Remove{" "}
+                                  <span class="sr-only">
+                                    {repo().owner}/{repo().repo}
+                                  </span>
+                                </span>
+                              </Button>
+                            }
+                          >
+                            <div class="flex flex-wrap items-center gap-1.5">
+                              <Button
+                                ref={(el) => {
+                                  confirmRemoveButtonRefs.set(repoId, el);
+                                }}
+                                type="button"
+                                size="sm"
+                                variant="danger"
+                                disabled={isBusy()}
+                                onClick={() => void handleConfirmRemoveRepo(repo())}
+                              >
+                                {isBusy() ? "Removing…" : "Confirm Remove"}
                                 <span class="sr-only">
+                                  {" "}
                                   {repo().owner}/{repo().repo}
                                 </span>
-                              </span>
-                            </Button>
-                          }
-                        >
-                          <div class="flex flex-wrap items-center gap-1.5">
-                            <Button
-                              ref={(el) => {
-                                confirmRemoveButtonRefs.set(repoId, el);
-                              }}
-                              type="button"
-                              size="sm"
-                              variant="danger"
-                              disabled={isBusy()}
-                              onClick={() => void handleConfirmRemoveRepo(repo())}
-                            >
-                              {isBusy() ? "Removing…" : "Confirm Remove"}
-                              <span class="sr-only">
-                                {" "}
-                                {repo().owner}/{repo().repo}
-                              </span>
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              disabled={isBusy()}
-                              onClick={() => {
-                                pendingRepoFocus = {
-                                  projectId: props.projectId,
-                                  repoId,
-                                  target: "remove",
-                                };
-                                setRepoTable((draft) => {
-                                  draft.confirmRemoveRepoId = null;
-                                });
-                              }}
-                            >
-                              Cancel
-                            </Button>
-                          </div>
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                disabled={isBusy()}
+                                onClick={() => {
+                                  pendingRepoFocus = {
+                                    projectId: props.projectId,
+                                    repoId,
+                                    target: "remove",
+                                  };
+                                  setRepoTable((draft) => {
+                                    draft.confirmRemoveRepoId = null;
+                                  });
+                                }}
+                              >
+                                Cancel
+                              </Button>
+                            </div>
+                          </Show>
                         </Show>
                       </td>
                     </tr>
@@ -313,12 +326,14 @@ export function ConnectedRepositoriesSection(props: ConnectedRepositoriesSection
         </section>
       </Show>
 
-      <AddRepositoryForm
-        projectId={props.projectId}
-        defaultRepoProvider={props.defaultRepoProvider}
-        activeProviders={props.activeProviders}
-        onMutated={props.onMutated}
-      />
+      <Show when={canWriteProjects()}>
+        <AddRepositoryForm
+          projectId={props.projectId}
+          defaultRepoProvider={props.defaultRepoProvider}
+          activeProviders={props.activeProviders}
+          onMutated={props.onMutated}
+        />
+      </Show>
     </section>
   );
 }

@@ -5,6 +5,11 @@ import { createRoot, createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMachine } from "xstate";
 import {
+  createSnapshotFromWorkItem,
+  getWorkItemCapabilities,
+  isSpecComplete,
+} from "../src/domain/state-machine";
+import {
   ACTOR_ROLE_METADATA,
   type ActorRecord,
   type AuthenticatedActor,
@@ -167,6 +172,33 @@ function makeWorkItem(overrides?: Partial<WorkItemRecord>): WorkItemRecord {
     updatedAt: "2026-01-01T00:00:00.000Z",
     ...overrides,
   };
+}
+
+function withServerAllowedActions(detail: WorkItemDetail): WorkItemDetail {
+  const item = detail.workItem;
+  const snap = createSnapshotFromWorkItem({
+    workItemId: item.id,
+    projectId: item.projectId,
+    itemKey: item.itemKey,
+    type: item.type,
+    status: item.status,
+    budget: item.budget,
+    attemptsUsed: item.attemptsUsed,
+    fixRoundsUsed: item.fixRoundsUsed,
+    turnsUsed: item.turnsUsed,
+    costUsdUsed: item.costUsdUsed,
+    activeLeaseActorId: item.activeLeaseActorId,
+    activeFencingToken: item.activeFencingToken,
+    leaseExpiresAt: item.leaseExpiresAt,
+    externalWait: item.externalWait,
+    trustBoundaryGlobs: detail.project.trustBoundaryGlobs,
+  });
+  const pendingGatesCount = detail.approvalGates.filter((g) => g.status === "pending").length;
+  const caps = getWorkItemCapabilities(snap, {
+    specComplete: isSpecComplete(item),
+    pendingGatesCount,
+  });
+  return { ...detail, allowedActions: caps.actions };
 }
 
 function makeWorkItemDetail(workItem: WorkItemRecord, project = makeProject()): WorkItemDetail {
@@ -3647,7 +3679,7 @@ describe("View state management", () => {
       status: "ready",
     });
     const canceledItem = { ...readyItem, status: "canceled" as const };
-    let currentDetail = makeWorkItemDetail(readyItem);
+    let currentDetail = withServerAllowedActions(makeWorkItemDetail(readyItem));
 
     const fetchMock = vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -3655,7 +3687,7 @@ describe("View state management", () => {
       if (url.endsWith("/api/v1/work-items/wi-1") && method === "PATCH") {
         const body = JSON.parse(String(init?.body ?? "{}")) as { status?: WorkItemStatus };
         if (body.status === "canceled") {
-          currentDetail = makeWorkItemDetail(canceledItem);
+          currentDetail = withServerAllowedActions(makeWorkItemDetail(canceledItem));
         }
         return Promise.resolve(
           new Response(
@@ -3746,7 +3778,7 @@ describe("View state management", () => {
     });
 
     cleanupAll();
-    currentDetail = makeWorkItemDetail(readyItem);
+    currentDetail = withServerAllowedActions(makeWorkItemDetail(readyItem));
     mountSolid(() => (
       <WorkItemDialog
         workItemId="wi-1"
@@ -6158,5 +6190,643 @@ describe("App history and routing consolidation", () => {
     } finally {
       Reflect.deleteProperty(document, "title");
     }
+  });
+});
+
+describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
+  it("DagView disables dependency mutations and hides Remove buttons when canWriteTasks is false", () => {
+    const dag: ProjectDag = {
+      projectId: "proj-1",
+      nodes: [
+        {
+          id: "wi-1",
+          itemKey: "CORE-1",
+          title: "Blocker item",
+          status: "ready",
+          priority: 1,
+          type: "feature",
+        },
+        {
+          id: "wi-2",
+          itemKey: "CORE-2",
+          title: "Blocked item",
+          status: "blocked",
+          priority: 1,
+          type: "feature",
+        },
+      ],
+      edges: [{ blockerId: "wi-1", blockedId: "wi-2" }],
+      metrics: {
+        layers: { "wi-1": 0, "wi-2": 1 },
+        criticalPathIds: ["wi-1", "wi-2"],
+        unlockImpact: { "wi-1": 1, "wi-2": 0 },
+      },
+    };
+
+    const readOnlyHost = mountSolid(() => (
+      <DagView
+        dag={dag}
+        canWriteTasks={false}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    expect(readOnlyHost.querySelector('[data-scope-note="tasks:write"]')?.textContent).toContain(
+      "tasks:write"
+    );
+    const addButton = findButtonByText(readOnlyHost, "Add Dependency");
+    expect(addButton?.disabled).toBe(true);
+    expect(
+      readOnlyHost.querySelector('button[aria-label="Remove blocker CORE-1 from CORE-2"]')
+    ).toBeNull();
+    const fitRadio = Array.from(readOnlyHost.querySelectorAll('[role="radio"]')).find(
+      (el) => el.textContent?.trim() === "Fit"
+    ) as HTMLElement | undefined;
+    expect(fitRadio?.getAttribute("aria-disabled")).not.toBe("true");
+    const selectTriggers = readOnlyHost.querySelectorAll('button[aria-haspopup="listbox"]');
+    expect(selectTriggers.length).toBeGreaterThanOrEqual(2);
+    for (const trigger of Array.from(selectTriggers)) {
+      expect((trigger as HTMLButtonElement).disabled).toBe(true);
+    }
+
+    cleanupAll();
+    const authorizedHost = mountSolid(() => (
+      <DagView dag={dag} onSelectWorkItem={vi.fn()} onMutated={vi.fn()} />
+    ));
+    expect(authorizedHost.querySelector('[data-scope-note="tasks:write"]')).toBeNull();
+    expect(findButtonByText(authorizedHost, "Add Dependency")?.disabled).toBe(false);
+    expect(
+      authorizedHost.querySelector('button[aria-label="Remove blocker CORE-1 from CORE-2"]')
+    ).not.toBeNull();
+  });
+
+  it("InboxView hides gate decision and quarantine reset controls when canApproveGates is false", () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({}), { status: 404, headers: { "Content-Type": "application/json" } })
+      )
+    );
+
+    const quarantinedItem = makeWorkItem({
+      id: "wi-q",
+      itemKey: "CORE-Q",
+      title: "Quarantined item",
+      status: "quarantined",
+    });
+
+    const inbox: ProjectInbox = {
+      projectId: "proj-1",
+      trustBoundaryGlobs: ["src/auth/**"],
+      pendingGates: [
+        {
+          id: "gate-1",
+          workItemId: "wi-g",
+          itemKey: "CORE-G",
+          workItemTitle: "Gate item",
+          gateType: "trust_boundary",
+          reason: "Touches auth code",
+          requestedBy: "builder-1",
+          status: "pending",
+          decidedBy: null,
+          decisionNote: null,
+          createdAt: "2026-01-01T00:00:00.000Z",
+          decidedAt: null,
+        },
+      ],
+      quarantinedItems: [quarantinedItem],
+      verdictsByWorkItemId: {},
+    };
+
+    const readOnlyHost = mountSolid(() => (
+      <InboxView
+        inbox={inbox}
+        canApproveGates={false}
+        refreshNonce={0}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    expect(
+      readOnlyHost.querySelector('[data-scope-note="approvals:decide"]')?.textContent
+    ).toContain("approvals:decide");
+    expect(findButtonByText(readOnlyHost, "Approve Gate")).toBeUndefined();
+    expect(findButtonByText(readOnlyHost, "Request Changes")).toBeUndefined();
+    expect(findButtonByText(readOnlyHost, "Reset Quarantine Budget")).toBeUndefined();
+    expect(readOnlyHost.textContent).not.toContain("Decision Note");
+    expect(readOnlyHost.textContent).not.toContain("New Max Agent Turns");
+    expect(findButtonByText(readOnlyHost, "Inspect Full Context")).toBeDefined();
+
+    cleanupAll();
+    const authorizedHost = mountSolid(() => (
+      <InboxView
+        inbox={inbox}
+        refreshNonce={0}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    expect(authorizedHost.querySelector('[data-scope-note="approvals:decide"]')).toBeNull();
+    expect(findButtonByText(authorizedHost, "Approve Gate")).toBeDefined();
+    expect(findButtonByText(authorizedHost, "Request Changes")).toBeDefined();
+    expect(findButtonByText(authorizedHost, "Reset Quarantine Budget")).toBeDefined();
+  });
+
+  it("ProjectSettingsView gates VCS and repository mutations when canWriteProjects is false", () => {
+    const project = makeProject();
+    const providers = makeVcsProviders();
+    const vcsSettings: ProjectVcsSettings = {
+      projectId: project.id,
+      provider: "github",
+      enabled: true,
+      config: {
+        apiBaseUrl: "https://api.github.com",
+        appId: "998877",
+        defaultInstallationId: 12345,
+      },
+      secretsStatus: {
+        hasPrivateKey: true,
+        hasAccessToken: true,
+        hasWebhookSecret: true,
+      },
+      webhookUrl: "https://control.example/webhooks/projects/proj-1/github",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const repos: ProjectRepositoryRecord[] = [
+      {
+        id: "repo-1",
+        projectId: project.id,
+        provider: "github",
+        owner: "acme",
+        repo: "projectz",
+        defaultBranch: "main",
+        installationId: 12345,
+        autoMergeEnabled: true,
+      },
+    ];
+
+    const readOnlyHost = mountSolid(() => (
+      <ProjectSettingsView
+        project={project}
+        vcsSettings={vcsSettings}
+        vcsProviders={providers}
+        repositories={repos}
+        canWriteProjects={false}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    expect(
+      readOnlyHost.querySelector('[data-scope-note="projects:write"]')?.textContent
+    ).toContain("projects:write");
+    expect(findButtonByText(readOnlyHost, "Copy Webhook URL")?.disabled).toBe(false);
+    expect(findButtonByText(readOnlyHost, "Generate")?.disabled).toBe(true);
+    expect(findButtonByText(readOnlyHost, "Save VCS Settings")?.disabled).toBe(true);
+    expect(findButtonByText(readOnlyHost, "Test Connection")?.disabled).toBe(true);
+    expect(
+      (readOnlyHost.querySelector('input[name="webhookSecret"]') as HTMLInputElement | null)
+        ?.disabled
+    ).toBe(true);
+    expect(
+      (readOnlyHost.querySelector('input[name="vcs-provider"]') as HTMLInputElement | null)
+        ?.disabled
+    ).toBe(true);
+    expect(
+      (
+        readOnlyHost.querySelector(
+          'button[aria-label="Auto-merge for acme/projectz"]'
+        ) as HTMLButtonElement | null
+      )?.disabled
+    ).toBe(true);
+    expect(findButtonByText(readOnlyHost, "Remove")).toBeUndefined();
+    expect(readOnlyHost.textContent).toContain("Read-only");
+    expect(findButtonByText(readOnlyHost, "Add Repository")).toBeUndefined();
+
+    cleanupAll();
+    const authorizedHost = mountSolid(() => (
+      <ProjectSettingsView
+        project={project}
+        vcsSettings={vcsSettings}
+        vcsProviders={providers}
+        repositories={repos}
+        onMutated={vi.fn()}
+      />
+    ));
+    expect(authorizedHost.querySelector('[data-scope-note="projects:write"]')).toBeNull();
+    expect(findButtonByText(authorizedHost, "Save VCS Settings")?.disabled).toBe(false);
+    expect(findButtonByText(authorizedHost, "Test Connection")?.disabled).toBe(false);
+    expect(findButtonByText(authorizedHost, "Generate")?.disabled).toBe(false);
+    expect(findButtonByText(authorizedHost, "Remove")).toBeDefined();
+    expect(findButtonByText(authorizedHost, "Add Repository")).toBeDefined();
+  });
+
+  it("TicketDetailView gates edit, external resume, triage, approval gates, and quarantine reset by scope", async () => {
+    const project = makeProject();
+    const externalItem = makeWorkItem({
+      id: "wi-ext",
+      itemKey: "CORE-EXT",
+      title: "Waiting externally",
+      status: "awaiting_external",
+      externalWait: {
+        externalRef: "pr-123",
+        checkCommand: "gh pr checks 123",
+        remainingWork: "Merge after CI",
+        gitHeadSha: "abcdef123456",
+        pausedAt: "2026-01-01T00:00:00.000Z",
+        actorId: "builder-1",
+      },
+    });
+    const gateDetail = makeWorkItemDetail(externalItem, project);
+    gateDetail.approvalGates = [
+      {
+        id: "gate-1",
+        workItemId: "wi-ext",
+        gateType: "trust_boundary",
+        reason: "Needs human sign-off",
+        requestedBy: "builder-1",
+        status: "pending",
+        decidedBy: null,
+        decisionNote: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        decidedAt: null,
+      },
+    ];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(() =>
+        Promise.resolve(
+          new Response(JSON.stringify(gateDetail), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        )
+      )
+    );
+
+    const readOnlyHost = mountSolid(() => (
+      <TicketDetailView
+        idOrKey="CORE-EXT"
+        canWriteTasks={false}
+        canApproveGates={false}
+        refreshNonce={0}
+        backLabel="Back"
+        backHref="/"
+        onNavigateWorkspace={vi.fn()}
+        onNavigateTicket={vi.fn()}
+        onTicketLoaded={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(readOnlyHost.textContent).toContain("Waiting externally");
+    });
+
+    expect(findButtonByText(readOnlyHost, "Copy Link")).toBeDefined();
+    expect(findButtonByText(readOnlyHost, "Edit Content")).toBeUndefined();
+    expect(findButtonByText(readOnlyHost, "Resume to Ready")).toBeUndefined();
+    expect(findButtonByText(readOnlyHost, "Approve Gate")).toBeUndefined();
+    expect(findButtonByText(readOnlyHost, "Request Changes")).toBeUndefined();
+    expect(readOnlyHost.querySelectorAll('[data-scope-note="tasks:write"]').length).toBeGreaterThanOrEqual(2);
+    expect(readOnlyHost.querySelector('[data-scope-note="approvals:decide"]')).not.toBeNull();
+    expect(findButtonByText(readOnlyHost, "Apply lane")?.disabled).toBe(true);
+    expect(findButtonByText(readOnlyHost, "Apply labels")?.disabled).toBe(true);
+
+    cleanupAll();
+    const quarantinedDetail = makeWorkItemDetail(
+      makeWorkItem({
+        id: "wi-q",
+        itemKey: "CORE-Q",
+        title: "Quarantined ticket",
+        status: "quarantined",
+      }),
+      project
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(() =>
+        Promise.resolve(
+          new Response(JSON.stringify(quarantinedDetail), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        )
+      )
+    );
+
+    const qReadOnlyHost = mountSolid(() => (
+      <TicketDetailView
+        idOrKey="CORE-Q"
+        canWriteTasks={true}
+        canApproveGates={false}
+        refreshNonce={0}
+        backLabel="Back"
+        backHref="/"
+        onNavigateWorkspace={vi.fn()}
+        onNavigateTicket={vi.fn()}
+        onTicketLoaded={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(qReadOnlyHost.textContent).toContain("Quarantined ticket");
+    });
+    expect(findButtonByText(qReadOnlyHost, "Edit Content")).toBeDefined();
+    expect(findButtonByText(qReadOnlyHost, "Reset Quarantine Budget")).toBeUndefined();
+    expect(qReadOnlyHost.querySelector('[data-scope-note="approvals:decide"]')).not.toBeNull();
+
+    cleanupAll();
+    const qAuthorizedHost = mountSolid(() => (
+      <TicketDetailView
+        idOrKey="CORE-Q"
+        canWriteTasks={true}
+        canApproveGates={true}
+        refreshNonce={0}
+        backLabel="Back"
+        backHref="/"
+        onNavigateWorkspace={vi.fn()}
+        onNavigateTicket={vi.fn()}
+        onTicketLoaded={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(qAuthorizedHost.textContent).toContain("Quarantined ticket");
+    });
+    expect(findButtonByText(qAuthorizedHost, "Reset Quarantine Budget")).toBeDefined();
+    expect(qAuthorizedHost.querySelector('[data-scope-note="approvals:decide"]')).toBeNull();
+  });
+
+  it("WorkItemDialog obeys server allowedActions as single source of truth paired with scope props", async () => {
+    // 1. UPDATE_STATUS hidden when allowedActions is empty even when canWriteTasks is true.
+    const readyNoActions = makeWorkItemDetail(
+      makeWorkItem({
+        id: "wi-1",
+        itemKey: "CORE-1",
+        title: "No server actions",
+        status: "ready",
+      })
+    );
+    readyNoActions.allowedActions = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(() =>
+        Promise.resolve(
+          new Response(JSON.stringify(readyNoActions), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        )
+      )
+    );
+
+    mountSolid(() => (
+      <WorkItemDialog
+        workItemId="wi-1"
+        canWriteTasks={true}
+        canApproveGates={true}
+        refreshNonce={0}
+        onClose={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("No server actions");
+    });
+    expect(document.body.querySelector('section[aria-label="Move status"]')).toBeNull();
+
+    // 2. RESUME_FROM_EXTERNAL gated by both allowedActions and canWriteTasks.
+    cleanupAll();
+    const extItem = makeWorkItem({
+      id: "wi-ext",
+      itemKey: "CORE-EXT",
+      title: "External item",
+      status: "awaiting_external",
+      externalWait: {
+        externalRef: "ext-1",
+        checkCommand: "echo ok",
+        remainingWork: "Finish deploy",
+        gitHeadSha: null,
+        pausedAt: "2026-01-01T00:00:00.000Z",
+        actorId: "builder-1",
+      },
+    });
+    let currentDetail = withServerAllowedActions(makeWorkItemDetail(extItem));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(() =>
+        Promise.resolve(
+          new Response(JSON.stringify(currentDetail), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        )
+      )
+    );
+
+    mountSolid(() => (
+      <WorkItemDialog
+        workItemId="wi-ext"
+        canWriteTasks={false}
+        canApproveGates={true}
+        refreshNonce={0}
+        onClose={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("External item");
+    });
+    expect(findButtonByText(document.body, "Resume to Ready")).toBeUndefined();
+    expect(document.body.querySelector('[data-scope-note="tasks:write"]')).not.toBeNull();
+
+    cleanupAll();
+    currentDetail = { ...currentDetail, allowedActions: [] };
+    mountSolid(() => (
+      <WorkItemDialog
+        workItemId="wi-ext"
+        canWriteTasks={true}
+        canApproveGates={true}
+        refreshNonce={0}
+        onClose={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("External item");
+    });
+    expect(findButtonByText(document.body, "Resume to Ready")).toBeUndefined();
+
+    cleanupAll();
+    currentDetail = withServerAllowedActions(makeWorkItemDetail(extItem));
+    mountSolid(() => (
+      <WorkItemDialog
+        workItemId="wi-ext"
+        canWriteTasks={true}
+        canApproveGates={true}
+        refreshNonce={0}
+        onClose={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+    await vi.waitFor(() => {
+      expect(findButtonByText(document.body, "Resume to Ready")).toBeDefined();
+    });
+
+    // 3. DECIDE_APPROVAL_GATE gated by both allowedActions and canApproveGates.
+    cleanupAll();
+    const gateItem = makeWorkItem({
+      id: "wi-gate",
+      itemKey: "CORE-GATE",
+      title: "Gate dialog item",
+      status: "awaiting_human_approval",
+    });
+    const baseGateDetail = makeWorkItemDetail(gateItem);
+    baseGateDetail.approvalGates = [
+      {
+        id: "gate-1",
+        workItemId: "wi-gate",
+        gateType: "trust_boundary",
+        reason: "Auth boundary touched",
+        requestedBy: "builder-1",
+        status: "pending",
+        decidedBy: null,
+        decisionNote: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        decidedAt: null,
+      },
+    ];
+    currentDetail = withServerAllowedActions(baseGateDetail);
+    mountSolid(() => (
+      <WorkItemDialog
+        workItemId="wi-gate"
+        canWriteTasks={true}
+        canApproveGates={false}
+        refreshNonce={0}
+        onClose={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("Gate dialog item");
+    });
+    expect(findButtonByText(document.body, "Approve Gate")).toBeUndefined();
+    expect(findButtonByText(document.body, "Request Changes")).toBeUndefined();
+    expect(document.body.querySelector('[data-scope-note="approvals:decide"]')).not.toBeNull();
+
+    cleanupAll();
+    currentDetail = { ...baseGateDetail, allowedActions: [] };
+    mountSolid(() => (
+      <WorkItemDialog
+        workItemId="wi-gate"
+        canWriteTasks={true}
+        canApproveGates={true}
+        refreshNonce={0}
+        onClose={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("Gate dialog item");
+    });
+    expect(findButtonByText(document.body, "Approve Gate")).toBeUndefined();
+    expect(findButtonByText(document.body, "Request Changes")).toBeUndefined();
+    expect(document.body.querySelector('[data-scope-note="approvals:decide"]')).toBeNull();
+
+    cleanupAll();
+    currentDetail = withServerAllowedActions(baseGateDetail);
+    mountSolid(() => (
+      <WorkItemDialog
+        workItemId="wi-gate"
+        canWriteTasks={true}
+        canApproveGates={true}
+        refreshNonce={0}
+        onClose={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+    await vi.waitFor(() => {
+      expect(findButtonByText(document.body, "Approve Gate")).toBeDefined();
+      expect(findButtonByText(document.body, "Request Changes")).toBeDefined();
+    });
+
+    // 4. RESET_QUARANTINE gated by both allowedActions and canApproveGates.
+    cleanupAll();
+    const qDetail = withServerAllowedActions(
+      makeWorkItemDetail(
+        makeWorkItem({
+          id: "wi-q",
+          itemKey: "CORE-Q",
+          title: "Quarantined dialog item",
+          status: "quarantined",
+        })
+      )
+    );
+    currentDetail = qDetail;
+    mountSolid(() => (
+      <WorkItemDialog
+        workItemId="wi-q"
+        canWriteTasks={true}
+        canApproveGates={false}
+        refreshNonce={0}
+        onClose={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("Quarantined dialog item");
+    });
+    expect(findButtonByText(document.body, "Reset Quarantine Budget")).toBeUndefined();
+    expect(document.body.querySelector('[data-scope-note="approvals:decide"]')).not.toBeNull();
+
+    cleanupAll();
+    currentDetail = { ...qDetail, allowedActions: [] };
+    mountSolid(() => (
+      <WorkItemDialog
+        workItemId="wi-q"
+        canWriteTasks={true}
+        canApproveGates={true}
+        refreshNonce={0}
+        onClose={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("Quarantined dialog item");
+    });
+    expect(findButtonByText(document.body, "Reset Quarantine Budget")).toBeUndefined();
+
+    cleanupAll();
+    currentDetail = qDetail;
+    mountSolid(() => (
+      <WorkItemDialog
+        workItemId="wi-q"
+        canWriteTasks={true}
+        canApproveGates={true}
+        refreshNonce={0}
+        onClose={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+    await vi.waitFor(() => {
+      expect(findButtonByText(document.body, "Reset Quarantine Budget")).toBeDefined();
+    });
   });
 });

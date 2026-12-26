@@ -22,6 +22,7 @@ import { toast } from "../components/ui/Toast";
 
 interface DagViewProps {
   dag: ProjectDag;
+  canWriteTasks?: boolean;
   onSelectWorkItem: (id: string) => void;
   onMutated: (message: string) => Promise<void> | void;
 }
@@ -129,6 +130,7 @@ const DAG_ZOOM_OPTIONS: readonly SegmentedOption<DagFitMode>[] = [
 ];
 
 export function DagView(props: DagViewProps) {
+  const canWriteTasks = () => props.canWriteTasks !== false;
   const tableCaptionId = createUniqueId();
   const graphTitleId = createUniqueId();
   const graphDescId = createUniqueId();
@@ -263,6 +265,9 @@ export function DagView(props: DagViewProps) {
 
   const handleAddEdge = async (event: SubmitEvent) => {
     event.preventDefault();
+    if (!canWriteTasks()) {
+      return;
+    }
     const curBlocker = edgeForm.blockerId;
     const curBlocked = edgeForm.blockedId;
     if (!curBlocker || !curBlocked) {
@@ -300,6 +305,9 @@ export function DagView(props: DagViewProps) {
   };
 
   const handleRemoveEdge = async (targetBlockedId: string, targetBlockerId: string) => {
+    if (!canWriteTasks()) {
+      return;
+    }
     setEdgeForm((draft) => {
       draft.busy = true;
       draft.error = null;
@@ -554,6 +562,22 @@ export function DagView(props: DagViewProps) {
 
       <div class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4">
         <h2 class="m-0 text-sm font-semibold text-text-primary">Manage Dependencies</h2>
+        <Show when={!canWriteTasks()}>
+          <div
+            class={cx(
+              "flex items-center gap-2 rounded-lg border px-3 py-2 text-xs",
+              BANNER_TONE_CLASSES.info
+            )}
+            role="status"
+            data-scope-note="tasks:write"
+          >
+            <AlertCircle class="size-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              Read-only mode: your actor lacks <code class="font-mono">tasks:write</code> scope.
+              Dependency edges cannot be modified.
+            </span>
+          </div>
+        </Show>
         <Show when={edgeForm.error}>
           {(err) => (
             <div
@@ -577,6 +601,7 @@ export function DagView(props: DagViewProps) {
             <FieldLabel>Blocker (must finish first)</FieldLabel>
             <Select
               value={edgeForm.blockerId || null}
+              disabled={!canWriteTasks()}
               onValueChange={(val) =>
                 setEdgeForm((draft) => {
                   draft.blockerId = val;
@@ -590,6 +615,7 @@ export function DagView(props: DagViewProps) {
             <FieldLabel>Blocked Item</FieldLabel>
             <Select
               value={edgeForm.blockedId || null}
+              disabled={!canWriteTasks()}
               onValueChange={(val) =>
                 setEdgeForm((draft) => {
                   draft.blockedId = val;
@@ -599,7 +625,7 @@ export function DagView(props: DagViewProps) {
               placeholder="Select blocked item…"
             />
           </Field>
-          <Button type="submit" variant="primary" disabled={edgeForm.busy}>
+          <Button type="submit" variant="primary" disabled={!canWriteTasks() || edgeForm.busy}>
             <Plus class="size-4 shrink-0" aria-hidden="true" />
             <span>Add Dependency</span>
           </Button>
@@ -683,16 +709,18 @@ export function DagView(props: DagViewProps) {
                             {(blocker) => (
                               <li class="flex items-center gap-1.5">
                                 <span class={cx(PILL_NEUTRAL, "font-mono")}>{blocker.itemKey}</span>
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  disabled={edgeForm.busy}
-                                  aria-label={`Remove blocker ${blocker.itemKey} from ${node.itemKey}`}
-                                  onClick={() => handleRemoveEdge(node.id, blocker.id)}
-                                >
-                                  <Trash2 class="size-3" aria-hidden="true" />
-                                  <span>Remove</span>
-                                </Button>
+                                <Show when={canWriteTasks()}>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={edgeForm.busy}
+                                    aria-label={`Remove blocker ${blocker.itemKey} from ${node.itemKey}`}
+                                    onClick={() => handleRemoveEdge(node.id, blocker.id)}
+                                  >
+                                    <Trash2 class="size-3" aria-hidden="true" />
+                                    <span>Remove</span>
+                                  </Button>
+                                </Show>
                               </li>
                             )}
                           </For>

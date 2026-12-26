@@ -77,11 +77,13 @@ export interface VcsProviderSettingsSectionProps {
   selectedProvider: VcsProviderId;
   onSelectProvider: (provider: VcsProviderId) => void;
   serverSyncKey: string;
+  canWriteProjects?: boolean;
   onMutated: (message: string) => Promise<void> | void;
 }
 
 /** VCS provider selection, credentials, webhook URL, and connection test section. */
 export function VcsProviderSettingsSection(props: VcsProviderSettingsSectionProps) {
+  const canWriteProjects = () => props.canWriteProjects !== false;
   const vcsHeadingId = createUniqueId();
   const webhookInputId = createUniqueId();
   const webhookHelpId = createUniqueId();
@@ -163,6 +165,9 @@ export function VcsProviderSettingsSection(props: VcsProviderSettingsSectionProp
   };
 
   const handleGenerateWebhookSecret = () => {
+    if (!canWriteProjects()) {
+      return;
+    }
     const secret = generateHexSecret(32);
     lastGeneratedWebhookSecret = secret;
     setVcsForm((draft) => {
@@ -174,6 +179,9 @@ export function VcsProviderSettingsSection(props: VcsProviderSettingsSectionProp
   };
 
   const handleTestConnection = async () => {
+    if (!canWriteProjects()) {
+      return;
+    }
     setVcsAction((draft) => {
       draft.testing = true;
     });
@@ -208,6 +216,9 @@ export function VcsProviderSettingsSection(props: VcsProviderSettingsSectionProp
 
   const handleSaveVcs = async (event: SubmitEvent) => {
     event.preventDefault();
+    if (!canWriteProjects()) {
+      return;
+    }
     setVcsForm((draft) => {
       draft.error = null;
       draft.testResult = null;
@@ -499,14 +510,18 @@ export function VcsProviderSettingsSection(props: VcsProviderSettingsSectionProp
                         name="vcs-provider"
                         value={providerMeta.id}
                         checked={isSelected()}
+                        disabled={!canWriteProjects()}
                         onChange={() => {
+                          if (!canWriteProjects()) {
+                            return;
+                          }
                           lastGeneratedWebhookSecret = null;
                           props.onSelectProvider(providerMeta.id);
                           setVcsAction((draft) => {
                             draft.generatedWebhookSecret = null;
                           });
                         }}
-                        class="size-4 accent-accent"
+                        class="size-4 accent-accent disabled:cursor-not-allowed disabled:opacity-60"
                       />
                       <span class="text-sm font-semibold text-text-primary">
                         {providerMeta.displayName}
@@ -564,6 +579,7 @@ export function VcsProviderSettingsSection(props: VcsProviderSettingsSectionProp
               <CheckboxRow
                 name="providerEnabled"
                 checked={vcsForm.enabled}
+                disabled={!canWriteProjects()}
                 onCheckedChange={(checked) => {
                   setVcsForm((draft) => {
                     draft.enabled = checked;
@@ -667,8 +683,14 @@ export function VcsProviderSettingsSection(props: VcsProviderSettingsSectionProp
                 clearLabel="Clear stored webhook secret"
                 placeholder={hasWebhookSecret() ? "••••••••••••••••" : "Enter or generate secret"}
                 helpText="Leave blank to keep existing secret."
+                disabled={!canWriteProjects()}
                 extraAction={
-                  <Button type="button" size="sm" onClick={handleGenerateWebhookSecret}>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={!canWriteProjects()}
+                    onClick={handleGenerateWebhookSecret}
+                  >
                     Generate
                   </Button>
                 }
@@ -690,6 +712,7 @@ export function VcsProviderSettingsSection(props: VcsProviderSettingsSectionProp
                           autocapitalize="none"
                           spellcheck={false}
                           value={vcsForm.apiBaseUrl}
+                          disabled={!canWriteProjects()}
                           onBlur={() =>
                             setVcsForm((draft) => {
                               draft.touched.apiBaseUrl = true;
@@ -717,6 +740,7 @@ export function VcsProviderSettingsSection(props: VcsProviderSettingsSectionProp
                         <Select
                           name="mergeMethod"
                           value={vcsForm.mergeMethod}
+                          disabled={!canWriteProjects()}
                           onValueChange={(val) => {
                             if (isVcsMergeMethod(val)) {
                               setVcsForm((draft) => {
@@ -766,6 +790,7 @@ export function VcsProviderSettingsSection(props: VcsProviderSettingsSectionProp
                       clearLabel="Clear stored access token"
                       placeholder={hasAccessToken() ? "••••••••••••••••" : "Enter API access token"}
                       helpText="Leave blank to keep existing token. Required for posting PR/MR comments and auto-merge."
+                      disabled={!canWriteProjects()}
                     />
                   </>
                 }
@@ -780,6 +805,7 @@ export function VcsProviderSettingsSection(props: VcsProviderSettingsSectionProp
                       autocapitalize="none"
                       spellcheck={false}
                       value={vcsForm.appId}
+                      disabled={!canWriteProjects()}
                       onValueChange={(val) =>
                         setVcsForm((draft) => {
                           draft.appId = val;
@@ -808,6 +834,7 @@ export function VcsProviderSettingsSection(props: VcsProviderSettingsSectionProp
                       autocapitalize="none"
                       spellcheck={false}
                       value={vcsForm.defaultInstallationId}
+                      disabled={!canWriteProjects()}
                       onBlur={() =>
                         setVcsForm((draft) => {
                           draft.touched.defaultInstall = true;
@@ -850,7 +877,7 @@ export function VcsProviderSettingsSection(props: VcsProviderSettingsSectionProp
                     autocorrect="off"
                     autocapitalize="none"
                     value={vcsForm.privateKey.input}
-                    disabled={vcsForm.privateKey.clear}
+                    disabled={!canWriteProjects() || vcsForm.privateKey.clear}
                     placeholder={
                       hasPrivateKey()
                         ? "Leave blank to keep existing private key"
@@ -873,6 +900,7 @@ export function VcsProviderSettingsSection(props: VcsProviderSettingsSectionProp
                     <CheckboxRow
                       name="clearPrivateKey"
                       checked={vcsForm.privateKey.clear}
+                      disabled={!canWriteProjects()}
                       onCheckedChange={(checked) => {
                         setVcsForm((draft) => {
                           draft.privateKey.clear = checked;
@@ -899,6 +927,7 @@ export function VcsProviderSettingsSection(props: VcsProviderSettingsSectionProp
                     autocapitalize="none"
                     spellcheck={false}
                     value={vcsForm.apiBaseUrl}
+                    disabled={!canWriteProjects()}
                     onBlur={() =>
                       setVcsForm((draft) => {
                         draft.touched.apiBaseUrl = true;
@@ -951,6 +980,7 @@ export function VcsProviderSettingsSection(props: VcsProviderSettingsSectionProp
                   clearLabel="Clear stored access token"
                   placeholder={hasAccessToken() ? "••••••••••••••••" : "github_pat_... or ghp_..."}
                   helpText="Optional alternative or fallback to GitHub App credentials. Leave blank to keep existing token."
+                  disabled={!canWriteProjects()}
                 />
               </Show>
             </div>
@@ -958,13 +988,17 @@ export function VcsProviderSettingsSection(props: VcsProviderSettingsSectionProp
         </Show>
 
         <div class="flex flex-wrap items-center gap-2 pt-1">
-          <Button type="submit" variant="primary" disabled={vcsAction.saving || vcsAction.testing}>
+          <Button
+            type="submit"
+            variant="primary"
+            disabled={!canWriteProjects() || vcsAction.saving || vcsAction.testing}
+          >
             {vcsAction.saving ? "Saving…" : "Save VCS Settings"}
           </Button>
           <Show when={canTestConnection()}>
             <Button
               type="button"
-              disabled={vcsAction.saving || vcsAction.testing}
+              disabled={!canWriteProjects() || vcsAction.saving || vcsAction.testing}
               onClick={() => void handleTestConnection()}
             >
               <PlugZap class="size-3.5 shrink-0" aria-hidden="true" />

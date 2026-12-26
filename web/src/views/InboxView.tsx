@@ -40,6 +40,7 @@ import { isSafeLinkUrl } from "../router";
 interface InboxViewProps {
   inbox: ProjectInbox;
   repositories?: readonly ProjectRepositoryRecord[];
+  canApproveGates?: boolean;
   refreshNonce: number;
   onSelectWorkItem: (id: string) => void;
   onMutated: (message: string) => Promise<void> | void;
@@ -73,6 +74,7 @@ interface InboxDraftState {
 }
 
 export function InboxView(props: InboxViewProps) {
+  const canApproveGates = () => props.canApproveGates !== false;
   const headingId = createUniqueId();
   const [inboxData, setInboxData] = createStore<InboxDataState>({
     detailsById: {},
@@ -197,6 +199,9 @@ export function InboxView(props: InboxViewProps) {
     itemKey: string,
     decision: "approved" | "rejected"
   ) => {
+    if (!canApproveGates()) {
+      return;
+    }
     setInboxData((draft) => {
       draft.busyId = gateId;
       draft.actionError = null;
@@ -226,6 +231,9 @@ export function InboxView(props: InboxViewProps) {
   };
 
   const handleResetQuarantine = async (workItemId: string, itemKey: string) => {
+    if (!canApproveGates()) {
+      return;
+    }
     const item = props.inbox.quarantinedItems.find((entry) => entry.id === workItemId);
     const override = drafts.overridesByItemId[workItemId];
     const defaultTurns = item ? Math.max(item.budget.maxAgentTurns * 2, item.turnsUsed + 40) : 100;
@@ -277,6 +285,23 @@ export function InboxView(props: InboxViewProps) {
           </p>
         </div>
       </div>
+
+      <Show when={!canApproveGates()}>
+        <div
+          class={cx(
+            "flex items-center gap-2 rounded-lg border px-3.5 py-2.5 text-xs",
+            BANNER_TONE_CLASSES.info
+          )}
+          role="status"
+          data-scope-note="approvals:decide"
+        >
+          <AlertCircle class="size-3.5 shrink-0" aria-hidden="true" />
+          <span>
+            Read-only mode: approving gates and resetting quarantined items require a human actor
+            with <code class="font-mono">approvals:decide</code> scope.
+          </span>
+        </div>
+      </Show>
 
       <Show when={inboxData.actionError}>
         {(err) => (
@@ -695,40 +720,42 @@ export function InboxView(props: InboxViewProps) {
                   </Show>
                 </div>
 
-                <div class="flex flex-wrap items-end gap-3 border-t border-border-subtle pt-3">
-                  <Field class="min-w-0 w-full sm:min-w-64 sm:flex-1">
-                    <FieldLabel>Decision Note</FieldLabel>
-                    <TextInput
-                      type="text"
-                      value={drafts.notesByGateId[gate.id] ?? ""}
-                      onValueChange={(next) =>
-                        setDrafts((draft) => {
-                          draft.notesByGateId[gate.id] = next;
-                        })
-                      }
-                      placeholder="Optional approval or change-request rationale"
-                    />
-                  </Field>
-                  <div class="flex w-full items-center gap-2 sm:w-auto">
-                    <Button
-                      variant="approve"
-                      class="flex-1 sm:flex-none"
-                      disabled={inboxData.busyId === gate.id}
-                      onClick={() => handleGateDecision(gate.id, gate.itemKey, "approved")}
-                    >
-                      <CheckCircle2 class="size-4 shrink-0" aria-hidden="true" />
-                      <span>Approve Gate</span>
-                    </Button>
-                    <Button
-                      variant="danger"
-                      class="flex-1 sm:flex-none"
-                      disabled={inboxData.busyId === gate.id}
-                      onClick={() => handleGateDecision(gate.id, gate.itemKey, "rejected")}
-                    >
-                      Request Changes
-                    </Button>
+                <Show when={canApproveGates()}>
+                  <div class="flex flex-wrap items-end gap-3 border-t border-border-subtle pt-3">
+                    <Field class="min-w-0 w-full sm:min-w-64 sm:flex-1">
+                      <FieldLabel>Decision Note</FieldLabel>
+                      <TextInput
+                        type="text"
+                        value={drafts.notesByGateId[gate.id] ?? ""}
+                        onValueChange={(next) =>
+                          setDrafts((draft) => {
+                            draft.notesByGateId[gate.id] = next;
+                          })
+                        }
+                        placeholder="Optional approval or change-request rationale"
+                      />
+                    </Field>
+                    <div class="flex w-full items-center gap-2 sm:w-auto">
+                      <Button
+                        variant="approve"
+                        class="flex-1 sm:flex-none"
+                        disabled={inboxData.busyId === gate.id}
+                        onClick={() => handleGateDecision(gate.id, gate.itemKey, "approved")}
+                      >
+                        <CheckCircle2 class="size-4 shrink-0" aria-hidden="true" />
+                        <span>Approve Gate</span>
+                      </Button>
+                      <Button
+                        variant="danger"
+                        class="flex-1 sm:flex-none"
+                        disabled={inboxData.busyId === gate.id}
+                        onClick={() => handleGateDecision(gate.id, gate.itemKey, "rejected")}
+                      >
+                        Request Changes
+                      </Button>
+                    </div>
                   </div>
-                </div>
+                </Show>
               </article>
             );
           }}
@@ -869,52 +896,54 @@ export function InboxView(props: InboxViewProps) {
                   </Show>
                 </div>
 
-                <div class="flex flex-wrap items-end gap-3 border-t border-border-subtle pt-3">
-                  <div class="grid w-full grid-cols-2 gap-2.5 sm:flex sm:flex-1 sm:gap-3">
-                    <Field class="min-w-0 sm:min-w-44 sm:flex-1">
-                      <FieldLabel>New Max Agent Turns</FieldLabel>
-                      <TextInput
-                        type="number"
-                        min={1}
-                        max={10000}
-                        value={override().turns}
-                        onValueChange={(next) =>
-                          setDrafts((draft) => {
-                            draft.overridesByItemId[item.id] = {
-                              turns: next,
-                              cost: override().cost,
-                            };
-                          })
-                        }
-                      />
-                    </Field>
-                    <Field class="min-w-0 sm:min-w-44 sm:flex-1">
-                      <FieldLabel>New Max Cost USD</FieldLabel>
-                      <TextInput
-                        type="number"
-                        min={0.1}
-                        step={0.5}
-                        value={override().cost}
-                        onValueChange={(next) =>
-                          setDrafts((draft) => {
-                            draft.overridesByItemId[item.id] = {
-                              turns: override().turns,
-                              cost: next,
-                            };
-                          })
-                        }
-                      />
-                    </Field>
+                <Show when={canApproveGates()}>
+                  <div class="flex flex-wrap items-end gap-3 border-t border-border-subtle pt-3">
+                    <div class="grid w-full grid-cols-2 gap-2.5 sm:flex sm:flex-1 sm:gap-3">
+                      <Field class="min-w-0 sm:min-w-44 sm:flex-1">
+                        <FieldLabel>New Max Agent Turns</FieldLabel>
+                        <TextInput
+                          type="number"
+                          min={1}
+                          max={10000}
+                          value={override().turns}
+                          onValueChange={(next) =>
+                            setDrafts((draft) => {
+                              draft.overridesByItemId[item.id] = {
+                                turns: next,
+                                cost: override().cost,
+                              };
+                            })
+                          }
+                        />
+                      </Field>
+                      <Field class="min-w-0 sm:min-w-44 sm:flex-1">
+                        <FieldLabel>New Max Cost USD</FieldLabel>
+                        <TextInput
+                          type="number"
+                          min={0.1}
+                          step={0.5}
+                          value={override().cost}
+                          onValueChange={(next) =>
+                            setDrafts((draft) => {
+                              draft.overridesByItemId[item.id] = {
+                                turns: override().turns,
+                                cost: next,
+                              };
+                            })
+                          }
+                        />
+                      </Field>
+                    </div>
+                    <Button
+                      variant="primary"
+                      class="w-full sm:w-auto"
+                      disabled={inboxData.busyId === item.id}
+                      onClick={() => handleResetQuarantine(item.id, item.itemKey)}
+                    >
+                      Reset Quarantine Budget
+                    </Button>
                   </div>
-                  <Button
-                    variant="primary"
-                    class="w-full sm:w-auto"
-                    disabled={inboxData.busyId === item.id}
-                    onClick={() => handleResetQuarantine(item.id, item.itemKey)}
-                  >
-                    Reset Quarantine Budget
-                  </Button>
-                </div>
+                </Show>
               </article>
             );
           }}

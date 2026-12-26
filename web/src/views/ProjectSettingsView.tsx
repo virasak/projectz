@@ -1,4 +1,4 @@
-import { createMemo, createSignal, createUniqueId, untrack } from "solid-js";
+import { createMemo, createSignal, createUniqueId, Show, untrack } from "solid-js";
 import type {
   ActiveVcsProviderId,
   ProjectRecord,
@@ -13,6 +13,9 @@ import {
   resolveDefaultRepoProvider,
 } from "../components/settings/constants";
 import { VcsProviderSettingsSection } from "../components/settings/VcsProviderSettingsSection";
+import { BANNER_TONE_CLASSES } from "../components/StatusBadge";
+import { cx } from "../components/ui/classes";
+import { AlertCircle } from "../components/ui/icons";
 import { buildVcsSyncKey } from "../lib/vcsSettingsSync";
 
 export { buildVcsSyncKey };
@@ -22,12 +25,14 @@ export interface ProjectSettingsViewProps {
   vcsSettings: ProjectVcsSettings;
   vcsProviders: readonly VcsProviderMetadata[];
   repositories: readonly ProjectRepositoryRecord[];
+  canWriteProjects?: boolean;
   onMutated: (message: string) => Promise<void> | void;
   initialSelectedProvider?: VcsProviderId;
 }
 
 /** Per-project settings view for configuring VCS integration and managing connected repositories. */
 export function ProjectSettingsView(props: ProjectSettingsViewProps) {
+  const canWriteProjects = () => props.canWriteProjects !== false;
   const pageHeadingId = createUniqueId();
 
   const providers = () =>
@@ -65,6 +70,23 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
         </div>
       </div>
 
+      <Show when={!canWriteProjects()}>
+        <div
+          class={cx(
+            "flex items-center gap-2 rounded-lg border px-3.5 py-2.5 text-xs",
+            BANNER_TONE_CLASSES.info
+          )}
+          role="status"
+          data-scope-note="projects:write"
+        >
+          <AlertCircle class="size-3.5 shrink-0" aria-hidden="true" />
+          <span>
+            Read-only mode: your actor lacks <code class="font-mono">projects:write</code> scope.
+            VCS settings and connected repositories cannot be modified.
+          </span>
+        </div>
+      </Show>
+
       <div class="flex flex-col gap-5">
         <VcsProviderSettingsSection
           project={props.project}
@@ -73,6 +95,7 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
           selectedProvider={selectedProvider()}
           onSelectProvider={setSelectedProvider}
           serverSyncKey={serverSyncKey()}
+          canWriteProjects={canWriteProjects()}
           onMutated={props.onMutated}
         />
 
@@ -82,6 +105,7 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
           providers={providers()}
           activeProviders={activeProviders()}
           defaultRepoProvider={defaultRepoProvider()}
+          canWriteProjects={canWriteProjects()}
           onMutated={props.onMutated}
         />
       </div>

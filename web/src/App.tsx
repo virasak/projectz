@@ -684,6 +684,14 @@ export function App() {
     const currentActor = actor();
     return currentActor !== null && hasScope(currentActor, "tasks:write");
   };
+  const canApproveGates = () => {
+    const currentActor = actor();
+    return (
+      currentActor !== null &&
+      currentActor.role === "human" &&
+      hasScope(currentActor, "approvals:decide")
+    );
+  };
   const workerSummary = createMemo(() => {
     const wc = workerClients();
     const connectedWorkers = wc?.connectedCount ?? 0;
@@ -1171,6 +1179,7 @@ export function App() {
                         <Loading fallback={renderViewLoadingFallback(TAB_TITLES.dag)}>
                           <DagView
                             dag={d()}
+                            canWriteTasks={canWriteTasks()}
                             onSelectWorkItem={(id) =>
                               send({ type: "OPEN_WORK_ITEM", workItemId: id })
                             }
@@ -1193,6 +1202,7 @@ export function App() {
                           <InboxView
                             inbox={i()}
                             repositories={repositories()}
+                            canApproveGates={canApproveGates()}
                             refreshNonce={refreshNonce()}
                             onSelectWorkItem={(id) =>
                               send({ type: "OPEN_WORK_ITEM", workItemId: id })
@@ -1241,6 +1251,7 @@ export function App() {
                             vcsSettings={s().vcs}
                             vcsProviders={vcsProviders()}
                             repositories={repositories()}
+                            canWriteProjects={canCreateProject()}
                             onMutated={handleMutationSuccess}
                           />
                         </Loading>
@@ -1258,6 +1269,8 @@ export function App() {
                 <Loading fallback={renderViewLoadingFallback("Ticket Detail")}>
                   <TicketDetailView
                     idOrKey={idOrKey()}
+                    canWriteTasks={canWriteTasks()}
+                    canApproveGates={canApproveGates()}
                     refreshNonce={refreshNonce()}
                     backLabel={backLabel()}
                     backHref={backHref()}
@@ -1346,6 +1359,7 @@ export function App() {
           workItemId={selectedWorkItemId()}
           repositories={repositories()}
           canWriteTasks={canWriteTasks()}
+          canApproveGates={canApproveGates()}
           refreshNonce={refreshNonce()}
           onClose={() => send({ type: "CLOSE_WORK_ITEM" })}
           onSelectWorkItem={(id) => send({ type: "OPEN_WORK_ITEM", workItemId: id })}
