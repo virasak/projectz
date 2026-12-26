@@ -232,7 +232,7 @@ Running `projectz-reviewer` (or `projectz-worker --role reviewer`) runs the daem
 ## REST API and WebSockets
 
 - **Health and auth.** `GET /api/v1/health`, `GET /api/v1/config`, `GET /api/v1/me`, `GET/POST /api/v1/actors`, `PATCH /api/v1/actors/:actorId`, `POST /api/v1/actors/:actorId/rotate-token`, `POST /api/v1/actors/:actorId/revoke-token`, device authorization (`POST /api/v1/device-auth/start`, `POST /api/v1/device-auth/token`, `GET /api/v1/device-auth/requests`, `GET /api/v1/device-auth/requests/:code`, `POST /api/v1/device-auth/requests/:code/approve`, `POST /api/v1/device-auth/requests/:code/deny`), and dev-only `POST /api/v1/dev/seed` (returns `404` unless `DEV_BYPASS_AUTH=true`).
-- **Projects, VCS settings, and repositories.** `GET/POST /api/v1/projects`, `GET /api/v1/vcs/providers`, `GET/PUT /api/v1/projects/:projectId/vcs`, `POST /api/v1/projects/:projectId/vcs/test`, `GET/POST /api/v1/projects/:projectId/repositories`, `PATCH/DELETE /api/v1/projects/:projectId/repositories/:repoId`, and project-scoped webhook ingress `POST /webhooks/projects/:projectId/:provider`.
+- **Projects, VCS settings, and repositories.** `GET/POST /api/v1/projects`, `GET /api/v1/vcs/providers`, `GET/PUT /api/v1/projects/:projectId/vcs`, `POST /api/v1/projects/:projectId/vcs/test`, `POST /api/v1/projects/:projectId/vcs/reconcile-prs`, `GET/POST /api/v1/projects/:projectId/repositories`, `PATCH/DELETE /api/v1/projects/:projectId/repositories/:repoId`, and project-scoped webhook ingress `POST /webhooks/projects/:projectId/:provider`.
 - **Boards, DAG, inbox, and telemetry.** `GET /api/v1/projects/:projectId/board`, `ready-tasks`, `review-tasks`, `dag`, `inbox`, `telemetry`, `workers`, `POST /api/v1/projects/:projectId/workers/pause`, `POST /api/v1/projects/:projectId/workers/resume`, `GET /api/v1/projects/:projectId/worker-logs`, and `GET/POST /api/v1/projects/:projectId/work-items`.
 - **Work item lifecycle.** `GET /api/v1/work-items/:id`, `PATCH /api/v1/work-items/:id`, `GET /api/v1/work-items/:id/context`, `POST/DELETE /api/v1/work-items/:id/dependencies`, and `POST` actions for `claim`, `renew`, `checkpoint`, `pause-external`, `resume-external`, `submit-review`, `claim-review`, `renew-review`, `release-review`, `review-findings`, `review-verdicts`, `media`, `request-approval`, `block`, and `reset-quarantine`.
 - **Search, coordination, artifacts, and live updates.** `GET /api/v1/projects/:projectId/search`, `boot-report`, `events`, `GET/POST /api/v1/projects/:projectId/role-messages`, `POST /api/v1/role-messages/:id/ack`, `POST /api/v1/approval-gates/:gateId/decide`, authenticated `GET /api/v1/artifacts/*`, public screenshot serving on `GET /media/*`, and WebSocket upgrades on `GET /ws/projects/:projectId?afterSeq=<n>&lane=<lane>` (board stream) and `GET /ws/projects/:projectId/worker` (worker daemon stream).
@@ -248,6 +248,15 @@ Provider adapters live under `src/vcs/providers/` (`github`, `gitlab`, `gitea`, 
 - **Gitea & Forgejo (`gitea`, `forgejo`).** Support self-hosted or hosted instances (`apiBaseUrl`), API tokens (`accessToken`), and `Pull request`, `Pull request review`, `Issue comment`, and `Commit status` / `Status` webhooks.
 
 Point each provider's webhook URL at the project-scoped ingress route `/webhooks/projects/<PROJECT_ID>/<provider>` (copied from the **Settings** tab or returned as `webhookUrl` from `GET/PUT /api/v1/projects/:projectId/vcs`). PRs (`PR #N`) and MRs (`MR !N`) link to work items via `Work-Item: <KEY>` in the description or a branch named `work/<KEY>-*`. When a linked PR or MR merges, `PrReconciliationWorkflow` marks the work item `done` and unlocks downstream tasks in `ProjectCoordinatorDO`.
+
+To catch missed or delayed webhooks, an hourly Cron Trigger (`0 * * * *`) reconciles stale `open` PR/MR links against each configured VCS provider. You can also trigger reconciliation on demand via `POST /api/v1/projects/:projectId/vcs/reconcile-prs` (requires `projects:write`; optional JSON body `{ minAgeSeconds, limit, dryRun }`). For a post-deploy backfill of existing open links:
+
+```bash
+curl -X POST "https://<HOST>/api/v1/projects/<PROJECT_ID>/vcs/reconcile-prs" \
+  -H "Authorization: Bearer <TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"minAgeSeconds": 0}'
+```
 
 ## Configuration and secrets
 

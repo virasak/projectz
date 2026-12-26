@@ -1,7 +1,12 @@
 import { z } from "zod";
 import { DomainError } from "../../../lib/errors";
 import { formatPrCommentBody, isTrackingCommentBody } from "../../comments";
-import type { VcsClient, VcsConnectionTestResult, VcsMergeMethod } from "../../types";
+import type {
+  VcsClient,
+  VcsConnectionTestResult,
+  VcsMergeMethod,
+  VcsPullRequestSnapshot,
+} from "../../types";
 import { validateGiteaApiBaseUrl } from "./auth";
 
 const GITEA_USER_AGENT = "agent-pm-control-plane";
@@ -17,6 +22,18 @@ const GiteaCommentListSchema = z.array(GiteaCommentSchema);
 const GiteaUserResponseSchema = z.object({
   login: z.string().optional(),
   username: z.string().optional(),
+});
+
+const GiteaPullRequestSchema = z.object({
+  number: z.number().int().positive(),
+  state: z.enum(["open", "closed"]),
+  merged: z.boolean().nullable().optional(),
+  merged_at: z.string().nullable().optional(),
+  html_url: z.string(),
+  head: z.object({
+    sha: z.string(),
+    ref: z.string(),
+  }),
 });
 
 const GITEA_MERGE_METHOD_MAP: Record<VcsMergeMethod, "merge" | "squash" | "rebase"> = {
@@ -135,6 +152,31 @@ export class GiteaClient implements VcsClient {
   private buildCommentFallbackUrl(owner: string, repo: string, prNumber: number, id: number): string {
     const webBaseUrl = this.apiBaseUrl.replace(/\/api\/v1$/, "");
     return `${webBaseUrl}/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${prNumber}#issuecomment-${id}`;
+  }
+
+  /** Fetches the current state of a Gitea or Forgejo pull request. */
+  async getPullRequest(opts: {
+    owner: string;
+    repo: string;
+    prNumber: number;
+    installationId?: number;
+  }): Promise<VcsPullRequestSnapshot> {
+    const pr = await this.requestJson({
+      method: "GET",
+      path: `/repos/${encodeURIComponent(opts.owner)}/${encodeURIComponent(opts.repo)}/pulls/${opts.prNumber}`,
+      schema: GiteaPullRequestSchema,
+    });
+    const merged = Boolean(pr.merged) || pr.merged_at != null;
+    const state = merged ? "merged" : pr.state;
+    return {
+      prNumber: pr.number,
+      state,
+      merged,
+      mergedAt: pr.merged_at ?? null,
+      headSha: pr.head.sha,
+      branchName: pr.head.ref,
+      prUrl: pr.html_url,
+    };
   }
 
   /** Creates or updates a single tracked PR conversation comment. */

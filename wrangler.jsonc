@@ -64,6 +64,9 @@
       "class_name": "PrReconciliationWorkflow"
     }
   ],
+  "triggers": {
+    "crons": ["0 * * * *"]
+  },
   "routes": [
     {
       "pattern": "projectz.virasak.com",

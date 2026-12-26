@@ -14,6 +14,7 @@ import {
   DecideApprovalGateInputSchema,
   DeclareBlockerInputSchema,
   PauseForExternalInputSchema,
+  ReconcileStalePrsInputSchema,
   RecordReviewFindingInputSchema,
   ReleaseReviewInputSchema,
   RenewLeaseInputSchema,
@@ -112,6 +113,7 @@ import {
   testProjectVcsConnection,
 } from "../vcs/settings";
 import { handleProjectVcsWebhook } from "../vcs/webhook";
+import { reconcileStaleOpenPrLinks } from "../workflows/reconcile";
 
 type AppBindings = {
   Bindings: Env;
@@ -392,6 +394,20 @@ export function createApp(): Hono<AppBindings> {
     requireScope(c.get("actor"), "projects:write");
     const result = await testProjectVcsConnection(c.env, c.req.param("projectId"));
     return c.json({ result });
+  });
+
+  app.post("/api/v1/projects/:projectId/vcs/reconcile-prs", async (c) => {
+    requireScope(c.get("actor"), "projects:write");
+    const projectId = c.req.param("projectId");
+    await getProjectById(c.env.DB, projectId);
+    const input = await parseOptionalJsonBody(c.req.raw, ReconcileStalePrsInputSchema);
+    const result = await reconcileStaleOpenPrLinks(c.env, {
+      projectId,
+      minAgeSeconds: input.minAgeSeconds,
+      limit: input.limit,
+      dryRun: input.dryRun,
+    });
+    return c.json(result);
   });
 
   app.get("/api/v1/projects/:projectId/repositories", async (c) => {

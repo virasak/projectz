@@ -8,7 +8,13 @@ import {
   formatGitHubPrSyncedLine,
 } from "../domain/event-lines";
 import { fenceUntrustedGitHubText } from "../domain/fencing";
-import { PullRequestLinkRowSchema } from "../domain/schemas";
+import {
+  ActiveVcsProviderIdSchema,
+  PullRequestLinkRowSchema,
+  type ReconcileStalePrsItem,
+  ReconcileStalePrsInputSchema,
+  type ReconcileStalePrsResult,
+} from "../domain/schemas";
 import type {
   ProjectRepositoryRecord,
   VcsQueueMessage,
@@ -31,6 +37,36 @@ import type {
 const CountRowSchema = z.object({
   cnt: z.number(),
 });
+
+const StaleOpenPrLinkRowSchema = PullRequestLinkRowSchema.extend({
+  repo_project_id: z.string(),
+  repo_provider: z.string().nullable().optional(),
+  repo_owner: z.string(),
+  repo_name: z.string(),
+  repo_default_branch: z.string(),
+  repo_installation_id: z.number(),
+  repo_auto_merge_enabled: z.number(),
+});
+
+function sanitizeErrorMessage(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  const collapsed = raw.replace(/\s+/g, " ").trim();
+  const redacted = collapsed
+    .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")
+    .replace(/PRIVATE-TOKEN:\s*\S+/gi, "PRIVATE-TOKEN: [REDACTED]")
+    .replace(/\btoken\s+\S+/gi, "token [REDACTED]");
+  return redacted.length > 240 ? `${redacted.slice(0, 237)}...` : redacted;
+}
+
+export type ReconcileStaleOpenPrLinksOptions = {
+  projectId?: string;
+  minAgeSeconds?: number;
+  limit?: number;
+  dryRun?: boolean;
+  now?: Date;
+  fetchImpl?: typeof fetch;
+  vcsClient?: VcsClient;
+};
 
 const SUPPORTED_PR_ACTIONS = new Set([
   "opened",
@@ -961,4 +997,389 @@ export async function reconcileVcsEvent(
       return _exhaustive;
     }
   }
+}
+
+/** Polls VCS providers for stale `open` PR/MR links and reconciles merged or closed states. */
+export async function reconcileStaleOpenPrLinks(
+  env: Env,
+  options?: ReconcileStaleOpenPrLinksOptions
+): Promise<ReconcileStalePrsResult> {
+  const input = ReconcileStalePrsInputSchema.parse({
+    minAgeSeconds: options?.minAgeSeconds,
+    limit: options?.limit,
+    dryRun: options?.dryRun,
+  });
+  const now = options?.now ?? new Date();
+  const nowIso = now.toISOString();
+  const cutoffIso = new Date(now.getTime() - input.minAgeSeconds * 1000).toISOString();
+
+  const whereProject = options?.projectId ? " AND r.project_id = ?" : "";
+  const bindings: Array<string | number> = options?.projectId
+    ? [cutoffIso, options.projectId, input.limit]
+    : [cutoffIso, input.limit];
+
+  const queryRes = await env.DB.prepare(
+    `SELECT
+      p.id,
+      p.work_item_id,
+      p.repo_id,
+      p.pr_number,
+      p.pr_url,
+      p.branch_name,
+      p.head_sha,
+      p.pr_state,
+      p.ci_status,
+      p.verification_r2_key,
+      p.last_synced_at,
+      r.project_id AS repo_project_id,
+      r.provider AS repo_provider,
+      r.github_owner AS repo_owner,
+      r.github_repo AS repo_name,
+      r.default_branch AS repo_default_branch,
+      r.installation_id AS repo_installation_id,
+      r.auto_merge_enabled AS repo_auto_merge_enabled
+    FROM pull_request_links p
+    INNER JOIN project_repositories r ON r.id = p.repo_id
+    WHERE p.pr_state = 'open'
+      AND p.last_synced_at <= ?${whereProject}
+    ORDER BY p.last_synced_at ASC, p.id ASC
+    LIMIT ?`
+  )
+    .bind(...bindings)
+    .all();
+
+  const integrationCache = new Map<
+    string,
+    { ok: true; config: ResolvedProjectVcsConfig } | { ok: false; error: string }
+  >();
+  const clientCache = new Map<string, VcsClient | null>();
+  const items: ReconcileStalePrsItem[] = [];
+  let merged = 0;
+  let closed = 0;
+  let stillOpen = 0;
+  let skipped = 0;
+  let errors = 0;
+
+  const record = (item: ReconcileStalePrsItem) => {
+    items.push(item);
+    switch (item.outcome) {
+      case "merged":
+        merged += 1;
+        break;
+      case "closed":
+        closed += 1;
+        break;
+      case "still_open":
+        stillOpen += 1;
+        break;
+      case "skipped":
+        skipped += 1;
+        break;
+      case "error":
+        errors += 1;
+        break;
+      default: {
+        const _exhaustive: never = item.outcome;
+        return _exhaustive;
+      }
+    }
+  };
+
+  for (const rawRow of queryRes.results) {
+    const row = StaleOpenPrLinkRowSchema.parse(rawRow);
+    const provider: ActiveVcsProviderId =
+      row.repo_provider === undefined || row.repo_provider === null
+        ? "github"
+        : ActiveVcsProviderIdSchema.parse(row.repo_provider);
+    const repo: ProjectRepositoryRecord = {
+      id: row.repo_id,
+      projectId: row.repo_project_id,
+      provider,
+      owner: row.repo_owner,
+      repo: row.repo_name,
+      defaultBranch: row.repo_default_branch,
+      installationId: row.repo_installation_id,
+      autoMergeEnabled: row.repo_auto_merge_enabled === 1,
+    };
+    const baseItem = {
+      projectId: repo.projectId,
+      repoId: repo.id,
+      provider: repo.provider,
+      owner: repo.owner,
+      repo: repo.repo,
+      prNumber: row.pr_number,
+      workItemId: row.work_item_id,
+    };
+
+    let cachedIntegration = integrationCache.get(repo.projectId);
+    if (!cachedIntegration) {
+      try {
+        const config = await getResolvedProjectVcsConfig(env, repo.projectId, {
+          decrypt: ["privateKeyPem", "accessToken"],
+        });
+        cachedIntegration = { ok: true, config };
+      } catch (err) {
+        const sanitized = sanitizeErrorMessage(err);
+        logWarn("vcs_stale_pr_reconcile_failed", {
+          projectId: repo.projectId,
+          repoId: repo.id,
+          provider: repo.provider,
+          prNumber: row.pr_number,
+          workItemId: row.work_item_id,
+          error: sanitized,
+        });
+        cachedIntegration = { ok: false, error: sanitized };
+      }
+      integrationCache.set(repo.projectId, cachedIntegration);
+    }
+
+    if (!cachedIntegration.ok) {
+      record({
+        ...baseItem,
+        prState: null,
+        outcome: "error",
+        error: cachedIntegration.error,
+      });
+      continue;
+    }
+
+    const integration = cachedIntegration.config;
+    if (!integration.enabled || integration.provider !== repo.provider) {
+      record({
+        ...baseItem,
+        prState: null,
+        outcome: "skipped",
+        reason: "vcs_provider_disabled",
+      });
+      continue;
+    }
+
+    const installationId =
+      repo.installationId > 0
+        ? repo.installationId
+        : integration.provider === "github"
+          ? (integration.config.defaultInstallationId ?? 0)
+          : 0;
+
+    let client: VcsClient | null;
+    if (options?.vcsClient) {
+      client = options.vcsClient;
+    } else {
+      const cacheKey = `${repo.projectId}:${installationId}`;
+      if (clientCache.has(cacheKey)) {
+        client = clientCache.get(cacheKey) ?? null;
+      } else {
+        try {
+          client = createOptionalClient({
+            integration,
+            options: { fetchImpl: options?.fetchImpl },
+            allowLocalHttp: env.DEV_BYPASS_AUTH === "true",
+            installationId,
+          });
+        } catch (err) {
+          const sanitized = sanitizeErrorMessage(err);
+          logWarn("vcs_stale_pr_reconcile_failed", {
+            projectId: repo.projectId,
+            repoId: repo.id,
+            provider: repo.provider,
+            prNumber: row.pr_number,
+            workItemId: row.work_item_id,
+            error: sanitized,
+          });
+          clientCache.set(cacheKey, null);
+          record({
+            ...baseItem,
+            prState: null,
+            outcome: "error",
+            error: sanitized,
+          });
+          continue;
+        }
+        clientCache.set(cacheKey, client);
+      }
+    }
+
+    if (!client) {
+      record({
+        ...baseItem,
+        prState: null,
+        outcome: "skipped",
+        reason: "vcs_client_unavailable",
+      });
+      continue;
+    }
+
+    try {
+      const snapshot = await client.getPullRequest({
+        owner: repo.owner,
+        repo: repo.repo,
+        prNumber: row.pr_number,
+        installationId,
+      });
+
+      if (snapshot.state === "merged" || snapshot.merged) {
+        if (input.dryRun) {
+          record({
+            ...baseItem,
+            prState: "merged",
+            outcome: "merged",
+            reason: "dry_run",
+          });
+          continue;
+        }
+        const res = await reconcilePullRequestEvent(
+          env,
+          repo,
+          {
+            kind: "pull_request_event",
+            provider: repo.provider,
+            projectId: repo.projectId,
+            deliveryId: `reconcile-stale-${repo.id}-${row.pr_number}-${nowIso}`,
+            installationId,
+            owner: repo.owner,
+            repo: repo.repo,
+            action: "closed",
+            prNumber: snapshot.prNumber,
+            prUrl: snapshot.prUrl || row.pr_url,
+            prBody: null,
+            branchName: snapshot.branchName || row.branch_name,
+            headSha: snapshot.headSha || row.head_sha,
+            prState: "merged",
+            merged: true,
+            mergedAt: snapshot.mergedAt ?? nowIso,
+          },
+          installationId,
+          null
+        );
+        if (!res.handled) {
+          record({
+            ...baseItem,
+            prState: "merged",
+            outcome: "skipped",
+            reason: res.reason,
+            ...(res.status !== undefined ? { status: res.status } : {}),
+          });
+        } else {
+          record({
+            ...baseItem,
+            prState: "merged",
+            outcome: "merged",
+            ...(res.status !== undefined ? { status: res.status } : {}),
+          });
+        }
+        continue;
+      }
+
+      if (snapshot.state === "closed") {
+        if (input.dryRun) {
+          record({
+            ...baseItem,
+            prState: "closed",
+            outcome: "closed",
+            reason: "dry_run",
+          });
+          continue;
+        }
+        const res = await reconcilePullRequestEvent(
+          env,
+          repo,
+          {
+            kind: "pull_request_event",
+            provider: repo.provider,
+            projectId: repo.projectId,
+            deliveryId: `reconcile-stale-${repo.id}-${row.pr_number}-${nowIso}`,
+            installationId,
+            owner: repo.owner,
+            repo: repo.repo,
+            action: "closed",
+            prNumber: snapshot.prNumber,
+            prUrl: snapshot.prUrl || row.pr_url,
+            prBody: null,
+            branchName: snapshot.branchName || row.branch_name,
+            headSha: snapshot.headSha || row.head_sha,
+            prState: "closed",
+            merged: false,
+            mergedAt: null,
+          },
+          installationId,
+          null
+        );
+        if (!res.handled) {
+          record({
+            ...baseItem,
+            prState: "closed",
+            outcome: "skipped",
+            reason: res.reason,
+            ...(res.status !== undefined ? { status: res.status } : {}),
+          });
+        } else {
+          record({
+            ...baseItem,
+            prState: "closed",
+            outcome: "closed",
+            ...(res.status !== undefined ? { status: res.status } : {}),
+          });
+        }
+        continue;
+      }
+
+      if (input.dryRun) {
+        record({
+          ...baseItem,
+          prState: "open",
+          outcome: "still_open",
+          reason: "dry_run",
+        });
+        continue;
+      }
+
+      const bumpRes = await env.DB.prepare(
+        "UPDATE pull_request_links SET last_synced_at = ? WHERE id = ? AND pr_state = 'open'"
+      )
+        .bind(nowIso, row.id)
+        .run();
+
+      if (bumpRes.meta?.changes === 0) {
+        record({
+          ...baseItem,
+          prState: "open",
+          outcome: "skipped",
+          reason: "pr_state_changed",
+        });
+      } else {
+        record({
+          ...baseItem,
+          prState: "open",
+          outcome: "still_open",
+        });
+      }
+    } catch (err) {
+      const sanitized = sanitizeErrorMessage(err);
+      logWarn("vcs_stale_pr_reconcile_failed", {
+        projectId: repo.projectId,
+        repoId: repo.id,
+        provider: repo.provider,
+        prNumber: row.pr_number,
+        workItemId: row.work_item_id,
+        error: sanitized,
+      });
+      record({
+        ...baseItem,
+        prState: null,
+        outcome: "error",
+        error: sanitized,
+      });
+    }
+  }
+
+  return {
+    dryRun: input.dryRun,
+    scanned: items.length,
+    merged,
+    closed,
+    stillOpen,
+    skipped,
+    errors,
+    items,
+  };
 }

@@ -4542,6 +4542,15 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
 
     const commentCalls: number[] = [];
     const mockClient = {
+      getPullRequest: async () => ({
+        prNumber: 50,
+        state: "open" as const,
+        merged: false,
+        mergedAt: null,
+        headSha: "sha-opened-old",
+        branchName: "feat/merge-guard-old",
+        prUrl: "https://github.com/acme/merge-guard-repo/pull/50",
+      }),
       upsertPrComment: async () => {
         commentCalls.push(1);
         return {
@@ -4665,6 +4674,15 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
 
     let autoMergeCalls = 0;
     const mockClient = {
+      getPullRequest: async () => ({
+        prNumber: 77,
+        state: "open" as const,
+        merged: false,
+        mergedAt: null,
+        headSha: "sha-sec-77",
+        branchName: "fix/projz-10",
+        prUrl: "https://github.com/acme/gate-security-repo/pull/77",
+      }),
       upsertPrComment: async () => ({
         id: 1,
         htmlUrl: "https://github.com/acme/gate-security-repo/pull/77#issuecomment-1",
