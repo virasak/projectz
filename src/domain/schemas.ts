@@ -1921,5 +1921,49 @@ export const VcsQueueMessageSchema: z.ZodType<VcsQueueMessage> = z.discriminated
   ]
 );
 
+export const ReconcileStalePrsInputSchema = z.object({
+  minAgeSeconds: z.number().int().min(0).max(2_592_000).default(3600),
+  limit: z.number().int().min(1).max(200).default(50),
+  dryRun: z.boolean().default(false),
+});
+export type ReconcileStalePrsInput = z.infer<typeof ReconcileStalePrsInputSchema>;
+
+export const ReconcileStalePrsOutcomeSchema = z.enum([
+  "merged",
+  "closed",
+  "still_open",
+  "skipped",
+  "error",
+]);
+export type ReconcileStalePrsOutcome = z.infer<typeof ReconcileStalePrsOutcomeSchema>;
+
+export const ReconcileStalePrsItemSchema = z.object({
+  projectId: z.string(),
+  repoId: z.string(),
+  provider: ActiveVcsProviderIdSchema,
+  owner: z.string(),
+  repo: z.string(),
+  prNumber: z.number().int().positive(),
+  workItemId: z.string(),
+  prState: z.enum(["open", "closed", "merged"]).nullable(),
+  outcome: ReconcileStalePrsOutcomeSchema,
+  status: WorkItemStatusSchema.optional(),
+  reason: z.string().optional(),
+  error: z.string().optional(),
+});
+export type ReconcileStalePrsItem = z.infer<typeof ReconcileStalePrsItemSchema>;
+
+export const ReconcileStalePrsResultSchema = z.object({
+  dryRun: z.boolean(),
+  scanned: z.number().int().nonnegative(),
+  merged: z.number().int().nonnegative(),
+  closed: z.number().int().nonnegative(),
+  stillOpen: z.number().int().nonnegative(),
+  skipped: z.number().int().nonnegative(),
+  errors: z.number().int().nonnegative(),
+  items: z.array(ReconcileStalePrsItemSchema),
+});
+export type ReconcileStalePrsResult = z.infer<typeof ReconcileStalePrsResultSchema>;
+
 export * from "./device-auth";
 export * from "./worker-protocol";

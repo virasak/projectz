@@ -2,6 +2,7 @@ import { createApp } from "./api/routes";
 import { sha256Hex } from "./auth/crypto";
 import { VcsQueueMessageSchema } from "./domain/schemas";
 import { logError, logInfo } from "./lib/logger";
+import { reconcileStaleOpenPrLinks } from "./workflows/reconcile";
 
 export { ProjectCoordinatorDO } from "./do/ProjectCoordinatorDO";
 export { PrReconciliationWorkflow } from "./workflows/PrReconciliationWorkflow";
@@ -86,5 +87,32 @@ export default {
         message.retry();
       }
     }
+  },
+  scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): void {
+    ctx.waitUntil(
+      reconcileStaleOpenPrLinks(env, {
+        minAgeSeconds: 3600,
+        limit: 50,
+      })
+        .then((result) => {
+          logInfo("vcs_stale_pr_reconcile_cron_completed", {
+            cron: controller.cron,
+            scheduledTime: controller.scheduledTime,
+            scanned: result.scanned,
+            merged: result.merged,
+            closed: result.closed,
+            stillOpen: result.stillOpen,
+            skipped: result.skipped,
+            errors: result.errors,
+          });
+        })
+        .catch((error: unknown) => {
+          logError("vcs_stale_pr_reconcile_cron_failed", {
+            cron: controller.cron,
+            scheduledTime: controller.scheduledTime,
+            error,
+          });
+        })
+    );
   },
 } satisfies ExportedHandler<Env, unknown>;

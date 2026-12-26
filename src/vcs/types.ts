@@ -187,7 +187,23 @@ export type UpdateProjectVcsSettingsInput =
       generateWebhookSecret?: boolean;
     };
 
+export interface VcsPullRequestSnapshot {
+  prNumber: number;
+  state: "open" | "closed" | "merged";
+  merged: boolean;
+  mergedAt: string | null;
+  headSha: string;
+  branchName: string;
+  prUrl: string;
+}
+
 export interface VcsClient {
+  getPullRequest(opts: {
+    owner: string;
+    repo: string;
+    prNumber: number;
+    installationId?: number;
+  }): Promise<VcsPullRequestSnapshot>;
   upsertPrComment(opts: {
     owner: string;
     repo: string;

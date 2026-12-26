@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { formatPrCommentBody, isTrackingCommentBody } from "../../comments";
-import type { VcsClient, VcsConnectionTestResult, VcsMergeMethod } from "../../types";
+import type {
+  VcsClient,
+  VcsConnectionTestResult,
+  VcsMergeMethod,
+  VcsPullRequestSnapshot,
+} from "../../types";
 import { DEFAULT_GITLAB_API_BASE_URL, validateGitLabApiBaseUrl } from "./auth";
 
 const GITLAB_USER_AGENT = "agent-pm-control-plane";
@@ -18,6 +23,21 @@ const MergeRequestMergeResponseSchema = z.record(z.string(), z.unknown());
 const GitLabCurrentUserSchema = z.object({
   username: z.string().min(1),
   name: z.string().optional(),
+});
+
+const GitLabMergeRequestSchema = z.object({
+  iid: z.number().int().positive(),
+  state: z.enum(["opened", "closed", "merged", "locked"]),
+  merged_at: z.string().nullable().optional(),
+  sha: z.string().nullable().optional(),
+  source_branch: z.string(),
+  web_url: z.string(),
+  diff_refs: z
+    .object({
+      head_sha: z.string().nullable().optional(),
+    })
+    .nullable()
+    .optional(),
 });
 
 /** Error raised by GitLabClient carrying HTTP status and retryability metadata. */
@@ -123,6 +143,33 @@ export class GitLabClient implements VcsClient {
 
     const rawJson: unknown = await response.json();
     return opts.schema.parse(rawJson);
+  }
+
+  /** Fetches the current state of a GitLab merge request. */
+  async getPullRequest(opts: {
+    owner: string;
+    repo: string;
+    prNumber: number;
+    installationId?: number;
+  }): Promise<VcsPullRequestSnapshot> {
+    const mr = await this.requestJson({
+      method: "GET",
+      path: `/projects/${encodeProjectPath(opts.owner, opts.repo)}/merge_requests/${opts.prNumber}`,
+      schema: GitLabMergeRequestSchema,
+    });
+    const merged = mr.state === "merged" || mr.merged_at != null;
+    // Map `locked` to `open` so an MR mid-merge is never falsely closed.
+    const state = merged ? "merged" : mr.state === "closed" ? "closed" : "open";
+    const headSha = mr.sha ?? mr.diff_refs?.head_sha ?? "";
+    return {
+      prNumber: mr.iid,
+      state,
+      merged,
+      mergedAt: mr.merged_at ?? null,
+      headSha,
+      branchName: mr.source_branch,
+      prUrl: mr.web_url,
+    };
   }
 
   /** Creates or updates a single tracked MR note, truncated under 60,000 chars. */

@@ -5,7 +5,11 @@ import {
   PR_COMMENT_MARKER,
   formatPrCommentBody,
 } from "../../comments";
-import type { VcsClient, VcsConnectionTestResult } from "../../types";
+import type {
+  VcsClient,
+  VcsConnectionTestResult,
+  VcsPullRequestSnapshot,
+} from "../../types";
 import {
   DEFAULT_GITHUB_API_BASE_URL,
   getInstallationAccessToken,
@@ -27,6 +31,18 @@ const GitHubAppInfoSchema = z.object({
 
 const GitHubUserSchema = z.object({
   login: z.string().min(1),
+});
+
+const GitHubPullRequestSchema = z.object({
+  number: z.number().int().positive(),
+  state: z.enum(["open", "closed"]),
+  merged: z.boolean().optional(),
+  merged_at: z.string().nullable().optional(),
+  html_url: z.string(),
+  head: z.object({
+    sha: z.string(),
+    ref: z.string(),
+  }),
 });
 
 const IssueCommentSchema = z.object({
@@ -369,6 +385,32 @@ export class GitHubClient implements VcsClient {
     }
 
     return parsed;
+  }
+
+  /** Fetches the current state of a GitHub pull request. */
+  async getPullRequest(opts: {
+    owner: string;
+    repo: string;
+    prNumber: number;
+    installationId?: number;
+  }): Promise<VcsPullRequestSnapshot> {
+    const installationId = this.resolveInstallationId(opts.installationId);
+    const pr = await this.getJson({
+      path: `/repos/${encodeURIComponent(opts.owner)}/${encodeURIComponent(opts.repo)}/pulls/${opts.prNumber}`,
+      installationId,
+      schema: GitHubPullRequestSchema,
+    });
+    const merged = Boolean(pr.merged) || pr.merged_at != null;
+    const state = merged ? "merged" : pr.state;
+    return {
+      prNumber: pr.number,
+      state,
+      merged,
+      mergedAt: pr.merged_at ?? null,
+      headSha: pr.head.sha,
+      branchName: pr.head.ref,
+      prUrl: pr.html_url,
+    };
   }
 
   /** Creates or updates a single tracked PR conversation comment, truncated under 60,000 chars. */
