@@ -289,7 +289,7 @@ Non-secret configuration lives in `wrangler.jsonc`. Sensitive values belong in `
    npx wrangler deploy
    ```
 
-The workflow in `.github/workflows/ci.yml` runs `npm run build:web`, `npm run lint`, `npm run typecheck`, `npm test`, and `npx wrangler deploy --dry-run` on every push to `main` and every pull request. Pull request previews (`preview` and `cleanup-preview`, using the isolated `previews` bindings in `wrangler.jsonc`) and production deploys (`deploy` to `projectz.virasak.com`) activate automatically once `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are set in GitHub repository secrets.
+The workflow in `.github/workflows/ci.yml` runs `npm run build:web`, `npm run lint`, `npm run typecheck`, `npm test`, and `npx wrangler deploy --dry-run` on every push to `main` and every pull request. Pull request previews (`preview` and `cleanup-preview`, using the isolated `previews` bindings in `wrangler.jsonc`) and production deploys (`deploy` to `projectz.virasak.com`, only on `v*` release tags, never on merges to `main`) activate automatically once `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` are set in GitHub repository secrets.
 
 ### Configuring GitHub Actions secrets via CLI
 
