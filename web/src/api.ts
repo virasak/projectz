@@ -155,6 +155,10 @@ import {
   type WorkItemType,
   WorkItemTypeSchema,
 } from "../../src/domain/schemas";
+import {
+  type PauseWorkerDispatchInput,
+  PauseWorkerDispatchInputSchema,
+} from "../../src/domain/worker-protocol";
 
 export { getTrustBoundaryMatches } from "../../src/domain/glob";
 export type {
@@ -193,6 +197,7 @@ export type {
   ProjectTelemetryTotals,
   ProjectVcsSettings,
   PullRequestLinkRecord,
+  PauseWorkerDispatchInput,
   ReviewFinding,
   ReviewGateVerdict,
   ReviewSeverity,
@@ -274,6 +279,7 @@ export {
   ProjectTelemetryTotalsSchema,
   ProjectVcsSettingsViewSchema as ProjectVcsSettingsSchema,
   PullRequestLinkRecordSchema,
+  PauseWorkerDispatchInputSchema,
   REQUIRED_SCOPES,
   MAX_VERDICT_SUMMARY_LENGTH,
   ReviewFindingSchema,
@@ -693,6 +699,33 @@ export async function fetchProjectWorkers(
   return requestJson(
     `/api/v1/projects/${encodeURIComponent(projectId)}/workers?includeDisconnected=${query}`,
     WorkerClientsResponseSchema
+  );
+}
+
+/** Pauses worker dispatch for a project so connected workers stop claiming new work. */
+export async function pauseProjectWorkers(
+  projectId: string,
+  input?: PauseWorkerDispatchInput
+): Promise<WorkerClientsResponse> {
+  return requestJson(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/workers/pause`,
+    WorkerClientsResponseSchema,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input ?? {}),
+    }
+  );
+}
+
+/** Resumes worker dispatch for a project so connected workers can claim new work again. */
+export async function resumeProjectWorkers(projectId: string): Promise<WorkerClientsResponse> {
+  return requestJson(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/workers/resume`,
+    WorkerClientsResponseSchema,
+    {
+      method: "POST",
+    }
   );
 }
 

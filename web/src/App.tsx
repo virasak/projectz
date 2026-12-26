@@ -48,6 +48,7 @@ import {
   LayoutGrid,
   PanelLeftClose,
   PanelLeftOpen,
+  Pause,
   Plus,
   Rocket,
   Settings,
@@ -703,6 +704,7 @@ export function App() {
   };
   const workerSummary = createMemo(() => {
     const wc = workerClients();
+    const dispatchPaused = wc?.dispatchPaused === true;
     const connectedWorkers = wc?.connectedCount ?? 0;
     const busyWorkers = wc?.busyCount ?? 0;
     const {
@@ -711,7 +713,7 @@ export function App() {
       pm: connectedPms,
     } = countConnectedWorkersByRole(wc?.workers ?? []);
     const workersUnit = connectedWorkers === 1 ? "Worker" : "Workers";
-    const workersLabel =
+    const baseWorkersLabel =
       connectedPms > 0
         ? busyWorkers > 0
           ? `${connectedWorkers} ${workersUnit} (${connectedBuilders}B/${connectedReviewers}R/${connectedPms}P · ${busyWorkers} busy)`
@@ -723,13 +725,17 @@ export function App() {
           : busyWorkers > 0
             ? `${connectedWorkers} ${workersUnit} (${busyWorkers} busy)`
             : `${connectedWorkers} ${workersUnit}`;
-    const workersAriaLabel =
+    const baseWorkersAriaLabel =
       connectedPms > 0
         ? `${connectedWorkers} ${workersUnit} (${connectedBuilders} builder, ${connectedReviewers} reviewer, ${connectedPms} PM) — view in Telemetry`
         : connectedReviewers > 0
           ? `${connectedWorkers} ${workersUnit} (${connectedBuilders} builder, ${connectedReviewers} reviewer) — view in Telemetry`
-          : `${workersLabel} — view in Telemetry`;
-    return { connectedWorkers, workersLabel, workersAriaLabel };
+          : `${baseWorkersLabel} — view in Telemetry`;
+    const workersLabel = dispatchPaused ? `Paused · ${baseWorkersLabel}` : baseWorkersLabel;
+    const workersAriaLabel = dispatchPaused
+      ? `Dispatch paused — ${baseWorkersAriaLabel}`
+      : baseWorkersAriaLabel;
+    return { connectedWorkers, dispatchPaused, workersLabel, workersAriaLabel };
   });
 
   const backLabel = () => `Back to ${TAB_TITLES[activeTab()]}`;
@@ -912,11 +918,20 @@ export function App() {
                   type="button"
                   class={cx(
                     "inline-flex h-8 w-full cursor-pointer items-center gap-2 rounded-md border px-2.5 text-left text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring forced-colors:data-[state=active]:border-[Highlight]",
-                    workerSummary().connectedWorkers > 0
-                      ? "border-accent/50 bg-accent-soft text-accent hover:border-accent"
-                      : "border-border-subtle bg-surface-muted text-text-secondary hover:border-border-strong hover:text-text-primary"
+                    workerSummary().dispatchPaused
+                      ? "border-status-active-fg/50 bg-status-active-bg text-status-active-fg hover:border-status-active-fg"
+                      : workerSummary().connectedWorkers > 0
+                        ? "border-accent/50 bg-accent-soft text-accent hover:border-accent"
+                        : "border-border-subtle bg-surface-muted text-text-secondary hover:border-border-strong hover:text-text-primary"
                   )}
-                  data-state={workerSummary().connectedWorkers > 0 ? "active" : "idle"}
+                  data-state={
+                    workerSummary().dispatchPaused
+                      ? "paused"
+                      : workerSummary().connectedWorkers > 0
+                        ? "active"
+                        : "idle"
+                  }
+                  data-dispatch-paused={workerSummary().dispatchPaused ? "true" : "false"}
                   aria-label={workerSummary().workersAriaLabel}
                   title={workerSummary().workersLabel}
                   onClick={() => {
@@ -925,7 +940,12 @@ export function App() {
                     navigateToWorkspace({ tab: "telemetry" });
                   }}
                 >
-                  <Cpu class="size-3.5 shrink-0" aria-hidden="true" />
+                  <Show
+                    when={workerSummary().dispatchPaused}
+                    fallback={<Cpu class="size-3.5 shrink-0" aria-hidden="true" />}
+                  >
+                    <Pause class="size-3.5 shrink-0" aria-hidden="true" />
+                  </Show>
                   <span class="min-w-0 flex-1 truncate tabular-nums">
                     {workerSummary().workersLabel}
                   </span>
@@ -1251,6 +1271,8 @@ export function App() {
                             projectId={selectedProjectId()}
                             latestWorkerLogBatch={latestWorkerLogBatch()}
                             socketConnected={effectiveSocketStatus() === "connected"}
+                            canWriteProjects={canCreateProject()}
+                            onMutated={handleMutationSuccess}
                             onSelectWorkItem={(id) =>
                               send({ type: "OPEN_WORK_ITEM", workItemId: id })
                             }

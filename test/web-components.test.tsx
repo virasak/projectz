@@ -346,6 +346,10 @@ describe("TelemetryView", () => {
           idleCount: 0,
           busyCount: 0,
           drainingCount: 0,
+          dispatchPaused: false,
+          dispatchPausedAt: null,
+          dispatchPausedBy: null,
+          dispatchPausedReason: null,
           workers: [],
         }}
         projectKey="CORE"
@@ -376,6 +380,10 @@ describe("TelemetryView", () => {
       idleCount: 2,
       busyCount: 1,
       drainingCount: 1,
+      dispatchPaused: false,
+      dispatchPausedAt: null,
+      dispatchPausedBy: null,
+      dispatchPausedReason: null,
       workers: [
         {
           clientId: "wc-1",
@@ -634,6 +642,10 @@ describe("TelemetryView", () => {
       idleCount: 0,
       busyCount: 1,
       drainingCount: 0,
+      dispatchPaused: false,
+      dispatchPausedAt: null,
+      dispatchPausedBy: null,
+      dispatchPausedReason: null,
       workers: [
         {
           clientId: "wc-1",
@@ -928,6 +940,292 @@ describe("TelemetryView", () => {
     expect(text).toContain("+2 unpriced");
     expect(text).toContain("8.4k in · 1.2k out · 3k cached");
     expect(host.querySelectorAll('[data-cost-source="unpriced"]').length).toBe(3);
+  });
+
+  it("shows Pause Workers controls only for writers when dispatch is active", () => {
+    const project = makeProject();
+    const item = makeWorkItem();
+    const telemetry: ProjectTelemetry = {
+      projectId: project.id,
+      totalWorkItems: 1,
+      countsByStatus: makeCountsByStatus({ ready: 1 }),
+      totals: {
+        attemptsUsed: 0,
+        fixRoundsUsed: 0,
+        turnsUsed: 0,
+        costUsdUsed: 0,
+        runCount: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedTokens: 0,
+        unpricedRunCount: 0,
+        costSources: { reported: 0, estimated: 0, unpriced: 0 },
+      },
+      activeLeases: 0,
+      pendingApprovals: 0,
+      openPullRequests: 0,
+      actorRoleBreakdown: [],
+      usageByWorkItemId: {},
+      items: [item],
+    };
+    const activeWorkers: WorkerClientsResponse = {
+      projectId: project.id,
+      connectedCount: 1,
+      idleCount: 1,
+      busyCount: 0,
+      drainingCount: 0,
+      dispatchPaused: false,
+      dispatchPausedAt: null,
+      dispatchPausedBy: null,
+      dispatchPausedReason: null,
+      workers: [],
+    };
+
+    const writerHost = mountSolid(() => (
+      <TelemetryView
+        telemetry={telemetry}
+        fallbackItems={[item]}
+        workerClients={activeWorkers}
+        projectId={project.id}
+        projectKey={project.key}
+        canWriteProjects={true}
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+    expect(writerHost.querySelector('button[data-action="pause-workers"]')).not.toBeNull();
+    expect(writerHost.querySelector('input[aria-label="Pause reason (optional)"]')).not.toBeNull();
+    expect(writerHost.querySelector('[data-dispatch-paused-banner="true"]')).toBeNull();
+    expect(writerHost.querySelector('[data-dispatch-paused="true"]')).toBeNull();
+
+    const viewerHost = mountSolid(() => (
+      <TelemetryView
+        telemetry={telemetry}
+        fallbackItems={[item]}
+        workerClients={activeWorkers}
+        projectId={project.id}
+        projectKey={project.key}
+        canWriteProjects={false}
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+    expect(viewerHost.querySelector('button[data-action="pause-workers"]')).toBeNull();
+    expect(viewerHost.querySelector('button[data-action="resume-workers"]')).toBeNull();
+    expect(viewerHost.querySelector('input[aria-label="Pause reason (optional)"]')).toBeNull();
+  });
+
+  it("renders Dispatch Paused banner, drain status, metadata, and KPI pill for writers and read-only viewers", () => {
+    const project = makeProject();
+    const item = makeWorkItem();
+    const telemetry: ProjectTelemetry = {
+      projectId: project.id,
+      totalWorkItems: 1,
+      countsByStatus: makeCountsByStatus({ in_progress: 1 }),
+      totals: {
+        attemptsUsed: 0,
+        fixRoundsUsed: 0,
+        turnsUsed: 0,
+        costUsdUsed: 0,
+        runCount: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedTokens: 0,
+        unpricedRunCount: 0,
+        costSources: { reported: 0, estimated: 0, unpriced: 0 },
+      },
+      activeLeases: 1,
+      pendingApprovals: 0,
+      openPullRequests: 0,
+      actorRoleBreakdown: [],
+      usageByWorkItemId: {},
+      items: [item],
+    };
+    const pausedAt = "2026-04-01T12:34:00.000Z";
+    const pausedWorkers: WorkerClientsResponse = {
+      projectId: project.id,
+      connectedCount: 2,
+      idleCount: 0,
+      busyCount: 2,
+      drainingCount: 0,
+      dispatchPaused: true,
+      dispatchPausedAt: pausedAt,
+      dispatchPausedBy: "human-ops",
+      dispatchPausedReason: "Upgrading worker daemon",
+      workers: [],
+    };
+
+    const writerHost = mountSolid(() => (
+      <TelemetryView
+        telemetry={telemetry}
+        fallbackItems={[item]}
+        workerClients={pausedWorkers}
+        projectId={project.id}
+        projectKey={project.key}
+        canWriteProjects={true}
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+
+    const banner = writerHost.querySelector('[data-dispatch-paused-banner="true"]');
+    expect(banner).not.toBeNull();
+    expect(banner?.getAttribute("role")).toBe("status");
+    const bannerText = banner?.textContent ?? "";
+    expect(bannerText).toContain("Dispatch Paused");
+    expect(bannerText).toContain("Paused by human-ops");
+    expect(bannerText).toContain("Upgrading worker daemon");
+    expect(bannerText).toContain("Draining: 2 busy jobs in flight");
+    expect(banner?.querySelector("time")?.getAttribute("datetime")).toBe(pausedAt);
+    expect(writerHost.querySelector('[data-dispatch-paused="true"]')?.textContent).toContain(
+      "Paused"
+    );
+    expect(writerHost.querySelector('button[data-action="resume-workers"]')).not.toBeNull();
+    expect(writerHost.querySelector('button[data-action="pause-workers"]')).toBeNull();
+
+    const viewerHost = mountSolid(() => (
+      <TelemetryView
+        telemetry={telemetry}
+        fallbackItems={[item]}
+        workerClients={{ ...pausedWorkers, busyCount: 0 }}
+        projectId={project.id}
+        projectKey={project.key}
+        canWriteProjects={false}
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+
+    const viewerBanner = viewerHost.querySelector('[data-dispatch-paused-banner="true"]');
+    expect(viewerBanner).not.toBeNull();
+    expect(viewerBanner?.textContent).toContain("0 busy — safe to upgrade");
+    expect(viewerHost.querySelector('[data-dispatch-paused="true"]')?.textContent).toContain(
+      "Paused"
+    );
+    expect(viewerHost.querySelector('button[data-action="resume-workers"]')).toBeNull();
+    expect(viewerHost.querySelector('button[data-action="pause-workers"]')).toBeNull();
+  });
+
+  it("calls pause and resume worker endpoints and notifies onMutated", async () => {
+    const project = makeProject();
+    const item = makeWorkItem();
+    const telemetry: ProjectTelemetry = {
+      projectId: project.id,
+      totalWorkItems: 1,
+      countsByStatus: makeCountsByStatus({ ready: 1 }),
+      totals: {
+        attemptsUsed: 0,
+        fixRoundsUsed: 0,
+        turnsUsed: 0,
+        costUsdUsed: 0,
+        runCount: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedTokens: 0,
+        unpricedRunCount: 0,
+        costSources: { reported: 0, estimated: 0, unpriced: 0 },
+      },
+      activeLeases: 0,
+      pendingApprovals: 0,
+      openPullRequests: 0,
+      actorRoleBreakdown: [],
+      usageByWorkItemId: {},
+      items: [item],
+    };
+    const activeWorkers: WorkerClientsResponse = {
+      projectId: project.id,
+      connectedCount: 1,
+      idleCount: 1,
+      busyCount: 0,
+      drainingCount: 0,
+      dispatchPaused: false,
+      dispatchPausedAt: null,
+      dispatchPausedBy: null,
+      dispatchPausedReason: null,
+      workers: [],
+    };
+    const pausedWorkers: WorkerClientsResponse = {
+      ...activeWorkers,
+      dispatchPaused: true,
+      dispatchPausedAt: "2026-04-01T12:34:00.000Z",
+      dispatchPausedBy: "human-ops",
+      dispatchPausedReason: "Deploying hotfix",
+    };
+
+    const fetchMock = vi.fn().mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/workers/pause")) {
+        return Promise.resolve(
+          new Response(JSON.stringify(pausedWorkers), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      if (url.endsWith("/workers/resume")) {
+        return Promise.resolve(
+          new Response(JSON.stringify(activeWorkers), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ entries: [], hasMore: false }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const onMutated = vi.fn();
+    const [workersState, setWorkersState] = createSignal<WorkerClientsResponse>(activeWorkers);
+    const host = mountSolid(() => (
+      <TelemetryView
+        telemetry={telemetry}
+        fallbackItems={[item]}
+        workerClients={workersState()}
+        projectId={project.id}
+        projectKey={project.key}
+        canWriteProjects={true}
+        onMutated={onMutated}
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+
+    const reasonInput = host.querySelector(
+      'input[aria-label="Pause reason (optional)"]'
+    ) as HTMLInputElement;
+    reasonInput.value = "  Deploying hotfix  ";
+    reasonInput.dispatchEvent(new Event("input", { bubbles: true }));
+    flush();
+
+    const pauseBtn = host.querySelector('button[data-action="pause-workers"]') as HTMLButtonElement;
+    pauseBtn.click();
+    await vi.waitFor(() => {
+      expect(onMutated).toHaveBeenCalledWith("Worker dispatch paused.");
+    });
+
+    const pauseCall = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/workers/pause"));
+    expect(pauseCall).toBeDefined();
+    expect(String(pauseCall?.[0])).toBe(`/api/v1/projects/${project.id}/workers/pause`);
+    expect(pauseCall?.[1]?.method).toBe("POST");
+    expect(JSON.parse(String(pauseCall?.[1]?.body))).toEqual({ reason: "Deploying hotfix" });
+    expect(reasonInput.value).toBe("");
+
+    setWorkersState(pausedWorkers);
+    flush();
+
+    const resumeBtn = host.querySelector(
+      'button[data-action="resume-workers"]'
+    ) as HTMLButtonElement;
+    expect(resumeBtn).not.toBeNull();
+    resumeBtn.click();
+    await vi.waitFor(() => {
+      expect(onMutated).toHaveBeenCalledWith("Worker dispatch resumed.");
+    });
+
+    const resumeCall = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/workers/resume"));
+    expect(resumeCall).toBeDefined();
+    expect(String(resumeCall?.[0])).toBe(`/api/v1/projects/${project.id}/workers/resume`);
+    expect(resumeCall?.[1]?.method).toBe("POST");
   });
 });
 
@@ -4081,6 +4379,10 @@ function stubWorkspaceApi(options?: {
     idleCount: 0,
     busyCount: 0,
     drainingCount: 0,
+    dispatchPaused: false,
+    dispatchPausedAt: null,
+    dispatchPausedBy: null,
+    dispatchPausedReason: null,
     workers: [],
     ...options?.workers,
   };
@@ -4650,6 +4952,92 @@ describe("App collapsible project sidebar", () => {
       "2 Workers (1 builder, 0 reviewer, 1 PM) — view in Telemetry"
     );
     expect(builderPmBtn?.textContent).toContain("2 Workers (1B/0R/1P)");
+  });
+
+  it("renders amber paused state on the sidebar footer worker badge when dispatch is paused", async () => {
+    stubMemoryLocalStorage();
+    stubMatchMedia(true);
+    stubWorkspaceApi({
+      devMode: true,
+      actor: makeActorUser({ displayName: "Jane Operator", role: "human", scopes: ["*"] }),
+      workers: {
+        connectedCount: 2,
+        idleCount: 1,
+        busyCount: 1,
+        drainingCount: 0,
+        dispatchPaused: true,
+        dispatchPausedAt: "2026-04-01T12:34:00.000Z",
+        dispatchPausedBy: "human-ops",
+        dispatchPausedReason: "Upgrading daemon",
+        workers: [
+          {
+            clientId: "wc-1",
+            projectId: "proj-1",
+            clientName: "Builder One",
+            actorId: "builder-1",
+            actorDisplayName: "Builder Agent 1",
+            role: "builder",
+            reviewFocus: null,
+            isAdvisory: false,
+            runtime: "claude",
+            lane: null,
+            status: "busy",
+            connected: true,
+            maxConcurrency: 1,
+            activeJobs: [],
+            completedCount: 0,
+            failedCount: 0,
+            lastHeartbeatAt: "2026-01-01T00:00:00.000Z",
+            connectedAt: "2026-01-01T00:00:00.000Z",
+            disconnectedAt: null,
+            hostname: "host-1",
+            version: "1.0.0",
+          },
+          {
+            clientId: "wc-2",
+            projectId: "proj-1",
+            clientName: "Reviewer One",
+            actorId: "reviewer-1",
+            actorDisplayName: "Reviewer Agent 1",
+            role: "reviewer",
+            reviewFocus: "code",
+            isAdvisory: false,
+            runtime: "codex",
+            lane: null,
+            status: "idle",
+            connected: true,
+            maxConcurrency: 1,
+            activeJobs: [],
+            completedCount: 0,
+            failedCount: 0,
+            lastHeartbeatAt: "2026-01-01T00:00:00.000Z",
+            connectedAt: "2026-01-01T00:00:00.000Z",
+            disconnectedAt: null,
+            hostname: "host-2",
+            version: "1.0.0",
+          },
+        ],
+      },
+    });
+    window.history.replaceState(null, "", "/?project=CORE&tab=board");
+
+    const host = mountSolid(() => <App />);
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("CORE-1");
+    });
+
+    const workersBtn = host.querySelector(
+      'aside [data-sidebar-footer="true"] button[data-dispatch-paused="true"]'
+    ) as HTMLButtonElement | null;
+    expect(workersBtn).not.toBeNull();
+    expect(workersBtn?.getAttribute("data-state")).toBe("paused");
+    expect(workersBtn?.className).toContain("bg-status-active-bg");
+    expect(workersBtn?.className).toContain("text-status-active-fg");
+    expect(workersBtn?.getAttribute("title")).toBe("Paused · 2 Workers (1B/1R · 1 busy)");
+    expect(workersBtn?.getAttribute("aria-label")).toBe(
+      "Dispatch paused — 2 Workers (1 builder, 1 reviewer) — view in Telemetry"
+    );
+    expect(workersBtn?.textContent).toContain("Paused · 2 Workers (1B/1R · 1 busy)");
   });
 
   it("shows idle workers state and omits Admin and Load Demo Data when actor lacks actors:read and devMode is false", async () => {
@@ -5422,6 +5810,10 @@ describe("GetStartedView", () => {
       idleCount: 2,
       busyCount: 1,
       drainingCount: 0,
+      dispatchPaused: false,
+      dispatchPausedAt: null,
+      dispatchPausedBy: null,
+      dispatchPausedReason: null,
       workers: [
         {
           clientId: "b1",
