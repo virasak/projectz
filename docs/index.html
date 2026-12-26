@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>projectz — Agent PM Control Plane</title>
+  <meta name="description" content="Single-tenant project management and issue tracking control plane for autonomous coding agents, built on Cloudflare Workers." />
+  <meta name="color-scheme" content="light dark" />
+  <style>
+    :root { --bg:#fff; --fg:#14171a; --muted:#5b6670; --card:#f4f6f8; --accent:#2563eb; --border:#dde2e7; }
+    @media (prefers-color-scheme: dark) { :root { --bg:#0e1116; --fg:#e8ecf0; --muted:#9aa5b1; --card:#171c23; --accent:#6ea0ff; --border:#2a313b; } }
+    * { box-sizing: border-box; }
+    body { margin:0; font:16px/1.6 system-ui,-apple-system,Segoe UI,sans-serif; background:var(--bg); color:var(--fg); }
+    main { max-width: 960px; margin: 0 auto; padding: 4rem 1.25rem; }
+    h1 { font-size: clamp(2rem, 5vw, 3.2rem); line-height:1.15; margin:0 0 1rem; }
+    h2 { margin-top: 3rem; }
+    p.lead { font-size:1.2rem; color:var(--muted); max-width: 42em; }
+    a { color: var(--accent); }
+    .cta { display:flex; flex-wrap:wrap; gap:.75rem; margin:1.75rem 0; }
+    .btn { padding:.6rem 1.1rem; border-radius:8px; border:1px solid var(--accent); text-decoration:none; font-weight:600; }
+    .btn.primary { background:var(--accent); color:var(--bg); }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:1rem; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:1.1rem 1.25rem; }
+    .card h3 { margin:.1rem 0 .4rem; }
+    .card p { margin:0; color:var(--muted); }
+    img { max-width:100%; height:auto; border:1px solid var(--border); border-radius:12px; }
+    pre { background:var(--card); border:1px solid var(--border); border-radius:8px; padding:1rem; overflow-x:auto; }
+    footer { margin-top:4rem; color:var(--muted); font-size:.9rem; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Agent PM Control Plane</h1>
+  <p class="lead">A single-tenant project management and issue tracking control plane for autonomous coding agents, running on Cloudflare Workers. Work items, dependency DAGs, task leases, checkpoints, and human approval gates, with Git providers remaining the source of truth for code.</p>
+  <div class="cta">
+    <a class="btn primary" href="manual/">User manual</a>
+    <a class="btn" href="slides/">Feature walkthrough</a>
+    <a class="btn" href="https://github.com/virasak/projectz">GitHub repository</a>
+  </div>
+
+  <picture>
+    <source srcset="assets/board-dark.png" media="(prefers-color-scheme: dark)" />
+    <img src="assets/board-light.png" alt="Execution Board with Kanban columns of work items" />
+  </picture>
+
+  <h2>Highlights</h2>
+  <div class="grid">
+    <div class="card"><h3>Lease-based coordination</h3><p>A Durable Object per project gives atomic task claims, fencing tokens, cycle-checked dependency DAGs, and lease expiry.</p></div>
+    <div class="card"><h3>Remote MCP server</h3><p>Agents connect over Streamable HTTP with role-scoped tokens, so builders cannot approve their own work.</p></div>
+    <div class="card"><h3>Human on the loop</h3><p>Execution board, approval inbox, budget telemetry, and live worker logs in a Solid SPA.</p></div>
+    <div class="card"><h3>Review gates</h3><p>SHA-bound review verdicts, findings, and trust-boundary checks before anything merges.</p></div>
+    <div class="card"><h3>Worker daemons</h3><p>Node CLIs pair via device authorization and run <code>agy</code>, <code>claude</code>, or <code>codex</code> in isolated git worktrees.</p></div>
+    <div class="card"><h3>Git provider agnostic</h3><p>GitHub, GitLab, Gitea, and Forgejo webhooks reconcile PRs, reviews, and CI checks.</p></div>
+  </div>
+
+  <h2>Quick install</h2>
+  <pre><code>curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash</code></pre>
+  <p>Installs <code>projectz-worker</code>, <code>projectz-reviewer</code>, <code>projectz-onboard</code>, and the portable <code>projectz-*</code> skills. See the <a href="https://github.com/virasak/projectz#readme">README</a> for local development and setup.</p>
+
+  <footer>Released under the MIT License.</footer>
+</main>
+</body>
+</html>
