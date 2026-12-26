@@ -1146,6 +1146,52 @@ describe("workItemMachine", () => {
     expect(isSpecComplete({ specMarkdown: "  ", acceptanceCriteria: ["Works"] })).toBe(false);
     expect(isSpecComplete({ specMarkdown: "Spec", acceptanceCriteria: [" "] })).toBe(false);
     expect(isSpecComplete({ specMarkdown: "Spec", acceptanceCriteria: [] })).toBe(false);
+
+    // specifying LEASE_EXPIRED returns to backlog without incrementing attemptsUsed or quarantining
+    const expiringSnap = createSnapshotFromWorkItem({
+      workItemId: "wi-spec-expire",
+      projectId: "proj-1",
+      itemKey: "PROJ-SPEC",
+      type: "feature",
+      status: "specifying",
+      budget: {
+        maxAttempts: 1,
+        maxFixRounds: 3,
+        maxAgentTurns: 100,
+        maxCostUsd: 5,
+      },
+      attemptsUsed: 0,
+      fixRoundsUsed: 0,
+      turnsUsed: 0,
+      costUsdUsed: 0,
+      activeLeaseActorId: "pm-1",
+      activeFencingToken: 0,
+      leaseExpiresAt: 5_000,
+    });
+    const activeExp = restoreActor(workItemMachine, expiringSnap);
+    const emittedExp: WorkItemEmittedEvent[] = [];
+    activeExp.on("*", (evt) => emittedExp.push(evt));
+    activeExp.start();
+    // Not expired yet -> no-op
+    activeExp.send({ type: "LEASE_EXPIRED", nowMs: 4_999 });
+    expect(getWorkItemStatus(activeExp.getSnapshot())).toBe("specifying");
+    // Expired -> transitions to backlog, clears lease, attemptsUsed remains 0
+    activeExp.send({ type: "LEASE_EXPIRED", nowMs: 5_000 });
+    expect(getWorkItemStatus(activeExp.getSnapshot())).toBe("backlog");
+    expect(activeExp.getSnapshot().context.activeLeaseActorId).toBeNull();
+    expect(activeExp.getSnapshot().context.leaseExpiresAt).toBeNull();
+    expect(activeExp.getSnapshot().context.attemptsUsed).toBe(0);
+    expect(emittedExp).toContainEqual({
+      type: "LEASE_EXPIRED_EFFECT",
+      fencingToken: 0,
+      toStatus: "backlog",
+      attemptsUsed: 0,
+    });
+    expect(emittedExp).toContainEqual({ type: "RESCHEDULE_ALARM" });
+    expect(emittedExp.some((e) => e.type === "QUARANTINED")).toBe(false);
+    expect(emittedExp.some((e) => e.type === "READY_NOTIFICATION")).toBe(false);
+    activeExp.stop();
+
     expect(getAllowedUpdateStatuses(hydrateStatus("ready"), 10_000)).toEqual([
       "backlog",
       "ready",

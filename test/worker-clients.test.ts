@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createApp } from "../src/api/routes";
 import type { ProjectCoordinatorDO } from "../src/do/ProjectCoordinatorDO";
+import { WorkItemRecordSchema } from "../src/domain/schemas";
 import type { AuthenticatedActor } from "../src/domain/types";
 import {
   ClaimReviewResponseSchema,
@@ -3287,6 +3288,226 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
         overflowStart
       );
       expect(overflowPush.reason).toBe("work_item_created");
+    } finally {
+      for (const s of sockets) {
+        await s.closeAndWait(1000, "test_cleanup");
+      }
+      await stub.listWorkerClients({ projectId: project.id });
+    }
+  });
+
+  it("acquires, renews, clears, and expires specifying leases via DO alarm", async () => {
+    const project = await seedProject({ key: "SPL" });
+    const humanActor = await seedActor({
+      id: "human-spec-lease",
+      displayName: "Human",
+      role: "human",
+      scopes: ["*"],
+    });
+    const pmActor = await seedActor({
+      id: "pm-spec-lease-1",
+      displayName: "PM Agent 1",
+      role: "triage_agent",
+      scopes: ["projects:read", "tasks:read", "tasks:write"],
+    });
+    const otherPmActor = await seedActor({
+      id: "pm-spec-lease-2",
+      displayName: "PM Agent 2",
+      role: "triage_agent",
+      scopes: ["projects:read", "tasks:read", "tasks:write"],
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+
+    const createBacklog = async (title: string, acceptanceCriteria: string[] = []) => {
+      return stub.registerWorkItem({
+        projectId: project.id,
+        projectKey: project.key,
+        type: "feature",
+        title,
+        specMarkdown: "Initial brief spec",
+        acceptanceCriteria,
+        status: "backlog",
+        priority: 2,
+        lane: "backend",
+        budget: { ...project.defaultBudget, maxAttempts: 1 },
+        trustBoundaryGlobs: [],
+        createdBy: humanActor.actor.id,
+      });
+    };
+
+    const itemToClear = await createBacklog("Spec item cleared on ready", ["Works"]);
+    const itemToExpire = await createBacklog("Spec item expires to backlog");
+
+    const sockets: TrackedSocket[] = [];
+    try {
+      const pmWs = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=pm-spec-lease-client&name=PMSpecLease&role=pm&lane=backend&runtime=claude`,
+        { Authorization: `Bearer ${pmActor.token}` },
+        sockets
+      );
+
+      await pmWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "worker_registered" }> =>
+          msg.kind === "worker_registered",
+        "pm worker_registered"
+      );
+
+      // 1. backlog -> specifying sets activeLeaseActorId and leaseExpiresAt
+      const enterRes = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${itemToClear.id}`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${pmActor.token}`,
+          },
+          body: JSON.stringify({
+            status: "specifying",
+            expectedStatus: "backlog",
+            leaseTtlSeconds: 60,
+          }),
+        }
+      );
+      expect(enterRes.status).toBe(200);
+      const entered = (
+        await parseJsonResponse(enterRes, z.object({ workItem: WorkItemRecordSchema }))
+      ).workItem;
+      expect(entered.status).toBe("specifying");
+      expect(entered.activeLeaseActorId).toBe(pmActor.actor.id);
+      expect(entered.leaseExpiresAt).not.toBeNull();
+      const initialExpiryMs = Date.parse(entered.leaseExpiresAt ?? "");
+      expect(Number.isFinite(initialExpiryMs)).toBe(true);
+
+      // 2. Renewing by a different actor fails with 409 CONFLICT
+      const conflictRenewRes = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${itemToClear.id}`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${otherPmActor.token}`,
+          },
+          body: JSON.stringify({
+            status: "specifying",
+            leaseTtlSeconds: 120,
+          }),
+        }
+      );
+      expect(conflictRenewRes.status).toBe(409);
+      const conflictErr = await parseJsonResponse(conflictRenewRes, ErrorEnvelopeSchema);
+      expect(conflictErr.error.code).toBe("CONFLICT");
+
+      // 3. Renewing by the owning actor extends leaseExpiresAt
+      const renewRes = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${itemToClear.id}`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${pmActor.token}`,
+          },
+          body: JSON.stringify({
+            status: "specifying",
+            leaseTtlSeconds: 600,
+          }),
+        }
+      );
+      expect(renewRes.status).toBe(200);
+      const renewed = (
+        await parseJsonResponse(renewRes, z.object({ workItem: WorkItemRecordSchema }))
+      ).workItem;
+      expect(renewed.status).toBe("specifying");
+      expect(renewed.activeLeaseActorId).toBe(pmActor.actor.id);
+      expect(Date.parse(renewed.leaseExpiresAt ?? "")).toBeGreaterThan(initialExpiryMs);
+
+      // 4. Transitioning specifying -> ready clears activeLeaseActorId and leaseExpiresAt
+      const readyRes = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${itemToClear.id}`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${pmActor.token}`,
+          },
+          body: JSON.stringify({
+            status: "ready",
+            expectedStatus: "specifying",
+          }),
+        }
+      );
+      expect(readyRes.status).toBe(200);
+      const readyItem = (
+        await parseJsonResponse(readyRes, z.object({ workItem: WorkItemRecordSchema }))
+      ).workItem;
+      expect(readyItem.status).toBe("ready");
+      expect(readyItem.activeLeaseActorId).toBeNull();
+      expect(readyItem.leaseExpiresAt).toBeNull();
+
+      // 5. Specifying lease expiration via DO alarm transitions back to backlog without incrementing attemptsUsed
+      const expireEnterRes = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${itemToExpire.id}`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${pmActor.token}`,
+          },
+          body: JSON.stringify({
+            status: "specifying",
+            expectedStatus: "backlog",
+            leaseTtlSeconds: 30,
+          }),
+        }
+      );
+      expect(expireEnterRes.status).toBe(200);
+
+      const pastMs = Date.now() - 10_000;
+      const pastIso = new Date(pastMs).toISOString();
+      await env.DB.prepare("UPDATE work_items SET lease_expires_at = ? WHERE id = ?")
+        .bind(pastIso, itemToExpire.id)
+        .run();
+
+      await runInDurableObject(stub, async (instance) => {
+        const doCtx = (instance as unknown as { ctx: DurableObjectState }).ctx;
+        doCtx.storage.sql.exec(
+          "UPDATE work_item_state SET lease_expires_at = ? WHERE work_item_id = ?",
+          pastMs,
+          itemToExpire.id
+        );
+      });
+
+      const alarmMsgStart = pmWs.messages.length;
+      await runInDurableObject(stub, async (instance) => {
+        await instance.alarm();
+      });
+
+      const expiredRow = await env.DB.prepare(
+        "SELECT status, attempts_used, active_lease_actor_id, lease_expires_at FROM work_items WHERE id = ?"
+      )
+        .bind(itemToExpire.id)
+        .first<{
+          status: string;
+          attempts_used: number;
+          active_lease_actor_id: string | null;
+          lease_expires_at: string | null;
+        }>();
+      expect(expiredRow).toEqual({
+        status: "backlog",
+        attempts_used: 0,
+        active_lease_actor_id: null,
+        lease_expires_at: null,
+      });
+
+      const expirePush = await pmWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "backlog_ready" }> =>
+          msg.kind === "backlog_ready" && msg.ticket.workItemId === itemToExpire.id,
+        "pm backlog_ready on specifying lease_expired",
+        3000,
+        alarmMsgStart
+      );
+      expect(expirePush.reason).toBe("lease_expired");
     } finally {
       for (const s of sockets) {
         await s.closeAndWait(1000, "test_cleanup");

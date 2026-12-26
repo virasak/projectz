@@ -330,13 +330,20 @@ export class ProjectzApiClient {
     return tickets;
   }
 
-  async claimBacklogTask(workItemId: string): Promise<ClaimBacklogTaskOutcome> {
+  async claimBacklogTask(
+    workItemId: string,
+    ttlSeconds?: number
+  ): Promise<ClaimBacklogTaskOutcome> {
     const response = await this.fetchImpl(
       `${this.baseUrl}/api/v1/work-items/${encodeURIComponent(workItemId)}`,
       {
         method: "PATCH",
         headers: this.buildHeaders(true),
-        body: JSON.stringify({ expectedStatus: "backlog", status: "specifying" }),
+        body: JSON.stringify({
+          expectedStatus: "backlog",
+          status: "specifying",
+          ...(ttlSeconds !== undefined ? { leaseTtlSeconds: ttlSeconds } : {}),
+        }),
       }
     );
 
@@ -355,6 +362,26 @@ export class ProjectzApiClient {
     }
 
     return { ok: true };
+  }
+
+  async renewBacklogLease(workItemId: string, ttlSeconds?: number): Promise<void> {
+    const response = await this.fetchImpl(
+      `${this.baseUrl}/api/v1/work-items/${encodeURIComponent(workItemId)}`,
+      {
+        method: "PATCH",
+        headers: this.buildHeaders(true),
+        body: JSON.stringify({
+          expectedStatus: "specifying",
+          status: "specifying",
+          leaseTtlSeconds: ttlSeconds ?? 900,
+        }),
+      }
+    );
+
+    if (!response.ok) {
+      const err = await readErrorDetails(response);
+      throw new ProjectzApiError(response.status, err.code, err.message);
+    }
   }
 
   async releaseBacklogTask(workItemId: string): Promise<boolean> {

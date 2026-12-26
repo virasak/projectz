@@ -328,7 +328,7 @@ export type WorkItemEmittedEvent =
   | {
       type: "LEASE_EXPIRED_EFFECT";
       fencingToken: number;
-      toStatus: "ready" | "quarantined";
+      toStatus: "ready" | "backlog" | "quarantined";
       attemptsUsed: number;
     };
 
@@ -380,6 +380,7 @@ export interface WorkItemHydrationData {
 
 export interface PersistedSnapshotOverrides {
   leaseExpiresAt: number | null;
+  activeLeaseActorId?: string | null;
   externalWait?: ExternalWaitInfo | null;
   lastBlockedReviewSha?: string | null;
 }
@@ -1064,6 +1065,15 @@ export const workItemMachine = createMachine({
             specifying: {
               tags: ["specifying"],
               meta: WORK_ITEM_STATUS_META.specifying,
+              exit: (_, enq) => {
+                enq.emit({ type: "RESCHEDULE_ALARM" });
+                return {
+                  context: {
+                    activeLeaseActorId: null,
+                    leaseExpiresAt: null,
+                  },
+                };
+              },
               on: {
                 DEPENDENCY_ADDED: {
                   meta: { targetStatuses: ["blocked"] },
@@ -1072,6 +1082,28 @@ export const workItemMachine = createMachine({
                       return;
                     }
                     return { target: "blocked" };
+                  },
+                },
+                LEASE_EXPIRED: {
+                  meta: { targetStatuses: ["backlog"] },
+                  to: ({ context, event }, enq) => {
+                    if (!isLeaseExpired(context, event.nowMs)) {
+                      return;
+                    }
+                    enq.emit({
+                      type: "LEASE_EXPIRED_EFFECT",
+                      fencingToken: context.activeFencingToken,
+                      toStatus: "backlog",
+                      attemptsUsed: context.attemptsUsed,
+                    });
+                    return {
+                      target: "backlog",
+                      context: {
+                        activeLeaseActorId: null,
+                        leaseExpiresAt: null,
+                        lastTransitionReason: "lease_expired",
+                      },
+                    };
                   },
                 },
                 WEBHOOK_TRANSITION: buildWebhookRoutes([
@@ -2061,6 +2093,10 @@ export function reconcilePersistedSnapshot(
   const reconciledContext: WorkItemMachineContext = {
     ...rawContext,
     leaseExpiresAt: overrides.leaseExpiresAt,
+    activeLeaseActorId:
+      overrides.activeLeaseActorId !== undefined
+        ? overrides.activeLeaseActorId
+        : rawContext.activeLeaseActorId,
     externalWait:
       overrides.externalWait !== undefined
         ? overrides.externalWait

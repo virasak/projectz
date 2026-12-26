@@ -798,6 +798,7 @@ export function createApp(): Hono<AppBindings> {
       isBrief: input.isBrief,
       status: input.status,
       expectedStatus: input.expectedStatus,
+      leaseTtlSeconds: input.leaseTtlSeconds,
     });
     return c.json({
       workItem,

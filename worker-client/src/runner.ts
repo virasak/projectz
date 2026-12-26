@@ -78,7 +78,8 @@ export interface WorkerApiClientLike {
     lane?: string,
     limit?: number
   ): Promise<WorkerBacklogTicket[]>;
-  claimBacklogTask?(workItemId: string): Promise<ClaimBacklogTaskOutcome>;
+  claimBacklogTask?(workItemId: string, ttlSeconds?: number): Promise<ClaimBacklogTaskOutcome>;
+  renewBacklogLease?(workItemId: string, ttlSeconds?: number): Promise<void>;
   releaseBacklogTask?(workItemId: string): Promise<boolean>;
   reportUsage?(workItemId: string, input: UsageReportInput): Promise<UsageReportResponse>;
 }
@@ -1006,7 +1007,7 @@ export class WorkerClientRunner {
         let outcome: ClaimBacklogTaskOutcome;
         this.inFlightBacklogClaims.add(ticket.workItemId);
         try {
-          outcome = await this.api.claimBacklogTask(ticket.workItemId);
+          outcome = await this.api.claimBacklogTask(ticket.workItemId, this.config.leaseTtlSeconds);
         } catch (error) {
           this.logger.error("worker_pm_claim_error", {
             clientId: this.config.clientId,
@@ -1167,6 +1168,39 @@ export class WorkerClientRunner {
   ): Promise<void> {
     let succeeded = false;
     try {
+      if (preClaimed && this.config.claimMode === "client" && this.api.renewBacklogLease) {
+        const renewBacklogLease = this.api.renewBacklogLease.bind(this.api);
+        const logFields = {
+          clientId: this.config.clientId,
+          runId: activeState.job.runId,
+          workItemId: ticket.workItemId,
+          itemKey: ticket.itemKey,
+        };
+        activeState.leaseRenewal = startLeaseRenewal({
+          renew: () => renewBacklogLease(ticket.workItemId, this.config.leaseTtlSeconds),
+          ttlSeconds: this.config.leaseTtlSeconds,
+          logger: this.logger,
+          failEvent: "pm_lease_renew_failed",
+          logFields,
+          onPermanentLoss: (error) => {
+            if (error.status === 409) {
+              // Item may have just transitioned out of specifying (e.g. to ready/blocked)
+              // right before this renewal tick; stop renewing without killing the agent.
+              return;
+            }
+            activeState.leaseLost = true;
+            this.logger.error("pm_lease_lost", {
+              ...logFields,
+              status: error.status,
+              code: error.code,
+              terminatingAgent: activeState.handle !== null,
+              error,
+            });
+            activeState.handle?.terminate("SIGTERM");
+          },
+        });
+      }
+
       const prompt = buildPmAgentPrompt({
         skill: this.config.skill,
         skillPath: this.config.skillPath,
@@ -1208,7 +1242,7 @@ export class WorkerClientRunner {
 
       const exit = await handle.completion;
       await this.reportUsageBestEffort(ticket.workItemId, ticket.itemKey, exit.usage, null);
-      succeeded = exit.exitCode === 0 && !exit.signal && !exit.error;
+      succeeded = !activeState.leaseLost && exit.exitCode === 0 && !exit.signal && !exit.error;
 
       const exitFields = {
         clientId: this.config.clientId,
@@ -1233,6 +1267,9 @@ export class WorkerClientRunner {
         error,
       });
     } finally {
+      activeState.leaseRenewal?.stop();
+      activeState.leaseRenewal = null;
+
       if (preClaimed && this.config.claimMode === "client") {
         const released = await this.releaseBacklogTaskBestEffort(ticket.workItemId);
         if (succeeded && released) {

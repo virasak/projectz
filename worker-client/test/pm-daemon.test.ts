@@ -12,6 +12,7 @@ import {
   buildPmAgentPrompt,
   formatUsage,
   ProjectzApiClient,
+  ProjectzApiError,
   parseWorkerCliArgs,
   runDeviceAuthSetup,
   selectRoleTokenFromProfile,
@@ -418,9 +419,10 @@ describe("ProjectzApiClient backlog methods", () => {
     );
   });
 
-  it("claims backlog task and returns conflict on 409", async () => {
+  it("claims backlog task with optional leaseTtlSeconds and returns conflict on 409", async () => {
     const fetchImpl = vi
       .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response("{}", { status: 200 }))
       .mockResolvedValueOnce(new Response("{}", { status: 200 }))
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ error: { code: "CONFLICT", message: "Status changed" } }), {
@@ -435,13 +437,73 @@ describe("ProjectzApiClient backlog methods", () => {
       fetchImpl,
     });
     expect(await client.claimBacklogTask("wi_1")).toEqual({ ok: true });
-    expect(await client.claimBacklogTask("wi_1")).toEqual({
+    expect(JSON.parse(String(fetchImpl.mock.calls[0]?.[1]?.body))).toEqual({
+      expectedStatus: "backlog",
+      status: "specifying",
+    });
+
+    expect(await client.claimBacklogTask("wi_1", 1200)).toEqual({ ok: true });
+    expect(JSON.parse(String(fetchImpl.mock.calls[1]?.[1]?.body))).toEqual({
+      expectedStatus: "backlog",
+      status: "specifying",
+      leaseTtlSeconds: 1200,
+    });
+
+    expect(await client.claimBacklogTask("wi_1", 600)).toEqual({
       ok: false,
       conflict: true,
       status: 409,
       code: "CONFLICT",
       message: "Status changed",
     });
+  });
+
+  it("renews backlog lease and throws ProjectzApiError on 409", async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response("{}", { status: 200 }))
+      .mockResolvedValueOnce(new Response("{}", { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { code: "CONFLICT", message: "Already ready" } }), {
+          status: 409,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+
+    const client = new ProjectzApiClient({
+      baseUrl: "https://pm.example.com",
+      token: "tok-t",
+      fetchImpl,
+    });
+    await client.renewBacklogLease("wi_1");
+    expect(fetchImpl).toHaveBeenNthCalledWith(
+      1,
+      "https://pm.example.com/api/v1/work-items/wi_1",
+      expect.objectContaining({
+        method: "PATCH",
+        body: JSON.stringify({
+          expectedStatus: "specifying",
+          status: "specifying",
+          leaseTtlSeconds: 900,
+        }),
+      })
+    );
+
+    await client.renewBacklogLease("wi_1", 1800);
+    expect(fetchImpl).toHaveBeenNthCalledWith(
+      2,
+      "https://pm.example.com/api/v1/work-items/wi_1",
+      expect.objectContaining({
+        method: "PATCH",
+        body: JSON.stringify({
+          expectedStatus: "specifying",
+          status: "specifying",
+          leaseTtlSeconds: 1800,
+        }),
+      })
+    );
+
+    await expect(client.renewBacklogLease("wi_1", 600)).rejects.toThrow(ProjectzApiError);
   });
 
   it("releases backlog task without throwing on 409 or network failure", async () => {
@@ -573,7 +635,7 @@ describe("WorkerClientRunner in pm role", () => {
 
     const summary = await runPromise;
     expect(summary).toEqual({ completedCount: 1, failedCount: 0 });
-    expect(api.claimBacklogTask).toHaveBeenCalledWith("wi_b1");
+    expect(api.claimBacklogTask).toHaveBeenCalledWith("wi_b1", 900);
     expect(api.releaseBacklogTask).toHaveBeenCalledWith("wi_b1");
     expect(prepareWorktree).not.toHaveBeenCalled();
     expect(spawnCalls).toHaveLength(1);
@@ -938,5 +1000,243 @@ describe("WorkerClientRunner in pm role", () => {
     expect(previewEvents).toHaveLength(2);
     expect(previewEvents[0]?.fields?.itemKey).toBe("PZ-302");
     expect(previewEvents[1]?.fields?.itemKey).toBe("PZ-301");
+  });
+
+  it("passes leaseTtlSeconds to claimBacklogTask, renews while running, and stops renewal on exit", async () => {
+    vi.useFakeTimers();
+    try {
+      const repoDir = await mkdtemp(path.join(os.tmpdir(), "pz-pm-renew-"));
+      tempDirs.push(repoDir);
+      const { logger } = createSilentLogger();
+      const renewBacklogLease = vi.fn(async () => {});
+      const api = createFakeApi({
+        renewBacklogLease,
+        releaseBacklogTask: vi.fn(async () => false),
+      });
+      let resolveExit: (exit: SpawnedAgentExit) => void = () => {};
+      let socket: FakeWebSocket | null = null;
+
+      const runner = new WorkerClientRunner(
+        makePmConfig(repoDir, { once: true, leaseTtlSeconds: 60 }),
+        {
+          api,
+          wsFactory: () => {
+            socket = new FakeWebSocket();
+            return socket;
+          },
+          logger,
+          spawner: {
+            spawnAgent: (opts): SpawnedAgentHandle => ({
+              runId: opts.runId,
+              pid: 2001,
+              workItemId: opts.ticket.workItemId,
+              itemKey: opts.ticket.itemKey,
+              branch: opts.branch,
+              completion: new Promise<SpawnedAgentExit>((resolve) => {
+                resolveExit = resolve;
+              }),
+              terminate: () => {},
+            }),
+          },
+        }
+      );
+
+      const runPromise = runner.start();
+      await flushMicrotasks();
+      const activeSocket = socket as unknown as FakeWebSocket;
+      activeSocket.emitOpen();
+      activeSocket.emitServerMessage({
+        kind: "worker_registered",
+        projectId: "proj_1",
+        clientId: "pm-test",
+        actorId: "triage-1",
+        serverTime: new Date().toISOString(),
+        heartbeatIntervalMs: 30_000,
+        heartbeatTimeoutMs: 90_000,
+        role: "pm",
+        reviewFocus: null,
+        readyTickets: [],
+        reviewTickets: [],
+        backlogTickets: [makeBacklogTicket()],
+      });
+      await flushMicrotasks(10);
+
+      expect(api.claimBacklogTask).toHaveBeenCalledWith("wi_b1", 60);
+      expect(renewBacklogLease).not.toHaveBeenCalled();
+
+      // Interval for ttlSeconds=60 is floor(60_000 / 3) = 20_000ms.
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(renewBacklogLease).toHaveBeenCalledTimes(1);
+      expect(renewBacklogLease).toHaveBeenCalledWith("wi_b1", 60);
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(renewBacklogLease).toHaveBeenCalledTimes(2);
+
+      resolveExit({ exitCode: 0, signal: null });
+      const summary = await runPromise;
+      expect(summary).toEqual({ completedCount: 1, failedCount: 0 });
+
+      // Renewal must be stopped after job finishes.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(renewBacklogLease).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops renewing on 409 without terminating the PM agent", async () => {
+    vi.useFakeTimers();
+    try {
+      const repoDir = await mkdtemp(path.join(os.tmpdir(), "pz-pm-renew-409-"));
+      tempDirs.push(repoDir);
+      const { logger, entries } = createSilentLogger();
+      const renewBacklogLease = vi.fn(async () => {
+        throw new ProjectzApiError(409, "CONFLICT", "Item moved to ready");
+      });
+      const api = createFakeApi({
+        renewBacklogLease,
+        releaseBacklogTask: vi.fn(async () => false),
+      });
+      const terminate = vi.fn();
+      let resolveExit: (exit: SpawnedAgentExit) => void = () => {};
+      let socket: FakeWebSocket | null = null;
+
+      const runner = new WorkerClientRunner(
+        makePmConfig(repoDir, { once: true, leaseTtlSeconds: 60 }),
+        {
+          api,
+          wsFactory: () => {
+            socket = new FakeWebSocket();
+            return socket;
+          },
+          logger,
+          spawner: {
+            spawnAgent: (opts): SpawnedAgentHandle => ({
+              runId: opts.runId,
+              pid: 2002,
+              workItemId: opts.ticket.workItemId,
+              itemKey: opts.ticket.itemKey,
+              branch: opts.branch,
+              completion: new Promise<SpawnedAgentExit>((resolve) => {
+                resolveExit = resolve;
+              }),
+              terminate,
+            }),
+          },
+        }
+      );
+
+      const runPromise = runner.start();
+      await flushMicrotasks();
+      const activeSocket = socket as unknown as FakeWebSocket;
+      activeSocket.emitOpen();
+      activeSocket.emitServerMessage({
+        kind: "worker_registered",
+        projectId: "proj_1",
+        clientId: "pm-test",
+        actorId: "triage-1",
+        serverTime: new Date().toISOString(),
+        heartbeatIntervalMs: 30_000,
+        heartbeatTimeoutMs: 90_000,
+        role: "pm",
+        reviewFocus: null,
+        readyTickets: [],
+        reviewTickets: [],
+        backlogTickets: [makeBacklogTicket()],
+      });
+      await flushMicrotasks(10);
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(renewBacklogLease).toHaveBeenCalledTimes(1);
+      expect(terminate).not.toHaveBeenCalled();
+      expect(
+        entries.some((e) => e.level === "warn" && e.event === "pm_lease_renew_failed")
+      ).toBe(true);
+
+      // No further renewal attempts after 409.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(renewBacklogLease).toHaveBeenCalledTimes(1);
+
+      resolveExit({ exitCode: 0, signal: null });
+      const summary = await runPromise;
+      expect(summary).toEqual({ completedCount: 1, failedCount: 0 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("terminates PM agent and marks job failed on 401/403/404 lease loss", async () => {
+    vi.useFakeTimers();
+    try {
+      const repoDir = await mkdtemp(path.join(os.tmpdir(), "pz-pm-renew-401-"));
+      tempDirs.push(repoDir);
+      const { logger, entries } = createSilentLogger();
+      const renewBacklogLease = vi.fn(async () => {
+        throw new ProjectzApiError(401, "UNAUTHORIZED", "Token revoked");
+      });
+      const api = createFakeApi({
+        renewBacklogLease,
+        releaseBacklogTask: vi.fn(async () => false),
+      });
+      let resolveExit: (exit: SpawnedAgentExit) => void = () => {};
+      const terminate = vi.fn(() => {
+        resolveExit({ exitCode: 0, signal: null });
+      });
+      let socket: FakeWebSocket | null = null;
+
+      const runner = new WorkerClientRunner(
+        makePmConfig(repoDir, { once: true, leaseTtlSeconds: 60 }),
+        {
+          api,
+          wsFactory: () => {
+            socket = new FakeWebSocket();
+            return socket;
+          },
+          logger,
+          spawner: {
+            spawnAgent: (opts): SpawnedAgentHandle => ({
+              runId: opts.runId,
+              pid: 2003,
+              workItemId: opts.ticket.workItemId,
+              itemKey: opts.ticket.itemKey,
+              branch: opts.branch,
+              completion: new Promise<SpawnedAgentExit>((resolve) => {
+                resolveExit = resolve;
+              }),
+              terminate,
+            }),
+          },
+        }
+      );
+
+      const runPromise = runner.start();
+      await flushMicrotasks();
+      const activeSocket = socket as unknown as FakeWebSocket;
+      activeSocket.emitOpen();
+      activeSocket.emitServerMessage({
+        kind: "worker_registered",
+        projectId: "proj_1",
+        clientId: "pm-test",
+        actorId: "triage-1",
+        serverTime: new Date().toISOString(),
+        heartbeatIntervalMs: 30_000,
+        heartbeatTimeoutMs: 90_000,
+        role: "pm",
+        reviewFocus: null,
+        readyTickets: [],
+        reviewTickets: [],
+        backlogTickets: [makeBacklogTicket()],
+      });
+      await flushMicrotasks(10);
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      const summary = await runPromise;
+
+      expect(terminate).toHaveBeenCalledWith("SIGTERM");
+      expect(entries.some((e) => e.level === "error" && e.event === "pm_lease_lost")).toBe(true);
+      expect(summary).toEqual({ completedCount: 0, failedCount: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

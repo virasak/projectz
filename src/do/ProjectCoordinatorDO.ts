@@ -106,6 +106,7 @@ import {
 } from "../services/work-items";
 
 const ALARM_COALESCE_WINDOW_MS = 5_000;
+const DEFAULT_SPECIFYING_LEASE_TTL_SECONDS = 900;
 const WORKER_LOG_PRUNE_EVERY = 50;
 const RETENTION_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 const DISCONNECTED_WORKER_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -474,6 +475,7 @@ export interface UpdateWorkItemInput {
   isBrief?: boolean;
   status?: WorkItemStatus;
   expectedStatus?: WorkItemStatus;
+  leaseTtlSeconds?: number;
 }
 
 export interface PauseForExternalInput {
@@ -1172,6 +1174,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       row.snapshot_json && row.snapshot_json.length > 0
         ? reconcilePersistedSnapshot(row.snapshot_json, {
             leaseExpiresAt: row.lease_expires_at,
+            activeLeaseActorId: row.active_lease_actor_id,
             externalWait,
             lastBlockedReviewSha: row.last_blocked_review_sha ?? null,
           })
@@ -1507,7 +1510,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     const run = this.alarmQueue.then(async () => {
       const leaseRow = this.ctx.storage.sql
         .exec(
-          "SELECT MIN(lease_expires_at) AS next_expiry FROM work_item_state WHERE lease_expires_at IS NOT NULL AND status IN ('leased', 'in_progress')"
+          "SELECT MIN(lease_expires_at) AS next_expiry FROM work_item_state WHERE lease_expires_at IS NOT NULL AND status IN ('leased', 'in_progress', 'specifying')"
         )
         .one();
       const parsedLease = MinExpiryRowSchema.parse(leaseRow);
@@ -3737,6 +3740,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         input.isBrief !== undefined ? (input.isBrief ? 1 : 0) : (row.is_brief ?? 0);
       let nextStatus = row.status;
       let shouldRescheduleAlarm = false;
+      let specifyingLeaseUpdated = false;
       let supersedeReason: string | null = null;
       let unlockedWorkItemIds: string[] = [];
 
@@ -3757,6 +3761,26 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         });
         nextStatus = getWorkItemStatus(nextSnap);
         shouldRescheduleAlarm = emitted.some((e) => e.type === "RESCHEDULE_ALARM");
+        if (nextStatus === "specifying") {
+          const ttlSeconds = input.leaseTtlSeconds ?? DEFAULT_SPECIFYING_LEASE_TTL_SECONDS;
+          const expiresAtMs = nowMs + ttlSeconds * 1000;
+          this.ctx.storage.sql.exec(
+            `UPDATE work_item_state
+             SET active_lease_actor_id = ?,
+                 lease_expires_at = ?,
+                 updated_at = ?
+             WHERE work_item_id = ?`,
+            input.actorId,
+            expiresAtMs,
+            nowIso,
+            input.workItemId
+          );
+          shouldRescheduleAlarm = true;
+          specifyingLeaseUpdated = true;
+        } else if (row.status === "specifying") {
+          shouldRescheduleAlarm = true;
+          specifyingLeaseUpdated = true;
+        }
         const supersedeEvent = emitted.find(
           (e): e is Extract<WorkItemEmittedEvent, { type: "SUPERSEDE_PENDING_GATES" }> =>
             e.type === "SUPERSEDE_PENDING_GATES"
@@ -3773,6 +3797,37 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         if (nextStatus === "done" && row.status !== "done") {
           unlockedWorkItemIds = this.unlockEligibleDependentsSync(input.workItemId, nowIso);
         }
+      } else if (
+        row.status === "specifying" &&
+        input.status === "specifying" &&
+        input.leaseTtlSeconds !== undefined
+      ) {
+        if (row.active_lease_actor_id && row.active_lease_actor_id !== input.actorId) {
+          throw new DomainError(
+            "CONFLICT",
+            `Work item '${row.item_key}' specifying lease is held by '${row.active_lease_actor_id}'`
+          );
+        }
+        const expiresAtMs = nowMs + input.leaseTtlSeconds * 1000;
+        this.ctx.storage.sql.exec(
+          `UPDATE work_item_state
+           SET priority = ?,
+               lane = ?,
+               is_brief = ?,
+               active_lease_actor_id = ?,
+               lease_expires_at = ?,
+               updated_at = ?
+           WHERE work_item_id = ?`,
+          nextPriority,
+          nextLane,
+          nextIsBrief,
+          input.actorId,
+          expiresAtMs,
+          nowIso,
+          input.workItemId
+        );
+        shouldRescheduleAlarm = true;
+        specifyingLeaseUpdated = true;
       } else {
         this.ctx.storage.sql.exec(
           `UPDATE work_item_state
@@ -3799,6 +3854,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         nextLane,
         nextIsBrief,
         shouldRescheduleAlarm,
+        specifyingLeaseUpdated,
         supersedeReason,
         unlockedWorkItemIds,
         doRow,
@@ -3835,6 +3891,16 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     if (input.labels !== undefined) {
       sets.push("labels_json = ?");
       params.push(JSON.stringify(input.labels));
+    }
+    if (txResult.specifyingLeaseUpdated) {
+      sets.push("active_lease_actor_id = ?");
+      params.push(txResult.doRow.active_lease_actor_id);
+      sets.push("lease_expires_at = ?");
+      params.push(
+        txResult.doRow.lease_expires_at !== null
+          ? new Date(txResult.doRow.lease_expires_at).toISOString()
+          : null
+      );
     }
     params.push(input.workItemId);
 
@@ -6449,7 +6515,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     const expiredUpdates = this.ctx.storage.transactionSync(() => {
       const rows = this.ctx.storage.sql
         .exec(
-          "SELECT * FROM work_item_state WHERE lease_expires_at IS NOT NULL AND lease_expires_at <= ? AND status IN ('leased', 'in_progress')",
+          "SELECT * FROM work_item_state WHERE lease_expires_at IS NOT NULL AND lease_expires_at <= ? AND status IN ('leased', 'in_progress', 'specifying')",
           nowMs
         )
         .toArray();
@@ -6523,7 +6589,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
             reason: `Lease expired and attempts_used (${item.nextAttempts}) reached max_attempts`,
             timestamp: nowIso,
           });
-        } else {
+        } else if (item.nextStatus === "ready") {
           this.scheduleReadyWebhook({
             event: "work_item_ready",
             projectId: item.projectId,
@@ -6535,15 +6601,23 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       }
 
       const readyByProject = new Map<string, string[]>();
+      const backlogByProject = new Map<string, string[]>();
       for (const item of expiredUpdates) {
         if (item.nextStatus === "ready") {
           const list = readyByProject.get(item.projectId) ?? [];
           list.push(item.workItemId);
           readyByProject.set(item.projectId, list);
+        } else if (item.nextStatus === "backlog") {
+          const list = backlogByProject.get(item.projectId) ?? [];
+          list.push(item.workItemId);
+          backlogByProject.set(item.projectId, list);
         }
       }
       for (const [projectId, workItemIds] of readyByProject.entries()) {
         await this.notifyWorkersReady(projectId, workItemIds, "lease_expired");
+      }
+      for (const [projectId, workItemIds] of backlogByProject.entries()) {
+        await this.notifyPmWorkersBacklog(projectId, workItemIds, "lease_expired");
       }
     }
 
