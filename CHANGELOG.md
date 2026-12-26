@@ -1,12 +1,26 @@
 # Changelog
 
-All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-worker`, `projectz-reviewer`, `projectz-onboard`, and portable skills).
+All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-worker`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and portable skills).
 
-## Unreleased
+## v0.4.0 (2026-12-26)
+
+Minor release adding the autonomous `projectz-pm` backlog worker daemon, a GitHub Pages documentation site, release-tag-gated production deploys, and `verify-projectz` feature-map updates (481/481 tests across 35 suites, 9 D1 migrations, 73 REST routes, 24 MCP tools).
 
 ### Added
 
-- **GitHub Pages docs site (`#90`).** Adds a landing page at `docs/index.html` and `.github/workflows/pages.yml`, which publishes the landing page, the visual manual, and the feature walkthrough to https://virasak.github.io/projectz/ on `docs/**` changes to `main`.
+- **Autonomous `projectz-pm` backlog worker daemon (`#94`).** Adds `worker-client/dist/pm-cli.js` (`projectz-pm` / `npm run pm -- ...`) with `backlog_ready` and `backlog_snapshot` WebSocket events, `GET /api/v1/projects/:projectId/backlog-tasks` (73 REST routes total), atomic `expectedStatus` CAS transitions, `specifying` lease TTL/renewal/DO alarm expiry, `POST /api/v1/work-items/:id/usage` support for `triage_agent`, `migrations/0009_pm_worker_role.sql` (9 migrations, 19 D1 tables), `DeviceApprovalView` `pm` -> `triage_agent` mapping, and `PROJECTZ_TRIAGE_TOKEN` preservation when running `codex`.
+- **GitHub Pages docs site (`#90`, `#91`).** Adds a landing page at `docs/index.html` and `.github/workflows/pages.yml`, which publishes the landing page, the visual manual, and the feature walkthrough to https://virasak.github.io/projectz/ on `docs/**` changes to `main`.
+
+### Changed
+
+- **Release-only production deploys (`#92`).** Updates CI so production deployments run only on `v*` release tags instead of every push to `main`.
+- **`verify-projectz` documentation sync (`#93`).** Fixes feature-map drift and adds Get Started and device approval coverage.
+
+### Upgrade notes
+
+- Apply D1 migration `0009_pm_worker_role.sql` (automated by `.github/workflows/ci.yml` on `v*` release tags).
+- Production deployments now trigger only on `v*` release tags (`#92`).
+- Upgrade `projectz-worker`, `projectz-reviewer`, and `projectz-pm` together with the Worker.
 
 ## v0.3.0 (2026-12-26)
 
