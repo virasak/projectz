@@ -187,6 +187,7 @@ resolve_latest_version() {
   local resp_file="${TMP_DIR}/release-latest.json"
 
   if ! curl -fsSL \
+    --connect-timeout 15 --max-time 60 \
     -H "Accept: application/vnd.github+json" \
     -H "User-Agent: projectz-installer" \
     "$api_url" -o "$resp_file" </dev/null; then
@@ -475,11 +476,11 @@ main() {
   local sums_tmp="${TMP_DIR}/SHA256SUMS.txt"
 
   echo "Downloading projectz CLI ${version}..."
-  if ! curl -fsSL "$tarball_url" -o "$tarball_tmp" </dev/null; then
+  if ! curl -fsSL --connect-timeout 15 --max-time 300 "$tarball_url" -o "$tarball_tmp" </dev/null; then
     echo "Error: failed to download ${tarball_url}" >&2
     exit 1
   fi
-  if ! curl -fsSL "$sums_url" -o "$sums_tmp" </dev/null; then
+  if ! curl -fsSL --connect-timeout 15 --max-time 60 "$sums_url" -o "$sums_tmp" </dev/null; then
     echo "Error: failed to download ${sums_url}" >&2
     exit 1
   fi
@@ -532,7 +533,7 @@ main() {
   if [[ "$harness" != "none" ]]; then
     "${norm_install}/skills/projectz-onboard/onboard-helper.sh" link-skills \
       --harness "$harness" \
-      --skills-src "${norm_install}/skills" >/dev/null
+      --skills-src "${norm_install}/skills"
     skills_status="linked (${harness})"
   fi
 

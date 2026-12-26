@@ -2,6 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import {
+  chmod,
   lstat,
   mkdir,
   mkdtemp,
@@ -1010,4 +1011,80 @@ describe("projectz CLI packaging and GitHub Release installer", () => {
       },
     ]);
   }, 60_000);
+
+  it("passes explicit curl timeouts on all downloads and surfaces link-skills output", async () => {
+    const sandbox = await mkdtemp(path.join(os.tmpdir(), "projectz-install-timeouts-"));
+    cleanupDirs.push(sandbox);
+
+    const fakeHome = path.join(sandbox, "home");
+    const fakeBin = path.join(sandbox, "fake-bin");
+    const binDir = path.join(sandbox, "bin");
+    const installDir = path.join(sandbox, "share/projectz");
+    const curlLogPath = path.join(sandbox, "curl-calls.log");
+    await mkdir(fakeHome, { recursive: true });
+    await mkdir(fakeBin, { recursive: true });
+
+    const tarballName = "projectz-cli-v0.1.0-test.1.tar.gz";
+    const fakeCurlPath = path.join(fakeBin, "curl");
+    await writeFile(
+      fakeCurlPath,
+      `${[
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        'printf "%s\\n" "$*" >> "$FAKE_CURL_LOG"',
+        'out_file=""',
+        'url=""',
+        "while [[ $# -gt 0 ]]; do",
+        '  case "$1" in',
+        '    -o) out_file="$2"; shift 2 ;;',
+        "    -H) shift 2 ;;",
+        '    http://*|https://*) url="$1"; shift ;;',
+        "    *) shift ;;",
+        "  esac",
+        "done",
+        'case "$url" in',
+        '  */releases/latest) printf \'{"tag_name":"v0.1.0-test.1"}\\n\' > "$out_file" ;;',
+        `  */${tarballName}) cp "$FAKE_TARBALL_SRC" "$out_file" ;;`,
+        '  */SHA256SUMS.txt) cp "$FAKE_SUMS_SRC" "$out_file" ;;',
+        '  *) echo "Unexpected fake curl URL: $url" >&2; exit 1 ;;',
+        "esac",
+      ].join("\n")}\n`,
+      "utf8"
+    );
+    await chmod(fakeCurlPath, 0o755);
+
+    const res = await execFileAsync(
+      "bash",
+      [INSTALL_SCRIPT, "--bin-dir", binDir, "--install-dir", installDir, "--harness", "antigravity"],
+      {
+        cwd: sandbox,
+        env: {
+          ...process.env,
+          HOME: fakeHome,
+          PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+          FAKE_CURL_LOG: curlLogPath,
+          FAKE_TARBALL_SRC: path.join(releaseV1Dir, tarballName),
+          FAKE_SUMS_SRC: path.join(releaseV1Dir, "SHA256SUMS.txt"),
+        },
+      }
+    );
+
+    const curlCalls = (await readFile(curlLogPath, "utf8"))
+      .trim()
+      .split("\n")
+      .filter((line) => line.length > 0);
+    expect(curlCalls).toHaveLength(3);
+
+    const latestCall = curlCalls.find((line) => line.includes("/releases/latest"));
+    const tarballCall = curlCalls.find((line) => line.includes(tarballName));
+    const sumsCall = curlCalls.find((line) => line.includes("SHA256SUMS.txt"));
+
+    expect(latestCall).toContain("--connect-timeout 15 --max-time 60");
+    expect(tarballCall).toContain("--connect-timeout 15 --max-time 300");
+    expect(sumsCall).toContain("--connect-timeout 15 --max-time 60");
+
+    expect(res.stdout).toContain("harness=antigravity skill=projectz-worker");
+    expect(res.stdout).toContain("status=created");
+    expect(res.stdout).toContain("skills:      linked (antigravity)");
+  });
 });
