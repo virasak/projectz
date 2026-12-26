@@ -4782,4 +4782,38 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
     expect(findings[1]?.verdict).toBe("approved");
     expect(findings[2]?.verdict).toBe("comment");
   });
+
+  it("acks invalid VCS queue messages without retrying and logs vcs_queue_invalid_message", async () => {
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const batch = createMessageBatch("github-events-q", [
+      {
+        id: "msg-invalid-1",
+        timestamp: new Date(),
+        attempts: 1,
+        body: { kind: "unknown_event", projectId: 123 },
+      },
+    ]);
+    const ctx = createExecutionContext();
+
+    try {
+      await worker.queue(batch, env);
+      const result = await getQueueResult(batch, ctx);
+      expect(result.explicitAcks).toEqual(["msg-invalid-1"]);
+      expect(result.retryMessages).toEqual([]);
+      expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
+      const loggedRaw = consoleErrorSpy.mock.calls[0]?.[0];
+      expect(typeof loggedRaw).toBe("string");
+      const logged = z
+        .object({
+          level: z.literal("error"),
+          event: z.literal("vcs_queue_invalid_message"),
+          messageId: z.literal("msg-invalid-1"),
+          issues: z.array(z.unknown()).min(1),
+        })
+        .parse(JSON.parse(String(loggedRaw)));
+      expect(logged.event).toBe("vcs_queue_invalid_message");
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
 });

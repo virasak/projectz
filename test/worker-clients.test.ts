@@ -2753,6 +2753,12 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
       ).status
     ).toBe(201);
     await assertReviewLeaseCount(stub, item3.id, 1);
+    await runInDurableObject(stub, async (_instance, state) => {
+      const remaining = state.storage.sql
+        .exec("SELECT lease_id FROM review_leases WHERE work_item_id = ?", item3.id)
+        .toArray();
+      expect(remaining).toEqual([{ lease_id: r3SecLease.leaseId }]);
+    });
     expect(
       (
         await postJson(`/api/v1/work-items/${item3.id}/renew-review`, reviewerA.token, {
@@ -2760,13 +2766,22 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
         })
       ).status
     ).toBe(409);
+    const staleSecRenewRes = await postJson(
+      `/api/v1/work-items/${item3.id}/renew-review`,
+      reviewerB.token,
+      {
+        leaseId: r3SecLease.leaseId,
+      }
+    );
+    expect(staleSecRenewRes.status).toBe(409);
     expect(
       (
-        await postJson(`/api/v1/work-items/${item3.id}/renew-review`, reviewerB.token, {
-          leaseId: r3SecLease.leaseId,
-        })
-      ).status
-    ).toBe(200);
+        await parseJsonResponse(
+          staleSecRenewRes,
+          z.object({ error: z.object({ code: z.string() }) })
+        )
+      ).error.code
+    ).toBe("INVALID_TRANSITION");
   });
 
   it("skips setAlarm on active ping/heartbeat while preserving heartbeat timeout and re-arming disconnected workers", async () => {

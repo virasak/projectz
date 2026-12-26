@@ -937,4 +937,81 @@ describe("Remote MCP server (/mcp)", () => {
     expect(rows.results).toHaveLength(4);
     expect(rows.results.some((r) => r.subject === "MCP spoof attempt")).toBe(false);
   });
+
+  it("enforces Origin allowlist on /mcp using request hostname and valid APP_BASE_URL", async () => {
+    const actor = await seedActor({
+      id: "mcp-origin-actor",
+      displayName: "Origin Actor",
+      role: "builder_agent",
+      scopes: ["tasks:read"],
+    });
+    const app = createApp();
+    const mcpBody = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/list",
+      params: {},
+    });
+
+    const postMcp = async (
+      url: string,
+      origin: string | undefined,
+      appBaseUrl: string | undefined
+    ): Promise<Response> => {
+      const headers = new Headers({
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        Authorization: `Bearer ${actor.token}`,
+      });
+      if (origin !== undefined) {
+        headers.set("Origin", origin);
+      }
+      const ctx = createExecutionContext();
+      const res = await app.fetch(
+        new Request(url, { method: "POST", headers, body: mcpBody }),
+        { ...env, APP_BASE_URL: appBaseUrl },
+        ctx
+      );
+      await waitOnExecutionContext(ctx);
+      return res;
+    };
+
+    expect((await postMcp("https://example.com/mcp", undefined, undefined)).status).toBe(200);
+    expect(
+      (await postMcp("https://example.com/mcp", "https://example.com", undefined)).status
+    ).toBe(200);
+    expect(
+      (
+        await postMcp(
+          "https://api.internal.example/mcp",
+          "https://app.projectz.test",
+          "https://app.projectz.test"
+        )
+      ).status
+    ).toBe(200);
+    expect(
+      (
+        await postMcp(
+          "https://example.com/mcp",
+          "https://evil.example.com",
+          "https://app.projectz.test"
+        )
+      ).status
+    ).toBe(403);
+    expect(
+      (await postMcp("https://example.com/mcp", "null", "https://app.projectz.test")).status
+    ).toBe(403);
+
+    for (const badBaseUrl of ["not-a-url", "javascript://evil.example.com", "ftp://files.example.com"]) {
+      expect(
+        (await postMcp("https://example.com/mcp", "https://example.com", badBaseUrl)).status
+      ).toBe(200);
+      expect(
+        (await postMcp("https://example.com/mcp", "https://evil.example.com", badBaseUrl)).status
+      ).toBe(403);
+      expect(
+        (await postMcp("https://example.com/mcp", "https://files.example.com", badBaseUrl)).status
+      ).toBe(403);
+    }
+  });
 });
