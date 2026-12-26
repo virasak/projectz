@@ -832,6 +832,38 @@ describe("projectz CLI packaging and GitHub Release installer", () => {
       { cwd: emptyRepo }
     );
     expect(repoCliVersion.stdout.trim()).toBe(`v${pkg.version}`);
+
+    const isolatedEnv = {
+      PATH: process.env.PATH ?? "",
+      HOME: fakeHome,
+      PROJECTZ_CONFIG_DIR: path.join(fakeHome, ".config/projectz"),
+    };
+    for (const flag of ["--no-qr", "--connect"]) {
+      const setupBoolVersion = await execFileAsync(
+        process.execPath,
+        [path.join(REPO_ROOT, "worker-client/dist/cli.js"), "setup", flag, "--version"],
+        { cwd: emptyRepo, env: isolatedEnv }
+      );
+      expect(setupBoolVersion.stdout.trim()).toBe(`v${pkg.version}`);
+    }
+
+    let setupValueFlagError: unknown;
+    try {
+      await execFileAsync(
+        process.execPath,
+        [path.join(REPO_ROOT, "worker-client/dist/cli.js"), "setup", "--name", "--version"],
+        { cwd: emptyRepo, env: isolatedEnv }
+      );
+    } catch (error) {
+      setupValueFlagError = error;
+    }
+    expect(setupValueFlagError).toBeDefined();
+    const errWithOutput = setupValueFlagError as {
+      code?: number | string;
+      stdout?: string;
+    };
+    expect(errWithOutput.code).not.toBe(0);
+    expect((errWithOutput.stdout ?? "").trim()).not.toBe(`v${pkg.version}`);
   });
 
   it("runs installed projectz-onboard, projectz-worker, and projectz-reviewer with zero config args from a nested repo subdir", async () => {

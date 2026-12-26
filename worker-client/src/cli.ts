@@ -3,7 +3,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { ProjectzApiError } from "./api-client";
-import { parseWorkerCliArgs, parseWorkerSetupArgs, WorkerClientConfigSchema } from "./config";
+import {
+  isVersionRequest,
+  parseWorkerCliArgs,
+  parseWorkerSetupArgs,
+  resolveSetupConnectConfig,
+} from "./config";
 import { runDeviceAuthSetup } from "./device-auth";
 import { createConsoleWorkerLogger } from "./logger";
 import { WorkerClientRunner } from "./runner";
@@ -53,31 +58,6 @@ export function resolveCliVersion(entryPath: string = fileURLToPath(import.meta.
   }
 
   return "unknown";
-}
-
-function isVersionRequest(argv: readonly string[]): boolean {
-  for (let i = 0; i < argv.length; i += 1) {
-    const token = argv[i];
-    if (token === undefined) {
-      continue;
-    }
-    if (token === "-h" || token === "--help") {
-      return false;
-    }
-    if (token === "-v" || token === "--version") {
-      return true;
-    }
-    if (
-      token.startsWith("--") &&
-      !token.includes("=") &&
-      token !== "--once" &&
-      token !== "--dry-run" &&
-      token !== "--advisory"
-    ) {
-      i += 1;
-    }
-  }
-  return false;
 }
 
 export async function runWorkerSetupCli(argv: readonly string[]): Promise<number> {
@@ -150,19 +130,16 @@ export async function runWorkerSetupCli(argv: readonly string[]): Promise<number
     return 1;
   }
 
-  const runnerConfig = WorkerClientConfigSchema.parse({
-    url: result.serverUrl,
-    project: targetProject,
-    token: result.tokenData.token,
-    name: config.name,
-    hostname: config.hostname,
-    lane: config.lane,
-    role: config.role,
-    reviewFocus: config.reviewFocus,
-    isAdvisory: config.isAdvisory,
-    runtime: config.runtime,
-    repoDir: config.repoDir,
-  });
+  const runnerConfig = resolveSetupConnectConfig(
+    {
+      setupConfig: config,
+      serverUrl: result.serverUrl,
+      project: targetProject,
+      token: result.tokenData.token,
+      slug: result.slug,
+    },
+    process.env
+  );
 
   const logger = createConsoleWorkerLogger();
   const runner = new WorkerClientRunner(runnerConfig, { logger });

@@ -325,6 +325,153 @@ function parseBooleanFlag(raw: string, flagName: string): boolean {
   throw new Error(`Invalid boolean for ${flagName}: '${raw}'`);
 }
 
+const BOOLEAN_FLAGS = new Set([
+  "--once",
+  "--dry-run",
+  "--advisory",
+  "--no-qr",
+  "--no-wait",
+  "--new-key",
+  "--resume",
+  "--connect",
+]);
+
+export function isVersionRequest(argv: readonly string[]): boolean {
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (token === undefined) {
+      continue;
+    }
+    if (token === "-h" || token === "--help") {
+      return false;
+    }
+    if (token === "-v" || token === "--version") {
+      return true;
+    }
+    if (token.startsWith("--") && !token.includes("=") && !BOOLEAN_FLAGS.has(token)) {
+      i += 1;
+    }
+  }
+  return false;
+}
+
+export function resolveWorkerClientConfig(
+  cli: ResolveProjectzConfigCliOverrides = {},
+  env?: Record<string, string | undefined>,
+  options?: ParseWorkerCliOptions
+): WorkerClientConfig {
+  const activeEnv = env ?? process.env;
+  const cwd = path.resolve(options?.cwd ?? process.cwd());
+  const useHostHomeFallback = env === undefined || env === process.env;
+
+  const resolved = resolveProjectzConfig({
+    cli: {
+      ...cli,
+      configDir: cli.configDir ?? options?.configDir,
+    },
+    env: activeEnv,
+    cwd,
+    useHostHomeFallback,
+  });
+
+  const raw: Record<string, unknown> = {
+    url: cli.url !== undefined && cli.url.trim() === "" ? cli.url : resolved.url,
+    project:
+      cli.project !== undefined && cli.project.trim() === "" ? cli.project : resolved.project,
+    token: resolved.token,
+    devActorId: resolved.devActorId,
+    clientId: resolved.clientId,
+    name: resolved.name,
+    hostname: resolved.hostname,
+    lane: resolved.lane,
+    role: resolved.role,
+    reviewFocus: resolved.reviewFocus,
+    isAdvisory: resolved.isAdvisory,
+    baseBranch: resolved.baseBranch,
+    runtime: resolved.runtime,
+    agentBin: resolved.agentBin,
+    agentArgs: resolved.agentArgs,
+    customCmd: resolved.customCmd,
+    model: resolved.model,
+    effort: resolved.effort,
+    skill: resolved.skill,
+    skillPath:
+      cli.skillPath !== undefined && cli.skillPath.trim() === ""
+        ? cli.skillPath
+        : resolved.skillPath,
+    mcpServer: resolved.mcpServer,
+    repoDir: resolved.repoDir,
+    worktreeDir: resolved.worktreeDir,
+    maxConcurrency: resolved.maxConcurrency,
+    claimMode: resolved.claimMode,
+    leaseTtlSeconds: resolved.leaseTtlSeconds,
+    pollFallbackMs: resolved.pollFallbackMs,
+    once: resolved.once,
+    dryRun: resolved.dryRun,
+    help: false,
+  };
+
+  const parsed = WorkerClientConfigSchema.safeParse(raw);
+  if (!parsed.success) {
+    const details = parsed.error.issues
+      .map((issue) => `${issue.path.join(".") || "config"}: ${issue.message}`)
+      .join("; ");
+    const missingUrlOrProject = parsed.error.issues.some(
+      (issue) => issue.path[0] === "url" || issue.path[0] === "project"
+    );
+    const hint = missingUrlOrProject
+      ? " (set via CLI flags, environment variables, .projectz.json, .agent/orchestrate.md, or ~/.config/projectz/)"
+      : "";
+    throw new Error(`Invalid worker client configuration: ${details}${hint}`);
+  }
+
+  const detectEnv = useHostHomeFallback ? undefined : activeEnv;
+  return resolved.skillPath === undefined
+    ? {
+        ...parsed.data,
+        skillPath: detectSkillPath(parsed.data.repoDir, parsed.data.skill, { env: detectEnv }),
+      }
+    : parsed.data;
+}
+
+export interface SetupConnectConfigInput {
+  setupConfig: WorkerSetupConfig;
+  serverUrl: string;
+  project: string;
+  token: string;
+  slug?: string;
+}
+
+export function resolveSetupConnectConfig(
+  input: SetupConnectConfigInput,
+  env?: Record<string, string | undefined>,
+  options?: ParseWorkerCliOptions
+): WorkerClientConfig {
+  const { setupConfig } = input;
+  return resolveWorkerClientConfig(
+    {
+      url: input.serverUrl,
+      project: input.project,
+      token: input.token,
+      slug: input.slug ?? setupConfig.slug,
+      configDir: setupConfig.configDir,
+      name: setupConfig.name,
+      hostname: setupConfig.hostname,
+      lane: setupConfig.lane,
+      role: setupConfig.role,
+      reviewFocus: setupConfig.reviewFocus,
+      isAdvisory: setupConfig.isAdvisory,
+      runtime: setupConfig.runtime,
+      repoDir: setupConfig.repoDir,
+    },
+    env,
+    {
+      cwd: options?.cwd ?? setupConfig.repoDir,
+      configDir: options?.configDir ?? setupConfig.configDir,
+    }
+  );
+}
+
 export function parseWorkerCliArgs(
   argv: readonly string[],
   env?: Record<string, string | undefined>,
@@ -472,81 +619,7 @@ export function parseWorkerCliArgs(
     }
   }
 
-  const activeEnv = env ?? process.env;
-  const cwd = path.resolve(options?.cwd ?? process.cwd());
-  const useHostHomeFallback = env === undefined || env === process.env;
-
-  const resolved = resolveProjectzConfig({
-    cli: {
-      ...cli,
-      configDir: cli.configDir ?? options?.configDir,
-    },
-    env: activeEnv,
-    cwd,
-    useHostHomeFallback,
-  });
-
-  const raw: Record<string, unknown> = {
-    url: cli.url !== undefined && cli.url.trim() === "" ? cli.url : resolved.url,
-    project:
-      cli.project !== undefined && cli.project.trim() === "" ? cli.project : resolved.project,
-    token: resolved.token,
-    devActorId: resolved.devActorId,
-    clientId: resolved.clientId,
-    name: resolved.name,
-    hostname: resolved.hostname,
-    lane: resolved.lane,
-    role: resolved.role,
-    reviewFocus: resolved.reviewFocus,
-    isAdvisory: resolved.isAdvisory,
-    baseBranch: resolved.baseBranch,
-    runtime: resolved.runtime,
-    agentBin: resolved.agentBin,
-    agentArgs: resolved.agentArgs,
-    customCmd: resolved.customCmd,
-    model: resolved.model,
-    effort: resolved.effort,
-    skill: resolved.skill,
-    skillPath:
-      cli.skillPath !== undefined && cli.skillPath.trim() === ""
-        ? cli.skillPath
-        : resolved.skillPath,
-    mcpServer: resolved.mcpServer,
-    repoDir: resolved.repoDir,
-    worktreeDir: resolved.worktreeDir,
-    maxConcurrency: resolved.maxConcurrency,
-    claimMode: resolved.claimMode,
-    leaseTtlSeconds: resolved.leaseTtlSeconds,
-    pollFallbackMs: resolved.pollFallbackMs,
-    once: resolved.once,
-    dryRun: resolved.dryRun,
-    help: false,
-  };
-
-  const parsed = WorkerClientConfigSchema.safeParse(raw);
-  if (!parsed.success) {
-    const details = parsed.error.issues
-      .map((issue) => `${issue.path.join(".") || "config"}: ${issue.message}`)
-      .join("; ");
-    const missingUrlOrProject = parsed.error.issues.some(
-      (issue) => issue.path[0] === "url" || issue.path[0] === "project"
-    );
-    const hint = missingUrlOrProject
-      ? " (set via CLI flags, environment variables, .projectz.json, .agent/orchestrate.md, or ~/.config/projectz/)"
-      : "";
-    throw new Error(`Invalid worker client configuration: ${details}${hint}`);
-  }
-
-  const detectEnv = useHostHomeFallback ? undefined : activeEnv;
-  const config: WorkerClientConfig =
-    resolved.skillPath === undefined
-      ? {
-          ...parsed.data,
-          skillPath: detectSkillPath(parsed.data.repoDir, parsed.data.skill, { env: detectEnv }),
-        }
-      : parsed.data;
-
-  return { help: false, config };
+  return { help: false, config: resolveWorkerClientConfig(cli, env, options) };
 }
 
 export function parseWorkerSetupArgs(
