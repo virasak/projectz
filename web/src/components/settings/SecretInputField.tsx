@@ -23,6 +23,7 @@ export interface SecretInputFieldProps {
   clearLabel: string;
   placeholder: string;
   helpText: string;
+  disabled?: boolean;
   extraAction?: JSX.Element;
 }
 
@@ -50,7 +51,7 @@ export function SecretInputField(props: SecretInputFieldProps) {
           autocapitalize="none"
           spellcheck={false}
           value={props.value}
-          disabled={props.clear}
+          disabled={props.disabled || props.clear}
           aria-describedby={props.helpId}
           placeholder={props.placeholder}
           onInput={(e) => {
@@ -83,6 +84,7 @@ export function SecretInputField(props: SecretInputFieldProps) {
         <CheckboxRow
           name={props.clearName}
           checked={props.clear}
+          disabled={props.disabled}
           onCheckedChange={(checked) => {
             props.onClearChange(checked);
             if (checked) {

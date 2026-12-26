@@ -84,6 +84,8 @@ import {
 
 export interface TicketDetailViewProps {
   idOrKey: string;
+  canWriteTasks?: boolean;
+  canApproveGates?: boolean;
   refreshNonce: number;
   backLabel: string;
   backHref: string;
@@ -179,6 +181,8 @@ function groupReviewFindings(detail: WorkItemDetail): {
 }
 
 export function TicketDetailView(props: TicketDetailViewProps) {
+  const canWriteTasks = () => props.canWriteTasks !== false;
+  const canApproveGates = () => props.canApproveGates !== false;
   const [snapshot, send, actorRef] = useActor(ticketPageMachine);
   const criteriaCaptionId = createUniqueId();
   const commandsCaptionId = createUniqueId();
@@ -364,6 +368,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
     const caps = getWorkItemCapabilities(machineSnap, {
       nowMs: nowMs(),
       specComplete: isSpecComplete(item),
+      permissions: { canWriteTasks: canWriteTasks() },
     });
     const otherAllowedTargets = caps.statusTargets;
     const statusOptions: SelectOption[] = Array.from(new Set([item.status, ...otherAllowedTargets])).map(
@@ -374,6 +379,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
     );
     const hasActiveLease = caps.hasActiveLease;
     const statusSelectDisabled =
+      !canWriteTasks() ||
       actionBusy() ||
       otherAllowedTargets.length === 0 ||
       hasActiveLease;
@@ -403,6 +409,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
   const specInvalid = () => editor.touched.spec && editor.spec.trim().length === 0;
 
   const enterEditMode = () => {
+    if (!canWriteTasks()) return;
     const item = detail()?.workItem;
     if (!item) return;
     setEditor((draft) => {
@@ -417,6 +424,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
 
   const handleSaveContent = (event: SubmitEvent) => {
     event.preventDefault();
+    if (!canWriteTasks()) return;
     setEditor((draft) => {
       draft.touched.title = true;
       draft.touched.spec = true;
@@ -448,6 +456,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
   };
 
   const handleApplyLane = () => {
+    if (!canWriteTasks()) return;
     const trimmed = metadataDraft.lane.trim();
     send({
       type: "SAVE_METADATA",
@@ -456,6 +465,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
   };
 
   const handleApplyLabels = () => {
+    if (!canWriteTasks()) return;
     const labels = metadataDraft.labels
       .split(",")
       .map((label) => label.trim())
@@ -625,26 +635,28 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                       <Link2 class="size-3.5 shrink-0" aria-hidden="true" />
                       <span>Copy Link</span>
                     </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      aria-expanded={editor.editing ? "true" : "false"}
-                      onClick={() =>
-                        editor.editing
-                          ? setEditor((draft) => {
-                              draft.editing = false;
-                            })
-                          : enterEditMode()
-                      }
-                    >
-                      <Show
-                        when={editor.editing}
-                        fallback={<Pencil class="size-3.5 shrink-0" aria-hidden="true" />}
+                    <Show when={canWriteTasks()}>
+                      <Button
+                        type="button"
+                        size="sm"
+                        aria-expanded={editor.editing ? "true" : "false"}
+                        onClick={() =>
+                          editor.editing
+                            ? setEditor((draft) => {
+                                draft.editing = false;
+                              })
+                            : enterEditMode()
+                        }
                       >
-                        <X class="size-3.5 shrink-0" aria-hidden="true" />
-                      </Show>
-                      <span>{editor.editing ? "Cancel Edit" : "Edit Content"}</span>
-                    </Button>
+                        <Show
+                          when={editor.editing}
+                          fallback={<Pencil class="size-3.5 shrink-0" aria-hidden="true" />}
+                        >
+                          <X class="size-3.5 shrink-0" aria-hidden="true" />
+                        </Show>
+                        <span>{editor.editing ? "Cancel Edit" : "Edit Content"}</span>
+                      </Button>
+                    </Show>
                   </div>
                 </div>
 
@@ -734,17 +746,40 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                           <div class="text-text-primary">
                             <strong>Remaining work:</strong> {wait().remainingWork}
                           </div>
-                          <div class="flex flex-wrap gap-2">
-                            <Button
-                              type="button"
-                              variant="primary"
-                              size="sm"
-                              disabled={actionBusy()}
-                              onClick={() => send({ type: "RESUME_EXTERNAL" })}
-                            >
-                              Resume to Ready
-                            </Button>
-                          </div>
+                          <Show
+                            when={canWriteTasks() && isActionEnabled(d().actions, "RESUME_FROM_EXTERNAL")}
+                            fallback={
+                              <Show when={!canWriteTasks()}>
+                                <div
+                                  class={cx(
+                                    "flex items-center gap-2 rounded-lg border px-3 py-2 text-xs",
+                                    BANNER_TONE_CLASSES.info
+                                  )}
+                                  role="status"
+                                  data-scope-note="tasks:write"
+                                >
+                                  <AlertCircle class="size-3.5 shrink-0" aria-hidden="true" />
+                                  <span>
+                                    Read-only mode: your actor lacks{" "}
+                                    <code class="font-mono">tasks:write</code> scope. External wait
+                                    cannot be resumed.
+                                  </span>
+                                </div>
+                              </Show>
+                            }
+                          >
+                            <div class="flex flex-wrap gap-2">
+                              <Button
+                                type="button"
+                                variant="primary"
+                                size="sm"
+                                disabled={actionBusy()}
+                                onClick={() => send({ type: "RESUME_EXTERNAL" })}
+                              >
+                                Resume to Ready
+                              </Button>
+                            </div>
+                          </Show>
                         </div>
                       </section>
                     )}
@@ -755,7 +790,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                       <h2 class="m-0 text-base font-semibold text-text-primary">
                         Specification &amp; Acceptance Criteria
                       </h2>
-                      <Show when={!editor.editing}>
+                      <Show when={!(canWriteTasks() && editor.editing)}>
                         <SegmentedControl
                           ariaLabel="Specification view mode"
                           value={editor.specMode}
@@ -770,7 +805,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                     </div>
 
                     <Show
-                      when={editor.editing}
+                      when={canWriteTasks() && editor.editing}
                       fallback={
                         <>
                           <Show
@@ -1567,48 +1602,69 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                                   </span>
                                 </div>
                                 <p class="m-0 text-text-primary">{gate.reason}</p>
-                                <Field>
-                                  <FieldLabel>Decision Note</FieldLabel>
-                                  <TextInput
-                                    type="text"
-                                    value={decisionNote()}
-                                    onValueChange={(value) =>
-                                      send({ type: "SET_DECISION_NOTE", value })
-                                    }
-                                    placeholder="Rationale for approval or requested changes"
-                                  />
-                                </Field>
-                                <div class="flex flex-wrap gap-2">
-                                  <Button
-                                    type="button"
-                                    variant="approve"
-                                    disabled={actionBusy()}
-                                    onClick={() =>
-                                      send({
-                                        type: "DECIDE_GATE",
-                                        gateId: gate.id,
-                                        decision: "approved",
-                                      })
-                                    }
-                                  >
-                                    <CheckCircle2 class="size-4 shrink-0" aria-hidden="true" />
-                                    <span>Approve Gate</span>
-                                  </Button>
-                                  <Button
-                                    type="button"
-                                    variant="danger"
-                                    disabled={actionBusy()}
-                                    onClick={() =>
-                                      send({
-                                        type: "DECIDE_GATE",
-                                        gateId: gate.id,
-                                        decision: "rejected",
-                                      })
-                                    }
-                                  >
-                                    Request Changes
-                                  </Button>
-                                </div>
+                                <Show
+                                  when={canApproveGates()}
+                                  fallback={
+                                    <div
+                                      class={cx(
+                                        "flex items-center gap-2 rounded-lg border px-3 py-2 text-xs",
+                                        BANNER_TONE_CLASSES.info
+                                      )}
+                                      role="status"
+                                      data-scope-note="approvals:decide"
+                                    >
+                                      <AlertCircle class="size-3.5 shrink-0" aria-hidden="true" />
+                                      <span>
+                                        Read-only mode: approving or rejecting gates requires a
+                                        human actor with{" "}
+                                        <code class="font-mono">approvals:decide</code> scope.
+                                      </span>
+                                    </div>
+                                  }
+                                >
+                                  <Field>
+                                    <FieldLabel>Decision Note</FieldLabel>
+                                    <TextInput
+                                      type="text"
+                                      value={decisionNote()}
+                                      onValueChange={(value) =>
+                                        send({ type: "SET_DECISION_NOTE", value })
+                                      }
+                                      placeholder="Rationale for approval or requested changes"
+                                    />
+                                  </Field>
+                                  <div class="flex flex-wrap gap-2">
+                                    <Button
+                                      type="button"
+                                      variant="approve"
+                                      disabled={actionBusy()}
+                                      onClick={() =>
+                                        send({
+                                          type: "DECIDE_GATE",
+                                          gateId: gate.id,
+                                          decision: "approved",
+                                        })
+                                      }
+                                    >
+                                      <CheckCircle2 class="size-4 shrink-0" aria-hidden="true" />
+                                      <span>Approve Gate</span>
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      variant="danger"
+                                      disabled={actionBusy()}
+                                      onClick={() =>
+                                        send({
+                                          type: "DECIDE_GATE",
+                                          gateId: gate.id,
+                                          decision: "rejected",
+                                        })
+                                      }
+                                    >
+                                      Request Changes
+                                    </Button>
+                                  </div>
+                                </Show>
                               </div>
                             )}
                           </For>
@@ -1755,41 +1811,78 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                       <h2 class="m-0 text-sm font-semibold text-status-quarantine-fg">
                         Operational Actions
                       </h2>
-                      <div class="flex flex-col gap-3">
-                        <Field>
-                          <FieldLabel>New Max Agent Turns</FieldLabel>
-                          <TextInput
-                            type="number"
-                            min={1}
-                            max={10000}
-                            value={maxTurnsInput()}
-                            onValueChange={(value) => send({ type: "SET_MAX_TURNS", value })}
-                          />
-                        </Field>
-                        <Field>
-                          <FieldLabel>New Max Cost USD</FieldLabel>
-                          <TextInput
-                            type="number"
-                            min={0.1}
-                            step={0.5}
-                            value={maxCostInput()}
-                            onValueChange={(value) => send({ type: "SET_MAX_COST", value })}
-                          />
-                        </Field>
-                        <Button
-                          type="button"
-                          variant="primary"
-                          disabled={actionBusy()}
-                          onClick={() => send({ type: "RESET_QUARANTINE" })}
-                        >
-                          Reset Quarantine Budget
-                        </Button>
-                      </div>
+                      <Show
+                        when={canApproveGates()}
+                        fallback={
+                          <div
+                            class={cx(
+                              "flex items-center gap-2 rounded-lg border px-3 py-2 text-xs",
+                              BANNER_TONE_CLASSES.info
+                            )}
+                            role="status"
+                            data-scope-note="approvals:decide"
+                          >
+                            <AlertCircle class="size-3.5 shrink-0" aria-hidden="true" />
+                            <span>
+                              Read-only mode: resetting quarantined items requires a human actor
+                              with <code class="font-mono">approvals:decide</code> scope.
+                            </span>
+                          </div>
+                        }
+                      >
+                        <div class="flex flex-col gap-3">
+                          <Field>
+                            <FieldLabel>New Max Agent Turns</FieldLabel>
+                            <TextInput
+                              type="number"
+                              min={1}
+                              max={10000}
+                              value={maxTurnsInput()}
+                              onValueChange={(value) => send({ type: "SET_MAX_TURNS", value })}
+                            />
+                          </Field>
+                          <Field>
+                            <FieldLabel>New Max Cost USD</FieldLabel>
+                            <TextInput
+                              type="number"
+                              min={0.1}
+                              step={0.5}
+                              value={maxCostInput()}
+                              onValueChange={(value) => send({ type: "SET_MAX_COST", value })}
+                            />
+                          </Field>
+                          <Button
+                            type="button"
+                            variant="primary"
+                            disabled={actionBusy()}
+                            onClick={() => send({ type: "RESET_QUARANTINE" })}
+                          >
+                            Reset Quarantine Budget
+                          </Button>
+                        </div>
+                      </Show>
                     </section>
                   </Show>
 
                   <section class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4">
                     <h2 class="m-0 text-sm font-semibold text-text-primary">Triage Controls</h2>
+                    <Show when={!canWriteTasks()}>
+                      <div
+                        class={cx(
+                          "flex items-center gap-2 rounded-lg border px-3 py-2 text-xs",
+                          BANNER_TONE_CLASSES.info
+                        )}
+                        role="status"
+                        data-scope-note="tasks:write"
+                      >
+                        <AlertCircle class="size-3.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          Read-only mode: your actor lacks{" "}
+                          <code class="font-mono">tasks:write</code> scope. Triage fields cannot be
+                          modified.
+                        </span>
+                      </div>
+                    </Show>
                     <div class="flex flex-col gap-3">
                       <Field>
                         <FieldLabel for={statusSelectId}>Status</FieldLabel>
@@ -1799,7 +1892,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                           disabled={d().statusSelectDisabled}
                           options={d().statusOptions}
                           onValueChange={(next) => {
-                            if (isWorkItemStatus(next) && next !== item().status) {
+                            if (canWriteTasks() && isWorkItemStatus(next) && next !== item().status) {
                               send({ type: "SAVE_METADATA", patch: { status: next } });
                             }
                           }}
@@ -1807,7 +1900,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                         <Show
                           when={d().hasActiveLease}
                           fallback={
-                            <Show when={d().otherAllowedTargets.length === 0}>
+                            <Show when={canWriteTasks() && d().otherAllowedTargets.length === 0}>
                               <FieldDescription>
                                 No manual status transitions are available from this state.
                               </FieldDescription>
@@ -1825,11 +1918,11 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                         <Select
                           id={prioritySelectId}
                           value={String(item().priority)}
-                          disabled={actionBusy()}
+                          disabled={!canWriteTasks() || actionBusy()}
                           options={PRIORITY_OPTIONS}
                           onValueChange={(next) => {
                             const parsed = Number.parseInt(next, 10);
-                            if (Number.isInteger(parsed) && parsed !== item().priority) {
+                            if (canWriteTasks() && Number.isInteger(parsed) && parsed !== item().priority) {
                               send({ type: "SAVE_METADATA", patch: { priority: parsed } });
                             }
                           }}
@@ -1839,9 +1932,9 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                       <CheckboxRow
                         name="isBrief"
                         checked={item().isBrief}
-                        disabled={actionBusy()}
+                        disabled={!canWriteTasks() || actionBusy()}
                         onCheckedChange={(checked) => {
-                          if (checked !== item().isBrief) {
+                          if (canWriteTasks() && checked !== item().isBrief) {
                             send({ type: "SAVE_METADATA", patch: { isBrief: checked } });
                           }
                         }}
@@ -1856,7 +1949,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                             id={laneInputId}
                             type="text"
                             value={metadataDraft.lane}
-                            disabled={actionBusy()}
+                            disabled={!canWriteTasks() || actionBusy()}
                             placeholder="e.g. backend, platform"
                             onValueChange={(val) =>
                               setMetadataDraft((draft) => {
@@ -1867,7 +1960,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                           <Button
                             type="button"
                             size="sm"
-                            disabled={actionBusy()}
+                            disabled={!canWriteTasks() || actionBusy()}
                             onClick={handleApplyLane}
                           >
                             Apply <span class="sr-only">lane</span>
@@ -1896,7 +1989,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                             id={labelsInputId}
                             type="text"
                             value={metadataDraft.labels}
-                            disabled={actionBusy()}
+                            disabled={!canWriteTasks() || actionBusy()}
                             placeholder="comma-separated labels"
                             onValueChange={(val) =>
                               setMetadataDraft((draft) => {
@@ -1907,7 +2000,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                           <Button
                             type="button"
                             size="sm"
-                            disabled={actionBusy()}
+                            disabled={!canWriteTasks() || actionBusy()}
                             onClick={handleApplyLabels}
                           >
                             Apply <span class="sr-only">labels</span>

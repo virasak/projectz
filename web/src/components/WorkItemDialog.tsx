@@ -11,7 +11,6 @@ import {
 import {
   createSnapshotFromWorkItem,
   getWorkItemCapabilities,
-  hasAction,
   isActionEnabled,
   isSpecComplete,
   isTerminalWorkItemStatus,
@@ -66,6 +65,7 @@ interface WorkItemDialogProps {
   workItemId: string | null;
   repositories?: readonly ProjectRepositoryRecord[];
   canWriteTasks?: boolean;
+  canApproveGates?: boolean;
   refreshNonce: number;
   onClose: () => void;
   onSelectWorkItem: (id: string) => void;
@@ -74,6 +74,8 @@ interface WorkItemDialogProps {
 }
 
 export function WorkItemDialog(props: WorkItemDialogProps) {
+  const canWriteTasks = () => props.canWriteTasks !== false;
+  const canApproveGates = () => props.canApproveGates !== false;
   const [snapshot, send, actorRef] = useActor(workItemDialogMachine);
   const [specMode, setSpecMode] = createSignal<SpecViewMode>((): SpecViewMode =>
     props.workItemId === null ? "rendered" : "rendered"
@@ -134,6 +136,7 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
   );
 
   const item = () => detail()?.workItem ?? null;
+  const allowedActions = createMemo(() => detail()?.allowedActions ?? []);
 
   const statusCapabilities = createMemo(() => {
     const currentDetail = detail();
@@ -164,33 +167,36 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
     });
   });
 
-  const canMoveStatus = createMemo(() => {
-    if (props.canWriteTasks === false) {
-      return false;
+  const statusTargetList = createMemo<WorkItemStatus[]>(() => {
+    if (!canWriteTasks() || !isActionEnabled(allowedActions(), "UPDATE_STATUS")) {
+      return [];
     }
+    const currentItem = item();
     const caps = statusCapabilities();
-    return Boolean(caps && !caps.hasActiveLease && caps.statusTargets.length > 0);
+    if (!currentItem || !caps || caps.hasActiveLease) {
+      return [];
+    }
+    return caps.statusTargets.filter((status) => status !== currentItem.status);
   });
+
+  const canMoveStatus = createMemo(() => statusTargetList().length > 0);
 
   const statusOptions = createMemo<SelectOption[]>(() => {
     const currentItem = item();
-    const caps = statusCapabilities();
-    if (!currentItem || !caps) {
+    if (!currentItem) {
       return [];
     }
-    const uniqueTargets = caps.statusTargets.filter((status) => status !== currentItem.status);
-    return [currentItem.status, ...uniqueTargets].map((status) => ({
+    return [currentItem.status, ...statusTargetList()].map((status) => ({
       value: status,
       label: WORK_ITEM_STATUS_META[status].label,
     }));
   });
 
   const handleStatusSelect = (nextValue: string) => {
-    const caps = statusCapabilities();
-    if (!caps || actionBusy()) {
+    if (!canMoveStatus() || actionBusy()) {
       return;
     }
-    const target = caps.statusTargets.find((status) => status === nextValue);
+    const target = statusTargetList().find((status) => status === nextValue);
     if (!target) {
       return;
     }
@@ -204,7 +210,7 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
 
   const confirmTerminalStatus = () => {
     const target = pendingTerminalStatus();
-    if (!target || actionBusy()) {
+    if (!canMoveStatus() || !target || actionBusy()) {
       return;
     }
     send({ type: "CHANGE_STATUS", status: target });
@@ -229,6 +235,9 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
   const pendingGates = createMemo(
     () => detail()?.approvalGates.filter((g) => g.status === "pending") ?? []
   );
+
+  const canDecideGates = () =>
+    canApproveGates() && isActionEnabled(allowedActions(), "DECIDE_APPROVAL_GATE");
 
   const groupedReviewFindings = createMemo(() => {
     const currentDetail = detail();
@@ -355,7 +364,7 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                   </section>
                 </Show>
 
-                <Show when={hasAction(detail()?.allowedActions ?? [], "RESUME_FROM_EXTERNAL") && it().externalWait}>
+                <Show when={isActionEnabled(allowedActions(), "RESUME_FROM_EXTERNAL") && it().externalWait}>
                   {(wait) => (
                     <section class="flex flex-col gap-2.5 rounded-lg border border-border-subtle bg-canvas p-3.5">
                       <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
@@ -386,16 +395,37 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                         <div class="text-sm text-text-primary">
                           <strong>Remaining work:</strong> {wait().remainingWork}
                         </div>
-                        <div class="flex flex-wrap gap-2">
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            disabled={actionBusy()}
-                            onClick={() => send({ type: "RESUME_EXTERNAL" })}
-                          >
-                            Resume to Ready
-                          </Button>
-                        </div>
+                        <Show
+                          when={canWriteTasks()}
+                          fallback={
+                            <div
+                              class={cx(
+                                "flex items-center gap-2 rounded-lg border px-3 py-2 text-xs",
+                                BANNER_TONE_CLASSES.info
+                              )}
+                              role="status"
+                              data-scope-note="tasks:write"
+                            >
+                              <AlertCircle class="size-3.5 shrink-0" aria-hidden="true" />
+                              <span>
+                                Read-only mode: your actor lacks{" "}
+                                <code class="font-mono">tasks:write</code> scope. External wait
+                                cannot be resumed.
+                              </span>
+                            </div>
+                          }
+                        >
+                          <div class="flex flex-wrap gap-2">
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              disabled={actionBusy()}
+                              onClick={() => send({ type: "RESUME_EXTERNAL" })}
+                            >
+                              Resume to Ready
+                            </Button>
+                          </div>
+                        </Show>
                       </div>
                     </section>
                   )}
@@ -947,88 +977,133 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                             </span>
                           </div>
                           <p class="m-0 text-sm text-text-primary">{gate.reason}</p>
-                          <Field>
-                            <FieldLabel>Decision note (optional)</FieldLabel>
-                            <TextInput
-                              type="text"
-                              value={decisionNote()}
-                              onValueChange={(value) => send({ type: "SET_DECISION_NOTE", value })}
-                              placeholder="Rationale for approval or requested changes"
-                            />
-                          </Field>
-                          <div class="flex flex-wrap gap-2">
-                            <Button
-                              variant="approve"
-                              size="sm"
-                              disabled={actionBusy()}
-                              onClick={() =>
-                                send({
-                                  type: "DECIDE_GATE",
-                                  gateId: gate.id,
-                                  decision: "approved",
-                                })
-                              }
-                            >
-                              Approve Gate
-                            </Button>
-                            <Button
-                              variant="danger"
-                              size="sm"
-                              disabled={actionBusy()}
-                              onClick={() =>
-                                send({
-                                  type: "DECIDE_GATE",
-                                  gateId: gate.id,
-                                  decision: "rejected",
-                                })
-                              }
-                            >
-                              Request Changes
-                            </Button>
-                          </div>
+                          <Show
+                            when={canDecideGates()}
+                            fallback={
+                              <Show when={!canApproveGates()}>
+                                <div
+                                  class={cx(
+                                    "flex items-center gap-2 rounded-lg border px-3 py-2 text-xs",
+                                    BANNER_TONE_CLASSES.info
+                                  )}
+                                  role="status"
+                                  data-scope-note="approvals:decide"
+                                >
+                                  <AlertCircle class="size-3.5 shrink-0" aria-hidden="true" />
+                                  <span>
+                                    Read-only mode: approving or rejecting gates requires a human
+                                    actor with <code class="font-mono">approvals:decide</code>{" "}
+                                    scope.
+                                  </span>
+                                </div>
+                              </Show>
+                            }
+                          >
+                            <Field>
+                              <FieldLabel>Decision note (optional)</FieldLabel>
+                              <TextInput
+                                type="text"
+                                value={decisionNote()}
+                                onValueChange={(value) =>
+                                  send({ type: "SET_DECISION_NOTE", value })
+                                }
+                                placeholder="Rationale for approval or requested changes"
+                              />
+                            </Field>
+                            <div class="flex flex-wrap gap-2">
+                              <Button
+                                variant="approve"
+                                size="sm"
+                                disabled={actionBusy()}
+                                onClick={() =>
+                                  send({
+                                    type: "DECIDE_GATE",
+                                    gateId: gate.id,
+                                    decision: "approved",
+                                  })
+                                }
+                              >
+                                Approve Gate
+                              </Button>
+                              <Button
+                                variant="danger"
+                                size="sm"
+                                disabled={actionBusy()}
+                                onClick={() =>
+                                  send({
+                                    type: "DECIDE_GATE",
+                                    gateId: gate.id,
+                                    decision: "rejected",
+                                  })
+                                }
+                              >
+                                Request Changes
+                              </Button>
+                            </div>
+                          </Show>
                         </div>
                       )}
                     </For>
                   </section>
                 </Show>
 
-                <Show when={isActionEnabled(detail()?.allowedActions ?? [], "RESET_QUARANTINE")}>
+                <Show when={isActionEnabled(allowedActions(), "RESET_QUARANTINE")}>
                   <section class="flex flex-col gap-3 rounded-lg border border-status-quarantine-fg/30 bg-status-quarantine-bg/25 p-3.5">
                     <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-status-quarantine-fg">
                       Reset Quarantine Budget
                     </h2>
-                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <Field>
-                        <FieldLabel>New Max Agent Turns</FieldLabel>
-                        <TextInput
-                          type="number"
-                          min={1}
-                          max={10000}
-                          value={maxTurnsInput()}
-                          onValueChange={(value) => send({ type: "SET_MAX_TURNS", value })}
-                        />
-                      </Field>
-                      <Field>
-                        <FieldLabel>New Max Cost USD</FieldLabel>
-                        <TextInput
-                          type="number"
-                          min={0.1}
-                          step={0.5}
-                          value={maxCostInput()}
-                          onValueChange={(value) => send({ type: "SET_MAX_COST", value })}
-                        />
-                      </Field>
-                    </div>
-                    <div class="flex flex-wrap gap-2">
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        disabled={actionBusy()}
-                        onClick={() => send({ type: "RESET_QUARANTINE" })}
-                      >
-                        Reset Quarantine Budget
-                      </Button>
-                    </div>
+                    <Show
+                      when={canApproveGates()}
+                      fallback={
+                        <div
+                          class={cx(
+                            "flex items-center gap-2 rounded-lg border px-3 py-2 text-xs",
+                            BANNER_TONE_CLASSES.info
+                          )}
+                          role="status"
+                          data-scope-note="approvals:decide"
+                        >
+                          <AlertCircle class="size-3.5 shrink-0" aria-hidden="true" />
+                          <span>
+                            Read-only mode: resetting quarantined items requires a human actor with{" "}
+                            <code class="font-mono">approvals:decide</code> scope.
+                          </span>
+                        </div>
+                      }
+                    >
+                      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <Field>
+                          <FieldLabel>New Max Agent Turns</FieldLabel>
+                          <TextInput
+                            type="number"
+                            min={1}
+                            max={10000}
+                            value={maxTurnsInput()}
+                            onValueChange={(value) => send({ type: "SET_MAX_TURNS", value })}
+                          />
+                        </Field>
+                        <Field>
+                          <FieldLabel>New Max Cost USD</FieldLabel>
+                          <TextInput
+                            type="number"
+                            min={0.1}
+                            step={0.5}
+                            value={maxCostInput()}
+                            onValueChange={(value) => send({ type: "SET_MAX_COST", value })}
+                          />
+                        </Field>
+                      </div>
+                      <div class="flex flex-wrap gap-2">
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          disabled={actionBusy()}
+                          onClick={() => send({ type: "RESET_QUARANTINE" })}
+                        >
+                          Reset Quarantine Budget
+                        </Button>
+                      </div>
+                    </Show>
                   </section>
                 </Show>
               </>
