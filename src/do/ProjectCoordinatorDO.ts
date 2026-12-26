@@ -2187,17 +2187,28 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       return this.handleWorkerWebSocketConnect(request, url);
     }
 
+    const pathMatch = url.pathname.match(/\/ws\/projects\/([^/]+)\/?$/);
+    let decodedProjectId: string | null = null;
+    if (pathMatch?.[1]) {
+      try {
+        decodedProjectId = decodeURIComponent(pathMatch[1]);
+      } catch {
+        return new Response("Invalid project ID encoding", { status: 400 });
+      }
+    }
+
     const afterSeqParam = url.searchParams.get("afterSeq");
     const laneParam = url.searchParams.get("lane");
     let replayRows: Array<z.infer<typeof ProjectEventRowSchema>> = [];
+    let replayTruncated = false;
+    let afterSeq: number | null = null;
 
     if (afterSeqParam !== null) {
       if (!/^\d+$/.test(afterSeqParam)) {
         return new Response("Invalid afterSeq", { status: 400 });
       }
-      const afterSeq = Number(afterSeqParam);
-      const pathMatch = url.pathname.match(/\/ws\/projects\/([^/]+)$/);
-      let projectId = pathMatch?.[1] ? decodeURIComponent(pathMatch[1]) : null;
+      afterSeq = Number(afterSeqParam);
+      let projectId = decodedProjectId;
       if (!projectId) {
         const stateRow = this.ctx.storage.sql
           .exec("SELECT project_id FROM work_item_state LIMIT 1")
@@ -2212,18 +2223,24 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           ? await this.env.DB.prepare(
               `SELECT * FROM project_events
                WHERE project_id = ? AND seq > ? AND (lane IS NULL OR lane = ?)
-               ORDER BY seq ASC LIMIT 200`
+               ORDER BY seq ASC LIMIT 201`
             )
               .bind(projectId, afterSeq, laneParam)
               .all()
           : await this.env.DB.prepare(
               `SELECT * FROM project_events
                WHERE project_id = ? AND seq > ?
-               ORDER BY seq ASC LIMIT 200`
+               ORDER BY seq ASC LIMIT 201`
             )
               .bind(projectId, afterSeq)
               .all();
-        replayRows = res.results.map((r) => ProjectEventRowSchema.parse(r));
+        const parsedRows = res.results.map((r) => ProjectEventRowSchema.parse(r));
+        if (parsedRows.length > 200) {
+          replayTruncated = true;
+          replayRows = parsedRows.slice(0, 200);
+        } else {
+          replayRows = parsedRows;
+        }
       }
     }
 
@@ -2248,6 +2265,17 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           ...parsedPayload,
           seq: row.seq,
           eventLine: row.event_line,
+        })
+      );
+    }
+
+    if (replayTruncated && afterSeq !== null) {
+      server.send(
+        JSON.stringify({
+          kind: "replay_truncated",
+          afterSeq,
+          lastReplayedSeq: replayRows[replayRows.length - 1]?.seq ?? afterSeq,
+          limit: 200,
         })
       );
     }
@@ -3081,28 +3109,15 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     );
   }
 
-  async claimReview(input: {
-    workItemId: string;
-    actorId: string;
-    actorRole?: ActorRole;
-    focus?: string;
-    reviewedSha: string;
-    ttlSeconds?: number;
-  }): Promise<ClaimReviewResponse> {
-    const focus = input.focus?.trim() || DEFAULT_REVIEW_FOCUS;
-    const reviewedSha = input.reviewedSha.trim();
-    const ttlSeconds = input.ttlSeconds ?? DEFAULT_REVIEW_LEASE_TTL_SECONDS;
-    const nowMs = Date.now();
-    const nowIso = new Date(nowMs).toISOString();
-    const expiresMs = nowMs + ttlSeconds * 1000;
-    const expiresAt = new Date(expiresMs).toISOString();
-
-    const effectiveRole = await this.resolveActorRole(input.actorId, input.actorRole);
-
+  private async assertReviewVerdictEligible(
+    workItemId: string,
+    focus: string,
+    reviewedSha: string
+  ): Promise<void> {
     const verdictsRes = await this.env.DB.prepare(
       "SELECT verdict FROM review_verdicts WHERE work_item_id = ? AND focus = ? AND reviewed_sha = ?"
     )
-      .bind(input.workItemId, focus, reviewedSha)
+      .bind(workItemId, focus, reviewedSha)
       .all();
 
     let errorCount = 0;
@@ -3124,6 +3139,27 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         `Review error retry limit (${DEFAULT_REVIEW_MAX_ERROR_RETRIES}) reached for focus '${focus}' at ${reviewedSha}`
       );
     }
+  }
+
+  async claimReview(input: {
+    workItemId: string;
+    actorId: string;
+    actorRole?: ActorRole;
+    focus?: string;
+    reviewedSha: string;
+    ttlSeconds?: number;
+  }): Promise<ClaimReviewResponse> {
+    const focus = input.focus?.trim() || DEFAULT_REVIEW_FOCUS;
+    const reviewedSha = input.reviewedSha.trim();
+    const ttlSeconds = input.ttlSeconds ?? DEFAULT_REVIEW_LEASE_TTL_SECONDS;
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const expiresMs = nowMs + ttlSeconds * 1000;
+    const expiresAt = new Date(expiresMs).toISOString();
+
+    const effectiveRole = await this.resolveActorRole(input.actorId, input.actorRole);
+
+    await this.assertReviewVerdictEligible(input.workItemId, focus, reviewedSha);
 
     const leaseId = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
@@ -3188,6 +3224,17 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       return nextLeaseId;
     });
 
+    try {
+      await this.assertReviewVerdictEligible(input.workItemId, focus, reviewedSha);
+    } catch (error) {
+      this.ctx.storage.sql.exec(
+        "DELETE FROM review_leases WHERE lease_id = ? AND work_item_id = ?",
+        leaseId,
+        input.workItemId
+      );
+      throw error;
+    }
+
     await this.rescheduleAlarm();
 
     return {
@@ -3214,6 +3261,13 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     const expiresAt = new Date(expiresMs).toISOString();
 
     this.ctx.storage.transactionSync(() => {
+      const row = this.getWorkItemRowSync(input.workItemId);
+      if (row.status !== "in_review") {
+        throw new DomainError(
+          "INVALID_TRANSITION",
+          `Cannot renew review lease when work item is '${row.status}'`
+        );
+      }
       const rows = this.ctx.storage.sql
         .exec(
           "SELECT * FROM review_leases WHERE lease_id = ? AND work_item_id = ? LIMIT 1",

@@ -808,6 +808,29 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
   return server;
 }
 
+function buildAllowedOriginHostnames(
+  request: Request,
+  env: { APP_BASE_URL?: string }
+): string[] {
+  const hostnames = new Set<string>();
+  const requestHostname = new URL(request.url).hostname;
+  if (requestHostname) {
+    hostnames.add(requestHostname);
+  }
+  const appBaseUrl = env.APP_BASE_URL?.trim();
+  if (appBaseUrl) {
+    try {
+      const parsed = new URL(appBaseUrl);
+      if ((parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.hostname) {
+        hostnames.add(parsed.hostname);
+      }
+    } catch {
+      // Ignore malformed APP_BASE_URL
+    }
+  }
+  return [...hostnames];
+}
+
 /** Handles authenticated HTTP requests to `/mcp` using stateless Streamable HTTP MCP transport. */
 export function handleMcpRequest(
   request: Request,
@@ -817,7 +840,7 @@ export function handleMcpRequest(
   const handler = createMcpHandler(() => buildMcpServer(env, actor), {
     route: "/mcp",
     corsOptions: false,
-    allowedOriginHostnames: "*",
+    allowedOriginHostnames: buildAllowedOriginHostnames(request, env),
     authContext: {
       props: {
         actorId: actor.id,

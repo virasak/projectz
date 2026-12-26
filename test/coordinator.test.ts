@@ -1987,4 +1987,238 @@ describe("ProjectCoordinatorDO", () => {
       }
     });
   });
+
+  it("rejects malformed percent-encoded WS project IDs, supports trailing slash replay, and emits replay_truncated past 200 rows", async () => {
+    const project = await seedProject({ key: "WSRPL" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+
+    const badNoQuery = await stub.fetch(
+      new Request("https://example.com/ws/projects/%E0%A4%A", {
+        headers: { Upgrade: "websocket", Connection: "Upgrade" },
+      })
+    );
+    expect(badNoQuery.status).toBe(400);
+
+    const badWithQuery = await stub.fetch(
+      new Request("https://example.com/ws/projects/%E0%A4%A?afterSeq=0", {
+        headers: { Upgrade: "websocket", Connection: "Upgrade" },
+      })
+    );
+    expect(badWithQuery.status).toBe(400);
+
+    const createdAt = new Date().toISOString();
+    const statements = Array.from({ length: 205 }, (_, idx) => {
+      const seq = idx + 1;
+      return env.DB.prepare(
+        `INSERT INTO project_events (
+          project_id, seq, lane, source, work_item_id, event_type, event_line, payload_json, created_at
+        ) VALUES (?, ?, NULL, 'system', NULL, 'note', ?, ?, ?)`
+      ).bind(
+        project.id,
+        seq,
+        `event-${seq}`,
+        JSON.stringify({ kind: "event", index: seq }),
+        createdAt
+      );
+    });
+    await env.DB.batch(statements);
+
+    const wsRes = await stub.fetch(
+      new Request(`https://example.com/ws/projects/${project.id}/?afterSeq=0`, {
+        headers: { Upgrade: "websocket", Connection: "Upgrade" },
+      })
+    );
+    expect(wsRes.status).toBe(101);
+    const ws = wsRes.webSocket;
+    expect(ws).toBeDefined();
+    if (!ws) {
+      throw new Error("Expected WebSocket");
+    }
+
+    const ReplayFrameSchema = z.union([
+      z.object({
+        kind: z.literal("replay_truncated"),
+        afterSeq: z.number(),
+        lastReplayedSeq: z.number(),
+        limit: z.number(),
+      }),
+      z.object({
+        seq: z.number(),
+        eventLine: z.string(),
+      }),
+    ]);
+
+    const frames: Array<z.infer<typeof ReplayFrameSchema>> = [];
+    ws.accept();
+    ws.addEventListener("message", (event) => {
+      if (typeof event.data === "string") {
+        frames.push(ReplayFrameSchema.parse(JSON.parse(event.data)));
+      }
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    ws.close();
+
+    expect(frames).toHaveLength(201);
+    expect(frames[0]).toMatchObject({ seq: 1, eventLine: "event-1" });
+    expect(frames[199]).toMatchObject({ seq: 200, eventLine: "event-200" });
+    expect(frames[200]).toEqual({
+      kind: "replay_truncated",
+      afterSeq: 0,
+      lastReplayedSeq: 200,
+      limit: 200,
+    });
+  });
+
+  it("rejects renewReview outside in_review and rolls back claimReview lease on concurrent finalized verdict", async () => {
+    const project = await seedProject({ key: "REVEC" });
+    const builder = await seedActor({
+      id: "revec-builder",
+      displayName: "Builder",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "tasks:write"],
+    });
+    const reviewer = await seedActor({
+      id: "revec-reviewer",
+      displayName: "Reviewer",
+      role: "reviewer_agent",
+      scopes: ["tasks:read", "reviews:write"],
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Review edge cases",
+      specMarkdown: "Verify renewReview and claimReview race handling",
+      acceptanceCriteria: ["Reject stale renew and roll back conflicting lease"],
+      createdBy: "dev-human",
+    });
+
+    const lease = await stub.claimTask({
+      workItemId: item.id,
+      actorId: builder.actor.id,
+    });
+    await stub.submitForReview({
+      workItemId: item.id,
+      actorId: builder.actor.id,
+      fencingToken: lease.fencingToken,
+      summary: "Ready for review",
+      filesChanged: ["src/index.ts"],
+    });
+
+    const activeReviewLease = await stub.claimReview({
+      workItemId: item.id,
+      actorId: reviewer.actor.id,
+      actorRole: "reviewer_agent",
+      focus: "code",
+      reviewedSha: "sha-race-1",
+    });
+
+    await stub.submitReviewVerdict({
+      workItemId: item.id,
+      actorId: reviewer.actor.id,
+      actorRole: "reviewer_agent",
+      focus: "code",
+      verdict: "block",
+      reviewedSha: "sha-race-1",
+      summary: "Needs changes",
+      reviewLeaseId: activeReviewLease.leaseId,
+    });
+
+    // Re-insert a synthetic active lease while work item is in changes_requested
+    const nowMs = Date.now();
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO review_leases (
+          work_item_id, focus, reviewed_sha, lease_id, project_id, actor_id,
+          expires_at_ms, created_at, updated_at
+        ) VALUES (?, 'code', 'sha-race-1', 'synthetic-lease-1', ?, ?, ?, ?, ?)`,
+        item.id,
+        project.id,
+        reviewer.actor.id,
+        nowMs + 60_000,
+        new Date(nowMs).toISOString(),
+        new Date(nowMs).toISOString()
+      );
+    });
+
+    await expectRpcReject(
+      stub.renewReview({
+        workItemId: item.id,
+        actorId: reviewer.actor.id,
+        actorRole: "reviewer_agent",
+        leaseId: "synthetic-lease-1",
+      }),
+      /INVALID_TRANSITION/
+    );
+
+    const lease2 = await stub.claimTask({
+      workItemId: item.id,
+      actorId: builder.actor.id,
+    });
+    await stub.submitForReview({
+      workItemId: item.id,
+      actorId: builder.actor.id,
+      fencingToken: lease2.fencingToken,
+      summary: "Ready again",
+      filesChanged: ["src/index.ts"],
+    });
+
+    await expectRpcReject(
+      stub.claimReview({
+        workItemId: item.id,
+        actorId: reviewer.actor.id,
+        actorRole: "reviewer_agent",
+        focus: "code",
+        reviewedSha: "sha-race-1",
+      }),
+      /CONFLICT/
+    );
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const holder = instance as unknown as { env: Env };
+      const origPrepare = holder.env.DB.prepare.bind(holder.env.DB);
+      let verdictChecks = 0;
+      const prepareSpy = vi.spyOn(holder.env.DB, "prepare").mockImplementation((query: string) => {
+        if (query.includes("SELECT verdict FROM review_verdicts")) {
+          verdictChecks += 1;
+          if (verdictChecks === 2) {
+            return {
+              bind: () => ({
+                all: async () => ({
+                  results: [{ verdict: "pass" }],
+                }),
+              }),
+            } as unknown as D1PreparedStatement;
+          }
+        }
+        return origPrepare(query);
+      });
+
+      try {
+        await expect(
+          instance.claimReview({
+            workItemId: item.id,
+            actorId: reviewer.actor.id,
+            actorRole: "reviewer_agent",
+            focus: "security",
+            reviewedSha: "sha-race-2",
+          })
+        ).rejects.toThrow(/already finalized with 'pass'/);
+
+        expect(verdictChecks).toBe(2);
+        const remainingLeases = state.storage.sql
+          .exec(
+            "SELECT lease_id FROM review_leases WHERE work_item_id = ? AND focus = 'security' AND reviewed_sha = 'sha-race-2'",
+            item.id
+          )
+          .toArray();
+        expect(remainingLeases).toHaveLength(0);
+      } finally {
+        prepareSpy.mockRestore();
+      }
+    });
+  });
 });

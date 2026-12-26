@@ -37,7 +37,7 @@ export default {
           messageId: message.id,
           issues: parsedResult.error.issues,
         });
-        message.retry();
+        message.ack();
         continue;
       }
 
