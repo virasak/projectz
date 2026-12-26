@@ -15,6 +15,8 @@ import {
   type RenewReviewResponse,
   RenewReviewResponseSchema,
   ReviewTasksResponseSchema,
+  type WorkerBacklogTicket,
+  WorkerBacklogTicketSchema,
   type WorkerReadyTicket,
   WorkerReadyTicketSchema,
   type WorkerReviewTicket,
@@ -41,6 +43,10 @@ export type ClaimTaskOutcome =
       code: string;
       message: string;
     };
+
+export type ClaimBacklogTaskOutcome =
+  | { ok: true }
+  | { ok: false; conflict: boolean; status: number; code: string; message: string };
 
 export type ClaimReviewOutcome =
   | { ok: true; lease: ClaimReviewResponse }
@@ -271,6 +277,93 @@ export class ProjectzApiClient {
       tickets.push(ticket);
     }
     return tickets;
+  }
+
+  async listBacklogTasks(projectId: string, lane?: string): Promise<WorkerBacklogTicket[]> {
+    const url = new URL(
+      `${this.baseUrl}/api/v1/projects/${encodeURIComponent(projectId)}/backlog-tasks`
+    );
+    if (lane) {
+      url.searchParams.set("lane", lane);
+    }
+
+    const response = await this.fetchImpl(url.toString(), {
+      method: "GET",
+      headers: this.buildHeaders(),
+    });
+    if (!response.ok) {
+      const err = await readErrorDetails(response);
+      throw new ProjectzApiError(response.status, err.code, err.message);
+    }
+
+    const parsed = await parseJsonBody(
+      response,
+      ReadyTasksResponseSchema,
+      "GET /api/v1/projects/:projectId/backlog-tasks"
+    );
+
+    const tickets: WorkerBacklogTicket[] = [];
+    for (const item of parsed.items) {
+      if (item.status !== "backlog") {
+        continue;
+      }
+      const ticket = WorkerBacklogTicketSchema.parse({
+        workItemId: item.id,
+        itemKey: item.itemKey,
+        title: item.title,
+        type: item.type,
+        status: item.status,
+        priority: Math.trunc(item.priority),
+        lane: item.lane,
+        targetRepoId: item.targetRepoId,
+        labels: item.labels,
+      });
+      tickets.push(ticket);
+    }
+    return tickets;
+  }
+
+  async claimBacklogTask(workItemId: string): Promise<ClaimBacklogTaskOutcome> {
+    const response = await this.fetchImpl(
+      `${this.baseUrl}/api/v1/work-items/${encodeURIComponent(workItemId)}`,
+      {
+        method: "PATCH",
+        headers: this.buildHeaders(true),
+        body: JSON.stringify({ expectedStatus: "backlog", status: "specifying" }),
+      }
+    );
+
+    if (!response.ok) {
+      const err = await readErrorDetails(response);
+      if (response.status === 401 || response.status === 403) {
+        throw new ProjectzApiError(response.status, err.code, err.message);
+      }
+      return {
+        ok: false,
+        conflict: response.status === 409,
+        status: response.status,
+        code: err.code,
+        message: err.message,
+      };
+    }
+
+    return { ok: true };
+  }
+
+  async releaseBacklogTask(workItemId: string): Promise<boolean> {
+    try {
+      const response = await this.fetchImpl(
+        `${this.baseUrl}/api/v1/work-items/${encodeURIComponent(workItemId)}`,
+        {
+          method: "PATCH",
+          headers: this.buildHeaders(true),
+          body: JSON.stringify({ expectedStatus: "specifying", status: "backlog" }),
+        }
+      );
+      return response.ok;
+    } catch {
+      return false;
+    }
   }
 
   async claimTask(workItemId: string, ttlSeconds?: number): Promise<ClaimTaskOutcome> {

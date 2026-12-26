@@ -887,6 +887,7 @@ export const UpdateWorkItemInputSchema = z.object({
   labels: z.array(z.string().trim().min(1)).optional(),
   isBrief: z.boolean().optional(),
   status: WorkItemStatusSchema.optional(),
+  expectedStatus: WorkItemStatusSchema.optional(),
 });
 
 export const McpUpdateWorkItemInputSchema = UpdateWorkItemInputSchema.extend({

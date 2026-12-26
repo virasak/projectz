@@ -24,6 +24,18 @@ function executableCliPlugin(): Plugin {
         "utf8"
       );
       chmodSync(reviewerCliPath, 0o755);
+      const pmCliPath = path.resolve(__dirname, "dist", "pm-cli.js");
+      writeFileSync(
+        pmCliPath,
+        [
+          "#!/usr/bin/env node",
+          'process.env.PROJECTZ_DEFAULT_ROLE ??= "pm";',
+          'await import("./cli.js");',
+          "",
+        ].join("\n"),
+        "utf8"
+      );
+      chmodSync(pmCliPath, 0o755);
     },
   };
 }

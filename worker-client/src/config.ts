@@ -33,7 +33,7 @@ export function buildDefaultClientId(
   role: WorkerClientRole = "builder"
 ): string {
   const safeHost = hostname.replace(/[^a-zA-Z0-9._:-]+/g, "-").replace(/^-+|-+$/g, "") || "host";
-  const prefix = role === "reviewer" ? "rev" : "wrk";
+  const prefix = role === "pm" ? "pm" : role === "reviewer" ? "rev" : "wrk";
   const raw = `${prefix}-${safeHost}-${pid}`;
   return raw.slice(0, 80);
 }
@@ -139,9 +139,19 @@ export const WorkerClientConfigSchema = z
   })
   .transform((value) => {
     const resolvedSkill =
-      value.skill ?? (value.role === "reviewer" ? "projectz-review-gate" : "projectz-worker");
+      value.skill ??
+      (value.role === "pm"
+        ? "projectz-pm"
+        : value.role === "reviewer"
+          ? "projectz-review-gate"
+          : "projectz-worker");
     const resolvedMcpServer =
-      value.mcpServer ?? (value.role === "reviewer" ? "projectz-reviewer" : "projectz-builder");
+      value.mcpServer ??
+      (value.role === "pm"
+        ? "projectz-triage"
+        : value.role === "reviewer"
+          ? "projectz-reviewer"
+          : "projectz-builder");
     const resolvedHostname = value.hostname ?? (os.hostname().trim() || "localhost");
     const resolvedName = value.name ?? resolvedHostname;
     const resolvedClientId =
@@ -244,6 +254,8 @@ export function formatUsage(): string {
     "       projectz-worker setup [options]",
     "       projectz-reviewer [options]",
     "       projectz-reviewer setup [options]",
+    "       projectz-pm [options]",
+    "       projectz-pm setup [options]",
     "",
     "Setup subcommand (device authorization):",
     "  projectz-worker setup --url <url> [--project <idOrKey>] [--slug <slug>]",
@@ -267,7 +279,7 @@ export function formatUsage(): string {
     "  --name <name>              Worker display name (default: hostname)",
     "  --hostname <host>          Reported hostname (default: os.hostname())",
     "  --lane <lane>              Optional lane filter (env: PROJECTZ_LANE)",
-    "  --role <role>              Worker role: builder|reviewer (default: builder, env: PROJECTZ_ROLE)",
+    "  --role <role>              Worker role: builder|reviewer|pm (default: builder, env: PROJECTZ_ROLE)",
     "  --focus <name>             Review focus filter (default: code, env: PROJECTZ_REVIEW_FOCUS)",
     "  --advisory                 Mark reviewer verdicts as advisory (env: PROJECTZ_REVIEW_ADVISORY)",
     "  --base-branch <name>       Default base branch for review diffs (env: PROJECTZ_BASE_BRANCH)",
@@ -277,9 +289,9 @@ export function formatUsage(): string {
     "  --custom-cmd <cmd>         Custom command template for --runtime custom",
     "  --model <model>            Model name passed to agent runtime (env: PROJECTZ_MODEL)",
     "  --effort <effort>          Effort level (agy only; ignored with warning on other runtimes; env: PROJECTZ_EFFORT)",
-    "  --skill <name>             Skill slash command (default: projectz-worker or projectz-review-gate)",
+    "  --skill <name>             Skill slash command (default: projectz-worker, projectz-review-gate, or projectz-pm)",
     "  --skill-path <path>        Explicit path to SKILL.md",
-    "  --mcp-server <name>        Role MCP server name (default: projectz-builder or projectz-reviewer, env: PROJECTZ_MCP_SERVER)",
+    "  --mcp-server <name>        Role MCP server name (default: projectz-builder, projectz-reviewer, or projectz-triage, env: PROJECTZ_MCP_SERVER)",
     "  --repo-dir <path>          Target repository directory (default: cwd)",
     "  --worktree-dir <path>      Base directory for per-ticket git worktrees",
     "  --concurrency <1..16>      Max concurrent agent runs (default: 1)",
@@ -295,7 +307,7 @@ export function formatUsage(): string {
     "  Project files (walked up from --repo-dir / cwd, stopping at .git):",
     "    .projectz.json, .agent/projectz.json, .agent/orchestrate.md",
     "  Global config (under --config-dir / PROJECTZ_CONFIG_DIR / ~/.config/projectz):",
-    "    config.json and matched <slug>-tokens.json (builder_agent / reviewer_agent)",
+    "    config.json and matched <slug>-tokens.json (builder_agent / reviewer_agent / triage_agent)",
   ].join("\n");
 }
 

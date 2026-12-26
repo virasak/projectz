@@ -84,6 +84,7 @@ export const ProjectzProjectFileConfigSchema = z
     ...ProjectzBaseConfigShape,
     worker: ProjectzDaemonOptionsSchema.optional(),
     reviewer: ProjectzDaemonOptionsSchema.optional(),
+    pm: ProjectzDaemonOptionsSchema.optional(),
   })
   .strict();
 export type ProjectzProjectFileConfig = z.infer<typeof ProjectzProjectFileConfigSchema>;
@@ -94,6 +95,7 @@ export const ProjectzGlobalProjectEntrySchema = z
     token: z.string().trim().min(1).optional(),
     worker: ProjectzGlobalDaemonOptionsSchema.optional(),
     reviewer: ProjectzGlobalDaemonOptionsSchema.optional(),
+    pm: ProjectzGlobalDaemonOptionsSchema.optional(),
   })
   .strict();
 export type ProjectzGlobalProjectEntry = z.infer<typeof ProjectzGlobalProjectEntrySchema>;
@@ -533,7 +535,8 @@ function assertNoRepoPlaintextToken(raw: unknown, filePath: string): void {
   const hasTopLevelToken = "token" in raw;
   const hasWorkerToken = isPlainObject(raw.worker) && "token" in raw.worker;
   const hasReviewerToken = isPlainObject(raw.reviewer) && "token" in raw.reviewer;
-  if (hasTopLevelToken || hasWorkerToken || hasReviewerToken) {
+  const hasPmToken = isPlainObject(raw.pm) && "token" in raw.pm;
+  if (hasTopLevelToken || hasWorkerToken || hasReviewerToken || hasPmToken) {
     throw new Error(
       `Plaintext "token" is not allowed in repository config (${filePath}). Store tokens in ~/.config/projectz/<slug>-tokens.json or ~/.config/projectz/config.json instead.`
     );
@@ -613,7 +616,8 @@ export function selectRoleTokenFromProfile(
   role: WorkerClientRole,
   preferredActorId?: string
 ): SelectedRoleToken {
-  const expectedActorRole = role === "reviewer" ? "reviewer_agent" : "builder_agent";
+  const expectedActorRole =
+    role === "pm" ? "triage_agent" : role === "reviewer" ? "reviewer_agent" : "builder_agent";
   const actors = profile.data.actors ?? {};
 
   if (preferredActorId !== undefined) {
@@ -633,7 +637,7 @@ export function selectRoleTokenFromProfile(
   }
 
   if (profile.slug !== undefined) {
-    const conventionId = `${profile.slug}-${role}`;
+    const conventionId = `${profile.slug}-${role === "pm" ? "triage" : role}`;
     const conventionEntry = actors[conventionId];
     const conventionToken = nonEmpty(conventionEntry?.token);
     if (
@@ -657,7 +661,8 @@ export function selectRoleTokenFromProfile(
     return matches[0];
   }
   if (matches.length > 1) {
-    const roleFlag = role === "reviewer" ? "reviewer.actor" : "worker.actor";
+    const roleFlag =
+      role === "pm" ? "pm.actor" : role === "reviewer" ? "reviewer.actor" : "worker.actor";
     throw new Error(
       `Multiple ${expectedActorRole} actors found in ${profile.filePath} (${matches.map((m) => m.actorId).join(", ")}). Pass --actor <id> or configure ${roleFlag}.`
     );
@@ -831,7 +836,7 @@ interface ScopedConfigView {
 
 function makeScopedView(
   entry: ProjectzGlobalProjectEntry | ProjectzProjectFileConfig | undefined,
-  roleKey: "worker" | "reviewer",
+  roleKey: "worker" | "reviewer" | "pm",
   baseDir: string | undefined
 ): ScopedConfigView {
   if (!entry) {
@@ -839,7 +844,8 @@ function makeScopedView(
   }
   return {
     entry,
-    roleOptions: roleKey === "reviewer" ? entry.reviewer : entry.worker,
+    roleOptions:
+      roleKey === "pm" ? entry.pm : roleKey === "reviewer" ? entry.reviewer : entry.worker,
     baseDir,
   };
 }
@@ -858,14 +864,18 @@ function resolveOptionPath(
 
 function resolveLayerMcpServer(
   view: ScopedConfigView,
-  shortRole: "builder" | "reviewer"
+  shortRole: "builder" | "reviewer" | "pm"
 ): string | undefined {
   const explicit = nonEmpty(view.roleOptions?.mcpServer) ?? nonEmpty(view.entry?.mcpServer);
   if (explicit !== undefined) {
     return explicit;
   }
   const prefix = nonEmpty(view.entry?.serverPrefix);
-  return prefix !== undefined ? `${prefix}-${shortRole}` : undefined;
+  if (prefix === undefined) {
+    return undefined;
+  }
+  const serverSuffix = shortRole === "pm" ? "triage" : shortRole;
+  return `${prefix}-${serverSuffix}`;
 }
 
 function resolveLayerToken(view: ScopedConfigView): string | undefined {
@@ -882,12 +892,13 @@ function resolveLayerToken(view: ScopedConfigView): string | undefined {
 
 function resolveLayerActor(
   view: ScopedConfigView,
-  shortRole: "builder" | "reviewer"
+  shortRole: "builder" | "reviewer" | "pm"
 ): string | undefined {
+  const actorKey = shortRole === "pm" ? "triage" : shortRole;
   return (
     nonEmpty(view.roleOptions?.actor) ??
     nonEmpty(view.entry?.actor) ??
-    nonEmpty(view.entry?.actors?.[shortRole])
+    nonEmpty(view.entry?.actors?.[actorKey])
   );
 }
 
@@ -955,9 +966,10 @@ export function resolveProjectzConfig(input: ResolveProjectzConfigInput): Resolv
   const cliRole = nonEmpty(cli.role);
   const envRole = nonEmpty(env.PROJECTZ_ROLE) ?? nonEmpty(env.PROJECTZ_DEFAULT_ROLE);
   const resolvedRoleRaw = cliRole ?? envRole ?? "builder";
-  const effectiveShortRole: "builder" | "reviewer" =
-    resolvedRoleRaw === "reviewer" ? "reviewer" : "builder";
-  const roleKey: "worker" | "reviewer" = effectiveShortRole === "reviewer" ? "reviewer" : "worker";
+  const effectiveShortRole: "builder" | "reviewer" | "pm" =
+    resolvedRoleRaw === "pm" ? "pm" : resolvedRoleRaw === "reviewer" ? "reviewer" : "builder";
+  const roleKey: "worker" | "reviewer" | "pm" =
+    effectiveShortRole === "pm" ? "pm" : effectiveShortRole === "reviewer" ? "reviewer" : "worker";
 
   const cliToken = nonEmpty(cli.token);
   const envToken = nonEmpty(env.PROJECTZ_TOKEN);
@@ -1293,10 +1305,11 @@ export function resolveProjectzConfig(input: ResolveProjectzConfigInput): Resolv
     ) ?? [];
   const resolvedAgentArgs = [...configAgentArgs, ...(cli.agentArgs ?? [])];
 
+  const orchestrateRoleKey = effectiveShortRole === "pm" ? "triage" : effectiveShortRole;
   const resolvedOrchestrateMcpServer =
-    orchestrate?.mcpServers?.[effectiveShortRole] ??
+    orchestrate?.mcpServers?.[orchestrateRoleKey] ??
     (orchestrate?.serverPrefix !== undefined
-      ? `${orchestrate.serverPrefix}-${effectiveShortRole}`
+      ? `${orchestrate.serverPrefix}-${orchestrateRoleKey}`
       : undefined);
 
   const resolvedMcpServer = pickFirst(

@@ -1,0 +1,606 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type {
+  WorkerBacklogTicket,
+  WorkerServerToClientMessage,
+} from "../../src/domain/worker-protocol";
+import {
+  buildChildAgentEnv,
+  buildDefaultClientId,
+  buildPmAgentPrompt,
+  formatUsage,
+  ProjectzApiClient,
+  parseWorkerCliArgs,
+  selectRoleTokenFromProfile,
+  type SpawnAgentProcessOptions,
+  type SpawnedAgentExit,
+  type SpawnedAgentHandle,
+  type WorkerApiClientLike,
+  WorkerClientRunner,
+  type WorkerLogger,
+  type WorkerWebSocketFactory,
+  type WorkerWebSocketLike,
+} from "../src/index";
+
+class FakeWebSocket implements WorkerWebSocketLike {
+  readyState = 0;
+  readonly sentFrames: string[] = [];
+  private readonly listeners = new Map<string, Array<(event: unknown) => void>>();
+
+  addEventListener(
+    type: "open" | "message" | "close" | "error",
+    listener: (event: unknown) => void
+  ): void {
+    const list = this.listeners.get(type) ?? [];
+    list.push(listener);
+    this.listeners.set(type, list);
+  }
+
+  send(data: string): void {
+    this.sentFrames.push(data);
+  }
+
+  close(): void {
+    this.readyState = 3;
+    this.emit("close", { code: 1000, reason: "" });
+  }
+
+  emitOpen(): void {
+    this.readyState = 1;
+    this.emit("open", {});
+  }
+
+  emitServerMessage(msg: WorkerServerToClientMessage): void {
+    this.emit("message", { data: JSON.stringify(msg) });
+  }
+
+  private emit(type: string, event: unknown): void {
+    for (const listener of this.listeners.get(type) ?? []) {
+      listener(event);
+    }
+  }
+}
+
+function createSilentLogger(): {
+  logger: WorkerLogger;
+  entries: Array<{ level: string; event: string; fields?: Record<string, unknown> }>;
+} {
+  const entries: Array<{ level: string; event: string; fields?: Record<string, unknown> }> = [];
+  return {
+    entries,
+    logger: {
+      info: (event, fields) => {
+        entries.push({ level: "info", event, fields });
+      },
+      warn: (event, fields) => {
+        entries.push({ level: "warn", event, fields });
+      },
+      error: (event, fields) => {
+        entries.push({ level: "error", event, fields });
+      },
+    },
+  };
+}
+
+function makeBacklogTicket(overrides: Partial<WorkerBacklogTicket> = {}): WorkerBacklogTicket {
+  return {
+    workItemId: "wi_b1",
+    itemKey: "PZ-101",
+    title: "Add autonomous PM backlog triage",
+    type: "feature",
+    status: "backlog",
+    priority: 1,
+    lane: "platform",
+    targetRepoId: null,
+    labels: [],
+    ...overrides,
+  };
+}
+
+async function flushMicrotasks(ticks = 6): Promise<void> {
+  for (let i = 0; i < ticks; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+describe("projectz-pm config and helpers", () => {
+  const tempDirs: string[] = [];
+
+  afterEach(async () => {
+    for (const dir of tempDirs.splice(0)) {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("uses pm prefix in buildDefaultClientId", () => {
+    expect(buildDefaultClientId("my-host", 4242, "pm")).toBe("pm-my-host-4242");
+    expect(buildDefaultClientId("my-host", 4242, "reviewer")).toBe("rev-my-host-4242");
+    expect(buildDefaultClientId("my-host", 4242, "builder")).toBe("wrk-my-host-4242");
+  });
+
+  it("applies pm defaults for skill, mcpServer, role, and PROJECTZ_DEFAULT_ROLE", async () => {
+    const repoDir = await mkdtemp(path.join(os.tmpdir(), "pz-pm-cfg-"));
+    tempDirs.push(repoDir);
+
+    const parsed = parseWorkerCliArgs(
+      ["--url", "https://pm.example.com", "--project", "PZ", "--repo-dir", repoDir],
+      { PROJECTZ_DEFAULT_ROLE: "pm" },
+      { cwd: repoDir }
+    );
+    expect(parsed.help).toBe(false);
+    if (!parsed.help) {
+      expect(parsed.config.role).toBe("pm");
+      expect(parsed.config.skill).toBe("projectz-pm");
+      expect(parsed.config.mcpServer).toBe("projectz-triage");
+      expect(parsed.config.clientId.startsWith("pm-")).toBe(true);
+    }
+
+    const usage = formatUsage();
+    expect(usage).toContain("projectz-pm");
+    expect(usage).toContain("projectz-pm setup");
+    expect(usage).toContain("--role <role>");
+    expect(usage).toContain("builder|reviewer|pm");
+    expect(usage).toContain("projectz-triage");
+    expect(usage).toContain("triage_agent");
+  });
+
+  it("selects triage_agent token for pm role", () => {
+    const selected = selectRoleTokenFromProfile(
+      {
+        slug: "demo",
+        filePath: "/tmp/demo-tokens.json",
+        data: {
+          actors: {
+            "demo-builder": { role: "builder_agent", token: "tok-b" },
+            "demo-reviewer": { role: "reviewer_agent", token: "tok-r" },
+            "demo-triage": { role: "triage_agent", token: "tok-t" },
+          },
+        },
+      },
+      "pm"
+    );
+    expect(selected).toEqual({ actorId: "demo-triage", token: "tok-t" });
+  });
+
+  it("scrubs builder/reviewer tokens in buildChildAgentEnv for pm role", () => {
+    const env = buildChildAgentEnv(
+      {
+        PROJECTZ_BUILDER_TOKEN: "secret-b",
+        PROJECTZ_REVIEWER_TOKEN: "secret-r",
+        PROJECTZ_ADMIN_TOKEN: "secret-a",
+      },
+      {
+        config: {
+          url: "https://pm.example.com",
+          mcpServer: "projectz-triage",
+          skill: "projectz-pm",
+          role: "pm",
+          runtime: "agy",
+          token: "tok-triage",
+          devActorId: undefined,
+        },
+        project: { id: "proj_1", key: "PZ" },
+        ticket: { workItemId: "wi_1", itemKey: "PZ-1" },
+        branch: "",
+        prompt: "prompt",
+      }
+    );
+    expect(env.PROJECTZ_ROLE).toBe("pm");
+    expect(env.PROJECTZ_TOKEN).toBe("tok-triage");
+    expect(env.PROJECTZ_BUILDER_TOKEN).toBeUndefined();
+    expect(env.PROJECTZ_REVIEWER_TOKEN).toBeUndefined();
+    expect(env.PROJECTZ_ADMIN_TOKEN).toBeUndefined();
+  });
+});
+
+describe("buildPmAgentPrompt", () => {
+  it("renders autonomous no-wait instructions for pre-claimed items", () => {
+    const prompt = buildPmAgentPrompt({
+      skill: "projectz-pm",
+      skillPath: "/repo/skills/projectz-pm/SKILL.md",
+      mcpServer: "projectz-triage",
+      url: "https://pm.example.com",
+      mcpUrl: "https://pm.example.com/mcp",
+      projectId: "proj_1",
+      projectKey: "PZ",
+      ticket: makeBacklogTicket(),
+      claimMode: "client",
+      preClaimed: true,
+    });
+
+    expect(prompt).toContain("Execute /projectz-pm for the assigned projectz backlog item.");
+    expect(prompt).toContain("MCP server: projectz-triage");
+    expect(prompt).toContain("never use projectz-builder or projectz-reviewer");
+    expect(prompt).toContain('Do NOT move it back to "backlog"');
+    expect(prompt).toContain("Autonomous mode (no human wait)");
+    expect(prompt).toContain("Do NOT wait for or ask the human to decide");
+    expect(prompt).toContain("choose the best/recommended option");
+    expect(prompt).toContain('status "ready"');
+    expect(prompt).toContain('status "blocked"');
+    expect(prompt).toContain("## Blocked Reason");
+  });
+
+  it("instructs agent to move backlog -> specifying when claimMode is agent", () => {
+    const prompt = buildPmAgentPrompt({
+      skill: "projectz-pm",
+      url: "https://pm.example.com",
+      mcpUrl: "https://pm.example.com/mcp",
+      projectId: "proj_1",
+      projectKey: "PZ",
+      ticket: makeBacklogTicket(),
+      claimMode: "agent",
+      preClaimed: false,
+    });
+
+    expect(prompt).toContain('Claim mode is "agent"');
+    expect(prompt).toContain('update_work_item with status "specifying"');
+  });
+});
+
+describe("ProjectzApiClient backlog methods", () => {
+  it("lists backlog tasks and filters to status === backlog", async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          items: [
+            {
+              id: "wi_1",
+              itemKey: "PZ-1",
+              title: "Backlog item",
+              type: "feature",
+              status: "backlog",
+              priority: 2,
+              lane: "core",
+              targetRepoId: null,
+              labels: ["pm"],
+            },
+            {
+              id: "wi_2",
+              itemKey: "PZ-2",
+              title: "Already specifying",
+              type: "bug",
+              status: "specifying",
+              priority: 1,
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+
+    const client = new ProjectzApiClient({
+      baseUrl: "https://pm.example.com",
+      token: "tok-t",
+      fetchImpl,
+    });
+    const items = await client.listBacklogTasks("proj_1", "core");
+    expect(items).toHaveLength(1);
+    expect(items[0]?.workItemId).toBe("wi_1");
+    expect(fetchImpl).toHaveBeenCalledWith(
+      "https://pm.example.com/api/v1/projects/proj_1/backlog-tasks?lane=core",
+      expect.objectContaining({ method: "GET" })
+    );
+  });
+
+  it("claims backlog task and returns conflict on 409", async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response("{}", { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { code: "CONFLICT", message: "Status changed" } }), {
+          status: 409,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+
+    const client = new ProjectzApiClient({
+      baseUrl: "https://pm.example.com",
+      token: "tok-t",
+      fetchImpl,
+    });
+    expect(await client.claimBacklogTask("wi_1")).toEqual({ ok: true });
+    expect(await client.claimBacklogTask("wi_1")).toEqual({
+      ok: false,
+      conflict: true,
+      status: 409,
+      code: "CONFLICT",
+      message: "Status changed",
+    });
+  });
+
+  it("releases backlog task without throwing on 409 or network failure", async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response("{}", { status: 200 }))
+      .mockResolvedValueOnce(new Response("{}", { status: 409 }))
+      .mockRejectedValueOnce(new Error("network down"));
+
+    const client = new ProjectzApiClient({
+      baseUrl: "https://pm.example.com",
+      token: "tok-t",
+      fetchImpl,
+    });
+    expect(await client.releaseBacklogTask("wi_1")).toBe(true);
+    expect(await client.releaseBacklogTask("wi_1")).toBe(false);
+    expect(await client.releaseBacklogTask("wi_1")).toBe(false);
+  });
+});
+
+describe("WorkerClientRunner in pm role", () => {
+  const tempDirs: string[] = [];
+
+  afterEach(async () => {
+    for (const dir of tempDirs.splice(0)) {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  function makePmConfig(repoDir: string, overrides: Record<string, unknown> = {}) {
+    const parsed = parseWorkerCliArgs(
+      [
+        "--url",
+        "https://pm.example.com",
+        "--project",
+        "PZ",
+        "--role",
+        "pm",
+        "--repo-dir",
+        repoDir,
+        "--token",
+        "tok-triage",
+        "--poll-fallback-ms",
+        "0",
+      ],
+      {},
+      { cwd: repoDir }
+    );
+    if (parsed.help) {
+      throw new Error("Unexpected help");
+    }
+    return { ...parsed.config, ...overrides };
+  }
+
+  function createFakeApi(overrides: Partial<WorkerApiClientLike> = {}): WorkerApiClientLike {
+    return {
+      resolveProject: vi.fn(async () => ({ id: "proj_1", key: "PZ", name: "Project Z" })),
+      listReadyTasks: vi.fn(async () => []),
+      claimTask: vi.fn(async () => ({
+        ok: false as const,
+        conflict: true,
+        status: 409,
+        code: "NOPE",
+        message: "unused",
+      })),
+      renewLease: vi.fn(async () => ({ fencingToken: 1, expiresAt: "2026-01-01T00:00:00Z" })),
+      listBacklogTasks: vi.fn(async () => []),
+      claimBacklogTask: vi.fn(async () => ({ ok: true as const })),
+      releaseBacklogTask: vi.fn(async () => true),
+      ...overrides,
+    };
+  }
+
+  it("claims backlog tickets, spawns directly in repoDir without worktree, and does not release on clean exit", async () => {
+    const repoDir = await mkdtemp(path.join(os.tmpdir(), "pz-pm-run-"));
+    tempDirs.push(repoDir);
+    const { logger } = createSilentLogger();
+    const api = createFakeApi();
+    const prepareWorktree = vi.fn(async () => "/should-not-be-used");
+    const spawnCalls: SpawnAgentProcessOptions[] = [];
+    let socket: FakeWebSocket | null = null;
+
+    const wsFactory: WorkerWebSocketFactory = () => {
+      socket = new FakeWebSocket();
+      return socket;
+    };
+
+    const runner = new WorkerClientRunner(makePmConfig(repoDir, { once: true }), {
+      api,
+      wsFactory,
+      logger,
+      spawner: {
+        prepareWorktree,
+        spawnAgent: (opts): SpawnedAgentHandle => {
+          spawnCalls.push(opts);
+          return {
+            runId: opts.runId,
+            pid: 999,
+            workItemId: opts.ticket.workItemId,
+            itemKey: opts.ticket.itemKey,
+            branch: opts.branch,
+            completion: Promise.resolve<SpawnedAgentExit>({ exitCode: 0, signal: null }),
+            terminate: () => {},
+          };
+        },
+      },
+    });
+
+    const runPromise = runner.start();
+    await flushMicrotasks();
+    const activeSocket = socket as unknown as FakeWebSocket;
+    activeSocket.emitOpen();
+    activeSocket.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: "pm-test",
+      actorId: "triage-1",
+      serverTime: new Date().toISOString(),
+      heartbeatIntervalMs: 30_000,
+      heartbeatTimeoutMs: 90_000,
+      role: "pm",
+      reviewFocus: null,
+      readyTickets: [],
+      reviewTickets: [],
+      backlogTickets: [makeBacklogTicket()],
+    });
+
+    const summary = await runPromise;
+    expect(summary).toEqual({ completedCount: 1, failedCount: 0 });
+    expect(api.claimBacklogTask).toHaveBeenCalledWith("wi_b1");
+    expect(api.releaseBacklogTask).not.toHaveBeenCalled();
+    expect(prepareWorktree).not.toHaveBeenCalled();
+    expect(spawnCalls).toHaveLength(1);
+    expect(spawnCalls[0]?.cwd).toBe(repoDir);
+    expect(spawnCalls[0]?.branch).toBe("");
+    expect(spawnCalls[0]?.prompt).toContain("Autonomous mode (no human wait)");
+  });
+
+  it("releases backlog ticket on non-zero agent exit and handles backlog_ready / backlog_snapshot", async () => {
+    const repoDir = await mkdtemp(path.join(os.tmpdir(), "pz-pm-fail-"));
+    tempDirs.push(repoDir);
+    const { logger } = createSilentLogger();
+    const api = createFakeApi();
+    let socket: FakeWebSocket | null = null;
+    const spawnedIds: string[] = [];
+
+    const runner = new WorkerClientRunner(makePmConfig(repoDir), {
+      api,
+      wsFactory: () => {
+        socket = new FakeWebSocket();
+        return socket;
+      },
+      logger,
+      spawner: {
+        spawnAgent: (opts): SpawnedAgentHandle => {
+          spawnedIds.push(opts.ticket.workItemId);
+          return {
+            runId: opts.runId,
+            pid: 123,
+            workItemId: opts.ticket.workItemId,
+            itemKey: opts.ticket.itemKey,
+            branch: opts.branch,
+            completion: Promise.resolve<SpawnedAgentExit>({ exitCode: 1, signal: null }),
+            terminate: () => {},
+          };
+        },
+      },
+    });
+
+    const runPromise = runner.start();
+    await flushMicrotasks();
+    const activeSocket = socket as unknown as FakeWebSocket;
+    activeSocket.emitOpen();
+    activeSocket.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: "pm-test",
+      actorId: "triage-1",
+      serverTime: new Date().toISOString(),
+      heartbeatIntervalMs: 30_000,
+      heartbeatTimeoutMs: 90_000,
+      role: "pm",
+      reviewFocus: null,
+      readyTickets: [],
+      reviewTickets: [],
+      backlogTickets: [],
+    });
+    await flushMicrotasks();
+
+    activeSocket.emitServerMessage({
+      kind: "backlog_ready",
+      projectId: "proj_1",
+      ticket: makeBacklogTicket({ workItemId: "wi_ready_event", itemKey: "PZ-200" }),
+      reason: "created",
+      timestamp: new Date().toISOString(),
+    });
+    await flushMicrotasks(10);
+
+    activeSocket.emitServerMessage({
+      kind: "backlog_snapshot",
+      projectId: "proj_1",
+      backlogTickets: [makeBacklogTicket({ workItemId: "wi_snap", itemKey: "PZ-201" })],
+      timestamp: new Date().toISOString(),
+    });
+    await flushMicrotasks(10);
+
+    await runner.stop("test_done");
+    const summary = await runPromise;
+
+    expect(spawnedIds).toEqual(["wi_ready_event", "wi_snap"]);
+    expect(api.releaseBacklogTask).toHaveBeenCalledWith("wi_ready_event");
+    expect(api.releaseBacklogTask).toHaveBeenCalledWith("wi_snap");
+    expect(summary).toEqual({ completedCount: 0, failedCount: 2 });
+  });
+
+  it("skips backlog ticket without spawning when claimBacklogTask returns conflict", async () => {
+    const repoDir = await mkdtemp(path.join(os.tmpdir(), "pz-pm-conflict-"));
+    tempDirs.push(repoDir);
+    const { logger, entries } = createSilentLogger();
+    const api = createFakeApi({
+      claimBacklogTask: vi.fn(async () => ({
+        ok: false as const,
+        conflict: true,
+        status: 409,
+        code: "CONFLICT",
+        message: "already claimed",
+      })),
+    });
+    const spawnAgent = vi.fn();
+    let socket: FakeWebSocket | null = null;
+
+    const runner = new WorkerClientRunner(makePmConfig(repoDir, { once: true }), {
+      api,
+      wsFactory: () => {
+        socket = new FakeWebSocket();
+        return socket;
+      },
+      logger,
+      spawner: { spawnAgent },
+    });
+
+    const runPromise = runner.start();
+    await flushMicrotasks();
+    const activeSocket = socket as unknown as FakeWebSocket;
+    activeSocket.emitOpen();
+    activeSocket.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: "pm-test",
+      actorId: "triage-1",
+      serverTime: new Date().toISOString(),
+      heartbeatIntervalMs: 30_000,
+      heartbeatTimeoutMs: 90_000,
+      role: "pm",
+      reviewFocus: null,
+      readyTickets: [],
+      reviewTickets: [],
+      backlogTickets: [makeBacklogTicket()],
+    });
+
+    const summary = await runPromise;
+    expect(summary).toEqual({ completedCount: 0, failedCount: 0 });
+    expect(spawnAgent).not.toHaveBeenCalled();
+    expect(api.releaseBacklogTask).not.toHaveBeenCalled();
+    expect(entries.some((e) => e.event === "worker_pm_claim_conflict")).toBe(true);
+  });
+
+  it("previews backlog tasks in --dry-run without claiming or spawning", async () => {
+    const repoDir = await mkdtemp(path.join(os.tmpdir(), "pz-pm-dry-"));
+    tempDirs.push(repoDir);
+    const { logger, entries } = createSilentLogger();
+    const api = createFakeApi({
+      listBacklogTasks: vi.fn(async () => [
+        makeBacklogTicket({ workItemId: "wi_dry_1", itemKey: "PZ-301", priority: 2 }),
+        makeBacklogTicket({ workItemId: "wi_dry_2", itemKey: "PZ-302", priority: 1 }),
+      ]),
+    });
+    const spawnAgent = vi.fn();
+
+    const runner = new WorkerClientRunner(makePmConfig(repoDir, { dryRun: true }), {
+      api,
+      logger,
+      spawner: { spawnAgent },
+    });
+
+    const summary = await runner.start();
+    expect(summary).toEqual({ completedCount: 2, failedCount: 0 });
+    expect(api.listBacklogTasks).toHaveBeenCalledWith("proj_1", undefined);
+    expect(api.claimBacklogTask).not.toHaveBeenCalled();
+    expect(spawnAgent).not.toHaveBeenCalled();
+    const previewEvents = entries.filter((e) => e.event === "worker_dry_run_pm_ticket");
+    expect(previewEvents).toHaveLength(2);
+    expect(previewEvents[0]?.fields?.itemKey).toBe("PZ-302");
+    expect(previewEvents[1]?.fields?.itemKey).toBe("PZ-301");
+  });
+});

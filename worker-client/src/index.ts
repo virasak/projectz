@@ -1,4 +1,5 @@
 export {
+  type ClaimBacklogTaskOutcome,
   type ClaimReviewOutcome,
   type ClaimTaskOutcome,
   ProjectzApiClient,
@@ -121,9 +122,11 @@ export {
 } from "./runner";
 export {
   type BuildChildAgentEnvOptions,
+  type BuildPmAgentPromptInput,
   type BuildReviewerAgentPromptInput,
   buildChildAgentEnv,
   buildDefaultBranchName,
+  buildPmAgentPrompt,
   buildReviewerAgentPrompt,
   buildSpawnCommand,
   buildWorkerAgentPrompt,

@@ -7,6 +7,7 @@ import { formatBoardEventLine } from "../src/domain/event-lines";
 import { fenceUntrustedGitHubText, truncateToTokenBudget } from "../src/domain/fencing";
 import { matchGlob, matchesTrustBoundary } from "../src/domain/glob";
 import { resolveRoleMessageFromRole } from "../src/domain/roles";
+import { WorkerBacklogTicketSchema } from "../src/domain/worker-protocol";
 import {
   AuthenticatedActorSchema,
   BOARD_EVENT_KINDS,
@@ -2352,5 +2353,60 @@ describe("resolveRoleMessageFromRole", () => {
         }
       }
     }
+  });
+});
+
+describe("pm worker protocol schemas", () => {
+  it("accepts pm role and validates backlog ticket and server messages", () => {
+    expect(WorkerClientRoleSchema.parse("pm")).toBe("pm");
+
+    const ticket = WorkerBacklogTicketSchema.parse({
+      workItemId: "wi-1",
+      itemKey: "CORE-1",
+      title: "Clarify checkout flow",
+      type: "feature",
+      status: "backlog",
+      priority: 1,
+      lane: "backend",
+      targetRepoId: null,
+      labels: ["triage"],
+    });
+
+    const registered = WorkerServerToClientMessageSchema.parse({
+      kind: "worker_registered",
+      projectId: "proj-1",
+      clientId: "pm-1",
+      actorId: "actor-pm-1",
+      serverTime: "2026-12-26T00:00:00.000Z",
+      heartbeatIntervalMs: 30_000,
+      heartbeatTimeoutMs: 90_000,
+      role: "pm",
+      reviewFocus: null,
+      readyTickets: [],
+      reviewTickets: [],
+      backlogTickets: [ticket],
+    });
+    expect(registered.kind).toBe("worker_registered");
+    if (registered.kind === "worker_registered") {
+      expect(registered.role).toBe("pm");
+      expect(registered.backlogTickets).toEqual([ticket]);
+    }
+
+    const ready = WorkerServerToClientMessageSchema.parse({
+      kind: "backlog_ready",
+      projectId: "proj-1",
+      ticket,
+      reason: "work_item_created",
+      timestamp: "2026-12-26T00:00:01.000Z",
+    });
+    expect(ready.kind).toBe("backlog_ready");
+
+    const snapshot = WorkerServerToClientMessageSchema.parse({
+      kind: "backlog_snapshot",
+      projectId: "proj-1",
+      backlogTickets: [ticket],
+      timestamp: "2026-12-26T00:00:02.000Z",
+    });
+    expect(snapshot.kind).toBe("backlog_snapshot");
   });
 });

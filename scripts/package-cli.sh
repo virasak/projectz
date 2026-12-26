@@ -126,7 +126,8 @@ main() {
 
   local cli_bundle="${repo_root}/worker-client/dist/cli.js"
   local reviewer_bundle="${repo_root}/worker-client/dist/reviewer-cli.js"
-  if [[ ! -f "$cli_bundle" || ! -f "$reviewer_bundle" ]]; then
+  local pm_bundle="${repo_root}/worker-client/dist/pm-cli.js"
+  if [[ ! -f "$cli_bundle" || ! -f "$reviewer_bundle" || ! -f "$pm_bundle" ]]; then
     echo "Error: expected built CLI bundles under worker-client/dist/" >&2
     exit 1
   fi
@@ -136,7 +137,8 @@ main() {
 
   cp "$cli_bundle" "${STAGE_DIR}/bin/cli.js"
   cp "$reviewer_bundle" "${STAGE_DIR}/bin/reviewer-cli.js"
-  chmod 0755 "${STAGE_DIR}/bin/cli.js" "${STAGE_DIR}/bin/reviewer-cli.js"
+  cp "$pm_bundle" "${STAGE_DIR}/bin/pm-cli.js"
+  chmod 0755 "${STAGE_DIR}/bin/cli.js" "${STAGE_DIR}/bin/reviewer-cli.js" "${STAGE_DIR}/bin/pm-cli.js"
 
   local -a expected_skills=(
     "projectz-onboard"

@@ -1023,6 +1023,7 @@ describe("worker-client API and WebSocket clients", () => {
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
+        backlogTickets: [],
     });
 
     expect(receivedMessages).toHaveLength(1);
@@ -1283,6 +1284,7 @@ describe("worker-client API and WebSocket clients", () => {
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
+        backlogTickets: [],
     });
 
     vi.advanceTimersByTime(500);
@@ -1370,6 +1372,7 @@ describe("worker-client API and WebSocket clients", () => {
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
+        backlogTickets: [],
     });
 
     vi.advanceTimersByTime(1500);
@@ -1453,6 +1456,7 @@ describe("worker-client API and WebSocket clients", () => {
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
+        backlogTickets: [],
     });
     sockets[3]?.emitUnexpectedClose(1006, "dropped");
     vi.advanceTimersByTime(99);
@@ -1507,6 +1511,7 @@ describe("worker-client API and WebSocket clients", () => {
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
+        backlogTickets: [],
     });
 
     vi.advanceTimersByTime(500);
@@ -1534,6 +1539,7 @@ describe("worker-client API and WebSocket clients", () => {
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
+        backlogTickets: [],
     });
 
     wsClient.close();
@@ -1699,6 +1705,7 @@ describe("WorkerClientRunner", () => {
         makeTicket({ workItemId: "wi_4", itemKey: "PROJ-4", priority: 4 }),
       ],
       reviewTickets: [],
+        backlogTickets: [],
     });
 
     await vi.advanceTimersByTimeAsync(0);
@@ -1796,6 +1803,7 @@ describe("WorkerClientRunner", () => {
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
+        backlogTickets: [],
     });
 
     const emptySummary = await emptyRun;
@@ -1858,6 +1866,7 @@ describe("WorkerClientRunner", () => {
         makeTicket({ workItemId: "wi_second", itemKey: "PROJ-2", priority: 2 }),
       ],
       reviewTickets: [],
+        backlogTickets: [],
     });
     await flushMicrotasks();
 
@@ -1917,6 +1926,7 @@ describe("WorkerClientRunner", () => {
       reviewFocus: null,
       readyTickets: [makeTicket({ workItemId: "wi_dry", itemKey: "PROJ-9" })],
       reviewTickets: [],
+        backlogTickets: [],
     });
 
     const drySummary = await dryRunPromise;
@@ -1988,6 +1998,7 @@ describe("WorkerClientRunner", () => {
         reviewFocus: null,
         readyTickets: [],
         reviewTickets: [],
+        backlogTickets: [],
       });
       await runPromise;
 
@@ -2051,6 +2062,7 @@ describe("WorkerClientRunner", () => {
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
+        backlogTickets: [],
     });
 
     await vi.advanceTimersByTimeAsync(1_000);
@@ -2136,6 +2148,7 @@ describe("WorkerClientRunner", () => {
       reviewFocus: null,
       readyTickets: [makeTicket()],
       reviewTickets: [],
+        backlogTickets: [],
     });
     await vi.advanceTimersByTimeAsync(10);
 
@@ -2242,6 +2255,7 @@ describe("WorkerClientRunner", () => {
       role: "reviewer",
       reviewFocus: "security",
       readyTickets: [],
+      backlogTickets: [],
       reviewTickets: [
         makeReviewTicket({
           workItemId: "wi_1",
@@ -2526,6 +2540,7 @@ describe("WorkerClientRunner", () => {
       reviewFocus: "code",
       readyTickets: [],
       reviewTickets: [failTicket, sepTicket],
+        backlogTickets: [],
     });
     await vi.advanceTimersByTimeAsync(10);
 
@@ -2640,6 +2655,7 @@ describe("WorkerClientRunner", () => {
       reviewFocus: "code",
       readyTickets: [],
       reviewTickets: [makeReviewTicket()],
+        backlogTickets: [],
     });
     expect(await dryPromise).toEqual({ completedCount: 1, failedCount: 0 });
     expect(dryEntries.some((e) => e.event === "worker_dry_run_review_ticket")).toBe(true);
@@ -2675,6 +2691,7 @@ describe("WorkerClientRunner", () => {
       reviewFocus: "code",
       readyTickets: [],
       reviewTickets: [],
+        backlogTickets: [],
     });
     expect(await emptyPromise).toEqual({ completedCount: 0, failedCount: 0 });
 
@@ -2739,6 +2756,7 @@ describe("WorkerClientRunner", () => {
       role: "reviewer",
       reviewFocus: "code",
       readyTickets: [],
+      backlogTickets: [],
       reviewTickets: [
         makeReviewTicket({ workItemId: "wi_rev_first", itemKey: "PROJ-1", priority: 1 }),
         makeReviewTicket({ workItemId: "wi_rev_second", itemKey: "PROJ-2", priority: 2 }),
@@ -2837,6 +2855,7 @@ describe("WorkerClientRunner", () => {
       role: "reviewer",
       reviewFocus: "security",
       readyTickets: [],
+      backlogTickets: [],
       reviewTickets: [
         makeReviewTicket({
           workItemId: "wi_rev_real",
@@ -3026,6 +3045,7 @@ describe("WorkerClientRunner", () => {
         reviewFocus: role === "reviewer" ? "code" : null,
         readyTickets:
           role === "builder" ? [makeTicket({ workItemId: "wi_l1", itemKey: "PROJ-L1" })] : [],
+        backlogTickets: [],
         reviewTickets:
           role === "reviewer"
             ? [makeReviewTicket({ workItemId: "wi_l1", itemKey: "PROJ-L1" })]
@@ -4174,6 +4194,7 @@ describe("worker log formatting, redaction, forwarding, and lifecycle streaming"
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
+        backlogTickets: [],
     });
     expect(client.isReady()).toBe(true);
     expect(client.sendLogs([])).toBe(false);
@@ -4276,6 +4297,7 @@ describe("worker log formatting, redaction, forwarding, and lifecycle streaming"
       reviewFocus: null,
       readyTickets: [makeTicket({ workItemId: "wi_50", itemKey: "PROJ-50" })],
       reviewTickets: [],
+        backlogTickets: [],
     });
 
     const summary = await runPromise;
@@ -4411,6 +4433,7 @@ describe("worker log formatting, redaction, forwarding, and lifecycle streaming"
       role: "reviewer",
       reviewFocus: "code",
       readyTickets: [],
+      backlogTickets: [],
       reviewTickets: [
         makeReviewTicket({
           workItemId: "wi_rev_51",
@@ -4731,6 +4754,7 @@ describe("POSIX process-group isolation and SIGKILL shutdown escalation", () => 
           reviewFocus: null,
           readyTickets: [makeTicket()],
           reviewTickets: [],
+        backlogTickets: [],
         });
 
         const pidDeadline = Date.now() + 3_000;
@@ -4839,6 +4863,7 @@ describe("POSIX process-group isolation and SIGKILL shutdown escalation", () => 
       reviewFocus: null,
       readyTickets: [makeTicket()],
       reviewTickets: [],
+        backlogTickets: [],
     });
     await vi.advanceTimersByTimeAsync(10);
 

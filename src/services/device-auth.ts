@@ -611,7 +611,11 @@ export async function approveDeviceEnrollment(
 
   const role =
     input.role ??
-    (row.requested_role === "reviewer" ? "reviewer_agent" : "builder_agent");
+    (row.requested_role === "reviewer"
+      ? "reviewer_agent"
+      : row.requested_role === "pm"
+        ? "triage_agent"
+        : "builder_agent");
   const scopes = dedupeScopes(input.scopes ?? ROLE_DEFAULT_SCOPES[role]);
   const displayName = input.displayName ?? row.device_name;
 
@@ -642,7 +646,12 @@ export async function approveDeviceEnrollment(
     }
   }
 
-  const rolePrefix = row.requested_role === "reviewer" ? "rev" : "wrk";
+  const rolePrefix =
+    row.requested_role === "reviewer"
+      ? "rev"
+      : row.requested_role === "pm"
+        ? "pm"
+        : "wrk";
   const actorId =
     input.actorId ??
     `${rolePrefix}-${slugifyHost(row.hostname)}-${generateUlid().slice(-6).toLowerCase()}`;

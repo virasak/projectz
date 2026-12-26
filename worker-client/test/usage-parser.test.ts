@@ -828,6 +828,7 @@ describe("WorkerClientRunner usage reporting", () => {
       reviewFocus: null,
       readyTickets: [ticket],
       reviewTickets: [],
+        backlogTickets: [],
     });
 
     const summary = await runPromise;
@@ -939,6 +940,7 @@ describe("WorkerClientRunner usage reporting", () => {
       reviewFocus: "security",
       readyTickets: [],
       reviewTickets: [ticket],
+        backlogTickets: [],
     });
 
     const summary = await runPromise;

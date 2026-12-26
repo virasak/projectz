@@ -3025,4 +3025,219 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
       }
     }
   });
+
+  it("supports pm worker backlog tasks, expectedStatus conflicts, and backlog WebSocket events", async () => {
+    const project = await seedProject({ key: "PMROLE" });
+    const pmActor = await seedActor({
+      id: "pm-agent-1",
+      displayName: "PM Agent",
+      role: "triage_agent",
+      scopes: ["tasks:read", "tasks:create", "tasks:write"],
+    });
+    const humanActor = await seedActor({
+      id: "pm-human-1",
+      displayName: "Human",
+      role: "human",
+      scopes: ["*"],
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+
+    const blocker = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Unfinished blocker",
+      specMarkdown: "Blocking item",
+      acceptanceCriteria: ["Done"],
+      status: "ready",
+      lane: "backend",
+      budget: project.defaultBudget,
+      trustBoundaryGlobs: [],
+      createdBy: humanActor.actor.id,
+    });
+
+    const backendBacklog = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Backend backlog item",
+      specMarkdown: "Needs spec",
+      acceptanceCriteria: [],
+      status: "backlog",
+      lane: "backend",
+      budget: project.defaultBudget,
+      trustBoundaryGlobs: [],
+      createdBy: humanActor.actor.id,
+    });
+
+    const frontendBacklog = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Frontend backlog item",
+      specMarkdown: "Needs UI spec",
+      acceptanceCriteria: [],
+      status: "backlog",
+      lane: "frontend",
+      budget: project.defaultBudget,
+      trustBoundaryGlobs: [],
+      createdBy: humanActor.actor.id,
+    });
+
+    const blockedBacklog = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Blocked backlog item",
+      specMarkdown: "Waiting on blocker",
+      acceptanceCriteria: [],
+      status: "backlog",
+      lane: "backend",
+      blockerIds: [blocker.id],
+      budget: project.defaultBudget,
+      trustBoundaryGlobs: [],
+      createdBy: humanActor.actor.id,
+    });
+
+    const allBacklogRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/backlog-tasks`,
+      { headers: { Authorization: `Bearer ${pmActor.token}` } }
+    );
+    expect(allBacklogRes.status).toBe(200);
+    const allBacklog = await parseJsonResponse(
+      allBacklogRes,
+      z.object({ items: z.array(z.object({ id: z.string(), status: z.string() })) })
+    );
+    expect(allBacklog.items.map((item) => item.id).sort()).toEqual(
+      [backendBacklog.id, frontendBacklog.id].sort()
+    );
+    expect(allBacklog.items.some((item) => item.id === blockedBacklog.id)).toBe(false);
+
+    const laneBacklogRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/backlog-tasks?lane=backend`,
+      { headers: { Authorization: `Bearer ${pmActor.token}` } }
+    );
+    expect(laneBacklogRes.status).toBe(200);
+    const laneBacklog = await parseJsonResponse(
+      laneBacklogRes,
+      z.object({ items: z.array(z.object({ id: z.string() })) })
+    );
+    expect(laneBacklog.items.map((item) => item.id)).toEqual([backendBacklog.id]);
+
+    const sockets: TrackedSocket[] = [];
+    try {
+      const pmWs = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=pm-backend-1&name=PMBackend&role=pm&lane=backend&runtime=claude`,
+        { Authorization: `Bearer ${pmActor.token}` },
+        sockets
+      );
+
+      const regMsg = await pmWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "worker_registered" }> =>
+          msg.kind === "worker_registered",
+        "pm worker_registered"
+      );
+      expect(regMsg.role).toBe("pm");
+      expect(regMsg.reviewFocus).toBeNull();
+      expect(regMsg.readyTickets).toEqual([]);
+      expect(regMsg.reviewTickets).toEqual([]);
+      expect(regMsg.backlogTickets.map((t) => t.workItemId)).toEqual([backendBacklog.id]);
+
+      const syncStart = pmWs.messages.length;
+      pmWs.ws.send(JSON.stringify({ kind: "sync_ready" }));
+      const snapshotMsg = await pmWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "backlog_snapshot" }> =>
+          msg.kind === "backlog_snapshot",
+        "pm backlog_snapshot",
+        3000,
+        syncStart
+      );
+      expect(snapshotMsg.backlogTickets.map((t) => t.workItemId)).toEqual([backendBacklog.id]);
+
+      const createBacklogRes = await postJson(
+        `/api/v1/projects/${project.id}/work-items`,
+        humanActor.token,
+        {
+          type: "chore",
+          title: "New live backlog item",
+          specMarkdown: "Initial brief",
+          acceptanceCriteria: [],
+          status: "backlog",
+          lane: "backend",
+        }
+      );
+      expect(createBacklogRes.status).toBe(201);
+      const created = await parseJsonResponse(
+        createBacklogRes,
+        z.object({ workItem: z.object({ id: z.string() }) })
+      );
+
+      const createdPush = await pmWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "backlog_ready" }> =>
+          msg.kind === "backlog_ready" && msg.ticket.workItemId === created.workItem.id,
+        "pm backlog_ready on create"
+      );
+      expect(createdPush.reason).toBe("work_item_created");
+
+      const mismatchPatch = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${backendBacklog.id}`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${pmActor.token}`,
+          },
+          body: JSON.stringify({ status: "specifying", expectedStatus: "ready" }),
+        }
+      );
+      expect(mismatchPatch.status).toBe(409);
+      const mismatchErr = await parseJsonResponse(mismatchPatch, ErrorEnvelopeSchema);
+      expect(mismatchErr.error.code).toBe("CONFLICT");
+
+      const claimPatch = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${backendBacklog.id}`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${pmActor.token}`,
+          },
+          body: JSON.stringify({ status: "specifying", expectedStatus: "backlog" }),
+        }
+      );
+      expect(claimPatch.status).toBe(200);
+
+      const moveBackStart = pmWs.messages.length;
+      const moveBackPatch = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${backendBacklog.id}`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${pmActor.token}`,
+          },
+          body: JSON.stringify({ status: "backlog", expectedStatus: "specifying" }),
+        }
+      );
+      expect(moveBackPatch.status).toBe(200);
+
+      const moveBackPush = await pmWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "backlog_ready" }> =>
+          msg.kind === "backlog_ready" && msg.ticket.workItemId === backendBacklog.id,
+        "pm backlog_ready on move back to backlog",
+        3000,
+        moveBackStart
+      );
+      expect(moveBackPush.reason).toBe("work_item_updated");
+    } finally {
+      for (const s of sockets) {
+        await s.closeAndWait(1000, "test_cleanup");
+      }
+      await stub.listWorkerClients({ projectId: project.id });
+    }
+  });
 });
