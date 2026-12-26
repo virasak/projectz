@@ -8,6 +8,8 @@ import {
   type ProjectVcsSettings,
   type WorkerClientsResponse,
 } from "../api";
+import { NewWorkItemMenu } from "../components/NewWorkItemMenu";
+import type { CreateWorkItemDialogMode } from "../components/QuickWorkItemDialog";
 import { resolveWebhookUrl } from "../components/settings/constants";
 import {
   BANNER_TONE_CLASSES,
@@ -28,7 +30,6 @@ import {
   Cpu,
   ExternalLink,
   Laptop,
-  Plus,
   Rocket,
   Settings,
   Shield,
@@ -54,7 +55,7 @@ export interface GetStartedViewProps {
   canWriteTasks: boolean;
   origin?: string;
   onNavigateTab: (tab: ActiveTab) => void;
-  onOpenNewItem: () => void;
+  onOpenNewItem: (mode: Exclude<CreateWorkItemDialogMode, null>) => void;
   onNavigateAdmin: () => void;
   onNavigateDevice: () => void;
 }
@@ -733,14 +734,11 @@ export function GetStartedView(props: GetStartedViewProps) {
                 </Button>
               }
             >
-              <Button
+              <NewWorkItemMenu
                 size="sm"
                 variant={stepById("first-item")?.completed ? "default" : "primary"}
-                onClick={() => props.onOpenNewItem()}
-              >
-                <Plus class="size-3.5 shrink-0" aria-hidden="true" />
-                <span>New Work Item</span>
-              </Button>
+                onSelectMode={(mode) => props.onOpenNewItem(mode)}
+              />
               <Show when={stepById("first-item")?.completed}>
                 <Button size="sm" variant="ghost" onClick={() => props.onNavigateTab("board")}>
                   <ArrowRight class="size-3.5 shrink-0" aria-hidden="true" />

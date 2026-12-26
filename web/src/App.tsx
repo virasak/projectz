@@ -20,6 +20,10 @@ import { MobileBottomNav } from "./components/MobileBottomNav";
 import { NewProjectDialog } from "./components/NewProjectDialog";
 import { NewWorkItemDialog } from "./components/NewWorkItemDialog";
 import {
+  QuickWorkItemDialog,
+  type QuickWorkItemPreset,
+} from "./components/QuickWorkItemDialog";
+import {
   createDesktopViewportSignal,
   ProjectSidebar,
   readStoredSidebarOpen,
@@ -278,7 +282,11 @@ export function App() {
   const telemetry = () => snapshot.context.telemetry;
   const workerClients = () => snapshot.context.workerClients;
   const selectedWorkItemId = () => snapshot.context.selectedWorkItemId;
-  const newItemDialogOpen = () => snapshot.context.newItemDialogOpen;
+  const createWorkItemDialog = () => snapshot.context.createWorkItemDialog;
+  const quickWorkItemPreset = (): QuickWorkItemPreset | null => {
+    const mode = createWorkItemDialog();
+    return mode !== null && mode !== "full" ? mode : null;
+  };
   const newProjectDialogOpen = () => snapshot.context.newProjectDialogOpen;
   const banner = () => snapshot.context.banner;
   const refreshNonce = () => snapshot.context.refreshNonce;
@@ -1140,7 +1148,9 @@ export function App() {
                               send({ type: "SET_TAB", tab });
                               navigateToWorkspace({ tab });
                             }}
-                            onOpenNewItem={() => send({ type: "SET_NEW_ITEM_DIALOG", open: true })}
+                            onOpenNewItem={(mode) =>
+                              send({ type: "SET_CREATE_WORK_ITEM_DIALOG", mode })
+                            }
                             onNavigateAdmin={() => navigateToAdmin()}
                             onNavigateDevice={() => navigateToDevice(null)}
                           />
@@ -1169,7 +1179,9 @@ export function App() {
                           onSelectWorkItem={(id) =>
                             send({ type: "OPEN_WORK_ITEM", workItemId: id })
                           }
-                          onOpenNewItem={() => send({ type: "SET_NEW_ITEM_DIALOG", open: true })}
+                          onOpenNewItem={(mode) =>
+                            send({ type: "SET_CREATE_WORK_ITEM_DIALOG", mode })
+                          }
                           onMutated={handleMutationSuccess}
                         />
                       </ViewErrorBoundary>
@@ -1378,18 +1390,31 @@ export function App() {
 
       <Show when={selectedProjectId()}>
         {(projectId) => (
-          <ViewErrorBoundary label="Create Work Item Dialog">
-            <NewWorkItemDialog
-              open={newItemDialogOpen()}
-              projectId={projectId()}
-              repositories={repositories()}
-              existingItems={board()?.items ?? []}
-              onClose={() => send({ type: "SET_NEW_ITEM_DIALOG", open: false })}
-              onCreated={(created) =>
-                handleMutationSuccess(`Created ${created.itemKey}: ${created.title}`)
-              }
-            />
-          </ViewErrorBoundary>
+          <>
+            <ViewErrorBoundary label="Quick Create Work Item Dialog">
+              <QuickWorkItemDialog
+                preset={quickWorkItemPreset()}
+                projectId={projectId()}
+                onClose={() => send({ type: "SET_CREATE_WORK_ITEM_DIALOG", mode: null })}
+                onCreated={(created) =>
+                  handleMutationSuccess(`Created ${created.itemKey}: ${created.title}`)
+                }
+              />
+            </ViewErrorBoundary>
+
+            <ViewErrorBoundary label="Create Work Item Dialog">
+              <NewWorkItemDialog
+                open={createWorkItemDialog() === "full"}
+                projectId={projectId()}
+                repositories={repositories()}
+                existingItems={board()?.items ?? []}
+                onClose={() => send({ type: "SET_CREATE_WORK_ITEM_DIALOG", mode: null })}
+                onCreated={(created) =>
+                  handleMutationSuccess(`Created ${created.itemKey}: ${created.title}`)
+                }
+              />
+            </ViewErrorBoundary>
+          </>
         )}
       </Show>
 

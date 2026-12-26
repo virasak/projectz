@@ -14,6 +14,8 @@ import {
   type WorkItemRecord,
   type WorkItemStatus,
 } from "../api";
+import { NewWorkItemMenu } from "../components/NewWorkItemMenu";
+import type { CreateWorkItemDialogMode } from "../components/QuickWorkItemDialog";
 import {
   BudgetMeter,
   formatStatusLabel,
@@ -37,7 +39,6 @@ import {
   ArrowUp,
   ArrowUpDown,
   GripVertical,
-  Plus,
   Search,
 } from "../components/ui/icons";
 import { SegmentedControl, type SegmentedOption } from "../components/ui/SegmentedControl";
@@ -71,7 +72,7 @@ interface BoardViewProps {
   onViewModeChange: (mode: BoardViewMode) => void;
   canWriteTasks: boolean;
   onSelectWorkItem: (id: string) => void;
-  onOpenNewItem: () => void;
+  onOpenNewItem: (mode: Exclude<CreateWorkItemDialogMode, null>) => void;
   onMutated: (message: string) => void;
 }
 
@@ -571,10 +572,9 @@ export function BoardView(props: BoardViewProps) {
             onValueChange={(mode) => props.onViewModeChange(mode)}
             options={VIEW_MODE_OPTIONS}
           />
-          <Button variant="primary" onClick={() => props.onOpenNewItem()}>
-            <Plus class="size-4 shrink-0" aria-hidden="true" />
-            <span>New Work Item</span>
-          </Button>
+          <Show when={props.canWriteTasks}>
+            <NewWorkItemMenu onSelectMode={(mode) => props.onOpenNewItem(mode)} />
+          </Show>
         </div>
       </div>
 

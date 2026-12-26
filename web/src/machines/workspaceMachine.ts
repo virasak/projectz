@@ -27,6 +27,7 @@ import {
   type WorkerLogEntry,
   WorkerLogsAppendedEventSchema,
 } from "../api";
+import type { CreateWorkItemDialogMode } from "../components/QuickWorkItemDialog";
 
 export type { SocketStatus };
 
@@ -58,7 +59,7 @@ export interface WorkspaceMachineContext {
   telemetry: ProjectTelemetry | null;
   workerClients: WorkerClientsResponse | null;
   selectedWorkItemId: string | null;
-  newItemDialogOpen: boolean;
+  createWorkItemDialog: CreateWorkItemDialogMode;
   newProjectDialogOpen: boolean;
   banner: WorkspaceBanner | null;
   refreshNonce: number;
@@ -73,7 +74,7 @@ export type WorkspaceMachineEvent =
   | { type: "SET_TAB"; tab: ActiveTab }
   | { type: "OPEN_WORK_ITEM"; workItemId: string }
   | { type: "CLOSE_WORK_ITEM" }
-  | { type: "SET_NEW_ITEM_DIALOG"; open: boolean }
+  | { type: "SET_CREATE_WORK_ITEM_DIALOG"; mode: CreateWorkItemDialogMode }
   | { type: "SET_NEW_PROJECT_DIALOG"; open: boolean }
   | { type: "PROJECT_CREATED"; project: ProjectRecord }
   | { type: "DISMISS_BANNER" }
@@ -199,7 +200,7 @@ const workspaceSetup = setup({
       SET_TAB: types<EventSchema<"SET_TAB">>(),
       OPEN_WORK_ITEM: types<EventSchema<"OPEN_WORK_ITEM">>(),
       CLOSE_WORK_ITEM: types<void>(),
-      SET_NEW_ITEM_DIALOG: types<EventSchema<"SET_NEW_ITEM_DIALOG">>(),
+      SET_CREATE_WORK_ITEM_DIALOG: types<EventSchema<"SET_CREATE_WORK_ITEM_DIALOG">>(),
       SET_NEW_PROJECT_DIALOG: types<EventSchema<"SET_NEW_PROJECT_DIALOG">>(),
       PROJECT_CREATED: types<EventSchema<"PROJECT_CREATED">>(),
       DISMISS_BANNER: types<void>(),
@@ -398,7 +399,7 @@ export const workspaceMachine = workspaceSetup.createMachine({
       telemetry: null,
       workerClients: null,
       selectedWorkItemId: null,
-      newItemDialogOpen: false,
+      createWorkItemDialog: null,
       newProjectDialogOpen: false,
       banner: null,
       refreshNonce: 0,
@@ -482,8 +483,8 @@ export const workspaceMachine = workspaceSetup.createMachine({
             CLOSE_WORK_ITEM: {
               context: { selectedWorkItemId: null },
             },
-            SET_NEW_ITEM_DIALOG: ({ event }) => ({
-              context: { newItemDialogOpen: event.open },
+            SET_CREATE_WORK_ITEM_DIALOG: ({ event }) => ({
+              context: { createWorkItemDialog: event.mode },
             }),
             SET_NEW_PROJECT_DIALOG: ({ event }) => ({
               context: { newProjectDialogOpen: event.open },
