@@ -14,7 +14,11 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { decodeBase64Url } from "../../src/domain/device-auth";
-import { parseWorkerSetupArgs } from "../src/config";
+import {
+  isVersionRequest,
+  parseWorkerSetupArgs,
+  resolveSetupConnectConfig,
+} from "../src/config";
 import {
   DEFAULT_DEVICE_KEY_FILENAME,
   DEFAULT_PENDING_AUTH_FILENAME,
@@ -868,5 +872,280 @@ describe("device-auth", () => {
           ),
       })
     ).rejects.toThrow(/UNAUTHORIZED.*Bad token/);
+  });
+
+  it("detects version flags after boolean and inline-value flags", () => {
+    const booleanFlags = [
+      "--no-qr",
+      "--no-wait",
+      "--new-key",
+      "--resume",
+      "--connect",
+      "--advisory",
+      "--once",
+      "--dry-run",
+    ];
+    for (const flag of booleanFlags) {
+      expect(isVersionRequest([flag, "--version"])).toBe(true);
+      expect(isVersionRequest([flag, "-v"])).toBe(true);
+    }
+
+    for (const inlineFlag of ["--advisory=false", "--url=https://example.com"]) {
+      expect(isVersionRequest([inlineFlag, "--version"])).toBe(true);
+      expect(isVersionRequest([inlineFlag, "-v"])).toBe(true);
+    }
+  });
+
+  it("ignores version flags consumed by value-taking flags or following help", () => {
+    for (const flag of ["--url", "--name", "--expires-in", "--unknown-flag"]) {
+      expect(isVersionRequest([flag, "--version"])).toBe(false);
+      expect(isVersionRequest([flag, "-v"])).toBe(false);
+    }
+
+    expect(isVersionRequest(["--help", "--version"])).toBe(false);
+    expect(isVersionRequest(["-h", "-v"])).toBe(false);
+    expect(isVersionRequest(["--no-qr", "--help", "--version"])).toBe(false);
+    expect(isVersionRequest([])).toBe(false);
+  });
+
+  it("preserves repo, global, env, and reviewer daemon config when resolving setup --connect", () => {
+    const configDir = createTempDir();
+    const repoDir = createTempDir();
+    const repoWorktreeDir = path.join(repoDir, "repo-wt");
+    const envWorktreeDir = path.join(repoDir, "env-wt");
+    const globalWorktreeDir = path.join(repoDir, "global-wt");
+    const repoSkillPath = path.join(repoDir, "repo-skill.md");
+    const envSkillPath = path.join(repoDir, "env-skill.md");
+    const globalSkillPath = path.join(repoDir, "global-skill.md");
+    const reviewerSkillPath = path.join(repoDir, "reviewer-skill.md");
+    const reviewerWorktreeDir = path.join(repoDir, "reviewer-wt");
+
+    writeFileSync(
+      path.join(repoDir, ".projectz.json"),
+      JSON.stringify({
+        url: "https://repo.example.com",
+        projectKey: "REPO",
+        slug: "repo-slug",
+        worktreeDir: repoWorktreeDir,
+        baseBranch: "repo-main",
+        model: "repo-model",
+        effort: "low",
+        maxConcurrency: 2,
+        agentBin: "/repo/bin/agent",
+        agentArgs: ["--repo-arg"],
+        customCmd: "repo-cmd --run",
+        skill: "repo-skill",
+        skillPath: repoSkillPath,
+        mcpServer: "repo-mcp",
+        claimMode: "client",
+        leaseTtlSeconds: 600,
+        pollFallbackMs: 12_000,
+        reviewer: {
+          worktreeDir: reviewerWorktreeDir,
+          baseBranch: "reviewer-main",
+          model: "reviewer-model",
+          effort: "high",
+          maxConcurrency: 4,
+          agentBin: "/reviewer/bin/agent",
+          agentArgs: ["--reviewer-arg"],
+          customCmd: "reviewer-cmd --run",
+          skill: "reviewer-skill",
+          skillPath: reviewerSkillPath,
+          mcpServer: "reviewer-mcp",
+          claimMode: "agent",
+          leaseTtlSeconds: 1800,
+          pollFallbackMs: 9_000,
+        },
+      })
+    );
+
+    writeFileSync(
+      path.join(configDir, "config.json"),
+      JSON.stringify({
+        url: "https://global.example.com",
+        project: "GLOBAL",
+        token: "pz_global_token",
+        worktreeDir: globalWorktreeDir,
+        baseBranch: "global-main",
+        model: "global-model",
+        effort: "medium",
+        maxConcurrency: 3,
+        agentBin: "/global/bin/agent",
+        agentArgs: ["--global-arg"],
+        customCmd: "global-cmd --run",
+        skill: "global-skill",
+        skillPath: globalSkillPath,
+        mcpServer: "global-mcp",
+        claimMode: "agent",
+        leaseTtlSeconds: 900,
+        pollFallbackMs: 25_000,
+      })
+    );
+
+    const parsedBuilder = parseWorkerSetupArgs(
+      ["--connect", "--repo-dir", repoDir],
+      { PROJECTZ_CONFIG_DIR: configDir },
+      { cwd: repoDir }
+    );
+    expect(parsedBuilder.help).toBe(false);
+    if (parsedBuilder.help) {
+      return;
+    }
+
+    const fromRepoAndGlobal = resolveSetupConnectConfig(
+      {
+        setupConfig: parsedBuilder.config,
+        serverUrl: "https://approved.example.com",
+        project: "APPROVED",
+        token: "pz_approved_token",
+        slug: "approved-slug",
+      },
+      {
+        PROJECTZ_CONFIG_DIR: configDir,
+        PROJECTZ_URL: "https://env.example.com",
+        PROJECTZ_PROJECT: "ENVPROJ",
+        PROJECTZ_TOKEN: "pz_env_token",
+      },
+      { cwd: repoDir, configDir }
+    );
+
+    expect(fromRepoAndGlobal.url).toBe("https://approved.example.com");
+    expect(fromRepoAndGlobal.project).toBe("APPROVED");
+    expect(fromRepoAndGlobal.token).toBe("pz_approved_token");
+    expect(fromRepoAndGlobal.worktreeDir).toBe(repoWorktreeDir);
+    expect(fromRepoAndGlobal.baseBranch).toBe("repo-main");
+    expect(fromRepoAndGlobal.model).toBe("repo-model");
+    expect(fromRepoAndGlobal.effort).toBe("low");
+    expect(fromRepoAndGlobal.maxConcurrency).toBe(2);
+    expect(fromRepoAndGlobal.agentBin).toBe("/repo/bin/agent");
+    expect(fromRepoAndGlobal.agentArgs).toEqual(["--repo-arg"]);
+    expect(fromRepoAndGlobal.customCmd).toBe("repo-cmd --run");
+    expect(fromRepoAndGlobal.skill).toBe("repo-skill");
+    expect(fromRepoAndGlobal.skillPath).toBe(repoSkillPath);
+    expect(fromRepoAndGlobal.mcpServer).toBe("repo-mcp");
+    expect(fromRepoAndGlobal.claimMode).toBe("client");
+    expect(fromRepoAndGlobal.leaseTtlSeconds).toBe(600);
+    expect(fromRepoAndGlobal.pollFallbackMs).toBe(12_000);
+
+    const globalOnlyRepoDir = createTempDir();
+    const parsedGlobalOnly = parseWorkerSetupArgs(
+      ["--connect", "--repo-dir", globalOnlyRepoDir],
+      { PROJECTZ_CONFIG_DIR: configDir },
+      { cwd: globalOnlyRepoDir }
+    );
+    expect(parsedGlobalOnly.help).toBe(false);
+    if (parsedGlobalOnly.help) {
+      return;
+    }
+
+    const fromGlobalOnly = resolveSetupConnectConfig(
+      {
+        setupConfig: parsedGlobalOnly.config,
+        serverUrl: "https://approved.example.com",
+        project: "APPROVED",
+        token: "pz_approved_token",
+      },
+      { PROJECTZ_CONFIG_DIR: configDir },
+      { cwd: globalOnlyRepoDir, configDir }
+    );
+
+    expect(fromGlobalOnly.worktreeDir).toBe(globalWorktreeDir);
+    expect(fromGlobalOnly.baseBranch).toBe("global-main");
+    expect(fromGlobalOnly.model).toBe("global-model");
+    expect(fromGlobalOnly.effort).toBe("medium");
+    expect(fromGlobalOnly.maxConcurrency).toBe(3);
+    expect(fromGlobalOnly.agentBin).toBe("/global/bin/agent");
+    expect(fromGlobalOnly.agentArgs).toEqual(["--global-arg"]);
+    expect(fromGlobalOnly.customCmd).toBe("global-cmd --run");
+    expect(fromGlobalOnly.skill).toBe("global-skill");
+    expect(fromGlobalOnly.skillPath).toBe(globalSkillPath);
+    expect(fromGlobalOnly.mcpServer).toBe("global-mcp");
+    expect(fromGlobalOnly.claimMode).toBe("agent");
+    expect(fromGlobalOnly.leaseTtlSeconds).toBe(900);
+    expect(fromGlobalOnly.pollFallbackMs).toBe(25_000);
+
+    const fromEnv = resolveSetupConnectConfig(
+      {
+        setupConfig: parsedBuilder.config,
+        serverUrl: "https://approved.example.com",
+        project: "APPROVED",
+        token: "pz_approved_token",
+      },
+      {
+        PROJECTZ_CONFIG_DIR: configDir,
+        PROJECTZ_URL: "https://env.example.com",
+        PROJECTZ_PROJECT: "ENVPROJ",
+        PROJECTZ_TOKEN: "pz_env_token",
+        PROJECTZ_WORKTREE_DIR: envWorktreeDir,
+        PROJECTZ_BASE_BRANCH: "env-main",
+        PROJECTZ_MODEL: "env-model",
+        PROJECTZ_EFFORT: "high",
+        PROJECTZ_CONCURRENCY: "5",
+        PROJECTZ_AGENT_BIN: "/env/bin/agent",
+        PROJECTZ_CUSTOM_CMD: "env-cmd --run",
+        PROJECTZ_SKILL: "env-skill",
+        PROJECTZ_SKILL_PATH: envSkillPath,
+        PROJECTZ_MCP_SERVER: "env-mcp",
+        PROJECTZ_CLAIM_MODE: "agent",
+        PROJECTZ_LEASE_TTL: "1200",
+        PROJECTZ_POLL_FALLBACK_MS: "5000",
+      },
+      { cwd: repoDir, configDir }
+    );
+
+    expect(fromEnv.url).toBe("https://approved.example.com");
+    expect(fromEnv.project).toBe("APPROVED");
+    expect(fromEnv.token).toBe("pz_approved_token");
+    expect(fromEnv.worktreeDir).toBe(envWorktreeDir);
+    expect(fromEnv.baseBranch).toBe("env-main");
+    expect(fromEnv.model).toBe("env-model");
+    expect(fromEnv.effort).toBe("high");
+    expect(fromEnv.maxConcurrency).toBe(5);
+    expect(fromEnv.agentBin).toBe("/env/bin/agent");
+    expect(fromEnv.agentArgs).toEqual(["--repo-arg"]);
+    expect(fromEnv.customCmd).toBe("env-cmd --run");
+    expect(fromEnv.skill).toBe("env-skill");
+    expect(fromEnv.skillPath).toBe(envSkillPath);
+    expect(fromEnv.mcpServer).toBe("env-mcp");
+    expect(fromEnv.claimMode).toBe("agent");
+    expect(fromEnv.leaseTtlSeconds).toBe(1200);
+    expect(fromEnv.pollFallbackMs).toBe(5000);
+
+    const parsedReviewer = parseWorkerSetupArgs(
+      ["--role", "reviewer", "--connect", "--repo-dir", repoDir],
+      { PROJECTZ_CONFIG_DIR: configDir },
+      { cwd: repoDir }
+    );
+    expect(parsedReviewer.help).toBe(false);
+    if (parsedReviewer.help) {
+      return;
+    }
+
+    const fromReviewer = resolveSetupConnectConfig(
+      {
+        setupConfig: parsedReviewer.config,
+        serverUrl: "https://approved.example.com",
+        project: "APPROVED",
+        token: "pz_approved_token",
+      },
+      { PROJECTZ_CONFIG_DIR: configDir },
+      { cwd: repoDir, configDir }
+    );
+
+    expect(fromReviewer.role).toBe("reviewer");
+    expect(fromReviewer.worktreeDir).toBe(reviewerWorktreeDir);
+    expect(fromReviewer.baseBranch).toBe("reviewer-main");
+    expect(fromReviewer.model).toBe("reviewer-model");
+    expect(fromReviewer.effort).toBe("high");
+    expect(fromReviewer.maxConcurrency).toBe(4);
+    expect(fromReviewer.agentBin).toBe("/reviewer/bin/agent");
+    expect(fromReviewer.agentArgs).toEqual(["--reviewer-arg"]);
+    expect(fromReviewer.customCmd).toBe("reviewer-cmd --run");
+    expect(fromReviewer.skill).toBe("reviewer-skill");
+    expect(fromReviewer.skillPath).toBe(reviewerSkillPath);
+    expect(fromReviewer.mcpServer).toBe("reviewer-mcp");
+    expect(fromReviewer.claimMode).toBe("agent");
+    expect(fromReviewer.leaseTtlSeconds).toBe(1800);
+    expect(fromReviewer.pollFallbackMs).toBe(9_000);
   });
 });
