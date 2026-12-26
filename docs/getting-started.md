@@ -256,7 +256,7 @@ A standard agent execution loop uses these MCP tools in order.
 
 ## Run worker and reviewer daemons
 
-Instead of polling `/mcp` manually, you can run the standalone builder and reviewer daemons against a project WebSocket stream (`/ws/projects/:projectId/worker`).
+Instead of polling `/mcp` manually, you can run the standalone builder, reviewer, and PM backlog daemons (`projectz-worker`, `projectz-reviewer`, `projectz-pm`) against a project WebSocket stream (`/ws/projects/:projectId/worker`).
 
 1. Install the prebuilt CLI daemons (`projectz-worker`, `projectz-reviewer`, `projectz-onboard`) and all five portable skills from GitHub Releases (requires Node.js 22+, `curl`, `tar`, and `sha256sum` or `shasum`):
 

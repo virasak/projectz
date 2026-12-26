@@ -192,7 +192,7 @@
             Operate deterministic work items, atomic leases, dependency graphs, multi-VCS webhooks, global role tokens, worker and reviewer daemons, R2 verification packets, and human trust-boundary gates from one control plane. Click any screenshot to zoom, toggle numbered pins, or switch between System, Light, and Dark themes.
           </p>
           <div class="hero-meta-row">
-            <span class="pill pill-accent">v0.3.0 · 100% Offline Ready</span>
+            <span class="pill pill-accent">v0.4.0 · 100% Offline Ready</span>
             <span class="pill pill-neutral">Solid 2 + Tailwind v4 + PWA</span>
             <span class="pill pill-neutral">6 Tabs + Ticket, Admin &amp; Device Pages</span>
             <span class="pill pill-neutral">13 XState v6 Lifecycle States</span>
@@ -221,7 +221,7 @@
             <div class="diagram-card">
               <div class="diagram-header">
                 <span class="diagram-title">Figure 1.1 · Edge Control Plane Architecture</span>
-                <span class="diagram-subtitle">Single-writer ProjectCoordinatorDO backed by 19 D1 tables (8 migrations), 9 DO tables, R2, Queues, and Workflows</span>
+                <span class="diagram-subtitle">Single-writer ProjectCoordinatorDO backed by 19 D1 tables (9 migrations), 9 DO tables, R2, Queues, and Workflows</span>
               </div>
               <div class="diagram-svg-wrap">
                 <svg class="diagram-svg" viewBox="0 0 960 440" role="img" aria-label="Agent PM Control Plane system architecture diagram">
@@ -301,7 +301,7 @@
                   <text x="818" y="76" font-size="12.5" font-weight="700" fill="var(--text-primary)">Cloudflare D1</text>
                   <text x="818" y="96" font-size="10.5" font-family="var(--font-mono)" fill="var(--accent)">DB (agent-pm-db)</text>
                   <text x="818" y="118" font-size="10.5" fill="var(--text-secondary)">19 tables across</text>
-                  <text x="818" y="134" font-size="10.5" fill="var(--text-secondary)">migrations 0001-0008</text>
+                  <text x="818" y="134" font-size="10.5" fill="var(--text-secondary)">migrations 0001-0009</text>
                   <text x="818" y="152" font-size="10.5" fill="var(--text-secondary)">AES-256-GCM VCS &amp;</text>
                   <text x="818" y="167" font-size="10.5" fill="var(--text-secondary)">token prefix metadata</text>
 
@@ -1376,7 +1376,7 @@
             <h2>Worker, Reviewer &amp; Onboarding CLIs</h2>
           </header>
           <p>
-            The standalone Node CLI package (<code>worker-client/</code>) ships <code>projectz-worker</code>, <code>projectz-reviewer</code>, and <code>projectz-onboard</code> via GitHub Releases (<code>scripts/install.sh</code>) or local builds. Builder and reviewer daemons support RFC 8628 + Ed25519 device authorization via <code>projectz-worker setup</code> and <code>projectz-reviewer setup</code> (with <code>--new-key</code>, <code>--no-qr</code>, <code>--no-wait</code>, <code>--resume</code>, <code>--connect</code>, and <code>--expires-in 60..1800</code>), displaying a terminal QR code for approval at <code>/device</code> (or <code>/setup/worker</code>) through <code>/api/v1/device-auth/*</code> and <code>DeviceApprovalView</code>. Once connected over <code>GET /ws/projects/:projectId/worker</code>, daemons register presence in <code>ProjectCoordinatorDO</code>, receive instant push notifications, stream batched <code>worker_logs</code> frames to Telemetry, manage task or review leases, and spawn headless coding agents inside isolated git worktrees.
+            The standalone Node CLI package (<code>worker-client/</code>) ships <code>projectz-worker</code>, <code>projectz-reviewer</code>, <code>projectz-pm</code>, and <code>projectz-onboard</code> via GitHub Releases (<code>scripts/install.sh</code>) or local builds. Builder, reviewer, and PM backlog daemons support RFC 8628 + Ed25519 device authorization via <code>setup</code> (with <code>--new-key</code>, <code>--no-qr</code>, <code>--no-wait</code>, <code>--resume</code>, <code>--connect</code>, and <code>--expires-in 60..1800</code>), displaying a terminal QR code for approval at <code>/device</code> (or <code>/setup/worker</code>) through <code>/api/v1/device-auth/*</code> and <code>DeviceApprovalView</code>. Once connected over <code>GET /ws/projects/:projectId/worker</code>, daemons register presence in <code>ProjectCoordinatorDO</code>, receive instant push notifications, stream batched <code>worker_logs</code> frames to Telemetry, manage task or review leases, and spawn headless coding agents inside isolated git worktrees.
           </p>
 
           <div id="sec-daemon-cli" data-toc-section data-keywords="install.sh projectz-worker projectz-reviewer projectz-onboard npm run build:worker agy claude codex custom claim-mode lane concurrency worktree-dir mcp-server version env">
@@ -1421,7 +1421,7 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
                   <tr>
                     <th scope="row"><code>--role &lt;builder|reviewer&gt;</code></th>
                     <td><code>PROJECTZ_ROLE</code></td>
-                    <td>Defaults to <code>builder</code> for <code>projectz-worker</code> and <code>reviewer</code> for <code>projectz-reviewer</code>.</td>
+                    <td>Defaults to <code>builder</code> for <code>projectz-worker</code>, <code>reviewer</code> for <code>projectz-reviewer</code>, and <code>pm</code> for <code>projectz-pm</code>.</td>
                   </tr>
                   <tr>
                     <th scope="row"><code>--focus &lt;name&gt;</code></th>
@@ -1446,7 +1446,7 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
                   <tr>
                     <th scope="row"><code>--mcp-server &lt;name&gt;</code></th>
                     <td><code>PROJECTZ_MCP_SERVER</code></td>
-                    <td>Overrides the role MCP server passed to the spawned agent (defaults to <code>projectz-builder</code> or <code>projectz-reviewer</code>).</td>
+                    <td>Overrides the role MCP server passed to the spawned agent (defaults to <code>projectz-builder</code>, <code>projectz-reviewer</code>, or <code>projectz-triage</code>).</td>
                   </tr>
                   <tr>
                     <th scope="row"><code>--claim-mode &lt;client|agent&gt;</code></th>

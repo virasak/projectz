@@ -411,7 +411,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 - [Onboarding a project](docs/onboarding-project.md) runbook for registering a repository (`github`, `gitlab`, `gitea`, or `forgejo`), provisioning agent tokens, and verifying Remote MCP on a live deployment.
 - [Glossary of terms](docs/glossary.md) for human operators and coding agents (13 states, fencing tokens, DAG rules, scopes, review leases, device auth, worker logs, and error codes).
 - [Interactive slide deck](docs/slides/index.html) walking through architecture, 24 MCP tools, worker/reviewer daemons, `/admin` role token management, `/device` approval, PWA mobile UX, and every Web UI view across 16 slides.
-- [Changelog](CHANGELOG.md) summarizing release milestones from `v0.0.1` through `v0.3.0`.
+- [Changelog](CHANGELOG.md) summarizing release milestones from `v0.0.1` through `v0.4.0`.
 
 ## Scripts and repository layout
 
@@ -419,10 +419,11 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 | :--- | :--- |
 | `npm run dev` | Runs `wrangler dev` locally |
 | `npm run build:web` | Builds the Solid 2 SPA into `web/dist` |
-| `npm run build:worker` | Builds both CLI bundles (`worker-client/dist/cli.js` and `worker-client/dist/reviewer-cli.js`) |
+| `npm run build:worker` | Builds all three CLI bundles (`worker-client/dist/cli.js`, `reviewer-cli.js`, and `pm-cli.js`) |
 | `npm run package:cli` | Packages `dist/projectz-cli-<version>.tar.gz` and `dist/SHA256SUMS.txt` |
 | `npm run worker` | Runs the compiled `projectz-worker` CLI (`npm run worker -- ...`) |
 | `npm run reviewer` | Runs the compiled `projectz-reviewer` CLI (`npm run reviewer -- ...`) |
+| `npm run pm` | Runs the compiled `projectz-pm` backlog worker CLI (`npm run pm -- ...`) |
 | `npm run cf-typegen` | Regenerates `worker-configuration.d.ts` from `wrangler.jsonc` |
 | `npm run lint` | Runs Biome linting across the repository (`biome lint .`) |
 | `npm run typecheck` | Runs `wrangler types`, Worker/test `tsc --noEmit`, `web`, and `worker-client` typechecks |
@@ -440,7 +441,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── ci.yml
 │   └── release-cli.yml
 ├── AGENTS.md                   Project verification gate and architecture invariants
-├── CHANGELOG.md                Release history (`v0.0.1` through `v0.3.0`)
+├── CHANGELOG.md                Release history (`v0.0.1` through `v0.4.0`)
 ├── biome.json                  Biome formatter and lint configuration
 ├── docs/
 │   ├── getting-started.md     Local setup, MCP onboarding, and deployment guide
@@ -454,7 +455,10 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── 0003_project_vcs_providers.sql
 │   ├── 0004_multi_git_providers.sql
 │   ├── 0005_actor_token_metadata.sql
-│   └── 0006_worker_device_auth.sql
+│   ├── 0006_worker_device_auth.sql
+│   ├── 0007_agent_usage_events.sql
+│   ├── 0008_composite_indexes.sql
+│   └── 0009_pm_worker_role.sql
 ├── scripts/
 │   ├── install.sh              GitHub Release installer and uninstaller for CLI daemons and skills
 │   └── package-cli.sh          Builds release tarball and SHA256SUMS.txt
@@ -481,7 +485,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 ├── vitest.web.config.ts
 ├── vitest.worker.config.ts
 ├── web/                Solid 2 + Vite human oversight SPA (PWA manifest/sw, Tailwind CSS v4 + XState v6 + Lucide icons)
-├── worker-client/      Standalone Node CLI builder and reviewer daemons (`projectz-worker`, `projectz-reviewer`, Ed25519 setup + QR)
+├── worker-client/      Standalone Node CLI builder, reviewer, and PM daemons (`projectz-worker`, `projectz-reviewer`, `projectz-pm`, Ed25519 setup + QR)
 └── wrangler.jsonc
 ```
 
