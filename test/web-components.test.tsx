@@ -1198,11 +1198,11 @@ describe("WorkerLogsPanel", () => {
       const level = url.searchParams.get("level");
       const beforeId = url.searchParams.get("beforeId");
 
-      if (beforeId === "20") {
+      if (beforeId === "200") {
         if (level === "warn") {
           const entries = Array.from({ length: 55 }, (_, i) =>
             makeLogEntry({
-              id: -200 + i * 2,
+              id: 1 + i * 2,
               level: "warn",
               stream: "daemon",
               message: `Old warn ${i}`,
@@ -1211,14 +1211,14 @@ describe("WorkerLogsPanel", () => {
           return jsonResponse({
             projectId: "proj-1",
             entries,
-            latestId: 22,
+            latestId: 202,
             hasMore: false,
           });
         }
         if (level === "error") {
           const entries = Array.from({ length: 55 }, (_, i) =>
             makeLogEntry({
-              id: -199 + i * 2,
+              id: 2 + i * 2,
               level: "error",
               stream: "daemon",
               message: `Old error ${i}`,
@@ -1227,7 +1227,7 @@ describe("WorkerLogsPanel", () => {
           return jsonResponse({
             projectId: "proj-1",
             entries,
-            latestId: 22,
+            latestId: 202,
             hasMore: false,
           });
         }
@@ -1237,10 +1237,10 @@ describe("WorkerLogsPanel", () => {
         return jsonResponse({
           projectId: "proj-1",
           entries: [
-            makeLogEntry({ id: 22, level: "warn", stream: "daemon", message: "Shared id 22" }),
-            makeLogEntry({ id: 20, level: "warn", stream: "daemon", message: "Warn 20" }),
+            makeLogEntry({ id: 202, level: "warn", stream: "daemon", message: "Shared id 202" }),
+            makeLogEntry({ id: 200, level: "warn", stream: "daemon", message: "Warn 200" }),
           ],
-          latestId: 22,
+          latestId: 202,
           hasMore: false,
         });
       }
@@ -1248,10 +1248,10 @@ describe("WorkerLogsPanel", () => {
         return jsonResponse({
           projectId: "proj-1",
           entries: [
-            makeLogEntry({ id: 21, level: "error", stream: "daemon", message: "Error 21" }),
-            makeLogEntry({ id: 22, level: "error", stream: "daemon", message: "Shared id 22 err" }),
+            makeLogEntry({ id: 201, level: "error", stream: "daemon", message: "Error 201" }),
+            makeLogEntry({ id: 202, level: "error", stream: "daemon", message: "Shared id 202 err" }),
           ],
-          latestId: 22,
+          latestId: 202,
           hasMore: true,
         });
       }
@@ -1303,9 +1303,9 @@ describe("WorkerLogsPanel", () => {
     expect(calls[0]?.signal).toBe(calls[1]?.signal);
 
     const renderedMessages = Array.from(host.querySelectorAll("ol li")).map((li) => li.textContent ?? "");
-    expect(renderedMessages[0]).toContain("Warn 20");
-    expect(renderedMessages[1]).toContain("Error 21");
-    expect(renderedMessages[2]).toContain("Shared id 22");
+    expect(renderedMessages[0]).toContain("Warn 200");
+    expect(renderedMessages[1]).toContain("Error 201");
+    expect(renderedMessages[2]).toContain("Shared id 202");
 
     const loadEarlierBtn = findButtonByText(host, "Load earlier");
     expect(loadEarlierBtn).toBeDefined();
@@ -1323,7 +1323,7 @@ describe("WorkerLogsPanel", () => {
       expect(c.url.searchParams.get("clientId")).toBe("wc-1");
       expect(c.url.searchParams.get("kind")).toBe("log");
       expect(c.url.searchParams.get("stream")).toBe("daemon");
-      expect(c.url.searchParams.get("beforeId")).toBe("20");
+      expect(c.url.searchParams.get("beforeId")).toBe("200");
       expect(c.url.searchParams.get("limit")).toBe("100");
     }
     expect(calls[0]?.signal).toBeDefined();

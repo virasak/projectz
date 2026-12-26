@@ -711,7 +711,8 @@ export interface WorkerLogsQueryParams {
 /** Fetches persisted worker logs and lifecycle events for a project. */
 export async function fetchProjectWorkerLogs(
   projectId: string,
-  params?: WorkerLogsQueryParams
+  params?: WorkerLogsQueryParams,
+  options?: { signal?: AbortSignal }
 ): Promise<WorkerLogsResponse> {
   const search = new URLSearchParams();
   if (params) {
@@ -727,7 +728,11 @@ export async function fetchProjectWorkerLogs(
   }
   const qs = search.toString();
   const basePath = `/api/v1/projects/${encodeURIComponent(projectId)}/worker-logs`;
-  return requestJson(qs.length > 0 ? `${basePath}?${qs}` : basePath, WorkerLogsResponseSchema);
+  return requestJson(
+    qs.length > 0 ? `${basePath}?${qs}` : basePath,
+    WorkerLogsResponseSchema,
+    options?.signal ? { signal: options.signal } : undefined
+  );
 }
 
 export async function fetchWorkItemDetail(workItemId: string): Promise<WorkItemDetail> {
