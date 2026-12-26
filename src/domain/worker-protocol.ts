@@ -180,7 +180,7 @@ export type WorkerReviewTicket = z.infer<typeof WorkerReviewTicketSchema>;
 export const ClaimReviewInputSchema = z.object({
   focus: z.string().trim().min(1).max(60).default(DEFAULT_REVIEW_FOCUS),
   reviewedSha: z.string().trim().min(7).max(64),
-  ttlSeconds: z.number().int().min(60).max(3600).default(DEFAULT_REVIEW_LEASE_TTL_SECONDS),
+  ttlSeconds: z.number().int().min(30).max(3600).default(DEFAULT_REVIEW_LEASE_TTL_SECONDS),
 });
 export type ClaimReviewInput = z.infer<typeof ClaimReviewInputSchema>;
 
@@ -196,7 +196,7 @@ export type ClaimReviewResponse = z.infer<typeof ClaimReviewResponseSchema>;
 
 export const RenewReviewInputSchema = z.object({
   leaseId: z.string().trim().min(1),
-  ttlSeconds: z.number().int().min(60).max(3600).default(DEFAULT_REVIEW_LEASE_TTL_SECONDS),
+  ttlSeconds: z.number().int().min(30).max(3600).default(DEFAULT_REVIEW_LEASE_TTL_SECONDS),
 });
 export type RenewReviewInput = z.infer<typeof RenewReviewInputSchema>;
 

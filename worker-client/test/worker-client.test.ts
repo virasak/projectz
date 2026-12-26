@@ -348,9 +348,22 @@ describe("worker-client config", () => {
         {}
       )
     ).toThrow(/maxConcurrency/i);
+    const minLeaseTtl = parseWorkerCliArgs(
+      ["--url", "https://example.com", "--project", "PROJ", "--lease-ttl", "30"],
+      {}
+    );
+    expect(minLeaseTtl.help).toBe(false);
+    if (!minLeaseTtl.help) {
+      expect(minLeaseTtl.config.leaseTtlSeconds).toBe(30);
+    }
+    const usage = parseWorkerCliArgs(["--help"], {});
+    expect(usage.help).toBe(true);
+    if (usage.help) {
+      expect(usage.usage).toContain("--lease-ttl <30..3600>");
+    }
     expect(() =>
       parseWorkerCliArgs(
-        ["--url", "https://example.com", "--project", "PROJ", "--lease-ttl", "30"],
+        ["--url", "https://example.com", "--project", "PROJ", "--lease-ttl", "29"],
         {}
       )
     ).toThrow(/leaseTtlSeconds/i);

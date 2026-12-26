@@ -1740,6 +1740,12 @@ describe("workItemMachine xstate/graph model-based properties", () => {
       reviewedSha: "abcdef1",
       ttlSeconds: 900,
     });
+    expect(ClaimReviewInputSchema.safeParse({ reviewedSha: "abcdef1", ttlSeconds: 30 }).success).toBe(
+      true
+    );
+    expect(ClaimReviewInputSchema.safeParse({ reviewedSha: "abcdef1", ttlSeconds: 29 }).success).toBe(
+      false
+    );
     expect(
       ClaimReviewResponseSchema.parse({
         leaseId: "lease-1",
@@ -1754,6 +1760,12 @@ describe("workItemMachine xstate/graph model-based properties", () => {
       leaseId: "lease-1",
       ttlSeconds: 900,
     });
+    expect(RenewReviewInputSchema.safeParse({ leaseId: "lease-1", ttlSeconds: 30 }).success).toBe(
+      true
+    );
+    expect(RenewReviewInputSchema.safeParse({ leaseId: "lease-1", ttlSeconds: 29 }).success).toBe(
+      false
+    );
     expect(
       RenewReviewResponseSchema.parse({
         leaseId: "lease-1",

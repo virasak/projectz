@@ -42,7 +42,7 @@ export const ProjectzDaemonOptionsSchema = z
     worktreeDir: z.string().trim().min(1).optional(),
     maxConcurrency: z.number().int().min(1).max(16).optional(),
     claimMode: z.enum(["client", "agent"]).optional(),
-    leaseTtlSeconds: z.number().int().min(60).max(3600).optional(),
+    leaseTtlSeconds: z.number().int().min(30).max(3600).optional(),
     pollFallbackMs: z.number().int().min(0).optional(),
     clientId: z
       .string()
