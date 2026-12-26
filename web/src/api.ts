@@ -735,12 +735,26 @@ export async function fetchProjectWorkerLogs(
   );
 }
 
-export async function fetchWorkItemDetail(workItemId: string): Promise<WorkItemDetail> {
-  return requestJson(`/api/v1/work-items/${encodeURIComponent(workItemId)}`, WorkItemDetailSchema);
+export async function fetchWorkItemDetail(
+  workItemId: string,
+  options?: { signal?: AbortSignal }
+): Promise<WorkItemDetail> {
+  return requestJson(
+    `/api/v1/work-items/${encodeURIComponent(workItemId)}`,
+    WorkItemDetailSchema,
+    options?.signal ? { signal: options.signal } : undefined
+  );
 }
 
-export async function fetchVerificationPacket(r2Key: string): Promise<VerificationPacket> {
-  return requestJson(`/api/v1/artifacts/${encodeURIComponent(r2Key)}`, VerificationPacketSchema);
+export async function fetchVerificationPacket(
+  r2Key: string,
+  options?: { signal?: AbortSignal }
+): Promise<VerificationPacket> {
+  return requestJson(
+    `/api/v1/artifacts/${encodeURIComponent(r2Key)}`,
+    VerificationPacketSchema,
+    options?.signal ? { signal: options.signal } : undefined
+  );
 }
 
 export type CreateWorkItemPayload = z.input<typeof CreateWorkItemInputSchema>;

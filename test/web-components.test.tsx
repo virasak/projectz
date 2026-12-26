@@ -2898,6 +2898,452 @@ describe("View state management", () => {
     expect((numberInputs[1] as HTMLInputElement).value).toBe("15.50");
   });
 
+  it("InboxView isolates per-item detail fetch failures without blocking healthy cards or showing a top-level alert", async () => {
+    const project = makeProject();
+    const healthyItem = makeWorkItem({
+      id: "wi-2",
+      itemKey: "CORE-2",
+      title: "Healthy gated item",
+      status: "awaiting_human_approval",
+    });
+    const healthyDetail = makeWorkItemDetail(healthyItem, project);
+    healthyDetail.pullRequests = [
+      {
+        id: "pr-2",
+        workItemId: "wi-2",
+        repoId: "repo-1",
+        prNumber: 22,
+        prUrl: "https://example.com/org/repo/pull/22",
+        branchName: "feat/healthy-pr",
+        headSha: "1234567890abcdef",
+        prState: "open",
+        ciStatus: "success",
+        verificationR2Key: null,
+        lastSyncedAt: "2026-01-01T00:00:00.000Z",
+      },
+    ];
+
+    const inbox: ProjectInbox = {
+      projectId: project.id,
+      trustBoundaryGlobs: [],
+      pendingGates: [
+        {
+          id: "gate-1",
+          workItemId: "wi-1",
+          itemKey: "CORE-1",
+          workItemTitle: "Failing gated item",
+          gateType: "trust_boundary",
+          status: "pending",
+          reason: "Touched auth",
+          requestedBy: "builder-1",
+          decidedBy: null,
+          decisionNote: null,
+          decidedAt: null,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        },
+        {
+          id: "gate-2",
+          workItemId: "wi-2",
+          itemKey: "CORE-2",
+          workItemTitle: "Healthy gated item",
+          gateType: "trust_boundary",
+          status: "pending",
+          reason: "Touched schema",
+          requestedBy: "builder-2",
+          decidedBy: null,
+          decisionNote: null,
+          decidedAt: null,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+      quarantinedItems: [
+        makeWorkItem({
+          id: "wi-3",
+          itemKey: "CORE-3",
+          title: "Failing quarantined item",
+          status: "quarantined",
+          turnsUsed: 20,
+          costUsdUsed: 4.0,
+        }),
+      ],
+      verdictsByWorkItemId: {},
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((input: string | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/work-items/wi-1")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ error: { code: "INTERNAL", message: "Upstream DB timeout" } }),
+              { status: 500, headers: { "Content-Type": "application/json" } }
+            )
+          );
+        }
+        if (url.endsWith("/api/v1/work-items/wi-2")) {
+          return Promise.resolve(
+            new Response(JSON.stringify(healthyDetail), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            })
+          );
+        }
+        if (url.endsWith("/api/v1/work-items/wi-3")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                error: { code: "INTERNAL", message: "Quarantine detail unavailable" },
+              }),
+              { status: 500, headers: { "Content-Type": "application/json" } }
+            )
+          );
+        }
+        return Promise.reject(new Error(`Unexpected fetch URL: ${url}`));
+      })
+    );
+
+    const host = mountSolid(() => (
+      <InboxView inbox={inbox} refreshNonce={0} onSelectWorkItem={vi.fn()} onMutated={vi.fn()} />
+    ));
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("feat/healthy-pr");
+      expect(host.textContent).toContain("Upstream DB timeout");
+      expect(host.textContent).toContain("Quarantine detail unavailable");
+    });
+
+    const failingGateCard = host.querySelector(
+      'article[aria-labelledby="gate-title-gate-1"]'
+    ) as HTMLElement;
+    const healthyGateCard = host.querySelector(
+      'article[aria-labelledby="gate-title-gate-2"]'
+    ) as HTMLElement;
+    const failingQuarantineCard = host.querySelector(
+      'article[aria-labelledby="quarantine-title-wi-3"]'
+    ) as HTMLElement;
+
+    const failingGateAlert = failingGateCard.querySelector('[role="alert"]');
+    expect(failingGateAlert?.getAttribute("data-tone")).toBe("error");
+    expect(failingGateAlert?.textContent).toContain(
+      "Failed to load ticket details: Upstream DB timeout"
+    );
+    expect(failingGateCard.textContent).not.toContain(
+      "No R2 verification packet attached to this gate."
+    );
+
+    expect(healthyGateCard.textContent).toContain("feat/healthy-pr");
+    expect(healthyGateCard.querySelector('[role="alert"]')).toBeNull();
+
+    const failingQuarantineAlert = failingQuarantineCard.querySelector('[role="alert"]');
+    expect(failingQuarantineAlert?.getAttribute("data-tone")).toBe("error");
+    expect(failingQuarantineAlert?.textContent).toContain(
+      "Failed to load ticket details: Quarantine detail unavailable"
+    );
+
+    const allAlerts = Array.from(host.querySelectorAll('[role="alert"]'));
+    expect(allAlerts.length).toBe(2);
+    expect(allAlerts.every((el) => el.closest("article") !== null)).toBe(true);
+  });
+
+  it("InboxView aborts in-flight detail and packet requests on refreshNonce change and unmount without showing abort alerts", async () => {
+    const project = makeProject();
+    const item = makeWorkItem({
+      id: "wi-1",
+      itemKey: "CORE-1",
+      title: "Abortable gated item",
+      status: "awaiting_human_approval",
+    });
+    const freshDetail = makeWorkItemDetail(item, project);
+    freshDetail.pullRequests = [
+      {
+        id: "pr-1",
+        workItemId: "wi-1",
+        repoId: "repo-1",
+        prNumber: 7,
+        prUrl: "https://example.com/org/repo/pull/7",
+        branchName: "feat/fresh-after-refresh",
+        headSha: "abcdef1234567890",
+        prState: "open",
+        ciStatus: "success",
+        verificationR2Key: null,
+        lastSyncedAt: "2026-01-01T00:00:00.000Z",
+      },
+    ];
+    const inbox: ProjectInbox = {
+      projectId: project.id,
+      trustBoundaryGlobs: [],
+      pendingGates: [
+        {
+          id: "gate-1",
+          workItemId: "wi-1",
+          itemKey: "CORE-1",
+          workItemTitle: "Abortable gated item",
+          gateType: "trust_boundary",
+          status: "pending",
+          reason: "Touched auth",
+          requestedBy: "builder-1",
+          decidedBy: null,
+          decisionNote: null,
+          decidedAt: null,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+      quarantinedItems: [],
+      verdictsByWorkItemId: {},
+    };
+
+    let firstDetailSignal: AbortSignal | undefined;
+    let detailCallCount = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((_input: string | URL, init?: RequestInit) => {
+        detailCallCount += 1;
+        if (detailCallCount === 1) {
+          firstDetailSignal = init?.signal ?? undefined;
+          return new Promise<Response>((_resolve, reject) => {
+            firstDetailSignal?.addEventListener("abort", () => {
+              reject(new DOMException("Aborted", "AbortError"));
+            });
+          });
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify(freshDetail), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      })
+    );
+
+    const [nonce, setNonce] = createSignal(0);
+    const host = mountSolid(() => (
+      <InboxView
+        inbox={inbox}
+        refreshNonce={nonce()}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(detailCallCount).toBe(1);
+    });
+
+    setNonce(1);
+    flush();
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("feat/fresh-after-refresh");
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(firstDetailSignal?.aborted).toBe(true);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(host.textContent).toContain("feat/fresh-after-refresh");
+
+    let unmountDetailSignal: AbortSignal | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((_input: string | URL, init?: RequestInit) => {
+        unmountDetailSignal = init?.signal ?? undefined;
+        return new Promise<Response>((_resolve, reject) => {
+          unmountDetailSignal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        });
+      })
+    );
+
+    const unmountHost = document.createElement("div");
+    document.body.appendChild(unmountHost);
+    const disposeUnmount = render(
+      () => (
+        <InboxView inbox={inbox} refreshNonce={0} onSelectWorkItem={vi.fn()} onMutated={vi.fn()} />
+      ),
+      unmountHost
+    );
+
+    await vi.waitFor(() => {
+      expect(unmountDetailSignal).toBeDefined();
+    });
+    expect(unmountDetailSignal?.aborted).toBe(false);
+
+    disposeUnmount();
+    unmountHost.remove();
+    await Promise.resolve();
+
+    expect(unmountDetailSignal?.aborted).toBe(true);
+
+    const packetDetail = makeWorkItemDetail(item, project);
+    packetDetail.pullRequests = [
+      {
+        id: "pr-2",
+        workItemId: "wi-1",
+        repoId: "repo-1",
+        prNumber: 8,
+        prUrl: "https://example.com/org/repo/pull/8",
+        branchName: "feat/packet-abort",
+        headSha: "abcdef1234567890",
+        prState: "open",
+        ciStatus: "success",
+        verificationR2Key: "verification-1",
+        lastSyncedAt: "2026-01-01T00:00:00.000Z",
+      },
+    ];
+    let unmountPacketSignal: AbortSignal | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((input: string | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/work-items/wi-1")) {
+          return Promise.resolve(
+            new Response(JSON.stringify(packetDetail), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            })
+          );
+        }
+        if (url.includes("/api/v1/artifacts/verification-1")) {
+          unmountPacketSignal = init?.signal ?? undefined;
+          return new Promise<Response>((_resolve, reject) => {
+            unmountPacketSignal?.addEventListener("abort", () => {
+              reject(new DOMException("Aborted", "AbortError"));
+            });
+          });
+        }
+        return Promise.reject(new Error(`Unexpected fetch URL: ${url}`));
+      })
+    );
+
+    const packetHost = document.createElement("div");
+    document.body.appendChild(packetHost);
+    const disposePacket = render(
+      () => (
+        <InboxView inbox={inbox} refreshNonce={0} onSelectWorkItem={vi.fn()} onMutated={vi.fn()} />
+      ),
+      packetHost
+    );
+
+    await vi.waitFor(() => {
+      expect(unmountPacketSignal).toBeDefined();
+    });
+    expect(unmountPacketSignal?.aborted).toBe(false);
+
+    disposePacket();
+    packetHost.remove();
+    await Promise.resolve();
+
+    expect(unmountPacketSignal?.aborted).toBe(true);
+  });
+
+  it("InboxView clears the submitted gate decision note without affecting other gates", async () => {
+    const inbox: ProjectInbox = {
+      projectId: "proj-1",
+      trustBoundaryGlobs: [],
+      pendingGates: [
+        {
+          id: "gate-1",
+          workItemId: "wi-1",
+          itemKey: "CORE-1",
+          workItemTitle: "First gated item",
+          gateType: "trust_boundary",
+          status: "pending",
+          reason: "Touched auth",
+          requestedBy: "builder-1",
+          decidedBy: null,
+          decisionNote: null,
+          decidedAt: null,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        },
+        {
+          id: "gate-2",
+          workItemId: "wi-2",
+          itemKey: "CORE-2",
+          workItemTitle: "Second gated item",
+          gateType: "trust_boundary",
+          status: "pending",
+          reason: "Touched migrations",
+          requestedBy: "builder-2",
+          decidedBy: null,
+          decisionNote: null,
+          decidedAt: null,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+      quarantinedItems: [],
+      verdictsByWorkItemId: {},
+    };
+
+    const fetchMock = vi.fn().mockImplementation((input: string | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/approval-gates/gate-1/decide")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              gate: {
+                ...inbox.pendingGates[0],
+                status: "approved",
+                decidedBy: "human-1",
+                decisionNote: "Looks good",
+                decidedAt: "2026-01-01T00:01:00.000Z",
+              },
+              status: "done",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          )
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch URL: ${url}`));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const onMutated = vi.fn();
+    const host = mountSolid(() => (
+      <InboxView
+        inbox={inbox}
+        refreshNonce={-1}
+        onSelectWorkItem={vi.fn()}
+        onMutated={onMutated}
+      />
+    ));
+
+    const noteInputs = host.querySelectorAll(
+      'input[placeholder="Optional approval or change-request rationale"]'
+    );
+    expect(noteInputs.length).toBe(2);
+    setInputValue(noteInputs[0] as HTMLInputElement, "Looks good");
+    setInputValue(noteInputs[1] as HTMLInputElement, "Needs follow-up");
+    flush();
+
+    const firstGateCard = host.querySelector(
+      'article[aria-labelledby="gate-title-gate-1"]'
+    ) as HTMLElement;
+    const approveBtn = findButtonByText(firstGateCard, "Approve Gate");
+    expect(approveBtn).toBeDefined();
+    approveBtn?.click();
+
+    await vi.waitFor(() => {
+      expect(onMutated).toHaveBeenCalledWith("Approved gate for CORE-1");
+    });
+    flush();
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/approval-gates/gate-1/decide",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          decision: "approved",
+          decisionNote: "Looks good",
+        }),
+      })
+    );
+    expect((noteInputs[0] as HTMLInputElement).value).toBe("");
+    expect((noteInputs[1] as HTMLInputElement).value).toBe("Needs follow-up");
+  });
+
   it("TicketDetailView toggles rendered/raw spec mode and enters/cancels content edit mode", async () => {
     const project = makeProject();
     const item = makeWorkItem({

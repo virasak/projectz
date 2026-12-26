@@ -51,9 +51,17 @@ interface PacketEntry {
   error: string | null;
 }
 
+function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === "AbortError") ||
+    (err instanceof Error && err.name === "AbortError")
+  );
+}
+
 interface InboxDataState {
   detailsById: Record<string, WorkItemDetail>;
   packetsById: Record<string, PacketEntry>;
+  detailErrorsById: Record<string, string>;
   loading: boolean;
   busyId: string | null;
   actionError: string | null;
@@ -69,6 +77,7 @@ export function InboxView(props: InboxViewProps) {
   const [inboxData, setInboxData] = createStore<InboxDataState>({
     detailsById: {},
     packetsById: {},
+    detailErrorsById: {},
     loading: false,
     busyId: null,
     actionError: null,
@@ -98,18 +107,20 @@ export function InboxView(props: InboxViewProps) {
       setInboxData((draft) => {
         draft.detailsById = {};
         draft.packetsById = {};
+        draft.detailErrorsById = {};
+        draft.loading = false;
       });
       return;
     }
 
-    let cancelled = false;
+    const controller = new AbortController();
     setInboxData((draft) => {
       draft.loading = true;
     });
 
-    Promise.all(
+    Promise.allSettled(
       ids.map(async (id) => {
-        const detail = await fetchWorkItemDetail(id);
+        const detail = await fetchWorkItemDetail(id, { signal: controller.signal });
         const packetKey =
           detail.pullRequests.find((pr) => pr.verificationR2Key)?.verificationR2Key ??
           detail.artifactUris.find((u) => u.r2Key.includes("verification-"))?.r2Key ??
@@ -118,9 +129,12 @@ export function InboxView(props: InboxViewProps) {
         let packetEntry: PacketEntry | null = null;
         if (packetKey) {
           try {
-            const packet = await fetchVerificationPacket(packetKey);
+            const packet = await fetchVerificationPacket(packetKey, { signal: controller.signal });
             packetEntry = { key: packetKey, packet, error: null };
           } catch (err: unknown) {
+            if (controller.signal.aborted || isAbortError(err)) {
+              throw err;
+            }
             packetEntry = {
               key: packetKey,
               packet: null,
@@ -133,33 +147,40 @@ export function InboxView(props: InboxViewProps) {
       })
     )
       .then((results) => {
-        if (cancelled) {
+        if (controller.signal.aborted) {
           return;
         }
         const nextDetails: Record<string, WorkItemDetail> = {};
         const nextPackets: Record<string, PacketEntry> = {};
-        for (const res of results) {
-          nextDetails[res.id] = res.detail;
-          if (res.packetEntry) {
-            nextPackets[res.id] = res.packetEntry;
+        const nextDetailErrors: Record<string, string> = {};
+        for (let index = 0; index < results.length; index += 1) {
+          const result = results[index];
+          const id = ids[index];
+          if (!result || id === undefined) {
+            continue;
+          }
+          if (result.status === "fulfilled") {
+            nextDetails[result.value.id] = result.value.detail;
+            if (result.value.packetEntry) {
+              nextPackets[result.value.id] = result.value.packetEntry;
+            }
+          } else if (!controller.signal.aborted && !isAbortError(result.reason)) {
+            nextDetailErrors[id] =
+              result.reason instanceof Error
+                ? result.reason.message
+                : "Failed to load work item details";
           }
         }
-        setInboxData((draft) => {
-          draft.detailsById = nextDetails;
-          draft.packetsById = nextPackets;
-        });
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
-          const msg =
-            err instanceof Error ? err.message : "Failed to load inbox verification packets";
+        if (!controller.signal.aborted) {
           setInboxData((draft) => {
-            draft.actionError = msg;
+            draft.detailsById = nextDetails;
+            draft.packetsById = nextPackets;
+            draft.detailErrorsById = nextDetailErrors;
           });
         }
       })
       .finally(() => {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setInboxData((draft) => {
             draft.loading = false;
           });
@@ -167,7 +188,7 @@ export function InboxView(props: InboxViewProps) {
       });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   });
 
@@ -183,6 +204,9 @@ export function InboxView(props: InboxViewProps) {
     try {
       const note = drafts.notesByGateId[gateId];
       await decideApprovalGate(gateId, decision, note);
+      setDrafts((draft) => {
+        delete draft.notesByGateId[gateId];
+      });
       await props.onMutated(
         decision === "approved"
           ? `Approved gate for ${itemKey}`
@@ -432,6 +456,22 @@ export function InboxView(props: InboxViewProps) {
                   }}
                 </Show>
 
+                <Show when={inboxData.detailErrorsById[gate.workItemId]}>
+                  {(err) => (
+                    <div
+                      class={cx(
+                        "flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium",
+                        BANNER_TONE_CLASSES.error
+                      )}
+                      data-tone="error"
+                      role="alert"
+                    >
+                      <AlertCircle class="size-4 shrink-0" aria-hidden="true" />
+                      <span>Failed to load ticket details: {err()}</span>
+                    </div>
+                  )}
+                </Show>
+
                 <Show when={packetEntry()?.error}>
                   {(err) => (
                     <div
@@ -447,7 +487,7 @@ export function InboxView(props: InboxViewProps) {
                   )}
                 </Show>
 
-                <Show when={!packetEntry()}>
+                <Show when={!packetEntry() && !inboxData.detailErrorsById[gate.workItemId]}>
                   <p class="m-0 text-xs text-text-muted">
                     No R2 verification packet attached to this gate.
                   </p>
@@ -761,6 +801,22 @@ export function InboxView(props: InboxViewProps) {
                     formatValue={(v) => `$${v.toFixed(2)}`}
                   />
                 </div>
+
+                <Show when={inboxData.detailErrorsById[item.id]}>
+                  {(err) => (
+                    <div
+                      class={cx(
+                        "flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium",
+                        BANNER_TONE_CLASSES.error
+                      )}
+                      data-tone="error"
+                      role="alert"
+                    >
+                      <AlertCircle class="size-4 shrink-0" aria-hidden="true" />
+                      <span>Failed to load ticket details: {err()}</span>
+                    </div>
+                  )}
+                </Show>
 
                 <Show
                   when={(() => {
