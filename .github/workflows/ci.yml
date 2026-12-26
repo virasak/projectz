@@ -168,7 +168,7 @@ jobs:
   deploy:
     name: Deploy to Cloudflare Workers (Production)
     needs: test
-    if: (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) || startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     concurrency:
       group: production-deploy
