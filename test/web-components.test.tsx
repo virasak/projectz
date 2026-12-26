@@ -3872,8 +3872,10 @@ function stubWorkspaceApi(options?: {
   devMode?: boolean;
   actor?: AuthenticatedActor;
   workers?: Partial<WorkerClientsResponse>;
+  extraProjects?: ProjectRecord[];
 }) {
   const project = makeProject();
+  const allProjects = [project, ...(options?.extraProjects ?? [])];
   const item = makeWorkItem();
   const quarantinedItem = makeWorkItem({
     id: "wi-q1",
@@ -4003,28 +4005,59 @@ function stubWorkspaceApi(options?: {
       return Promise.resolve(jsonResponse({ ok: true, seeded: true, projectId: project.id }));
     }
     if (url.endsWith("/api/v1/projects")) {
-      return Promise.resolve(jsonResponse({ projects: [project] }));
+      return Promise.resolve(jsonResponse({ projects: allProjects }));
     }
     if (url.includes("/repositories")) {
       return Promise.resolve(jsonResponse({ repositories: [] }));
     }
-    if (url.endsWith(`/api/v1/projects/${project.id}/vcs`)) {
-      return Promise.resolve(jsonResponse({ vcs: vcsSettings, providers: makeVcsProviders() }));
+    const matchedProject = allProjects.find((p) => url.includes(`/api/v1/projects/${p.id}/`));
+    if (matchedProject && url.endsWith(`/api/v1/projects/${matchedProject.id}/vcs`)) {
+      return Promise.resolve(
+        jsonResponse({
+          vcs: { ...vcsSettings, projectId: matchedProject.id },
+          providers: makeVcsProviders(),
+        })
+      );
     }
-    if (url.endsWith(`/api/v1/projects/${project.id}/board`)) {
-      return Promise.resolve(jsonResponse(board));
+    if (matchedProject && url.endsWith(`/api/v1/projects/${matchedProject.id}/board`)) {
+      return Promise.resolve(
+        jsonResponse({
+          ...board,
+          project: matchedProject,
+          items: matchedProject.id === project.id ? board.items : [],
+        })
+      );
     }
-    if (url.endsWith(`/api/v1/projects/${project.id}/dag`)) {
-      return Promise.resolve(jsonResponse(dag));
+    if (matchedProject && url.endsWith(`/api/v1/projects/${matchedProject.id}/dag`)) {
+      return Promise.resolve(
+        jsonResponse({
+          ...dag,
+          projectId: matchedProject.id,
+          nodes: matchedProject.id === project.id ? dag.nodes : [],
+        })
+      );
     }
-    if (url.endsWith(`/api/v1/projects/${project.id}/inbox`)) {
-      return Promise.resolve(jsonResponse(inbox));
+    if (matchedProject && url.endsWith(`/api/v1/projects/${matchedProject.id}/inbox`)) {
+      return Promise.resolve(
+        jsonResponse({
+          ...inbox,
+          projectId: matchedProject.id,
+          pendingGates: matchedProject.id === project.id ? inbox.pendingGates : [],
+          quarantinedItems: matchedProject.id === project.id ? inbox.quarantinedItems : [],
+        })
+      );
     }
-    if (url.endsWith(`/api/v1/projects/${project.id}/telemetry`)) {
-      return Promise.resolve(jsonResponse(telemetry));
+    if (matchedProject && url.endsWith(`/api/v1/projects/${matchedProject.id}/telemetry`)) {
+      return Promise.resolve(
+        jsonResponse({
+          ...telemetry,
+          projectId: matchedProject.id,
+          items: matchedProject.id === project.id ? telemetry.items : [],
+        })
+      );
     }
-    if (url.includes(`/api/v1/projects/${project.id}/workers`)) {
-      return Promise.resolve(jsonResponse(workers));
+    if (matchedProject && url.includes(`/api/v1/projects/${matchedProject.id}/workers`)) {
+      return Promise.resolve(jsonResponse({ ...workers, projectId: matchedProject.id }));
     }
     if (url.includes("/api/v1/work-items/")) {
       return Promise.resolve(jsonResponse(detail));
@@ -5901,5 +5934,229 @@ describe("Verdict visibility in InboxView and BoardView", () => {
     expect(badFigure?.querySelector("a[href]")).toBeNull();
     expect(badFigure?.querySelector("img[src]")).toBeNull();
     expect((badFigure?.textContent ?? "").match(/Invalid media URL/g)).toHaveLength(1);
+  });
+});
+
+describe("App history and routing consolidation", () => {
+  afterEach(() => {
+    window.history.replaceState(null, "", "/");
+    document.title = "";
+  });
+
+  it("registers exactly one popstate listener on window and removes it on unmount", async () => {
+    stubMemoryLocalStorage();
+    stubMatchMedia(true);
+    stubWorkspaceApi();
+    window.history.replaceState(null, "", "/?project=CORE&tab=board");
+
+    const addSpy = vi.spyOn(window, "addEventListener");
+    const removeSpy = vi.spyOn(window, "removeEventListener");
+
+    const host = mountSolid(() => <App />);
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("CORE-1");
+    });
+
+    const addedPopState = addSpy.mock.calls.filter(([type]) => type === "popstate");
+    expect(addedPopState).toHaveLength(1);
+
+    cleanupAll();
+
+    const removedPopState = removeSpy.mock.calls.filter(([type]) => type === "popstate");
+    expect(removedPopState).toHaveLength(1);
+    expect(removedPopState[0]?.[1]).toBe(addedPopState[0]?.[1]);
+  });
+
+  it("uses replaceState for initial canonicalization from / and preserves stored board view", async () => {
+    const storage = stubMemoryLocalStorage();
+    storage.setItem("agent-pm-board-view", "list");
+    stubMatchMedia(true);
+    stubWorkspaceApi();
+    window.history.replaceState(null, "", "/");
+
+    const replaceSpy = vi.spyOn(window.history, "replaceState");
+    const pushSpy = vi.spyOn(window.history, "pushState");
+
+    const host = mountSolid(() => <App />);
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("CORE-1");
+      expect(`${window.location.pathname}${window.location.search}`).toBe(
+        "/?project=CORE&tab=board&view=list"
+      );
+    });
+
+    expect(replaceSpy).toHaveBeenCalledTimes(1);
+    expect(replaceSpy).toHaveBeenCalledWith(null, "", "/?project=CORE&tab=board&view=list");
+    expect(pushSpy).not.toHaveBeenCalled();
+  });
+
+  it("does not call replaceState on an already-canonical URL and pushes history entries on view, tab, and project switches while handling popstate without feedback loops", async () => {
+    stubMemoryLocalStorage();
+    stubMatchMedia(true);
+    const docsProject = makeProject({
+      id: "proj-2",
+      key: "DOCS",
+      name: "Documentation",
+    });
+    stubWorkspaceApi({ extraProjects: [docsProject] });
+    window.history.replaceState(null, "", "/?project=CORE&tab=board");
+
+    const origReplaceState = window.history.replaceState.bind(window.history);
+    const replaceSpy = vi.spyOn(window.history, "replaceState");
+    const pushSpy = vi.spyOn(window.history, "pushState");
+
+    const host = mountSolid(() => <App />);
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("CORE-1");
+    });
+
+    expect(replaceSpy).not.toHaveBeenCalled();
+    expect(pushSpy).not.toHaveBeenCalled();
+
+    const listToggle = Array.from(
+      host.querySelectorAll('[aria-label="Board display mode"] [role="radio"]')
+    ).find((el) => (el.textContent ?? "").trim() === "List") as HTMLElement | undefined;
+    expect(listToggle).toBeDefined();
+    listToggle?.click();
+    flush();
+
+    await vi.waitFor(() => {
+      expect(`${window.location.pathname}${window.location.search}`).toBe(
+        "/?project=CORE&tab=board&view=list"
+      );
+    });
+    expect(pushSpy).toHaveBeenLastCalledWith(null, "", "/?project=CORE&tab=board&view=list");
+    expect(replaceSpy).not.toHaveBeenCalled();
+
+    const telemetryTab = Array.from(host.querySelectorAll('aside [role="tab"]')).find((el) =>
+      (el.textContent ?? "").includes("Telemetry")
+    ) as HTMLElement | undefined;
+    expect(telemetryTab).toBeDefined();
+    telemetryTab?.click();
+    flush();
+
+    await vi.waitFor(() => {
+      expect(`${window.location.pathname}${window.location.search}`).toBe(
+        "/?project=CORE&tab=telemetry"
+      );
+    });
+    expect(pushSpy).toHaveBeenCalledTimes(2);
+    expect(pushSpy).toHaveBeenLastCalledWith(null, "", "/?project=CORE&tab=telemetry");
+    expect(replaceSpy).not.toHaveBeenCalled();
+
+    // Clicking the already-active tab must not push a duplicate history entry.
+    telemetryTab?.click();
+    flush();
+    expect(pushSpy).toHaveBeenCalledTimes(2);
+    expect(replaceSpy).not.toHaveBeenCalled();
+
+    const projectLabel = Array.from(host.querySelectorAll("header label")).find(
+      (el) => (el.textContent ?? "").trim() === "Project"
+    );
+    const projectTriggerId = projectLabel?.getAttribute("for");
+    const projectTrigger = projectTriggerId
+      ? document.getElementById(projectTriggerId)
+      : null;
+    expect(projectTrigger).not.toBeNull();
+    projectTrigger?.click();
+    flush();
+    const docsOption = await vi.waitFor(() => {
+      const found = Array.from(document.body.querySelectorAll('[role="option"]')).find((el) =>
+        (el.textContent ?? "").includes("DOCS")
+      );
+      expect(found).toBeDefined();
+      return found as HTMLElement;
+    });
+    docsOption.click();
+    flush();
+
+    await vi.waitFor(() => {
+      expect(`${window.location.pathname}${window.location.search}`).toBe(
+        "/?project=DOCS&tab=telemetry"
+      );
+    });
+    expect(pushSpy).toHaveBeenCalledTimes(3);
+    expect(pushSpy).toHaveBeenLastCalledWith(null, "", "/?project=DOCS&tab=telemetry");
+    expect(replaceSpy).not.toHaveBeenCalled();
+
+    pushSpy.mockClear();
+    replaceSpy.mockClear();
+
+    // Back to CORE telemetry.
+    origReplaceState(null, "", "/?project=CORE&tab=telemetry");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    flush();
+    await vi.waitFor(() => {
+      expect(projectTrigger?.textContent).toContain("CORE");
+      expect(telemetryTab?.getAttribute("aria-selected")).toBe("true");
+    });
+    expect(pushSpy).not.toHaveBeenCalled();
+    expect(replaceSpy).not.toHaveBeenCalled();
+
+    // Back to CORE board list view.
+    origReplaceState(null, "", "/?project=CORE&tab=board&view=list");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    flush();
+    await vi.waitFor(() => {
+      const boardTab = Array.from(host.querySelectorAll('aside [role="tab"]')).find((el) =>
+        (el.textContent ?? "").includes("Board")
+      );
+      expect(boardTab?.getAttribute("aria-selected")).toBe("true");
+      const activeListToggle = Array.from(
+        host.querySelectorAll('[aria-label="Board display mode"] [role="radio"]')
+      ).find((el) => (el.textContent ?? "").trim() === "List");
+      expect(activeListToggle?.getAttribute("aria-checked")).toBe("true");
+    });
+    expect(pushSpy).not.toHaveBeenCalled();
+    expect(replaceSpy).not.toHaveBeenCalled();
+
+    // Back to CORE board kanban view.
+    origReplaceState(null, "", "/?project=CORE&tab=board");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    flush();
+    await vi.waitFor(() => {
+      const activeBoardToggle = Array.from(
+        host.querySelectorAll('[aria-label="Board display mode"] [role="radio"]')
+      ).find((el) => (el.textContent ?? "").trim() === "Board");
+      expect(activeBoardToggle?.getAttribute("aria-checked")).toBe("true");
+    });
+    expect(pushSpy).not.toHaveBeenCalled();
+    expect(replaceSpy).not.toHaveBeenCalled();
+  });
+
+  it("writes the loaded ticket document.title once via the reactive effect", async () => {
+    stubMemoryLocalStorage();
+    stubMatchMedia(true);
+    stubWorkspaceApi();
+    window.history.replaceState(null, "", "/tickets/CORE-1");
+
+    const titleDescriptor = Object.getOwnPropertyDescriptor(Document.prototype, "title");
+    expect(titleDescriptor?.get).toBeDefined();
+    expect(titleDescriptor?.set).toBeDefined();
+    const writtenTitles: string[] = [];
+    Object.defineProperty(document, "title", {
+      configurable: true,
+      get() {
+        return titleDescriptor?.get?.call(this) ?? "";
+      },
+      set(value: string) {
+        writtenTitles.push(value);
+        titleDescriptor?.set?.call(this, value);
+      },
+    });
+
+    try {
+      const host = mountSolid(() => <App />);
+      const expectedTitle = "CORE-1: Implement statechart verification | Agent PM Control Plane";
+      await vi.waitFor(() => {
+        expect(host.textContent).toContain("Implement statechart verification");
+        expect(document.title).toBe(expectedTitle);
+      });
+      flush();
+
+      expect(writtenTitles.filter((t) => t === expectedTitle)).toHaveLength(1);
+    } finally {
+      Reflect.deleteProperty(document, "title");
+    }
   });
 });
