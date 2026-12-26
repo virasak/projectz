@@ -43,5 +43,7 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Telemetry dashboard](./telemetry-dashboard.md) covers KPI cards, Connected Worker Clients, actor role breakdowns, per-item budget utilization, and REST cross-checks.
 - [Project settings](./project-settings.md) covers multi-VCS provider configuration, generated webhook secrets, `Test Connection`, and Connected Repositories CRUD.
 - [Admin role tokens](./admin-tokens.md) covers `/admin` role cards, actor/token provisioning, one-time reveal, scope editing, two-step rotation/revocation, activation toggles, and self-lockout protection.
+- [Get Started checklist](./get-started.md) covers the onboarding checklist tab.
+- [Worker device approval](./device-approval.md) covers `/device` RFC 8628 approvals.
 - [MCP agent lifecycle](./mcp-agent-lifecycle.md) covers Bearer-token actor provisioning, `/mcp` Streamable HTTP calls for all 24 tools, task leases, checkpoints, review submission, and actor separation.
 - [Worker and reviewer daemons](./worker-reviewer-daemons.md) covers `/ws/projects/:projectId/worker` presence, `review_leases`, `list_review_tasks`, and `ACTOR_SEPARATION_VIOLATION` on review claim.

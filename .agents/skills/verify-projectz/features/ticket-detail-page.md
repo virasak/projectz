@@ -8,7 +8,7 @@ The Full-Detail Ticket Page renders a dedicated permanent route at `/tickets/:id
 - `ticket-permalink` copies the canonical `/tickets/<ITEM_KEY>` URL and shows a confirmation toast.
 - `ticket-edit` updates title, specification Markdown, and acceptance criteria inline via `Edit Content` and persists changes to `PATCH /api/v1/work-items/:id`.
 - `ticket-sidebar` updates `Status`, `Priority`, `Lane`, and `Labels` from the ticket details sidebar.
-- `ticket-inspector-sections` renders `Statechart Inspector`, `Verification Packet & Artifacts`, `Review Verdicts & Findings`, R2 `Media`, and `Checkpoint Timeline`.
+- `ticket-inspector-sections` renders `Statechart Inspector`, `Verification Packet & Artifacts`, `Review Verdicts & Findings`, R2 `Screenshots & Media (<count>)`, and `Checkpoint Timeline`.
 
 ## How to get to it (user POV)
 
@@ -33,5 +33,5 @@ Preconditions:
 
 ## Gotchas
 
-- `Status` select in the sidebar disables manual overrides while the item holds an active lease (`leased` or `in_progress`) or sits in `quarantined` or `awaiting_human_approval`.
+- `Status` select in the sidebar disables manual overrides while the item holds an active lease (`leased` or `in_progress`) or is in a terminal status (`done`, `canceled`); it stays enabled in `quarantined` and `awaiting_human_approval` for human actors.
 - `Copy Link` uses `navigator.clipboard.writeText`, which requires a secure origin (`http://127.0.0.1` or `https://`); headless contexts without clipboard permission trigger the fallback copy path or error toast.
