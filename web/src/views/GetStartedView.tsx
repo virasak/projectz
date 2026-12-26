@@ -561,6 +561,7 @@ export function GetStartedView(props: GetStartedViewProps) {
               {progress().workerStats.connectedReviewers} reviewer
               {progress().workerStats.connectedReviewers === 1 ? "" : "s"}
             </span>
+            <span class={PILL_NEUTRAL}>{progress().workerStats.connectedPms} PM</span>
             <span class={PILL_NEUTRAL}>{progress().workerStats.idleCount} idle</span>
             <span class={PILL_NEUTRAL}>{progress().workerStats.busyCount} busy</span>
           </div>

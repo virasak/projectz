@@ -5,6 +5,7 @@ import type {
   ProjectVcsSettings,
   WorkerClientsResponse,
 } from "../api";
+import { countConnectedWorkersByRole } from "./workerCounts";
 
 export const CLI_INSTALL_COMMAND =
   "curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash";
@@ -29,6 +30,7 @@ export interface OnboardingWorkerStats {
   readonly connectedCount: number;
   readonly connectedBuilders: number;
   readonly connectedReviewers: number;
+  readonly connectedPms: number;
   readonly idleCount: number;
   readonly busyCount: number;
   readonly drainingCount: number;
@@ -124,14 +126,12 @@ export function buildRemoteMcpConfigJson(origin: string): string {
 export function computeOnboardingProgress(input: OnboardingProgressInput): OnboardingProgress {
   const wc = input.workerClients;
   const connectedCount = wc?.connectedCount ?? 0;
-  const connectedReviewers = (wc?.workers ?? []).filter(
-    (worker) => worker.connected && worker.role === "reviewer"
-  ).length;
-  const connectedBuilders = Math.max(0, connectedCount - connectedReviewers);
+  const roleCounts = countConnectedWorkersByRole(wc?.workers ?? []);
   const workerStats: OnboardingWorkerStats = {
     connectedCount,
-    connectedBuilders,
-    connectedReviewers,
+    connectedBuilders: roleCounts.builder,
+    connectedReviewers: roleCounts.reviewer,
+    connectedPms: roleCounts.pm,
     idleCount: wc?.idleCount ?? 0,
     busyCount: wc?.busyCount ?? 0,
     drainingCount: wc?.drainingCount ?? 0,
