@@ -8,9 +8,10 @@ export type DomainErrorCode =
   | "FORBIDDEN"
   | "NOT_FOUND"
   | "BAD_REQUEST"
-  | "UNAUTHORIZED";
+  | "UNAUTHORIZED"
+  | "PAYLOAD_TOO_LARGE";
 
-export type DomainHttpStatus = 400 | 401 | 403 | 404 | 409;
+export type DomainHttpStatus = 400 | 401 | 403 | 404 | 409 | 413;
 
 const ERROR_STATUS_MAP: Record<DomainErrorCode, DomainHttpStatus> = {
   BAD_REQUEST: 400,
@@ -23,6 +24,7 @@ const ERROR_STATUS_MAP: Record<DomainErrorCode, DomainHttpStatus> = {
   CYCLE_DETECTED: 409,
   BUDGET_EXCEEDED: 409,
   INVALID_TRANSITION: 409,
+  PAYLOAD_TOO_LARGE: 413,
 };
 
 function isDomainErrorCode(value: string): value is DomainErrorCode {

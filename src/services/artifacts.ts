@@ -2,7 +2,7 @@ import { generateUlid } from "../domain/ulid";
 import { DomainError } from "../lib/errors";
 
 const TEXT_ENCODER = new TextEncoder();
-const MAX_MEDIA_BYTES = 5 * 1024 * 1024;
+export const MAX_MEDIA_BYTES = 5 * 1024 * 1024;
 const MEDIA_MIME_EXT: Record<string, string> = {
   "image/webp": "webp",
   "image/png": "png",
@@ -85,6 +85,55 @@ export async function getArtifactObject(
   return bucket.get(key);
 }
 
+/** Reads a byte stream up to `maxBytes`, cancelling and throwing PAYLOAD_TOO_LARGE if exceeded. */
+export async function readStreamWithByteLimit(
+  stream: ReadableStream<Uint8Array> | null,
+  maxBytes: number
+): Promise<ArrayBuffer> {
+  if (stream === null) {
+    return new ArrayBuffer(0);
+  }
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      if (!value || value.byteLength === 0) {
+        continue;
+      }
+      if (totalBytes + value.byteLength > maxBytes) {
+        try {
+          await reader.cancel();
+        } catch {
+          // Ignore cancellation errors so PAYLOAD_TOO_LARGE always surfaces.
+        }
+        throw new DomainError("PAYLOAD_TOO_LARGE", `Media payload exceeds ${maxBytes} byte limit`);
+      }
+      chunks.push(value);
+      totalBytes += value.byteLength;
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore releaseLock errors if stream was already errored or cancelled.
+    }
+  }
+
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return combined.buffer;
+}
+
 /** Stores a public visual media artifact under `media/<workItemId>/<ulid>.<ext>` in R2. */
 export async function putPublicMediaArtifact(
   bucket: R2Bucket,
@@ -106,7 +155,7 @@ export async function putPublicMediaArtifact(
   }
   if (bytes.byteLength > MAX_MEDIA_BYTES) {
     throw new DomainError(
-      "BAD_REQUEST",
+      "PAYLOAD_TOO_LARGE",
       `Media payload exceeds 5 MiB limit (${bytes.byteLength} bytes)`
     );
   }
