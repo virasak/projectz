@@ -5,12 +5,13 @@ import {
   type WorkerLogEntry,
   type WorkerLogLevel,
   type WorkerLogsQueryParams,
+  type WorkerLogsResponse,
 } from "../api";
 import { PILL_BASE } from "./StatusBadge";
 import { Button } from "./ui/Button";
 import { cx } from "./ui/classes";
 import { Label, TextInput } from "./ui/Field";
-import { AlertCircle, Pause, Play, RefreshCw, Search, Terminal } from "./ui/icons";
+import { AlertCircle, ArrowDown, Pause, Play, RefreshCw, Search, Terminal } from "./ui/icons";
 import { Select, type SelectOption } from "./ui/Select";
 
 export interface WorkerLogsPanelProps {
@@ -28,6 +29,7 @@ type LogLevelFilter = "all" | "error" | "warn_error" | "info";
 
 const INITIAL_LOG_LIMIT = 100;
 const MAX_BUFFERED_LOGS = 500;
+const FOLLOW_BOTTOM_THRESHOLD_PX = 40;
 const ALL_WORKERS_VALUE = "";
 
 const CATEGORY_OPTIONS: readonly SelectOption[] = [
@@ -83,11 +85,22 @@ function isLogLevelFilter(value: string): value is LogLevelFilter {
   return value === "all" || value === "error" || value === "warn_error" || value === "info";
 }
 
+function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === "AbortError") ||
+    (err instanceof Error && err.name === "AbortError")
+  );
+}
+
+function isNearBottom(el: HTMLElement): boolean {
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_BOTTOM_THRESHOLD_PX;
+}
+
 function buildServerQuery(
   clientId: string | null,
   category: LogCategory,
   levelFilter: LogLevelFilter,
-  extra?: Partial<Pick<WorkerLogsQueryParams, "beforeId" | "limit">>
+  extra?: Partial<Pick<WorkerLogsQueryParams, "beforeId" | "limit" | "level">>
 ): WorkerLogsQueryParams {
   const query: WorkerLogsQueryParams = {
     limit: extra?.limit ?? INITIAL_LOG_LIMIT,
@@ -103,7 +116,9 @@ function buildServerQuery(
     query.kind = "log";
     query.stream = "daemon";
   }
-  if (levelFilter === "error") {
+  if (extra?.level !== undefined) {
+    query.level = extra.level;
+  } else if (levelFilter === "error") {
     query.level = "error";
   } else if (levelFilter === "info") {
     query.level = "info";
@@ -112,6 +127,47 @@ function buildServerQuery(
     query.beforeId = extra.beforeId;
   }
   return query;
+}
+
+async function fetchWorkerLogsForFilter(
+  projectId: string,
+  clientId: string | null,
+  category: LogCategory,
+  levelFilter: LogLevelFilter,
+  extra?: Partial<Pick<WorkerLogsQueryParams, "beforeId" | "limit">>,
+  options?: { signal?: AbortSignal }
+): Promise<WorkerLogsResponse> {
+  if (levelFilter === "warn_error") {
+    const warnParams = buildServerQuery(clientId, category, levelFilter, {
+      ...extra,
+      level: "warn",
+    });
+    const errorParams = buildServerQuery(clientId, category, levelFilter, {
+      ...extra,
+      level: "error",
+    });
+    const [warnRes, errorRes] = await Promise.all([
+      fetchProjectWorkerLogs(projectId, warnParams, options),
+      fetchProjectWorkerLogs(projectId, errorParams, options),
+    ]);
+    const unclippedMerged = mergeEntries(warnRes.entries, errorRes.entries, null);
+    const maxCount = extra?.beforeId === undefined ? (extra?.limit ?? INITIAL_LOG_LIMIT) : null;
+    const entries =
+      maxCount !== null && unclippedMerged.length > maxCount
+        ? unclippedMerged.slice(unclippedMerged.length - maxCount)
+        : unclippedMerged;
+    return {
+      projectId: warnRes.projectId,
+      entries,
+      latestId: Math.max(warnRes.latestId, errorRes.latestId),
+      hasMore:
+        warnRes.hasMore ||
+        errorRes.hasMore ||
+        (maxCount !== null && unclippedMerged.length > maxCount),
+    };
+  }
+  const params = buildServerQuery(clientId, category, levelFilter, extra);
+  return fetchProjectWorkerLogs(projectId, params, options);
 }
 
 function matchesActiveFilters(
@@ -220,6 +276,28 @@ export function WorkerLogsPanel(props: WorkerLogsPanelProps) {
   let logScrollRef: HTMLElement | undefined;
   let requestGeneration = 0;
   let lastBatchSeq = -1;
+  let earlierController: AbortController | null = null;
+  let isFollowing = true;
+  let lastProgrammaticScrollTop: number | null = null;
+
+  const setFollowingState = (next: boolean) => {
+    isFollowing = next;
+    setFollowing(next);
+  };
+
+  const scrollToBottomNow = () => {
+    if (!logScrollRef) return;
+    logScrollRef.scrollTop = logScrollRef.scrollHeight;
+    lastProgrammaticScrollTop = logScrollRef.scrollTop;
+  };
+
+  const scheduleScrollToBottom = () => {
+    queueMicrotask(() => {
+      if (isFollowing) {
+        scrollToBottomNow();
+      }
+    });
+  };
 
   const workerOptions = createMemo<readonly SelectOption[]>(() => {
     const options: SelectOption[] = [{ value: ALL_WORKERS_VALUE, label: "All workers" }];
@@ -265,63 +343,83 @@ export function WorkerLogsPanel(props: WorkerLogsPanelProps) {
   createEffect(loadKey, (key) => {
     requestGeneration += 1;
     const gen = requestGeneration;
+    if (earlierController) {
+      earlierController.abort();
+      earlierController = null;
+    }
+    const controller = new AbortController();
     setLoading(true);
     setLoadingEarlier(false);
     setError(null);
     setEntries([]);
     setHasMore(false);
 
-    const params = buildServerQuery(key.clientId, key.category, key.levelFilter, {
-      limit: INITIAL_LOG_LIMIT,
-    });
-
-    void fetchProjectWorkerLogs(key.projectId, params)
+    void fetchWorkerLogsForFilter(
+      key.projectId,
+      key.clientId,
+      key.category,
+      key.levelFilter,
+      { limit: INITIAL_LOG_LIMIT },
+      { signal: controller.signal }
+    )
       .then((res) => {
-        if (gen !== requestGeneration) return;
+        if (gen !== requestGeneration || controller.signal.aborted) return;
         const filtered = res.entries.filter((entry) =>
           matchesActiveFilters(entry, key.clientId, key.category, key.levelFilter)
         );
         setEntries((prev) => mergeEntries(prev, filtered, MAX_BUFFERED_LOGS));
         setHasMore(res.hasMore);
-        if (following() && logScrollRef) {
-          logScrollRef.scrollTop = logScrollRef.scrollHeight;
+        if (isFollowing) {
+          scheduleScrollToBottom();
         }
       })
       .catch((err: unknown) => {
-        if (gen !== requestGeneration) return;
+        if (gen !== requestGeneration || controller.signal.aborted || isAbortError(err)) return;
         setError(err instanceof Error ? err.message : "Failed to load worker logs");
       })
       .finally(() => {
-        if (gen !== requestGeneration) return;
+        if (gen !== requestGeneration || controller.signal.aborted) return;
         setLoading(false);
       });
+
+    return () => {
+      controller.abort();
+      if (earlierController) {
+        earlierController.abort();
+        earlierController = null;
+      }
+    };
   });
 
   createEffect(
-    () => props.latestWorkerLogBatch ?? null,
-    (batch) => {
+    () => ({
+      batch: props.latestWorkerLogBatch ?? null,
+      projectId: props.projectId,
+      clientId: props.selectedClientId,
+      category: category(),
+      levelFilter: levelFilter(),
+    }),
+    ({ batch, projectId, clientId, category: activeCategory, levelFilter: activeLevel }) => {
       if (!batch || batch.seq === lastBatchSeq) {
         return;
       }
       lastBatchSeq = batch.seq;
-      const clientId = props.selectedClientId;
-      const activeCategory = category();
-      const activeLevel = levelFilter();
       const matching = batch.entries.filter(
         (entry) =>
-          entry.projectId === props.projectId &&
+          entry.projectId === projectId &&
           matchesActiveFilters(entry, clientId, activeCategory, activeLevel)
       );
       if (matching.length === 0) {
         return;
       }
+      const shouldScroll =
+        isFollowing &&
+        (!logScrollRef ||
+          logScrollRef.scrollHeight <= logScrollRef.clientHeight ||
+          isNearBottom(logScrollRef));
       setEntries((prev) => mergeEntries(prev, matching, MAX_BUFFERED_LOGS));
-      if (following() && logScrollRef) {
-        queueMicrotask(() => {
-          if (following() && logScrollRef) {
-            logScrollRef.scrollTop = logScrollRef.scrollHeight;
-          }
-        });
+      if (shouldScroll) {
+        scheduleScrollToBottom();
       }
     }
   );
@@ -335,17 +433,24 @@ export function WorkerLogsPanel(props: WorkerLogsPanelProps) {
     const clientId = props.selectedClientId;
     const activeCategory = category();
     const activeLevel = levelFilter();
+    if (earlierController) {
+      earlierController.abort();
+    }
+    const controller = new AbortController();
+    earlierController = controller;
     setLoadingEarlier(true);
     setError(null);
 
-    const params = buildServerQuery(clientId, activeCategory, activeLevel, {
-      beforeId: oldest.id,
-      limit: INITIAL_LOG_LIMIT,
-    });
-
-    void fetchProjectWorkerLogs(props.projectId, params)
+    void fetchWorkerLogsForFilter(
+      props.projectId,
+      clientId,
+      activeCategory,
+      activeLevel,
+      { beforeId: oldest.id, limit: INITIAL_LOG_LIMIT },
+      { signal: controller.signal }
+    )
       .then((res) => {
-        if (gen !== requestGeneration) return;
+        if (gen !== requestGeneration || controller.signal.aborted) return;
         const filtered = res.entries.filter((entry) =>
           matchesActiveFilters(entry, clientId, activeCategory, activeLevel)
         );
@@ -353,13 +458,38 @@ export function WorkerLogsPanel(props: WorkerLogsPanelProps) {
         setHasMore(res.hasMore);
       })
       .catch((err: unknown) => {
-        if (gen !== requestGeneration) return;
+        if (gen !== requestGeneration || controller.signal.aborted || isAbortError(err)) return;
         setError(err instanceof Error ? err.message : "Failed to load earlier worker logs");
       })
       .finally(() => {
-        if (gen !== requestGeneration) return;
+        if (earlierController === controller) {
+          earlierController = null;
+        }
+        if (gen !== requestGeneration || controller.signal.aborted) return;
         setLoadingEarlier(false);
       });
+  };
+
+  const handleLogScroll = (event: Event & { currentTarget: HTMLElement }) => {
+    const el = event.currentTarget;
+    if (el.scrollHeight <= el.clientHeight) {
+      return;
+    }
+    if (isNearBottom(el)) {
+      lastProgrammaticScrollTop = null;
+      return;
+    }
+    if (lastProgrammaticScrollTop !== null && el.scrollTop === lastProgrammaticScrollTop) {
+      return;
+    }
+    if (isFollowing) {
+      setFollowingState(false);
+    }
+  };
+
+  const jumpToLatest = () => {
+    setFollowingState(true);
+    scrollToBottomNow();
   };
 
   const handleRefresh = () => {
@@ -367,10 +497,10 @@ export function WorkerLogsPanel(props: WorkerLogsPanelProps) {
   };
 
   const toggleFollow = () => {
-    const next = !following();
-    setFollowing(next);
-    if (next && logScrollRef) {
-      logScrollRef.scrollTop = logScrollRef.scrollHeight;
+    const next = !isFollowing;
+    setFollowingState(next);
+    if (next) {
+      scrollToBottomNow();
     }
   };
 
@@ -409,6 +539,12 @@ export function WorkerLogsPanel(props: WorkerLogsPanelProps) {
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
+          <Show when={!following() && visibleEntries().length > 0}>
+            <Button size="sm" onClick={jumpToLatest}>
+              <ArrowDown class="size-3.5 shrink-0" aria-hidden="true" />
+              <span>Jump to latest</span>
+            </Button>
+          </Show>
           <Button
             size="sm"
             variant={following() ? "primary" : "default"}
@@ -518,6 +654,7 @@ export function WorkerLogsPanel(props: WorkerLogsPanelProps) {
         ref={(el) => {
           logScrollRef = el;
         }}
+        onScroll={handleLogScroll}
         tabindex={0}
         aria-label="Worker logs and events output"
         class="max-h-[420px] overflow-y-auto rounded-lg border border-border-subtle bg-canvas focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
