@@ -11,7 +11,6 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write
 
 jobs:
   test:
@@ -26,18 +25,16 @@ jobs:
           node-version: "24"
           cache: "npm"
       - run: npm ci
-      - run: npm run build:web
-      - run: npm run lint
-      - run: npm run typecheck
-      - run: npm test
-      - name: Verify Worker packaging (dry-run)
-        run: npx wrangler deploy --dry-run
+      - run: npm run check
 
   preview:
     name: Deploy Preview to Temporary Domain
     needs: test
     if: github.event_name == 'pull_request' && github.event.action != 'closed' && (github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - name: Check Cloudflare credentials
         id: cf_auth
@@ -126,6 +123,9 @@ jobs:
     name: Cleanup Temporary Preview Deployment
     if: github.event_name == 'pull_request' && github.event.action == 'closed' && (github.event.pull_request.head.repo.full_name == github.repository) && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - name: Check Cloudflare credentials
         id: cf_auth
@@ -170,6 +170,9 @@ jobs:
     needs: test
     if: (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    concurrency:
+      group: production-deploy
+      cancel-in-progress: false
     steps:
       - name: Check Cloudflare credentials
         id: cf_auth
