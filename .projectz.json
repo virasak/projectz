@@ -1,0 +1,23 @@
+{
+  "url": "https://projectz.virasak.com",
+  "projectId": "01M98QBSESQPNKF2XVP5A3RWE5",
+  "projectKey": "PROJZ",
+  "repoId": "01M98QDC8HW2TW6XB74NFH3B8V",
+  "baseBranch": "main",
+  "serverPrefix": "projectz",
+  "roles": ["triage", "builder", "reviewer"],
+  "worker": {
+    "skill": "projectz-worker",
+    "mcpServer": "projectz-builder"
+  },
+  "reviewer": {
+    "skill": "projectz-review-gate",
+    "mcpServer": "projectz-reviewer",
+    "reviewFocus": "code",
+    "isAdvisory": false
+  },
+  "pm": {
+    "skill": "projectz-pm",
+    "mcpServer": "projectz-triage"
+  }
+}
