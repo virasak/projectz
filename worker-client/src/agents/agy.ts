@@ -1,4 +1,11 @@
-import { extractGenericReadableText, hasFlag, isRecord, readCostUsd } from "./helpers";
+import {
+  extractErrorMessage,
+  extractGenericReadableText,
+  hasFlag,
+  isRecord,
+  readCostUsd,
+  truncateLogLine,
+} from "./helpers";
 import type { CodingAgentAdapter } from "./types";
 
 const AGY_TERMINAL_TYPES = new Set(["result", "done", "session_complete", "final"]);
@@ -28,6 +35,64 @@ export const agyAdapter: CodingAgentAdapter<"agy"> = {
   },
 
   handleUsageEvent(event, _rawLine, sink) {
+    if (typeof event.event === "string") {
+      switch (event.event) {
+        case "init": {
+          sink.captureModel(event.model);
+          if (isRecord(event.init)) {
+            sink.captureModel(event.init.model);
+          }
+          return { logLine: null };
+        }
+        case "step_update": {
+          const step = isRecord(event.step_update) ? event.step_update : null;
+          sink.captureModel(event.model);
+          if (step) {
+            sink.captureModel(step.model);
+          }
+          const stepCost = (step ? readCostUsd(step) : null) ?? readCostUsd(event);
+          if (step && step.state === "DONE" && isRecord(step.usage)) {
+            sink.incrementTurns();
+            sink.applyTurnUsage(step.usage);
+            sink.applyTurnCost(stepCost);
+          } else if (step && step.state === "DONE") {
+            sink.applyTurnCost(stepCost);
+          }
+          const logLine =
+            step && typeof step.text_delta === "string" ? truncateLogLine(step.text_delta) : null;
+          return { logLine };
+        }
+        case "result": {
+          const resultPayload = isRecord(event.result) ? event.result : null;
+          sink.captureModel(event.model);
+          const cost = (resultPayload ? readCostUsd(resultPayload) : null) ?? readCostUsd(event);
+          const summaryEvent: Record<string, unknown> = resultPayload
+            ? {
+                ...event,
+                ...resultPayload,
+                ...(cost !== null ? { total_cost_usd: cost } : {}),
+              }
+            : event;
+          sink.applyFinalSummary(summaryEvent);
+          let logLine =
+            resultPayload && typeof resultPayload.response === "string"
+              ? truncateLogLine(resultPayload.response)
+              : null;
+          if (logLine === null && resultPayload) {
+            logLine = extractErrorMessage(resultPayload.error);
+          }
+          if (logLine === null) {
+            logLine = extractGenericReadableText(event);
+          }
+          return { logLine };
+        }
+        default: {
+          sink.captureModel(event.model);
+          return { logLine: null };
+        }
+      }
+    }
+
     const type = typeof event.type === "string" ? event.type : "";
     sink.captureModel(event.model);
     if (isRecord(event.message)) {

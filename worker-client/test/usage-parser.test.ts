@@ -431,6 +431,512 @@ describe("createUsageStreamParser", () => {
     });
   });
 
+  it("parses real agy v1.6.4 single-step stream without adding thinking_tokens or double-counting", () => {
+    const parser = createUsageStreamParser({
+      runId: "run-agy-v164-single",
+      runtime: "agy",
+    });
+
+    expect(
+      parser.handleLine(
+        JSON.stringify({
+          event: "init",
+          conversation_id: "754c30f2-ce96-46aa-bc33-ff4ef51bf32f",
+          init: {
+            cwd: "/home/virasak/.gemini/antigravity/worktrees/projectz/projz-61",
+            tools: ["run_command"],
+            permission_mode: "always-proceed",
+          },
+        })
+      )
+    ).toEqual({ logLine: null });
+
+    expect(
+      parser.handleLine(
+        JSON.stringify({
+          event: "step_update",
+          step_update: {
+            conversation_id: "754c30f2-ce96-46aa-bc33-ff4ef51bf32f",
+            step_index: 0,
+            state: "DONE",
+            step_type: "user_input",
+          },
+        })
+      )
+    ).toEqual({ logLine: null });
+
+    expect(
+      parser.handleLine(
+        JSON.stringify({
+          event: "step_update",
+          step_update: {
+            conversation_id: "754c30f2-ce96-46aa-bc33-ff4ef51bf32f",
+            step_index: 1,
+            state: "ACTIVE",
+            step_type: "agent_response",
+            text_delta: "ok",
+          },
+        })
+      )
+    ).toEqual({ logLine: "ok" });
+
+    expect(
+      parser.handleLine(
+        JSON.stringify({
+          event: "step_update",
+          step_update: {
+            conversation_id: "754c30f2-ce96-46aa-bc33-ff4ef51bf32f",
+            step_index: 1,
+            state: "DONE",
+            step_type: "agent_response",
+            text_delta: "\n",
+            duration_seconds: 1.751231881,
+            usage: {
+              input_tokens: 21769,
+              output_tokens: 22,
+              thinking_tokens: 20,
+              cache_read_tokens: 0,
+              total_tokens: 21791,
+            },
+          },
+        })
+      )
+    ).toEqual({ logLine: null });
+
+    expect(
+      parser.handleLine(
+        JSON.stringify({
+          event: "result",
+          result: {
+            conversation_id: "754c30f2-ce96-46aa-bc33-ff4ef51bf32f",
+            status: "SUCCESS",
+            response: "ok\n",
+            duration_seconds: 1.850663752,
+            num_turns: 1,
+            usage: {
+              input_tokens: 21769,
+              output_tokens: 22,
+              thinking_tokens: 20,
+              cache_read_tokens: 0,
+              total_tokens: 21791,
+            },
+          },
+        })
+      )
+    ).toEqual({ logLine: "ok" });
+
+    expect(UsageReportInputSchema.parse(parser.finalize())).toEqual({
+      runId: "run-agy-v164-single",
+      runtime: "agy",
+      model: null,
+      turnsDelta: 1,
+      inputTokens: 21769,
+      outputTokens: 22,
+      cachedTokens: 0,
+      costUsdDelta: 0,
+      costSource: "unpriced",
+      reviewFocus: null,
+    });
+  });
+
+  it("parses real agy v1.6.4 multi-step tool call stream with cache_read_tokens", () => {
+    const parser = createUsageStreamParser({
+      runId: "run-agy-v164-multi",
+      runtime: "agy",
+    });
+
+    expect(
+      parser.handleLine(
+        JSON.stringify({
+          event: "init",
+          conversation_id: "754c30f2-ce96-46aa-bc33-ff4ef51bf32f",
+          init: {
+            cwd: "/home/virasak/.gemini/antigravity/worktrees/projectz/projz-61",
+            tools: ["run_command"],
+            permission_mode: "always-proceed",
+          },
+        })
+      )
+    ).toEqual({ logLine: null });
+
+    expect(
+      parser.handleLine(
+        JSON.stringify({
+          event: "step_update",
+          step_update: {
+            conversation_id: "754c30f2-ce96-46aa-bc33-ff4ef51bf32f",
+            step_index: 0,
+            state: "DONE",
+            step_type: "user_input",
+          },
+        })
+      )
+    ).toEqual({ logLine: null });
+
+    expect(
+      parser.handleLine(
+        JSON.stringify({
+          event: "step_update",
+          step_update: {
+            conversation_id: "754c30f2-ce96-46aa-bc33-ff4ef51bf32f",
+            step_index: 1,
+            state: "DONE",
+            step_type: "agent_response",
+            usage: {
+              input_tokens: 21785,
+              output_tokens: 94,
+              thinking_tokens: 54,
+              cache_read_tokens: 0,
+              total_tokens: 21879,
+            },
+          },
+        })
+      )
+    ).toEqual({ logLine: null });
+
+    expect(
+      parser.handleLine(
+        JSON.stringify({
+          event: "step_update",
+          step_update: {
+            conversation_id: "754c30f2-ce96-46aa-bc33-ff4ef51bf32f",
+            step_index: 2,
+            state: "ACTIVE",
+            step_type: "tool",
+            tool_name: "run_command",
+            tool_info: { name: "run_command", parameters: { CommandLine: "echo hello" } },
+          },
+        })
+      )
+    ).toEqual({ logLine: null });
+
+    expect(
+      parser.handleLine(
+        JSON.stringify({
+          event: "step_update",
+          step_update: {
+            conversation_id: "754c30f2-ce96-46aa-bc33-ff4ef51bf32f",
+            step_index: 2,
+            state: "DONE",
+            step_type: "tool",
+            tool_name: "run_command",
+            duration_seconds: 0.038430711,
+            tool_info: {
+              name: "run_command",
+              parameters: { CommandLine: "echo hello" },
+              output: "Command exited with code 0.\n\nCommand output:\nhello\r\n",
+            },
+          },
+        })
+      )
+    ).toEqual({ logLine: null });
+
+    expect(
+      parser.handleLine(
+        JSON.stringify({
+          event: "step_update",
+          step_update: {
+            conversation_id: "754c30f2-ce96-46aa-bc33-ff4ef51bf32f",
+            step_index: 3,
+            state: "DONE",
+            step_type: "agent_response",
+            text_delta: "done\n",
+            usage: {
+              input_tokens: 2334,
+              output_tokens: 9,
+              thinking_tokens: 7,
+              cache_read_tokens: 19579,
+              total_tokens: 2343,
+            },
+          },
+        })
+      )
+    ).toEqual({ logLine: "done" });
+
+    expect(
+      parser.handleLine(
+        JSON.stringify({
+          event: "result",
+          result: {
+            conversation_id: "754c30f2-ce96-46aa-bc33-ff4ef51bf32f",
+            status: "SUCCESS",
+            response: "done\n",
+            num_turns: 1,
+            usage: {
+              input_tokens: 24119,
+              output_tokens: 103,
+              thinking_tokens: 61,
+              cache_read_tokens: 19579,
+              total_tokens: 24222,
+            },
+          },
+        })
+      )
+    ).toEqual({ logLine: "done" });
+
+    expect(UsageReportInputSchema.parse(parser.finalize())).toEqual({
+      runId: "run-agy-v164-multi",
+      runtime: "agy",
+      model: null,
+      turnsDelta: 1,
+      inputTokens: 24119,
+      outputTokens: 103,
+      cachedTokens: 19579,
+      costUsdDelta: 0,
+      costSource: "unpriced",
+      reviewFocus: null,
+    });
+  });
+
+  it("sums completed agy v1.6.4 step_update usage for partial runs without a result event", () => {
+    const parser = createUsageStreamParser({
+      runId: "run-agy-v164-partial",
+      runtime: "agy",
+    });
+
+    parser.handleLine(
+      JSON.stringify({
+        event: "init",
+        conversation_id: "754c30f2-ce96-46aa-bc33-ff4ef51bf32f",
+        init: {
+          cwd: "/home/virasak/.gemini/antigravity/worktrees/projectz/projz-61",
+          tools: ["run_command"],
+          permission_mode: "always-proceed",
+        },
+      })
+    );
+    parser.handleLine(
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          conversation_id: "754c30f2-ce96-46aa-bc33-ff4ef51bf32f",
+          step_index: 0,
+          state: "DONE",
+          step_type: "user_input",
+        },
+      })
+    );
+    parser.handleLine(
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          conversation_id: "754c30f2-ce96-46aa-bc33-ff4ef51bf32f",
+          step_index: 1,
+          state: "DONE",
+          step_type: "agent_response",
+          usage: {
+            input_tokens: 21785,
+            output_tokens: 94,
+            thinking_tokens: 54,
+            cache_read_tokens: 0,
+            total_tokens: 21879,
+          },
+        },
+      })
+    );
+    parser.handleLine(
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          conversation_id: "754c30f2-ce96-46aa-bc33-ff4ef51bf32f",
+          step_index: 2,
+          state: "ACTIVE",
+          step_type: "tool",
+          tool_name: "run_command",
+          tool_info: { name: "run_command", parameters: { CommandLine: "echo hello" } },
+        },
+      })
+    );
+    parser.handleLine(
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          conversation_id: "754c30f2-ce96-46aa-bc33-ff4ef51bf32f",
+          step_index: 2,
+          state: "DONE",
+          step_type: "tool",
+          tool_name: "run_command",
+          duration_seconds: 0.038430711,
+          tool_info: {
+            name: "run_command",
+            parameters: { CommandLine: "echo hello" },
+            output: "Command exited with code 0.\n\nCommand output:\nhello\r\n",
+          },
+        },
+      })
+    );
+    parser.handleLine(
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          conversation_id: "754c30f2-ce96-46aa-bc33-ff4ef51bf32f",
+          step_index: 3,
+          state: "DONE",
+          step_type: "agent_response",
+          text_delta: "done\n",
+          usage: {
+            input_tokens: 2334,
+            output_tokens: 9,
+            thinking_tokens: 7,
+            cache_read_tokens: 19579,
+            total_tokens: 2343,
+          },
+        },
+      })
+    );
+
+    expect(UsageReportInputSchema.parse(parser.finalize())).toEqual({
+      runId: "run-agy-v164-partial",
+      runtime: "agy",
+      model: null,
+      turnsDelta: 2,
+      inputTokens: 24119,
+      outputTokens: 103,
+      cachedTokens: 19579,
+      costUsdDelta: 0,
+      costSource: "unpriced",
+      reviewFocus: null,
+    });
+  });
+
+  it("handles real agy v1.6.4 ERROR result with num_turns 0 standalone and after step_update usage", () => {
+    const errorLine = JSON.stringify({
+      event: "result",
+      result: {
+        conversation_id: "",
+        status: "ERROR",
+        response: "",
+        error: "invalid model selection",
+        duration_seconds: 0,
+        num_turns: 0,
+        usage: {
+          input_tokens: 0,
+          output_tokens: 0,
+          thinking_tokens: 0,
+          cache_read_tokens: 0,
+          total_tokens: 0,
+        },
+        finished_reason: "error",
+      },
+    });
+
+    const standalone = createUsageStreamParser({
+      runId: "run-agy-v164-error",
+      runtime: "agy",
+    });
+    expect(standalone.handleLine(errorLine)).toEqual({ logLine: "invalid model selection" });
+    expect(UsageReportInputSchema.parse(standalone.finalize())).toEqual({
+      runId: "run-agy-v164-error",
+      runtime: "agy",
+      model: null,
+      turnsDelta: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedTokens: 0,
+      costUsdDelta: 0,
+      costSource: "unpriced",
+      reviewFocus: null,
+    });
+
+    const afterStep = createUsageStreamParser({
+      runId: "run-agy-v164-error-after-step",
+      runtime: "agy",
+    });
+    afterStep.handleLine(
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          step_index: 1,
+          state: "DONE",
+          step_type: "agent_response",
+          usage: {
+            input_tokens: 100,
+            output_tokens: 10,
+            thinking_tokens: 5,
+            cache_read_tokens: 20,
+            total_tokens: 110,
+          },
+        },
+      })
+    );
+    expect(afterStep.handleLine(errorLine)).toEqual({ logLine: "invalid model selection" });
+    expect(UsageReportInputSchema.parse(afterStep.finalize())).toEqual({
+      runId: "run-agy-v164-error-after-step",
+      runtime: "agy",
+      model: null,
+      turnsDelta: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedTokens: 0,
+      costUsdDelta: 0,
+      costSource: "unpriced",
+      reviewFocus: null,
+    });
+  });
+
+  it("reads future agy cost fields from nested result payload and outer envelope", () => {
+    const cases: Array<{
+      label: string;
+      frame: Record<string, unknown>;
+      expectedCost: number;
+    }> = [
+      {
+        label: "payload cost_usd",
+        frame: {
+          event: "result",
+          result: {
+            status: "SUCCESS",
+            response: "ok",
+            num_turns: 1,
+            cost_usd: 0.12,
+            usage: { input_tokens: 10, output_tokens: 5, cache_read_tokens: 0 },
+          },
+        },
+        expectedCost: 0.12,
+      },
+      {
+        label: "envelope totalCostUsd",
+        frame: {
+          event: "result",
+          totalCostUsd: 0.34,
+          result: {
+            status: "SUCCESS",
+            response: "ok",
+            num_turns: 1,
+            usage: { input_tokens: 10, output_tokens: 5, cache_read_tokens: 0 },
+          },
+        },
+        expectedCost: 0.34,
+      },
+      {
+        label: "payload total_cost_usd overrides envelope costUsd",
+        frame: {
+          event: "result",
+          costUsd: 0.99,
+          result: {
+            status: "SUCCESS",
+            response: "ok",
+            num_turns: 1,
+            total_cost_usd: 0.56,
+            usage: { input_tokens: 10, output_tokens: 5, cache_read_tokens: 0 },
+          },
+        },
+        expectedCost: 0.56,
+      },
+    ];
+
+    for (const testCase of cases) {
+      const parser = createUsageStreamParser({
+        runId: `run-agy-cost-${testCase.label.replaceAll(" ", "-")}`,
+        runtime: "agy",
+      });
+      parser.handleLine(JSON.stringify(testCase.frame));
+      const finalized = UsageReportInputSchema.parse(parser.finalize());
+      expect(finalized.costSource, testCase.label).toBe("reported");
+      expect(finalized.costUsdDelta, testCase.label).toBe(testCase.expectedCost);
+    }
+  });
+
   it("survives malformed JSON, invalid numbers, missing fields, and plain text passthrough", () => {
     const longModel = `m-${"x".repeat(200)}`;
     const parser = createUsageStreamParser({
