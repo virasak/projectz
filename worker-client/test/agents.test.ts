@@ -223,6 +223,279 @@ describe("agyAdapter", () => {
     expect(infoSink.incrementTurns).not.toHaveBeenCalled();
     expect(infoSink.applyTurnCost).toHaveBeenCalledWith(0.1);
   });
+
+  it("handles real event-keyed init frames and suppresses metadata", () => {
+    const envelopeModelSink = createFakeSink();
+    expect(
+      agyAdapter.handleUsageEvent(
+        {
+          event: "init",
+          conversation_id: "754c30f2-ce96-46aa-bc33-ff4ef51bf32f",
+          model: "gemini-env-model",
+          init: {
+            cwd: "/home/virasak/.gemini/antigravity/worktrees/projectz/projz-61",
+            tools: ["run_command"],
+            permission_mode: "always-proceed",
+          },
+        },
+        "{}",
+        envelopeModelSink
+      )
+    ).toEqual({ logLine: null });
+    expect(envelopeModelSink.captureModel).toHaveBeenCalledWith("gemini-env-model");
+    expect(envelopeModelSink.incrementTurns).not.toHaveBeenCalled();
+    expect(envelopeModelSink.applyTurnUsage).not.toHaveBeenCalled();
+
+    const nestedModelSink = createFakeSink();
+    expect(
+      agyAdapter.handleUsageEvent(
+        {
+          event: "init",
+          conversation_id: "754c30f2-ce96-46aa-bc33-ff4ef51bf32f",
+          init: {
+            model: "gemini-nested-model",
+            cwd: "/repo",
+          },
+        },
+        "{}",
+        nestedModelSink
+      )
+    ).toEqual({ logLine: null });
+    expect(nestedModelSink.captureModel).toHaveBeenCalledWith("gemini-nested-model");
+  });
+
+  it("handles real event-keyed step_update frames for text deltas, tool steps, and DONE usage", () => {
+    const activeTextSink = createFakeSink();
+    expect(
+      agyAdapter.handleUsageEvent(
+        {
+          event: "step_update",
+          step_update: {
+            conversation_id: "754c30f2-ce96-46aa-bc33-ff4ef51bf32f",
+            step_index: 1,
+            state: "ACTIVE",
+            step_type: "agent_response",
+            text_delta: "ok",
+          },
+        },
+        "{}",
+        activeTextSink
+      )
+    ).toEqual({ logLine: "ok" });
+    expect(activeTextSink.incrementTurns).not.toHaveBeenCalled();
+    expect(activeTextSink.applyTurnUsage).not.toHaveBeenCalled();
+
+    for (const toolFrame of [
+      {
+        event: "step_update",
+        step_update: {
+          conversation_id: "754c30f2-ce96-46aa-bc33-ff4ef51bf32f",
+          step_index: 2,
+          state: "ACTIVE",
+          step_type: "tool",
+          tool_name: "run_command",
+          tool_info: { name: "run_command", parameters: { CommandLine: "echo hello" } },
+        },
+      },
+      {
+        event: "step_update",
+        step_update: {
+          conversation_id: "754c30f2-ce96-46aa-bc33-ff4ef51bf32f",
+          step_index: 2,
+          state: "DONE",
+          step_type: "tool",
+          tool_name: "run_command",
+          duration_seconds: 0.038430711,
+          tool_info: {
+            name: "run_command",
+            parameters: { CommandLine: "echo hello" },
+            output: "Command exited with code 0.\n\nCommand output:\nhello\r\n",
+          },
+        },
+      },
+    ]) {
+      const toolSink = createFakeSink();
+      expect(agyAdapter.handleUsageEvent(toolFrame, "{}", toolSink)).toEqual({ logLine: null });
+      expect(toolSink.incrementTurns).not.toHaveBeenCalled();
+      expect(toolSink.applyTurnUsage).not.toHaveBeenCalled();
+    }
+
+    const doneUsage = {
+      input_tokens: 21769,
+      output_tokens: 22,
+      thinking_tokens: 20,
+      cache_read_tokens: 0,
+      total_tokens: 21791,
+    };
+    const nestedCostSink = createFakeSink();
+    expect(
+      agyAdapter.handleUsageEvent(
+        {
+          event: "step_update",
+          cost_usd: 0.99,
+          step_update: {
+            conversation_id: "754c30f2-ce96-46aa-bc33-ff4ef51bf32f",
+            step_index: 1,
+            state: "DONE",
+            step_type: "agent_response",
+            text_delta: "\n",
+            duration_seconds: 1.751231881,
+            cost_usd: 0.12,
+            usage: doneUsage,
+          },
+        },
+        "{}",
+        nestedCostSink
+      )
+    ).toEqual({ logLine: null });
+    expect(nestedCostSink.incrementTurns).toHaveBeenCalledTimes(1);
+    expect(nestedCostSink.applyTurnUsage).toHaveBeenCalledWith(doneUsage);
+    expect(nestedCostSink.applyTurnCost).toHaveBeenCalledWith(0.12);
+
+    const envelopeCostSink = createFakeSink();
+    expect(
+      agyAdapter.handleUsageEvent(
+        {
+          event: "step_update",
+          totalCostUsd: 0.34,
+          step_update: {
+            conversation_id: "754c30f2-ce96-46aa-bc33-ff4ef51bf32f",
+            step_index: 3,
+            state: "DONE",
+            step_type: "agent_response",
+            text_delta: "done\n",
+            usage: doneUsage,
+          },
+        },
+        "{}",
+        envelopeCostSink
+      )
+    ).toEqual({ logLine: "done" });
+    expect(envelopeCostSink.incrementTurns).toHaveBeenCalledTimes(1);
+    expect(envelopeCostSink.applyTurnUsage).toHaveBeenCalledWith(doneUsage);
+    expect(envelopeCostSink.applyTurnCost).toHaveBeenCalledWith(0.34);
+  });
+
+  it("handles real event-keyed result frames with merged payload, model, cost, and error fallback", () => {
+    const successSink = createFakeSink();
+    const usage = {
+      input_tokens: 21769,
+      output_tokens: 22,
+      thinking_tokens: 20,
+      cache_read_tokens: 0,
+      total_tokens: 21791,
+    };
+    expect(
+      agyAdapter.handleUsageEvent(
+        {
+          event: "result",
+          model: "agy-envelope-model",
+          costUsd: 0.5,
+          num_turns: 9,
+          result: {
+            conversation_id: "754c30f2-ce96-46aa-bc33-ff4ef51bf32f",
+            status: "SUCCESS",
+            response: "ok\n",
+            duration_seconds: 1.850663752,
+            num_turns: 1,
+            usage,
+          },
+        },
+        "{}",
+        successSink
+      )
+    ).toEqual({ logLine: "ok" });
+    expect(successSink.captureModel).toHaveBeenCalledWith("agy-envelope-model");
+    expect(successSink.applyFinalSummary).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: "SUCCESS",
+        response: "ok\n",
+        num_turns: 1,
+        usage,
+        costUsd: 0.5,
+      })
+    );
+
+    const payloadCostSink = createFakeSink();
+    expect(
+      agyAdapter.handleUsageEvent(
+        {
+          event: "result",
+          costUsd: 0.5,
+          result: {
+            status: "SUCCESS",
+            response: "done\n",
+            num_turns: 2,
+            total_cost_usd: 0.75,
+            usage,
+          },
+        },
+        "{}",
+        payloadCostSink
+      )
+    ).toEqual({ logLine: "done" });
+    expect(payloadCostSink.applyFinalSummary).toHaveBeenCalledWith(
+      expect.objectContaining({
+        num_turns: 2,
+        total_cost_usd: 0.75,
+      })
+    );
+
+    const errorSink = createFakeSink();
+    expect(
+      agyAdapter.handleUsageEvent(
+        {
+          event: "result",
+          result: {
+            conversation_id: "",
+            status: "ERROR",
+            response: "",
+            error: "invalid model selection",
+            duration_seconds: 0,
+            num_turns: 0,
+            usage: {
+              input_tokens: 0,
+              output_tokens: 0,
+              thinking_tokens: 0,
+              cache_read_tokens: 0,
+              total_tokens: 0,
+            },
+            finished_reason: "error",
+          },
+        },
+        "{}",
+        errorSink
+      )
+    ).toEqual({ logLine: "invalid model selection" });
+    expect(errorSink.applyFinalSummary).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: "ERROR",
+        error: "invalid model selection",
+        num_turns: 0,
+      })
+    );
+  });
+
+  it("ignores unknown event-keyed frames even if they carry a synthetic type field", () => {
+    const sink = createFakeSink();
+    expect(
+      agyAdapter.handleUsageEvent(
+        {
+          event: "future_unknown_event",
+          type: "step_finish",
+          text: "should not leak",
+          usage: { input_tokens: 50, output_tokens: 10 },
+          cost_usd: 0.42,
+        },
+        "{}",
+        sink
+      )
+    ).toEqual({ logLine: null });
+    expect(sink.incrementTurns).not.toHaveBeenCalled();
+    expect(sink.applyTurnUsage).not.toHaveBeenCalled();
+    expect(sink.applyTurnCost).not.toHaveBeenCalled();
+    expect(sink.applyFinalSummary).not.toHaveBeenCalled();
+  });
 });
 
 describe("claudeAdapter", () => {
