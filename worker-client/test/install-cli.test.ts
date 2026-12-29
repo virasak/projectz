@@ -1042,16 +1042,14 @@ describe("projectz CLI packaging and GitHub Release installer", () => {
       ["--dry-run", "--once", "--poll-fallback-ms", "0"],
       { cwd: nestedSubDir, env: cliEnv }
     );
-    expect(workerRes.stdout).toContain('"event":"worker_registered"');
-    expect(workerRes.stdout).toContain('"actorId":"e2e-builder"');
+    expect(workerRes.stdout).toMatch(/INFO\s+worker_registered\b.*\bactorId=e2e-builder\b/);
 
     const reviewerRes = await execFileAsync(
       path.join(binDir, "projectz-reviewer"),
       ["--dry-run", "--once", "--poll-fallback-ms", "0"],
       { cwd: nestedSubDir, env: cliEnv }
     );
-    expect(reviewerRes.stdout).toContain('"event":"worker_registered"');
-    expect(reviewerRes.stdout).toContain('"actorId":"e2e-reviewer"');
+    expect(reviewerRes.stdout).toMatch(/INFO\s+worker_registered\b.*\bactorId=e2e-reviewer\b/);
 
     expect(mockControlPlane.projectRequests).toEqual([
       { method: "GET", path: "/api/v1/projects", authorization: `Bearer ${builderToken}` },

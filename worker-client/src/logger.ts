@@ -11,6 +11,14 @@ export interface WorkerLogger {
   error(event: string, fields?: Record<string, unknown>): void;
 }
 
+export interface ConsoleWorkerLoggerOptions {
+  color?: boolean;
+  now?: () => Date;
+  env?: NodeJS.ProcessEnv;
+  stdoutIsTTY?: boolean;
+  stderrIsTTY?: boolean;
+}
+
 export const IMPORTANT_WORKER_EVENTS: ReadonlySet<string> = new Set([
   "worker_job_started",
   "worker_agent_spawned",
@@ -637,52 +645,307 @@ function serializeError(error: Error): Record<string, unknown> {
   };
 }
 
-function serializeField(value: unknown): unknown {
-  if (value instanceof Error) {
-    return serializeError(value);
-  }
-  return value;
+const CONSOLE_PRIORITY_FIELD_KEYS = SUMMARY_FIELD_KEYS.filter((key) => key !== "itemKey");
+
+const ANSI = {
+  reset: "\u001b[0m",
+  dim: "\u001b[2m",
+  red: "\u001b[31m",
+  green: "\u001b[32m",
+  yellow: "\u001b[33m",
+  cyan: "\u001b[36m",
+  gray: "\u001b[90m",
+} as const;
+
+type ConsoleStream = "stdout" | "stderr";
+
+interface ConsoleTarget {
+  normalizedEvent: string;
+  stream: ConsoleStream;
+  tag: "INFO  " | "WARN  " | "ERROR " | "STDOUT" | "STDERR";
+  color: string;
+  method: "info" | "warn" | "error";
+  isStreamEvent: boolean;
 }
 
-function normalizeFields(fields?: Record<string, unknown>): Record<string, unknown> {
-  if (!fields) {
-    return {};
+function resolveConsoleTarget(level: WorkerLogLevel, event: string): ConsoleTarget {
+  const normalizedEvent = event.trim() || "worker_log";
+  if (normalizedEvent === "agent_stdout") {
+    return {
+      normalizedEvent,
+      stream: "stdout",
+      tag: "STDOUT",
+      color: ANSI.gray,
+      method: "info",
+      isStreamEvent: true,
+    };
   }
-  const normalized: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(fields)) {
-    normalized[key] = serializeField(value);
+  if (normalizedEvent === "agent_stderr") {
+    return {
+      normalizedEvent,
+      stream: "stderr",
+      tag: "STDERR",
+      color: ANSI.yellow,
+      method: "warn",
+      isStreamEvent: true,
+    };
   }
-  return normalized;
-}
-
-function emitLog(level: WorkerLogLevel, event: string, fields?: Record<string, unknown>): void {
-  const payload = JSON.stringify({
-    level,
-    event,
-    timestamp: new Date().toISOString(),
-    ...normalizeFields(fields),
-  });
   if (level === "error") {
-    console.error(payload);
-    return;
+    return {
+      normalizedEvent,
+      stream: "stderr",
+      tag: "ERROR ",
+      color: ANSI.red,
+      method: "error",
+      isStreamEvent: false,
+    };
   }
   if (level === "warn") {
-    console.warn(payload);
-    return;
+    return {
+      normalizedEvent,
+      stream: "stderr",
+      tag: "WARN  ",
+      color: ANSI.yellow,
+      method: "warn",
+      isStreamEvent: false,
+    };
   }
-  console.info(payload);
+  return {
+    normalizedEvent,
+    stream: "stdout",
+    tag: "INFO  ",
+    color: ANSI.cyan,
+    method: "info",
+    isStreamEvent: false,
+  };
 }
 
-export function createConsoleWorkerLogger(): WorkerLogger {
+export function shouldUseColor(
+  stream: ConsoleStream,
+  options?: ConsoleWorkerLoggerOptions
+): boolean {
+  if (options?.color !== undefined) {
+    return options.color;
+  }
+  const env = options?.env ?? process.env;
+  if (typeof env.NO_COLOR === "string" && env.NO_COLOR.length > 0) {
+    return false;
+  }
+  if (typeof env.FORCE_COLOR === "string") {
+    const normalized = env.FORCE_COLOR.trim().toLowerCase();
+    if (normalized === "0" || normalized === "false") {
+      return false;
+    }
+    if (normalized.length > 0) {
+      return true;
+    }
+  }
+  return stream === "stderr"
+    ? Boolean(options?.stderrIsTTY ?? process.stderr?.isTTY)
+    : Boolean(options?.stdoutIsTTY ?? process.stdout?.isTTY);
+}
+
+function colorize(text: string, code: string, enabled: boolean): string {
+  return enabled ? `${code}${text}${ANSI.reset}` : text;
+}
+
+function formatLocalTime(date: Date): string {
+  const hours = String(date.getHours()).padStart(2, "0");
+  const minutes = String(date.getMinutes()).padStart(2, "0");
+  const seconds = String(date.getSeconds()).padStart(2, "0");
+  return `${hours}:${minutes}:${seconds}`;
+}
+
+function shouldQuoteConsoleString(value: string): boolean {
+  if (value.length === 0) {
+    return true;
+  }
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return /\s/.test(value);
+}
+
+function safeCompactJson(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function formatConsoleValue(value: unknown): string {
+  if (typeof value === "string") {
+    return shouldQuoteConsoleString(value) ? JSON.stringify(value) : value;
+  }
+  if (
+    typeof value === "number" ||
+    typeof value === "boolean" ||
+    typeof value === "bigint" ||
+    typeof value === "symbol"
+  ) {
+    return String(value);
+  }
+  return safeCompactJson(value);
+}
+
+function formatConsoleErrorLines(error: unknown, useColor: boolean): string[] {
+  if (typeof error === "string") {
+    const split = error.split(/\r?\n/);
+    const firstLine = split[0] ?? "";
+    const lines = [`  ${colorize(`error: ${firstLine}`, ANSI.red, useColor)}`];
+    for (const rawLine of split.slice(1)) {
+      const trimmed = rawLine.trim();
+      if (trimmed.length > 0) {
+        lines.push(`    ${colorize(trimmed, ANSI.dim, useColor)}`);
+      }
+    }
+    return lines;
+  }
+
+  if (typeof error === "object" && error !== null) {
+    const record = error as Record<string, unknown>;
+    if ("name" in record || "message" in record || "stack" in record) {
+      const name = typeof record.name === "string" ? record.name.trim() : "";
+      const message = typeof record.message === "string" ? record.message.trim() : "";
+      const stack = typeof record.stack === "string" ? record.stack : "";
+      const header =
+        name && message ? `${name}: ${message}` : name || message || safeCompactJson(error);
+      const lines = [`  ${colorize(header, ANSI.red, useColor)}`];
+      if (stack.length > 0) {
+        const headerLines = new Set(
+          [header, name, message, ...header.split(/\r?\n/)]
+            .map((line) => line.trim())
+            .filter((line) => line.length > 0)
+        );
+        let skippingPrefix = true;
+        for (const rawLine of stack.split(/\r?\n/)) {
+          const trimmed = rawLine.trim();
+          if (trimmed.length === 0) {
+            continue;
+          }
+          if (skippingPrefix && headerLines.has(trimmed)) {
+            continue;
+          }
+          skippingPrefix = false;
+          lines.push(`    ${colorize(trimmed, ANSI.dim, useColor)}`);
+        }
+      }
+      return lines;
+    }
+    return [`  ${colorize(`error: ${safeCompactJson(error)}`, ANSI.red, useColor)}`];
+  }
+
+  return [`  ${colorize(`error: ${String(error)}`, ANSI.red, useColor)}`];
+}
+
+export function formatConsoleLogLine(
+  level: WorkerLogLevel,
+  event: string,
+  fields?: Record<string, unknown>,
+  options?: ConsoleWorkerLoggerOptions
+): string {
+  const target = resolveConsoleTarget(level, event);
+  const useColor = shouldUseColor(target.stream, options);
+  const timestamp = formatLocalTime((options?.now ?? (() => new Date()))());
+  const rawItemKey = extractTopLevelString(fields, "itemKey", 64);
+
+  const headerParts = [
+    colorize(timestamp, ANSI.dim, useColor),
+    colorize(target.tag, target.color, useColor),
+  ];
+
+  if (rawItemKey !== null) {
+    headerParts.push(colorize(redactSecretText(rawItemKey), ANSI.green, useColor));
+  }
+
+  if (target.isStreamEvent) {
+    const streamLine = redactSecretText(String(fields?.line ?? ""));
+    if (streamLine.length > 0) {
+      headerParts.push(streamLine);
+    }
+    return headerParts.join(" ");
+  }
+
+  headerParts.push(redactSecretText(target.normalizedEvent));
+
+  const filtered: Record<string, unknown> = {};
+  if (fields) {
+    for (const [key, value] of Object.entries(fields)) {
+      if (OMITTED_DETAIL_KEYS.has(key) || value === null || value === undefined) {
+        continue;
+      }
+      filtered[key] = value;
+    }
+  }
+
+  const redacted =
+    Object.keys(filtered).length > 0
+      ? redactObject(filtered, new WeakSet<object>(fields ? [fields, filtered] : [filtered]))
+      : {};
+
+  const orderedKeys: string[] = [];
+  const seenKeys = new Set<string>(["error"]);
+  for (const key of CONSOLE_PRIORITY_FIELD_KEYS) {
+    if (Object.hasOwn(redacted, key)) {
+      orderedKeys.push(key);
+      seenKeys.add(key);
+    }
+  }
+  for (const key of Object.keys(redacted)) {
+    if (!seenKeys.has(key)) {
+      orderedKeys.push(key);
+    }
+  }
+
+  for (const key of orderedKeys) {
+    const value = redacted[key];
+    if (value === null || value === undefined) {
+      continue;
+    }
+    headerParts.push(`${colorize(`${key}=`, ANSI.dim, useColor)}${formatConsoleValue(value)}`);
+  }
+
+  const lines = [headerParts.join(" ")];
+  const errorValue = Object.hasOwn(redacted, "error") ? redacted.error : undefined;
+  if (errorValue !== null && errorValue !== undefined) {
+    lines.push(...formatConsoleErrorLines(errorValue, useColor));
+  }
+  return lines.join("\n");
+}
+
+function emitLog(
+  level: WorkerLogLevel,
+  event: string,
+  fields?: Record<string, unknown>,
+  options?: ConsoleWorkerLoggerOptions
+): void {
+  const target = resolveConsoleTarget(level, event);
+  const line = formatConsoleLogLine(level, event, fields, options);
+  if (target.method === "error") {
+    console.error(line);
+    return;
+  }
+  if (target.method === "warn") {
+    console.warn(line);
+    return;
+  }
+  console.info(line);
+}
+
+export function createConsoleWorkerLogger(options?: ConsoleWorkerLoggerOptions): WorkerLogger {
   return {
     info(event, fields) {
-      emitLog("info", event, fields);
+      emitLog("info", event, fields, options);
     },
     warn(event, fields) {
-      emitLog("warn", event, fields);
+      emitLog("warn", event, fields, options);
     },
     error(event, fields) {
-      emitLog("error", event, fields);
+      emitLog("error", event, fields, options);
     },
   };
 }

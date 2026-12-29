@@ -62,8 +62,10 @@ export {
   writePrivateFileAtomic,
 } from "./device-auth";
 export {
+  type ConsoleWorkerLoggerOptions,
   createConsoleWorkerLogger,
   createForwardingWorkerLogger,
+  formatConsoleLogLine,
   formatWorkerLogEntry,
   IMPORTANT_WORKER_EVENTS,
   WorkerLogForwarder,
