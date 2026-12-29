@@ -320,7 +320,6 @@ export async function claimReview(
         "Worker dispatch is paused for this project. Resume workers to claim new review tasks."
       );
     }
-    const priorSnapshotJson = row.snapshot_json ?? null;
     const { actor } = deps.hydrateActorFromRow(row);
     const nextLeaseId = generateUlid(nowMs);
     deps.sendEventOrThrow(actor, {
@@ -360,7 +359,6 @@ export async function claimReview(
       projectId: row.project_id,
       itemKey: row.item_key,
       lane: row.lane ?? null,
-      priorSnapshotJson,
     };
   });
 
@@ -373,11 +371,9 @@ export async function claimReview(
         txResult.leaseId,
         input.workItemId
       );
-      deps.ctx.storage.sql.exec(
-        "UPDATE work_item_state SET snapshot_json = ? WHERE work_item_id = ?",
-        txResult.priorSnapshotJson,
-        input.workItemId
-      );
+      const currentRow = deps.getWorkItemRowSync(input.workItemId);
+      const { actor } = deps.hydrateActorFromRow(currentRow);
+      deps.persistActorRowSync(input.workItemId, actor, currentRow.updated_at);
     });
     throw error;
   }
@@ -650,6 +646,7 @@ export async function submitReviewVerdict(
   const nowIso = new Date(nowMs).toISOString();
   const verdictId = generateUlid(nowMs);
   const focus = input.focus?.trim() || DEFAULT_REVIEW_FOCUS;
+  const reviewedSha = input.reviewedSha.trim();
   const isAdvisory = input.isAdvisory ?? false;
   const summary = input.summary ?? "";
   const findings = input.findings ?? [];
@@ -663,7 +660,7 @@ export async function submitReviewVerdict(
       actorRole: effectiveRole,
       verdict: input.verdict,
       isAdvisory,
-      reviewedSha: input.reviewedSha,
+      reviewedSha,
       consumedReviewLeaseId: input.reviewLeaseId,
       focus,
       nowMs,
@@ -681,7 +678,7 @@ export async function submitReviewVerdict(
         actorRole: effectiveRole,
         reviewLeaseId: input.reviewLeaseId,
         focus,
-        reviewedSha: input.reviewedSha.trim(),
+        reviewedSha,
         nowMs,
         consume: true,
       });
@@ -748,7 +745,7 @@ export async function submitReviewVerdict(
         focus,
         isAdvisory ? 1 : 0,
         input.verdict,
-        input.reviewedSha,
+        reviewedSha,
         input.baseSha ?? null,
         input.frozenDefaultSha ?? null,
         input.provider ?? null,
@@ -838,7 +835,7 @@ export async function submitReviewVerdict(
       focus,
       isAdvisory,
       verdict: input.verdict,
-      reviewedSha: input.reviewedSha,
+      reviewedSha,
       status: txResult.nextStatus,
       lane: txResult.lane,
       timestamp: nowIso,
@@ -875,7 +872,7 @@ export async function submitReviewVerdict(
       focus,
       isAdvisory,
       verdict: input.verdict,
-      reviewedSha: input.reviewedSha,
+      reviewedSha,
       baseSha: input.baseSha ?? null,
       frozenDefaultSha: input.frozenDefaultSha ?? null,
       provider: input.provider ?? null,

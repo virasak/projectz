@@ -24,6 +24,7 @@ import {
   workItemMachine,
 } from "../domain/state-machine";
 import type {
+  ActiveReviewLease,
   ActorRole,
   AgentCheckpoint,
   ApprovalGateRecord,
@@ -1327,6 +1328,19 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       }
 
       const doRow = this.getWorkItemRowSync(input.workItemId);
+      const reviewLeases: ActiveReviewLease[] =
+        nextStatus === "in_review"
+          ? this.loadReviewLeasesSync(input.workItemId)
+              .filter((lease) => lease.expiresAtMs > nowMs)
+              .map((lease) => ({
+                leaseId: lease.leaseId,
+                workItemId: input.workItemId,
+                focus: lease.focus,
+                reviewedSha: lease.reviewedSha,
+                actorId: lease.actorId,
+                expiresAt: new Date(lease.expiresAtMs).toISOString(),
+              }))
+          : [];
       return {
         projectId: row.project_id,
         itemKey: row.item_key,
@@ -1340,6 +1354,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         clearedReviewLeases,
         supersedeReason,
         unlockedWorkItemIds,
+        reviewLeases,
         doRow,
       };
     });
@@ -1444,37 +1459,40 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     }
 
     const workItem: WorkItemRecord = updatedRaw
-      ? mapWorkItemRow(
-          syncRes.synced
-            ? updatedRaw
-            : {
-                ...updatedRaw,
-                status: txResult.nextStatus,
-                priority: txResult.nextPriority,
-                lane: txResult.nextLane,
-                is_brief: txResult.nextIsBrief,
-                attempts_used: txResult.doRow.attempts_used,
-                fix_rounds_used: txResult.doRow.fix_rounds_used,
-                turns_used: txResult.doRow.turns_used,
-                cost_usd_used: txResult.doRow.cost_usd_used,
-                active_lease_actor_id: txResult.doRow.active_lease_actor_id,
-                active_fencing_token: txResult.doRow.active_fencing_token,
-                lease_expires_at:
-                  txResult.doRow.lease_expires_at !== null
-                    ? new Date(txResult.doRow.lease_expires_at).toISOString()
-                    : null,
-                external_wait_json: txResult.doRow.external_wait_json ?? null,
-                updated_at: nowIso,
-                ...(input.title !== undefined ? { title: input.title } : {}),
-                ...(input.specMarkdown !== undefined ? { spec_markdown: input.specMarkdown } : {}),
-                ...(input.acceptanceCriteria !== undefined
-                  ? { acceptance_criteria_json: JSON.stringify(input.acceptanceCriteria) }
-                  : {}),
-                ...(input.labels !== undefined
-                  ? { labels_json: JSON.stringify(input.labels) }
-                  : {}),
-              }
-        )
+      ? {
+          ...mapWorkItemRow(
+            syncRes.synced
+              ? updatedRaw
+              : {
+                  ...updatedRaw,
+                  status: txResult.nextStatus,
+                  priority: txResult.nextPriority,
+                  lane: txResult.nextLane,
+                  is_brief: txResult.nextIsBrief,
+                  attempts_used: txResult.doRow.attempts_used,
+                  fix_rounds_used: txResult.doRow.fix_rounds_used,
+                  turns_used: txResult.doRow.turns_used,
+                  cost_usd_used: txResult.doRow.cost_usd_used,
+                  active_lease_actor_id: txResult.doRow.active_lease_actor_id,
+                  active_fencing_token: txResult.doRow.active_fencing_token,
+                  lease_expires_at:
+                    txResult.doRow.lease_expires_at !== null
+                      ? new Date(txResult.doRow.lease_expires_at).toISOString()
+                      : null,
+                  external_wait_json: txResult.doRow.external_wait_json ?? null,
+                  updated_at: nowIso,
+                  ...(input.title !== undefined ? { title: input.title } : {}),
+                  ...(input.specMarkdown !== undefined ? { spec_markdown: input.specMarkdown } : {}),
+                  ...(input.acceptanceCriteria !== undefined
+                    ? { acceptance_criteria_json: JSON.stringify(input.acceptanceCriteria) }
+                    : {}),
+                  ...(input.labels !== undefined
+                    ? { labels_json: JSON.stringify(input.labels) }
+                    : {}),
+                }
+          ),
+          reviewLeases: txResult.reviewLeases,
+        }
       : {
           id: txResult.doRow.work_item_id,
           projectId: txResult.doRow.project_id,
@@ -1505,7 +1523,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
             txResult.doRow.lease_expires_at !== null
               ? new Date(txResult.doRow.lease_expires_at).toISOString()
               : null,
-          reviewLeases: [],
+          reviewLeases: txResult.reviewLeases,
           createdBy: "",
           createdAt: txResult.doRow.created_at,
           updatedAt: nowIso,

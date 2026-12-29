@@ -46,6 +46,7 @@ import {
   writeStoredSidebarOpen,
 } from "../web/src/components/ProjectSidebar";
 import { StatechartInspector } from "../web/src/components/StatechartInspector";
+import { TicketSidebar } from "../web/src/components/ticket/TicketSidebar";
 import {
   TokenRevealDialog,
   type RevealedActorToken,
@@ -8169,6 +8170,74 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
       }
       cleanupAll();
     }
+  });
+
+  it("StatechartInspector and TicketSidebar reactively drop claimed in_review lease state when nowMs passes expiry", () => {
+    const baseMs = Date.parse("2026-06-01T12:00:00.000Z");
+    const expiresAtIso = new Date(baseMs + 30_000).toISOString();
+    const detail = makeWorkItemDetail(
+      makeWorkItem({
+        id: "wi-sc-live",
+        status: "in_review",
+        reviewLeases: [
+          {
+            leaseId: "rl-sc-live",
+            workItemId: "wi-sc-live",
+            focus: "code",
+            reviewedSha: "deadbeef1234",
+            actorId: "reviewer-1",
+            expiresAt: expiresAtIso,
+          },
+        ],
+      })
+    );
+
+    const [nowMs, setNowMs] = createSignal(baseMs);
+
+    const inspectorHost = mountSolid(() => (
+      <StatechartInspector detail={detail} nowMs={nowMs()} />
+    ));
+    const sidebarHost = mountSolid(() => (
+      <TicketSidebar
+        detail={detail}
+        nowMs={nowMs()}
+        actions={[]}
+        statusOptions={[{ value: "in_review", label: "In Review" }]}
+        otherAllowedTargets={[]}
+        hasActiveLease={false}
+        statusSelectDisabled={true}
+        canWriteTasks={false}
+        canApproveGates={false}
+        actionBusy={false}
+        maxTurnsInput="10"
+        maxCostInput="2.5"
+        laneDraft=""
+        labelsDraft=""
+        onMaxTurnsChange={vi.fn()}
+        onMaxCostChange={vi.fn()}
+        onResetQuarantine={vi.fn()}
+        onSaveMetadata={vi.fn()}
+        onLaneDraftChange={vi.fn()}
+        onLabelsDraftChange={vi.fn()}
+        onApplyLane={vi.fn()}
+        onApplyLabels={vi.fn()}
+        onCopyPermalink={vi.fn()}
+        onTicketLinkClick={vi.fn()}
+      />
+    ));
+
+    expect(inspectorHost.textContent).toContain("running.lifecycle.review.in_review.claimed");
+    expect(inspectorHost.textContent).toContain("hasActiveLease");
+    expect(sidebarHost.textContent).toContain("running.lifecycle.review.in_review.claimed");
+    expect(sidebarHost.textContent).toContain("hasActiveLease");
+
+    setNowMs(baseMs + 30_000);
+    flush();
+
+    expect(inspectorHost.textContent).toContain("running.lifecycle.review.in_review.unclaimed");
+    expect(inspectorHost.textContent).not.toContain("hasActiveLease");
+    expect(sidebarHost.textContent).toContain("running.lifecycle.review.in_review.unclaimed");
+    expect(sidebarHost.textContent).not.toContain("hasActiveLease");
   });
 
   it("filterBoardItems matches review lease actorId and focus", () => {
