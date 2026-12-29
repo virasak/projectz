@@ -26,6 +26,7 @@ import { Timestamp } from "./Timestamp";
 
 export interface TicketSidebarProps {
   detail: WorkItemDetail;
+  nowMs?: number;
   actions: AvailableEventSummary[];
   statusOptions: SelectOption[];
   otherAllowedTargets: WorkItemStatus[];
@@ -464,7 +465,7 @@ export function TicketSidebar(props: TicketSidebarProps) {
         </div>
       </section>
 
-      <StatechartInspector detail={props.detail} />
+      <StatechartInspector detail={props.detail} nowMs={props.nowMs} />
     </aside>
   );
 }

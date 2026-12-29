@@ -2885,4 +2885,385 @@ describe("ProjectCoordinatorDO", () => {
     });
     expect(await countD1Leases(item6.id)).toBe(0);
   });
+
+  it("preserves concurrent review lease mutations when claimReview rolls back after post-tx eligibility failure", async () => {
+    const project = await seedProject({ key: "RLRBCK" });
+    const builder = await seedActor({
+      id: "builder-rl-rbck",
+      displayName: "Builder Rollback",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "tasks:write"],
+    });
+    const reviewerA = await seedActor({
+      id: "reviewer-rl-rbck-a",
+      displayName: "Reviewer A",
+      role: "reviewer_agent",
+      scopes: ["tasks:read", "reviews:write"],
+    });
+    const reviewerB = await seedActor({
+      id: "reviewer-rl-rbck-b",
+      displayName: "Reviewer B",
+      role: "reviewer_agent",
+      scopes: ["tasks:read", "reviews:write"],
+    });
+    const human = await seedActor({
+      id: "human-rl-rbck",
+      displayName: "Human Rollback",
+      role: "human",
+      scopes: ["*"],
+    });
+
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Concurrent rollback item",
+      specMarkdown: "Spec",
+      acceptanceCriteria: ["Done"],
+      createdBy: human.actor.id,
+    });
+    const workLease = await stub.claimTask({ workItemId: item.id, actorId: builder.actor.id });
+    await stub.submitForReview({
+      workItemId: item.id,
+      actorId: builder.actor.id,
+      fencingToken: workLease.fencingToken,
+      summary: "Ready",
+      filesChanged: ["src/app.ts"],
+    });
+
+    const result = await runInDurableObject(stub, async (instance, state) => {
+      const holder = instance as unknown as { env: Env };
+      const origPrepare = holder.env.DB.prepare.bind(holder.env.DB);
+      let codeEligibilityCalls = 0;
+      let concurrentLeaseId: string | null = null;
+      let caughtMessage = "";
+
+      holder.env.DB.prepare = ((query: string) => {
+        const stmt = origPrepare(query);
+        const origBind = stmt.bind.bind(stmt);
+        stmt.bind = (...values: unknown[]) => {
+          const bound = origBind(...values);
+          if (query.includes("SELECT verdict FROM review_verdicts")) {
+            const origAll = bound.all.bind(bound);
+            bound.all = (async () => {
+              if (values[1] === "code") {
+                codeEligibilityCalls += 1;
+                if (codeEligibilityCalls === 2) {
+                  const concurrent = await instance.claimReview({
+                    workItemId: item.id,
+                    actorId: reviewerB.actor.id,
+                    actorRole: "reviewer_agent",
+                    focus: "security",
+                    reviewedSha: "sha-rbck-1",
+                  });
+                  concurrentLeaseId = concurrent.leaseId;
+                  return {
+                    success: true,
+                    meta: {},
+                    results: [{ verdict: "pass" }],
+                  };
+                }
+              }
+              return origAll();
+            }) as typeof bound.all;
+          }
+          return bound;
+        };
+        return stmt;
+      }) as Env["DB"]["prepare"];
+
+      try {
+        await instance.claimReview({
+          workItemId: item.id,
+          actorId: reviewerA.actor.id,
+          actorRole: "reviewer_agent",
+          focus: "code",
+          reviewedSha: "sha-rbck-1",
+        });
+      } catch (error) {
+        caughtMessage = error instanceof Error ? error.message : String(error);
+      } finally {
+        holder.env.DB.prepare = origPrepare;
+      }
+
+      const leases = state.storage.sql
+        .exec(
+          "SELECT lease_id, focus, actor_id, reviewed_sha FROM review_leases WHERE work_item_id = ?",
+          item.id
+        )
+        .toArray() as Array<{
+        lease_id: string;
+        focus: string;
+        actor_id: string;
+        reviewed_sha: string;
+      }>;
+      const stateRow = state.storage.sql
+        .exec("SELECT snapshot_json FROM work_item_state WHERE work_item_id = ?", item.id)
+        .one() as { snapshot_json: string };
+      const snapshot = JSON.parse(stateRow.snapshot_json) as {
+        value: unknown;
+        context: { activeReviewLeases: Array<{ leaseId: string; focus: string; actorId: string }> };
+      };
+      return {
+        caughtMessage,
+        concurrentLeaseId,
+        codeEligibilityCalls,
+        leases,
+        snapshot,
+      };
+    });
+
+    expect(result.codeEligibilityCalls).toBe(2);
+    expect(result.caughtMessage).toMatch(/already finalized/i);
+    expect(result.concurrentLeaseId).toBeTruthy();
+    expect(result.leases).toHaveLength(1);
+    expect(result.leases[0]).toMatchObject({
+      lease_id: result.concurrentLeaseId,
+      focus: "security",
+      actor_id: reviewerB.actor.id,
+      reviewed_sha: "sha-rbck-1",
+    });
+    expect(result.snapshot.context.activeReviewLeases).toHaveLength(1);
+    expect(result.snapshot.context.activeReviewLeases[0]).toMatchObject({
+      leaseId: result.concurrentLeaseId,
+      focus: "security",
+      actorId: reviewerB.actor.id,
+    });
+    expect(result.snapshot.value).toMatchObject({
+      running: { lifecycle: { review: { in_review: "claimed" } } },
+    });
+  });
+
+  it("normalizes reviewedSha consistently in submitReviewVerdict when untrimmed", async () => {
+    const project = await seedProject({ key: "RLTRIM" });
+    const builder = await seedActor({
+      id: "builder-rl-trim",
+      displayName: "Builder Trim",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "tasks:write"],
+    });
+    const reviewer = await seedActor({
+      id: "reviewer-rl-trim",
+      displayName: "Reviewer Trim",
+      role: "reviewer_agent",
+      scopes: ["tasks:read", "reviews:write"],
+    });
+    const human = await seedActor({
+      id: "human-rl-trim",
+      displayName: "Human Trim",
+      role: "human",
+      scopes: ["*"],
+    });
+
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Trimmed reviewedSha item",
+      specMarkdown: "Spec",
+      acceptanceCriteria: ["Done"],
+      createdBy: human.actor.id,
+    });
+    const workLease = await stub.claimTask({ workItemId: item.id, actorId: builder.actor.id });
+    await stub.submitForReview({
+      workItemId: item.id,
+      actorId: builder.actor.id,
+      fencingToken: workLease.fencingToken,
+      summary: "Ready",
+      filesChanged: ["src/app.ts"],
+    });
+    await stub.claimReview({
+      workItemId: item.id,
+      actorId: reviewer.actor.id,
+      actorRole: "reviewer_agent",
+      focus: "code",
+      reviewedSha: "sha-trim-1",
+    });
+
+    const verdictRes = await stub.submitReviewVerdict({
+      workItemId: item.id,
+      actorId: human.actor.id,
+      actorRole: "human",
+      focus: "code",
+      verdict: "pass",
+      reviewedSha: "  sha-trim-1  ",
+    });
+    expect(verdictRes.verdict.reviewedSha).toBe("sha-trim-1");
+
+    const doState = await runInDurableObject(stub, async (_instance, state) => {
+      const leases = state.storage.sql
+        .exec("SELECT lease_id FROM review_leases WHERE work_item_id = ?", item.id)
+        .toArray();
+      const row = state.storage.sql
+        .exec("SELECT snapshot_json FROM work_item_state WHERE work_item_id = ?", item.id)
+        .one() as { snapshot_json: string };
+      const snapshot = JSON.parse(row.snapshot_json) as {
+        value: unknown;
+        context: { activeReviewLeases: Array<unknown> };
+      };
+      return { leases, snapshot };
+    });
+    expect(doState.leases).toHaveLength(0);
+    expect(doState.snapshot.context.activeReviewLeases).toEqual([]);
+    expect(doState.snapshot.value).toMatchObject({
+      running: { lifecycle: { review: { in_review: "unclaimed" } } },
+    });
+
+    const d1LeaseCount = await env.DB.prepare(
+      "SELECT COUNT(*) AS cnt FROM review_leases WHERE work_item_id = ?"
+    )
+      .bind(item.id)
+      .first<{ cnt: number }>();
+    expect(d1LeaseCount?.cnt).toBe(0);
+
+    const d1Verdict = await env.DB.prepare(
+      "SELECT reviewed_sha FROM review_verdicts WHERE id = ?"
+    )
+      .bind(verdictRes.verdict.id)
+      .first<{ reviewed_sha: string }>();
+    expect(d1Verdict?.reviewed_sha).toBe("sha-trim-1");
+
+    const eventRow = await env.DB.prepare(
+      "SELECT payload_json FROM project_events WHERE work_item_id = ? AND event_type = 'review_verdict_recorded' ORDER BY seq DESC LIMIT 1"
+    )
+      .bind(item.id)
+      .first<{ payload_json: string }>();
+    const eventPayload = JSON.parse(eventRow?.payload_json ?? "{}") as { reviewedSha?: string };
+    expect(eventPayload.reviewedSha).toBe("sha-trim-1");
+  });
+
+  it("returns active unexpired reviewLeases from updateWorkItem on both D1 read-back and fallback paths", async () => {
+    const project = await seedProject({ key: "RLUPD" });
+    const builder = await seedActor({
+      id: "builder-rl-upd",
+      displayName: "Builder Update",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "tasks:write"],
+    });
+    const reviewerA = await seedActor({
+      id: "reviewer-rl-upd-a",
+      displayName: "Reviewer Update A",
+      role: "reviewer_agent",
+      scopes: ["tasks:read", "reviews:write"],
+    });
+    const reviewerB = await seedActor({
+      id: "reviewer-rl-upd-b",
+      displayName: "Reviewer Update B",
+      role: "reviewer_agent",
+      scopes: ["tasks:read", "reviews:write"],
+    });
+    const human = await seedActor({
+      id: "human-rl-upd",
+      displayName: "Human Update",
+      role: "human",
+      scopes: ["*"],
+    });
+
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Update projection item",
+      specMarkdown: "Spec",
+      acceptanceCriteria: ["Done"],
+      createdBy: human.actor.id,
+    });
+    const workLease = await stub.claimTask({ workItemId: item.id, actorId: builder.actor.id });
+    await stub.submitForReview({
+      workItemId: item.id,
+      actorId: builder.actor.id,
+      fencingToken: workLease.fencingToken,
+      summary: "Ready",
+      filesChanged: ["src/app.ts"],
+    });
+
+    const activeLease = await stub.claimReview({
+      workItemId: item.id,
+      actorId: reviewerA.actor.id,
+      actorRole: "reviewer_agent",
+      focus: "code",
+      reviewedSha: "sha-upd-1",
+    });
+    const expiredLease = await stub.claimReview({
+      workItemId: item.id,
+      actorId: reviewerB.actor.id,
+      actorRole: "reviewer_agent",
+      focus: "security",
+      reviewedSha: "sha-upd-1",
+    });
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.sql.exec(
+        "UPDATE review_leases SET expires_at_ms = ? WHERE lease_id = ?",
+        Date.now() - 10_000,
+        expiredLease.leaseId
+      );
+    });
+
+    const normalUpdated = await stub.updateWorkItem({
+      workItemId: item.id,
+      actorId: human.actor.id,
+      actorRole: "human",
+      priority: 2,
+    });
+    expect(normalUpdated.reviewLeases).toEqual([
+      {
+        leaseId: activeLease.leaseId,
+        workItemId: item.id,
+        focus: "code",
+        reviewedSha: "sha-upd-1",
+        actorId: reviewerA.actor.id,
+        expiresAt: activeLease.expiresAt,
+      },
+    ]);
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const fallbackUpdated = await runInDurableObject(stub, async (instance) => {
+        const holder = instance as unknown as { env: Env };
+        const origPrepare = holder.env.DB.prepare.bind(holder.env.DB);
+        holder.env.DB.prepare = ((query: string) => {
+          const stmt = origPrepare(query);
+          const origBind = stmt.bind.bind(stmt);
+          stmt.bind = (...values: unknown[]) => {
+            const bound = origBind(...values);
+            if (query.includes("SELECT * FROM work_items WHERE id = ?")) {
+              bound.first = async () => {
+                throw new Error("simulated post-sync read failure");
+              };
+            }
+            return bound;
+          };
+          return stmt;
+        }) as Env["DB"]["prepare"];
+        try {
+          return await instance.updateWorkItem({
+            workItemId: item.id,
+            actorId: human.actor.id,
+            actorRole: "human",
+            priority: 3,
+          });
+        } finally {
+          holder.env.DB.prepare = origPrepare;
+        }
+      });
+
+      expect(fallbackUpdated.priority).toBe(3);
+      expect(fallbackUpdated.reviewLeases).toEqual([
+        {
+          leaseId: activeLease.leaseId,
+          workItemId: item.id,
+          focus: "code",
+          reviewedSha: "sha-upd-1",
+          actorId: reviewerA.actor.id,
+          expiresAt: activeLease.expiresAt,
+        },
+      ]);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 });

@@ -592,7 +592,7 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                   </div>
                 </section>
 
-                <StatechartInspector detail={currentDetail()} />
+                <StatechartInspector detail={currentDetail()} nowMs={nowMs()} />
 
                 <Show
                   when={

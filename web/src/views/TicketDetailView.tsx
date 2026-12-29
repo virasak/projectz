@@ -728,6 +728,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
 
                 <TicketSidebar
                   detail={d().detail}
+                  nowMs={nowMs()}
                   actions={d().actions}
                   statusOptions={d().statusOptions}
                   otherAllowedTargets={d().otherAllowedTargets}

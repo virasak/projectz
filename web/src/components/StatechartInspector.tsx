@@ -15,6 +15,7 @@ import { CheckCircle2, Lock } from "./ui/icons";
 
 interface StatechartInspectorProps {
   detail: WorkItemDetail;
+  nowMs?: number;
 }
 
 const BUDGET_HEALTH_LABELS: Record<BudgetHealthStatus, string> = {
@@ -54,6 +55,7 @@ export function StatechartInspector(props: StatechartInspectorProps) {
       activeFencingToken: item.activeFencingToken,
       leaseExpiresAt: item.leaseExpiresAt,
       activeReviewLeases: toActiveReviewLeaseContext(item.reviewLeases),
+      nowMs: props.nowMs,
       externalWait: item.externalWait,
       trustBoundaryGlobs: props.detail.project.trustBoundaryGlobs,
     });
@@ -65,6 +67,7 @@ export function StatechartInspector(props: StatechartInspectorProps) {
     const summaries = getAvailableEventSummaries(snapshot, {
       unfinishedBlockersCount,
       pendingGatesCount,
+      nowMs: props.nowMs,
     });
 
     return { lifecyclePath, budgetHealth, meta, tags, summaries };
