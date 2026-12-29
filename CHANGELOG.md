@@ -2,6 +2,29 @@
 
 All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-worker`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and portable skills).
 
+## v0.6.1 (2026-12-29)
+
+Patch release unifying `specifying` and `in_review` claiming under compound XState v6 substates with a D1 `review_leases` mirror, formatting console worker logs for human readability, fixing review blockers from `PROJZ-56`, and updating repository onboarding config (583/583 tests across 40 suites, 10 D1 migrations, 20 D1 tables, 10 DO SQLite tables, 76 REST routes, 24 MCP tools).
+
+### Added
+
+- **Compound specifying and review-lease substates with D1 mirror (`#108`, PROJZ-56).** Models `running.lifecycle.specifying.{unclaimed,claimed}` and `running.lifecycle.review.in_review.{unclaimed,claimed}` (with `hasActiveLease` tag) while preserving the 13 flat `WorkItemStatus` values; adds `CLAIM_SPECIFYING`, `RENEW_SPECIFYING_LEASE`, `CLAIM_REVIEW`, `RENEW_REVIEW`, `RELEASE_REVIEW`, and `REVIEW_LEASE_EXPIRED` events; adds `migrations/0010_review_leases.sql` (10 migrations, 20 D1 tables) mirrored via `d1_sync_outbox`; emits `review_lease_{claimed,renewed,released,expired}` board events; attaches active review leases across board, detail, inbox, and telemetry projections; and renders `LeaseCountdown` / `ReviewLeaseBadge` in the web UI.
+- **Human-readable console worker logs (`#109`, PROJZ-57).** Replaces JSON serialization in `createConsoleWorkerLogger()` and adds `formatConsoleLogLine` in `worker-client/src/logger.ts` (re-exported in `worker-client/src/index.ts`) with local `HH:MM:SS` timestamps, padded level/stream tags, optional redacted `itemKey` prefix, ordered key/value metadata, indented error/stack frames, full secret redaction, and ANSI colors respecting `NO_COLOR`, `FORCE_COLOR`, and TTY flags.
+
+### Fixed
+
+- **PROJZ-56 review-blocker fixes (`#110`, PROJZ-58).** Makes `claimReview` rollback concurrent-safe by deleting only the inserted lease and re-hydrating live DO SQLite state, trims `reviewedSha` once across `submitReviewVerdict`, attaches unexpired DO SQLite `review_leases` inside `updateWorkItem` for both D1 read-back and fallback responses, and forwards the reactive `nowMs` clock from `createNowClock` into `StatechartInspector`, `TicketSidebar`, `TicketDetailView`, and `WorkItemDialog`.
+
+### Changed
+
+- **Repository onboarding config update (`#107`).** Adds non-secret `.projectz.json` (with `agy` runtime and role models) and syncs `.agent/orchestrate.md` and `.agent/review-checklist.md` with `v0.6.0`.
+
+### Upgrade notes
+
+- Apply D1 migration `0010_review_leases.sql` (automated by `.github/workflows/ci.yml` on `v*` release tags).
+- Upgrade `projectz-worker`, `projectz-reviewer`, and `projectz-pm` together with the Worker to pick up human-readable ANSI console logging.
+- UI screenshot PNGs under `docs/manual/assets/` and `docs/slides/assets/` were not recaptured for this release.
+
 ## v0.6.0 (2026-12-29)
 
 Minor release adding project-wide worker dispatch pause/resume, stale open PR reconciliation against VCS state, config-file worker setup and inspection (`--config` / `config [--json]`), Vitest V8 coverage reporting with CI thresholds, structured error logging, and DO/Web modular refactors (563/563 tests across 40 suites, 9 D1 migrations, 10 DO SQLite tables, 76 REST routes, 24 MCP tools).

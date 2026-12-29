@@ -12,7 +12,7 @@ Docs site (GitHub Pages): https://virasak.github.io/projectz/ with a landing pag
 | :--- | :--- | :--- | :--- |
 | API, MCP, and SPA gateway | Workers + Static Assets | `src/index.ts`, `src/api/routes.ts` | Serves `/api/v1/*`, Streamable HTTP `/mcp`, `/webhooks/projects/:projectId/:provider`, `/ws/projects/:projectId`, `/ws/projects/:projectId/worker`, and `web/dist` |
 | Lease and DAG coordinator | SQLite Durable Object (`ProjectCoordinatorDO`) | `src/do/ProjectCoordinatorDO.ts`, `src/do/*.ts` | One DO instance per `projectId` for atomic task claims, monotonic fencing tokens, cycle detection, alarm-based lease expiry, budget quarantine, `worker_clients`, `worker_dispatch_state`, `worker_logs`, `review_leases`, and hibernatable WebSockets |
-| Relational database | Cloudflare D1 (`DB`) | `migrations/`, `src/services/work-items.ts`, `src/services/device-auth.ts`, `src/vcs/settings.ts` | Stores projects, repositories, encrypted per-project VCS settings, work items, dependencies, checkpoints, PR links, review findings, approval gates, webhook delivery IDs, actors (with Ed25519 public key fingerprints), and `worker_device_enrollments` |
+| Relational database | Cloudflare D1 (`DB`) | `migrations/`, `src/services/work-items.ts`, `src/services/device-auth.ts`, `src/vcs/settings.ts` | Stores projects, repositories, encrypted per-project VCS settings, work items, dependencies, checkpoints, PR links, review findings, review leases, approval gates, webhook delivery IDs, actors (with Ed25519 public key fingerprints), and `worker_device_enrollments` |
 | Artifact store | Cloudflare R2 (`ARTIFACTS_BUCKET`) | `src/services/artifacts.ts` | Stores immutable `VerificationPacket` and execution log blobs under `artifacts/<workItemId>/<prefix>-<ulid>.json` and streams reads through `GET /api/v1/artifacts/*` |
 | Async webhook pipeline | Queues (`VCS_EVENTS_QUEUE`) + Workflows (`PrReconciliationWorkflow`) | `src/vcs/webhook.ts`, `src/vcs/providers/` (`github`, `gitlab`, `gitea`), `src/workflows/PrReconciliationWorkflow.ts`, `src/workflows/reconcile.ts` | Verifies per-project webhook signatures, deduplicates `(project_id, provider, delivery_id)`, and reconciles PR/MR, review, and CI check events |
 | Human-on-the-loop UI | Solid 2 + Vite SPA | `web/src/` | Collapsible left sidebar with footer controls, mobile bottom nav & installable PWA (`web/public/manifest.webmanifest`, `sw.js`), Execution Board (7 Kanban columns & List view, status/lane filters, state-machine-driven drag-and-drop), UI Project Creation (`+ New Project`), Dependency DAG view, Approval Inbox, Telemetry & Budget dashboard (with Connected Workers & live Worker Logs), Project Settings (VCS & repositories), Full-Detail Ticket Page (`/tickets/:idOrKey`), Global Admin Role Token Management (`/admin`), and RFC 8628 device approval (`/device`) |
@@ -280,7 +280,7 @@ In the default `client` claim mode, the worker daemon pre-claims each ticket via
 Running `projectz-reviewer` (or `projectz-worker --role reviewer`) runs the daemon as an automated post-submit reviewer listening for `review_ready` / `review_snapshot` WebSocket pushes and polling `GET /api/v1/projects/:projectId/review-tasks`:
 
 - **Isolated detached-HEAD worktrees:** For each review task, the daemon ensures the PR `headSha` is present locally (fetching `origin`, the PR branch, or `refs/pull/<prNumber>/head` if needed), resolves `baseSha` and `frozenDefaultSha` against `--base-branch` (or `origin`'s default branch), and checks out a clean detached-HEAD worktree (`git worktree add --detach`) before launching the reviewer agent.
-- **`review_leases` deduplication:** In default `--claim-mode client`, the daemon claims an exclusive lease in `ProjectCoordinatorDO`'s `review_leases` table via `POST /api/v1/work-items/:id/claim-review` keyed by `(workItemId, focus, reviewedSha)`, renews it via `POST /api/v1/work-items/:id/renew-review`, and releases it via `POST /api/v1/work-items/:id/release-review` on shutdown or failure (`submit_review_verdict` consumes the lease on completion).
+- **`review_leases` deduplication:** In default `--claim-mode client`, the daemon claims an exclusive lease in `ProjectCoordinatorDO`'s `review_leases` table (mirrored to D1 via `migrations/0010_review_leases.sql` with `review_lease_{claimed,renewed,released,expired}` board events) via `POST /api/v1/work-items/:id/claim-review` keyed by `(workItemId, focus, reviewedSha)`, renews it via `POST /api/v1/work-items/:id/renew-review`, and releases it via `POST /api/v1/work-items/:id/release-review` on shutdown or failure (`submit_review_verdict` consumes the lease on completion).
 - **`ACTOR_SEPARATION_VIOLATION` enforcement:** `ProjectCoordinatorDO` enforces actor separation so non-human actors cannot claim or submit a review for a work item they built (`403 ACTOR_SEPARATION_VIOLATION`), preventing self-approval even across tokens on the same actor.
 - **`PROJECTZ_REVIEW_*` env handoff to `skills/projectz-review-gate/SKILL.md`:** The daemon spawns the reviewer agent with `PROJECTZ_REVIEWED_SHA`, `PROJECTZ_BASE_SHA`, `PROJECTZ_FROZEN_DEFAULT_SHA`, `PROJECTZ_REVIEW_FOCUS`, `PROJECTZ_REVIEW_ADVISORY`, and `PROJECTZ_REVIEW_LEASE_ID` (in `client` claim mode). The skill confirms `HEAD` and clean status, loads context via `get_task_context`, diffs the SHA-bound delta, and submits the verdict via `submit_review_verdict`.
 
@@ -482,7 +482,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 - [Onboarding a project](docs/onboarding-project.md) runbook for registering a repository (`github`, `gitlab`, `gitea`, or `forgejo`), provisioning agent tokens, and verifying Remote MCP on a live deployment.
 - [Glossary of terms](docs/glossary.md) for human operators and coding agents (13 states, fencing tokens, DAG rules, scopes, review leases, device auth, worker logs, and error codes).
 - [Interactive slide deck](docs/slides/index.html) walking through architecture, 24 MCP tools, worker/reviewer daemons, `/admin` role token management, `/device` approval, PWA mobile UX, and every Web UI view across 16 slides.
-- [Changelog](CHANGELOG.md) summarizing release milestones from `v0.0.1` through `v0.6.0`.
+- [Changelog](CHANGELOG.md) summarizing release milestones from `v0.0.1` through `v0.6.1`.
 
 ## Scripts and repository layout
 
@@ -513,7 +513,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── ci.yml
 │   └── release-cli.yml
 ├── AGENTS.md                   Project verification gate and architecture invariants
-├── CHANGELOG.md                Release history (`v0.0.1` through `v0.6.0`)
+├── CHANGELOG.md                Release history (`v0.0.1` through `v0.6.1`)
 ├── biome.json                  Biome formatter and lint configuration
 ├── docs/
 │   ├── getting-started.md     Local setup, MCP onboarding, and deployment guide
@@ -530,7 +530,8 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── 0006_worker_device_auth.sql
 │   ├── 0007_agent_usage_events.sql
 │   ├── 0008_composite_indexes.sql
-│   └── 0009_pm_worker_role.sql
+│   ├── 0009_pm_worker_role.sql
+│   └── 0010_review_leases.sql
 ├── scripts/
 │   ├── coverage-summary.mjs    Generates Markdown coverage summary table for CI
 │   ├── install.sh              GitHub Release installer and uninstaller for CLI daemons and skills

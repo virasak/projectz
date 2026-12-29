@@ -1591,9 +1591,9 @@
                   <span class="cover-stat-sub">Scoped Streamable HTTP tools on <code>/mcp</code> with per-role Bearer SHA-256 auth</span>
                 </div>
                 <div class="cover-stat">
-                  <span class="cover-stat-val">19</span>
+                  <span class="cover-stat-val">20</span>
                   <span class="cover-stat-label">D1 tables</span>
-                  <span class="cover-stat-sub">Across 9 migrations (<code>0001</code>-<code>0009</code>) plus 10 <code>ProjectCoordinatorDO</code> SQLite tables</span>
+                  <span class="cover-stat-sub">Across 10 migrations (<code>0001</code>-<code>0010</code>) plus 10 <code>ProjectCoordinatorDO</code> SQLite tables</span>
                 </div>
                 <div class="cover-stat">
                   <span class="cover-stat-val">9</span>
@@ -1601,9 +1601,9 @@
                   <span class="cover-stat-sub">6 workspace tabs (Get Started, Board/List, DAG, Inbox, Telemetry, Settings) + Ticket, Admin &amp; Device pages</span>
                 </div>
                 <div class="cover-stat">
-                  <span class="cover-stat-val">563/563</span>
+                  <span class="cover-stat-val">583/583</span>
                   <span class="cover-stat-label">Passing tests</span>
-                  <span class="cover-stat-sub"><code>228/228</code> workerd tests (22 suites), <code>178/178</code> worker-client tests (9 suites), <code>157/157</code> Solid 2 web tests (9 suites)</span>
+                  <span class="cover-stat-sub"><code>236/236</code> workerd tests (22 suites), <code>185/185</code> worker-client tests (9 suites), <code>162/162</code> Solid 2 web tests (9 suites)</span>
                 </div>
               </div>
             </div>
@@ -1824,7 +1824,7 @@
                   <g>
                     <rect x="646" y="158" width="218" height="102" rx="10" fill="var(--bg-slide)" stroke="var(--border-strong)" stroke-width="1.3" />
                     <text x="662" y="182" font-size="13.5" font-weight="700" fill="var(--text-primary)">Cloudflare D1 (DB)</text>
-                    <text x="662" y="201" font-size="11" fill="var(--text-secondary)">19 tables across 9 migrations</text>
+                    <text x="662" y="201" font-size="11" fill="var(--text-secondary)">20 tables across 10 migrations</text>
                     <text x="662" y="220" font-size="10" font-family="var(--font-mono)" fill="var(--text-muted)">work_items · review_verdicts</text>
                     <text x="662" y="236" font-size="10" font-family="var(--font-mono)" fill="var(--text-muted)">project_vcs_integrations · actors</text>
                     <text x="662" y="250" font-size="10" fill="var(--text-muted)">Mirrored by DO on every commit</text>
@@ -1876,7 +1876,7 @@
 
               <div class="arch-footer">
                 <div class="arch-note">
-                  <strong>Coordinated writes.</strong> <code>ProjectCoordinatorDO</code> maintains 10 SQLite tables including <code>worker_clients</code>, <code>worker_dispatch_state</code>, <code>review_leases</code>, <code>worker_logs</code>, <code>agent_usage_events</code>, <code>d1_sync_outbox</code>, and <code>approval_gates</code>, running XState v6 transitions before mirroring to 19 D1 tables across 9 migrations (<code>0001</code>-<code>0009</code>).
+                  <strong>Coordinated writes.</strong> <code>ProjectCoordinatorDO</code> maintains 10 SQLite tables including <code>worker_clients</code>, <code>worker_dispatch_state</code>, <code>review_leases</code>, <code>worker_logs</code>, <code>agent_usage_events</code>, <code>d1_sync_outbox</code>, and <code>approval_gates</code>, running XState v6 transitions before mirroring to 20 D1 tables across 10 migrations (<code>0001</code>-<code>0010</code>).
                 </div>
                 <div class="arch-note">
                   <strong>Artifacts and media.</strong> Verification packets and checkpoint logs upload to R2 under <code>artifacts/&lt;workItemId&gt;/</code>, while screenshots serve publicly from <code>/media/*</code>.
@@ -2614,7 +2614,7 @@ External PR/MR comment or CI output...
                     <strong>Detached-HEAD worktrees.</strong> Fetches PR <code>headSha</code>, resolves <code>baseSha</code> and <code>frozenDefaultSha</code>, and launches agents inside clean <code>git worktree add --detach</code> directories.
                   </li>
                   <li>
-                    <strong>Exclusive review_leases.</strong> Claims <code>(workItemId, focus, reviewedSha)</code> in <code>ProjectCoordinatorDO</code> via <code>claim-review</code>, <code>renew-review</code>, and <code>release-review</code>.
+                    <strong>Exclusive review_leases.</strong> Claims <code>(workItemId, focus, reviewedSha)</code> in <code>ProjectCoordinatorDO</code> (mirrored to D1 via <code>0010_review_leases.sql</code>) via <code>claim-review</code>, <code>renew-review</code>, and <code>release-review</code>, with readable ANSI console logs.
                   </li>
                   <li>
                     <strong>Actor separation enforced.</strong> Non-human builders are blocked from claiming or submitting reviews on items they built (<code>403 ACTOR_SEPARATION_VIOLATION</code>).
@@ -2652,7 +2652,7 @@ projectz-reviewer --project CORE --focus security --advisory</pre>
         </section>
 
         <!-- SLIDE 15: VERIFICATION, SECURITY & QUICKSTART -->
-        <section class="slide" data-slide="15" data-tag="Verification" data-title="Verification, security, and quickstart" data-desc="563 passing tests across workerd, Node, and Solid 2 jsdom, npm run check gate, Access cookie CSRF guard, PWA shell, and local setup commands." aria-label="Slide 15 of 16">
+        <section class="slide" data-slide="15" data-tag="Verification" data-title="Verification, security, and quickstart" data-desc="583 passing tests across workerd, Node, and Solid 2 jsdom, npm run check gate, Access cookie CSRF guard, PWA shell, and local setup commands." aria-label="Slide 15 of 16">
           <header class="slide-head">
             <div class="slide-head-left">
               <div class="eyebrow-row">
@@ -2669,7 +2669,7 @@ projectz-reviewer --project CORE --focus security --advisory</pre>
                 <h3>Verification receipts</h3>
                 <ul class="receipt-list">
                   <li>
-                    <strong>563/563 passing tests.</strong> Runs <code>228/228</code> workerd Vitest tests (22 suites), <code>178/178</code> Node worker-client tests (9 suites), and <code>157/157</code> Solid 2 jsdom component tests (9 suites, <code>vitest.web.config.ts</code>).
+                    <strong>583/583 passing tests.</strong> Runs <code>236/236</code> workerd Vitest tests (22 suites), <code>185/185</code> Node worker-client tests (9 suites), and <code>162/162</code> Solid 2 jsdom component tests (9 suites, <code>vitest.web.config.ts</code>).
                   </li>
                   <li>
                     <strong>Multi-agent soak test.</strong> Races concurrent builder, reviewer, and human actors across a multi-item DAG with zero split-brain leases and exact D1 and DO parity.
