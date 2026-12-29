@@ -1,3 +1,20 @@
+export { agyAdapter } from "./agents/agy";
+export { claudeAdapter } from "./agents/claude";
+export { codexAdapter } from "./agents/codex";
+export { customAdapter } from "./agents/custom";
+export {
+  AGENT_ADAPTERS,
+  type AnyCodingAgentAdapter,
+  getCodingAgentAdapter,
+  isWorkerAgentRuntime,
+  listCodingAgentRuntimes,
+} from "./agents/registry";
+export type {
+  CodingAgentAdapter,
+  CodingAgentCommandConfig,
+  CodingAgentConfigInput,
+  UsageEventSink,
+} from "./agents/types";
 export {
   type ClaimBacklogTaskOutcome,
   type ClaimReviewOutcome,

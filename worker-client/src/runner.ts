@@ -9,6 +9,7 @@ import type {
   WorkerReviewTicket,
   WorkerServerToClientMessage,
 } from "../../src/domain/worker-protocol";
+import { getCodingAgentAdapter } from "./agents/registry";
 import {
   type ClaimBacklogTaskOutcome,
   type ClaimReviewOutcome,
@@ -37,6 +38,8 @@ import {
   prepareReviewWorktree,
   prepareWorktreeIfConfigured,
   type SpawnAgentProcessOptions,
+  type SpawnCommandContext,
+  type SpawnCommandSpec,
   type SpawnedAgentHandle,
   spawnAgentProcess,
 } from "./spawner";
@@ -1066,6 +1069,15 @@ export class WorkerClientRunner {
     }
   }
 
+  private previewCommand(context: SpawnCommandContext): SpawnCommandSpec {
+    const adapter = getCodingAgentAdapter(this.config.runtime);
+    const validationError = adapter.validateConfig?.(this.config);
+    if (validationError && adapter.dryRunPlaceholderBin) {
+      return { bin: adapter.dryRunPlaceholderBin, args: [] };
+    }
+    return buildSpawnCommand(this.config, context);
+  }
+
   private handleDryRunPmTicket(project: ResolvedProject, ticket: WorkerBacklogTicket): void {
     const prompt = buildPmAgentPrompt({
       skill: this.config.skill,
@@ -1079,21 +1091,18 @@ export class WorkerClientRunner {
       claimMode: this.config.claimMode,
       preClaimed: false,
     });
-    const commandPreview =
-      this.config.runtime === "custom" && !this.config.customCmd
-        ? { bin: "<custom-cmd-not-set>", args: [] }
-        : buildSpawnCommand(this.config, {
-            prompt,
-            workItemId: ticket.workItemId,
-            itemKey: ticket.itemKey,
-            projectId: project.id,
-            projectKey: project.key,
-            branch: "",
-            repoDir: this.config.repoDir,
-            mcpServer: this.config.mcpServer,
-            model: this.config.model ?? null,
-            fencingToken: null,
-          });
+    const commandPreview = this.previewCommand({
+      prompt,
+      workItemId: ticket.workItemId,
+      itemKey: ticket.itemKey,
+      projectId: project.id,
+      projectKey: project.key,
+      branch: "",
+      repoDir: this.config.repoDir,
+      mcpServer: this.config.mcpServer,
+      model: this.config.model ?? null,
+      fencingToken: null,
+    });
 
     this.logger.info("worker_dry_run_pm_ticket", {
       clientId: this.config.clientId,
@@ -1446,25 +1455,22 @@ export class WorkerClientRunner {
       frozenDefaultSha: "",
       reviewLeaseId: null,
     });
-    const commandPreview =
-      this.config.runtime === "custom" && !this.config.customCmd
-        ? { bin: "<custom-cmd-not-set>", args: [] }
-        : buildSpawnCommand(this.config, {
-            prompt,
-            workItemId: ticket.workItemId,
-            itemKey: ticket.itemKey,
-            projectId: project.id,
-            projectKey: project.key,
-            branch,
-            repoDir: this.config.repoDir,
-            mcpServer: this.config.mcpServer,
-            model: this.config.model ?? null,
-            fencingToken: null,
-            reviewedSha: ticket.headSha,
-            baseSha: "",
-            frozenDefaultSha: "",
-            reviewFocus: ticket.focus,
-          });
+    const commandPreview = this.previewCommand({
+      prompt,
+      workItemId: ticket.workItemId,
+      itemKey: ticket.itemKey,
+      projectId: project.id,
+      projectKey: project.key,
+      branch,
+      repoDir: this.config.repoDir,
+      mcpServer: this.config.mcpServer,
+      model: this.config.model ?? null,
+      fencingToken: null,
+      reviewedSha: ticket.headSha,
+      baseSha: "",
+      frozenDefaultSha: "",
+      reviewFocus: ticket.focus,
+    });
 
     this.logger.info("worker_dry_run_review_ticket", {
       clientId: this.config.clientId,
@@ -1793,21 +1799,18 @@ export class WorkerClientRunner {
       claimMode: this.config.claimMode,
       claimResult: null,
     });
-    const commandPreview =
-      this.config.runtime === "custom" && !this.config.customCmd
-        ? { bin: "<custom-cmd-not-set>", args: [] }
-        : buildSpawnCommand(this.config, {
-            prompt,
-            workItemId: ticket.workItemId,
-            itemKey: ticket.itemKey,
-            projectId: project.id,
-            projectKey: project.key,
-            branch,
-            repoDir: this.config.repoDir,
-            mcpServer: this.config.mcpServer,
-            model: this.config.model ?? null,
-            fencingToken: null,
-          });
+    const commandPreview = this.previewCommand({
+      prompt,
+      workItemId: ticket.workItemId,
+      itemKey: ticket.itemKey,
+      projectId: project.id,
+      projectKey: project.key,
+      branch,
+      repoDir: this.config.repoDir,
+      mcpServer: this.config.mcpServer,
+      model: this.config.model ?? null,
+      fencingToken: null,
+    });
 
     this.logger.info("worker_dry_run_ticket", {
       clientId: this.config.clientId,

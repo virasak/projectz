@@ -12,10 +12,16 @@ import type {
   WorkerReadyTicket,
   WorkerReviewTicket,
 } from "../../src/domain/worker-protocol";
+import { tokenizeCommandTemplate } from "./agents/custom";
+import { getCodingAgentAdapter, listCodingAgentRuntimes } from "./agents/registry";
+import type { SpawnCommandContext, SpawnCommandSpec } from "./agents/types";
 import type { ResolvedProject } from "./api-client";
 import type { WorkerClaimMode, WorkerClientConfig } from "./config";
 import type { WorkerLogger } from "./logger";
 import { createUsageStreamParser } from "./usage-parser";
+
+export type { SpawnCommandContext, SpawnCommandSpec };
+export { tokenizeCommandTemplate };
 
 const execFileAsync = promisify(execFile);
 
@@ -83,28 +89,6 @@ export interface BuildPmAgentPromptInput {
   ticket: WorkerBacklogTicket;
   claimMode: WorkerClaimMode;
   preClaimed: boolean;
-}
-
-export interface SpawnCommandContext {
-  prompt: string;
-  workItemId: string;
-  itemKey: string;
-  projectId: string;
-  projectKey: string;
-  branch: string;
-  repoDir: string;
-  mcpServer?: string | null;
-  model?: string | null;
-  fencingToken: number | null;
-  reviewedSha?: string | null;
-  baseSha?: string | null;
-  frozenDefaultSha?: string | null;
-  reviewFocus?: string | null;
-}
-
-export interface SpawnCommandSpec {
-  bin: string;
-  args: string[];
 }
 
 export interface BuildChildAgentEnvOptions {
@@ -323,149 +307,17 @@ export function buildPmAgentPrompt(input: BuildPmAgentPromptInput): string {
   return lines.join("\n");
 }
 
-export function tokenizeCommandTemplate(template: string): string[] {
-  const tokens: string[] = [];
-  let current = "";
-  let inToken = false;
-  let quote: "'" | '"' | null = null;
-  let escaping = false;
-
-  for (let i = 0; i < template.length; i += 1) {
-    const ch = template[i];
-    if (ch === undefined) {
-      continue;
-    }
-
-    if (escaping) {
-      current += ch;
-      inToken = true;
-      escaping = false;
-      continue;
-    }
-
-    if (quote === "'") {
-      if (ch === "'") {
-        quote = null;
-      } else {
-        current += ch;
-      }
-      inToken = true;
-      continue;
-    }
-
-    if (quote === '"') {
-      if (ch === "\\") {
-        escaping = true;
-      } else if (ch === '"') {
-        quote = null;
-      } else {
-        current += ch;
-      }
-      inToken = true;
-      continue;
-    }
-
-    if (ch === "\\") {
-      escaping = true;
-      inToken = true;
-      continue;
-    }
-
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      inToken = true;
-      continue;
-    }
-
-    if (/\s/.test(ch)) {
-      if (inToken) {
-        tokens.push(current);
-        current = "";
-        inToken = false;
-      }
-      continue;
-    }
-
-    current += ch;
-    inToken = true;
-  }
-
-  if (escaping) {
-    throw new Error("Trailing escape backslash in custom command template");
-  }
-  if (quote !== null) {
-    throw new Error("Unterminated quote in custom command template");
-  }
-  if (inToken) {
-    tokens.push(current);
-  }
-  if (tokens.length === 0) {
-    throw new Error("Custom command template cannot be empty");
-  }
-
-  return tokens;
-}
-
-const PLACEHOLDER_REGEX =
-  /\{(prompt|workItemId|itemKey|projectId|projectKey|branch|repoDir|mcpServer|model|fencingToken|reviewedSha|baseSha|frozenDefaultSha|reviewFocus)\}/g;
-
-function substituteCommandPlaceholders(token: string, context: SpawnCommandContext): string {
-  return token.replace(PLACEHOLDER_REGEX, (_full, key: string) => {
-    switch (key) {
-      case "prompt":
-        return context.prompt;
-      case "workItemId":
-        return context.workItemId;
-      case "itemKey":
-        return context.itemKey;
-      case "projectId":
-        return context.projectId;
-      case "projectKey":
-        return context.projectKey;
-      case "branch":
-        return context.branch;
-      case "repoDir":
-        return context.repoDir;
-      case "mcpServer":
-        return context.mcpServer ?? "";
-      case "model":
-        return context.model ?? "";
-      case "fencingToken":
-        return context.fencingToken !== null ? String(context.fencingToken) : "";
-      case "reviewedSha":
-        return context.reviewedSha ?? "";
-      case "baseSha":
-        return context.baseSha ?? "";
-      case "frozenDefaultSha":
-        return context.frozenDefaultSha ?? "";
-      case "reviewFocus":
-        return context.reviewFocus ?? "";
-      default:
-        return "";
-    }
-  });
-}
-
-const CODEX_HEADLESS_OVERRIDE_FLAGS = [
-  "--full-auto",
-  "--dangerously-bypass-approvals-and-sandbox",
-  "--sandbox",
-  "-s",
-] as const;
-
-function hasFlag(args: readonly string[], flag: string): boolean {
-  const prefix = `${flag}=`;
-  return args.some((arg) => arg === flag || arg.startsWith(prefix));
-}
-
 export function getEffortWarning(
   runtime: WorkerClientConfig["runtime"],
   effort: string | undefined
 ): string | null {
-  if (!effort || effort.trim().length === 0 || runtime === "agy") {
+  if (!effort || effort.trim().length === 0 || getCodingAgentAdapter(runtime).supportsEffort) {
     return null;
   }
-  return `--effort is only applied for agy and is ignored for runtime '${runtime}'.`;
+  const supported = listCodingAgentRuntimes()
+    .filter((id) => getCodingAgentAdapter(id).supportsEffort)
+    .join(", ");
+  return `--effort is only applied for ${supported} and is ignored for runtime '${runtime}'.`;
 }
 
 export function buildSpawnCommand(
@@ -475,87 +327,7 @@ export function buildSpawnCommand(
   >,
   context: SpawnCommandContext
 ): SpawnCommandSpec {
-  switch (config.runtime) {
-    case "agy": {
-      const args = ["-p", context.prompt, "--dangerously-skip-permissions", "--mode", "auto"];
-      if (!hasFlag(config.agentArgs, "--output-format")) {
-        args.push("--output-format", "stream-json");
-      }
-      if (config.model) {
-        args.push("--model", config.model);
-      }
-      if (config.effort) {
-        args.push("--effort", config.effort);
-      }
-      args.push(...config.agentArgs);
-      return {
-        bin: config.agentBin ?? "agy",
-        args,
-      };
-    }
-
-    case "claude": {
-      const args = ["-p", context.prompt, "--dangerously-skip-permissions"];
-      if (!hasFlag(config.agentArgs, "--output-format")) {
-        args.push("--output-format", "stream-json");
-      }
-      if (!hasFlag(config.agentArgs, "--verbose")) {
-        args.push("--verbose");
-      }
-      if (config.model) {
-        args.push("--model", config.model);
-      }
-      args.push(...config.agentArgs);
-      return {
-        bin: config.agentBin ?? "claude",
-        args,
-      };
-    }
-
-    case "codex": {
-      const args = ["exec", context.prompt];
-      if (!CODEX_HEADLESS_OVERRIDE_FLAGS.some((flag) => hasFlag(config.agentArgs, flag))) {
-        args.push("--full-auto");
-      }
-      if (!hasFlag(config.agentArgs, "--json")) {
-        args.push("--json");
-      }
-      if (config.model) {
-        args.push("-m", config.model);
-      }
-      args.push(...config.agentArgs);
-      return {
-        bin: config.agentBin ?? "codex",
-        args,
-      };
-    }
-
-    case "custom": {
-      if (!config.customCmd) {
-        throw new Error("customCmd is required when runtime is 'custom'");
-      }
-      const customContext: SpawnCommandContext = {
-        ...context,
-        model: context.model ?? config.model ?? null,
-      };
-      const tokens = tokenizeCommandTemplate(config.customCmd).map((token) =>
-        substituteCommandPlaceholders(token, customContext)
-      );
-      const bin = tokens[0];
-      if (!bin) {
-        throw new Error("Custom command template must include an executable");
-      }
-      return {
-        bin,
-        args: [...tokens.slice(1), ...config.agentArgs],
-      };
-    }
-
-    default: {
-      const _exhaustive: never = config.runtime;
-      return _exhaustive;
-    }
-  }
+  return getCodingAgentAdapter(config.runtime).buildCommand(config, context);
 }
 
 function sanitizeWorktreeDirName(branchName: string): string {
@@ -878,16 +650,18 @@ export function buildChildAgentEnv(
     delete childEnv[key];
   }
 
+  const preservesRoleTokenEnv = getCodingAgentAdapter(options.config.runtime).preservesRoleTokenEnv;
+
   if (options.config.role === "reviewer") {
     delete childEnv.PROJECTZ_BUILDER_TOKEN;
     delete childEnv.PROJECTZ_TOKEN;
-    if (options.config.runtime !== "codex") {
+    if (!preservesRoleTokenEnv) {
       delete childEnv.PROJECTZ_REVIEWER_TOKEN;
     }
   } else if (options.config.role === "pm") {
     delete childEnv.PROJECTZ_BUILDER_TOKEN;
     delete childEnv.PROJECTZ_REVIEWER_TOKEN;
-    if (options.config.runtime === "codex") {
+    if (preservesRoleTokenEnv) {
       const triageToken = parentEnv.PROJECTZ_TRIAGE_TOKEN || options.config.token;
       if (triageToken) {
         childEnv.PROJECTZ_TRIAGE_TOKEN = triageToken;
@@ -900,7 +674,7 @@ export function buildChildAgentEnv(
     }
   } else {
     delete childEnv.PROJECTZ_REVIEWER_TOKEN;
-    if (options.config.runtime !== "codex") {
+    if (!preservesRoleTokenEnv) {
       delete childEnv.PROJECTZ_BUILDER_TOKEN;
     }
     if (options.config.token) {
