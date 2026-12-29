@@ -11,7 +11,7 @@ Docs site (GitHub Pages): https://virasak.github.io/projectz/ with a landing pag
 | Component | Cloudflare primitive | Files | Responsibility |
 | :--- | :--- | :--- | :--- |
 | API, MCP, and SPA gateway | Workers + Static Assets | `src/index.ts`, `src/api/routes.ts` | Serves `/api/v1/*`, Streamable HTTP `/mcp`, `/webhooks/projects/:projectId/:provider`, `/ws/projects/:projectId`, `/ws/projects/:projectId/worker`, and `web/dist` |
-| Lease and DAG coordinator | SQLite Durable Object (`ProjectCoordinatorDO`) | `src/do/ProjectCoordinatorDO.ts` | One DO instance per `projectId` for atomic task claims, monotonic fencing tokens, cycle detection, alarm-based lease expiry, budget quarantine, `worker_clients`, `worker_logs`, `review_leases`, and hibernatable WebSockets |
+| Lease and DAG coordinator | SQLite Durable Object (`ProjectCoordinatorDO`) | `src/do/ProjectCoordinatorDO.ts`, `src/do/*.ts` | One DO instance per `projectId` for atomic task claims, monotonic fencing tokens, cycle detection, alarm-based lease expiry, budget quarantine, `worker_clients`, `worker_dispatch_state`, `worker_logs`, `review_leases`, and hibernatable WebSockets |
 | Relational database | Cloudflare D1 (`DB`) | `migrations/`, `src/services/work-items.ts`, `src/services/device-auth.ts`, `src/vcs/settings.ts` | Stores projects, repositories, encrypted per-project VCS settings, work items, dependencies, checkpoints, PR links, review findings, approval gates, webhook delivery IDs, actors (with Ed25519 public key fingerprints), and `worker_device_enrollments` |
 | Artifact store | Cloudflare R2 (`ARTIFACTS_BUCKET`) | `src/services/artifacts.ts` | Stores immutable `VerificationPacket` and execution log blobs under `artifacts/<workItemId>/<prefix>-<ulid>.json` and streams reads through `GET /api/v1/artifacts/*` |
 | Async webhook pipeline | Queues (`VCS_EVENTS_QUEUE`) + Workflows (`PrReconciliationWorkflow`) | `src/vcs/webhook.ts`, `src/vcs/providers/` (`github`, `gitlab`, `gitea`), `src/workflows/PrReconciliationWorkflow.ts`, `src/workflows/reconcile.ts` | Verifies per-project webhook signatures, deduplicates `(project_id, provider, delivery_id)`, and reconciles PR/MR, review, and CI check events |
@@ -482,7 +482,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 - [Onboarding a project](docs/onboarding-project.md) runbook for registering a repository (`github`, `gitlab`, `gitea`, or `forgejo`), provisioning agent tokens, and verifying Remote MCP on a live deployment.
 - [Glossary of terms](docs/glossary.md) for human operators and coding agents (13 states, fencing tokens, DAG rules, scopes, review leases, device auth, worker logs, and error codes).
 - [Interactive slide deck](docs/slides/index.html) walking through architecture, 24 MCP tools, worker/reviewer daemons, `/admin` role token management, `/device` approval, PWA mobile UX, and every Web UI view across 16 slides.
-- [Changelog](CHANGELOG.md) summarizing release milestones from `v0.0.1` through `v0.5.0`.
+- [Changelog](CHANGELOG.md) summarizing release milestones from `v0.0.1` through `v0.6.0`.
 
 ## Scripts and repository layout
 
@@ -501,6 +501,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 | `npm test` | Runs Vitest inside `workerd` via `@cloudflare/vitest-plugin` |
 | `npm run test:worker` | Runs the Node worker-client test suite (`vitest.worker.config.ts`) |
 | `npm run test:web` | Runs the Solid 2 web component test suite (`vitest.web.config.ts`) |
+| `npm run test:coverage` | Runs all three Vitest suites sequentially with V8 coverage reporting |
 | `npm run prepare` | Syncs pinned Cloudflare, `node_modules`, and local `skills/projectz-*` skills into `.agents/skills/` and `.claude/skills/` |
 | `npm run check` | Runs `lint`, `typecheck`, `test`, `test:worker`, `test:web`, `build:worker`, and `dry-run` in sequence |
 | `npm run db:migrate:local` | Applies D1 migrations to local `.wrangler` state |
@@ -512,7 +513,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── ci.yml
 │   └── release-cli.yml
 ├── AGENTS.md                   Project verification gate and architecture invariants
-├── CHANGELOG.md                Release history (`v0.0.1` through `v0.5.0`)
+├── CHANGELOG.md                Release history (`v0.0.1` through `v0.6.0`)
 ├── biome.json                  Biome formatter and lint configuration
 ├── docs/
 │   ├── getting-started.md     Local setup, MCP onboarding, and deployment guide
@@ -531,6 +532,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── 0008_composite_indexes.sql
 │   └── 0009_pm_worker_role.sql
 ├── scripts/
+│   ├── coverage-summary.mjs    Generates Markdown coverage summary table for CI
 │   ├── install.sh              GitHub Release installer and uninstaller for CLI daemons and skills
 │   └── package-cli.sh          Builds release tarball and SHA256SUMS.txt
 ├── skills/

@@ -192,12 +192,12 @@
             Operate deterministic work items, atomic leases, dependency graphs, multi-VCS webhooks, global role tokens, worker and reviewer daemons, R2 verification packets, and human trust-boundary gates from one control plane. Click any screenshot to zoom, toggle numbered pins, or switch between System, Light, and Dark themes.
           </p>
           <div class="hero-meta-row">
-            <span class="pill pill-accent">v0.5.0 · 100% Offline Ready</span>
+            <span class="pill pill-accent">v0.6.0 · 100% Offline Ready</span>
             <span class="pill pill-neutral">Solid 2 + Tailwind v4 + PWA</span>
             <span class="pill pill-neutral">6 Tabs + Ticket, Admin &amp; Device Pages</span>
             <span class="pill pill-neutral">13 XState v6 Lifecycle States</span>
             <span class="pill pill-neutral">24 Streamable HTTP MCP Tools</span>
-            <span class="pill pill-neutral">19 D1 (8 Migrations) &amp; 9 DO Tables</span>
+            <span class="pill pill-neutral">19 D1 (9 Migrations) &amp; 10 DO Tables</span>
             <span class="pill pill-neutral">11 Domain Error Codes</span>
           </div>
         </section>
@@ -215,13 +215,13 @@
           <div id="sec-system-architecture" data-toc-section data-keywords="workers hono projectcoordinatordo d1 r2 queues prreconciliationworkflow websocket webhooks github gitlab gitea forgejo worker_clients review_leases admin tokens cf_authorization">
             <h3>System Architecture</h3>
             <p>
-              Human operators use an installable Solid 2, <code>@ui-sdk/solid</code>, Tailwind CSS v4, and XState v6 PWA spanning five workspace tabs (<code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code>, <code>Telemetry</code>, and <code>Settings</code>), direct ticket permalinks at <code>/tickets/:itemKey</code>, global role token management at <code>/admin</code>, and worker device enrollment approval at <code>/device</code> (and <code>/setup/worker</code>), authenticating via Cloudflare Access <code>Cf-Access-Jwt-Assertion</code> or <code>CF_Authorization</code> cookie with same-origin CSRF checks. Autonomous agents call 24 tools over Streamable HTTP at <code>/mcp</code>, builder and reviewer CLI daemons (installed via GitHub Releases or built from <code>worker-client/</code>) stream push updates and batched <code>worker_logs</code> over <code>/ws/projects/:projectId/worker</code>, and project-scoped webhooks at <code>/webhooks/projects/:projectId/:provider</code> reconcile GitHub, GitLab, Gitea, and Forgejo events through <code>VCS_EVENTS_QUEUE</code> and <code>PrReconciliationWorkflow</code>. State persists across 18 Cloudflare D1 tables (migrations <code>0001</code> through <code>0006</code>), 6 <code>ProjectCoordinatorDO</code> SQLite tables, and Cloudflare R2.
+              Human operators use an installable Solid 2, <code>@ui-sdk/solid</code>, Tailwind CSS v4, and XState v6 PWA spanning six workspace tabs (<code>Get Started</code>, <code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code>, <code>Telemetry</code>, and <code>Settings</code>), direct ticket permalinks at <code>/tickets/:itemKey</code>, global role token management at <code>/admin</code>, and worker device enrollment approval at <code>/device</code> (and <code>/setup/worker</code>), authenticating via Cloudflare Access <code>Cf-Access-Jwt-Assertion</code> or <code>CF_Authorization</code> cookie with same-origin CSRF checks. Autonomous agents call 24 tools over Streamable HTTP at <code>/mcp</code>, builder and reviewer CLI daemons (installed via GitHub Releases or built from <code>worker-client/</code>) stream push updates and batched <code>worker_logs</code> over <code>/ws/projects/:projectId/worker</code>, and project-scoped webhooks at <code>/webhooks/projects/:projectId/:provider</code> reconcile GitHub, GitLab, Gitea, and Forgejo events through <code>VCS_EVENTS_QUEUE</code> and <code>PrReconciliationWorkflow</code>. State persists across 19 Cloudflare D1 tables (migrations <code>0001</code> through <code>0009</code>), 10 <code>ProjectCoordinatorDO</code> SQLite tables, and Cloudflare R2.
             </p>
 
             <div class="diagram-card">
               <div class="diagram-header">
                 <span class="diagram-title">Figure 1.1 · Edge Control Plane Architecture</span>
-                <span class="diagram-subtitle">Single-writer ProjectCoordinatorDO backed by 19 D1 tables (9 migrations), 9 DO tables, R2, Queues, and Workflows</span>
+                <span class="diagram-subtitle">Single-writer ProjectCoordinatorDO backed by 19 D1 tables (9 migrations), 10 DO tables, R2, Queues, and Workflows</span>
               </div>
               <div class="diagram-svg-wrap">
                 <svg class="diagram-svg" viewBox="0 0 960 440" role="img" aria-label="Agent PM Control Plane system architecture diagram">
@@ -239,7 +239,7 @@
                   <rect x="16" y="24" width="224" height="106" rx="10" fill="var(--bg-surface-muted)" stroke="var(--accent)" stroke-width="1.8" />
                   <text x="32" y="50" font-size="13" font-weight="700" fill="var(--text-primary)">Human Operator</text>
                   <text x="32" y="70" font-size="11.5" fill="var(--text-secondary)">PWA Shell (Solid 2 + XState v6)</text>
-                  <text x="32" y="90" font-size="11" fill="var(--text-secondary)">5 tabs + /tickets, /admin, /device</text>
+                  <text x="32" y="90" font-size="11" fill="var(--text-secondary)">6 tabs + /tickets, /admin, /device</text>
                   <text x="32" y="110" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">CF Access JWT / Cookie</text>
 
                   <rect x="16" y="158" width="224" height="114" rx="10" fill="var(--bg-surface-muted)" stroke="var(--status-active-fg)" stroke-width="1.6" />
@@ -279,11 +279,11 @@
                   <!-- Column 3: ProjectCoordinatorDO & Async Pipeline -->
                   <rect x="542" y="34" width="222" height="226" rx="12" fill="var(--status-ready-bg)" stroke="var(--status-ready-fg)" stroke-width="2" />
                   <text x="558" y="62" font-size="13.5" font-weight="700" fill="var(--status-ready-fg)">ProjectCoordinatorDO</text>
-                  <text x="558" y="82" font-size="11" fill="var(--text-primary)">9 SQLite tables per project</text>
+                  <text x="558" y="82" font-size="11" fill="var(--text-primary)">10 SQLite tables per project</text>
                   <text x="558" y="106" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-secondary)">• work_item_state, dag_edges</text>
                   <text x="558" y="126" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-secondary)">• counters, worker_clients</text>
                   <text x="558" y="146" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-secondary)">• review_leases, worker_logs</text>
-                  <text x="558" y="162" font-size="10" font-family="var(--font-mono)" fill="var(--text-secondary)">• usage, outbox, approval_gates</text>
+                  <text x="558" y="162" font-size="10" font-family="var(--font-mono)" fill="var(--text-secondary)">• usage, outbox, dispatch, gates</text>
                   <text x="558" y="182" font-size="11" fill="var(--text-secondary)">• XState v6 &amp; DFS cycle guard</text>
                   <text x="558" y="200" font-size="11" fill="var(--text-secondary)">• Fencing tokens &amp; alarm expiry</text>
                   <text x="558" y="218" font-size="11" fill="var(--text-secondary)">• Hibernatable board/worker WS</text>
@@ -512,7 +512,7 @@
             <h2>App Shell &amp; Project Creation</h2>
           </header>
           <p>
-            The collapsible left <code>ProjectSidebar</code> keeps project selection, project creation (<code>+ New Project</code>), and workspace navigation pinned across all five workspace tabs (<code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code>, <code>Telemetry</code>, and <code>Settings</code>), ticket pages at <code>/tickets/:itemKey</code>, <code>/admin</code>, and <code>/device</code>. Its footer houses account identity, the connected-worker badge, <strong>Admin</strong>, and theme controls. On mobile viewports, <code>MobileBottomNav</code>, a swipe-to-dismiss sidebar drawer, an offline banner, bottom-sheet dialogs, and <code>RESUME_SYNC</code> WebSocket reconnect handling keep operations responsive. The app ships as an installable PWA via <code>web/public/manifest.webmanifest</code> (with Board, Approval Inbox, and Telemetry shortcuts) and service worker <code>web/public/sw.js</code> (cache <code>agent-pm-shell-v2</code>, offline 503 fallback, and <code>SKIP_WAITING</code>).
+            The collapsible left <code>ProjectSidebar</code> keeps project selection, project creation (<code>+ New Project</code>), and workspace navigation pinned across all six workspace tabs (<code>Get Started</code>, <code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code>, <code>Telemetry</code>, and <code>Settings</code>), ticket pages at <code>/tickets/:itemKey</code>, <code>/admin</code>, and <code>/device</code>. Its footer houses account identity, the connected-worker badge, <strong>Admin</strong>, and theme controls. On mobile viewports, <code>MobileBottomNav</code>, a swipe-to-dismiss sidebar drawer, an offline banner, bottom-sheet dialogs, and <code>RESUME_SYNC</code> WebSocket reconnect handling keep operations responsive. The app ships as an installable PWA via <code>web/public/manifest.webmanifest</code> (with Board, Approval Inbox, and Telemetry shortcuts) and service worker <code>web/public/sw.js</code> (cache <code>agent-pm-shell-v4</code>, offline 503 fallback, and <code>SKIP_WAITING</code>).
           </p>
 
           <div id="sec-shell-controls" data-toc-section data-keywords="header navigation project switcher admin load demo data live ws connected workers theme switcher tabs">

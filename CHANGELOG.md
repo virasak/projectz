@@ -2,6 +2,34 @@
 
 All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-worker`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and portable skills).
 
+## v0.6.0 (2026-12-29)
+
+Minor release adding project-wide worker dispatch pause/resume, stale open PR reconciliation against VCS state, config-file worker setup and inspection (`--config` / `config [--json]`), Vitest V8 coverage reporting with CI thresholds, structured error logging, and DO/Web modular refactors (563/563 tests across 40 suites, 9 D1 migrations, 10 DO SQLite tables, 76 REST routes, 24 MCP tools).
+
+### Added
+
+- **Project-wide worker dispatch pause and resume (`#99`, PROJZ-49).** Adds `worker_dispatch_state` in `ProjectCoordinatorDO` (10 DO SQLite tables total), `POST /api/v1/projects/:projectId/workers/pause` and `POST /api/v1/projects/:projectId/workers/resume` (`projects:write`), `worker_dispatch_updated` WebSocket broadcasts, empty/refreshed snapshot pushes for legacy CLIs without requiring a CLI upgrade, `409 CONFLICT` claim gating while active jobs drain, and **Pause Workers** / **Resume Workers** controls with a **Dispatch Paused** banner in `TelemetryView` and the sidebar worker badge.
+- **Config-file worker configuration and `config` inspection subcommand (`#104`, PROJZ-55).** Adds `--config <path>` (`PROJECTZ_CONFIG_FILE`), `config [--json]` across `projectz-worker`, `projectz-reviewer`, and `projectz-pm`, `{model}` template placeholder in `--custom-cmd`, full `pm` section parity across `.projectz.json`, `config.json`, and `skills/projectz-onboard/onboard-helper.sh`, shared `worker-client/src/logger.ts`, and config resolution/parity test suites.
+- **Vitest V8 coverage reporting and CI thresholds (`#105`, PROJZ-54).** Adds `@vitest/coverage-v8` across all three suites (`npm run test:coverage`), `scripts/coverage-summary.mjs`, CI summary/artifact upload in `.github/workflows/ci.yml`, and enforced coverage thresholds for `src/domain/**` and `src/services/**` in `vitest.config.ts`.
+
+### Fixed
+
+- **Stale open PR link reconciliation (`#100`, PROJZ-50).** Adds hourly Cron Trigger reconciliation (`0 * * * *` in `wrangler.jsonc` and `src/index.ts`), on-demand `POST /api/v1/projects/:projectId/vcs/reconcile-prs`, and GitHub/GitLab/Gitea stale open PR/MR reconciliation in `src/workflows/reconcile.ts` so missed webhooks do not leave merged or closed PR links stale.
+- **Structured error logging for swallowed catch blocks (`#103`, PROJZ-53).** Replaces silent catch blocks across `ProjectCoordinatorDO` modules and auth (`src/auth/cf-access.ts`, `src/auth/device-auth.ts`, `src/auth/middleware.ts`) with structured error logging.
+
+### Changed
+
+- **Durable Object modularization (`#101`, PROJZ-51).** Splits `src/do/ProjectCoordinatorDO.ts` into cohesive modules (`schema.ts`, `types.ts`, `d1-outbox.ts`, `approval-gates.ts`, `reviews.ts`, `retention.ts`, `worker-registry.ts`, `ws-broadcast.ts`).
+- **Web SPA component decomposition (`#102`).** Decomposes `App.tsx`, `TicketDetailView.tsx`, and `DeviceApprovalView.tsx` into modular feature components under `web/src/components/{app,ticket,device}/` and shared `web/src/lib/format.ts`, adding component and helper test coverage.
+
+### Upgrade notes
+
+- No new D1 migrations since `v0.5.0`.
+- `ProjectCoordinatorDO` automatically creates the `worker_dispatch_state` SQLite table on startup.
+- After deploying, operators with historically stale open PR links can trigger a one-time backfill via `POST /api/v1/projects/:projectId/vcs/reconcile-prs` with `{"minAgeSeconds": 0}` (the hourly Cron Trigger handles ongoing reconciliation automatically).
+- Upgrade `projectz-worker`, `projectz-reviewer`, and `projectz-pm` together with the Worker to pick up `--config`, `config [--json]`, `{model}` support, and `pm` config parity.
+- UI screenshot PNGs under `docs/manual/assets/` and `docs/slides/assets/` were not recaptured for this release.
+
 ## v0.5.0 (2026-12-26)
 
 Minor release adding the quick-create work item dialog with `NewWorkItemMenu` and accurate PM worker counts/display across the Solid 2 web app (489/489 tests across 35 suites, 9 D1 migrations, 73 REST routes, 24 MCP tools).

@@ -1593,7 +1593,7 @@
                 <div class="cover-stat">
                   <span class="cover-stat-val">19</span>
                   <span class="cover-stat-label">D1 tables</span>
-                  <span class="cover-stat-sub">Across 9 migrations (<code>0001</code>-<code>0009</code>) plus 9 <code>ProjectCoordinatorDO</code> SQLite tables</span>
+                  <span class="cover-stat-sub">Across 9 migrations (<code>0001</code>-<code>0009</code>) plus 10 <code>ProjectCoordinatorDO</code> SQLite tables</span>
                 </div>
                 <div class="cover-stat">
                   <span class="cover-stat-val">9</span>
@@ -1601,9 +1601,9 @@
                   <span class="cover-stat-sub">6 workspace tabs (Get Started, Board/List, DAG, Inbox, Telemetry, Settings) + Ticket, Admin &amp; Device pages</span>
                 </div>
                 <div class="cover-stat">
-                  <span class="cover-stat-val">489/489</span>
+                  <span class="cover-stat-val">563/563</span>
                   <span class="cover-stat-label">Passing tests</span>
-                  <span class="cover-stat-sub"><code>214/214</code> workerd tests (21 suites), <code>164/164</code> worker-client tests (9 suites), <code>111/111</code> Solid 2 web tests (5 suites)</span>
+                  <span class="cover-stat-sub"><code>228/228</code> workerd tests (22 suites), <code>178/178</code> worker-client tests (9 suites), <code>157/157</code> Solid 2 web tests (9 suites)</span>
                 </div>
               </div>
             </div>
@@ -1808,7 +1808,7 @@
                   <g>
                     <rect x="646" y="30" width="454" height="114" rx="10" fill="var(--bg-slide)" stroke="var(--accent)" stroke-width="1.5" />
                     <text x="664" y="54" font-size="14.5" font-weight="700" fill="var(--text-primary)">ProjectCoordinatorDO</text>
-                    <text x="842" y="54" font-size="11" font-family="var(--font-mono)" fill="var(--accent)">9 SQLite tables per projectId</text>
+                    <text x="842" y="54" font-size="11" font-family="var(--font-mono)" fill="var(--accent)">10 SQLite tables per projectId</text>
                     <text x="664" y="73" font-size="11" fill="var(--text-secondary)">XState v6 transitions inside ctx.storage.transactionSync</text>
                     <rect x="664" y="85" width="122" height="22" rx="5" fill="var(--accent-soft)" />
                     <text x="672" y="100" font-size="10.2" font-weight="600" fill="var(--accent)">Leases + Fencing</text>
@@ -1818,7 +1818,7 @@
                     <text x="907" y="100" font-size="10.2" font-weight="600" fill="var(--active-fg)">worker_clients</text>
                     <rect x="1006" y="85" width="80" height="22" rx="5" fill="var(--done-bg)" />
                     <text x="1015" y="100" font-size="10.2" font-weight="600" fill="var(--done-fg)">WS Push</text>
-                    <text x="664" y="129" font-size="9.0" font-family="var(--font-mono)" fill="var(--text-muted)">work_item_state · dag_edges · counters · worker_clients · review_leases · worker_logs · agent_usage_events · d1_sync_outbox · approval_gates</text>
+                    <text x="664" y="129" font-size="8.4" font-family="var(--font-mono)" fill="var(--text-muted)">work_item_state · dag_edges · counters · worker_clients · worker_dispatch_state · review_leases · worker_logs · agent_usage_events · d1_sync_outbox · approval_gates</text>
                   </g>
 
                   <g>
@@ -1876,7 +1876,7 @@
 
               <div class="arch-footer">
                 <div class="arch-note">
-                  <strong>Coordinated writes.</strong> <code>ProjectCoordinatorDO</code> maintains 9 SQLite tables including <code>worker_clients</code>, <code>review_leases</code>, <code>worker_logs</code>, <code>agent_usage_events</code>, <code>d1_sync_outbox</code>, and <code>approval_gates</code>, running XState v6 transitions before mirroring to 19 D1 tables across 9 migrations (<code>0001</code>-<code>0009</code>).
+                  <strong>Coordinated writes.</strong> <code>ProjectCoordinatorDO</code> maintains 10 SQLite tables including <code>worker_clients</code>, <code>worker_dispatch_state</code>, <code>review_leases</code>, <code>worker_logs</code>, <code>agent_usage_events</code>, <code>d1_sync_outbox</code>, and <code>approval_gates</code>, running XState v6 transitions before mirroring to 19 D1 tables across 9 migrations (<code>0001</code>-<code>0009</code>).
                 </div>
                 <div class="arch-note">
                   <strong>Artifacts and media.</strong> Verification packets and checkpoint logs upload to R2 under <code>artifacts/&lt;workItemId&gt;/</code>, while screenshots serve publicly from <code>/media/*</code>.
@@ -1890,7 +1890,7 @@
         </section>
 
         <!-- SLIDE 4: REMOTE MCP SERVER -->
-        <section class="slide" data-slide="4" data-tag="MCP Protocol" data-title="Remote MCP server (/mcp)" data-desc="Twenty-one scoped Streamable HTTP tools, five portable skills, 10k-character context packing, and untrusted VCS data fencing." aria-label="Slide 4 of 16">
+        <section class="slide" data-slide="4" data-tag="MCP Protocol" data-title="Remote MCP server (/mcp)" data-desc="Twenty-four scoped Streamable HTTP tools, five portable skills, 10k-character context packing, and untrusted VCS data fencing." aria-label="Slide 4 of 16">
           <header class="slide-head">
             <div class="slide-head-left">
               <div class="eyebrow-row">
@@ -2054,7 +2054,7 @@ External PR/MR comment or CI output...
                     <strong>Capability-driven drag-and-drop.</strong> Unleased, non-terminal cards drop onto valid statuses from <code>getWorkItemCapabilities</code>, enforcing non-empty <code>specMarkdown</code> and <code>acceptanceCriteria</code> on <code>specifying -&gt; ready</code>.
                   </li>
                   <li>
-                    <strong>Collapsible sidebar &amp; PWA shell.</strong> Houses account identity, worker badge, Admin, and theme in the <code>ProjectSidebar</code> footer, with <code>MobileBottomNav</code>, swipe-to-dismiss drawer, offline banner, and <code>sw.js</code> (<code>agent-pm-shell-v2</code>).
+                    <strong>Collapsible sidebar &amp; PWA shell.</strong> Houses account identity, worker badge, Admin, and theme in the <code>ProjectSidebar</code> footer, with <code>MobileBottomNav</code>, swipe-to-dismiss drawer, offline banner, and <code>sw.js</code> (<code>agent-pm-shell-v4</code>).
                   </li>
                   <li>
                     <strong>@ui-sdk/solid + Tailwind v4 controls.</strong> Uses <code>@ui-sdk/solid/segmented-control</code> for themes &amp; Board/List mode plus <code>@ui-sdk/solid/meter</code> for turn and USD gauges.
@@ -2652,7 +2652,7 @@ projectz-reviewer --project CORE --focus security --advisory</pre>
         </section>
 
         <!-- SLIDE 15: VERIFICATION, SECURITY & QUICKSTART -->
-        <section class="slide" data-slide="15" data-tag="Verification" data-title="Verification, security, and quickstart" data-desc="489 passing tests across workerd, Node, and Solid 2 jsdom, npm run check gate, Access cookie CSRF guard, PWA shell, and local setup commands." aria-label="Slide 15 of 16">
+        <section class="slide" data-slide="15" data-tag="Verification" data-title="Verification, security, and quickstart" data-desc="563 passing tests across workerd, Node, and Solid 2 jsdom, npm run check gate, Access cookie CSRF guard, PWA shell, and local setup commands." aria-label="Slide 15 of 16">
           <header class="slide-head">
             <div class="slide-head-left">
               <div class="eyebrow-row">
@@ -2669,7 +2669,7 @@ projectz-reviewer --project CORE --focus security --advisory</pre>
                 <h3>Verification receipts</h3>
                 <ul class="receipt-list">
                   <li>
-                    <strong>489/489 passing tests.</strong> Runs <code>214/214</code> workerd Vitest tests (21 suites), <code>164/164</code> Node worker-client tests (9 suites), and <code>111/111</code> Solid 2 jsdom component tests (5 suites, <code>vitest.web.config.ts</code>).
+                    <strong>563/563 passing tests.</strong> Runs <code>228/228</code> workerd Vitest tests (22 suites), <code>178/178</code> Node worker-client tests (9 suites), and <code>157/157</code> Solid 2 jsdom component tests (9 suites, <code>vitest.web.config.ts</code>).
                   </li>
                   <li>
                     <strong>Multi-agent soak test.</strong> Races concurrent builder, reviewer, and human actors across a multi-item DAG with zero split-brain leases and exact D1 and DO parity.
@@ -2678,7 +2678,7 @@ projectz-reviewer --project CORE --focus security --advisory</pre>
                     <strong>Full npm run check gate.</strong> Executes <code>lint</code> (<code>biome lint .</code>), <code>typecheck</code> (TS <code>7.1.2</code>), <code>test</code>, <code>test:worker</code>, <code>test:web</code>, <code>build:worker</code>, and <code>dry-run</code>.
                   </li>
                   <li>
-                    <strong>PWA &amp; mobile UX (v0.1.0).</strong> Installable manifest with shortcuts, <code>agent-pm-shell-v2</code> offline 503 fallback, collapsible sidebar, bottom-sheet dialogs, DAG Fit/100% zoom, and <code>RESUME_SYNC</code> reconnect.
+                    <strong>PWA &amp; mobile UX (v0.1.0).</strong> Installable manifest with shortcuts, <code>agent-pm-shell-v4</code> offline 503 fallback, collapsible sidebar, bottom-sheet dialogs, DAG Fit/100% zoom, and <code>RESUME_SYNC</code> reconnect.
                   </li>
                 </ul>
               </section>
