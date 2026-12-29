@@ -127,6 +127,7 @@ async function parseJsonBody<T>(request: Request, schema: z.ZodType<T>): Promise
   try {
     raw = await request.json();
   } catch {
+    // Intentionally not logged: malformed client JSON is returned as 400 BAD_REQUEST.
     throw new DomainError("BAD_REQUEST", "Request body must be valid JSON");
   }
   return schema.parse(raw);
@@ -144,6 +145,7 @@ async function parseOptionalJsonBody<T>(
   try {
     raw = JSON.parse(text);
   } catch {
+    // Intentionally not logged: malformed client JSON is returned as 400 BAD_REQUEST.
     throw new DomainError("BAD_REQUEST", "Request body must be valid JSON");
   }
   return schema.parse(raw);

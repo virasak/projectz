@@ -1971,12 +1971,21 @@ describe("ProjectCoordinatorDO", () => {
 
       try {
         await expect(instance.alarm()).resolves.toBeUndefined();
-        expect(consoleErrorSpy).toHaveBeenCalledWith(
-          "retention_sweep_d1_error",
-          expect.objectContaining({
-            projectId: project.id,
+        expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
+        const loggedRaw = consoleErrorSpy.mock.calls[0]?.[0];
+        expect(typeof loggedRaw).toBe("string");
+        const logged = z
+          .object({
+            level: z.literal("error"),
+            event: z.literal("retention_sweep_d1_error"),
+            projectId: z.literal(project.id),
+            error: z.object({
+              name: z.string(),
+              message: z.string(),
+            }),
           })
-        );
+          .parse(JSON.parse(String(loggedRaw)));
+        expect(logged.error.message).toContain("simulated D1 outage during retention sweep");
         const updatedSweepAt = await state.storage.get<number>("last_retention_sweep_at");
         expect(updatedSweepAt).toBeGreaterThan(prevSweepAt);
         expect(setAlarmSpy).toHaveBeenCalled();
@@ -2220,5 +2229,392 @@ describe("ProjectCoordinatorDO", () => {
         prepareSpy.mockRestore();
       }
     });
+  });
+
+  it("logs structured warnings for corrupt persisted JSON decoders without leaking raw payloads", async () => {
+    const project = await seedProject({ key: "BADJSON" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Corrupt external wait test",
+      specMarkdown: "Check warning emission",
+      acceptanceCriteria: ["Emits structured logs"],
+      createdBy: "dev-human",
+    });
+
+    const parseWarnEvents = (calls: unknown[][]) =>
+      calls
+        .filter((args) => args.length === 1 && typeof args[0] === "string" && args[0].startsWith("{"))
+        .map((args) =>
+          z
+            .object({
+              level: z.literal("warn"),
+              event: z.string(),
+              timestamp: z.string(),
+            })
+            .passthrough()
+            .parse(JSON.parse(String(args[0])))
+        );
+
+    const jobsSecret = "RAW_JOBS_SECRET_MARKER";
+    const detailsSecret = "RAW_DETAILS_SECRET_MARKER";
+    const waitSecret = "RAW_WAIT_SECRET_MARKER";
+    const replaySecret = "RAW_REPLAY_SECRET_MARKER";
+    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+
+    let logCorruptId = 0;
+    let logInvalidId = 0;
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO worker_clients (
+          client_id, project_id, actor_id, actor_display_name, client_name, hostname,
+          lane, runtime, max_concurrency, status, active_jobs_json, completed_count,
+          failed_count, version, connected_at, last_heartbeat_at, last_heartbeat_ms, disconnected_at
+        ) VALUES (?, ?, 'actor-1', 'Actor 1', 'Worker 1', 'host-1', NULL, 'agy', 1, 'disconnected', ?, 0, 0, NULL, ?, ?, ?, ?)`,
+        "w-corrupt-json",
+        project.id,
+        `{${jobsSecret}`,
+        nowIso,
+        nowIso,
+        nowMs,
+        nowIso
+      );
+      state.storage.sql.exec(
+        `INSERT INTO worker_clients (
+          client_id, project_id, actor_id, actor_display_name, client_name, hostname,
+          lane, runtime, max_concurrency, status, active_jobs_json, completed_count,
+          failed_count, version, connected_at, last_heartbeat_at, last_heartbeat_ms, disconnected_at
+        ) VALUES (?, ?, 'actor-1', 'Actor 1', 'Worker 2', 'host-2', NULL, 'agy', 1, 'disconnected', ?, 0, 0, NULL, ?, ?, ?, ?)`,
+        "w-invalid-schema",
+        project.id,
+        JSON.stringify({ bad: jobsSecret }),
+        nowIso,
+        nowIso,
+        nowMs,
+        nowIso
+      );
+
+      state.storage.sql.exec(
+        `INSERT INTO worker_logs (
+          project_id, client_id, client_name, actor_id, kind, level, stream, event,
+          message, work_item_id, item_key, run_id, details_json, timestamp
+        ) VALUES (?, 'w-corrupt-json', 'Worker 1', 'actor-1', 'log', 'info', 'daemon', 'test', 'bad json', NULL, NULL, NULL, ?, ?)`,
+        project.id,
+        `{${detailsSecret}`,
+        nowIso
+      );
+      logCorruptId = Number(
+        (state.storage.sql.exec("SELECT last_insert_rowid() AS id").one() as { id: number }).id
+      );
+
+      state.storage.sql.exec(
+        `INSERT INTO worker_logs (
+          project_id, client_id, client_name, actor_id, kind, level, stream, event,
+          message, work_item_id, item_key, run_id, details_json, timestamp
+        ) VALUES (?, 'w-invalid-schema', 'Worker 2', 'actor-1', 'log', 'info', 'daemon', 'test', 'bad schema', NULL, NULL, NULL, ?, ?)`,
+        project.id,
+        JSON.stringify([detailsSecret]),
+        nowIso
+      );
+      logInvalidId = Number(
+        (state.storage.sql.exec("SELECT last_insert_rowid() AS id").one() as { id: number }).id
+      );
+    });
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const workers = await stub.listWorkerClients({
+        projectId: project.id,
+        includeDisconnected: true,
+      });
+      const corruptWorker = workers.workers.find((w) => w.clientId === "w-corrupt-json");
+      const invalidWorker = workers.workers.find((w) => w.clientId === "w-invalid-schema");
+      expect(corruptWorker?.activeJobs).toEqual([]);
+      expect(invalidWorker?.activeJobs).toEqual([]);
+
+      await runInDurableObject(stub, async (instance) => {
+        const logs = await instance.listWorkerLogs({ projectId: project.id });
+        expect(logs.entries.find((e) => e.id === logCorruptId)?.details).toBeNull();
+        expect(logs.entries.find((e) => e.id === logInvalidId)?.details).toBeNull();
+      });
+
+      await runInDurableObject(stub, async (instance, state) => {
+        state.storage.sql.exec(
+          "UPDATE work_item_state SET external_wait_json = ? WHERE work_item_id = ?",
+          `{${waitSecret}`,
+          item.id
+        );
+        await instance.updateWorkItem({
+          workItemId: item.id,
+          actorId: "dev-human",
+          actorRole: "human",
+          status: "backlog",
+        });
+
+        state.storage.sql.exec(
+          "UPDATE work_item_state SET external_wait_json = ? WHERE work_item_id = ?",
+          JSON.stringify({ invalid: waitSecret }),
+          item.id
+        );
+        await instance.updateWorkItem({
+          workItemId: item.id,
+          actorId: "dev-human",
+          actorRole: "human",
+          status: "specifying",
+        });
+      });
+
+      await env.DB.batch([
+        env.DB.prepare(
+          `INSERT INTO project_events (
+            project_id, seq, lane, source, work_item_id, event_type, event_line, payload_json, created_at
+          ) VALUES (?, 9001, NULL, 'system', NULL, 'note', 'bad-json', ?, ?)`
+        ).bind(project.id, `{${replaySecret}`, nowIso),
+        env.DB.prepare(
+          `INSERT INTO project_events (
+            project_id, seq, lane, source, work_item_id, event_type, event_line, payload_json, created_at
+          ) VALUES (?, 9002, NULL, 'system', NULL, 'note', 'bad-shape', ?, ?)`
+        ).bind(project.id, JSON.stringify([replaySecret]), nowIso),
+      ]);
+
+      const wsRes = await stub.fetch(
+        new Request(`https://example.com/ws/projects/${project.id}?afterSeq=9000`, {
+          headers: { Upgrade: "websocket", Connection: "Upgrade" },
+        })
+      );
+      expect(wsRes.status).toBe(101);
+      wsRes.webSocket?.accept();
+      wsRes.webSocket?.close();
+
+      const allRaw = warnSpy.mock.calls.map((c) => String(c[0])).join("\n");
+      expect(allRaw).not.toContain(jobsSecret);
+      expect(allRaw).not.toContain(detailsSecret);
+      expect(allRaw).not.toContain(waitSecret);
+      expect(allRaw).not.toContain(replaySecret);
+
+      const events = parseWarnEvents(warnSpy.mock.calls);
+
+      expect(events).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            event: "worker_active_jobs_parse_failed",
+            clientId: "w-corrupt-json",
+          }),
+          expect.objectContaining({
+            event: "worker_active_jobs_invalid_schema",
+            clientId: "w-invalid-schema",
+            issueCount: expect.any(Number),
+          }),
+          expect.objectContaining({
+            event: "worker_log_details_parse_failed",
+            logId: logCorruptId,
+          }),
+          expect.objectContaining({
+            event: "worker_log_details_invalid_schema",
+            logId: logInvalidId,
+            issueCount: expect.any(Number),
+          }),
+          expect.objectContaining({
+            event: "external_wait_parse_failed",
+            workItemId: item.id,
+          }),
+          expect.objectContaining({
+            event: "external_wait_invalid_schema",
+            workItemId: item.id,
+            issueCount: expect.any(Number),
+          }),
+          expect.objectContaining({
+            event: "ws_replay_payload_parse_failed",
+            seq: 9001,
+          }),
+          expect.objectContaining({
+            event: "ws_replay_payload_invalid_shape",
+            seq: 9002,
+          }),
+        ])
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("logs structured warnings for D1 hydrate, sync outbox queueing, outbox flush failure, and post-sync read failure", async () => {
+    const project = await seedProject({ key: "D1WARN" });
+    const human = await seedActor({
+      id: "d1warn-human",
+      displayName: "D1Warn Human",
+      role: "human",
+      scopes: ["tasks:read", "approvals:decide"],
+    });
+    const builder = await seedActor({
+      id: "d1warn-builder",
+      displayName: "D1Warn Builder",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "approvals:request"],
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "D1 warning coverage",
+      specMarkdown: "Verify D1 fallback warnings",
+      acceptanceCriteria: ["Logs structured JSON warnings"],
+      createdBy: human.actor.id,
+    });
+    const lease = await stub.claimTask({
+      workItemId: item.id,
+      actorId: builder.actor.id,
+    });
+    const gateRes = await stub.requestHumanApproval({
+      workItemId: item.id,
+      actorId: builder.actor.id,
+      fencingToken: lease.fencingToken,
+      gateType: "production_action",
+      reason: "Test hydrate warning",
+    });
+
+    const parseWarnEvents = (calls: unknown[][]) =>
+      calls
+        .filter((args) => args.length === 1 && typeof args[0] === "string" && args[0].startsWith("{"))
+        .map((args) =>
+          z
+            .object({
+              level: z.literal("warn"),
+              event: z.string(),
+              timestamp: z.string(),
+            })
+            .passthrough()
+            .parse(JSON.parse(String(args[0])))
+        );
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      await runInDurableObject(stub, async (instance, state) => {
+        const holder = instance as unknown as { env: Env };
+        const origBatch = holder.env.DB.batch.bind(holder.env.DB);
+        const origPrepare = holder.env.DB.prepare.bind(holder.env.DB);
+        let failWrites = false;
+        let failWorkItemsRead = false;
+        let failApprovalHydrate = true;
+
+        holder.env.DB.batch = (async (statements: D1PreparedStatement[]) => {
+          if (failWrites) {
+            throw new Error("simulated batch failure");
+          }
+          return origBatch(statements);
+        }) as Env["DB"]["batch"];
+
+        holder.env.DB.prepare = ((query: string) => {
+          const stmt = origPrepare(query);
+          const origBind = stmt.bind.bind(stmt);
+          stmt.bind = (...values: unknown[]) => {
+            const bound = origBind(...values);
+            if (failWrites) {
+              bound.run = async () => {
+                throw new Error("simulated batch failure");
+              };
+            }
+            if (failApprovalHydrate && query.includes("SELECT * FROM approval_gates WHERE work_item_id = ?")) {
+              bound.all = async () => {
+                throw new Error("simulated approval hydrate failure");
+              };
+            }
+            if (failWorkItemsRead && query.includes("SELECT * FROM work_items WHERE id = ?")) {
+              bound.first = async () => {
+                throw new Error("simulated post-sync read failure");
+              };
+            }
+            return bound;
+          };
+          return stmt;
+        }) as Env["DB"]["prepare"];
+
+        try {
+          await instance.decideApprovalGate({
+            gateId: gateRes.gate.id,
+            actorId: human.actor.id,
+            actorRole: "human",
+            decision: "approved",
+            decisionNote: "Approved despite hydrate outage",
+          });
+
+          failApprovalHydrate = false;
+          failWrites = true;
+          failWorkItemsRead = true;
+
+          await instance.updateWorkItem({
+            workItemId: item.id,
+            actorId: human.actor.id,
+            actorRole: "human",
+            priority: 1,
+          });
+
+          state.storage.sql.exec(
+            "UPDATE d1_sync_outbox SET next_retry_at_ms = ? WHERE work_item_id = ?",
+            Date.now() - 1000,
+            item.id
+          );
+          await instance.alarm();
+        } finally {
+          holder.env.DB.batch = origBatch;
+          holder.env.DB.prepare = origPrepare;
+        }
+      });
+
+      const events = parseWarnEvents(warnSpy.mock.calls);
+
+      const hydrateEvent = z
+        .object({
+          level: z.literal("warn"),
+          event: z.literal("approval_gates_d1_hydrate_failed"),
+          workItemId: z.literal(item.id),
+          error: z.object({ name: z.string(), message: z.string() }),
+        })
+        .parse(events.find((e) => e.event === "approval_gates_d1_hydrate_failed"));
+      expect(hydrateEvent.error.message).toContain("simulated approval hydrate failure");
+
+      const queuedEvent = z
+        .object({
+          level: z.literal("warn"),
+          event: z.literal("d1_sync_queued_outbox"),
+          workItemId: z.literal(item.id),
+          statementCount: z.number().int().positive(),
+          error: z.object({ name: z.string(), message: z.string() }),
+        })
+        .parse(events.find((e) => e.event === "d1_sync_queued_outbox"));
+      expect(queuedEvent.error.message).toContain("simulated batch failure");
+
+      const readFailedEvent = z
+        .object({
+          level: z.literal("warn"),
+          event: z.literal("work_item_post_sync_read_failed"),
+          workItemId: z.literal(item.id),
+          synced: z.literal(false),
+          error: z.object({ name: z.string(), message: z.string() }),
+        })
+        .parse(events.find((e) => e.event === "work_item_post_sync_read_failed"));
+      expect(readFailedEvent.error.message).toContain("simulated post-sync read failure");
+
+      const flushFailedEvent = z
+        .object({
+          level: z.literal("warn"),
+          event: z.literal("d1_outbox_flush_failed"),
+          outboxId: z.number().int().positive(),
+          workItemId: z.literal(item.id),
+          attempts: z.number().int().min(2),
+          nextRetryAtMs: z.number().int().positive(),
+          error: z.object({ name: z.string(), message: z.string() }),
+        })
+        .parse(events.find((e) => e.event === "d1_outbox_flush_failed"));
+      expect(flushFailedEvent.error.message).toContain("simulated batch failure");
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

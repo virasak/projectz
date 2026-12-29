@@ -53,7 +53,7 @@ import {
 } from "../domain/schemas";
 import type { AuthenticatedActor, RequiredScope, WorkItemRecord } from "../domain/types";
 import { DomainError, parseDomainError } from "../lib/errors";
-import { logError } from "../lib/logger";
+import { logError, logWarn } from "../lib/logger";
 import { buildWorkItemPermalink } from "../lib/urls";
 import {
   ackRoleMessage,
@@ -826,8 +826,8 @@ function buildAllowedOriginHostnames(
       if ((parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.hostname) {
         hostnames.add(parsed.hostname);
       }
-    } catch {
-      // Ignore malformed APP_BASE_URL
+    } catch (error) {
+      logWarn("mcp_invalid_app_base_url", { error });
     }
   }
   return [...hostnames];

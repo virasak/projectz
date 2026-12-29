@@ -1019,10 +1019,27 @@ describe("Remote MCP server (/mcp)", () => {
       (await postMcp("https://example.com/mcp", "null", "https://app.projectz.test")).status
     ).toBe(403);
 
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     for (const badBaseUrl of ["not-a-url", "javascript://evil.example.com", "ftp://files.example.com"]) {
+      warnSpy.mockClear();
       expect(
         (await postMcp("https://example.com/mcp", "https://example.com", badBaseUrl)).status
       ).toBe(200);
+      if (badBaseUrl === "not-a-url") {
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        const loggedRaw = String(warnSpy.mock.calls[0]?.[0]);
+        expect(loggedRaw).not.toContain(badBaseUrl);
+        const logged = z
+          .object({
+            level: z.literal("warn"),
+            event: z.literal("mcp_invalid_app_base_url"),
+            error: z.object({ name: z.string(), message: z.string() }),
+          })
+          .parse(JSON.parse(loggedRaw));
+        expect(logged.event).toBe("mcp_invalid_app_base_url");
+      } else {
+        expect(warnSpy).not.toHaveBeenCalled();
+      }
       expect(
         (await postMcp("https://example.com/mcp", "https://evil.example.com", badBaseUrl)).status
       ).toBe(403);

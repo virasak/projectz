@@ -93,6 +93,7 @@ import {
 import { generateUlid } from "../domain/ulid";
 import { DomainError } from "../lib/errors";
 import { parseJsonWithSchema } from "../lib/json";
+import { logError, logWarn } from "../lib/logger";
 import { dispatchOptionalWebhook } from "../services/alerts";
 import {
   putImmutableJsonArtifact,
@@ -332,30 +333,55 @@ function parseWsAttachment(ws: WebSocket): WsAttachment | null {
   try {
     const raw: unknown = ws.deserializeAttachment();
     const parsed = WsAttachmentSchema.safeParse(raw);
-    return parsed.success ? parsed.data : null;
-  } catch {
+    if (!parsed.success) {
+      if (raw !== null && raw !== undefined) {
+        logWarn("ws_attachment_invalid_schema", {
+          issueCount: parsed.error.issues.length,
+        });
+      }
+      return null;
+    }
+    return parsed.data;
+  } catch (error) {
+    logWarn("ws_attachment_parse_failed", { error });
     return null;
   }
 }
 
-function parseWorkerActiveJobs(rawJson: string): WorkerActiveJob[] {
+function parseWorkerActiveJobs(rawJson: string, clientId: string): WorkerActiveJob[] {
   try {
     const decoded: unknown = JSON.parse(rawJson);
     const parsed = WorkerActiveJobsArraySchema.safeParse(decoded);
-    return parsed.success ? parsed.data : [];
-  } catch {
+    if (!parsed.success) {
+      logWarn("worker_active_jobs_invalid_schema", {
+        clientId,
+        issueCount: parsed.error.issues.length,
+      });
+      return [];
+    }
+    return parsed.data;
+  } catch (error) {
+    logWarn("worker_active_jobs_parse_failed", { clientId, error });
     return [];
   }
 }
 
-function parseDetailsJson(rawJson: string | null): Record<string, unknown> | null {
+function parseDetailsJson(rawJson: string | null, logId: number): Record<string, unknown> | null {
   if (!rawJson) {
     return null;
   }
   try {
     const parsed = DetailsRecordSchema.safeParse(JSON.parse(rawJson));
-    return parsed.success ? parsed.data : null;
-  } catch {
+    if (!parsed.success) {
+      logWarn("worker_log_details_invalid_schema", {
+        logId,
+        issueCount: parsed.error.issues.length,
+      });
+      return null;
+    }
+    return parsed.data;
+  } catch (error) {
+    logWarn("worker_log_details_parse_failed", { logId, error });
     return null;
   }
 }
@@ -370,7 +396,8 @@ function serializeDetailsJson(details: Record<string, unknown> | null | undefine
   let raw: string;
   try {
     raw = JSON.stringify(details);
-  } catch {
+  } catch (error) {
+    logWarn("worker_log_details_serialize_failed", { error });
     const fallback = { unserializable: true };
     return { details: fallback, detailsJson: JSON.stringify(fallback) };
   }
@@ -709,14 +736,25 @@ function parseGlobs(globsJson: string): string[] {
   );
 }
 
-function parseExternalWait(rawJson: string | null | undefined): ExternalWaitInfo | null {
+function parseExternalWait(
+  rawJson: string | null | undefined,
+  workItemId: string
+): ExternalWaitInfo | null {
   if (!rawJson) {
     return null;
   }
   try {
     const parsed = ExternalWaitInfoSchema.safeParse(JSON.parse(rawJson));
-    return parsed.success ? parsed.data : null;
-  } catch {
+    if (!parsed.success) {
+      logWarn("external_wait_invalid_schema", {
+        workItemId,
+        issueCount: parsed.error.issues.length,
+      });
+      return null;
+    }
+    return parsed.data;
+  } catch (error) {
+    logWarn("external_wait_parse_failed", { workItemId, error });
     return null;
   }
 }
@@ -1095,6 +1133,11 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         const results = await this.executeD1OutboxStatements(statements);
         return { synced: true, outboxId: null, results };
       } catch (error) {
+        logWarn("d1_sync_queued_outbox", {
+          workItemId,
+          statementCount: statements.length,
+          error,
+        });
         const nowMs = Date.now();
         this.ctx.storage.sql.exec(
           `INSERT INTO d1_sync_outbox (
@@ -1151,6 +1194,13 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         } catch (error) {
           const nextAttempts = row.attempts + 1;
           const nextRetryAtMs = Date.now() + computeD1OutboxBackoffMs(nextAttempts);
+          logWarn("d1_outbox_flush_failed", {
+            outboxId: row.id,
+            workItemId: row.work_item_id,
+            attempts: nextAttempts,
+            nextRetryAtMs,
+            error,
+          });
           this.ctx.storage.sql.exec(
             `UPDATE d1_sync_outbox
              SET attempts = ?, next_retry_at_ms = ?, last_error = ?
@@ -1187,7 +1237,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     actor: WorkItemActor;
     emitted: WorkItemEmittedEvent[];
   } {
-    const externalWait = parseExternalWait(row.external_wait_json);
+    const externalWait = parseExternalWait(row.external_wait_json, row.work_item_id);
     const snapshot =
       row.snapshot_json && row.snapshot_json.length > 0
         ? reconcilePersistedSnapshot(row.snapshot_json, {
@@ -1383,7 +1433,11 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
             decidedAt: parsed.decided_at,
           });
         }
-      } catch {
+      } catch (error) {
+        logWarn("approval_gates_d1_hydrate_failed", {
+          workItemId: parsedLocal.work_item_id,
+          error,
+        });
         return;
       }
       return;
@@ -1679,9 +1733,9 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         .bind(enrollmentCutoffIso)
         .run();
     } catch (error) {
-      console.error("retention_sweep_d1_error", {
+      logError("retention_sweep_d1_error", {
         projectId,
-        error: error instanceof Error ? error.message : String(error),
+        error,
       });
     }
 
@@ -2471,6 +2525,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       try {
         decodedProjectId = decodeURIComponent(pathMatch[1]);
       } catch {
+        // Intentionally not logged: malformed percent-encoded project ID is returned as 400.
         return new Response("Invalid project ID encoding", { status: 400 });
       }
     }
@@ -2534,8 +2589,11 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         const raw = JSON.parse(row.payload_json);
         if (raw && typeof raw === "object" && !Array.isArray(raw)) {
           parsedPayload = raw as Record<string, unknown>;
+        } else {
+          logWarn("ws_replay_payload_invalid_shape", { seq: row.seq });
         }
-      } catch {
+      } catch (error) {
+        logWarn("ws_replay_payload_parse_failed", { seq: row.seq, error });
         parsedPayload = {};
       }
       server.send(
@@ -2767,6 +2825,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     try {
       decoded = JSON.parse(message);
     } catch {
+      // Intentionally not logged: malformed client frame is rejected with BAD_REQUEST.
       this.sendWorkerError(ws, "BAD_REQUEST", "Invalid JSON message");
       return;
     }
@@ -2907,7 +2966,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       }
 
       const existing = DoWorkerClientRowSchema.parse(first);
-      const existingJobs = parseWorkerActiveJobs(existing.active_jobs_json);
+      const existingJobs = parseWorkerActiveJobs(existing.active_jobs_json, existing.client_id);
       const existingJobsJson = JSON.stringify(existingJobs);
       const fallbackStatus = existing.status === "disconnected" ? "idle" : existing.status;
       const nextStatus = payload.status ?? fallbackStatus;
@@ -3143,7 +3202,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         isAdvisory: row.is_advisory !== 0,
         status: row.status,
         connected: isConnected,
-        activeJobs: parseWorkerActiveJobs(row.active_jobs_json),
+        activeJobs: parseWorkerActiveJobs(row.active_jobs_json, row.client_id),
         completedCount: row.completed_count,
         failedCount: row.failed_count,
         version: row.version,
@@ -3388,7 +3447,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         workItemId: row.work_item_id,
         itemKey: row.item_key,
         runId: row.run_id,
-        details: parseDetailsJson(row.details_json),
+        details: parseDetailsJson(row.details_json, row.id),
         timestamp: row.timestamp,
       };
     });
@@ -4257,7 +4316,12 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           .bind(input.workItemId)
           .first()
       );
-    } catch {
+    } catch (error) {
+      logWarn("work_item_post_sync_read_failed", {
+        workItemId: input.workItemId,
+        synced: syncRes.synced,
+        error,
+      });
       d1ReadFailed = true;
       updatedRaw = null;
     }
@@ -4311,7 +4375,10 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           labels: input.labels ?? [],
           lane: txResult.nextLane,
           isBrief: txResult.nextIsBrief === 1,
-          externalWait: parseExternalWait(txResult.doRow.external_wait_json),
+          externalWait: parseExternalWait(
+            txResult.doRow.external_wait_json,
+            txResult.doRow.work_item_id
+          ),
           budget: parseBudget(txResult.doRow.budget_json),
           attemptsUsed: txResult.doRow.attempts_used,
           fixRoundsUsed: txResult.doRow.fix_rounds_used,
