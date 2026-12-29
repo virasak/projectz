@@ -6,17 +6,21 @@
   "baseBranch": "main",
   "serverPrefix": "projectz",
   "roles": ["triage", "builder", "reviewer"],
+  "runtime": "agy",
   "worker": {
+    "model": "gemini-helium-high",
     "skill": "projectz-worker",
     "mcpServer": "projectz-builder"
   },
   "reviewer": {
+    "model": "gemini-4-neon-high",
     "skill": "projectz-review-gate",
     "mcpServer": "projectz-reviewer",
     "reviewFocus": "code",
     "isAdvisory": false
   },
   "pm": {
+    "model": "gemini-4-neon-high",
     "skill": "projectz-pm",
     "mcpServer": "projectz-triage"
   }

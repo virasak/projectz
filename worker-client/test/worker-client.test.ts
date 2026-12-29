@@ -1,10 +1,10 @@
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
   WORKER_LOG_MAX_BATCH_SIZE,
@@ -168,6 +168,12 @@ function makeReviewTicket(overrides: Partial<WorkerReviewTicket> = {}): WorkerRe
   };
 }
 
+const isolatedTestCwd = mkdtempSync(path.join(os.tmpdir(), "projectz-worker-test-cwd-"));
+mkdirSync(path.join(isolatedTestCwd, ".git"));
+afterAll(() => {
+  rmSync(isolatedTestCwd, { recursive: true, force: true });
+});
+
 function makeConfigWithArgs(
   extraArgs: string[],
   overrides: Partial<WorkerClientConfig> = {}
@@ -190,7 +196,8 @@ function makeConfigWithArgs(
       "0",
       ...extraArgs,
     ],
-    {}
+    {},
+    { cwd: isolatedTestCwd }
   );
   if (parsed.help) {
     throw new Error("Unexpected help result");
