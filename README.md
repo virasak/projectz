@@ -16,7 +16,7 @@ Docs site (GitHub Pages): https://virasak.github.io/projectz/ with a landing pag
 | Artifact store | Cloudflare R2 (`ARTIFACTS_BUCKET`) | `src/services/artifacts.ts` | Stores immutable `VerificationPacket` and execution log blobs under `artifacts/<workItemId>/<prefix>-<ulid>.json` and streams reads through `GET /api/v1/artifacts/*` |
 | Async webhook pipeline | Queues (`VCS_EVENTS_QUEUE`) + Workflows (`PrReconciliationWorkflow`) | `src/vcs/webhook.ts`, `src/vcs/providers/` (`github`, `gitlab`, `gitea`), `src/workflows/PrReconciliationWorkflow.ts`, `src/workflows/reconcile.ts` | Verifies per-project webhook signatures, deduplicates `(project_id, provider, delivery_id)`, and reconciles PR/MR, review, and CI check events |
 | Human-on-the-loop UI | Solid 2 + Vite SPA | `web/src/` | Collapsible left sidebar with footer controls, mobile bottom nav & installable PWA (`web/public/manifest.webmanifest`, `sw.js`), Execution Board (7 Kanban columns & List view, status/lane filters, state-machine-driven drag-and-drop), UI Project Creation (`+ New Project`), Dependency DAG view, Approval Inbox, Telemetry & Budget dashboard (with Connected Workers & live Worker Logs), Project Settings (VCS & repositories), Full-Detail Ticket Page (`/tickets/:idOrKey`), Global Admin Role Token Management (`/admin`), and RFC 8628 device approval (`/device`) |
-| Builder & reviewer daemons | Node CLI (`worker-client/`) | `worker-client/src/`, `src/domain/worker-protocol.ts`, `src/domain/device-auth.ts` | Pairs via Ed25519 device authorization + QR approval (`setup`), connects over `/ws/projects/:projectId/worker`, streams logs and lifecycle events (`worker_logs`), claims task or review leases, prepares isolated worktrees, and spawns `agy`, `claude`, `codex`, or `custom` agents |
+| Builder & reviewer daemons | Node CLI (`worker-client/`) | `worker-client/src/`, `worker-client/src/machines/`, `worker-client/src/agents/`, `src/domain/worker-protocol.ts`, `src/domain/device-auth.ts` | Pairs via Ed25519 device authorization + QR approval (`setup`), drives daemon/job lifecycles with XState v6 state machines, connects over `/ws/projects/:projectId/worker`, streams logs and lifecycle events (`worker_logs`), claims task or review leases, prepares isolated worktrees, and spawns `agy`, `claude`, `codex`, or `custom` agents via the `CodingAgentAdapter` registry |
 
 ## Local development
 
@@ -482,7 +482,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 - [Onboarding a project](docs/onboarding-project.md) runbook for registering a repository (`github`, `gitlab`, `gitea`, or `forgejo`), provisioning agent tokens, and verifying Remote MCP on a live deployment.
 - [Glossary of terms](docs/glossary.md) for human operators and coding agents (13 states, fencing tokens, DAG rules, scopes, review leases, device auth, worker logs, and error codes).
 - [Interactive slide deck](docs/slides/index.html) walking through architecture, 24 MCP tools, worker/reviewer daemons, `/admin` role token management, `/device` approval, PWA mobile UX, and every Web UI view across 16 slides.
-- [Changelog](CHANGELOG.md) summarizing release milestones from `v0.0.1` through `v0.6.1`.
+- [Changelog](CHANGELOG.md) summarizing release milestones from `v0.0.1` through `v0.7.0`.
 
 ## Scripts and repository layout
 
@@ -513,7 +513,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── ci.yml
 │   └── release-cli.yml
 ├── AGENTS.md                   Project verification gate and architecture invariants
-├── CHANGELOG.md                Release history (`v0.0.1` through `v0.6.1`)
+├── CHANGELOG.md                Release history (`v0.0.1` through `v0.7.0`)
 ├── biome.json                  Biome formatter and lint configuration
 ├── docs/
 │   ├── getting-started.md     Local setup, MCP onboarding, and deployment guide
@@ -559,7 +559,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 ├── vitest.web.config.ts
 ├── vitest.worker.config.ts
 ├── web/                Solid 2 + Vite human oversight SPA (PWA manifest/sw, Tailwind CSS v4 + XState v6 + Lucide icons)
-├── worker-client/      Standalone Node CLI builder, reviewer, and PM daemons (`projectz-worker`, `projectz-reviewer`, `projectz-pm`, Ed25519 setup + QR)
+├── worker-client/      Standalone Node CLI builder, reviewer, and PM daemons (`projectz-worker`, `projectz-reviewer`, `projectz-pm`, XState v6 machines, `CodingAgentAdapter` registry, Ed25519 setup + QR)
 └── wrangler.jsonc
 ```
 

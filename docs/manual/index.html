@@ -192,7 +192,7 @@
             Operate deterministic work items, atomic leases, dependency graphs, multi-VCS webhooks, global role tokens, worker and reviewer daemons, R2 verification packets, and human trust-boundary gates from one control plane. Click any screenshot to zoom, toggle numbered pins, or switch between System, Light, and Dark themes.
           </p>
           <div class="hero-meta-row">
-            <span class="pill pill-accent">v0.6.1 · 100% Offline Ready</span>
+            <span class="pill pill-accent">v0.7.0 · 100% Offline Ready</span>
             <span class="pill pill-neutral">Solid 2 + Tailwind v4 + PWA</span>
             <span class="pill pill-neutral">6 Tabs + Ticket, Admin &amp; Device Pages</span>
             <span class="pill pill-neutral">13 XState v6 Lifecycle States</span>
@@ -1135,7 +1135,7 @@
                   <li data-callout="1"><div><strong>Quarantined header &amp; <code>Inspect Full Context</code>.</strong> Marks the halted card with danger styling and opens the full Work Item Inspector modal.</div></li>
                   <li data-callout="2"><div><strong>Breached budget meters.</strong> Reveals which cap (<code>Attempts</code>, <code>Fix Rounds</code>, <code>Agent Turns</code>, or <code>Spend USD</code>) locked the work item.</div></li>
                   <li data-callout="3"><div><strong><code>Checkpoint Runaway History</code>.</strong> Displays saved checkpoints with per-step turn and USD deltas so operators can diagnose retry loops.</div></li>
-                  <li data-callout="4"><div><strong><code>New Max Agent Turns</code> / <code>New Max Cost USD</code> + <code>Reset Quarantine Budget</code>.</strong> Raises limits, resets exhausted attempt or fix-round counters when needed, and returns the item to <code>ready</code>.</div></li>
+                  <li data-callout="4"><div><strong><code>New Max Attempts</code> / <code>New Max Fix Rounds</code> / <code>New Max Agent Turns</code> / <code>New Max Cost USD</code> + <code>Reset Quarantine Budget</code>.</strong> Shows breach-aware defaults across all four caps, validates partial overrides with Zod, lets operators leave fields blank to reset exhausted counters, and returns the item to <code>ready</code>.</div></li>
                 </ol>
               </figcaption>
             </figure>
@@ -1399,7 +1399,7 @@ projectz-worker --url https://projectz.virasak.com --project CORE --token &lt;BU
 projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;REVIEWER_TOKEN&gt; --focus code</code></pre>
 
             <p>
-              In the default <code>--claim-mode client</code>, the daemon pre-claims each ticket via <code>POST /api/v1/work-items/:id/claim</code>, injects <code>PROJECTZ_FENCING_TOKEN</code> into the child process, and renews the lease on a timer. With <code>--claim-mode agent</code>, the daemon omits <code>PROJECTZ_FENCING_TOKEN</code> and the spawned agent calls <code>claim_task</code> itself. Supported runtimes are <code>agy</code> (default), <code>claude</code>, <code>codex</code>, and <code>custom</code> (using <code>--custom-cmd</code> with placeholders <code>{prompt}</code>, <code>{workItemId}</code>, <code>{itemKey}</code>, <code>{projectId}</code>, <code>{projectKey}</code>, <code>{branch}</code>, <code>{repoDir}</code>, <code>{fencingToken}</code>, and <code>{model}</code>).
+              In the default <code>--claim-mode client</code>, the daemon pre-claims each ticket via <code>POST /api/v1/work-items/:id/claim</code>, injects <code>PROJECTZ_FENCING_TOKEN</code> into the child process, and renews the lease on a timer. With <code>--claim-mode agent</code>, the daemon omits <code>PROJECTZ_FENCING_TOKEN</code> and the spawned agent calls <code>claim_task</code> itself. Daemon and per-job lifecycles run on XState v6 state machines (<code>worker-client/src/machines/</code>), while supported runtimes plug in through the <code>CodingAgentAdapter</code> registry (<code>worker-client/src/agents/</code>): <code>agy</code> (default, with <code>stream-json</code> event envelope usage parsing), <code>claude</code>, <code>codex</code>, and <code>custom</code> (using <code>--custom-cmd</code> with placeholders <code>{prompt}</code>, <code>{workItemId}</code>, <code>{itemKey}</code>, <code>{projectId}</code>, <code>{projectKey}</code>, <code>{branch}</code>, <code>{repoDir}</code>, <code>{fencingToken}</code>, and <code>{model}</code>).
             </p>
 
             <div class="table-wrap">
