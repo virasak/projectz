@@ -5060,6 +5060,220 @@ describe("POSIX process-group isolation and SIGKILL shutdown escalation", () => 
     expect(IMPORTANT_WORKER_EVENTS.has("worker_stop_force_kill")).toBe(true);
     expect(IMPORTANT_WORKER_EVENTS.has("worker_stop_kill_timeout")).toBe(true);
   });
+
+  it("resolves stop() cleanly after --once completes", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const { logger } = createSilentLogger();
+
+    const runner = new WorkerClientRunner(makeConfig({ once: true, dryRun: true }), {
+      api: {
+        async resolveProject() {
+          return { id: "proj_1", key: "PROJ", name: "Project Z" };
+        },
+        async listReadyTasks() {
+          return [];
+        },
+        async claimTask() {
+          throw new Error("Should not claim in dry-run mode");
+        },
+        async renewLease() {
+          throw new Error("Should not renew in dry-run mode");
+        },
+      },
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      logger,
+    });
+
+    const runPromise = runner.start();
+    await flushMicrotasks();
+
+    const ws = sockets[0];
+    expect(ws).toBeDefined();
+    ws?.emitOpen();
+    ws?.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: "wrk-test-1",
+      actorId: "actor-1",
+      serverTime: "2026-12-25T17:00:00.000Z",
+      heartbeatIntervalMs: 60_000,
+      heartbeatTimeoutMs: 180_000,
+      role: "builder",
+      reviewFocus: null,
+      readyTickets: [makeTicket()],
+      reviewTickets: [],
+      backlogTickets: [],
+    });
+
+    const summary = await runPromise;
+    expect(summary).toEqual({ completedCount: 1, failedCount: 0 });
+    await expect(runner.stop("late_shutdown")).resolves.toBeUndefined();
+  });
+
+  it("resolves stop() cleanly after PM --dry-run completes", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const { logger } = createSilentLogger();
+
+    const runner = new WorkerClientRunner(makeConfigWithArgs(["--role", "pm", "--dry-run"]), {
+      api: {
+        async resolveProject() {
+          return { id: "proj_1", key: "PROJ", name: "Project Z" };
+        },
+        async listReadyTasks() {
+          return [];
+        },
+        async listBacklogTasks() {
+          return [
+            {
+              workItemId: "wi_pm_1",
+              itemKey: "PROJ-20",
+              title: "Refine backlog item",
+              type: "feature",
+              status: "backlog",
+              priority: 1,
+              lane: null,
+              targetRepoId: null,
+              labels: [],
+            },
+          ];
+        },
+        async claimTask() {
+          throw new Error("Should not claim in PM dry-run mode");
+        },
+        async renewLease() {
+          throw new Error("Should not renew in PM dry-run mode");
+        },
+      },
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      logger,
+    });
+
+    const summary = await runner.start();
+    expect(summary).toEqual({ completedCount: 1, failedCount: 0 });
+    expect(sockets).toHaveLength(0);
+    await expect(runner.stop("late_shutdown")).resolves.toBeUndefined();
+  });
+
+  it("resolves stop() and start() without opening a WebSocket when stop() arrives during resolveProject()", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const { logger } = createSilentLogger();
+    let resolveProject!: (project: { id: string; key: string; name: string }) => void;
+
+    const runner = new WorkerClientRunner(makeConfig(), {
+      api: {
+        resolveProject() {
+          return new Promise((resolve) => {
+            resolveProject = resolve;
+          });
+        },
+        async listReadyTasks() {
+          return [];
+        },
+        async claimTask() {
+          throw new Error("Should not claim");
+        },
+        async renewLease() {
+          throw new Error("Should not renew");
+        },
+      },
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      logger,
+    });
+
+    const runPromise = runner.start();
+    const stopPromise = runner.stop("sigint");
+    resolveProject({ id: "proj_1", key: "PROJ", name: "Project Z" });
+
+    const [summary] = await Promise.all([runPromise, stopPromise]);
+    expect(summary).toEqual({ completedCount: 0, failedCount: 0 });
+    expect(sockets).toHaveLength(0);
+  });
+
+  it("rejects start() and resolves stop() when resolveProject() rejects after stop()", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const { logger } = createSilentLogger();
+    let rejectProject!: (error: unknown) => void;
+
+    const runner = new WorkerClientRunner(makeConfig(), {
+      api: {
+        resolveProject() {
+          return new Promise((_resolve, reject) => {
+            rejectProject = reject;
+          });
+        },
+        async listReadyTasks() {
+          return [];
+        },
+        async claimTask() {
+          throw new Error("Should not claim");
+        },
+        async renewLease() {
+          throw new Error("Should not renew");
+        },
+      },
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      logger,
+    });
+
+    const runPromise = runner.start();
+    const stopPromise = runner.stop("sigterm");
+    rejectProject(new Error("project lookup failed"));
+
+    await expect(runPromise).rejects.toThrow("project lookup failed");
+    await expect(stopPromise).resolves.toBeUndefined();
+    expect(sockets).toHaveLength(0);
+  });
+
+  it("resolves stop() and start() cleanly when stop() is called before start()", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const { logger } = createSilentLogger();
+    let resolveCalled = false;
+
+    const runner = new WorkerClientRunner(makeConfig(), {
+      api: {
+        async resolveProject() {
+          resolveCalled = true;
+          return { id: "proj_1", key: "PROJ", name: "Project Z" };
+        },
+        async listReadyTasks() {
+          return [];
+        },
+        async claimTask() {
+          throw new Error("Should not claim");
+        },
+        async renewLease() {
+          throw new Error("Should not renew");
+        },
+      },
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      logger,
+    });
+
+    await expect(runner.stop("early_sigint")).resolves.toBeUndefined();
+    await expect(runner.start()).resolves.toEqual({ completedCount: 0, failedCount: 0 });
+    expect(resolveCalled).toBe(false);
+    expect(sockets).toHaveLength(0);
+  });
 });
 
 describe("console worker logger", () => {

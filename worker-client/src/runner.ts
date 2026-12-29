@@ -301,45 +301,17 @@ export class WorkerClientRunner {
       return this.runPromise;
     }
 
-    const project = await this.api.resolveProject(this.config.project);
-    this.logger.info("worker_project_resolved", {
-      clientId: this.config.clientId,
-      projectId: project.id,
-      projectKey: project.key,
-      role: this.config.role,
-      reviewFocus: this.config.role === "reviewer" ? this.config.reviewFocus : null,
-      isAdvisory: this.config.role === "reviewer" ? this.config.isAdvisory : false,
-      runtime: this.config.runtime,
-      model: this.config.model ?? null,
-      effort: this.config.effort ?? null,
-      agentBin: this.config.agentBin ?? null,
-      agentArgsCount: this.config.agentArgs.length,
-      skill: this.config.skill,
-      mcpServer: this.config.mcpServer,
-      claimMode: this.config.claimMode,
-      maxConcurrency: getEffectiveConcurrency(this.config),
-    });
-
-    const effortWarning = getEffortWarning(this.config.runtime, this.config.effort);
-    if (effortWarning !== null) {
-      this.logger.warn("worker_effort_ignored", {
-        clientId: this.config.clientId,
-        runtime: this.config.runtime,
-        effort: this.config.effort,
-        message: effortWarning,
-      });
-    }
-
     this.runPromise = new Promise<WorkerRunSummary>((resolve, reject) => {
       this.resolveRun = resolve;
       this.rejectRun = reject;
     });
 
-    if (this.runnerSnapshot.matches("idle")) {
-      this.dispatchRunnerEvent({ type: "START" });
+    if (this.runnerSnapshot.matches("stopped")) {
+      this.finishRun();
+      return this.runPromise;
     }
-    this.dispatchRunnerEvent({ type: "PROJECT_RESOLVED", project });
 
+    this.dispatchRunnerEvent({ type: "START" });
     return this.runPromise;
   }
 
@@ -389,10 +361,10 @@ export class WorkerClientRunner {
       const emitted = effect.event;
       switch (emitted.type) {
         case "RESOLVE_PROJECT":
+          void this.resolveProject();
+          break;
         case "FINISH_RUN":
-          if (emitted.type === "FINISH_RUN") {
-            this.finishRun();
-          }
+          this.finishRun();
           break;
         case "RUN_DRY_RUN_PM":
           void this.runDryRunPm(emitted.project);
@@ -466,6 +438,50 @@ export class WorkerClientRunner {
         }
       }
     }
+  }
+
+  private async resolveProject(): Promise<void> {
+    let project: ResolvedProject;
+    try {
+      project = await this.api.resolveProject(this.config.project);
+    } catch (error) {
+      const reject = this.rejectRun;
+      this.rejectRun = null;
+      this.resolveRun = null;
+      reject?.(error);
+      this.dispatchRunnerEvent({ type: "PROJECT_RESOLVE_FAILED" });
+      return;
+    }
+
+    this.logger.info("worker_project_resolved", {
+      clientId: this.config.clientId,
+      projectId: project.id,
+      projectKey: project.key,
+      role: this.config.role,
+      reviewFocus: this.config.role === "reviewer" ? this.config.reviewFocus : null,
+      isAdvisory: this.config.role === "reviewer" ? this.config.isAdvisory : false,
+      runtime: this.config.runtime,
+      model: this.config.model ?? null,
+      effort: this.config.effort ?? null,
+      agentBin: this.config.agentBin ?? null,
+      agentArgsCount: this.config.agentArgs.length,
+      skill: this.config.skill,
+      mcpServer: this.config.mcpServer,
+      claimMode: this.config.claimMode,
+      maxConcurrency: getEffectiveConcurrency(this.config),
+    });
+
+    const effortWarning = getEffortWarning(this.config.runtime, this.config.effort);
+    if (effortWarning !== null) {
+      this.logger.warn("worker_effort_ignored", {
+        clientId: this.config.clientId,
+        runtime: this.config.runtime,
+        effort: this.config.effort,
+        message: effortWarning,
+      });
+    }
+
+    this.dispatchRunnerEvent({ type: "PROJECT_RESOLVED", project });
   }
 
   private async runDryRunPm(project: ResolvedProject): Promise<void> {
@@ -1373,6 +1389,7 @@ export class WorkerClientRunner {
           state.handle?.terminate(emitted.signal);
           break;
         case "REPORT_USAGE":
+          // Handled pre-exit in waitForAgentExit() so worker_usage_reported precedes worker_*_agent_exited.
           break;
         case "LOG_AGENT_EXIT": {
           const exitFields: Record<string, unknown> = {

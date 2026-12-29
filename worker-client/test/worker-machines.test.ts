@@ -1078,6 +1078,44 @@ describe("workerRunnerMachine", () => {
     expect(emittedEvents<WorkerRunnerEmittedEvent>(stopEffects)).toEqual([
       { type: "FINISH_RUN" },
     ]);
+
+    const [stoppedAgain, stoppedAgainEffects] = transition(workerRunnerMachine, stopped, {
+      type: "STOP",
+      reason: "late_sigterm",
+    });
+    expect(stoppedAgain.value).toBe("stopped");
+    expect(emittedEvents<WorkerRunnerEmittedEvent>(stoppedAgainEffects)).toEqual([
+      { type: "FINISH_RUN" },
+    ]);
+  });
+
+  it("handles PROJECT_RESOLVE_FAILED with default and preserved stopReason", () => {
+    const [s0] = initialTransition(workerRunnerMachine, makeRunnerInput());
+    const [resolving] = transition(workerRunnerMachine, s0, { type: "START" });
+
+    const [failedDefault, defaultEffects] = transition(workerRunnerMachine, resolving, {
+      type: "PROJECT_RESOLVE_FAILED",
+    });
+    expect(failedDefault.value).toEqual({ draining: "finalizing" });
+    expect(failedDefault.context.stopRequested).toBe(true);
+    expect(failedDefault.context.stopReason).toBe("resolve_failed");
+    expect(emittedEvents<WorkerRunnerEmittedEvent>(defaultEffects)).toEqual([
+      { type: "FINALIZE_STOP", reason: "resolve_failed" },
+    ]);
+
+    const [stopPending] = transition(workerRunnerMachine, resolving, {
+      type: "STOP",
+      reason: "sigint",
+    });
+    const [failedAfterStop, afterStopEffects] = transition(workerRunnerMachine, stopPending, {
+      type: "PROJECT_RESOLVE_FAILED",
+    });
+    expect(failedAfterStop.value).toEqual({ draining: "finalizing" });
+    expect(failedAfterStop.context.stopRequested).toBe(true);
+    expect(failedAfterStop.context.stopReason).toBe("sigint");
+    expect(emittedEvents<WorkerRunnerEmittedEvent>(afterStopEffects)).toEqual([
+      { type: "FINALIZE_STOP", reason: "sigint" },
+    ]);
   });
 
   it("clears stop timer and finalizes early when the last active job exits during draining", () => {
