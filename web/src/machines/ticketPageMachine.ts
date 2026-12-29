@@ -13,6 +13,11 @@ import {
   type WorkItemDetail,
   type WorkItemRecord,
 } from "../api";
+import {
+  getDefaultQuarantineResetInputs,
+  type QuarantineResetValidationResult,
+  validateAndBuildBudgetOverride,
+} from "../lib/budgetReset";
 
 export interface TicketPacketEntry {
   key: string;
@@ -31,6 +36,8 @@ export interface TicketPageContext {
   packetEntry: TicketPacketEntry | null;
   error: string | null;
   decisionNote: string;
+  maxAttemptsInput: string;
+  maxFixRoundsInput: string;
   maxTurnsInput: string;
   maxCostInput: string;
 }
@@ -39,6 +46,8 @@ export type TicketPageEvent =
   | { type: "LOAD"; idOrKey: string }
   | { type: "REFRESH"; idOrKey: string }
   | { type: "SET_DECISION_NOTE"; value: string }
+  | { type: "SET_MAX_ATTEMPTS"; value: string }
+  | { type: "SET_MAX_FIX_ROUNDS"; value: string }
   | { type: "SET_MAX_TURNS"; value: string }
   | { type: "SET_MAX_COST"; value: string }
   | { type: "SAVE_CONTENT"; title: string; specMarkdown: string; acceptanceCriteria: string[] }
@@ -66,20 +75,16 @@ function getErrorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
-function buildResetBudgetOverride(
-  maxTurnsInput: string,
-  maxCostInput: string
-): Partial<WorkItemBudget> {
-  const parsedTurns = Number.parseInt(maxTurnsInput.trim(), 10);
-  const parsedCost = Number.parseFloat(maxCostInput.trim());
-  const budgetOverride: Partial<WorkItemBudget> = {};
-  if (Number.isInteger(parsedTurns) && parsedTurns > 0) {
-    budgetOverride.maxAgentTurns = parsedTurns;
+function validateResetInputs(context: TicketPageContext): QuarantineResetValidationResult | null {
+  if (context.detail === null) {
+    return null;
   }
-  if (Number.isFinite(parsedCost) && parsedCost > 0) {
-    budgetOverride.maxCostUsd = parsedCost;
-  }
-  return budgetOverride;
+  return validateAndBuildBudgetOverride(context.detail.workItem, {
+    maxAttempts: context.maxAttemptsInput,
+    maxFixRounds: context.maxFixRoundsInput,
+    maxAgentTurns: context.maxTurnsInput,
+    maxCostUsd: context.maxCostInput,
+  });
 }
 
 function isSameTicketTarget(context: TicketPageContext, idOrKey: string): boolean {
@@ -121,6 +126,8 @@ const ticketPageSetup = setup({
       LOAD: types<EventSchema<"LOAD">>(),
       REFRESH: types<EventSchema<"REFRESH">>(),
       SET_DECISION_NOTE: types<EventSchema<"SET_DECISION_NOTE">>(),
+      SET_MAX_ATTEMPTS: types<EventSchema<"SET_MAX_ATTEMPTS">>(),
+      SET_MAX_FIX_ROUNDS: types<EventSchema<"SET_MAX_FIX_ROUNDS">>(),
       SET_MAX_TURNS: types<EventSchema<"SET_MAX_TURNS">>(),
       SET_MAX_COST: types<EventSchema<"SET_MAX_COST">>(),
       SAVE_CONTENT: types<EventSchema<"SAVE_CONTENT">>(),
@@ -215,6 +222,8 @@ export const ticketPageMachine = ticketPageSetup.createMachine({
     packetEntry: null,
     error: null,
     decisionNote: "",
+    maxAttemptsInput: "",
+    maxFixRoundsInput: "",
     maxTurnsInput: "",
     maxCostInput: "",
   },
@@ -231,6 +240,12 @@ export const ticketPageMachine = ticketPageSetup.createMachine({
     },
     SET_DECISION_NOTE: ({ event }) => ({
       context: { decisionNote: event.value },
+    }),
+    SET_MAX_ATTEMPTS: ({ event }) => ({
+      context: { maxAttemptsInput: event.value },
+    }),
+    SET_MAX_FIX_ROUNDS: ({ event }) => ({
+      context: { maxFixRoundsInput: event.value },
     }),
     SET_MAX_TURNS: ({ event }) => ({
       context: { maxTurnsInput: event.value },
@@ -261,6 +276,7 @@ export const ticketPageMachine = ticketPageSetup.createMachine({
         }),
         onDone: ({ event }, enq) => {
           const loaded = event.output.detail;
+          const defaults = getDefaultQuarantineResetInputs(loaded.workItem);
           enq.emit({
             type: "LOADED",
             detail: loaded,
@@ -271,13 +287,10 @@ export const ticketPageMachine = ticketPageSetup.createMachine({
               detail: loaded,
               packetEntry: event.output.packetEntry,
               error: null,
-              maxTurnsInput: String(
-                Math.max(loaded.workItem.budget.maxAgentTurns * 2, loaded.workItem.turnsUsed + 40)
-              ),
-              maxCostInput: Math.max(
-                loaded.workItem.budget.maxCostUsd * 2,
-                loaded.workItem.costUsdUsed + 3
-              ).toFixed(2),
+              maxAttemptsInput: defaults.maxAttempts,
+              maxFixRoundsInput: defaults.maxFixRounds,
+              maxTurnsInput: defaults.maxAgentTurns,
+              maxCostInput: defaults.maxCostUsd,
             },
           };
         },
@@ -344,8 +357,20 @@ export const ticketPageMachine = ticketPageSetup.createMachine({
           target: "submittingGateDecision",
           context: { error: null },
         },
-        RESET_QUARANTINE: ({ context }) => {
-          if (context.detail === null) {
+        RESET_QUARANTINE: ({ context }, enq) => {
+          const validation = validateResetInputs(context);
+          if (validation === null) {
+            return;
+          }
+          if (validation.budgetOverride === null) {
+            const firstError =
+              Object.values(validation.fieldErrors).find((msg) => typeof msg === "string") ??
+              "Check budget override values.";
+            enq.emit({
+              type: "NOTIFY_ERROR",
+              title: "Invalid budget override",
+              description: firstError,
+            });
             return;
           }
           return { target: "resettingQuarantine", context: { error: null } };
@@ -511,7 +536,7 @@ export const ticketPageMachine = ticketPageSetup.createMachine({
         src: "resetQuarantine",
         input: ({ context }) => ({
           workItemId: context.detail?.workItem.id ?? context.idOrKey ?? "",
-          budgetOverride: buildResetBudgetOverride(context.maxTurnsInput, context.maxCostInput),
+          budgetOverride: validateResetInputs(context)?.budgetOverride ?? {},
         }),
         onDone: ({ context }, enq) => {
           enq.emit({

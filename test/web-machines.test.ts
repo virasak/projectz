@@ -1596,8 +1596,10 @@ describe("workItemDialogMachine", () => {
     );
     expect(snap.context.workItemId).toBe("wi-1");
     expect(snap.context.detail).toEqual(detail);
-    expect(snap.context.maxTurnsInput).toBe("45");
-    expect(snap.context.maxCostInput).toBe("5.00");
+    expect(snap.context.maxAttemptsInput).toBe("3");
+    expect(snap.context.maxFixRoundsInput).toBe("2");
+    expect(snap.context.maxTurnsInput).toBe("10");
+    expect(snap.context.maxCostInput).toBe("2.50");
   });
 
   it("handles DECIDE_GATE by emitting MUTATED, clearing decisionNote, and reloading detail", async () => {
@@ -1659,6 +1661,109 @@ describe("workItemDialogMachine", () => {
       type: "MUTATED",
       message: "Reset quarantine budget for CORE-1",
     });
+  });
+
+  it("populates breach-aware defaults and sends minimal or rejects invalid quarantine overrides", async () => {
+    const attemptsBreachedDetail = makeWorkItemDetail({
+      workItem: makeWorkItem({
+        id: "wi-q",
+        itemKey: "CORE-Q",
+        status: "quarantined",
+        budget: { maxAttempts: 3, maxFixRounds: 3, maxAgentTurns: 100, maxCostUsd: 5 },
+        attemptsUsed: 3,
+        fixRoundsUsed: 0,
+        turnsUsed: 10,
+        costUsdUsed: 1,
+      }),
+    });
+    const reloadedDetail = makeWorkItemDetail({
+      workItem: makeWorkItem({ id: "wi-q", itemKey: "CORE-Q", status: "ready" }),
+    });
+    const { actor, emitted, resetQuarantine, getFetchCount } = setupDialogTest({
+      initialDetail: attemptsBreachedDetail,
+      reloadedDetail,
+    });
+
+    actor.send({ type: "OPEN", workItemId: "wi-q" });
+    const snap = await waitFor(actor, (s) => s.matches("ready"));
+    expect(snap.context.maxAttemptsInput).toBe("5");
+    expect(snap.context.maxFixRoundsInput).toBe("3");
+    expect(snap.context.maxTurnsInput).toBe("100");
+    expect(snap.context.maxCostInput).toBe("5.00");
+
+    // Invalid override emits NOTIFY_ERROR and does not invoke resetQuarantine
+    actor.send({ type: "SET_MAX_ATTEMPTS", value: "0" });
+    actor.send({ type: "RESET_QUARANTINE" });
+    expect(actor.getSnapshot().matches("ready")).toBe(true);
+    expect(resetQuarantine).not.toHaveBeenCalled();
+    expect(emitted).toContainEqual(
+      expect.objectContaining({
+        type: "NOTIFY_ERROR",
+        title: "Invalid budget override",
+      })
+    );
+
+    // Non-integer rejected
+    actor.send({ type: "SET_MAX_ATTEMPTS", value: "3.5" });
+    actor.send({ type: "RESET_QUARANTINE" });
+    expect(resetQuarantine).not.toHaveBeenCalled();
+
+    // Modified still-breached value rejected
+    actor.send({ type: "SET_MAX_ATTEMPTS", value: "2" });
+    actor.send({ type: "RESET_QUARANTINE" });
+    expect(resetQuarantine).not.toHaveBeenCalled();
+
+    // Default attempts-only override sends minimal payload without turns/cost
+    actor.send({ type: "SET_MAX_ATTEMPTS", value: "5" });
+    actor.send({ type: "RESET_QUARANTINE" });
+    await waitFor(actor, (s) => s.matches("ready") && getFetchCount() === 2);
+    expect(resetQuarantine).toHaveBeenCalledTimes(1);
+    expect(resetQuarantine).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: {
+          workItemId: "wi-q",
+          budgetOverride: { maxAttempts: 5 },
+        },
+      }),
+      expect.anything()
+    );
+  });
+
+  it("sends only changed maxAttempts and maxFixRounds overrides on RESET_QUARANTINE", async () => {
+    const detail = makeWorkItemDetail({
+      workItem: makeWorkItem({
+        id: "wi-q2",
+        itemKey: "CORE-Q2",
+        status: "quarantined",
+        budget: { maxAttempts: 3, maxFixRounds: 3, maxAgentTurns: 100, maxCostUsd: 5 },
+        attemptsUsed: 0,
+        fixRoundsUsed: 0,
+        turnsUsed: 0,
+        costUsdUsed: 0,
+      }),
+    });
+    const { actor, resetQuarantine, getFetchCount } = setupDialogTest({
+      initialDetail: detail,
+      reloadedDetail: detail,
+    });
+
+    actor.send({ type: "OPEN", workItemId: "wi-q2" });
+    await waitFor(actor, (s) => s.matches("ready"));
+
+    actor.send({ type: "SET_MAX_ATTEMPTS", value: "6" });
+    actor.send({ type: "SET_MAX_FIX_ROUNDS", value: "4" });
+    actor.send({ type: "RESET_QUARANTINE" });
+    await waitFor(actor, (s) => s.matches("ready") && getFetchCount() === 2);
+
+    expect(resetQuarantine).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: {
+          workItemId: "wi-q2",
+          budgetOverride: { maxAttempts: 6, maxFixRounds: 4 },
+        },
+      }),
+      expect.anything()
+    );
   });
 
   it("handles RESUME_EXTERNAL by emitting MUTATED and reloading detail", async () => {
@@ -2665,8 +2770,10 @@ describe("ticketPageMachine", () => {
       packet: null,
       error: "Missing packet",
     });
-    expect(readySnap.context.maxTurnsInput).toBe("45");
-    expect(readySnap.context.maxCostInput).toBe("5.00");
+    expect(readySnap.context.maxAttemptsInput).toBe("3");
+    expect(readySnap.context.maxFixRoundsInput).toBe("2");
+    expect(readySnap.context.maxTurnsInput).toBe("10");
+    expect(readySnap.context.maxCostInput).toBe("2.50");
     expect(emitted).toContainEqual({ type: "LOADED", detail });
 
     const missingMachine = ticketPageMachine.provide({
@@ -2897,6 +3004,139 @@ describe("ticketPageMachine", () => {
       title: "Update failed",
       description: "Invalid transition",
     });
+  });
+
+  it("populates breach-aware defaults and sends minimal or rejects invalid quarantine overrides", async () => {
+    const attemptsBreachedDetail = makeWorkItemDetail({
+      workItem: makeWorkItem({
+        id: "wi-q",
+        itemKey: "CORE-Q",
+        status: "quarantined",
+        budget: { maxAttempts: 3, maxFixRounds: 3, maxAgentTurns: 100, maxCostUsd: 5 },
+        attemptsUsed: 3,
+        fixRoundsUsed: 0,
+        turnsUsed: 10,
+        costUsdUsed: 1,
+      }),
+    });
+    const reloadedDetail = makeWorkItemDetail({
+      workItem: makeWorkItem({ id: "wi-q", itemKey: "CORE-Q", status: "ready" }),
+    });
+    let fetchCount = 0;
+    const fetchTicketBundle = vi.fn(async (): Promise<TicketBundleOutput> => {
+      fetchCount += 1;
+      return {
+        detail: fetchCount === 1 ? attemptsBreachedDetail : reloadedDetail,
+        packetEntry: null,
+      };
+    });
+    const resetQuarantineMock = vi.fn(
+      async (_arg: {
+        input: { workItemId: string; budgetOverride?: Partial<WorkItemBudget> };
+      }): Promise<unknown> => ({ ok: true })
+    );
+
+    const machine = ticketPageMachine.provide({
+      actors: {
+        fetchTicketBundle: createAsyncLogic({ run: fetchTicketBundle }),
+        resetQuarantine: createAsyncLogic({ run: resetQuarantineMock }),
+      },
+    });
+
+    const emitted: TicketPageEmittedEvent[] = [];
+    const actor = createActor(machine);
+    actor.on("NOTIFY_ERROR", (e) => emitted.push(e));
+    actor.start();
+
+    actor.send({ type: "LOAD", idOrKey: "CORE-Q" });
+    const snap = await waitFor(actor, (s) => s.matches("ready"));
+    expect(snap.context.maxAttemptsInput).toBe("5");
+    expect(snap.context.maxFixRoundsInput).toBe("3");
+    expect(snap.context.maxTurnsInput).toBe("100");
+    expect(snap.context.maxCostInput).toBe("5.00");
+
+    actor.send({ type: "SET_MAX_ATTEMPTS", value: "0" });
+    actor.send({ type: "RESET_QUARANTINE" });
+    expect(actor.getSnapshot().matches("ready")).toBe(true);
+    expect(resetQuarantineMock).not.toHaveBeenCalled();
+    expect(emitted).toContainEqual(
+      expect.objectContaining({
+        type: "NOTIFY_ERROR",
+        title: "Invalid budget override",
+      })
+    );
+
+    actor.send({ type: "SET_MAX_ATTEMPTS", value: "3.5" });
+    actor.send({ type: "RESET_QUARANTINE" });
+    expect(resetQuarantineMock).not.toHaveBeenCalled();
+
+    actor.send({ type: "SET_MAX_ATTEMPTS", value: "2" });
+    actor.send({ type: "RESET_QUARANTINE" });
+    expect(resetQuarantineMock).not.toHaveBeenCalled();
+
+    actor.send({ type: "SET_MAX_ATTEMPTS", value: "5" });
+    actor.send({ type: "RESET_QUARANTINE" });
+    await waitFor(actor, (s) => s.matches("ready") && fetchCount === 2);
+    expect(resetQuarantineMock).toHaveBeenCalledTimes(1);
+    expect(resetQuarantineMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: {
+          workItemId: "wi-q",
+          budgetOverride: { maxAttempts: 5 },
+        },
+      }),
+      expect.anything()
+    );
+  });
+
+  it("sends only changed maxAttempts and maxFixRounds overrides on RESET_QUARANTINE", async () => {
+    const detail = makeWorkItemDetail({
+      workItem: makeWorkItem({
+        id: "wi-q2",
+        itemKey: "CORE-Q2",
+        status: "quarantined",
+        budget: { maxAttempts: 3, maxFixRounds: 3, maxAgentTurns: 100, maxCostUsd: 5 },
+        attemptsUsed: 0,
+        fixRoundsUsed: 0,
+        turnsUsed: 0,
+        costUsdUsed: 0,
+      }),
+    });
+    let fetchCount = 0;
+    const resetQuarantineMock = vi.fn(
+      async (_arg: {
+        input: { workItemId: string; budgetOverride?: Partial<WorkItemBudget> };
+      }): Promise<unknown> => ({ ok: true })
+    );
+    const machine = ticketPageMachine.provide({
+      actors: {
+        fetchTicketBundle: createAsyncLogic({
+          run: async (): Promise<TicketBundleOutput> => {
+            fetchCount += 1;
+            return { detail, packetEntry: null };
+          },
+        }),
+        resetQuarantine: createAsyncLogic({ run: resetQuarantineMock }),
+      },
+    });
+    const actor = createActor(machine).start();
+    actor.send({ type: "LOAD", idOrKey: "CORE-Q2" });
+    await waitFor(actor, (s) => s.matches("ready"));
+
+    actor.send({ type: "SET_MAX_ATTEMPTS", value: "6" });
+    actor.send({ type: "SET_MAX_FIX_ROUNDS", value: "4" });
+    actor.send({ type: "RESET_QUARANTINE" });
+    await waitFor(actor, (s) => s.matches("ready") && fetchCount === 2);
+
+    expect(resetQuarantineMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: {
+          workItemId: "wi-q2",
+          budgetOverride: { maxAttempts: 6, maxFixRounds: 4 },
+        },
+      }),
+      expect.anything()
+    );
   });
 });
 

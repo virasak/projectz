@@ -18,7 +18,9 @@ import {
   resetQuarantine,
   type VerificationPacket,
   type WorkItemDetail,
+  type WorkItemRecord,
 } from "../api";
+import { QuarantineBudgetFields } from "../components/QuarantineBudgetFields";
 import {
   BANNER_TONE_CLASSES,
   BudgetMeter,
@@ -35,6 +37,11 @@ import { cx } from "../components/ui/classes";
 import { Field, FieldLabel, TextInput } from "../components/ui/Field";
 import { AlertCircle, CheckCircle2, ExternalLink, Inbox } from "../components/ui/icons";
 import { toast } from "../components/ui/Toast";
+import {
+  getDefaultQuarantineResetInputs,
+  type QuarantineResetInputs,
+  validateAndBuildBudgetOverride,
+} from "../lib/budgetReset";
 import { isSafeLinkUrl } from "../router";
 
 interface InboxViewProps {
@@ -70,7 +77,7 @@ interface InboxDataState {
 
 interface InboxDraftState {
   notesByGateId: Record<string, string>;
-  overridesByItemId: Record<string, { turns: string; cost: string }>;
+  overridesByItemId: Record<string, QuarantineResetInputs>;
 }
 
 export function InboxView(props: InboxViewProps) {
@@ -230,23 +237,20 @@ export function InboxView(props: InboxViewProps) {
     }
   };
 
+  const getInputsForItem = (item: WorkItemRecord): QuarantineResetInputs =>
+    drafts.overridesByItemId[item.id] ?? getDefaultQuarantineResetInputs(item);
+
   const handleResetQuarantine = async (workItemId: string, itemKey: string) => {
     if (!canApproveGates()) {
       return;
     }
     const item = props.inbox.quarantinedItems.find((entry) => entry.id === workItemId);
-    const override = drafts.overridesByItemId[workItemId];
-    const defaultTurns = item ? Math.max(item.budget.maxAgentTurns * 2, item.turnsUsed + 40) : 100;
-    const defaultCost = item ? Math.max(item.budget.maxCostUsd * 2, item.costUsdUsed + 3) : 10;
-
-    const turnsVal = Number.parseInt(override?.turns ?? String(defaultTurns), 10);
-    const costVal = Number.parseFloat(override?.cost ?? defaultCost.toFixed(2));
-    const budgetOverride: { maxAgentTurns?: number; maxCostUsd?: number } = {};
-    if (Number.isInteger(turnsVal) && turnsVal > 0) {
-      budgetOverride.maxAgentTurns = turnsVal;
+    if (!item) {
+      return;
     }
-    if (Number.isFinite(costVal) && costVal > 0) {
-      budgetOverride.maxCostUsd = costVal;
+    const validation = validateAndBuildBudgetOverride(item, getInputsForItem(item));
+    if (validation.budgetOverride === null) {
+      return;
     }
 
     setInboxData((draft) => {
@@ -254,7 +258,10 @@ export function InboxView(props: InboxViewProps) {
       draft.actionError = null;
     });
     try {
-      await resetQuarantine(workItemId, budgetOverride);
+      await resetQuarantine(workItemId, validation.budgetOverride);
+      setDrafts((draft) => {
+        delete draft.overridesByItemId[workItemId];
+      });
       await props.onMutated(`Reset quarantine budget and requeued ${itemKey}`);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Failed to reset quarantine";
@@ -764,17 +771,10 @@ export function InboxView(props: InboxViewProps) {
         <For each={props.inbox.quarantinedItems}>
           {(item) => {
             const detail = () => inboxData.detailsById[item.id];
-            const defaultTurns = String(
-              Math.max(item.budget.maxAgentTurns * 2, item.turnsUsed + 40)
+            const inputs = () => getInputsForItem(item);
+            const resetValidation = createMemo(() =>
+              validateAndBuildBudgetOverride(item, inputs())
             );
-            const defaultCost = Math.max(item.budget.maxCostUsd * 2, item.costUsdUsed + 3).toFixed(
-              2
-            );
-            const override = () =>
-              drafts.overridesByItemId[item.id] ?? {
-                turns: defaultTurns,
-                cost: defaultCost,
-              };
 
             return (
               <article
@@ -898,46 +898,31 @@ export function InboxView(props: InboxViewProps) {
 
                 <Show when={canApproveGates()}>
                   <div class="flex flex-wrap items-end gap-3 border-t border-border-subtle pt-3">
-                    <div class="grid w-full grid-cols-2 gap-2.5 sm:flex sm:flex-1 sm:gap-3">
-                      <Field class="min-w-0 sm:min-w-44 sm:flex-1">
-                        <FieldLabel>New Max Agent Turns</FieldLabel>
-                        <TextInput
-                          type="number"
-                          min={1}
-                          max={10000}
-                          value={override().turns}
-                          onValueChange={(next) =>
-                            setDrafts((draft) => {
-                              draft.overridesByItemId[item.id] = {
-                                turns: next,
-                                cost: override().cost,
-                              };
-                            })
-                          }
-                        />
-                      </Field>
-                      <Field class="min-w-0 sm:min-w-44 sm:flex-1">
-                        <FieldLabel>New Max Cost USD</FieldLabel>
-                        <TextInput
-                          type="number"
-                          min={0.1}
-                          step={0.5}
-                          value={override().cost}
-                          onValueChange={(next) =>
-                            setDrafts((draft) => {
-                              draft.overridesByItemId[item.id] = {
-                                turns: override().turns,
-                                cost: next,
-                              };
-                            })
-                          }
-                        />
-                      </Field>
+                    <div class="min-w-0 flex-1">
+                      <QuarantineBudgetFields
+                        inputs={inputs()}
+                        fieldErrors={resetValidation().fieldErrors}
+                        disabled={inboxData.busyId === item.id}
+                        gridClass="grid w-full grid-cols-2 gap-2.5 lg:grid-cols-4"
+                        onFieldChange={(field, value) =>
+                          setDrafts((draft) => {
+                            const current =
+                              draft.overridesByItemId[item.id] ??
+                              getDefaultQuarantineResetInputs(item);
+                            draft.overridesByItemId[item.id] = {
+                              ...current,
+                              [field]: value,
+                            };
+                          })
+                        }
+                      />
                     </div>
                     <Button
                       variant="primary"
                       class="w-full sm:w-auto"
-                      disabled={inboxData.busyId === item.id}
+                      disabled={
+                        inboxData.busyId === item.id || resetValidation().budgetOverride === null
+                      }
                       onClick={() => handleResetQuarantine(item.id, item.itemKey)}
                     >
                       Reset Quarantine Budget
