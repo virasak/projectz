@@ -77,6 +77,19 @@ import {
   pollDeviceAuthToken,
   startDeviceAuth,
 } from "../services/device-auth";
+import {
+  CreatePushSubscriptionInputSchema,
+  TestPushNotificationInputSchema,
+  UpdatePushSubscriptionInputSchema,
+} from "../domain/notifications";
+import {
+  deletePushSubscription,
+  getNotificationConfig,
+  listPushSubscriptions,
+  sendTestPushNotification,
+  updatePushSubscription,
+  upsertPushSubscription,
+} from "../services/push-subscriptions";
 import { seedDemoData } from "../services/dev-seed";
 import {
   addProjectRepository,
@@ -1287,6 +1300,51 @@ export function createApp(): Hono<AppBindings> {
       decision: input.decision,
       decisionNote: input.decisionNote,
     });
+    return c.json(result);
+  });
+
+  app.get("/api/v1/notifications/config", (c) => {
+    requireScope(c.get("actor"), "tasks:read");
+    return c.json(getNotificationConfig(c.env));
+  });
+
+  app.get("/api/v1/notifications/subscriptions", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "tasks:read");
+    const subscriptions = await listPushSubscriptions(c.env.DB, actor.id);
+    return c.json({ subscriptions });
+  });
+
+  app.post("/api/v1/notifications/subscriptions", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "tasks:read");
+    const input = await parseJsonBody(c.req.raw, CreatePushSubscriptionInputSchema);
+    const subscription = await upsertPushSubscription(c.env.DB, c.env, actor.id, input);
+    return c.json({ subscription }, 201);
+  });
+
+  app.patch("/api/v1/notifications/subscriptions/:id", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "tasks:read");
+    const id = c.req.param("id");
+    const input = await parseJsonBody(c.req.raw, UpdatePushSubscriptionInputSchema);
+    const subscription = await updatePushSubscription(c.env.DB, actor.id, id, input);
+    return c.json({ subscription });
+  });
+
+  app.delete("/api/v1/notifications/subscriptions/:id", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "tasks:read");
+    const id = c.req.param("id");
+    await deletePushSubscription(c.env.DB, actor.id, id);
+    return c.json({ deleted: true, id });
+  });
+
+  app.post("/api/v1/notifications/test", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "tasks:read");
+    const input = await parseOptionalJsonBody(c.req.raw, TestPushNotificationInputSchema);
+    const result = await sendTestPushNotification(c.env.DB, c.env, actor.id, input);
     return c.json(result);
   });
 

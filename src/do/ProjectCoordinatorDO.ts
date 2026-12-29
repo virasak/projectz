@@ -55,8 +55,11 @@ import type {
 import { DomainError } from "../lib/errors";
 import { parseJsonWithSchema } from "../lib/json";
 import { logWarn } from "../lib/logger";
+import { classifyBoardEventForNotification } from "../domain/notifications";
 import { dispatchOptionalWebhook } from "../services/alerts";
 import { putImmutableJsonArtifact, putImmutableJsonStringArtifact } from "../services/artifacts";
+import { dispatchPushForProjectEvent } from "../services/push-subscriptions";
+import { getVapidConfig } from "../services/web-push";
 import { mapWorkItemRow } from "../services/work-items";
 import {
   type ApprovalGateDeps,
@@ -177,6 +180,19 @@ export type {
   VerificationPacketInput,
 } from "./types";
 
+const PrEventPushPayloadSchema = z.object({
+  prNumber: z.number().int(),
+  action: z.string().min(1),
+  headSha: z.string().nullable().optional(),
+  authorLogin: z.string().nullable().optional(),
+  detail: z.string().nullable().optional(),
+  itemKey: z.string().nullable().optional(),
+});
+
+const ProjectKeyRowSchema = z.object({
+  key: z.string().min(1),
+});
+
 export class ProjectCoordinatorDO extends DurableObject<Env> {
   private d1Queue: Promise<void> = Promise.resolve();
   private alarmQueue: Promise<void> = Promise.resolve();
@@ -184,6 +200,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
   private logsSincePrune = 0;
   private pendingLogPruneClients = new Set<string>();
   private pendingLogPruneProjects = new Set<string>();
+  private projectKeyCache: string | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -606,6 +623,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       workItemId?: string | null;
       source?: string;
       itemKey?: string | null;
+      fromStatus?: WorkItemStatus | null;
     }
   ): Promise<void> {
     const workItemId =
@@ -638,6 +656,10 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       seq,
       eventLine: formatted.eventLine,
       ...event,
+      ...(itemKey !== null && !("itemKey" in event) ? { itemKey } : {}),
+      ...(meta?.fromStatus !== undefined && !("fromStatus" in event)
+        ? { fromStatus: meta.fromStatus }
+        : {}),
     };
 
     const syncRes = await this.syncD1Statements(
@@ -664,20 +686,28 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
     if (syncRes.synced) {
       this.broadcast(broadcastPayload);
+      this.schedulePushNotifications(event, {
+        seq,
+        itemKey,
+        fromStatus: meta?.fromStatus,
+      });
     }
   }
 
   async recordProjectEvent(input: RecordProjectEventInput): Promise<ProjectEventRecord> {
     const createdAt = input.timestamp ?? new Date().toISOString();
-    const { seq, resolvedLane } = this.ctx.storage.transactionSync(() => {
+    const { seq, resolvedLane, resolvedItemKey } = this.ctx.storage.transactionSync(() => {
       const nextSeq = this.allocateEventSeqSync();
-      const laneFromState =
-        input.lane !== undefined
-          ? (input.lane ?? null)
-          : this.getWorkItemMetaSync(input.workItemId).lane;
+      const meta =
+        input.lane !== undefined ? null : this.getWorkItemMetaSync(input.workItemId);
+      const itemKeyFromState =
+        input.eventType === "pr_event"
+          ? this.getWorkItemMetaSync(input.workItemId).itemKey
+          : null;
       return {
         seq: nextSeq,
-        resolvedLane: laneFromState,
+        resolvedLane: input.lane !== undefined ? (input.lane ?? null) : (meta?.lane ?? null),
+        resolvedItemKey: itemKeyFromState,
       };
     });
 
@@ -717,6 +747,28 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
     if (syncRes.synced) {
       this.broadcast(broadcastPayload);
+      if (input.eventType === "pr_event") {
+        const parsedPr = PrEventPushPayloadSchema.safeParse(input.payload);
+        if (parsedPr.success) {
+          const itemKey = parsedPr.data.itemKey ?? resolvedItemKey ?? null;
+          this.schedulePushNotifications(
+            {
+              kind: "pr_event",
+              projectId: input.projectId,
+              workItemId,
+              itemKey,
+              prNumber: parsedPr.data.prNumber,
+              action: parsedPr.data.action,
+              headSha: parsedPr.data.headSha ?? null,
+              authorLogin: parsedPr.data.authorLogin ?? null,
+              detail: parsedPr.data.detail ?? null,
+              lane: resolvedLane,
+              timestamp: createdAt,
+            },
+            { seq, itemKey }
+          );
+        }
+      }
     }
 
     return {
@@ -730,6 +782,63 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       payload: input.payload,
       createdAt,
     };
+  }
+
+  private async resolveProjectKey(projectId: string): Promise<string> {
+    if (this.projectKeyCache) {
+      return this.projectKeyCache;
+    }
+    try {
+      const raw = await this.env.DB.prepare("SELECT key FROM projects WHERE id = ? LIMIT 1")
+        .bind(projectId)
+        .first();
+      const parsed = ProjectKeyRowSchema.safeParse(raw);
+      if (parsed.success) {
+        this.projectKeyCache = parsed.data.key;
+        return parsed.data.key;
+      }
+    } catch (error) {
+      logWarn("push_resolve_project_key_failed", { projectId, error });
+    }
+    return projectId;
+  }
+
+  private schedulePushNotifications(
+    event: BoardEvent,
+    meta: { seq: number; itemKey?: string | null; fromStatus?: WorkItemStatus | null }
+  ): void {
+    if (!getVapidConfig(this.env)) {
+      return;
+    }
+    const preview = classifyBoardEventForNotification(event, {
+      projectKey: "PROJ",
+      itemKey: meta.itemKey,
+      fromStatus: meta.fromStatus,
+    });
+    if (!preview) {
+      return;
+    }
+    this.ctx.waitUntil(
+      (async () => {
+        try {
+          const projectKey = await this.resolveProjectKey(event.projectId);
+          await dispatchPushForProjectEvent(this.env, {
+            event,
+            seq: meta.seq,
+            projectKey,
+            itemKey: meta.itemKey,
+            fromStatus: meta.fromStatus,
+          });
+        } catch (error) {
+          logWarn("push_wait_until_failed", {
+            projectId: event.projectId,
+            eventKind: event.kind,
+            seq: meta.seq,
+            error,
+          });
+        }
+      })()
+    );
   }
 
   private scheduleAlertWebhook(payload: Record<string, unknown>): void {
@@ -1543,7 +1652,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         lane: txResult.nextLane,
         timestamp: nowIso,
       },
-      { lane: txResult.nextLane, itemKey: txResult.itemKey }
+      { lane: txResult.nextLane, itemKey: txResult.itemKey, fromStatus: txResult.fromStatus }
     );
 
     if (txResult.fromStatus !== "ready" && txResult.nextStatus === "ready") {

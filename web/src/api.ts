@@ -158,6 +158,37 @@ import {
   WorkItemTypeSchema,
 } from "../../src/domain/schemas";
 import {
+  classifyBoardEventForNotification,
+  type CreatePushSubscriptionInput,
+  CreatePushSubscriptionInputSchema,
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  isSafeRelativeNotificationUrl,
+  type NotificationCategory,
+  NotificationCategorySchema,
+  type NotificationConfigResponse,
+  NotificationConfigResponseSchema,
+  type NotificationDescriptor,
+  type NotificationPreferences,
+  NotificationPreferencesSchema,
+  type NotificationUrgency,
+  NotificationUrgencySchema,
+  type PushNotificationPayload,
+  PushNotificationPayloadSchema,
+  type PushSubscriptionListResponse,
+  PushSubscriptionListResponseSchema,
+  type PushSubscriptionView,
+  PushSubscriptionViewSchema,
+  sanitizeNotificationUrl,
+  type TestPushNotificationInput,
+  TestPushNotificationInputSchema,
+  type TestPushNotificationResponse,
+  TestPushNotificationResponseSchema,
+  type TestPushNotificationResult,
+  TestPushNotificationResultSchema,
+  type UpdatePushSubscriptionInput,
+  UpdatePushSubscriptionInputSchema,
+} from "../../src/domain/notifications";
+import {
   type PauseWorkerDispatchInput,
   PauseWorkerDispatchInputSchema,
 } from "../../src/domain/worker-protocol";
@@ -180,6 +211,7 @@ export type {
   CostSource,
   CostSourceBreakdown,
   CreateActorInput as CreateActorPayload,
+  CreatePushSubscriptionInput,
   DenyDeviceEnrollmentInput,
   DenyDeviceEnrollmentResponse,
   DeviceAuthErrorCode,
@@ -193,6 +225,11 @@ export type {
   GiteaProjectConfig,
   GitHubProjectConfig,
   GitLabProjectConfig,
+  NotificationCategory,
+  NotificationConfigResponse,
+  NotificationDescriptor,
+  NotificationPreferences,
+  NotificationUrgency,
   ProjectEventRecord,
   ProjectRecord,
   ProjectRepositoryRecord,
@@ -200,6 +237,9 @@ export type {
   ProjectTelemetryTotals,
   ProjectVcsSettings,
   PullRequestLinkRecord,
+  PushNotificationPayload,
+  PushSubscriptionListResponse,
+  PushSubscriptionView,
   PauseWorkerDispatchInput,
   ReviewFinding,
   ReviewGateVerdict,
@@ -211,8 +251,12 @@ export type {
   RoleMessageStatus,
   ScopeGroupMetadata,
   ScopeOptionMetadata,
+  TestPushNotificationInput,
+  TestPushNotificationResponse,
+  TestPushNotificationResult,
   UpdateActorInput as UpdateActorPayload,
   UpdateProjectVcsSettingsPayload,
+  UpdatePushSubscriptionInput,
   UsageSummary,
   VcsConnectionTestResult,
   VcsMergeMethod,
@@ -254,11 +298,14 @@ export {
   AuthenticatedActorSchema,
   BOARD_EVENT_KINDS,
   BoardEventKindSchema,
+  classifyBoardEventForNotification,
   CostSourceBreakdownSchema,
   CostSourceSchema,
   CreateActorInputSchema,
   CreateProjectInputSchema,
+  CreatePushSubscriptionInputSchema,
   CreateWorkItemInputSchema,
+  DEFAULT_NOTIFICATION_PREFERENCES,
   DEFAULT_WORK_ITEM_BUDGET,
   DenyDeviceEnrollmentInputSchema,
   DenyDeviceEnrollmentResponseSchema,
@@ -275,7 +322,12 @@ export {
   GitHubProjectConfigSchema,
   GitLabProjectConfigSchema,
   hasScope,
+  isSafeRelativeNotificationUrl,
   normalizeUserCode,
+  NotificationCategorySchema,
+  NotificationConfigResponseSchema,
+  NotificationPreferencesSchema,
+  NotificationUrgencySchema,
   ProjectEventRecordSchema,
   ProjectRecordSchema,
   ProjectRepositoryRecordSchema,
@@ -283,6 +335,9 @@ export {
   ProjectTelemetryTotalsSchema,
   ProjectVcsSettingsViewSchema as ProjectVcsSettingsSchema,
   PullRequestLinkRecordSchema,
+  PushNotificationPayloadSchema,
+  PushSubscriptionListResponseSchema,
+  PushSubscriptionViewSchema,
   PauseWorkerDispatchInputSchema,
   REQUIRED_SCOPES,
   MAX_VERDICT_SUMMARY_LENGTH,
@@ -295,8 +350,13 @@ export {
   ROLE_DEFAULT_SCOPES,
   RoleMessageRecordSchema,
   RoleMessageStatusSchema,
+  sanitizeNotificationUrl,
   SCOPE_GROUPS,
+  TestPushNotificationInputSchema,
+  TestPushNotificationResponseSchema,
+  TestPushNotificationResultSchema,
   UpdateActorInputSchema,
+  UpdatePushSubscriptionInputSchema,
   UpdateWorkItemInputSchema,
   UsageSummarySchema,
   VcsConnectionTestResultSchema,
@@ -470,10 +530,12 @@ const ErrorEnvelopeSchema = z.object({
   }),
 });
 
-export const BoardEventSchema = z.object({
+export const BoardEventSchema = z.looseObject({
   kind: z.enum([...BoardEventKindSchema.options, "pong"]),
   projectId: z.string().optional(),
   workItemId: z.string().nullable().optional(),
+  itemKey: z.string().nullable().optional(),
+  seq: z.number().int().optional(),
   timestamp: z.string(),
 });
 export type BoardEvent = z.infer<typeof BoardEventSchema>;
@@ -1055,6 +1117,84 @@ export async function denyDeviceEnrollment(
       body: JSON.stringify(payload ?? {}),
     }
   );
+}
+
+const PushSubscriptionMutationResponseSchema = z.object({
+  subscription: PushSubscriptionViewSchema,
+});
+
+const DeletePushSubscriptionResponseSchema = z.object({
+  deleted: z.literal(true),
+  id: z.string(),
+});
+
+/** Fetches Web Push configuration and default notification categories. */
+export async function fetchNotificationConfig(): Promise<NotificationConfigResponse> {
+  return requestJson("/api/v1/notifications/config", NotificationConfigResponseSchema);
+}
+
+/** Lists registered Web Push subscriptions for the current actor. */
+export async function fetchPushSubscriptions(): Promise<PushSubscriptionView[]> {
+  const res = await requestJson(
+    "/api/v1/notifications/subscriptions",
+    PushSubscriptionListResponseSchema
+  );
+  return res.subscriptions;
+}
+
+/** Registers a Web Push subscription for the current browser/device. */
+export async function createPushSubscription(
+  input: CreatePushSubscriptionInput
+): Promise<PushSubscriptionView> {
+  const res = await requestJson(
+    "/api/v1/notifications/subscriptions",
+    PushSubscriptionMutationResponseSchema,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    }
+  );
+  return res.subscription;
+}
+
+/** Updates scope, label, categories, or enabled state for a push subscription. */
+export async function updatePushSubscription(
+  id: string,
+  input: UpdatePushSubscriptionInput
+): Promise<PushSubscriptionView> {
+  const res = await requestJson(
+    `/api/v1/notifications/subscriptions/${encodeURIComponent(id)}`,
+    PushSubscriptionMutationResponseSchema,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    }
+  );
+  return res.subscription;
+}
+
+/** Removes a registered Web Push subscription by ID. */
+export async function deletePushSubscription(id: string): Promise<void> {
+  await requestJson(
+    `/api/v1/notifications/subscriptions/${encodeURIComponent(id)}`,
+    DeletePushSubscriptionResponseSchema,
+    {
+      method: "DELETE",
+    }
+  );
+}
+
+/** Triggers a test Web Push notification for one or all active subscriptions. */
+export async function sendTestPushNotification(
+  input?: TestPushNotificationInput
+): Promise<TestPushNotificationResponse> {
+  return requestJson("/api/v1/notifications/test", TestPushNotificationResponseSchema, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input ?? {}),
+  });
 }
 
 export type SocketStatus = "connected" | "reconnecting" | "offline";

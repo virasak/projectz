@@ -96,6 +96,10 @@ export type WorkspaceMachineEmittedEvent =
   | {
       type: "WORKER_LOGS";
       entries: WorkerLogEntry[];
+    }
+  | {
+      type: "BOARD_EVENT";
+      event: BoardEvent;
     };
 
 type EventSchema<TType extends WorkspaceMachineEvent["type"]> = Omit<
@@ -215,6 +219,7 @@ const workspaceSetup = setup({
     emitted: {
       NOTIFY: types<EmittedSchema<"NOTIFY">>(),
       WORKER_LOGS: types<EmittedSchema<"WORKER_LOGS">>(),
+      BOARD_EVENT: types<EmittedSchema<"BOARD_EVENT">>(),
     },
   },
   actors: {
@@ -578,7 +583,8 @@ export const workspaceMachine = workspaceSetup.createMachine({
           states: {
             idle: {
               on: {
-                WS_BOARD_EVENT: ({ context }) => {
+                WS_BOARD_EVENT: ({ context, event }, enq) => {
+                  enq.emit({ type: "BOARD_EVENT", event: event.event });
                   if (context.selectedProjectId === null) {
                     return;
                   }
@@ -615,7 +621,8 @@ export const workspaceMachine = workspaceSetup.createMachine({
                 }),
               },
               on: {
-                WS_BOARD_EVENT: ({ context }) => {
+                WS_BOARD_EVENT: ({ context, event }, enq) => {
+                  enq.emit({ type: "BOARD_EVENT", event: event.event });
                   if (context.selectedProjectId === null) {
                     return;
                   }
@@ -707,7 +714,8 @@ export const workspaceMachine = workspaceSetup.createMachine({
                 },
               },
               on: {
-                WS_BOARD_EVENT: ({ context }) => {
+                WS_BOARD_EVENT: ({ context, event }, enq) => {
+                  enq.emit({ type: "BOARD_EVENT", event: event.event });
                   if (context.selectedProjectId === null) {
                     return;
                   }
