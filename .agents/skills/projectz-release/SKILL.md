@@ -38,7 +38,7 @@ Measure counts and features directly from code instead of trusting existing docs
 - **Lifecycle states:** `ALL_WORK_ITEM_STATUSES` in `src/domain/state-machine.ts`
 - **Kanban columns:** `KANBAN_COLUMNS` in `web/src/lib/boardDnd.ts`
 - **D1 migrations and final tables:** `ls -1 migrations/*.sql` and `grep -n 'CREATE TABLE' migrations/*.sql` (exclude temporary or renamed migration tables such as `0004`)
-- **DO SQLite tables:** `grep -n 'CREATE TABLE' src/do/ProjectCoordinatorDO.ts`
+- **DO SQLite tables:** `grep -n 'CREATE TABLE' src/do/schema.ts`
 - **CLI flags and subcommands:** `formatUsage()` in `worker-client/src/config.ts`
 - **Test counts:** run the three suites and record exact `passed/total` and suite counts.
 

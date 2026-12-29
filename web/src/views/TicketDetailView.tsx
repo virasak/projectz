@@ -3,8 +3,6 @@ import {
   createEffect,
   createMemo,
   createStore,
-  createUniqueId,
-  For,
   Match,
   onSettled,
   Show,
@@ -12,7 +10,6 @@ import {
   untrack,
 } from "solid-js";
 import {
-  ALL_WORK_ITEM_STATUSES,
   createSnapshotFromWorkItem,
   getWorkItemCapabilities,
   hasAction,
@@ -20,54 +17,31 @@ import {
   isSpecComplete,
   WORK_ITEM_STATUS_META,
 } from "../../../src/domain/state-machine";
-import {
-  type ApprovalGateRecord,
-  formatPrLabel,
-  formatProviderDisplayName,
-  getTrustBoundaryMatches,
-  type ReviewFinding,
-  type WorkItemDetail,
-  type WorkItemStatus,
-} from "../api";
-import { MarkdownView } from "../components/MarkdownView";
-import { StatechartInspector } from "../components/StatechartInspector";
+import { getTrustBoundaryMatches, type WorkItemDetail } from "../api";
 import {
   BANNER_TONE_CLASSES,
-  BudgetMeter,
-  getProviderPillClass,
-  getVerdictPillClass,
   LeaseCountdown,
-  PILL_BASE,
-  PILL_BOUNDARY,
   PILL_BRIEF,
   PILL_LANE,
   PILL_NEUTRAL,
   PriorityBadge,
-  STATUS_PILL_CLASSES,
   StatusBadge,
 } from "../components/StatusBadge";
+import {
+  groupReviewFindings,
+  type TicketEditorState,
+  type TicketMetadataDraftState,
+} from "../components/ticket/helpers";
+import { TicketExternalWaitSection } from "../components/ticket/TicketExternalWaitSection";
+import { TicketHistoryAndGates } from "../components/ticket/TicketHistoryAndGates";
+import { TicketPullRequestsAndReviews } from "../components/ticket/TicketPullRequestsAndReviews";
+import { TicketSidebar } from "../components/ticket/TicketSidebar";
+import { TicketSpecSection } from "../components/ticket/TicketSpecSection";
+import { TicketVerificationSection } from "../components/ticket/TicketVerificationSection";
 import { Button } from "../components/ui/Button";
 import { cx } from "../components/ui/classes";
-import {
-  CheckboxRow,
-  Field,
-  FieldDescription,
-  FieldError,
-  FieldLabel,
-  TextArea,
-  TextInput,
-} from "../components/ui/Field";
-import {
-  AlertCircle,
-  ArrowLeft,
-  CheckCircle2,
-  Copy,
-  Link2,
-  Pencil,
-  X,
-} from "../components/ui/icons";
-import { SegmentedControl, type SegmentedOption } from "../components/ui/SegmentedControl";
-import { Select, type SelectOption } from "../components/ui/Select";
+import { AlertCircle, ArrowLeft, Link2, Pencil, X } from "../components/ui/icons";
+import type { SelectOption } from "../components/ui/Select";
 import { toast } from "../components/ui/Toast";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { createNowClock } from "../lib/clock";
@@ -78,8 +52,6 @@ import {
   buildTicketPermalink,
   buildWorkspaceUrl,
   isPlainLeftClick,
-  isSafeLinkUrl,
-  toArtifactHref,
 } from "../router";
 
 export interface TicketDetailViewProps {
@@ -95,101 +67,10 @@ export interface TicketDetailViewProps {
   onMutated: (message: string) => Promise<void> | void;
 }
 
-type SpecViewMode = "rendered" | "raw";
-
-interface TicketEditorState {
-  specMode: SpecViewMode;
-  editing: boolean;
-  title: string;
-  spec: string;
-  criteria: string;
-  touched: {
-    title: boolean;
-    spec: boolean;
-  };
-}
-
-interface TicketMetadataDraftState {
-  lane: string;
-  labels: string;
-}
-
-const SPEC_MODE_OPTIONS: readonly SegmentedOption<SpecViewMode>[] = [
-  { value: "rendered", label: "Rendered" },
-  { value: "raw", label: "Raw" },
-];
-
-const PRIORITY_OPTIONS: readonly SelectOption[] = [
-  { value: "0", label: "P0 — Critical" },
-  { value: "1", label: "P1 — High" },
-  { value: "2", label: "P2 — Normal" },
-  { value: "3", label: "P3 — Low" },
-  { value: "4", label: "P4 — Backlog" },
-];
-
-const GATE_STATUS_STYLE: Record<ApprovalGateRecord["status"], WorkItemStatus> = {
-  approved: "done",
-  rejected: "quarantined",
-  pending: "awaiting_human_approval",
-};
-
-function isWorkItemStatus(value: string): value is WorkItemStatus {
-  return ALL_WORK_ITEM_STATUSES.some((status) => status === value);
-}
-
-function formatTimestamp(iso: string): string {
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) {
-    return iso;
-  }
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(ms);
-}
-
-function Timestamp(props: { iso: string }) {
-  return (
-    <time datetime={props.iso} title={props.iso}>
-      {formatTimestamp(props.iso)}
-    </time>
-  );
-}
-
-function groupReviewFindings(detail: WorkItemDetail): {
-  findingsByVerdictId: Map<string, ReviewFinding[]>;
-  ungroupedFindings: ReviewFinding[];
-} {
-  const verdictIds = new Set(detail.reviewVerdicts.map((v) => v.id));
-  const findingsByVerdictId = new Map<string, ReviewFinding[]>();
-  const ungroupedFindings: ReviewFinding[] = [];
-
-  for (const finding of detail.reviewFindings) {
-    if (finding.verdictId && verdictIds.has(finding.verdictId)) {
-      const bucket = findingsByVerdictId.get(finding.verdictId);
-      if (bucket) {
-        bucket.push(finding);
-      } else {
-        findingsByVerdictId.set(finding.verdictId, [finding]);
-      }
-    } else {
-      ungroupedFindings.push(finding);
-    }
-  }
-
-  return { findingsByVerdictId, ungroupedFindings };
-}
-
 export function TicketDetailView(props: TicketDetailViewProps) {
   const canWriteTasks = () => props.canWriteTasks !== false;
   const canApproveGates = () => props.canApproveGates !== false;
   const [snapshot, send, actorRef] = useActor(ticketPageMachine);
-  const criteriaCaptionId = createUniqueId();
-  const commandsCaptionId = createUniqueId();
-  const statusSelectId = createUniqueId();
-  const prioritySelectId = createUniqueId();
-  const laneInputId = createUniqueId();
-  const labelsInputId = createUniqueId();
 
   const [editor, setEditor] = createStore<TicketEditorState>({
     specMode: "rendered",
@@ -371,18 +252,15 @@ export function TicketDetailView(props: TicketDetailViewProps) {
       permissions: { canWriteTasks: canWriteTasks() },
     });
     const otherAllowedTargets = caps.statusTargets;
-    const statusOptions: SelectOption[] = Array.from(new Set([item.status, ...otherAllowedTargets])).map(
-      (status) => ({
-        value: status,
-        label: WORK_ITEM_STATUS_META[status].label,
-      })
-    );
+    const statusOptions: SelectOption[] = Array.from(
+      new Set([item.status, ...otherAllowedTargets])
+    ).map((status) => ({
+      value: status,
+      label: WORK_ITEM_STATUS_META[status].label,
+    }));
     const hasActiveLease = caps.hasActiveLease;
     const statusSelectDisabled =
-      !canWriteTasks() ||
-      actionBusy() ||
-      otherAllowedTargets.length === 0 ||
-      hasActiveLease;
+      !canWriteTasks() || actionBusy() || otherAllowedTargets.length === 0 || hasActiveLease;
 
     return {
       detail: currentDetail,
@@ -714,1521 +592,149 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                     </section>
                   </Show>
 
-                  <Show when={hasAction(d().actions, "RESUME_FROM_EXTERNAL") && item().externalWait}>
+                  <Show
+                    when={hasAction(d().actions, "RESUME_FROM_EXTERNAL") && item().externalWait}
+                  >
                     {(wait) => (
-                      <section class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4 sm:p-5">
-                        <h2 class="m-0 text-base font-semibold text-text-primary">External Wait</h2>
-                        <div class="flex flex-col gap-2.5 rounded-lg border border-border-subtle bg-canvas p-3.5 text-sm">
-                          <div class="flex flex-wrap items-center gap-1.5">
-                            <span class={cx(PILL_NEUTRAL, "font-mono")}>
-                              Ref: {wait().externalRef}
-                            </span>
-                            <Show when={wait().gitHeadSha}>
-                              {(sha) => (
-                                <span class={cx(PILL_NEUTRAL, "font-mono")}>
-                                  SHA: {sha().slice(0, 9)}
-                                </span>
-                              )}
-                            </Show>
-                            <span class={cx(PILL_NEUTRAL, "font-mono")}>
-                              Paused by {wait().actorId}
-                            </span>
-                            <span class="text-xs text-text-muted">
-                              <Timestamp iso={wait().pausedAt} />
-                            </span>
-                          </div>
-                          <div class="text-xs text-text-muted">
-                            Check command:{" "}
-                            <code class="rounded bg-surface-muted px-1 py-0.5 font-mono text-text-primary">
-                              {wait().checkCommand}
-                            </code>
-                          </div>
-                          <div class="text-text-primary">
-                            <strong>Remaining work:</strong> {wait().remainingWork}
-                          </div>
-                          <Show
-                            when={canWriteTasks() && isActionEnabled(d().actions, "RESUME_FROM_EXTERNAL")}
-                            fallback={
-                              <Show when={!canWriteTasks()}>
-                                <div
-                                  class={cx(
-                                    "flex items-center gap-2 rounded-lg border px-3 py-2 text-xs",
-                                    BANNER_TONE_CLASSES.info
-                                  )}
-                                  role="status"
-                                  data-scope-note="tasks:write"
-                                >
-                                  <AlertCircle class="size-3.5 shrink-0" aria-hidden="true" />
-                                  <span>
-                                    Read-only mode: your actor lacks{" "}
-                                    <code class="font-mono">tasks:write</code> scope. External wait
-                                    cannot be resumed.
-                                  </span>
-                                </div>
-                              </Show>
-                            }
-                          >
-                            <div class="flex flex-wrap gap-2">
-                              <Button
-                                type="button"
-                                variant="primary"
-                                size="sm"
-                                disabled={actionBusy()}
-                                onClick={() => send({ type: "RESUME_EXTERNAL" })}
-                              >
-                                Resume to Ready
-                              </Button>
-                            </div>
-                          </Show>
-                        </div>
-                      </section>
+                      <TicketExternalWaitSection
+                        wait={wait()}
+                        canWriteTasks={canWriteTasks()}
+                        resumeEnabled={isActionEnabled(d().actions, "RESUME_FROM_EXTERNAL")}
+                        actionBusy={actionBusy()}
+                        onResume={() => send({ type: "RESUME_EXTERNAL" })}
+                      />
                     )}
                   </Show>
 
-                  <section class="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-4 sm:p-5">
-                    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-3">
-                      <h2 class="m-0 text-base font-semibold text-text-primary">
-                        Specification &amp; Acceptance Criteria
-                      </h2>
-                      <Show when={!(canWriteTasks() && editor.editing)}>
-                        <SegmentedControl
-                          ariaLabel="Specification view mode"
-                          value={editor.specMode}
-                          onValueChange={(mode) =>
-                            setEditor((draft) => {
-                              draft.specMode = mode;
-                            })
-                          }
-                          options={SPEC_MODE_OPTIONS}
-                        />
-                      </Show>
-                    </div>
-
-                    <Show
-                      when={canWriteTasks() && editor.editing}
-                      fallback={
-                        <>
-                          <Show
-                            when={item().specMarkdown.trim().length > 0}
-                            fallback={
-                              <p class="m-0 text-xs text-text-muted">
-                                No specification markdown provided.
-                              </p>
-                            }
-                          >
-                            <Show
-                              when={editor.specMode === "rendered"}
-                              fallback={
-                                <pre class="m-0 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border-subtle bg-canvas p-3.5 font-mono text-xs leading-relaxed text-text-primary">
-                                  {item().specMarkdown}
-                                </pre>
-                              }
-                            >
-                              <MarkdownView markdown={item().specMarkdown} />
-                            </Show>
-                          </Show>
-
-                          <div class="flex flex-col gap-2 border-t border-border-subtle pt-4">
-                            <h3 class="m-0 text-sm font-semibold text-text-primary">
-                              Acceptance Criteria ({item().acceptanceCriteria.length})
-                            </h3>
-                            <Show
-                              when={item().acceptanceCriteria.length > 0}
-                              fallback={
-                                <p class="m-0 text-xs text-text-muted">
-                                  No acceptance criteria specified.
-                                </p>
-                              }
-                            >
-                              <Show
-                                when={packet()}
-                                fallback={
-                                  <ul class="m-0 list-disc space-y-1 pl-5 text-sm text-text-primary">
-                                    <For each={item().acceptanceCriteria}>
-                                      {(criterion) => <li>{criterion}</li>}
-                                    </For>
-                                  </ul>
-                                }
-                              >
-                                {(p) => (
-                                  <section
-                                    tabindex={0}
-                                    aria-labelledby={criteriaCaptionId}
-                                    class="responsive-table-wrap overflow-x-auto rounded-lg border border-border-subtle"
-                                  >
-                                    <table data-responsive-table="true" class="w-full border-collapse text-left text-xs">
-                                      <caption
-                                        id={criteriaCaptionId}
-                                        class="border-b border-border-subtle bg-surface-muted/40 px-3 py-2 text-left text-xs font-semibold text-text-secondary"
-                                      >
-                                        Acceptance Criteria Verification (
-                                        {item().acceptanceCriteria.length})
-                                      </caption>
-                                      <thead>
-                                        <tr class="border-b border-border-subtle bg-surface-muted/60 text-xs font-semibold text-text-secondary">
-                                          <th scope="col" class="px-3 py-2">
-                                            Acceptance Criterion
-                                          </th>
-                                          <th scope="col" class="px-3 py-2">
-                                            Status
-                                          </th>
-                                          <th scope="col" class="px-3 py-2">
-                                            Evidence
-                                          </th>
-                                        </tr>
-                                      </thead>
-                                      <tbody class="divide-y divide-border-subtle">
-                                        <For each={item().acceptanceCriteria}>
-                                          {(criterion) => {
-                                            const status = () =>
-                                              d().allTestsPassed && !d().hasBlockingFinding
-                                                ? "done"
-                                                : "quarantined";
-                                            const label = () =>
-                                              d().allTestsPassed && !d().hasBlockingFinding
-                                                ? "Pass"
-                                                : "Needs Review";
-                                            const evidence = () =>
-                                              d().hasBlockingFinding
-                                                ? "Open blocking review finding"
-                                                : `${p().testsRun.filter((t) => t.passed).length}/${p().testsRun.length} test commands passed`;
-                                            return (
-                                              <tr>
-                                                <th
-                                                  scope="row"
-                                                  class="px-3 py-2 font-medium text-text-primary"
-                                                >
-                                                  {criterion}
-                                                </th>
-                                                <td data-label="Status" class="px-3 py-2 whitespace-nowrap">
-                                                  <span
-                                                    class={cx(
-                                                      PILL_BASE,
-                                                      STATUS_PILL_CLASSES[status()]
-                                                    )}
-                                                    data-status={status()}
-                                                  >
-                                                    {label()}
-                                                  </span>
-                                                </td>
-                                                <td data-label="Evidence" class="px-3 py-2 text-text-secondary">
-                                                  {evidence()}
-                                                </td>
-                                              </tr>
-                                            );
-                                          }}
-                                        </For>
-                                      </tbody>
-                                    </table>
-                                  </section>
-                                )}
-                              </Show>
-                            </Show>
-                          </div>
-                        </>
-                      }
-                    >
-                      <form class="flex flex-col gap-4" onSubmit={handleSaveContent} novalidate>
-                        <Field name="title" invalid={titleInvalid() ? true : undefined}>
-                          <FieldLabel>
-                            Title <span aria-hidden="true">*</span>
-                          </FieldLabel>
-                          <TextInput
-                            ref={(el) => {
-                              titleInputRef = el;
-                            }}
-                            type="text"
-                            required
-                            value={editor.title}
-                            onBlur={() =>
-                              setEditor((draft) => {
-                                draft.touched.title = true;
-                              })
-                            }
-                            onValueChange={(val) =>
-                              setEditor((draft) => {
-                                draft.title = val;
-                              })
-                            }
-                          />
-                          <Show when={titleInvalid()}>
-                            <FieldError match>Enter a concise title for the work item.</FieldError>
-                          </Show>
-                        </Field>
-
-                        <Field name="specMarkdown" invalid={specInvalid() ? true : undefined}>
-                          <FieldLabel>
-                            Specification Markdown <span aria-hidden="true">*</span>
-                          </FieldLabel>
-                          <TextArea
-                            ref={(el) => {
-                              specInputRef = el;
-                            }}
-                            required
-                            rows={10}
-                            value={editor.spec}
-                            onBlur={() =>
-                              setEditor((draft) => {
-                                draft.touched.spec = true;
-                              })
-                            }
-                            onValueChange={(val) =>
-                              setEditor((draft) => {
-                                draft.spec = val;
-                              })
-                            }
-                          />
-                          <Show when={specInvalid()}>
-                            <FieldError match>
-                              Provide specification instructions for the executing agent.
-                            </FieldError>
-                          </Show>
-                        </Field>
-
-                        <Field name="acceptanceCriteria">
-                          <FieldLabel>Acceptance Criteria (one per line)</FieldLabel>
-                          <TextArea
-                            rows={5}
-                            value={editor.criteria}
-                            onValueChange={(val) =>
-                              setEditor((draft) => {
-                                draft.criteria = val;
-                              })
-                            }
-                          />
-                        </Field>
-
-                        <div class="flex flex-wrap items-center gap-2">
-                          <Button type="submit" variant="primary" disabled={actionBusy()}>
-                            {savingContent() ? "Saving…" : "Save Changes"}
-                          </Button>
-                          <Button
-                            type="button"
-                            disabled={actionBusy()}
-                            onClick={() =>
-                              setEditor((draft) => {
-                                draft.editing = false;
-                              })
-                            }
-                          >
-                            Cancel
-                          </Button>
-                        </div>
-                      </form>
-                    </Show>
-                  </section>
-
-                  <Show when={packetEntry() !== null || d().detail.artifactUris.length > 0}>
-                    <section class="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-4 sm:p-5">
-                      <h2 class="m-0 text-base font-semibold text-text-primary">
-                        Verification Packet &amp; Artifacts
-                      </h2>
-
-                      <Show when={packetEntry()?.error}>
-                        {(err) => (
-                          <div
-                            class={cx(
-                              "flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium",
-                              BANNER_TONE_CLASSES.error
-                            )}
-                            data-tone="error"
-                            role="alert"
-                          >
-                            <AlertCircle class="size-4 shrink-0" aria-hidden="true" />
-                            <span>Failed to load R2 verification packet: {err()}</span>
-                          </div>
-                        )}
-                      </Show>
-
-                      <Show when={packet()}>
-                        {(p) => (
-                          <div class="flex flex-col gap-3">
-                            <div class="flex flex-wrap items-center gap-1.5">
-                              <span class={cx(PILL_NEUTRAL, "font-mono")}>{p().actorId}</span>
-                              <span class={cx(PILL_NEUTRAL, "font-mono")}>
-                                token #{p().fencingToken}
-                              </span>
-                              <span class="text-xs text-text-muted">
-                                <Timestamp iso={p().createdAt} />
-                              </span>
-                            </div>
-
-                            <div class="text-sm text-text-primary">
-                              <strong>Summary:</strong> {p().summary}
-                              <Show when={p().diffSummary}>
-                                {(diff) => (
-                                  <div class="mt-0.5 text-xs text-text-muted">{diff()}</div>
-                                )}
-                              </Show>
-                            </div>
-
-                            <section
-                              tabindex={0}
-                              aria-labelledby={commandsCaptionId}
-                              class="responsive-table-wrap overflow-x-auto rounded-lg border border-border-subtle"
-                            >
-                              <table data-responsive-table="true" class="w-full border-collapse text-left text-xs">
-                                <caption
-                                  id={commandsCaptionId}
-                                  class="border-b border-border-subtle bg-surface-muted/40 px-3 py-2 text-left text-xs font-semibold text-text-secondary"
-                                >
-                                  Commands Executed ({p().testsRun.length})
-                                </caption>
-                                <thead>
-                                  <tr class="border-b border-border-subtle bg-surface-muted/60 text-xs font-semibold text-text-secondary">
-                                    <th scope="col" class="px-3 py-2">
-                                      Command
-                                    </th>
-                                    <th scope="col" class="px-3 py-2">
-                                      Exit Code
-                                    </th>
-                                    <th scope="col" class="px-3 py-2">
-                                      Summary
-                                    </th>
-                                  </tr>
-                                </thead>
-                                <tbody class="divide-y divide-border-subtle">
-                                  <For each={p().testsRun}>
-                                    {(run) => {
-                                      const exitCode = run.exitCode ?? (run.passed ? 0 : 1);
-                                      const statusKey = run.passed ? "done" : "quarantined";
-                                      return (
-                                        <tr>
-                                          <th
-                                            scope="row"
-                                            class="px-3 py-2 font-mono font-medium text-text-primary"
-                                          >
-                                            {run.command}
-                                          </th>
-                                          <td data-label="Exit Code" class="px-3 py-2 whitespace-nowrap">
-                                            <span
-                                              class={cx(
-                                                PILL_BASE,
-                                                STATUS_PILL_CLASSES[statusKey],
-                                                "font-mono tabular-nums"
-                                              )}
-                                              data-status={statusKey}
-                                            >
-                                              {run.passed ? "PASS" : "FAIL"} (exit {exitCode})
-                                            </span>
-                                          </td>
-                                          <td data-label="Summary" class="px-3 py-2 text-text-secondary">
-                                            {run.outputSummary ?? "—"}
-                                          </td>
-                                        </tr>
-                                      );
-                                    }}
-                                  </For>
-                                </tbody>
-                              </table>
-                            </section>
-
-                            <Show when={p().filesChanged.length > 0}>
-                              <div class="flex flex-col gap-1.5">
-                                <div class="text-xs font-medium text-text-muted">
-                                  Files Changed ({p().filesChanged.length})
-                                </div>
-                                <ul class="m-0 flex list-none flex-wrap gap-1.5 p-0">
-                                  <For each={p().filesChanged}>
-                                    {(file) => (
-                                      <li>
-                                        <span
-                                          class={cx(
-                                            "font-mono",
-                                            d().packetBoundarySet.has(file.replace(/^\.\//, ""))
-                                              ? PILL_BOUNDARY
-                                              : PILL_NEUTRAL
-                                          )}
-                                        >
-                                          {file}
-                                        </span>
-                                      </li>
-                                    )}
-                                  </For>
-                                </ul>
-                              </div>
-                            </Show>
-                          </div>
-                        )}
-                      </Show>
-
-                      <Show when={d().detail.artifactUris.length > 0}>
-                        <div class="flex flex-col gap-2 border-t border-border-subtle pt-4">
-                          <h3 class="m-0 text-sm font-semibold text-text-primary">
-                            Artifact URIs ({d().detail.artifactUris.length})
-                          </h3>
-                          <ul class="m-0 flex list-none flex-col gap-1.5 p-0">
-                            <For each={d().detail.artifactUris}>
-                              {(artifact) => {
-                                const href = () => artifact.uri || toArtifactHref(artifact.r2Key);
-                                return (
-                                  <li class="rounded-md border border-border-subtle bg-canvas px-3 py-2">
-                                    <Show
-                                      when={isSafeLinkUrl(href())}
-                                      fallback={
-                                        <span class="font-mono text-xs text-text-secondary">
-                                          {artifact.r2Key}
-                                        </span>
-                                      }
-                                    >
-                                      <a
-                                        href={href()}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        class="font-mono text-xs text-accent underline underline-offset-2"
-                                      >
-                                        {artifact.r2Key}
-                                      </a>
-                                    </Show>
-                                  </li>
-                                );
-                              }}
-                            </For>
-                          </ul>
-                        </div>
-                      </Show>
-                    </section>
-                  </Show>
-
-                  <Show when={d().detail.pullRequests.length > 0}>
-                    <section class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4 sm:p-5">
-                      <h2 class="m-0 text-base font-semibold text-text-primary">
-                        Pull Requests ({d().detail.pullRequests.length})
-                      </h2>
-                      <ul class="m-0 flex list-none flex-col gap-2 p-0">
-                        <For each={d().detail.pullRequests}>
-                          {(pr) => {
-                            const prProvider =
-                              d().detail.targetRepo?.id === pr.repoId
-                                ? (d().detail.targetRepo?.provider ?? null)
-                                : null;
-                            const prLabel = formatPrLabel(pr.prNumber, prProvider, pr.prUrl);
-                            const ciStatusKey =
-                              pr.ciStatus === "success"
-                                ? "done"
-                                : pr.ciStatus === "failure"
-                                  ? "quarantined"
-                                  : "in_progress";
-                            return (
-                              <li class="rounded-lg border border-border-subtle bg-canvas p-3 text-sm">
-                                <div class="flex flex-wrap items-center gap-1.5">
-                                  <Show
-                                    when={isSafeLinkUrl(pr.prUrl)}
-                                    fallback={
-                                      <span class="font-mono text-xs font-semibold">{prLabel}</span>
-                                    }
-                                  >
-                                    <a
-                                      href={pr.prUrl}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      class="font-mono text-xs font-semibold text-accent underline underline-offset-2"
-                                    >
-                                      {prLabel}
-                                    </a>
-                                  </Show>
-                                  <span class={PILL_NEUTRAL}>{pr.prState}</span>
-                                  <span
-                                    class={cx(PILL_BASE, STATUS_PILL_CLASSES[ciStatusKey])}
-                                    data-status={ciStatusKey}
-                                  >
-                                    CI: {pr.ciStatus}
-                                  </span>
-                                  <span class={cx(PILL_NEUTRAL, "font-mono")}>{pr.branchName}</span>
-                                  <span class={cx(PILL_NEUTRAL, "font-mono")}>
-                                    {pr.headSha.slice(0, 8)}
-                                  </span>
-                                  <span class="text-xs text-text-muted">
-                                    Synced <Timestamp iso={pr.lastSyncedAt} />
-                                  </span>
-                                </div>
-                              </li>
-                            );
-                          }}
-                        </For>
-                      </ul>
-                    </section>
-                  </Show>
-
-                  <Show
-                    when={
-                      d().detail.reviewVerdicts.length > 0 || d().detail.reviewFindings.length > 0
+                  <TicketSpecSection
+                    specMarkdown={item().specMarkdown}
+                    acceptanceCriteria={item().acceptanceCriteria}
+                    packet={packet()}
+                    allTestsPassed={d().allTestsPassed}
+                    hasBlockingFinding={d().hasBlockingFinding}
+                    canWriteTasks={canWriteTasks()}
+                    specMode={editor.specMode}
+                    editing={editor.editing}
+                    title={editor.title}
+                    spec={editor.spec}
+                    criteria={editor.criteria}
+                    titleInvalid={titleInvalid()}
+                    specInvalid={specInvalid()}
+                    actionBusy={actionBusy()}
+                    savingContent={savingContent()}
+                    onSpecModeChange={(mode) =>
+                      setEditor((draft) => {
+                        draft.specMode = mode;
+                      })
                     }
-                  >
-                    <section class="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-4 sm:p-5">
-                      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-3">
-                        <h2 class="m-0 text-base font-semibold text-text-primary">
-                          Review Verdicts &amp; Findings ({d().detail.reviewVerdicts.length} verdict
-                          {d().detail.reviewVerdicts.length === 1 ? "" : "s"} ·{" "}
-                          {d().detail.reviewFindings.length} finding
-                          {d().detail.reviewFindings.length === 1 ? "" : "s"})
-                        </h2>
-                        <Show when={d().detail.lastReviewedSha}>
-                          {(sha) => (
-                            <span class={cx(PILL_NEUTRAL, "font-mono")}>
-                              Last reviewed SHA: {sha().slice(0, 9)}
-                            </span>
-                          )}
-                        </Show>
-                      </div>
+                    onTitleChange={(val) =>
+                      setEditor((draft) => {
+                        draft.title = val;
+                      })
+                    }
+                    onSpecChange={(val) =>
+                      setEditor((draft) => {
+                        draft.spec = val;
+                      })
+                    }
+                    onCriteriaChange={(val) =>
+                      setEditor((draft) => {
+                        draft.criteria = val;
+                      })
+                    }
+                    onTitleBlur={() =>
+                      setEditor((draft) => {
+                        draft.touched.title = true;
+                      })
+                    }
+                    onSpecBlur={() =>
+                      setEditor((draft) => {
+                        draft.touched.spec = true;
+                      })
+                    }
+                    onTitleInputRef={(el) => {
+                      titleInputRef = el;
+                    }}
+                    onSpecInputRef={(el) => {
+                      specInputRef = el;
+                    }}
+                    onSubmit={handleSaveContent}
+                    onCancel={() =>
+                      setEditor((draft) => {
+                        draft.editing = false;
+                      })
+                    }
+                  />
 
-                      <Show when={d().detail.reviewVerdicts.length > 0}>
-                        <ul class="m-0 flex list-none flex-col gap-3 p-0">
-                          <For each={d().detail.reviewVerdicts}>
-                            {(v) => {
-                              const groupedFindings = () => d().findingsByVerdictId.get(v.id) ?? [];
-                              const providerModel = [v.provider, v.model]
-                                .filter(Boolean)
-                                .join(" / ");
-                              return (
-                                <li class="flex flex-col gap-2 rounded-lg border border-border-subtle bg-canvas p-3.5 text-sm">
-                                  <div class="flex flex-wrap items-center gap-1.5">
-                                    <span
-                                      class={cx(PILL_BASE, getVerdictPillClass(v.verdict))}
-                                      data-verdict={v.verdict}
-                                    >
-                                      {v.verdict.toUpperCase()}
-                                    </span>
-                                    <span class={PILL_NEUTRAL}>{v.focus}</span>
-                                    <Show when={v.isAdvisory}>
-                                      <span class={PILL_NEUTRAL}>Advisory</span>
-                                    </Show>
-                                    <span class={cx(PILL_NEUTRAL, "font-mono")}>
-                                      {v.reviewedSha.slice(0, 9)}
-                                    </span>
-                                    <Show when={providerModel}>
-                                      <span class={cx(PILL_NEUTRAL, "font-mono")}>
-                                        {providerModel}
-                                      </span>
-                                    </Show>
-                                    <span class="text-xs text-text-muted">
-                                      <Timestamp iso={v.createdAt} />
-                                    </span>
-                                  </div>
-                                  <Show when={v.summary}>
-                                    <div class="text-text-primary">{v.summary}</div>
-                                  </Show>
-                                  <Show when={v.errorMessage}>
-                                    <div class="text-xs font-medium text-status-quarantine-fg">
-                                      {v.errorMessage}
-                                    </div>
-                                  </Show>
-                                  <Show when={groupedFindings().length > 0}>
-                                    <ul class="m-0 flex list-none flex-col gap-2 border-t border-border-subtle p-0 pt-2">
-                                      <For each={groupedFindings()}>
-                                        {(finding) => (
-                                          <li class="flex flex-col gap-1.5 rounded-md border border-border-subtle bg-surface p-2.5 text-xs">
-                                            <div class="flex flex-wrap items-center gap-1.5">
-                                              <span class={PILL_NEUTRAL}>{finding.severity}</span>
-                                              <Show when={finding.ruleName}>
-                                                <span class={cx(PILL_NEUTRAL, "font-mono")}>
-                                                  {finding.ruleName}
-                                                </span>
-                                              </Show>
-                                              <Show when={finding.filePath}>
-                                                <span class={cx(PILL_BOUNDARY, "font-mono")}>
-                                                  {finding.filePath}
-                                                  {finding.lineNumber !== null
-                                                    ? `:${finding.lineNumber}`
-                                                    : ""}
-                                                </span>
-                                              </Show>
-                                              <Show when={finding.isResolved}>
-                                                <span class={PILL_NEUTRAL}>Resolved</span>
-                                              </Show>
-                                            </div>
-                                            <div class="text-sm text-text-primary">
-                                              {finding.body}
-                                            </div>
-                                          </li>
-                                        )}
-                                      </For>
-                                    </ul>
-                                  </Show>
-                                </li>
-                              );
-                            }}
-                          </For>
-                        </ul>
-                      </Show>
+                  <TicketVerificationSection
+                    packetEntry={packetEntry()}
+                    packetBoundarySet={d().packetBoundarySet}
+                    artifactUris={d().detail.artifactUris}
+                  />
 
-                      <Show when={d().ungroupedFindings.length > 0}>
-                        <div class="flex flex-col gap-2 border-t border-border-subtle pt-4">
-                          <h3 class="m-0 text-sm font-semibold text-text-primary">
-                            {d().detail.reviewVerdicts.length > 0
-                              ? "Additional Review Findings"
-                              : "Review Findings"}
-                          </h3>
-                          <ul class="m-0 flex list-none flex-col gap-2 p-0">
-                            <For each={d().ungroupedFindings}>
-                              {(finding) => (
-                                <li class="flex flex-col gap-1.5 rounded-lg border border-border-subtle bg-canvas p-3 text-sm">
-                                  <div class="flex flex-wrap items-center gap-1.5">
-                                    <span class={cx(PILL_NEUTRAL, "font-mono")}>
-                                      {finding.actorId}
-                                    </span>
-                                    <span class={PILL_NEUTRAL}>{finding.verdict}</span>
-                                    <span class={PILL_NEUTRAL}>{finding.severity}</span>
-                                    <Show when={finding.ruleName}>
-                                      <span class={cx(PILL_NEUTRAL, "font-mono")}>
-                                        {finding.ruleName}
-                                      </span>
-                                    </Show>
-                                    <Show when={finding.filePath}>
-                                      <span class={cx(PILL_BOUNDARY, "font-mono")}>
-                                        {finding.filePath}
-                                        {finding.lineNumber !== null
-                                          ? `:${finding.lineNumber}`
-                                          : ""}
-                                      </span>
-                                    </Show>
-                                    <Show when={finding.isResolved}>
-                                      <span class={PILL_NEUTRAL}>Resolved</span>
-                                    </Show>
-                                  </div>
-                                  <div class="text-text-primary">{finding.body}</div>
-                                </li>
-                              )}
-                            </For>
-                          </ul>
-                        </div>
-                      </Show>
-                    </section>
-                  </Show>
+                  <TicketPullRequestsAndReviews
+                    pullRequests={d().detail.pullRequests}
+                    targetRepo={d().detail.targetRepo}
+                    reviewVerdicts={d().detail.reviewVerdicts}
+                    reviewFindings={d().detail.reviewFindings}
+                    lastReviewedSha={d().detail.lastReviewedSha}
+                    findingsByVerdictId={d().findingsByVerdictId}
+                    ungroupedFindings={d().ungroupedFindings}
+                    media={d().detail.media}
+                  />
 
-                  <Show when={d().detail.media.length > 0}>
-                    <section class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4 sm:p-5">
-                      <h2 class="m-0 text-base font-semibold text-text-primary">
-                        Screenshots &amp; Media ({d().detail.media.length})
-                      </h2>
-                      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        <For each={d().detail.media}>
-                          {(m) => {
-                            const pairBadge = [m.pairGroup, m.pairRole].filter(Boolean).join(" · ");
-                            return (
-                              <figure class="m-0 flex flex-col overflow-hidden rounded-lg border border-border-subtle bg-canvas">
-                                <Show
-                                  when={isSafeLinkUrl(m.url)}
-                                  fallback={
-                                    <div class="flex aspect-video items-center justify-center bg-surface-muted px-3 text-center text-xs text-text-muted">
-                                      Invalid media URL
-                                    </div>
-                                  }
-                                >
-                                  <a
-                                    href={m.url}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    class="block aspect-video overflow-hidden bg-surface-muted"
-                                  >
-                                    <img
-                                      src={m.url}
-                                      alt={m.label}
-                                      loading="lazy"
-                                      class="h-full w-full object-cover"
-                                    />
-                                  </a>
-                                </Show>
-                                <figcaption class="flex flex-col gap-1.5 p-2.5">
-                                  <div class="text-xs font-medium text-text-primary">{m.label}</div>
-                                  <div class="flex flex-wrap items-center justify-between gap-1.5">
-                                    <Show when={pairBadge}>
-                                      <span class={cx(PILL_NEUTRAL, "font-mono")}>{pairBadge}</span>
-                                    </Show>
-                                    <Show when={isSafeLinkUrl(m.url)} fallback={null}>
-                                      <a
-                                        href={m.url}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        class="text-xs font-medium text-accent underline underline-offset-2"
-                                      >
-                                        Open in new tab
-                                      </a>
-                                    </Show>
-                                  </div>
-                                </figcaption>
-                              </figure>
-                            );
-                          }}
-                        </For>
-                      </div>
-                    </section>
-                  </Show>
-
-                  <section class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4 sm:p-5">
-                    <h2 class="m-0 text-base font-semibold text-text-primary">
-                      Checkpoint Timeline ({d().detail.checkpoints.length})
-                    </h2>
-                    <Show
-                      when={d().detail.checkpoints.length > 0}
-                      fallback={
-                        <p class="m-0 text-xs text-text-muted">No checkpoints recorded yet.</p>
-                      }
-                    >
-                      <ol class="m-0 flex list-none flex-col gap-2.5 p-0">
-                        <For each={d().detail.checkpoints}>
-                          {(cp) => {
-                            const boundarySet = () =>
-                              new Set(
-                                getTrustBoundaryMatches(
-                                  cp.filesTouched,
-                                  d().detail.project.trustBoundaryGlobs
-                                )
-                              );
-                            const cpArtifactHref = () =>
-                              cp.artifactR2Key
-                                ? (d().artifactUriByKey.get(cp.artifactR2Key) ||
-                                  toArtifactHref(cp.artifactR2Key))
-                                : null;
-                            return (
-                              <li class="flex flex-col gap-2 rounded-lg border border-border-subtle bg-canvas p-3.5 text-sm">
-                                <div class="flex flex-wrap items-center gap-1.5">
-                                  <span class="text-xs text-text-muted">
-                                    <Timestamp iso={cp.createdAt} />
-                                  </span>
-                                  <span class={cx(PILL_NEUTRAL, "font-mono")}>{cp.actorId}</span>
-                                  <span class={cx(PILL_NEUTRAL, "font-mono")}>
-                                    token #{cp.fencingToken}
-                                  </span>
-                                  <span class={cx(PILL_NEUTRAL, "font-mono tabular-nums")}>
-                                    +{cp.turnsUsedDelta} turns · +${cp.costUsdDelta.toFixed(2)}
-                                  </span>
-                                  <Show when={cp.gitBranch}>
-                                    <span class={cx(PILL_NEUTRAL, "font-mono")}>
-                                      {cp.gitBranch}
-                                    </span>
-                                  </Show>
-                                  <Show when={cp.gitHeadSha}>
-                                    {(sha) => (
-                                      <span class={cx(PILL_NEUTRAL, "font-mono")}>
-                                        {sha().slice(0, 8)}
-                                      </span>
-                                    )}
-                                  </Show>
-                                </div>
-                                <strong class="font-semibold text-text-primary">
-                                  {cp.summary}
-                                </strong>
-                                <Show when={cp.decisions.length > 0}>
-                                  <ul class="m-0 list-disc space-y-0.5 pl-5 text-xs text-text-secondary">
-                                    <For each={cp.decisions}>
-                                      {(decision) => <li>{decision}</li>}
-                                    </For>
-                                  </ul>
-                                </Show>
-                                <Show when={cp.filesTouched.length > 0}>
-                                  <ul class="m-0 flex list-none flex-wrap gap-1.5 p-0">
-                                    <For each={cp.filesTouched}>
-                                      {(file) => (
-                                        <li>
-                                          <span
-                                            class={cx(
-                                              "font-mono",
-                                              boundarySet().has(file.replace(/^\.\//, ""))
-                                                ? PILL_BOUNDARY
-                                                : PILL_NEUTRAL
-                                            )}
-                                          >
-                                            {file}
-                                          </span>
-                                        </li>
-                                      )}
-                                    </For>
-                                  </ul>
-                                </Show>
-                                <div class="text-xs text-text-muted">Next: {cp.nextStep}</div>
-                                <Show when={cp.artifactR2Key && cpArtifactHref()}>
-                                  {(href) => (
-                                    <div class="text-xs text-text-muted">
-                                      Artifact:{" "}
-                                      <Show
-                                        when={isSafeLinkUrl(href())}
-                                        fallback={
-                                          <span class="font-mono text-text-secondary">
-                                            {cp.artifactR2Key}
-                                          </span>
-                                        }
-                                      >
-                                        <a
-                                          href={href()}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          class="font-mono text-accent underline underline-offset-2"
-                                        >
-                                          {cp.artifactR2Key}
-                                        </a>
-                                      </Show>
-                                    </div>
-                                  )}
-                                </Show>
-                              </li>
-                            );
-                          }}
-                        </For>
-                      </ol>
-                    </Show>
-                  </section>
-
-                  <Show when={d().detail.approvalGates.length > 0}>
-                    <section class="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-4 sm:p-5">
-                      <h2 class="m-0 text-base font-semibold text-text-primary">
-                        Approval Gate History ({d().detail.approvalGates.length})
-                      </h2>
-
-                      <Show when={d().pendingGates.length > 0}>
-                        <div class="flex flex-col gap-2.5">
-                          <h3 class="m-0 text-sm font-semibold text-text-primary">
-                            Pending Approval Gates ({d().pendingGates.length})
-                          </h3>
-                          <For each={d().pendingGates}>
-                            {(gate) => (
-                              <div class="flex flex-col gap-3 rounded-lg border border-status-approval-fg/30 bg-status-approval-bg/20 p-3.5 text-sm">
-                                <div class="flex flex-wrap items-center gap-1.5">
-                                  <span
-                                    class={cx(
-                                      PILL_BASE,
-                                      STATUS_PILL_CLASSES.awaiting_human_approval
-                                    )}
-                                    data-status="awaiting_human_approval"
-                                  >
-                                    Pending
-                                  </span>
-                                  <span class={PILL_BOUNDARY}>{gate.gateType}</span>
-                                  <span class={cx(PILL_NEUTRAL, "font-mono")}>
-                                    Requested by {gate.requestedBy}
-                                  </span>
-                                  <span class="text-xs text-text-muted">
-                                    <Timestamp iso={gate.createdAt} />
-                                  </span>
-                                </div>
-                                <p class="m-0 text-text-primary">{gate.reason}</p>
-                                <Show
-                                  when={canApproveGates()}
-                                  fallback={
-                                    <div
-                                      class={cx(
-                                        "flex items-center gap-2 rounded-lg border px-3 py-2 text-xs",
-                                        BANNER_TONE_CLASSES.info
-                                      )}
-                                      role="status"
-                                      data-scope-note="approvals:decide"
-                                    >
-                                      <AlertCircle class="size-3.5 shrink-0" aria-hidden="true" />
-                                      <span>
-                                        Read-only mode: approving or rejecting gates requires a
-                                        human actor with{" "}
-                                        <code class="font-mono">approvals:decide</code> scope.
-                                      </span>
-                                    </div>
-                                  }
-                                >
-                                  <Field>
-                                    <FieldLabel>Decision Note</FieldLabel>
-                                    <TextInput
-                                      type="text"
-                                      value={decisionNote()}
-                                      onValueChange={(value) =>
-                                        send({ type: "SET_DECISION_NOTE", value })
-                                      }
-                                      placeholder="Rationale for approval or requested changes"
-                                    />
-                                  </Field>
-                                  <div class="flex flex-wrap gap-2">
-                                    <Button
-                                      type="button"
-                                      variant="approve"
-                                      disabled={actionBusy()}
-                                      onClick={() =>
-                                        send({
-                                          type: "DECIDE_GATE",
-                                          gateId: gate.id,
-                                          decision: "approved",
-                                        })
-                                      }
-                                    >
-                                      <CheckCircle2 class="size-4 shrink-0" aria-hidden="true" />
-                                      <span>Approve Gate</span>
-                                    </Button>
-                                    <Button
-                                      type="button"
-                                      variant="danger"
-                                      disabled={actionBusy()}
-                                      onClick={() =>
-                                        send({
-                                          type: "DECIDE_GATE",
-                                          gateId: gate.id,
-                                          decision: "rejected",
-                                        })
-                                      }
-                                    >
-                                      Request Changes
-                                    </Button>
-                                  </div>
-                                </Show>
-                              </div>
-                            )}
-                          </For>
-                        </div>
-                      </Show>
-
-                      <Show when={d().decidedGates.length > 0}>
-                        <div class="flex flex-col gap-2 border-t border-border-subtle pt-4">
-                          <h3 class="m-0 text-sm font-semibold text-text-primary">
-                            Decided Gates ({d().decidedGates.length})
-                          </h3>
-                          <ul class="m-0 flex list-none flex-col gap-2 p-0">
-                            <For each={d().decidedGates}>
-                              {(gate) => {
-                                const gateStyle = GATE_STATUS_STYLE[gate.status];
-                                return (
-                                  <li class="flex flex-col gap-1.5 rounded-lg border border-border-subtle bg-canvas p-3 text-sm">
-                                    <div class="flex flex-wrap items-center gap-1.5">
-                                      <span
-                                        class={cx(PILL_BASE, STATUS_PILL_CLASSES[gateStyle])}
-                                        data-status={gateStyle}
-                                      >
-                                        {gate.status}
-                                      </span>
-                                      <span class={PILL_BOUNDARY}>{gate.gateType}</span>
-                                      <span class={cx(PILL_NEUTRAL, "font-mono")}>
-                                        Requested by {gate.requestedBy}
-                                      </span>
-                                      <Show when={gate.decidedBy}>
-                                        {(decidedBy) => (
-                                          <span class={cx(PILL_NEUTRAL, "font-mono")}>
-                                            Decided by {decidedBy()}
-                                          </span>
-                                        )}
-                                      </Show>
-                                    </div>
-                                    <div class="text-text-primary">{gate.reason}</div>
-                                    <Show when={gate.decisionNote}>
-                                      {(note) => (
-                                        <div class="text-xs text-text-muted">Note: {note()}</div>
-                                      )}
-                                    </Show>
-                                    <div class="flex flex-wrap gap-2 text-xs text-text-muted">
-                                      <span>
-                                        Created <Timestamp iso={gate.createdAt} />
-                                      </span>
-                                      <Show when={gate.decidedAt}>
-                                        {(decidedAt) => (
-                                          <span>
-                                            · Decided <Timestamp iso={decidedAt()} />
-                                          </span>
-                                        )}
-                                      </Show>
-                                    </div>
-                                  </li>
-                                );
-                              }}
-                            </For>
-                          </ul>
-                        </div>
-                      </Show>
-                    </section>
-                  </Show>
-
-                  <section class="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-4 sm:p-5">
-                    <h2 class="m-0 text-base font-semibold text-text-primary">
-                      Activity &amp; Role Messages
-                    </h2>
-
-                    <div class="flex flex-col gap-2">
-                      <h3 class="m-0 text-sm font-semibold text-text-primary">
-                        Project Events ({d().detail.events.length})
-                      </h3>
-                      <Show
-                        when={d().detail.events.length > 0}
-                        fallback={
-                          <p class="m-0 text-xs text-text-muted">
-                            No project events recorded for this ticket.
-                          </p>
-                        }
-                      >
-                        <ul class="m-0 flex list-none flex-col gap-2 p-0">
-                          <For each={d().detail.events}>
-                            {(ev) => (
-                              <li class="flex flex-col gap-1 rounded-lg border border-border-subtle bg-canvas p-3 text-sm">
-                                <div class="flex flex-wrap items-center gap-1.5">
-                                  <span class={cx(PILL_NEUTRAL, "font-mono")}>#{ev.seq}</span>
-                                  <span class={PILL_NEUTRAL}>{ev.source}</span>
-                                  <span class={cx(PILL_LANE, "font-mono")}>{ev.eventType}</span>
-                                  <span class="text-xs text-text-muted">
-                                    <Timestamp iso={ev.createdAt} />
-                                  </span>
-                                </div>
-                                <div class="text-text-primary">{ev.eventLine}</div>
-                              </li>
-                            )}
-                          </For>
-                        </ul>
-                      </Show>
-                    </div>
-
-                    <div class="flex flex-col gap-2 border-t border-border-subtle pt-4">
-                      <h3 class="m-0 text-sm font-semibold text-text-primary">
-                        Linked Role Messages ({d().detail.roleMessages.length})
-                      </h3>
-                      <Show
-                        when={d().detail.roleMessages.length > 0}
-                        fallback={
-                          <p class="m-0 text-xs text-text-muted">No linked role messages.</p>
-                        }
-                      >
-                        <ul class="m-0 flex list-none flex-col gap-2 p-0">
-                          <For each={d().detail.roleMessages}>
-                            {(msg) => (
-                              <li class="flex flex-col gap-1 rounded-lg border border-border-subtle bg-canvas p-3 text-sm">
-                                <div class="flex flex-wrap items-center gap-1.5">
-                                  <span class={cx(PILL_NEUTRAL, "font-mono")}>
-                                    {msg.fromRole} → {msg.toRole}
-                                  </span>
-                                  <span class={PILL_NEUTRAL}>{msg.status}</span>
-                                  <span class="text-xs text-text-muted">
-                                    <Timestamp iso={msg.createdAt} />
-                                  </span>
-                                </div>
-                                <strong class="font-semibold text-text-primary">
-                                  {msg.subject}
-                                </strong>
-                                <div class="text-text-secondary">{msg.body}</div>
-                              </li>
-                            )}
-                          </For>
-                        </ul>
-                      </Show>
-                    </div>
-                  </section>
+                  <TicketHistoryAndGates
+                    checkpoints={d().detail.checkpoints}
+                    trustBoundaryGlobs={d().detail.project.trustBoundaryGlobs}
+                    artifactUriByKey={d().artifactUriByKey}
+                    approvalGates={d().detail.approvalGates}
+                    pendingGates={d().pendingGates}
+                    decidedGates={d().decidedGates}
+                    events={d().detail.events}
+                    roleMessages={d().detail.roleMessages}
+                    canApproveGates={canApproveGates()}
+                    decisionNote={decisionNote()}
+                    actionBusy={actionBusy()}
+                    onDecisionNoteChange={(value) => send({ type: "SET_DECISION_NOTE", value })}
+                    onDecideGate={(gateId, decision) =>
+                      send({ type: "DECIDE_GATE", gateId, decision })
+                    }
+                  />
                 </div>
 
-                <aside
-                  class="flex flex-col gap-4 lg:sticky lg:top-28"
-                  aria-label="Ticket details and triage controls"
-                >
-                  <Show when={isActionEnabled(d().actions, "RESET_QUARANTINE")}>
-                    <section class="flex flex-col gap-3 rounded-xl border border-status-quarantine-fg/30 bg-surface p-4">
-                      <h2 class="m-0 text-sm font-semibold text-status-quarantine-fg">
-                        Operational Actions
-                      </h2>
-                      <Show
-                        when={canApproveGates()}
-                        fallback={
-                          <div
-                            class={cx(
-                              "flex items-center gap-2 rounded-lg border px-3 py-2 text-xs",
-                              BANNER_TONE_CLASSES.info
-                            )}
-                            role="status"
-                            data-scope-note="approvals:decide"
-                          >
-                            <AlertCircle class="size-3.5 shrink-0" aria-hidden="true" />
-                            <span>
-                              Read-only mode: resetting quarantined items requires a human actor
-                              with <code class="font-mono">approvals:decide</code> scope.
-                            </span>
-                          </div>
-                        }
-                      >
-                        <div class="flex flex-col gap-3">
-                          <Field>
-                            <FieldLabel>New Max Agent Turns</FieldLabel>
-                            <TextInput
-                              type="number"
-                              min={1}
-                              max={10000}
-                              value={maxTurnsInput()}
-                              onValueChange={(value) => send({ type: "SET_MAX_TURNS", value })}
-                            />
-                          </Field>
-                          <Field>
-                            <FieldLabel>New Max Cost USD</FieldLabel>
-                            <TextInput
-                              type="number"
-                              min={0.1}
-                              step={0.5}
-                              value={maxCostInput()}
-                              onValueChange={(value) => send({ type: "SET_MAX_COST", value })}
-                            />
-                          </Field>
-                          <Button
-                            type="button"
-                            variant="primary"
-                            disabled={actionBusy()}
-                            onClick={() => send({ type: "RESET_QUARANTINE" })}
-                          >
-                            Reset Quarantine Budget
-                          </Button>
-                        </div>
-                      </Show>
-                    </section>
-                  </Show>
-
-                  <section class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4">
-                    <h2 class="m-0 text-sm font-semibold text-text-primary">Triage Controls</h2>
-                    <Show when={!canWriteTasks()}>
-                      <div
-                        class={cx(
-                          "flex items-center gap-2 rounded-lg border px-3 py-2 text-xs",
-                          BANNER_TONE_CLASSES.info
-                        )}
-                        role="status"
-                        data-scope-note="tasks:write"
-                      >
-                        <AlertCircle class="size-3.5 shrink-0" aria-hidden="true" />
-                        <span>
-                          Read-only mode: your actor lacks{" "}
-                          <code class="font-mono">tasks:write</code> scope. Triage fields cannot be
-                          modified.
-                        </span>
-                      </div>
-                    </Show>
-                    <div class="flex flex-col gap-3">
-                      <Field>
-                        <FieldLabel for={statusSelectId}>Status</FieldLabel>
-                        <Select
-                          id={statusSelectId}
-                          value={item().status}
-                          disabled={d().statusSelectDisabled}
-                          options={d().statusOptions}
-                          onValueChange={(next) => {
-                            if (canWriteTasks() && isWorkItemStatus(next) && next !== item().status) {
-                              send({ type: "SAVE_METADATA", patch: { status: next } });
-                            }
-                          }}
-                        />
-                        <Show
-                          when={d().hasActiveLease}
-                          fallback={
-                            <Show when={canWriteTasks() && d().otherAllowedTargets.length === 0}>
-                              <FieldDescription>
-                                No manual status transitions are available from this state.
-                              </FieldDescription>
-                            </Show>
-                          }
-                        >
-                          <FieldDescription>
-                            Status changes are blocked while an active lease is held.
-                          </FieldDescription>
-                        </Show>
-                      </Field>
-
-                      <Field>
-                        <FieldLabel for={prioritySelectId}>Priority</FieldLabel>
-                        <Select
-                          id={prioritySelectId}
-                          value={String(item().priority)}
-                          disabled={!canWriteTasks() || actionBusy()}
-                          options={PRIORITY_OPTIONS}
-                          onValueChange={(next) => {
-                            const parsed = Number.parseInt(next, 10);
-                            if (canWriteTasks() && Number.isInteger(parsed) && parsed !== item().priority) {
-                              send({ type: "SAVE_METADATA", patch: { priority: parsed } });
-                            }
-                          }}
-                        />
-                      </Field>
-
-                      <CheckboxRow
-                        name="isBrief"
-                        checked={item().isBrief}
-                        disabled={!canWriteTasks() || actionBusy()}
-                        onCheckedChange={(checked) => {
-                          if (canWriteTasks() && checked !== item().isBrief) {
-                            send({ type: "SAVE_METADATA", patch: { isBrief: checked } });
-                          }
-                        }}
-                      >
-                        Brief
-                      </CheckboxRow>
-
-                      <Field>
-                        <FieldLabel for={laneInputId}>Lane</FieldLabel>
-                        <div class="flex items-center gap-2">
-                          <TextInput
-                            id={laneInputId}
-                            type="text"
-                            value={metadataDraft.lane}
-                            disabled={!canWriteTasks() || actionBusy()}
-                            placeholder="e.g. backend, platform"
-                            onValueChange={(val) =>
-                              setMetadataDraft((draft) => {
-                                draft.lane = val;
-                              })
-                            }
-                          />
-                          <Button
-                            type="button"
-                            size="sm"
-                            disabled={!canWriteTasks() || actionBusy()}
-                            onClick={handleApplyLane}
-                          >
-                            Apply <span class="sr-only">lane</span>
-                          </Button>
-                        </div>
-                      </Field>
-
-                      <Field>
-                        <FieldLabel for={labelsInputId}>Labels</FieldLabel>
-                        <Show
-                          when={item().labels.length > 0}
-                          fallback={<p class="m-0 text-xs text-text-muted">No labels</p>}
-                        >
-                          <ul class="m-0 flex list-none flex-wrap gap-1.5 p-0">
-                            <For each={item().labels}>
-                              {(label) => (
-                                <li>
-                                  <span class={PILL_NEUTRAL}>{label}</span>
-                                </li>
-                              )}
-                            </For>
-                          </ul>
-                        </Show>
-                        <div class="flex items-center gap-2">
-                          <TextInput
-                            id={labelsInputId}
-                            type="text"
-                            value={metadataDraft.labels}
-                            disabled={!canWriteTasks() || actionBusy()}
-                            placeholder="comma-separated labels"
-                            onValueChange={(val) =>
-                              setMetadataDraft((draft) => {
-                                draft.labels = val;
-                              })
-                            }
-                          />
-                          <Button
-                            type="button"
-                            size="sm"
-                            disabled={!canWriteTasks() || actionBusy()}
-                            onClick={handleApplyLabels}
-                          >
-                            Apply <span class="sr-only">labels</span>
-                          </Button>
-                        </div>
-                      </Field>
-                    </div>
-                  </section>
-
-                  <section class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4">
-                    <h2 class="m-0 text-sm font-semibold text-text-primary">
-                      Details &amp; Hierarchy
-                    </h2>
-                    <dl class="m-0 flex flex-col gap-3 text-xs">
-                      <div class="flex flex-col gap-1">
-                        <dt class="font-medium text-text-muted">Permanent Link</dt>
-                        <dd class="m-0 flex items-center gap-2">
-                          <a
-                            href={buildTicketPath(item().itemKey)}
-                            onClick={(e) => handleTicketLinkClick(e, item().itemKey)}
-                            data-touch-target="true"
-                            class="inline-flex min-w-0 flex-1 items-center truncate rounded-md border border-border-subtle bg-canvas px-2.5 py-1 font-mono text-xs text-accent no-underline hover:border-border-strong forced-colors:border-[ButtonBorder]"
-                          >
-                            {buildTicketPath(item().itemKey)}
-                          </a>
-                          <Button
-                            type="button"
-                            size="sm"
-                            onClick={() => void handleCopyPermalink(d().detail)}
-                          >
-                            <Copy class="size-3.5 shrink-0" aria-hidden="true" />
-                            <span>
-                              Copy <span class="sr-only">permanent link</span>
-                            </span>
-                          </Button>
-                        </dd>
-                      </div>
-
-                      <Show when={d().detail.targetRepo}>
-                        {(repo) => (
-                          <div class="flex flex-col gap-1">
-                            <dt class="font-medium text-text-muted">Target Repo</dt>
-                            <dd class="m-0 flex flex-wrap items-center gap-1.5">
-                              <span
-                                class={cx(PILL_BASE, getProviderPillClass(repo().provider))}
-                                data-provider={repo().provider}
-                              >
-                                {formatProviderDisplayName(repo().provider)}
-                              </span>
-                              <span class="font-mono text-text-primary">
-                                {repo().owner}/{repo().repo}
-                              </span>
-                              <span class={cx(PILL_NEUTRAL, "font-mono")}>
-                                {repo().defaultBranch}
-                              </span>
-                            </dd>
-                          </div>
-                        )}
-                      </Show>
-
-                      <Show when={parentItem()}>
-                        {(parent) => (
-                          <div class="flex flex-col gap-1">
-                            <dt class="font-medium text-text-muted">Parent Ticket</dt>
-                            <dd class="m-0">
-                              <a
-                                href={buildTicketPath(parent().itemKey)}
-                                onClick={(e) => handleTicketLinkClick(e, parent().itemKey)}
-                                data-touch-target="true"
-                                class="flex flex-wrap items-center gap-1.5 rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-text-primary no-underline hover:border-border-strong forced-colors:border-[ButtonBorder]"
-                              >
-                                <span class="font-mono font-semibold">{parent().itemKey}</span>
-                                <span class="min-w-0 flex-1 truncate">{parent().title}</span>
-                                <StatusBadge status={parent().status} />
-                              </a>
-                            </dd>
-                          </div>
-                        )}
-                      </Show>
-
-                      <div class="flex flex-col gap-1">
-                        <dt class="font-medium text-text-muted">
-                          Sub-items ({d().detail.children.length})
-                        </dt>
-                        <dd class="m-0">
-                          <Show
-                            when={d().detail.children.length > 0}
-                            fallback={<span class="text-text-muted">No sub-items</span>}
-                          >
-                            <ul class="m-0 flex list-none flex-col gap-1.5 p-0">
-                              <For each={d().detail.children}>
-                                {(child) => (
-                                  <li>
-                                    <a
-                                      href={buildTicketPath(child.itemKey)}
-                                      onClick={(e) => handleTicketLinkClick(e, child.itemKey)}
-                                      data-touch-target="true"
-                                      class="flex flex-wrap items-center gap-1.5 rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-text-primary no-underline hover:border-border-strong forced-colors:border-[ButtonBorder]"
-                                    >
-                                      <span class="font-mono font-semibold">{child.itemKey}</span>
-                                      <span class="min-w-0 flex-1 truncate">{child.title}</span>
-                                      <StatusBadge status={child.status} />
-                                    </a>
-                                  </li>
-                                )}
-                              </For>
-                            </ul>
-                          </Show>
-                        </dd>
-                      </div>
-
-                      <div class="flex flex-col gap-0.5">
-                        <dt class="font-medium text-text-muted">Creator</dt>
-                        <dd class="m-0 font-mono text-text-primary">{item().createdBy}</dd>
-                      </div>
-
-                      <div class="flex flex-col gap-0.5">
-                        <dt class="font-medium text-text-muted">Created</dt>
-                        <dd class="m-0 text-text-secondary">
-                          <Timestamp iso={item().createdAt} />
-                        </dd>
-                      </div>
-
-                      <div class="flex flex-col gap-0.5">
-                        <dt class="font-medium text-text-muted">Updated</dt>
-                        <dd class="m-0 text-text-secondary">
-                          <Timestamp iso={item().updatedAt} />
-                        </dd>
-                      </div>
-
-                      <div class="flex flex-col gap-0.5">
-                        <dt class="font-medium text-text-muted">Internal ID</dt>
-                        <dd class="m-0 break-all font-mono text-text-secondary">{item().id}</dd>
-                      </div>
-                    </dl>
-                  </section>
-
-                  <section class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4">
-                    <h2 class="m-0 text-sm font-semibold text-text-primary">Budget Utilization</h2>
-                    <div class="flex flex-col gap-3">
-                      <BudgetMeter
-                        label="Attempts"
-                        used={item().attemptsUsed}
-                        max={item().budget.maxAttempts}
-                        formatValue={(v) => String(v)}
-                      />
-                      <BudgetMeter
-                        label="Fix Rounds"
-                        used={item().fixRoundsUsed}
-                        max={item().budget.maxFixRounds}
-                        formatValue={(v) => String(v)}
-                      />
-                      <BudgetMeter
-                        label="Agent Turns"
-                        used={item().turnsUsed}
-                        max={item().budget.maxAgentTurns}
-                        formatValue={(v) => String(v)}
-                      />
-                      <BudgetMeter
-                        label="Spend USD"
-                        used={item().costUsdUsed}
-                        max={item().budget.maxCostUsd}
-                        formatValue={(v) => `$${v.toFixed(2)}`}
-                      />
-                    </div>
-                  </section>
-
-                  <section class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4">
-                    <h2 class="m-0 text-sm font-semibold text-text-primary">Dependencies</h2>
-                    <div class="flex flex-col gap-3">
-                      <div class="flex flex-col gap-1.5">
-                        <div class="text-xs font-medium text-text-muted">Blocked By</div>
-                        <Show
-                          when={d().detail.blockers.length > 0}
-                          fallback={<p class="m-0 text-xs text-text-muted">No blockers</p>}
-                        >
-                          <ul class="m-0 flex list-none flex-col gap-1.5 p-0">
-                            <For each={d().detail.blockers}>
-                              {(blocker) => (
-                                <li>
-                                  <a
-                                    href={buildTicketPath(blocker.itemKey)}
-                                    onClick={(e) => handleTicketLinkClick(e, blocker.itemKey)}
-                                    data-touch-target="true"
-                                    class="flex flex-wrap items-center gap-1.5 rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary no-underline hover:border-border-strong forced-colors:border-[ButtonBorder]"
-                                  >
-                                    <span class="font-mono font-semibold">{blocker.itemKey}</span>
-                                    <span class="min-w-0 flex-1 truncate">{blocker.title}</span>
-                                    <StatusBadge status={blocker.status} />
-                                  </a>
-                                </li>
-                              )}
-                            </For>
-                          </ul>
-                        </Show>
-                      </div>
-
-                      <div class="flex flex-col gap-1.5">
-                        <div class="text-xs font-medium text-text-muted">Unlocks</div>
-                        <Show
-                          when={d().detail.blockedItems.length > 0}
-                          fallback={<p class="m-0 text-xs text-text-muted">No downstream items</p>}
-                        >
-                          <ul class="m-0 flex list-none flex-col gap-1.5 p-0">
-                            <For each={d().detail.blockedItems}>
-                              {(dep) => (
-                                <li>
-                                  <a
-                                    href={buildTicketPath(dep.itemKey)}
-                                    onClick={(e) => handleTicketLinkClick(e, dep.itemKey)}
-                                    data-touch-target="true"
-                                    class="flex flex-wrap items-center gap-1.5 rounded-md border border-border-subtle bg-canvas px-2.5 py-1.5 text-xs text-text-primary no-underline hover:border-border-strong forced-colors:border-[ButtonBorder]"
-                                  >
-                                    <span class="font-mono font-semibold">{dep.itemKey}</span>
-                                    <span class="min-w-0 flex-1 truncate">{dep.title}</span>
-                                    <StatusBadge status={dep.status} />
-                                  </a>
-                                </li>
-                              )}
-                            </For>
-                          </ul>
-                        </Show>
-                      </div>
-                    </div>
-                  </section>
-
-                  <StatechartInspector detail={d().detail} />
-                </aside>
+                <TicketSidebar
+                  detail={d().detail}
+                  actions={d().actions}
+                  statusOptions={d().statusOptions}
+                  otherAllowedTargets={d().otherAllowedTargets}
+                  hasActiveLease={d().hasActiveLease}
+                  statusSelectDisabled={d().statusSelectDisabled}
+                  canWriteTasks={canWriteTasks()}
+                  canApproveGates={canApproveGates()}
+                  actionBusy={actionBusy()}
+                  maxTurnsInput={maxTurnsInput()}
+                  maxCostInput={maxCostInput()}
+                  laneDraft={metadataDraft.lane}
+                  labelsDraft={metadataDraft.labels}
+                  onMaxTurnsChange={(value) => send({ type: "SET_MAX_TURNS", value })}
+                  onMaxCostChange={(value) => send({ type: "SET_MAX_COST", value })}
+                  onResetQuarantine={() => send({ type: "RESET_QUARANTINE" })}
+                  onSaveMetadata={(patch) => send({ type: "SAVE_METADATA", patch })}
+                  onLaneDraftChange={(val) =>
+                    setMetadataDraft((draft) => {
+                      draft.lane = val;
+                    })
+                  }
+                  onLabelsDraftChange={(val) =>
+                    setMetadataDraft((draft) => {
+                      draft.labels = val;
+                    })
+                  }
+                  onApplyLane={handleApplyLane}
+                  onApplyLabels={handleApplyLabels}
+                  onCopyPermalink={(currentDetail) => void handleCopyPermalink(currentDetail)}
+                  onTicketLinkClick={handleTicketLinkClick}
+                />
               </div>
             </div>
           );
