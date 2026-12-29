@@ -506,6 +506,14 @@ function prEventTone(action: string): TrajectoryTone {
   return "neutral";
 }
 
+function parsePayload<S extends z.ZodRawShape>(
+  schema: z.ZodObject<S>,
+  payload: unknown
+): Partial<z.output<z.ZodObject<S>>> {
+  const parsed = schema.safeParse(payload);
+  return parsed.success ? parsed.data : {};
+}
+
 function parseTrajectoryEvent(
   event: ProjectEventRecord,
   eventType: TrajectoryEventType,
@@ -516,54 +524,49 @@ function parseTrajectoryEvent(
 ): ParsedTrajectoryEvent {
   switch (eventType) {
     case "work_item_created": {
-      const parsed = CreatedPayloadSchema.safeParse(event.payload);
+      const data = parsePayload(CreatedPayloadSchema, event.payload);
       return {
         fromStatus: null,
-        targetStatus: parsed.success ? (parsed.data.status ?? null) : null,
+        targetStatus: data.status ?? null,
         actorId: null,
         reason: null,
         detail: null,
       };
     }
     case "work_item_transitioned": {
-      const parsed = TransitionedPayloadSchema.safeParse(event.payload);
+      const data = parsePayload(TransitionedPayloadSchema, event.payload);
       return {
-        fromStatus: parsed.success ? (parsed.data.fromStatus ?? null) : null,
-        targetStatus: parsed.success ? (parsed.data.toStatus ?? null) : null,
-        actorId: parsed.success ? nonEmpty(parsed.data.actorId) : null,
-        reason: parsed.success ? nonEmpty(parsed.data.reason) : null,
+        fromStatus: data.fromStatus ?? null,
+        targetStatus: data.toStatus ?? null,
+        actorId: nonEmpty(data.actorId),
+        reason: nonEmpty(data.reason),
         detail: null,
       };
     }
     case "work_item_updated": {
-      const parsed = UpdatedPayloadSchema.safeParse(event.payload);
+      const data = parsePayload(UpdatedPayloadSchema, event.payload);
       return {
         fromStatus: null,
-        targetStatus: parsed.success ? (parsed.data.status ?? null) : null,
-        actorId: parsed.success ? nonEmpty(parsed.data.actorId) : null,
+        targetStatus: data.status ?? null,
+        actorId: nonEmpty(data.actorId),
         reason: null,
         detail: null,
       };
     }
     case "lease_claimed": {
-      const parsed = LeaseClaimedPayloadSchema.safeParse(event.payload);
+      const data = parsePayload(LeaseClaimedPayloadSchema, event.payload);
       return {
         fromStatus: null,
         targetStatus: "leased",
-        actorId: parsed.success ? nonEmpty(parsed.data.actorId) : null,
+        actorId: nonEmpty(data.actorId),
         reason: null,
         detail: null,
       };
     }
     case "lease_expired": {
-      const parsed = LeaseExpiredPayloadSchema.safeParse(event.payload);
-      const toStatus = parsed.success ? (parsed.data.toStatus ?? null) : null;
-      const attemptsUsed = parsed.success ? parsed.data.attemptsUsed : undefined;
-      const fencingToken = parsed.success ? parsed.data.fencingToken : undefined;
-      const meta: string[] = [];
-      if (fencingToken !== undefined) {
-        meta.push(`token #${fencingToken}`);
-      }
+      const data = parsePayload(LeaseExpiredPayloadSchema, event.payload);
+      const toStatus = data.toStatus ?? null;
+      const meta = data.fencingToken !== undefined ? [`token #${data.fencingToken}`] : [];
       return {
         fromStatus: null,
         targetStatus: toStatus,
@@ -574,8 +577,8 @@ function parseTrajectoryEvent(
           kind: "lease_expiry",
           timestamp: event.createdAt,
           title:
-            attemptsUsed !== undefined
-              ? `Lease expired (attempt ${attemptsUsed})`
+            data.attemptsUsed !== undefined
+              ? `Lease expired (attempt ${data.attemptsUsed})`
               : "Lease expired",
           subtitle: toStatus ? `Moved to ${toStatus}` : null,
           badge: toStatus,
@@ -586,10 +589,9 @@ function parseTrajectoryEvent(
       };
     }
     case "checkpoint_saved": {
-      const parsed = CheckpointSavedPayloadSchema.safeParse(event.payload);
-      const checkpointId = parsed.success ? nonEmpty(parsed.data.checkpointId) : null;
-      const actorId = parsed.success ? nonEmpty(parsed.data.actorId) : null;
-      const status = parsed.success ? (parsed.data.status ?? null) : null;
+      const data = parsePayload(CheckpointSavedPayloadSchema, event.payload);
+      const checkpointId = nonEmpty(data.checkpointId);
+      const actorId = nonEmpty(data.actorId);
       const matched = checkpointId ? checkpointsById.get(checkpointId) : undefined;
 
       const detail: TrajectoryDetailItem = matched
@@ -600,10 +602,7 @@ function parseTrajectoryEvent(
             timestamp: event.createdAt,
             title: "Checkpoint saved",
             subtitle: null,
-            badge:
-              parsed.success && parsed.data.fencingToken !== undefined
-                ? `token #${parsed.data.fencingToken}`
-                : null,
+            badge: data.fencingToken !== undefined ? `token #${data.fencingToken}` : null,
             actorId,
             meta: [],
             tone: "active",
@@ -611,7 +610,7 @@ function parseTrajectoryEvent(
 
       return {
         fromStatus: null,
-        targetStatus: status,
+        targetStatus: data.status ?? null,
         actorId: actorId ?? nonEmpty(matched?.actorId),
         reason: null,
         detail,
@@ -619,13 +618,13 @@ function parseTrajectoryEvent(
       };
     }
     case "review_submitted": {
-      const parsed = ReviewSubmittedPayloadSchema.safeParse(event.payload);
-      const gateId = parsed.success ? nonEmpty(parsed.data.gateId) : null;
+      const data = parsePayload(ReviewSubmittedPayloadSchema, event.payload);
+      const gateId = nonEmpty(data.gateId);
       const matchedGate = gateId ? gatesById.get(gateId) : undefined;
       return {
         fromStatus: null,
-        targetStatus: parsed.success ? (parsed.data.status ?? null) : null,
-        actorId: parsed.success ? nonEmpty(parsed.data.actorId) : null,
+        targetStatus: data.status ?? null,
+        actorId: nonEmpty(data.actorId),
         reason: null,
         detail: matchedGate
           ? buildApprovalGateDetail(matchedGate, "requested", event.createdAt)
@@ -634,16 +633,15 @@ function parseTrajectoryEvent(
       };
     }
     case "review_verdict_recorded": {
-      const parsed = ReviewVerdictPayloadSchema.safeParse(event.payload);
-      const verdictId = parsed.success ? nonEmpty(parsed.data.verdictId) : null;
-      const actorId = parsed.success ? nonEmpty(parsed.data.actorId) : null;
-      const status = parsed.success ? (parsed.data.status ?? null) : null;
+      const data = parsePayload(ReviewVerdictPayloadSchema, event.payload);
+      const verdictId = nonEmpty(data.verdictId);
+      const actorId = nonEmpty(data.actorId);
       const matched = verdictId ? verdictsById.get(verdictId) : undefined;
 
-      const fallbackVerdict = parsed.success ? parsed.data.verdict : undefined;
-      const fallbackFocus = parsed.success ? nonEmpty(parsed.data.focus) : null;
-      const fallbackSha = parsed.success ? nonEmpty(parsed.data.reviewedSha) : null;
-      const fallbackAdvisory = parsed.success ? parsed.data.isAdvisory : undefined;
+      const fallbackVerdict = data.verdict;
+      const fallbackFocus = nonEmpty(data.focus);
+      const fallbackSha = nonEmpty(data.reviewedSha);
+      const fallbackAdvisory = data.isAdvisory;
 
       const detail: TrajectoryDetailItem = matched
         ? buildVerdictDetail(matched, event.createdAt)
@@ -668,7 +666,7 @@ function parseTrajectoryEvent(
 
       return {
         fromStatus: null,
-        targetStatus: status,
+        targetStatus: data.status ?? null,
         actorId: actorId ?? nonEmpty(matched?.actorId),
         reason: null,
         detail,
@@ -676,14 +674,13 @@ function parseTrajectoryEvent(
       };
     }
     case "review_finding_recorded": {
-      const parsed = ReviewFindingPayloadSchema.safeParse(event.payload);
-      const findingId = parsed.success ? nonEmpty(parsed.data.findingId) : null;
-      const actorId = parsed.success ? nonEmpty(parsed.data.actorId) : null;
-      const status = parsed.success ? (parsed.data.status ?? null) : null;
+      const data = parsePayload(ReviewFindingPayloadSchema, event.payload);
+      const findingId = nonEmpty(data.findingId);
+      const actorId = nonEmpty(data.actorId);
       const matched = findingId ? findingsById.get(findingId) : undefined;
 
-      const fallbackSeverity = parsed.success ? parsed.data.severity : undefined;
-      const fallbackVerdict = parsed.success ? parsed.data.verdict : undefined;
+      const fallbackSeverity = data.severity;
+      const fallbackVerdict = data.verdict;
 
       const detail: TrajectoryDetailItem = matched
         ? buildFindingDetail(matched, event.createdAt)
@@ -705,7 +702,7 @@ function parseTrajectoryEvent(
 
       return {
         fromStatus: null,
-        targetStatus: status,
+        targetStatus: data.status ?? null,
         actorId: actorId ?? nonEmpty(matched?.actorId),
         reason: null,
         detail,
@@ -713,10 +710,10 @@ function parseTrajectoryEvent(
       };
     }
     case "external_wait_paused": {
-      const parsed = ExternalWaitPausedPayloadSchema.safeParse(event.payload);
-      const actorId = parsed.success ? nonEmpty(parsed.data.actorId) : null;
-      const externalRef = parsed.success ? nonEmpty(parsed.data.externalRef) : null;
-      const checkCommand = parsed.success ? nonEmpty(parsed.data.checkCommand) : null;
+      const data = parsePayload(ExternalWaitPausedPayloadSchema, event.payload);
+      const actorId = nonEmpty(data.actorId);
+      const externalRef = nonEmpty(data.externalRef);
+      const checkCommand = nonEmpty(data.checkCommand);
       return {
         fromStatus: null,
         targetStatus: "awaiting_external",
@@ -736,10 +733,10 @@ function parseTrajectoryEvent(
       };
     }
     case "external_wait_resumed": {
-      const parsed = ExternalWaitResumedPayloadSchema.safeParse(event.payload);
-      const actorId = parsed.success ? nonEmpty(parsed.data.actorId) : null;
-      const externalRef = parsed.success ? nonEmpty(parsed.data.externalRef) : null;
-      const outcome = parsed.success ? nonEmpty(parsed.data.outcome) : null;
+      const data = parsePayload(ExternalWaitResumedPayloadSchema, event.payload);
+      const actorId = nonEmpty(data.actorId);
+      const externalRef = nonEmpty(data.externalRef);
+      const outcome = nonEmpty(data.outcome);
       return {
         fromStatus: null,
         targetStatus: "ready",
@@ -759,10 +756,9 @@ function parseTrajectoryEvent(
       };
     }
     case "approval_requested": {
-      const parsed = ApprovalRequestedPayloadSchema.safeParse(event.payload);
-      const gateId = parsed.success ? nonEmpty(parsed.data.gateId) : null;
-      const gateType = parsed.success ? parsed.data.gateType : undefined;
-      const actorId = parsed.success ? nonEmpty(parsed.data.actorId) : null;
+      const data = parsePayload(ApprovalRequestedPayloadSchema, event.payload);
+      const gateId = nonEmpty(data.gateId);
+      const actorId = nonEmpty(data.actorId);
       const matched = gateId ? gatesById.get(gateId) : undefined;
       const detail: TrajectoryDetailItem = matched
         ? buildApprovalGateDetail(matched, "requested", event.createdAt)
@@ -770,7 +766,7 @@ function parseTrajectoryEvent(
             id: `${gateId ?? `seq-${event.seq}`}:requested`,
             kind: "approval_gate",
             timestamp: event.createdAt,
-            title: `${gateType ?? "approval"} gate (requested)`,
+            title: `${data.gateType ?? "approval"} gate (requested)`,
             subtitle: null,
             badge: "pending",
             actorId,
@@ -787,13 +783,11 @@ function parseTrajectoryEvent(
       };
     }
     case "approval_decided": {
-      const parsed = ApprovalDecidedPayloadSchema.safeParse(event.payload);
-      const gateId = parsed.success ? nonEmpty(parsed.data.gateId) : null;
-      const decision = parsed.success ? parsed.data.decision : undefined;
-      const status = parsed.success ? (parsed.data.status ?? null) : null;
-      const actorId = parsed.success ? nonEmpty(parsed.data.actorId) : null;
+      const data = parsePayload(ApprovalDecidedPayloadSchema, event.payload);
+      const gateId = nonEmpty(data.gateId);
+      const actorId = nonEmpty(data.actorId);
       const matched = gateId ? gatesById.get(gateId) : undefined;
-      const resolvedBadge = decision ?? matched?.status ?? "decided";
+      const resolvedBadge = data.decision ?? "decided";
       const detail: TrajectoryDetailItem = matched
         ? buildApprovalGateDetail(matched, "decided", event.createdAt)
         : {
@@ -809,7 +803,7 @@ function parseTrajectoryEvent(
           };
       return {
         fromStatus: null,
-        targetStatus: status,
+        targetStatus: data.status ?? null,
         actorId: actorId ?? nonEmpty(matched?.decidedBy),
         reason: null,
         detail,
@@ -817,8 +811,8 @@ function parseTrajectoryEvent(
       };
     }
     case "quarantine_reset": {
-      const parsed = QuarantineResetPayloadSchema.safeParse(event.payload);
-      const actorId = parsed.success ? nonEmpty(parsed.data.actorId) : null;
+      const data = parsePayload(QuarantineResetPayloadSchema, event.payload);
+      const actorId = nonEmpty(data.actorId);
       return {
         fromStatus: null,
         targetStatus: "ready",
@@ -838,19 +832,11 @@ function parseTrajectoryEvent(
       };
     }
     case "pr_event": {
-      const parsed = PrEventPayloadSchema.safeParse(event.payload);
-      const prNumber = parsed.success ? parsed.data.prNumber : undefined;
-      const rawAction = parsed.success
-        ? nonEmpty(parsed.data.action) ?? nonEmpty(parsed.data.reviewState)
-        : null;
-      const action = rawAction ?? "updated";
-      const headSha = parsed.success ? nonEmpty(parsed.data.headSha) : null;
-      const authorLogin = parsed.success ? nonEmpty(parsed.data.authorLogin) : null;
-      const detail = parsed.success ? nonEmpty(parsed.data.detail) : null;
-      const meta: string[] = [];
-      if (headSha) {
-        meta.push(shortSha(headSha));
-      }
+      const data = parsePayload(PrEventPayloadSchema, event.payload);
+      const action = nonEmpty(data.action) ?? nonEmpty(data.reviewState) ?? "updated";
+      const headSha = nonEmpty(data.headSha);
+      const authorLogin = nonEmpty(data.authorLogin);
+      const detail = nonEmpty(data.detail);
       return {
         fromStatus: null,
         targetStatus: null,
@@ -860,11 +846,11 @@ function parseTrajectoryEvent(
           id: `${event.seq}`,
           kind: "pr_event",
           timestamp: event.createdAt,
-          title: prNumber !== undefined ? `PR #${prNumber} ${action}` : `PR ${action}`,
+          title: data.prNumber !== undefined ? `PR #${data.prNumber} ${action}` : `PR ${action}`,
           subtitle: detail ? truncateText(detail) : null,
           badge: action,
           actorId: authorLogin,
-          meta,
+          meta: headSha ? [shortSha(headSha)] : [],
           tone: prEventTone(action),
         },
       };

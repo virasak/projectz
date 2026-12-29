@@ -586,4 +586,382 @@ describe("buildWorkItemTrajectory", () => {
     expect(terminal.totalDurationMs).toBe(45 * 60_000);
     expect(terminal.totalDurationLabel).toBe("45m");
   });
+
+  it("renders fallback details when linked records are missing", () => {
+    const result = buildWorkItemTrajectory({
+      workItem: makeWorkItem({
+        status: "in_review",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T01:00:00.000Z",
+      }),
+      events: [
+        makeEvent(1, "work_item_created", "2026-01-01T00:00:00.000Z", { status: "in_review" }),
+        makeEvent(2, "checkpoint_saved", "2026-01-01T00:02:00.000Z", {
+          checkpointId: "missing-cp",
+          fencingToken: 7,
+          actorId: "builder-1",
+        }),
+        makeEvent(3, "review_verdict_recorded", "2026-01-01T00:04:00.000Z", {
+          verdictId: "missing-rv-1",
+          verdict: "block",
+          focus: "security",
+          isAdvisory: true,
+          reviewedSha: "1122334455667788",
+        }),
+        makeEvent(4, "review_verdict_recorded", "2026-01-01T00:05:00.000Z", {
+          verdictId: "missing-rv-2",
+          verdict: "error",
+          isAdvisory: false,
+        }),
+        makeEvent(5, "review_verdict_recorded", "2026-01-01T00:06:00.000Z", {}),
+        makeEvent(6, "review_finding_recorded", "2026-01-01T00:08:00.000Z", {
+          findingId: "missing-rf-1",
+          severity: "warning",
+          verdict: "changes_requested",
+        }),
+        makeEvent(7, "review_finding_recorded", "2026-01-01T00:09:00.000Z", {
+          findingId: "missing-rf-2",
+          severity: "info",
+        }),
+        makeEvent(8, "review_finding_recorded", "2026-01-01T00:10:00.000Z", {
+          verdict: "approved",
+        }),
+        makeEvent(9, "review_finding_recorded", "2026-01-01T00:11:00.000Z", {}),
+        makeEvent(10, "approval_requested", "2026-01-01T00:12:00.000Z", {
+          gateId: "missing-gate-1",
+          gateType: "pr_merge",
+        }),
+        makeEvent(11, "approval_requested", "2026-01-01T00:13:00.000Z", {}),
+        makeEvent(12, "approval_decided", "2026-01-01T00:14:00.000Z", {
+          gateId: "missing-gate-1",
+          decision: "rejected",
+        }),
+        makeEvent(13, "approval_decided", "2026-01-01T00:15:00.000Z", {}),
+        makeEvent(14, "approval_decided", "2026-01-01T00:16:00.000Z", {
+          gateId: "missing-gate-2",
+          decision: "pending",
+        }),
+        makeEvent(15, "approval_decided", "2026-01-01T00:17:00.000Z", {
+          gateId: "missing-gate-3",
+          decision: "approved",
+        }),
+        makeEvent(16, "review_submitted", "2026-01-01T00:18:00.000Z", {
+          gateId: "missing-gate-4",
+        }),
+        makeEvent(17, "pr_event", "2026-01-01T00:20:00.000Z", {
+          action: "merged",
+        }),
+        makeEvent(18, "pr_event", "2026-01-01T00:21:00.000Z", {
+          prNumber: 12,
+          action: "checks_failed",
+          detail: "lint failed",
+        }),
+        makeEvent(19, "pr_event", "2026-01-01T00:22:00.000Z", {
+          reviewState: "CHANGES_REQUESTED",
+        }),
+        makeEvent(20, "pr_event", "2026-01-01T00:23:00.000Z", {}),
+        makeEvent(21, "external_wait_paused", "2026-01-01T00:24:00.000Z", {}),
+        makeEvent(22, "external_wait_resumed", "2026-01-01T00:25:00.000Z", {}),
+        makeEvent(23, "lease_expired", "2026-01-01T00:26:00.000Z", {}),
+        makeEvent(24, "quarantine_reset", "2026-01-01T00:27:00.000Z", {}),
+      ],
+      nowMs: Date.parse("2026-01-01T01:00:00.000Z"),
+    });
+
+    const details = result.visits.flatMap((v) => v.details);
+    const byId = new Map(details.map((d) => [d.id, d]));
+
+    expect(byId.get("missing-cp")?.badge).toBe("token #7");
+    expect(byId.get("missing-rv-1")?.title).toBe("Verdict: BLOCK (security)");
+    expect(byId.get("missing-rv-1")?.badge).toBe("advisory");
+    expect(byId.get("missing-rv-1")?.tone).toBe("approval");
+    expect(byId.get("missing-rv-1")?.meta).toEqual(["112233445"]);
+    expect(byId.get("missing-rv-2")?.title).toBe("Verdict: ERROR");
+    expect(byId.get("missing-rv-2")?.badge).toBe("required");
+    expect(byId.get("missing-rv-2")?.tone).toBe("danger");
+    expect(byId.get("seq-5")?.title).toBe("Review verdict recorded");
+    expect(byId.get("seq-5")?.badge).toBeNull();
+    expect(byId.get("seq-5")?.tone).toBe("review");
+
+    expect(byId.get("missing-rf-1")?.title).toBe("WARNING finding (changes requested)");
+    expect(byId.get("missing-rf-1")?.tone).toBe("approval");
+    expect(byId.get("missing-rf-2")?.title).toBe("INFO finding");
+    expect(byId.get("missing-rf-2")?.tone).toBe("review");
+    expect(byId.get("seq-8")?.title).toBe("Review finding (approved)");
+    expect(byId.get("seq-9")?.title).toBe("Review finding recorded");
+
+    expect(byId.get("missing-gate-1:requested")?.title).toBe("pr_merge gate (requested)");
+    expect(byId.get("seq-11:requested")?.title).toBe("approval gate (requested)");
+    expect(byId.get("missing-gate-1:decided")?.badge).toBe("rejected");
+    expect(byId.get("missing-gate-1:decided")?.tone).toBe("danger");
+    expect(byId.get("seq-13:decided")?.badge).toBe("decided");
+    expect(byId.get("seq-13:decided")?.tone).toBe("approval");
+    expect(byId.get("missing-gate-2:decided")?.tone).toBe("approval");
+    expect(byId.get("missing-gate-3:decided")?.tone).toBe("done");
+
+    expect(byId.get("17")?.title).toBe("PR merged");
+    expect(byId.get("17")?.tone).toBe("done");
+    expect(byId.get("18")?.title).toBe("PR #12 checks_failed");
+    expect(byId.get("18")?.tone).toBe("danger");
+    expect(byId.get("19")?.title).toBe("PR CHANGES_REQUESTED");
+    expect(byId.get("19")?.tone).toBe("approval");
+    expect(byId.get("20")?.title).toBe("PR updated");
+    expect(byId.get("20")?.tone).toBe("neutral");
+
+    expect(byId.get("21:paused")?.title).toBe("Paused for external wait");
+    expect(byId.get("21:paused")?.subtitle).toBeNull();
+    expect(byId.get("22:resumed")?.title).toBe("Resumed from external wait");
+    expect(byId.get("22:resumed")?.subtitle).toBeNull();
+    expect(byId.get("23")?.title).toBe("Lease expired");
+    expect(byId.get("23")?.subtitle).toBeNull();
+    expect(byId.get("23")?.tone).toBe("approval");
+    expect(byId.get("24")?.title).toBe("Quarantine reset");
+  });
+
+  it("handles non-object event payloads gracefully", () => {
+    const result = buildWorkItemTrajectory({
+      workItem: makeWorkItem({
+        status: "ready",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:10:00.000Z",
+      }),
+      events: [
+        makeEvent(1, "work_item_created", "2026-01-01T00:00:00.000Z", JSON.parse("null")),
+        makeEvent(2, "checkpoint_saved", "2026-01-01T00:02:00.000Z", JSON.parse('["bad"]')),
+        makeEvent(3, "pr_event", "2026-01-01T00:04:00.000Z", JSON.parse('"oops"')),
+      ],
+      nowMs: Date.parse("2026-01-01T00:10:00.000Z"),
+    });
+
+    expect(result.stepCount).toBe(1);
+    expect(result.visits[0]?.eventCount).toBe(3);
+    expect(result.visits[0]?.details.map((d) => `${d.kind}:${d.title}`)).toEqual([
+      "checkpoint:Checkpoint saved",
+      "pr_event:PR updated",
+    ]);
+  });
+
+  it("formats helper edge cases for truncation, costs, singular files, metadata, and invalid timestamps", () => {
+    const longText = `${"a".repeat(220)} end`;
+    const result = buildWorkItemTrajectory({
+      workItem: makeWorkItem({
+        status: "in_review",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T01:00:00.000Z",
+      }),
+      events: [
+        makeEvent(1, "work_item_created", "2026-01-01T00:00:00.000Z", { status: "in_review" }),
+        makeEvent(2, "review_submitted", "2026-01-01T00:05:00.000Z", {
+          gateId: "gate-matched",
+        }),
+      ],
+      checkpoints: [
+        makeCheckpoint({
+          id: "cp-single",
+          summary: "   ",
+          gitBranch: "",
+          gitHeadSha: "   ",
+          nextStep: longText,
+          turnsUsedDelta: 0,
+          costUsdDelta: 0.0045,
+          filesTouched: ["src/only.ts"],
+          createdAt: "not-a-timestamp",
+        }),
+        makeCheckpoint({
+          id: "cp-empty",
+          summary: "",
+          gitBranch: null,
+          gitHeadSha: null,
+          nextStep: "",
+          turnsUsedDelta: 0,
+          costUsdDelta: 0,
+          filesTouched: [],
+          createdAt: "2026-01-01T00:10:00.000Z",
+        }),
+      ],
+      reviewVerdicts: [
+        makeVerdict({
+          id: "rv-provider",
+          reviewedSha: "   ",
+          provider: "openai",
+          model: "  ",
+          summary: "",
+          errorMessage: "Timed out",
+          isAdvisory: true,
+          verdict: "error",
+        }),
+        makeVerdict({
+          id: "rv-model",
+          reviewedSha: "abcdef1234567890",
+          provider: null,
+          model: "o3",
+          summary: longText,
+          verdict: "block",
+        }),
+      ],
+      reviewFindings: [
+        makeFinding({
+          id: "rf-minimal",
+          filePath: "src/x.ts",
+          lineNumber: null,
+          ruleName: "  ",
+          body: "   ",
+          severity: "critical",
+        }),
+        makeFinding({
+          id: "rf-no-file",
+          filePath: null,
+          lineNumber: 10,
+          ruleName: null,
+          body: "Info note",
+          severity: "warning",
+        }),
+      ],
+      approvalGates: [
+        makeGate({
+          id: "gate-matched",
+          reason: "  ",
+          decisionNote: "Fallback note",
+          decidedBy: null,
+          requestedBy: "builder-2",
+          status: "pending",
+          decidedAt: null,
+        }),
+      ],
+      nowMs: Date.parse("2026-01-01T01:00:00.000Z"),
+    });
+
+    const details = result.visits[0]?.details ?? [];
+    const byId = new Map(details.map((d) => [d.id, d]));
+
+    const cpSingle = byId.get("cp-single");
+    expect(cpSingle?.title).toBe("Checkpoint saved");
+    expect(cpSingle?.subtitle).toMatch(/^Next: a+…$/);
+    expect(cpSingle?.subtitle?.length).toBeLessThanOrEqual("Next: ".length + 200);
+    expect(cpSingle?.meta).toEqual(["+$0.0045", "1 file"]);
+
+    expect(byId.get("cp-empty")?.meta).toEqual([]);
+    expect(byId.get("cp-empty")?.subtitle).toBeNull();
+
+    expect(byId.get("rv-provider")?.meta).toEqual(["openai"]);
+    expect(byId.get("rv-provider")?.subtitle).toBe("Timed out");
+    expect(byId.get("rv-provider")?.badge).toBe("advisory");
+    expect(byId.get("rv-model")?.meta).toEqual(["abcdef123", "o3"]);
+    expect(byId.get("rv-model")?.subtitle?.length).toBe(200);
+
+    expect(byId.get("rf-minimal")?.meta).toEqual(["src/x.ts"]);
+    expect(byId.get("rf-minimal")?.subtitle).toBeNull();
+    expect(byId.get("rf-minimal")?.tone).toBe("danger");
+    expect(byId.get("rf-no-file")?.meta).toEqual([]);
+
+    const gateMatched = byId.get("gate-matched:requested");
+    expect(gateMatched?.subtitle).toBe("Fallback note");
+    expect(gateMatched?.actorId).toBe("builder-2");
+    expect(gateMatched?.badge).toBe("pending");
+  });
+
+  it("handles findFirstKnownStatus fallbacks, externalWait dedup, activeLeaseActorId guards, and same-seq tie-breaking", () => {
+    const fromStatusSeed = buildWorkItemTrajectory({
+      workItem: makeWorkItem({
+        status: "done",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:30:00.000Z",
+        activeLeaseActorId: "should-not-attach",
+      }),
+      events: [
+        makeEvent(1, "worker_event", "2026-01-01T00:00:00.000Z", {}),
+        makeEvent(2, "pr_event", "2026-01-01T00:01:00.000Z", { prNumber: 5, action: "opened" }),
+        makeEvent(3, "work_item_transitioned", "2026-01-01T00:05:00.000Z", {
+          fromStatus: "specifying",
+          toStatus: "done",
+        }),
+      ],
+    });
+    expect(fromStatusSeed.isPartialHistory).toBe(true);
+    expect(fromStatusSeed.visits.map((v) => v.status)).toEqual(["specifying", "done"]);
+    expect(fromStatusSeed.visits[1]?.actors).toEqual([]);
+
+    const targetStatusSeed = buildWorkItemTrajectory({
+      workItem: makeWorkItem({
+        status: "in_review",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:30:00.000Z",
+        activeLeaseActorId: "should-not-attach",
+      }),
+      events: [
+        makeEvent(1, "checkpoint_saved", "2026-01-01T00:02:00.000Z", { checkpointId: "cp-late" }),
+        makeEvent(1, "checkpoint_saved", "2026-01-01T00:01:00.000Z", { checkpointId: "cp-early" }),
+        makeEvent(2, "work_item_updated", "2026-01-01T00:05:00.000Z", { status: "in_review" }),
+      ],
+      nowMs: Date.parse("2026-01-01T01:00:00.000Z"),
+    });
+    expect(targetStatusSeed.visits.map((v) => v.status)).toEqual(["in_review"]);
+    expect(targetStatusSeed.visits[0]?.details.map((d) => d.id)).toEqual(["cp-early", "cp-late"]);
+    expect(targetStatusSeed.visits[0]?.actors).toEqual([]);
+
+    const workItemFallbackSeed = buildWorkItemTrajectory({
+      workItem: makeWorkItem({
+        status: "awaiting_external",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:30:00.000Z",
+        externalWait: {
+          externalRef: "deploy-1",
+          checkCommand: "   ",
+          remainingWork: "wait",
+          gitHeadSha: null,
+          pausedAt: "2026-01-01T00:10:00.000Z",
+          actorId: "builder-1",
+        },
+      }),
+      events: [makeEvent(1, "pr_event", "2026-01-01T00:01:00.000Z", { action: "opened" })],
+      nowMs: Date.parse("2026-01-01T01:00:00.000Z"),
+    });
+    expect(workItemFallbackSeed.visits[0]?.status).toBe("awaiting_external");
+    const extDetail = workItemFallbackSeed.visits[0]?.details.find(
+      (d) => d.kind === "external_wait"
+    );
+    expect(extDetail?.subtitle).toBeNull();
+
+    const dedupedExternalWait = buildWorkItemTrajectory({
+      workItem: makeWorkItem({
+        status: "awaiting_external",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:30:00.000Z",
+        externalWait: {
+          externalRef: "deploy-1",
+          checkCommand: "curl /health",
+          remainingWork: "wait",
+          gitHeadSha: null,
+          pausedAt: "2026-01-01T00:10:00.000Z",
+          actorId: "builder-1",
+        },
+      }),
+      events: [
+        makeEvent(1, "external_wait_paused", "2026-01-01T00:05:00.000Z", {
+          actorId: "builder-1",
+          externalRef: "deploy-1",
+        }),
+      ],
+      nowMs: Date.parse("2026-01-01T01:00:00.000Z"),
+    });
+    expect(
+      dedupedExternalWait.visits[0]?.details.filter((d) => d.kind === "external_wait")
+    ).toHaveLength(1);
+
+    const existingActorNotOverwritten = buildWorkItemTrajectory({
+      workItem: makeWorkItem({
+        status: "in_progress",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        activeLeaseActorId: "other-builder",
+      }),
+      events: [
+        makeEvent(1, "work_item_updated", "2026-01-01T00:01:00.000Z", {
+          status: "in_progress",
+          actorId: "original-builder",
+        }),
+      ],
+      nowMs: Date.parse("2026-01-01T01:00:00.000Z"),
+    });
+    expect(existingActorNotOverwritten.visits[0]?.actors).toEqual(["original-builder"]);
+  });
 });
