@@ -24,8 +24,10 @@ import {
   buildWorkerWebSocketUrl,
   type ClaimReviewOutcome,
   type ClaimTaskOutcome,
+  type ConsoleWorkerLoggerOptions,
   createConsoleWorkerLogger,
   createForwardingWorkerLogger,
+  formatConsoleLogLine,
   formatUsage,
   formatWorkerLogEntry,
   getEffortWarning,
@@ -53,7 +55,7 @@ import {
   type WorkerWebSocketFactory,
   type WorkerWebSocketLike,
 } from "../src/index";
-import { redactLogDetails } from "../src/logger";
+import { redactLogDetails, shouldUseColor } from "../src/logger";
 
 const execFileAsync = promisify(execFile);
 
@@ -4977,5 +4979,351 @@ describe("POSIX process-group isolation and SIGKILL shutdown escalation", () => 
     expect(entries.some((entry) => entry.event === "worker_stop_kill_timeout")).toBe(true);
     expect(IMPORTANT_WORKER_EVENTS.has("worker_stop_force_kill")).toBe(true);
     expect(IMPORTANT_WORKER_EVENTS.has("worker_stop_kill_timeout")).toBe(true);
+  });
+});
+
+describe("console worker logger", () => {
+  const fixedDate = new Date(2026, 11, 29, 4, 7, 9);
+  const plainOptions: ConsoleWorkerLoggerOptions = {
+    color: false,
+    now: () => fixedDate,
+  };
+  const escapePrefix = "\u001b[";
+
+  it("formats non-JSON human-readable lines with local HH:MM:SS timestamps, 6-char tags, and optional itemKey", () => {
+    const infoLine = formatConsoleLogLine(
+      "info",
+      "worker_job_started",
+      { itemKey: "PROJ-42", branch: "feat/proj-42" },
+      plainOptions
+    );
+    const warnLine = formatConsoleLogLine("warn", "worker_lease_expiring", {}, plainOptions);
+    const errorLine = formatConsoleLogLine("error", "worker_job_failed", {}, plainOptions);
+    const stdoutLine = formatConsoleLogLine(
+      "info",
+      "agent_stdout",
+      { itemKey: "PROJ-42", line: "Building project" },
+      plainOptions
+    );
+    const stderrLine = formatConsoleLogLine(
+      "info",
+      "agent_stderr",
+      { itemKey: "   ", line: "Warning output" },
+      plainOptions
+    );
+    const blankEventLine = formatConsoleLogLine("info", "   ", {}, plainOptions);
+
+    expect(infoLine).toBe("04:07:09 INFO   PROJ-42 worker_job_started branch=feat/proj-42");
+    expect(warnLine).toBe("04:07:09 WARN   worker_lease_expiring");
+    expect(errorLine).toBe("04:07:09 ERROR  worker_job_failed");
+    expect(stdoutLine).toBe("04:07:09 STDOUT PROJ-42 Building project");
+    expect(stderrLine).toBe("04:07:09 STDERR Warning output");
+    expect(blankEventLine).toBe("04:07:09 INFO   worker_log");
+
+    for (const line of [infoLine, warnLine, errorLine, stdoutLine, stderrLine]) {
+      expect(() => JSON.parse(line)).toThrow();
+      expect(line).not.toContain(escapePrefix);
+    }
+  });
+
+  it("omits redundant keys and nullish values, orders priority keys first, and quotes whitespace/control/empty strings", () => {
+    const line = formatConsoleLogLine(
+      "info",
+      "worker_agent_exited",
+      {
+        clientId: "wrk-1",
+        workItemId: "wi_1",
+        runId: "run_1",
+        itemKey: "PROJ-7",
+        line: "ignored-on-daemon",
+        skippedNull: null,
+        skippedUndefined: undefined,
+        zebra: "plain-value",
+        note: "hello world",
+        empty: "",
+        multiline: "a\nb",
+        tabbed: "x\ty",
+        code: "E_FAIL",
+        status: "failed",
+        signal: "SIGTERM",
+        exitCode: 1,
+        pid: 4321,
+        focus: "security",
+        branch: "fix/proj-7",
+        count: 0,
+        ok: false,
+        meta: { a: 1 },
+      },
+      plainOptions
+    );
+
+    expect(line).toBe(
+      '04:07:09 INFO   PROJ-7 worker_agent_exited branch=fix/proj-7 focus=security pid=4321 exitCode=1 signal=SIGTERM status=failed code=E_FAIL zebra=plain-value note="hello world" empty="" multiline="a\\nb" tabbed="x\\ty" count=0 ok=false meta={"a":1}'
+    );
+    expect(line).not.toContain("clientId=");
+    expect(line).not.toContain("workItemId=");
+    expect(line).not.toContain("runId=");
+    expect(line).not.toContain("itemKey=");
+    expect(line).not.toMatch(/(?:^|\s)line=/);
+    expect(line).not.toContain("skippedNull");
+    expect(line).not.toContain("skippedUndefined");
+  });
+
+  it("renders agent_stdout and agent_stderr as raw redacted lines without trailing space when empty", () => {
+    const emptyStdout = formatConsoleLogLine(
+      "info",
+      "agent_stdout",
+      { line: "" },
+      plainOptions
+    );
+    const emptyStderrWithKey = formatConsoleLogLine(
+      "error",
+      "agent_stderr",
+      { itemKey: "PROJ-9", line: undefined },
+      plainOptions
+    );
+    const redactedStdout = formatConsoleLogLine(
+      "info",
+      "agent_stdout",
+      { line: "auth Bearer secret_tok_123 and apm_stream_456 pz_stream_789" },
+      plainOptions
+    );
+    const redactedStderr = formatConsoleLogLine(
+      "info",
+      "agent_stderr",
+      { line: "api_key=sk_stderr_999" },
+      plainOptions
+    );
+
+    expect(emptyStdout).toBe("04:07:09 STDOUT");
+    expect(emptyStderrWithKey).toBe("04:07:09 STDERR PROJ-9");
+    expect(redactedStdout).toBe(
+      "04:07:09 STDOUT auth Bearer [REDACTED] and [REDACTED] [REDACTED]"
+    );
+    expect(redactedStderr).toBe("04:07:09 STDERR api_key=[REDACTED]");
+  });
+
+  it("renders indented error headers and redacted stack frames without duplicating the header line", () => {
+    const err = new Error("request failed with Bearer tok_err_1 and apm_err_2");
+    err.stack = [
+      "Error: request failed with Bearer tok_err_1 and apm_err_2",
+      "",
+      "    at fetchTask (/repo/src/client.ts:12:5)",
+      "    at run (/repo/src/runner.ts:99:3)",
+    ].join("\n");
+
+    const fromError = formatConsoleLogLine(
+      "error",
+      "worker_server_error",
+      { itemKey: "PROJ-5", status: 500, error: err },
+      plainOptions
+    );
+    expect(fromError).toBe(
+      [
+        "04:07:09 ERROR  PROJ-5 worker_server_error status=500",
+        "  Error: request failed with Bearer [REDACTED] and [REDACTED]",
+        "    at fetchTask (/repo/src/client.ts:12:5)",
+        "    at run (/repo/src/runner.ts:99:3)",
+      ].join("\n")
+    );
+
+    const fromObject = formatConsoleLogLine(
+      "error",
+      "worker_server_error",
+      {
+        error: {
+          name: "CustomError",
+          message: "token=abc_secret",
+          stack: "token=[REDACTED]\n\n    at stepOne (/a.ts:1:1)",
+        },
+      },
+      plainOptions
+    );
+    expect(fromObject).toBe(
+      [
+        "04:07:09 ERROR  worker_server_error",
+        "  CustomError: token=[REDACTED]",
+        "    at stepOne (/a.ts:1:1)",
+      ].join("\n")
+    );
+
+    const fromEmptyObject = formatConsoleLogLine(
+      "error",
+      "worker_server_error",
+      { error: { name: "", message: "", stack: "" } },
+      plainOptions
+    );
+    expect(fromEmptyObject).toBe(
+      [
+        "04:07:09 ERROR  worker_server_error",
+        '  {"name":"","message":"","stack":""}',
+      ].join("\n")
+    );
+
+    const fromPlainObject = formatConsoleLogLine(
+      "error",
+      "worker_server_error",
+      { error: { code: "ECONNREFUSED", token: "secret-val" } },
+      plainOptions
+    );
+    expect(fromPlainObject).toBe(
+      [
+        "04:07:09 ERROR  worker_server_error",
+        '  error: {"code":"ECONNREFUSED","token":"[REDACTED]"}',
+      ].join("\n")
+    );
+
+    const fromString = formatConsoleLogLine(
+      "error",
+      "worker_server_error",
+      { error: "first line pz_err_str\nsecond line\n\nthird line" },
+      plainOptions
+    );
+    expect(fromString).toBe(
+      [
+        "04:07:09 ERROR  worker_server_error",
+        "  error: first line [REDACTED]",
+        "    second line",
+        "    third line",
+      ].join("\n")
+    );
+
+    const fromFallback = formatConsoleLogLine(
+      "error",
+      "worker_server_error",
+      { error: 42 },
+      plainOptions
+    );
+    expect(fromFallback).toBe("04:07:09 ERROR  worker_server_error\n  error: 42");
+  });
+
+  it("redacts secret-named keys, prefixed tokens, Bearer tokens, and circular references including root-fields cycles", () => {
+    const nested: Record<string, unknown> = { ok: true };
+    nested.self = nested;
+    const fields: Record<string, unknown> = {
+      token: "raw-token",
+      apiKey: "raw-api-key",
+      secret: "raw-secret",
+      authorization: "Bearer raw-auth",
+      password: "raw-password",
+      credential: "raw-credential",
+      cookie: "sid=raw-cookie",
+      note: "apm_prefixed_1 pz_prefixed_2 Bearer bearer_tok_3",
+      nested,
+    };
+    fields.self = fields;
+
+    const line = formatConsoleLogLine("warn", "worker_diag", fields, plainOptions);
+
+    for (const leaked of [
+      "raw-token",
+      "raw-api-key",
+      "raw-secret",
+      "raw-auth",
+      "raw-password",
+      "raw-credential",
+      "raw-cookie",
+      "apm_prefixed_1",
+      "pz_prefixed_2",
+      "bearer_tok_3",
+    ]) {
+      expect(line).not.toContain(leaked);
+    }
+
+    expect(line).toContain("token=[REDACTED]");
+    expect(line).toContain("apiKey=[REDACTED]");
+    expect(line).toContain("secret=[REDACTED]");
+    expect(line).toContain("authorization=[REDACTED]");
+    expect(line).toContain("password=[REDACTED]");
+    expect(line).toContain("credential=[REDACTED]");
+    expect(line).toContain("cookie=[REDACTED]");
+    expect(line).toContain('note="[REDACTED] [REDACTED] Bearer [REDACTED]"');
+    expect(line).toContain('nested={"ok":true,"self":"[Circular]"}');
+    expect(line).toContain("self=[Circular]");
+  });
+
+  it("routes logs to console.info, console.warn, and console.error with exactly one call per entry", () => {
+    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const logger = createConsoleWorkerLogger(plainOptions);
+      logger.info("worker_started");
+      logger.error("agent_stdout", { line: "out" });
+      logger.warn("worker_slow");
+      logger.info("agent_stderr", { line: "err" });
+      logger.error("worker_crashed");
+
+      expect(infoSpy).toHaveBeenCalledTimes(2);
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+
+      expect(infoSpy.mock.calls[0]?.[0]).toBe("04:07:09 INFO   worker_started");
+      expect(infoSpy.mock.calls[1]?.[0]).toBe("04:07:09 STDOUT out");
+      expect(warnSpy.mock.calls[0]?.[0]).toBe("04:07:09 WARN   worker_slow");
+      expect(warnSpy.mock.calls[1]?.[0]).toBe("04:07:09 STDERR err");
+      expect(errorSpy.mock.calls[0]?.[0]).toBe("04:07:09 ERROR  worker_crashed");
+    } finally {
+      infoSpy.mockRestore();
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("detects color support via explicit option, NO_COLOR, FORCE_COLOR, and TTY flags", () => {
+    expect(
+      shouldUseColor("stdout", { color: true, env: { NO_COLOR: "1" }, stdoutIsTTY: false })
+    ).toBe(true);
+    expect(
+      shouldUseColor("stderr", { color: false, env: { FORCE_COLOR: "1" }, stderrIsTTY: true })
+    ).toBe(false);
+
+    expect(
+      shouldUseColor("stdout", {
+        env: { NO_COLOR: "1", FORCE_COLOR: "1" },
+        stdoutIsTTY: true,
+      })
+    ).toBe(false);
+    expect(shouldUseColor("stdout", { env: { NO_COLOR: "" }, stdoutIsTTY: true })).toBe(true);
+
+    expect(shouldUseColor("stdout", { env: { FORCE_COLOR: "0" }, stdoutIsTTY: true })).toBe(false);
+    expect(shouldUseColor("stdout", { env: { FORCE_COLOR: "false" }, stdoutIsTTY: true })).toBe(
+      false
+    );
+    expect(shouldUseColor("stdout", { env: { FORCE_COLOR: "1" }, stdoutIsTTY: false })).toBe(true);
+    expect(shouldUseColor("stderr", { env: { FORCE_COLOR: "true" }, stderrIsTTY: false })).toBe(
+      true
+    );
+
+    expect(shouldUseColor("stdout", { env: {}, stdoutIsTTY: true, stderrIsTTY: false })).toBe(true);
+    expect(shouldUseColor("stderr", { env: {}, stdoutIsTTY: true, stderrIsTTY: false })).toBe(
+      false
+    );
+    expect(shouldUseColor("stderr", { env: {}, stdoutIsTTY: false, stderrIsTTY: true })).toBe(true);
+
+    const colored = formatConsoleLogLine(
+      "error",
+      "worker_server_error",
+      {
+        itemKey: "PROJ-12",
+        status: 500,
+        error: new Error("boom"),
+      },
+      { color: true, now: () => fixedDate }
+    );
+    expect(colored).toContain(`${escapePrefix}2m04:07:09${escapePrefix}0m`);
+    expect(colored).toContain(`${escapePrefix}31mERROR ${escapePrefix}0m`);
+    expect(colored).toContain(`${escapePrefix}32mPROJ-12${escapePrefix}0m`);
+    expect(colored).toContain(`${escapePrefix}2mstatus=${escapePrefix}0m500`);
+    expect(colored).toContain(`${escapePrefix}31mError: boom${escapePrefix}0m`);
+    expect(colored).toContain(`${escapePrefix}2mat `);
+
+    const uncolored = formatConsoleLogLine(
+      "error",
+      "worker_server_error",
+      { itemKey: "PROJ-12", status: 500, error: new Error("boom") },
+      plainOptions
+    );
+    expect(uncolored).not.toContain(escapePrefix);
   });
 });
