@@ -107,6 +107,8 @@ export function TicketDetailView(props: TicketDetailViewProps) {
   const packetEntry = () => snapshot.context.packetEntry;
   const error = () => snapshot.context.error;
   const decisionNote = () => snapshot.context.decisionNote;
+  const maxAttemptsInput = () => snapshot.context.maxAttemptsInput;
+  const maxFixRoundsInput = () => snapshot.context.maxFixRoundsInput;
   const maxTurnsInput = () => snapshot.context.maxTurnsInput;
   const maxCostInput = () => snapshot.context.maxCostInput;
   const loading = () => snapshot.matches("loading");
@@ -737,10 +739,14 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                   canWriteTasks={canWriteTasks()}
                   canApproveGates={canApproveGates()}
                   actionBusy={actionBusy()}
+                  maxAttemptsInput={maxAttemptsInput()}
+                  maxFixRoundsInput={maxFixRoundsInput()}
                   maxTurnsInput={maxTurnsInput()}
                   maxCostInput={maxCostInput()}
                   laneDraft={metadataDraft.lane}
                   labelsDraft={metadataDraft.labels}
+                  onMaxAttemptsChange={(value) => send({ type: "SET_MAX_ATTEMPTS", value })}
+                  onMaxFixRoundsChange={(value) => send({ type: "SET_MAX_FIX_ROUNDS", value })}
                   onMaxTurnsChange={(value) => send({ type: "SET_MAX_TURNS", value })}
                   onMaxCostChange={(value) => send({ type: "SET_MAX_COST", value })}
                   onResetQuarantine={() => send({ type: "RESET_QUARANTINE" })}

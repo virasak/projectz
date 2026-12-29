@@ -10,12 +10,19 @@ import {
   type WorkItemDetail,
   type WorkItemStatus,
 } from "../api";
+import {
+  getDefaultQuarantineResetInputs,
+  type QuarantineResetValidationResult,
+  validateAndBuildBudgetOverride,
+} from "../lib/budgetReset";
 
 export interface WorkItemDialogContext {
   workItemId: string | null;
   detail: WorkItemDetail | null;
   error: string | null;
   decisionNote: string;
+  maxAttemptsInput: string;
+  maxFixRoundsInput: string;
   maxTurnsInput: string;
   maxCostInput: string;
 }
@@ -25,6 +32,8 @@ export type WorkItemDialogEvent =
   | { type: "REFRESH"; workItemId: string }
   | { type: "CLOSE" }
   | { type: "SET_DECISION_NOTE"; value: string }
+  | { type: "SET_MAX_ATTEMPTS"; value: string }
+  | { type: "SET_MAX_FIX_ROUNDS"; value: string }
   | { type: "SET_MAX_TURNS"; value: string }
   | { type: "SET_MAX_COST"; value: string }
   | { type: "DECIDE_GATE"; gateId: string; decision: "approved" | "rejected" }
@@ -50,20 +59,18 @@ function getErrorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
-function buildResetBudgetOverride(
-  maxTurnsInput: string,
-  maxCostInput: string
-): Partial<WorkItemBudget> {
-  const parsedTurns = Number.parseInt(maxTurnsInput.trim(), 10);
-  const parsedCost = Number.parseFloat(maxCostInput.trim());
-  const budgetOverride: Partial<WorkItemBudget> = {};
-  if (Number.isInteger(parsedTurns) && parsedTurns > 0) {
-    budgetOverride.maxAgentTurns = parsedTurns;
+function validateResetInputs(
+  context: WorkItemDialogContext
+): QuarantineResetValidationResult | null {
+  if (context.detail === null) {
+    return null;
   }
-  if (Number.isFinite(parsedCost) && parsedCost > 0) {
-    budgetOverride.maxCostUsd = parsedCost;
-  }
-  return budgetOverride;
+  return validateAndBuildBudgetOverride(context.detail.workItem, {
+    maxAttempts: context.maxAttemptsInput,
+    maxFixRounds: context.maxFixRoundsInput,
+    maxAgentTurns: context.maxTurnsInput,
+    maxCostUsd: context.maxCostInput,
+  });
 }
 
 const workItemDialogSetup = setup({
@@ -74,6 +81,8 @@ const workItemDialogSetup = setup({
       REFRESH: types<EventSchema<"REFRESH">>(),
       CLOSE: types<void>(),
       SET_DECISION_NOTE: types<EventSchema<"SET_DECISION_NOTE">>(),
+      SET_MAX_ATTEMPTS: types<EventSchema<"SET_MAX_ATTEMPTS">>(),
+      SET_MAX_FIX_ROUNDS: types<EventSchema<"SET_MAX_FIX_ROUNDS">>(),
       SET_MAX_TURNS: types<EventSchema<"SET_MAX_TURNS">>(),
       SET_MAX_COST: types<EventSchema<"SET_MAX_COST">>(),
       DECIDE_GATE: types<EventSchema<"DECIDE_GATE">>(),
@@ -140,6 +149,8 @@ export const workItemDialogMachine = workItemDialogSetup.createMachine({
     detail: null,
     error: null,
     decisionNote: "",
+    maxAttemptsInput: "",
+    maxFixRoundsInput: "",
     maxTurnsInput: "",
     maxCostInput: "",
   },
@@ -182,6 +193,12 @@ export const workItemDialogMachine = workItemDialogSetup.createMachine({
     SET_DECISION_NOTE: ({ event }) => ({
       context: { decisionNote: event.value },
     }),
+    SET_MAX_ATTEMPTS: ({ event }) => ({
+      context: { maxAttemptsInput: event.value },
+    }),
+    SET_MAX_FIX_ROUNDS: ({ event }) => ({
+      context: { maxFixRoundsInput: event.value },
+    }),
     SET_MAX_TURNS: ({ event }) => ({
       context: { maxTurnsInput: event.value },
     }),
@@ -216,18 +233,16 @@ export const workItemDialogMachine = workItemDialogSetup.createMachine({
         }),
         onDone: ({ event }) => {
           const loaded = event.output;
+          const defaults = getDefaultQuarantineResetInputs(loaded.workItem);
           return {
             target: "ready",
             context: {
               detail: loaded,
               error: null,
-              maxTurnsInput: String(
-                Math.max(loaded.workItem.budget.maxAgentTurns * 2, loaded.workItem.turnsUsed + 40)
-              ),
-              maxCostInput: Math.max(
-                loaded.workItem.budget.maxCostUsd * 2,
-                loaded.workItem.costUsdUsed + 3
-              ).toFixed(2),
+              maxAttemptsInput: defaults.maxAttempts,
+              maxFixRoundsInput: defaults.maxFixRounds,
+              maxTurnsInput: defaults.maxAgentTurns,
+              maxCostInput: defaults.maxCostUsd,
             },
           };
         },
@@ -280,8 +295,20 @@ export const workItemDialogMachine = workItemDialogSetup.createMachine({
           target: "submittingGateDecision",
           context: { error: null },
         },
-        RESET_QUARANTINE: ({ context }) => {
-          if (context.detail === null) {
+        RESET_QUARANTINE: ({ context }, enq) => {
+          const validation = validateResetInputs(context);
+          if (validation === null) {
+            return;
+          }
+          if (validation.budgetOverride === null) {
+            const firstError =
+              Object.values(validation.fieldErrors).find((msg) => typeof msg === "string") ??
+              "Check budget override values.";
+            enq.emit({
+              type: "NOTIFY_ERROR",
+              title: "Invalid budget override",
+              description: firstError,
+            });
             return;
           }
           return {
@@ -352,7 +379,7 @@ export const workItemDialogMachine = workItemDialogSetup.createMachine({
         src: "resetQuarantine",
         input: ({ context }) => ({
           workItemId: context.detail?.workItem.id ?? context.workItemId ?? "",
-          budgetOverride: buildResetBudgetOverride(context.maxTurnsInput, context.maxCostInput),
+          budgetOverride: validateResetInputs(context)?.budgetOverride ?? {},
         }),
         onDone: ({ context }, enq) => {
           enq.emit({

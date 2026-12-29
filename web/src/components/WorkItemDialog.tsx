@@ -25,11 +25,13 @@ import {
   type ReviewFinding,
   type WorkItemStatus,
 } from "../api";
+import { validateAndBuildBudgetOverride } from "../lib/budgetReset";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { createNowClock } from "../lib/clock";
 import { workItemDialogMachine } from "../machines/workItemDialogMachine";
 import { buildTicketPath, buildTicketPermalink, isPlainLeftClick, isSafeLinkUrl } from "../router";
 import { MarkdownView } from "./MarkdownView";
+import { QuarantineBudgetFields } from "./QuarantineBudgetFields";
 import { StatechartInspector } from "./StatechartInspector";
 import {
   BANNER_TONE_CLASSES,
@@ -95,6 +97,8 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
   );
   const error = () => snapshot.context.error;
   const decisionNote = () => snapshot.context.decisionNote;
+  const maxAttemptsInput = () => snapshot.context.maxAttemptsInput;
+  const maxFixRoundsInput = () => snapshot.context.maxFixRoundsInput;
   const maxTurnsInput = () => snapshot.context.maxTurnsInput;
   const maxCostInput = () => snapshot.context.maxCostInput;
   const loading = () => snapshot.matches("loading");
@@ -142,6 +146,19 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
 
   const item = () => detail()?.workItem ?? null;
   const allowedActions = createMemo(() => detail()?.allowedActions ?? []);
+  const resetInputs = () => ({
+    maxAttempts: maxAttemptsInput(),
+    maxFixRounds: maxFixRoundsInput(),
+    maxAgentTurns: maxTurnsInput(),
+    maxCostUsd: maxCostInput(),
+  });
+  const resetValidation = createMemo(() => {
+    const currentItem = item();
+    if (!currentItem) {
+      return null;
+    }
+    return validateAndBuildBudgetOverride(currentItem, resetInputs());
+  });
 
   const statusCapabilities = createMemo(() => {
     const currentDetail = detail();
@@ -1093,33 +1110,33 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                         </div>
                       }
                     >
-                      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        <Field>
-                          <FieldLabel>New Max Agent Turns</FieldLabel>
-                          <TextInput
-                            type="number"
-                            min={1}
-                            max={10000}
-                            value={maxTurnsInput()}
-                            onValueChange={(value) => send({ type: "SET_MAX_TURNS", value })}
-                          />
-                        </Field>
-                        <Field>
-                          <FieldLabel>New Max Cost USD</FieldLabel>
-                          <TextInput
-                            type="number"
-                            min={0.1}
-                            step={0.5}
-                            value={maxCostInput()}
-                            onValueChange={(value) => send({ type: "SET_MAX_COST", value })}
-                          />
-                        </Field>
-                      </div>
+                      <QuarantineBudgetFields
+                        inputs={resetInputs()}
+                        fieldErrors={resetValidation()?.fieldErrors ?? {}}
+                        disabled={actionBusy()}
+                        gridClass="grid grid-cols-1 gap-3 sm:grid-cols-2"
+                        onFieldChange={(field, value) => {
+                          switch (field) {
+                            case "maxAttempts":
+                              send({ type: "SET_MAX_ATTEMPTS", value });
+                              break;
+                            case "maxFixRounds":
+                              send({ type: "SET_MAX_FIX_ROUNDS", value });
+                              break;
+                            case "maxAgentTurns":
+                              send({ type: "SET_MAX_TURNS", value });
+                              break;
+                            case "maxCostUsd":
+                              send({ type: "SET_MAX_COST", value });
+                              break;
+                          }
+                        }}
+                      />
                       <div class="flex flex-wrap gap-2">
                         <Button
                           variant="primary"
                           size="sm"
-                          disabled={actionBusy()}
+                          disabled={actionBusy() || resetValidation()?.budgetOverride === null}
                           onClick={() => send({ type: "RESET_QUARANTINE" })}
                         >
                           Reset Quarantine Budget
