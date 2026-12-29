@@ -6,6 +6,7 @@ import {
   getBudgetHealth,
   getStatePath,
   getWorkItemStateMeta,
+  toActiveReviewLeaseContext,
 } from "../../../src/domain/state-machine";
 import type { WorkItemDetail } from "../api";
 import { PILL_BASE, PILL_LANE, PILL_NEUTRAL, StatusBadge } from "./StatusBadge";
@@ -52,6 +53,7 @@ export function StatechartInspector(props: StatechartInspectorProps) {
       activeLeaseActorId: item.activeLeaseActorId,
       activeFencingToken: item.activeFencingToken,
       leaseExpiresAt: item.leaseExpiresAt,
+      activeReviewLeases: toActiveReviewLeaseContext(item.reviewLeases),
       externalWait: item.externalWait,
       trustBoundaryGlobs: props.detail.project.trustBoundaryGlobs,
     });

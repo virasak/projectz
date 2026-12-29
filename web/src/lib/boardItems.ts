@@ -115,6 +115,11 @@ export function filterBoardItems(
       statusLabel.includes(trimmed) ||
       (item.lane?.toLowerCase().includes(trimmed) ?? false) ||
       (item.activeLeaseActorId?.toLowerCase().includes(trimmed) ?? false) ||
+      (item.reviewLeases ?? []).some(
+        (lease) =>
+          lease.actorId.toLowerCase().includes(trimmed) ||
+          lease.focus.toLowerCase().includes(trimmed)
+      ) ||
       item.labels.some((label) => label.toLowerCase().includes(trimmed))
     );
   });

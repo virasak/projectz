@@ -1,5 +1,7 @@
 import { z } from "zod";
 import {
+  type ActiveReviewLease,
+  ActiveReviewLeaseSchema,
   ACTOR_ROLE_METADATA,
   ACTOR_ROLES,
   type ActiveVcsProviderId,
@@ -162,6 +164,7 @@ import {
 
 export { getTrustBoundaryMatches } from "../../src/domain/glob";
 export type {
+  ActiveReviewLease,
   ActiveVcsProviderId,
   ActorRecord,
   ActorRole,
@@ -236,6 +239,7 @@ export type {
   WorkItemType,
 };
 export {
+  ActiveReviewLeaseSchema,
   ACTOR_ROLE_METADATA,
   ACTOR_ROLES,
   ActiveVcsProviderIdSchema,

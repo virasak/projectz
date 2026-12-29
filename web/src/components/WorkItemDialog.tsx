@@ -14,6 +14,7 @@ import {
   isActionEnabled,
   isSpecComplete,
   isTerminalWorkItemStatus,
+  toActiveReviewLeaseContext,
   WORK_ITEM_STATUS_META,
 } from "../../../src/domain/state-machine";
 import {
@@ -42,6 +43,7 @@ import {
   PILL_LANE,
   PILL_NEUTRAL,
   PriorityBadge,
+  ReviewLeaseBadge,
   STATUS_PILL_CLASSES,
   StatusBadge,
 } from "./StatusBadge";
@@ -86,7 +88,10 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
 
   const detail = () => snapshot.context.detail;
   const nowMs = createNowClock(() =>
-    Boolean(props.workItemId && detail()?.workItem.leaseExpiresAt)
+    Boolean(
+      props.workItemId &&
+        (detail()?.workItem.leaseExpiresAt || (detail()?.workItem.reviewLeases ?? []).length > 0)
+    )
   );
   const error = () => snapshot.context.error;
   const decisionNote = () => snapshot.context.decisionNote;
@@ -158,6 +163,8 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
       activeLeaseActorId: currentItem.activeLeaseActorId,
       activeFencingToken: currentItem.activeFencingToken,
       leaseExpiresAt: currentItem.leaseExpiresAt,
+      activeReviewLeases: toActiveReviewLeaseContext(currentItem.reviewLeases),
+      nowMs: nowMs(),
       externalWait: currentItem.externalWait,
       trustBoundaryGlobs: [...currentDetail.project.trustBoundaryGlobs],
     });
@@ -346,20 +353,35 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
           <Show when={item()}>
             {(it) => (
               <>
-                <Show when={it().activeLeaseActorId && it().leaseExpiresAt}>
+                <Show
+                  when={
+                    Boolean(it().activeLeaseActorId && it().leaseExpiresAt) ||
+                    (it().reviewLeases ?? []).length > 0
+                  }
+                >
                   <section class="flex flex-col gap-2.5 rounded-lg border border-border-subtle bg-canvas p-3.5">
                     <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
                       Active Lease
                     </h2>
-                    <div class="flex flex-wrap items-center gap-2">
-                      <LeaseCountdown
-                        actorId={it().activeLeaseActorId}
-                        expiresAt={it().leaseExpiresAt}
-                        nowMs={nowMs()}
-                      />
-                      <span class={cx(PILL_NEUTRAL, "font-mono")}>
-                        Fencing token #{it().activeFencingToken}
-                      </span>
+                    <div class="flex flex-col gap-1.5">
+                      <Show when={it().activeLeaseActorId && it().leaseExpiresAt}>
+                        <div class="flex flex-wrap items-center gap-2">
+                          <LeaseCountdown
+                            actorId={it().activeLeaseActorId}
+                            expiresAt={it().leaseExpiresAt}
+                            nowMs={nowMs()}
+                            status={it().status}
+                          />
+                          <Show when={it().activeFencingToken > 0}>
+                            <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                              Fencing token #{it().activeFencingToken}
+                            </span>
+                          </Show>
+                        </div>
+                      </Show>
+                      <For each={it().reviewLeases ?? []} keyed={(lease) => lease.leaseId}>
+                        {(lease) => <ReviewLeaseBadge lease={lease()} nowMs={nowMs()} />}
+                      </For>
                     </div>
                   </section>
                 </Show>

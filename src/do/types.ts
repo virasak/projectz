@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   ExternalWaitInfoSchema,
   ReviewGateVerdictSchema,
+  ReviewLeaseRowSchema,
   StringArraySchema,
   WorkItemBudgetSchema,
   WorkItemStatusSchema,
@@ -211,26 +212,11 @@ export const PragmaColumnRowSchema = z.object({
   name: z.string(),
 });
 
-export const ReviewLeaseRowSchema = z.object({
-  work_item_id: z.string(),
-  focus: z.string(),
-  reviewed_sha: z.string(),
-  lease_id: z.string(),
-  project_id: z.string(),
-  actor_id: z.string(),
-  expires_at_ms: z.number(),
-  created_at: z.string(),
-  updated_at: z.string(),
-});
+export { ReviewLeaseRowSchema };
 
 export const ActiveReviewLeaseKeyRowSchema = z.object({
   work_item_id: z.string(),
   reviewed_sha: z.string(),
-});
-
-export const ExpiredReviewLeaseRowSchema = z.object({
-  work_item_id: z.string(),
-  project_id: z.string(),
 });
 
 export const ReviewVerdictCheckRowSchema = z.object({

@@ -25,6 +25,7 @@ import {
   PILL_LANE,
   PILL_NEUTRAL,
   PriorityBadge,
+  ReviewLeaseBadge,
   STATUS_PILL_CLASSES,
   StatusBadge,
 } from "../components/StatusBadge";
@@ -213,7 +214,9 @@ export function BoardView(props: BoardViewProps) {
   const [boardContainerEl, setBoardContainerEl] = createSignal<HTMLDivElement | null>(null);
 
   const hasActiveLeases = createMemo(() =>
-    props.board.items.some((item) => item.leaseExpiresAt !== null)
+    props.board.items.some(
+      (item) => item.leaseExpiresAt !== null || (item.reviewLeases ?? []).length > 0
+    )
   );
 
   const nowMs = createNowClock(hasActiveLeases);
@@ -342,7 +345,7 @@ export function BoardView(props: BoardViewProps) {
       ? getCardAllowedTargets(
           current,
           props.board.project.trustBoundaryGlobs,
-          current.leaseExpiresAt !== null ? nowMs() : 0
+          current.leaseExpiresAt !== null || (current.reviewLeases ?? []).length > 0 ? nowMs() : 0
         )
       : [];
   });
@@ -852,7 +855,7 @@ export function BoardView(props: BoardViewProps) {
                               return getCardAllowedTargets(
                                 current,
                                 props.board.project.trustBoundaryGlobs,
-                                current.leaseExpiresAt !== null ? nowMs() : 0
+                                current.leaseExpiresAt !== null || (current.reviewLeases ?? []).length > 0 ? nowMs() : 0
                               );
                             });
                             const showGrip = () =>
@@ -928,12 +931,30 @@ export function BoardView(props: BoardViewProps) {
                                     mode="compact"
                                   />
                                 </Show>
-                                <Show when={item().activeLeaseActorId && item().leaseExpiresAt}>
-                                  <LeaseCountdown
-                                    actorId={item().activeLeaseActorId}
-                                    expiresAt={item().leaseExpiresAt}
-                                    nowMs={nowMs()}
-                                  />
+                                <Show
+                                  when={
+                                    Boolean(item().activeLeaseActorId && item().leaseExpiresAt) ||
+                                    (item().reviewLeases ?? []).length > 0
+                                  }
+                                >
+                                  <div class="flex flex-col gap-1">
+                                    <Show when={item().activeLeaseActorId && item().leaseExpiresAt}>
+                                      <LeaseCountdown
+                                        actorId={item().activeLeaseActorId}
+                                        expiresAt={item().leaseExpiresAt}
+                                        nowMs={nowMs()}
+                                        status={item().status}
+                                      />
+                                    </Show>
+                                    <For
+                                      each={item().reviewLeases ?? []}
+                                      keyed={(lease) => lease.leaseId}
+                                    >
+                                      {(lease) => (
+                                        <ReviewLeaseBadge lease={lease()} nowMs={nowMs()} />
+                                      )}
+                                    </For>
+                                  </div>
                                 </Show>
 
                                 <div class="mt-0.5 flex flex-col gap-1.5">
@@ -1141,14 +1162,28 @@ export function BoardView(props: BoardViewProps) {
                       </td>
                       <td data-label="Lease / Agent" class="px-3 py-2.5 whitespace-nowrap">
                         <Show
-                          when={item().activeLeaseActorId && item().leaseExpiresAt}
+                          when={
+                            Boolean(item().activeLeaseActorId && item().leaseExpiresAt) ||
+                            (item().reviewLeases ?? []).length > 0
+                          }
                           fallback={<span class="text-text-muted">—</span>}
                         >
-                          <LeaseCountdown
-                            actorId={item().activeLeaseActorId}
-                            expiresAt={item().leaseExpiresAt}
-                            nowMs={nowMs()}
-                          />
+                          <div class="flex flex-col gap-1">
+                            <Show when={item().activeLeaseActorId && item().leaseExpiresAt}>
+                              <LeaseCountdown
+                                actorId={item().activeLeaseActorId}
+                                expiresAt={item().leaseExpiresAt}
+                                nowMs={nowMs()}
+                                status={item().status}
+                              />
+                            </Show>
+                            <For
+                              each={item().reviewLeases ?? []}
+                              keyed={(lease) => lease.leaseId}
+                            >
+                              {(lease) => <ReviewLeaseBadge lease={lease()} nowMs={nowMs()} />}
+                            </For>
+                          </div>
                         </Show>
                       </td>
                       <td data-label="Budget" data-stack="true" class="px-3 py-2.5 sm:min-w-56">

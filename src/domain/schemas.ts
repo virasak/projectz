@@ -256,6 +256,16 @@ export const ProjectRepositoryRecordSchema = z.object({
 });
 export type ProjectRepositoryRecord = z.infer<typeof ProjectRepositoryRecordSchema>;
 
+export const ActiveReviewLeaseSchema = z.object({
+  leaseId: z.string(),
+  workItemId: z.string(),
+  focus: z.string(),
+  reviewedSha: z.string(),
+  actorId: z.string(),
+  expiresAt: z.string(),
+});
+export type ActiveReviewLease = z.infer<typeof ActiveReviewLeaseSchema>;
+
 export const WorkItemRecordSchema = z.object({
   id: z.string(),
   projectId: z.string(),
@@ -280,6 +290,7 @@ export const WorkItemRecordSchema = z.object({
   activeLeaseActorId: z.string().nullable(),
   activeFencingToken: z.number(),
   leaseExpiresAt: z.string().nullable(),
+  reviewLeases: z.array(ActiveReviewLeaseSchema).optional().default([]),
   createdBy: z.string(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -615,6 +626,10 @@ export const BOARD_EVENT_KINDS = [
   "usage_recorded",
   "review_submitted",
   "review_finding_recorded",
+  "review_lease_claimed",
+  "review_lease_renewed",
+  "review_lease_released",
+  "review_lease_expired",
   "approval_requested",
   "approval_decided",
   "dependency_updated",
@@ -1749,6 +1764,18 @@ export const ReviewVerdictRowSchema = z.object({
   summary: z.string(),
   error_message: z.string().nullable(),
   created_at: z.string(),
+});
+
+export const ReviewLeaseRowSchema = z.object({
+  work_item_id: z.string(),
+  focus: z.string(),
+  reviewed_sha: z.string(),
+  lease_id: z.string(),
+  project_id: z.string(),
+  actor_id: z.string(),
+  expires_at_ms: z.number(),
+  created_at: z.string(),
+  updated_at: z.string(),
 });
 
 export const WorkItemMediaRowSchema = z.object({

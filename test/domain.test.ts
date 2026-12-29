@@ -331,8 +331,9 @@ describe("workItemMachine", () => {
     });
     snap = actor.getSnapshot();
     expect(getWorkItemStatus(snap)).toBe("in_review");
+    expect(snap.matches({ running: { lifecycle: { review: "in_review" } } })).toBe(true);
     expect(getStatePath(snap)).toEqual({
-      lifecyclePath: "running.lifecycle.review.in_review",
+      lifecyclePath: "running.lifecycle.review.in_review.unclaimed",
       budgetHealth: "within_budget",
     });
     expect(snap.tags.has("inReview")).toBe(true);
@@ -1598,7 +1599,7 @@ describe("workItemMachine xstate/graph model-based properties", () => {
   });
 
   it("validates BOARD_EVENT_KINDS, AuthenticatedActorSchema scopes, and WorkItemRecordSchema defaults", () => {
-    expect(new Set(BOARD_EVENT_KINDS).size).toBe(26);
+    expect(new Set(BOARD_EVENT_KINDS).size).toBe(30);
     for (const kind of BOARD_EVENT_KINDS) {
       expect(BoardEventKindSchema.safeParse(kind).success).toBe(true);
     }
@@ -2454,5 +2455,331 @@ describe("pm worker protocol schemas", () => {
       timestamp: "2026-12-26T00:00:02.000Z",
     });
     expect(snapshot.kind).toBe("backlog_snapshot");
+  });
+
+  it("models compound specifying.{unclaimed,claimed} lease lifecycle and expired takeover", () => {
+    const now = 10_000;
+    const actor = createActor(workItemMachine, {
+      input: makeInput({ initialStatus: "specifying" }),
+    }).start();
+
+    let snap = actor.getSnapshot();
+    expect(getWorkItemStatus(snap)).toBe("specifying");
+    expect(getStatePath(snap).lifecyclePath).toBe("running.lifecycle.specifying.unclaimed");
+    expect(snap.tags.has("hasActiveLease")).toBe(false);
+    expect(getWorkItemCapabilities(snap, { nowMs: now }).hasActiveLease).toBe(false);
+
+    actor.send({
+      type: "CLAIM_SPECIFYING",
+      actorId: "pm-1",
+      expiresMs: now + 60_000,
+      nowMs: now,
+    });
+    snap = actor.getSnapshot();
+    expect(getStatePath(snap).lifecyclePath).toBe("running.lifecycle.specifying.claimed");
+    expect(snap.tags.has("hasActiveLease")).toBe(true);
+    expect(getWorkItemCapabilities(snap, { nowMs: now }).hasActiveLease).toBe(true);
+    expect(getWorkItemCapabilities(snap, { nowMs: now + 60_001 }).hasActiveLease).toBe(false);
+
+    // Other actor cannot renew or claim while unexpired
+    expect(
+      snap.can({
+        type: "CLAIM_SPECIFYING",
+        actorId: "pm-2",
+        expiresMs: now + 120_000,
+        nowMs: now + 1_000,
+      })
+    ).toBe(false);
+    expect(
+      explainTransitionRejection(snap, {
+        type: "UPDATE_STATUS",
+        toStatus: "specifying",
+        actorId: "pm-2",
+        expiresMs: now + 120_000,
+        nowMs: now + 1_000,
+      })
+    ).toMatchObject({
+      code: "CONFLICT",
+      message: expect.stringContaining("pm-1"),
+    });
+
+    // Owner can renew
+    actor.send({
+      type: "RENEW_SPECIFYING_LEASE",
+      actorId: "pm-1",
+      expiresMs: now + 90_000,
+      nowMs: now + 5_000,
+    });
+    expect(actor.getSnapshot().context.leaseExpiresAt).toBe(now + 90_000);
+
+    // Another actor can take over once expired
+    actor.send({
+      type: "CLAIM_SPECIFYING",
+      actorId: "pm-2",
+      expiresMs: now + 150_000,
+      nowMs: now + 90_001,
+    });
+    expect(actor.getSnapshot().context.activeLeaseActorId).toBe("pm-2");
+
+    // LEASE_EXPIRED returns to backlog without incrementing attemptsUsed
+    actor.send({ type: "LEASE_EXPIRED", nowMs: now + 150_000 });
+    snap = actor.getSnapshot();
+    expect(getWorkItemStatus(snap)).toBe("backlog");
+    expect(snap.context.activeLeaseActorId).toBeNull();
+    expect(snap.context.leaseExpiresAt).toBeNull();
+    expect(snap.context.attemptsUsed).toBe(0);
+
+    // UPDATE_STATUS backlog -> specifying with actorId + expiresMs lands directly in claimed
+    actor.send({
+      type: "UPDATE_STATUS",
+      toStatus: "specifying",
+      actorId: "pm-3",
+      expiresMs: now + 200_000,
+      nowMs: now + 151_000,
+    });
+    snap = actor.getSnapshot();
+    expect(getStatePath(snap).lifecyclePath).toBe("running.lifecycle.specifying.claimed");
+    expect(snap.context.activeLeaseActorId).toBe("pm-3");
+    actor.stop();
+  });
+
+  it("models compound review.in_review.{unclaimed,claimed} with multi-focus leases", () => {
+    const now = 20_000;
+    const snap0 = createSnapshotFromWorkItem({
+      workItemId: "wi-rev",
+      projectId: "proj-1",
+      itemKey: "CORE-7",
+      type: "feature",
+      status: "in_review",
+      budget: DEFAULT_BUDGET,
+      attemptsUsed: 0,
+      fixRoundsUsed: 0,
+      turnsUsed: 0,
+      costUsdUsed: 0,
+      activeLeaseActorId: null,
+      activeFencingToken: 1,
+      leaseExpiresAt: null,
+      lastBuilderActorId: "builder-1",
+      nowMs: now,
+    });
+    const actor = restoreActor(workItemMachine, snap0);
+    const emitted: WorkItemEmittedEvent[] = [];
+    actor.on("*", (ev) => emitted.push(ev));
+    actor.start();
+
+    expect(getStatePath(actor.getSnapshot()).lifecyclePath).toBe(
+      "running.lifecycle.review.in_review.unclaimed"
+    );
+    expect(getWorkItemCapabilities(actor.getSnapshot(), { nowMs: now }).hasActiveLease).toBe(false);
+
+    // Builder cannot claim review
+    expect(
+      explainTransitionRejection(actor.getSnapshot(), {
+        type: "CLAIM_REVIEW",
+        leaseId: "bad-lease",
+        focus: "code",
+        reviewedSha: "sha-111",
+        actorId: "builder-1",
+        actorRole: "builder_agent",
+        expiresMs: now + 60_000,
+        nowMs: now,
+      }).code
+    ).toBe("ACTOR_SEPARATION_VIOLATION");
+
+    // Claim code focus
+    actor.send({
+      type: "CLAIM_REVIEW",
+      leaseId: "lease-code",
+      focus: "code",
+      reviewedSha: "sha-111",
+      actorId: "rev-1",
+      actorRole: "reviewer_agent",
+      expiresMs: now + 60_000,
+      nowMs: now,
+    });
+    expect(getStatePath(actor.getSnapshot()).lifecyclePath).toBe(
+      "running.lifecycle.review.in_review.claimed"
+    );
+    expect(actor.getSnapshot().tags.has("hasActiveLease")).toBe(true);
+    expect(getWorkItemCapabilities(actor.getSnapshot(), { nowMs: now }).hasActiveLease).toBe(true);
+
+    // Second focus can be claimed concurrently
+    actor.send({
+      type: "CLAIM_REVIEW",
+      leaseId: "lease-sec",
+      focus: "security",
+      reviewedSha: "sha-111",
+      actorId: "rev-2",
+      actorRole: "reviewer_agent",
+      expiresMs: now + 80_000,
+      nowMs: now,
+    });
+    expect(actor.getSnapshot().context.activeReviewLeases).toHaveLength(2);
+
+    // Renew security focus
+    actor.send({
+      type: "RENEW_REVIEW",
+      leaseId: "lease-sec",
+      actorId: "rev-2",
+      expiresMs: now + 100_000,
+      nowMs: now + 5_000,
+    });
+    expect(
+      actor.getSnapshot().context.activeReviewLeases.find((l) => l.leaseId === "lease-sec")
+        ?.expiresAtMs
+    ).toBe(now + 100_000);
+
+    // Pass verdict on code focus consumes only code lease, keeping security lease active
+    actor.send({
+      type: "SUBMIT_REVIEW_VERDICT",
+      actorId: "rev-1",
+      actorRole: "reviewer_agent",
+      verdict: "pass",
+      isAdvisory: false,
+      reviewedSha: "sha-111",
+      consumedReviewLeaseId: "lease-code",
+      focus: "code",
+      nowMs: now + 10_000,
+    });
+    expect(getStatePath(actor.getSnapshot()).lifecyclePath).toBe(
+      "running.lifecycle.review.in_review.claimed"
+    );
+    expect(actor.getSnapshot().context.activeReviewLeases.map((l) => l.leaseId)).toEqual([
+      "lease-sec",
+    ]);
+
+    // Expiring last lease transitions back to unclaimed
+    actor.send({ type: "REVIEW_LEASE_EXPIRED", nowMs: now + 100_000 });
+    expect(getStatePath(actor.getSnapshot()).lifecyclePath).toBe(
+      "running.lifecycle.review.in_review.unclaimed"
+    );
+    expect(actor.getSnapshot().context.activeReviewLeases).toEqual([]);
+
+    // Claim again and exit in_review via block -> clears activeReviewLeases
+    actor.send({
+      type: "CLAIM_REVIEW",
+      leaseId: "lease-code-2",
+      focus: "code",
+      reviewedSha: "sha-222",
+      actorId: "rev-1",
+      actorRole: "reviewer_agent",
+      expiresMs: now + 200_000,
+      nowMs: now + 110_000,
+    });
+    actor.send({
+      type: "SUBMIT_REVIEW_VERDICT",
+      actorId: "rev-1",
+      actorRole: "reviewer_agent",
+      verdict: "block",
+      isAdvisory: false,
+      reviewedSha: "sha-222",
+      consumedReviewLeaseId: "lease-code-2",
+      focus: "code",
+      nowMs: now + 120_000,
+    });
+    expect(getWorkItemStatus(actor.getSnapshot())).toBe("changes_requested");
+    expect(actor.getSnapshot().context.activeReviewLeases).toEqual([]);
+    expect(emitted.some((ev) => ev.type === "RESCHEDULE_ALARM")).toBe(true);
+    actor.stop();
+  });
+
+  it("reconciles legacy snapshots missing activeReviewLeases and applies overrides", () => {
+    const now = 50_000;
+    const legacyJson = JSON.stringify({
+      value: { running: { lifecycle: { review: "in_review" }, budgetHealth: "within_budget" } },
+      context: {
+        workItemId: "wi-legacy-rev",
+        projectId: "proj-1",
+        itemKey: "CORE-101",
+        type: "feature",
+        budget: DEFAULT_BUDGET,
+        attemptsUsed: 0,
+        fixRoundsUsed: 0,
+        turnsUsed: 0,
+        costUsdUsed: 0,
+        activeLeaseActorId: null,
+        activeFencingToken: 1,
+        leaseExpiresAt: null,
+        lastBuilderActorId: "builder-1",
+        trustBoundaryGlobs: [],
+        initialStatus: "ready",
+        lastTransitionReason: null,
+      },
+    });
+
+    const unclaimed = reconcilePersistedSnapshot(legacyJson, {
+      leaseExpiresAt: null,
+      nowMs: now,
+    });
+    expect(unclaimed.context.activeReviewLeases).toEqual([]);
+    expect(getStatePath(unclaimed).lifecyclePath).toBe(
+      "running.lifecycle.review.in_review.unclaimed"
+    );
+
+    const claimed = reconcilePersistedSnapshot(legacyJson, {
+      leaseExpiresAt: null,
+      nowMs: now,
+      activeReviewLeases: [
+        {
+          leaseId: "lease-1",
+          focus: "code",
+          reviewedSha: "abcdef123456",
+          actorId: "reviewer-1",
+          expiresAtMs: now + 30_000,
+        },
+      ],
+    });
+    expect(claimed.context.activeReviewLeases).toHaveLength(1);
+    expect(getStatePath(claimed).lifecyclePath).toBe(
+      "running.lifecycle.review.in_review.claimed"
+    );
+  });
+
+  it("formats all review_lease_* board events", () => {
+    const base = {
+      projectId: "proj-1",
+      workItemId: "wi-1",
+      leaseId: "lease-1",
+      focus: "code",
+      reviewedSha: "abcdef1234567890",
+      actorId: "rev-1",
+      itemKey: "CORE-42",
+      lane: "backend",
+      timestamp: "2026-12-29T00:00:00.000Z",
+    };
+
+    expect(
+      formatBoardEventLine({
+        kind: "review_lease_claimed",
+        ...base,
+        expiresAt: "2026-12-29T00:15:00.000Z",
+      })
+    ).toEqual({
+      source: "reviewer",
+      lane: "backend",
+      workItemId: "wi-1",
+      eventType: "review_lease_claimed",
+      eventLine: "reviewer:CORE-42 claimed rev-1 focus=code sha=abcdef123",
+    });
+    expect(
+      formatBoardEventLine({
+        kind: "review_lease_renewed",
+        ...base,
+        expiresAt: "2026-12-29T00:30:00.000Z",
+      }).eventLine
+    ).toBe("reviewer:CORE-42 renewed rev-1 focus=code sha=abcdef123");
+    expect(
+      formatBoardEventLine({
+        kind: "review_lease_released",
+        ...base,
+        reason: "done",
+      }).eventLine
+    ).toBe("reviewer:CORE-42 released rev-1 focus=code sha=abcdef123");
+    expect(
+      formatBoardEventLine({
+        kind: "review_lease_expired",
+        ...base,
+      }).eventLine
+    ).toBe("reviewer:CORE-42 lease-expired rev-1 focus=code sha=abcdef123");
   });
 });

@@ -3,6 +3,7 @@ import {
   createEffect,
   createMemo,
   createStore,
+  For,
   Match,
   onSettled,
   Show,
@@ -15,6 +16,7 @@ import {
   hasAction,
   isActionEnabled,
   isSpecComplete,
+  toActiveReviewLeaseContext,
   WORK_ITEM_STATUS_META,
 } from "../../../src/domain/state-machine";
 import { getTrustBoundaryMatches, type WorkItemDetail } from "../api";
@@ -25,6 +27,7 @@ import {
   PILL_LANE,
   PILL_NEUTRAL,
   PriorityBadge,
+  ReviewLeaseBadge,
   StatusBadge,
 } from "../components/StatusBadge";
 import {
@@ -85,7 +88,11 @@ export function TicketDetailView(props: TicketDetailViewProps) {
   });
 
   const detail = () => snapshot.context.detail;
-  const nowMs = createNowClock(() => Boolean(detail()?.workItem.leaseExpiresAt));
+  const nowMs = createNowClock(() =>
+    Boolean(
+      detail()?.workItem.leaseExpiresAt || (detail()?.workItem.reviewLeases ?? []).length > 0
+    )
+  );
   const loadedItemId = createMemo(() => detail()?.workItem.id ?? "");
   const serverLane = createMemo(() => detail()?.workItem.lane ?? "");
   const serverLabels = createMemo(() => detail()?.workItem.labels.join(", ") ?? "");
@@ -242,6 +249,8 @@ export function TicketDetailView(props: TicketDetailViewProps) {
       activeLeaseActorId: item.activeLeaseActorId,
       activeFencingToken: item.activeFencingToken,
       leaseExpiresAt: item.leaseExpiresAt,
+      activeReviewLeases: toActiveReviewLeaseContext(item.reviewLeases),
+      nowMs: nowMs(),
       externalWait: item.externalWait,
       trustBoundaryGlobs: currentDetail.project.trustBoundaryGlobs,
     });
@@ -574,20 +583,35 @@ export function TicketDetailView(props: TicketDetailViewProps) {
 
               <div class="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
                 <div class="flex min-w-0 flex-col gap-5">
-                  <Show when={item().activeLeaseActorId && item().leaseExpiresAt}>
+                  <Show
+                    when={
+                      Boolean(item().activeLeaseActorId && item().leaseExpiresAt) ||
+                      (item().reviewLeases ?? []).length > 0
+                    }
+                  >
                     <section class="flex flex-col gap-2.5 rounded-xl border border-status-active-fg/30 bg-status-active-bg/30 p-4">
                       <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-status-active-fg">
                         Active Lease
                       </h2>
-                      <div class="flex flex-wrap items-center gap-2">
-                        <LeaseCountdown
-                          actorId={item().activeLeaseActorId}
-                          expiresAt={item().leaseExpiresAt}
-                          nowMs={nowMs()}
-                        />
-                        <span class={cx(PILL_NEUTRAL, "font-mono")}>
-                          Fencing token #{item().activeFencingToken}
-                        </span>
+                      <div class="flex flex-col gap-1.5">
+                        <Show when={item().activeLeaseActorId && item().leaseExpiresAt}>
+                          <div class="flex flex-wrap items-center gap-2">
+                            <LeaseCountdown
+                              actorId={item().activeLeaseActorId}
+                              expiresAt={item().leaseExpiresAt}
+                              nowMs={nowMs()}
+                              status={item().status}
+                            />
+                            <Show when={item().activeFencingToken > 0}>
+                              <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                                Fencing token #{item().activeFencingToken}
+                              </span>
+                            </Show>
+                          </div>
+                        </Show>
+                        <For each={item().reviewLeases ?? []} keyed={(lease) => lease.leaseId}>
+                          {(lease) => <ReviewLeaseBadge lease={lease()} nowMs={nowMs()} />}
+                        </For>
                       </div>
                     </section>
                   </Show>
