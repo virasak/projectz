@@ -10,9 +10,10 @@ const nodeBuiltins = new Set([...builtinModules, ...builtinModules.map((mod) => 
 function executableCliPlugin(): Plugin {
   return {
     name: "worker-cli-executable",
-    writeBundle() {
-      chmodSync(path.resolve(__dirname, "dist", "cli.js"), 0o755);
-      const reviewerCliPath = path.resolve(__dirname, "dist", "reviewer-cli.js");
+    writeBundle(options) {
+      const outDir = options.dir ? path.resolve(options.dir) : path.resolve(__dirname, "dist");
+      chmodSync(path.join(outDir, "cli.js"), 0o755);
+      const reviewerCliPath = path.join(outDir, "reviewer-cli.js");
       writeFileSync(
         reviewerCliPath,
         [
@@ -24,7 +25,7 @@ function executableCliPlugin(): Plugin {
         "utf8"
       );
       chmodSync(reviewerCliPath, 0o755);
-      const pmCliPath = path.resolve(__dirname, "dist", "pm-cli.js");
+      const pmCliPath = path.join(outDir, "pm-cli.js");
       writeFileSync(
         pmCliPath,
         [

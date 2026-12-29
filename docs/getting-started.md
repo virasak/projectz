@@ -303,7 +303,49 @@ Instead of polling `/mcp` manually, you can run the standalone builder, reviewer
 
    > **Contributor fallback (local repo checkout):** Run `npm run build:worker`, then launch via `npm run worker` and `npm run reviewer` (with zero arguments inside an onboarded repo, or `-- ...` to pass flags).
 
-4. Use `--advisory` on a reviewer daemon for non-blocking checks (such as `security` or `docs` advisory runs), `--dry-run` to preview eligible items without claiming leases, `--once` to execute a single task and exit, and `--version` to print the installed release version. Live builder and reviewer status and streamed logs (`worker_logs` over WebSocket, queried via `GET /api/v1/projects/:projectId/worker-logs` or `list_worker_logs`) appear in the sidebar footer badge and **Telemetry** tab.
+4. Use `--config <path>` (or `PROJECTZ_CONFIG_FILE`) to load an explicit config JSON file instead of `~/.config/projectz/config.json` without falling back (relative paths inside it resolve against the file's directory). Inspect resolved settings, sources, redacted secret flags (`hasToken`), and runtime warnings with:
+
+   ```bash
+   projectz-worker config --json
+   projectz-reviewer config --json
+   projectz-pm config --json
+   ```
+
+   For `--runtime custom`, `--custom-cmd` supports the `{model}` placeholder alongside `{prompt}`, `{workItemId}`, `{itemKey}`, `{projectId}`, `{projectKey}`, `{branch}`, `{repoDir}`, and `{fencingToken}`.
+
+   A repository `.projectz.json` can configure `worker`, `reviewer`, and `pm` sections (never put `token`, `worker.token`, `reviewer.token`, or `pm.token` in repo configs; store credentials in `~/.config/projectz/<slug>-tokens.json` or `~/.config/projectz/config.json`):
+
+   ```json
+   {
+     "url": "https://projectz.virasak.com",
+     "projectKey": "CORE",
+     "slug": "core",
+     "worker": {
+       "runtime": "agy",
+       "model": "gemini-2.5-pro",
+       "effort": "high",
+       "lane": "backend",
+       "maxConcurrency": 2,
+       "actor": "core-builder"
+     },
+     "reviewer": {
+       "runtime": "claude",
+       "model": "claude-sonnet-4-6",
+       "reviewFocus": "code",
+       "isAdvisory": false,
+       "actor": "core-reviewer"
+     },
+     "pm": {
+       "runtime": "custom",
+       "model": "gpt-5",
+       "customCmd": "my-agent --model {model} --prompt {prompt}",
+       "lane": "triage",
+       "actor": "core-triage"
+     }
+   }
+   ```
+
+5. Use `--advisory` on a reviewer daemon for non-blocking checks (such as `security` or `docs` advisory runs), `--dry-run` to preview eligible items without claiming leases, `--once` to execute a single task and exit, and `--version` to print the installed release version. Live builder and reviewer status and streamed logs (`worker_logs` over WebSocket, queried via `GET /api/v1/projects/:projectId/worker-logs` or `list_worker_logs`) appear in the sidebar footer badge and **Telemetry** tab.
 
 ## Install portable skills
 

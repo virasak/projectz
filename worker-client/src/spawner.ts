@@ -94,6 +94,7 @@ export interface SpawnCommandContext {
   branch: string;
   repoDir: string;
   mcpServer?: string | null;
+  model?: string | null;
   fencingToken: number | null;
   reviewedSha?: string | null;
   baseSha?: string | null;
@@ -406,7 +407,7 @@ export function tokenizeCommandTemplate(template: string): string[] {
 }
 
 const PLACEHOLDER_REGEX =
-  /\{(prompt|workItemId|itemKey|projectId|projectKey|branch|repoDir|mcpServer|fencingToken|reviewedSha|baseSha|frozenDefaultSha|reviewFocus)\}/g;
+  /\{(prompt|workItemId|itemKey|projectId|projectKey|branch|repoDir|mcpServer|model|fencingToken|reviewedSha|baseSha|frozenDefaultSha|reviewFocus)\}/g;
 
 function substituteCommandPlaceholders(token: string, context: SpawnCommandContext): string {
   return token.replace(PLACEHOLDER_REGEX, (_full, key: string) => {
@@ -427,6 +428,8 @@ function substituteCommandPlaceholders(token: string, context: SpawnCommandConte
         return context.repoDir;
       case "mcpServer":
         return context.mcpServer ?? "";
+      case "model":
+        return context.model ?? "";
       case "fencingToken":
         return context.fencingToken !== null ? String(context.fencingToken) : "";
       case "reviewedSha":
@@ -531,8 +534,12 @@ export function buildSpawnCommand(
       if (!config.customCmd) {
         throw new Error("customCmd is required when runtime is 'custom'");
       }
+      const customContext: SpawnCommandContext = {
+        ...context,
+        model: context.model ?? config.model ?? null,
+      };
       const tokens = tokenizeCommandTemplate(config.customCmd).map((token) =>
-        substituteCommandPlaceholders(token, context)
+        substituteCommandPlaceholders(token, customContext)
       );
       const bin = tokens[0];
       if (!bin) {
@@ -980,6 +987,7 @@ export function spawnAgentProcess(options: SpawnAgentProcessOptions): SpawnedAge
     branch: options.branch,
     repoDir: options.cwd,
     mcpServer: options.config.mcpServer,
+    model: options.config.model ?? null,
     fencingToken: claimResult?.fencingToken ?? null,
     reviewedSha: options.reviewContext?.reviewedSha ?? null,
     baseSha: options.reviewContext?.baseSha ?? null,

@@ -388,6 +388,12 @@ export class WorkerClientRunner {
       reviewFocus: this.config.role === "reviewer" ? this.config.reviewFocus : null,
       isAdvisory: this.config.role === "reviewer" ? this.config.isAdvisory : false,
       runtime: this.config.runtime,
+      model: this.config.model ?? null,
+      effort: this.config.effort ?? null,
+      agentBin: this.config.agentBin ?? null,
+      agentArgsCount: this.config.agentArgs.length,
+      skill: this.config.skill,
+      mcpServer: this.config.mcpServer,
       claimMode: this.config.claimMode,
       maxConcurrency: this.getEffectiveConcurrency(),
     });
@@ -1085,6 +1091,7 @@ export class WorkerClientRunner {
             branch: "",
             repoDir: this.config.repoDir,
             mcpServer: this.config.mcpServer,
+            model: this.config.model ?? null,
             fencingToken: null,
           });
 
@@ -1094,6 +1101,10 @@ export class WorkerClientRunner {
       itemKey: ticket.itemKey,
       title: ticket.title,
       lane: ticket.lane,
+      runtime: this.config.runtime,
+      model: this.config.model ?? null,
+      effort: this.config.effort ?? null,
+      agentArgsCount: this.config.agentArgs.length,
       commandBin: commandPreview.bin,
       commandArgsCount: commandPreview.args.length,
     });
@@ -1447,6 +1458,7 @@ export class WorkerClientRunner {
             branch,
             repoDir: this.config.repoDir,
             mcpServer: this.config.mcpServer,
+            model: this.config.model ?? null,
             fencingToken: null,
             reviewedSha: ticket.headSha,
             baseSha: "",
@@ -1463,6 +1475,10 @@ export class WorkerClientRunner {
       isAdvisory: this.config.isAdvisory,
       reviewedSha: ticket.headSha,
       branch,
+      runtime: this.config.runtime,
+      model: this.config.model ?? null,
+      effort: this.config.effort ?? null,
+      agentArgsCount: this.config.agentArgs.length,
       commandBin: commandPreview.bin,
       commandArgsCount: commandPreview.args.length,
     });
@@ -1789,6 +1805,7 @@ export class WorkerClientRunner {
             branch,
             repoDir: this.config.repoDir,
             mcpServer: this.config.mcpServer,
+            model: this.config.model ?? null,
             fencingToken: null,
           });
 
@@ -1798,6 +1815,10 @@ export class WorkerClientRunner {
       itemKey: ticket.itemKey,
       title: ticket.title,
       branch,
+      runtime: this.config.runtime,
+      model: this.config.model ?? null,
+      effort: this.config.effort ?? null,
+      agentArgsCount: this.config.agentArgs.length,
       commandBin: commandPreview.bin,
       commandArgsCount: commandPreview.args.length,
     });

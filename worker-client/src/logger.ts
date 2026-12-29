@@ -523,6 +523,106 @@ function redactBearerTokens(text: string): string {
   return result + text.slice(lastCopied);
 }
 
+const SECRET_FLAG_PREFIX_PATTERN = /((?:^|[\s;|&])--?([A-Za-z0-9][A-Za-z0-9_.-]*)[ \t]+)/g;
+const PLACEHOLDER_VALUE_PATTERN = /^\{[A-Za-z0-9_.-]+\}$/;
+
+export function isSecretFlagName(flag: string): boolean {
+  if (!flag.startsWith("-") || flag.includes("=")) {
+    return false;
+  }
+  const name = flag.replace(/^-+/, "");
+  return name.length > 0 && SECRET_KEY_PATTERN.test(name);
+}
+
+function shouldSkipFlagValueRedaction(value: string): boolean {
+  const trimmed = value.trim();
+  return (
+    trimmed.length === 0 ||
+    trimmed.toUpperCase() === REDACTED ||
+    PLACEHOLDER_VALUE_PATTERN.test(trimmed)
+  );
+}
+
+export function redactSecretArgs(args: readonly string[]): string[] {
+  const result: string[] = [];
+  let redactNext = false;
+  for (const arg of args) {
+    if (redactNext) {
+      redactNext = false;
+      if (!arg.startsWith("-")) {
+        result.push(shouldSkipFlagValueRedaction(arg) ? arg : REDACTED);
+        continue;
+      }
+    }
+    result.push(redactSecretText(arg));
+    redactNext = isSecretFlagName(arg);
+  }
+  return result;
+}
+
+function redactSpaceSeparatedSecretFlags(text: string): string {
+  SECRET_FLAG_PREFIX_PATTERN.lastIndex = 0;
+  let result = "";
+  let lastCopied = 0;
+  let changed = false;
+
+  let match = SECRET_FLAG_PREFIX_PATTERN.exec(text);
+  while (match !== null) {
+    const flagName = match[2] ?? "";
+    if (!SECRET_KEY_PATTERN.test(flagName)) {
+      match = SECRET_FLAG_PREFIX_PATTERN.exec(text);
+      continue;
+    }
+
+    const valueStart = match.index + match[0].length;
+    const quoteToken = matchQuoteTokenAt(text, valueStart);
+    let replaceStart = valueStart;
+    let replaceEnd = valueStart;
+    let nextIndex = valueStart;
+
+    if (quoteToken !== null) {
+      replaceStart = valueStart + quoteToken.length;
+      const quoted = scanQuotedValueEnd(
+        text,
+        replaceStart,
+        quoteToken.quoteChar,
+        quoteToken.escapeLen
+      );
+      replaceEnd = quoted.end;
+      nextIndex = quoted.afterClosing;
+    } else if (text[valueStart] === "-") {
+      SECRET_FLAG_PREFIX_PATTERN.lastIndex = Math.max(0, valueStart - 1);
+      match = SECRET_FLAG_PREFIX_PATTERN.exec(text);
+      continue;
+    } else {
+      replaceEnd = scanUntil(text, valueStart, UNQUOTED_STOP_CHARS, 0);
+      if (text[replaceEnd] === "}" && text[valueStart] === "{") {
+        replaceEnd += 1;
+      }
+      nextIndex = replaceEnd;
+    }
+
+    const rawValue = text.slice(replaceStart, replaceEnd);
+    if (!shouldSkipFlagValueRedaction(rawValue)) {
+      result += text.slice(lastCopied, replaceStart) + REDACTED;
+      lastCopied = replaceEnd;
+      changed = true;
+    }
+
+    SECRET_FLAG_PREFIX_PATTERN.lastIndex = nextIndex;
+    match = SECRET_FLAG_PREFIX_PATTERN.exec(text);
+  }
+
+  if (!changed) {
+    return text;
+  }
+  return result + text.slice(lastCopied);
+}
+
+export function redactCommandText(text: string): string {
+  return redactSecretText(redactSpaceSeparatedSecretFlags(text));
+}
+
 export function redactSecretText(text: string): string {
   const withoutAssignments = redactKeyValueAssignments(text);
   const withoutPrefixed = withoutAssignments.replace(PREFIXED_TOKEN_PATTERN, REDACTED);

@@ -162,6 +162,7 @@ export interface ResolveProjectzConfigCliOverrides {
   tokenFile?: string;
   slug?: string;
   configDir?: string;
+  configFile?: string;
   actor?: string;
   devActorId?: string;
   clientId?: string;
@@ -203,6 +204,8 @@ export interface ResolvedProjectzConfig {
   cwd: string;
   homeDir?: string;
   configDir?: string;
+  globalConfigPath?: string;
+  configFilePath?: string;
   repoDir: string;
   projectFiles: ProjectFilesDiscovery;
   projectConfig?: ProjectzProjectFileConfig;
@@ -553,6 +556,18 @@ export function loadProjectFileConfig(filePath: string): ProjectzProjectFileConf
   return parsed.data;
 }
 
+export function loadExplicitGlobalFileConfig(filePath: string): ProjectzGlobalFileConfig {
+  if (!isExistingFile(filePath)) {
+    throw new Error(`Config file not found: ${filePath}`);
+  }
+  const raw = readJsonFile(filePath);
+  const parsed = ProjectzGlobalFileConfigSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new Error(`Invalid config file ${filePath}: ${formatZodIssues(parsed.error)}`);
+  }
+  return parsed.data;
+}
+
 export function loadGlobalFileConfig(configDir: string): ProjectzGlobalFileConfig | undefined {
   const filePath = path.join(configDir, "config.json");
   if (!isExistingFile(filePath)) {
@@ -703,11 +718,11 @@ interface GlobalMatchCriteria {
 function matchGlobalProjectEntry(
   globalConfig: ProjectzGlobalFileConfig | undefined,
   criteria: GlobalMatchCriteria,
-  configDir: string | undefined,
+  baseDir: string | undefined,
   homeDir: string | undefined
 ): { key: string; entry: ProjectzGlobalProjectEntry } | undefined {
   const projects = globalConfig?.projects;
-  if (!projects || !configDir) {
+  if (!projects || !baseDir) {
     return undefined;
   }
 
@@ -722,7 +737,7 @@ function matchGlobalProjectEntry(
     if (!looksLikePathKey(key)) {
       continue;
     }
-    const resolvedKey = resolvePathFromBase(key, configDir, homeDir);
+    const resolvedKey = resolvePathFromBase(key, baseDir, homeDir);
     if (normalizedRepoPaths.has(resolvedKey) || normalizedRepoPaths.has(tryRealpath(resolvedKey))) {
       return { key, entry };
     }
@@ -896,9 +911,9 @@ function resolveLayerActor(
 ): string | undefined {
   const actorKey = shortRole === "pm" ? "triage" : shortRole;
   return (
+    nonEmpty(view.entry?.actors?.[actorKey]) ??
     nonEmpty(view.roleOptions?.actor) ??
-    nonEmpty(view.entry?.actor) ??
-    nonEmpty(view.entry?.actors?.[actorKey])
+    nonEmpty(view.entry?.actor)
   );
 }
 
@@ -961,7 +976,38 @@ export function resolveProjectzConfig(input: ResolveProjectzConfigInput): Resolv
   const orchestrate = projectFiles.orchestratePath
     ? parseOrchestrateMarkdown(readFileSync(projectFiles.orchestratePath, "utf8"))
     : undefined;
-  const globalConfig = configDir ? loadGlobalFileConfig(configDir) : undefined;
+  let explicitConfigFileRaw: string | undefined;
+  if (cli.configFile !== undefined) {
+    const trimmed = cli.configFile.trim();
+    if (trimmed.length === 0) {
+      throw new Error("--config path must not be empty");
+    }
+    explicitConfigFileRaw = trimmed;
+  } else if (env.PROJECTZ_CONFIG_FILE !== undefined) {
+    const trimmed = env.PROJECTZ_CONFIG_FILE.trim();
+    if (trimmed.length === 0) {
+      throw new Error("PROJECTZ_CONFIG_FILE must not be empty");
+    }
+    explicitConfigFileRaw = trimmed;
+  }
+  const explicitConfigFilePath =
+    explicitConfigFileRaw !== undefined
+      ? resolvePathFromBase(explicitConfigFileRaw, cwd, homeDir)
+      : undefined;
+  const globalConfig =
+    explicitConfigFilePath !== undefined
+      ? loadExplicitGlobalFileConfig(explicitConfigFilePath)
+      : configDir
+        ? loadGlobalFileConfig(configDir)
+        : undefined;
+  const globalConfigBaseDir =
+    explicitConfigFilePath !== undefined ? path.dirname(explicitConfigFilePath) : configDir;
+  const resolvedGlobalConfigPath =
+    explicitConfigFilePath !== undefined
+      ? explicitConfigFilePath
+      : globalConfig !== undefined && configDir !== undefined
+        ? path.join(configDir, "config.json")
+        : undefined;
 
   const cliRole = nonEmpty(cli.role);
   const envRole = nonEmpty(env.PROJECTZ_ROLE) ?? nonEmpty(env.PROJECTZ_DEFAULT_ROLE);
@@ -1032,13 +1078,13 @@ export function resolveProjectzConfig(input: ResolveProjectzConfigInput): Resolv
       project: pickFirst(cliProject, envProject, projectConfig?.project),
       slug: pickFirst(cliSlugRaw, envSlugRaw, projectConfig?.slug, orchestrate?.slug),
     },
-    configDir,
+    globalConfigBaseDir,
     homeDir
   );
 
-  const globalProjectView = makeScopedView(matchedGlobal?.entry, roleKey, configDir);
+  const globalProjectView = makeScopedView(matchedGlobal?.entry, roleKey, globalConfigBaseDir);
   const projectJsonView = makeScopedView(projectConfig, roleKey, projectFiles.projectRoot);
-  const globalDefaultsView = makeScopedView(globalConfig, roleKey, configDir);
+  const globalDefaultsView = makeScopedView(globalConfig, roleKey, globalConfigBaseDir);
 
   const preliminaryDevActorId = pickFirst(
     cliDevActorId,
@@ -1112,9 +1158,12 @@ export function resolveProjectzConfig(input: ResolveProjectzConfigInput): Resolv
   } else if (envSlugRaw !== undefined) {
     tokenProfile = resolveTokenFileForSlug(envSlugRaw, configDir, requireCliSlugFile);
     tokenSourceLayer = "cli_env";
-  } else if (globalProjectView.entry?.tokenFile !== undefined && configDir !== undefined) {
+  } else if (
+    globalProjectView.entry?.tokenFile !== undefined &&
+    globalConfigBaseDir !== undefined
+  ) {
     tokenProfile = resolveExplicitTokenFile(
-      resolvePathFromBase(globalProjectView.entry.tokenFile, configDir, homeDir)
+      resolvePathFromBase(globalProjectView.entry.tokenFile, globalConfigBaseDir, homeDir)
     );
     tokenSourceLayer = "global_project";
   } else if (globalProjectView.entry?.slug !== undefined) {
@@ -1134,9 +1183,12 @@ export function resolveProjectzConfig(input: ResolveProjectzConfigInput): Resolv
   } else if (orchestrate?.slug !== undefined) {
     tokenProfile = resolveTokenFileForSlug(orchestrate.slug, configDir, false);
     tokenSourceLayer = "orchestrate";
-  } else if (globalDefaultsView.entry?.tokenFile !== undefined && configDir !== undefined) {
+  } else if (
+    globalDefaultsView.entry?.tokenFile !== undefined &&
+    globalConfigBaseDir !== undefined
+  ) {
     tokenProfile = resolveExplicitTokenFile(
-      resolvePathFromBase(globalDefaultsView.entry.tokenFile, configDir, homeDir)
+      resolvePathFromBase(globalDefaultsView.entry.tokenFile, globalConfigBaseDir, homeDir)
     );
     tokenSourceLayer = "global_defaults";
   } else if (globalDefaultsView.entry?.slug !== undefined) {
@@ -1342,6 +1394,8 @@ export function resolveProjectzConfig(input: ResolveProjectzConfigInput): Resolv
     cwd,
     homeDir,
     configDir,
+    globalConfigPath: resolvedGlobalConfigPath,
+    configFilePath: explicitConfigFilePath,
     repoDir,
     projectFiles,
     projectConfig,
@@ -1534,27 +1588,27 @@ export function resolveProjectzConfig(input: ResolveProjectzConfigInput): Resolv
     skillPath: pickFirst(
       resolveOptionPath(cli.skillPath, cwd, homeDir),
       resolveOptionPath(env.PROJECTZ_SKILL_PATH, cwd, homeDir),
-      resolveOptionPath(globalProjectView.roleOptions?.skillPath, configDir, homeDir),
-      resolveOptionPath(globalProjectView.entry?.skillPath, configDir, homeDir),
+      resolveOptionPath(globalProjectView.roleOptions?.skillPath, globalConfigBaseDir, homeDir),
+      resolveOptionPath(globalProjectView.entry?.skillPath, globalConfigBaseDir, homeDir),
       resolveOptionPath(projectJsonView.roleOptions?.skillPath, projectFiles.projectRoot, homeDir),
       resolveOptionPath(projectJsonView.entry?.skillPath, projectFiles.projectRoot, homeDir),
-      resolveOptionPath(globalDefaultsView.roleOptions?.skillPath, configDir, homeDir),
-      resolveOptionPath(globalDefaultsView.entry?.skillPath, configDir, homeDir)
+      resolveOptionPath(globalDefaultsView.roleOptions?.skillPath, globalConfigBaseDir, homeDir),
+      resolveOptionPath(globalDefaultsView.entry?.skillPath, globalConfigBaseDir, homeDir)
     ),
     mcpServer: resolvedMcpServer,
     worktreeDir: pickFirst(
       resolveOptionPath(cli.worktreeDir, cwd, homeDir),
       resolveOptionPath(env.PROJECTZ_WORKTREE_DIR, cwd, homeDir),
-      resolveOptionPath(globalProjectView.roleOptions?.worktreeDir, configDir, homeDir),
-      resolveOptionPath(globalProjectView.entry?.worktreeDir, configDir, homeDir),
+      resolveOptionPath(globalProjectView.roleOptions?.worktreeDir, globalConfigBaseDir, homeDir),
+      resolveOptionPath(globalProjectView.entry?.worktreeDir, globalConfigBaseDir, homeDir),
       resolveOptionPath(
         projectJsonView.roleOptions?.worktreeDir,
         projectFiles.projectRoot,
         homeDir
       ),
       resolveOptionPath(projectJsonView.entry?.worktreeDir, projectFiles.projectRoot, homeDir),
-      resolveOptionPath(globalDefaultsView.roleOptions?.worktreeDir, configDir, homeDir),
-      resolveOptionPath(globalDefaultsView.entry?.worktreeDir, configDir, homeDir)
+      resolveOptionPath(globalDefaultsView.roleOptions?.worktreeDir, globalConfigBaseDir, homeDir),
+      resolveOptionPath(globalDefaultsView.entry?.worktreeDir, globalConfigBaseDir, homeDir)
     ),
     maxConcurrency: pickFirst(
       cli.maxConcurrency,

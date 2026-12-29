@@ -22,7 +22,9 @@ const ShowConfigJsonSchema = z.object({
   projectKey: z.string().nullable(),
   slug: z.string().nullable(),
   tokenFile: z.string().nullable(),
+  hasTriageToken: z.boolean(),
   hasBuilderToken: z.boolean(),
+  triageActor: z.string().nullable(),
   builderActor: z.string().nullable(),
   repoDir: z.string(),
   configDir: z.string().nullable(),
@@ -442,6 +444,174 @@ describe("config resolver parity across worker-client, onboard-helper.sh, and up
     expect(ProjectzProjectFileConfigSchema.safeParse({ leaseTtlSeconds: 3600 }).success).toBe(true);
     expect(ProjectzProjectFileConfigSchema.safeParse({ leaseTtlSeconds: 3601 }).success).toBe(
       false
+    );
+  });
+
+  it("accepts pm blocks in .projectz.json and global config.json (including projects overrides)", async () => {
+    const sandbox = await makeSandbox();
+    await writeJson(path.join(sandbox.defaultConfigDir, "pm-tokens.json"), {
+      baseUrl: "https://pm.example.com",
+      projectId: "proj_pm",
+      actors: {
+        "pm-triage": { role: "triage_agent", token: "tok_pm_triage" },
+        "pm-custom": { role: "triage_agent", token: "tok_pm_custom" },
+      },
+    });
+    await writeJson(path.join(sandbox.repoDir, ".projectz.json"), {
+      url: "https://pm.example.com",
+      projectId: "proj_pm",
+      slug: "pm",
+      pm: {
+        runtime: "claude",
+        model: "claude-sonnet-4-6",
+        lane: "triage",
+        actor: "pm-triage",
+      },
+    });
+    await writeJson(path.join(sandbox.defaultConfigDir, "config.json"), {
+      pm: {
+        skill: "projectz-pm",
+      },
+      projects: {
+        [sandbox.repoDir]: {
+          pm: {
+            actor: "pm-custom",
+            mcpServer: "projectz-triage",
+          },
+        },
+      },
+    });
+
+    const env = buildIsolatedEnv(sandbox.homeDir, { PROJECTZ_ROLE: "pm" });
+    const ts = resolveProjectzConfig({
+      env: env as Record<string, string | undefined>,
+      cwd: sandbox.nestedDir,
+      useHostHomeFallback: false,
+    });
+    const onboard = await runOnboardShowConfig(sandbox.nestedDir, env);
+
+    expect(ts.url).toBe("https://pm.example.com");
+    expect(ts.actorId).toBe("pm-custom");
+    expect(ts.token).toBe("tok_pm_custom");
+    expect(ts.runtime).toBe("claude");
+    expect(ts.model).toBe("claude-sonnet-4-6");
+    expect(ts.lane).toBe("triage");
+    expect(ts.skill).toBe("projectz-pm");
+    expect(ts.mcpServer).toBe("projectz-triage");
+
+    expect(onboard.url).toBe("https://pm.example.com");
+    expect(onboard.triageActor).toBe("pm-custom");
+    expect(onboard.hasTriageToken).toBe(true);
+    expect(onboard.sources.matchedGlobalProjectKey).toBe(sandbox.repoDir);
+  });
+
+  it("matches triageActor precedence (actors.triage > pm.actor > top-level actor) for pm role", async () => {
+    const sandbox = await makeSandbox();
+    await writeJson(path.join(sandbox.defaultConfigDir, "tri-tokens.json"), {
+      baseUrl: "https://tri.example.com",
+      projectId: "proj_tri",
+      actors: {
+        "top-actor": { role: "triage_agent", token: "tok_top" },
+        "pm-section-actor": { role: "triage_agent", token: "tok_pm_section" },
+        "actors-map-triage": { role: "triage_agent", token: "tok_actors_map" },
+      },
+    });
+
+    const resolvePmPair = async () => {
+      const env = buildIsolatedEnv(sandbox.homeDir, { PROJECTZ_ROLE: "pm" });
+      const ts = resolveProjectzConfig({
+        env: env as Record<string, string | undefined>,
+        cwd: sandbox.nestedDir,
+        useHostHomeFallback: false,
+      });
+      const onboard = await runOnboardShowConfig(sandbox.nestedDir, env);
+      return { ts, onboard };
+    };
+
+    // 1. Top-level actor fallback
+    await writeJson(path.join(sandbox.repoDir, ".projectz.json"), {
+      url: "https://tri.example.com",
+      projectId: "proj_tri",
+      slug: "tri",
+      actor: "top-actor",
+    });
+    const fromTop = await resolvePmPair();
+    expect(fromTop.ts.actorId).toBe("top-actor");
+    expect(fromTop.onboard.triageActor).toBe("top-actor");
+    expect(fromTop.ts.token).toBe("tok_top");
+    expect(fromTop.onboard.hasTriageToken).toBe(true);
+
+    // 2. pm.actor overrides top-level actor
+    await writeJson(path.join(sandbox.repoDir, ".projectz.json"), {
+      url: "https://tri.example.com",
+      projectId: "proj_tri",
+      slug: "tri",
+      actor: "top-actor",
+      pm: { actor: "pm-section-actor" },
+    });
+    const fromPmSection = await resolvePmPair();
+    expect(fromPmSection.ts.actorId).toBe("pm-section-actor");
+    expect(fromPmSection.onboard.triageActor).toBe("pm-section-actor");
+    expect(fromPmSection.ts.token).toBe("tok_pm_section");
+    expect(fromPmSection.onboard.hasTriageToken).toBe(true);
+
+    // 3. actors.triage overrides pm.actor and top-level actor
+    await writeJson(path.join(sandbox.repoDir, ".projectz.json"), {
+      url: "https://tri.example.com",
+      projectId: "proj_tri",
+      slug: "tri",
+      actor: "top-actor",
+      pm: { actor: "pm-section-actor" },
+      actors: { triage: "actors-map-triage" },
+    });
+    const fromActorsMap = await resolvePmPair();
+    expect(fromActorsMap.ts.actorId).toBe("actors-map-triage");
+    expect(fromActorsMap.onboard.triageActor).toBe("actors-map-triage");
+    expect(fromActorsMap.ts.token).toBe("tok_actors_map");
+    expect(fromActorsMap.onboard.hasTriageToken).toBe(true);
+  });
+
+  it("rejects plaintext pm.token in .projectz.json and .agent/projectz.json", async () => {
+    for (const relPath of [".projectz.json", path.join(".agent", "projectz.json")]) {
+      const sandbox = await makeSandbox();
+      await writeJson(path.join(sandbox.repoDir, relPath), {
+        url: "https://insecure-pm.example.com",
+        pm: { token: "should_be_rejected" },
+      });
+
+      const env = buildIsolatedEnv(sandbox.homeDir, { PROJECTZ_ROLE: "pm" });
+      expect(() =>
+        resolveProjectzConfig({
+          env: env as Record<string, string | undefined>,
+          cwd: sandbox.nestedDir,
+          useHostHomeFallback: false,
+        })
+      ).toThrow(/Plaintext "token" is not allowed/i);
+
+      await expect(runOnboardShowConfig(sandbox.nestedDir, env)).rejects.toThrow(
+        /Plaintext "token" is not allowed/i
+      );
+    }
+  });
+
+  it("rejects unknown keys inside pm section across worker-client and onboard-helper.sh", async () => {
+    const sandbox = await makeSandbox();
+    await writeJson(path.join(sandbox.repoDir, ".projectz.json"), {
+      url: "https://invalid-pm.example.com",
+      pm: { unknownKey: true },
+    });
+
+    const env = buildIsolatedEnv(sandbox.homeDir, { PROJECTZ_ROLE: "pm" });
+    expect(() =>
+      resolveProjectzConfig({
+        env: env as Record<string, string | undefined>,
+        cwd: sandbox.nestedDir,
+        useHostHomeFallback: false,
+      })
+    ).toThrow(/unknownKey|unrecognized/i);
+
+    await expect(runOnboardShowConfig(sandbox.nestedDir, env)).rejects.toThrow(
+      /unrecognized key "unknownKey"/i
     );
   });
 });

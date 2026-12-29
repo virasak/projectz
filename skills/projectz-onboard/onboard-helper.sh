@@ -283,8 +283,8 @@ resolve_projectz_config() {
       "tokenFile", "harness", "serverPrefix", "roles", "actors",
       ...DAEMON_KEYS,
     ]);
-    const PROJECT_KEYS = new Set([...BASE_KEYS, "worker", "reviewer"]);
-    const GLOBAL_ENTRY_KEYS = new Set([...BASE_KEYS, "token", "worker", "reviewer"]);
+    const PROJECT_KEYS = new Set([...BASE_KEYS, "worker", "reviewer", "pm"]);
+    const GLOBAL_ENTRY_KEYS = new Set([...BASE_KEYS, "token", "worker", "reviewer", "pm"]);
     const GLOBAL_ROOT_KEYS = new Set([...GLOBAL_ENTRY_KEYS, "projects"]);
 
     function nonEmpty(value) {
@@ -516,7 +516,8 @@ resolve_projectz_config() {
       const hasTopLevelToken = "token" in raw;
       const hasWorkerToken = isPlainObject(raw.worker) && "token" in raw.worker;
       const hasReviewerToken = isPlainObject(raw.reviewer) && "token" in raw.reviewer;
-      if (hasTopLevelToken || hasWorkerToken || hasReviewerToken) {
+      const hasPmToken = isPlainObject(raw.pm) && "token" in raw.pm;
+      if (hasTopLevelToken || hasWorkerToken || hasReviewerToken || hasPmToken) {
         fail(`Plaintext "token" is not allowed in repository config (${filePath}). Store tokens in ~/.config/projectz/<slug>-tokens.json or ~/.config/projectz/config.json instead.`);
       }
     }
@@ -579,6 +580,7 @@ resolve_projectz_config() {
       if (raw.actors !== undefined) out.actors = validateActorsMap(raw.actors, label);
       if (raw.worker !== undefined) out.worker = validateDaemonSection(raw.worker, `${label}.worker`, allowToken);
       if (raw.reviewer !== undefined) out.reviewer = validateDaemonSection(raw.reviewer, `${label}.reviewer`, allowToken);
+      if (raw.pm !== undefined) out.pm = validateDaemonSection(raw.pm, `${label}.pm`, allowToken);
       return out;
     }
 
@@ -1051,8 +1053,14 @@ resolve_projectz_config() {
     const resolvedTriageActor = pickFirst(
       cliTriageActor,
       globalProject && globalProject.actors && globalProject.actors.triage,
+      globalProject && globalProject.pm && globalProject.pm.actor,
+      globalProject && globalProject.actor,
       projectConfig && projectConfig.actors && projectConfig.actors.triage,
-      globalConfig && globalConfig.actors && globalConfig.actors.triage
+      projectConfig && projectConfig.pm && projectConfig.pm.actor,
+      projectConfig && projectConfig.actor,
+      globalConfig && globalConfig.actors && globalConfig.actors.triage,
+      globalConfig && globalConfig.pm && globalConfig.pm.actor,
+      globalConfig && globalConfig.actor
     );
 
     const resolvedBuilderActor = pickFirst(
