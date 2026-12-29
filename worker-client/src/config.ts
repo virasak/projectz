@@ -12,6 +12,7 @@ import {
   type WorkerClientRole,
   WorkerClientRoleSchema,
 } from "../../src/domain/worker-protocol";
+import { getCodingAgentAdapter } from "./agents/registry";
 import {
   DEFAULT_PENDING_AUTH_FILENAME,
   deriveDefaultSlug,
@@ -174,12 +175,15 @@ export const WorkerClientConfigSchema = z
     ...WorkerClientConfigBaseShape,
   })
   .superRefine((value, ctx) => {
-    if (value.runtime === "custom" && !value.customCmd && !value.dryRun) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["customCmd"],
-        message: "--custom-cmd is required when --runtime is 'custom'",
-      });
+    if (!value.dryRun) {
+      const validationError = getCodingAgentAdapter(value.runtime).validateConfig?.(value);
+      if (validationError) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["customCmd"],
+          message: validationError,
+        });
+      }
     }
   })
   .transform(applyWorkerConfigDefaults);
@@ -580,8 +584,9 @@ export function inspectWorkerConfig(
       "project is not configured (set via --project, PROJECTZ_PROJECT, .projectz.json, .agent/orchestrate.md, or ~/.config/projectz/)."
     );
   }
-  if (data.runtime === "custom" && !data.customCmd) {
-    warnings.push("--custom-cmd is required when --runtime is 'custom'.");
+  const configWarning = getCodingAgentAdapter(data.runtime).validateConfig?.(data);
+  if (configWarning) {
+    warnings.push(`${configWarning}.`);
   }
   const effortWarning = getEffortWarning(data.runtime, data.effort);
   if (effortWarning !== null) {
