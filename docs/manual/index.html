@@ -1399,7 +1399,7 @@ projectz-worker --url https://projectz.virasak.com --project CORE --token &lt;BU
 projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;REVIEWER_TOKEN&gt; --focus code</code></pre>
 
             <p>
-              In the default <code>--claim-mode client</code>, the daemon pre-claims each ticket via <code>POST /api/v1/work-items/:id/claim</code>, injects <code>PROJECTZ_FENCING_TOKEN</code> into the child process, and renews the lease on a timer. With <code>--claim-mode agent</code>, the daemon omits <code>PROJECTZ_FENCING_TOKEN</code> and the spawned agent calls <code>claim_task</code> itself. Supported runtimes are <code>agy</code> (default), <code>claude</code>, <code>codex</code>, and <code>custom</code> (using <code>--custom-cmd</code> with placeholders <code>{prompt}</code>, <code>{workItemId}</code>, <code>{itemKey}</code>, <code>{projectId}</code>, <code>{projectKey}</code>, <code>{branch}</code>, <code>{repoDir}</code>, and <code>{fencingToken}</code>).
+              In the default <code>--claim-mode client</code>, the daemon pre-claims each ticket via <code>POST /api/v1/work-items/:id/claim</code>, injects <code>PROJECTZ_FENCING_TOKEN</code> into the child process, and renews the lease on a timer. With <code>--claim-mode agent</code>, the daemon omits <code>PROJECTZ_FENCING_TOKEN</code> and the spawned agent calls <code>claim_task</code> itself. Supported runtimes are <code>agy</code> (default), <code>claude</code>, <code>codex</code>, and <code>custom</code> (using <code>--custom-cmd</code> with placeholders <code>{prompt}</code>, <code>{workItemId}</code>, <code>{itemKey}</code>, <code>{projectId}</code>, <code>{projectKey}</code>, <code>{branch}</code>, <code>{repoDir}</code>, <code>{fencingToken}</code>, and <code>{model}</code>).
             </p>
 
             <div class="table-wrap">
@@ -1464,6 +1464,16 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
                     <td>Creates isolated per-ticket git worktrees under <code>&lt;path&gt;</code> instead of modifying <code>--repo-dir</code> in place.</td>
                   </tr>
                   <tr>
+                    <th scope="row"><code>--config &lt;path&gt;</code></th>
+                    <td><code>PROJECTZ_CONFIG_FILE</code></td>
+                    <td>Overrides <code>&lt;configDir&gt;/config.json</code> without falling back. Relative paths inside the file resolve against <code>path.dirname(configPath)</code>.</td>
+                  </tr>
+                  <tr>
+                    <th scope="row"><code>config [--json]</code></th>
+                    <td>—</td>
+                    <td>Subcommand for <code>projectz-worker</code>, <code>projectz-reviewer</code>, and <code>projectz-pm</code> that prints effective config with secrets redacted (<code>hasToken</code>), <code>sources</code>, and runtime warnings (including <code>getEffortWarning</code>).</td>
+                  </tr>
+                  <tr>
                     <th scope="row"><code>--once</code>, <code>--dry-run</code>, <code>--version</code></th>
                     <td>—</td>
                     <td><code>--once</code> executes at most one ticket; <code>--dry-run</code> prints resolved spawn commands; <code>--version</code> prints the installed CLI release tag.</td>
@@ -1471,6 +1481,20 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
                 </tbody>
               </table>
             </div>
+
+            <div class="info-card">
+              <h4>Role Sections (<code>worker</code>, <code>reviewer</code>, <code>pm</code>) &amp; Security Rule</h4>
+              <p>Repository configs (<code>.projectz.json</code> or <code>.agent/projectz.json</code>) accept <code>worker</code>, <code>reviewer</code>, and <code>pm</code> option blocks, but reject plaintext <code>token</code>, <code>worker.token</code>, <code>reviewer.token</code>, and <code>pm.token</code>. Store tokens in <code>~/.config/projectz/&lt;slug&gt;-tokens.json</code> or <code>~/.config/projectz/config.json</code>.</p>
+            </div>
+
+            <pre class="code-block"><code>{
+  "url": "https://projectz.virasak.com",
+  "projectKey": "CORE",
+  "slug": "core",
+  "worker": { "runtime": "agy", "model": "gemini-2.5-pro", "effort": "high", "lane": "backend", "actor": "core-builder" },
+  "reviewer": { "runtime": "claude", "model": "claude-sonnet-4-6", "reviewFocus": "code", "isAdvisory": false, "actor": "core-reviewer" },
+  "pm": { "runtime": "custom", "model": "gpt-5", "customCmd": "my-agent --model {model} --prompt {prompt}", "lane": "triage", "actor": "core-triage" }
+}</code></pre>
           </div>
 
           <div id="sec-daemon-reviewer" data-toc-section data-keywords="reviewer mode detached-head worktree review_leases actor_separation_violation claim-review renew-review release-review projectz_reviewed_sha">

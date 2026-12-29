@@ -159,7 +159,7 @@ npm run worker -- --url https://projectz.virasak.com --project CORE --token <BUI
 npm run reviewer -- --url https://projectz.virasak.com --project CORE --token <REVIEWER_TOKEN> --focus code
 ```
 
-For local `DEV_BYPASS_AUTH=true` development, pass `--dev-actor-id <actorId>` instead of `--token`. Connection options can also be supplied via `PROJECTZ_*` environment variables (`PROJECTZ_URL`, `PROJECTZ_PROJECT`, `PROJECTZ_SLUG`, `PROJECTZ_TOKEN_FILE`, `PROJECTZ_CONFIG_DIR`, `PROJECTZ_ACTOR`, `PROJECTZ_TOKEN`, `PROJECTZ_LANE`, `PROJECTZ_RUNTIME`, `PROJECTZ_CONCURRENCY`, `PROJECTZ_ROLE`, `PROJECTZ_REVIEW_FOCUS`, `PROJECTZ_REVIEW_ADVISORY`, and `PROJECTZ_BASE_BRANCH`).
+For local `DEV_BYPASS_AUTH=true` development, pass `--dev-actor-id <actorId>` instead of `--token`. Connection options can also be supplied via `PROJECTZ_*` environment variables (`PROJECTZ_URL`, `PROJECTZ_PROJECT`, `PROJECTZ_SLUG`, `PROJECTZ_TOKEN_FILE`, `PROJECTZ_CONFIG_DIR`, `PROJECTZ_CONFIG_FILE`, `PROJECTZ_ACTOR`, `PROJECTZ_TOKEN`, `PROJECTZ_LANE`, `PROJECTZ_RUNTIME`, `PROJECTZ_CONCURRENCY`, `PROJECTZ_ROLE`, `PROJECTZ_REVIEW_FOCUS`, `PROJECTZ_REVIEW_ADVISORY`, and `PROJECTZ_BASE_BRANCH`).
 
 ### Automatic configuration resolution
 
@@ -168,15 +168,75 @@ When `--url`, `--project`, `--token`, or daemon flags are omitted, `projectz-wor
 1. CLI flags
 2. `PROJECTZ_*` environment variables
 3. Explicit `--slug` or `--token-file` (or `PROJECTZ_SLUG` / `PROJECTZ_TOKEN_FILE`)
-4. Matching entry under `projects` in `~/.config/projectz/config.json`
+4. Matching entry under `projects` in `~/.config/projectz/config.json` (or the explicit file passed via `--config <path>` / `PROJECTZ_CONFIG_FILE`)
 5. Repository `.projectz.json` or `.agent/projectz.json`
 6. Repository `.agent/orchestrate.md`
-7. Top-level defaults in `~/.config/projectz/config.json`
+7. Top-level defaults in `~/.config/projectz/config.json` (or the explicit `--config <path>` file)
 8. Auto-matched `*-tokens.json` under `--config-dir` (`PROJECTZ_CONFIG_DIR` or `~/.config/projectz`)
+
+Passing `--config <path>` (or `PROJECTZ_CONFIG_FILE`) overrides `<configDir>/config.json` directly without falling back to the default file, and resolves relative paths inside that config file against `path.dirname(configPath)`.
 
 Role-scoped actor tokens are selected from the resolved `<slug>-tokens.json` file by daemon role. `projectz-worker` (`builder` role) selects a `builder_agent` actor (checking `--actor` or `PROJECTZ_ACTOR`, then `<slug>-builder`, then a single `builder_agent` entry), and `projectz-reviewer` (`reviewer` role) selects a `reviewer_agent` actor (checking `--actor` or `PROJECTZ_ACTOR`, then `<slug>-reviewer`, then a single `reviewer_agent` entry).
 
-**Security rule:** Never place credentials in repository config files. Plaintext `token` keys in `.projectz.json` or `.agent/projectz.json` (top-level, `worker.token`, or `reviewer.token`) are rejected with an error. Store tokens in `~/.config/projectz/<slug>-tokens.json` or `~/.config/projectz/config.json`.
+**Security rule:** Never place credentials in repository config files. Plaintext `token` keys in `.projectz.json` or `.agent/projectz.json` (top-level, `worker.token`, `reviewer.token`, or `pm.token`) are rejected with an error. Store tokens in `~/.config/projectz/<slug>-tokens.json` or `~/.config/projectz/config.json`.
+
+Repository `.projectz.json` (no tokens):
+
+```json
+{
+  "url": "https://projectz.virasak.com",
+  "projectKey": "CORE",
+  "slug": "core",
+  "baseBranch": "main",
+  "worker": {
+    "runtime": "agy",
+    "model": "gemini-2.5-pro",
+    "effort": "high",
+    "lane": "backend",
+    "maxConcurrency": 2,
+    "skill": "projectz-worker",
+    "mcpServer": "projectz-builder",
+    "actor": "core-builder"
+  },
+  "reviewer": {
+    "runtime": "claude",
+    "model": "claude-sonnet-4-6",
+    "agentBin": "claude",
+    "agentArgs": ["--max-turns", "40"],
+    "reviewFocus": "security",
+    "isAdvisory": true,
+    "skill": "projectz-review-gate",
+    "mcpServer": "projectz-reviewer",
+    "actor": "core-reviewer"
+  },
+  "pm": {
+    "runtime": "custom",
+    "model": "gpt-5",
+    "customCmd": "my-agent --model {model} --prompt {prompt}",
+    "lane": "triage",
+    "skill": "projectz-pm",
+    "mcpServer": "projectz-triage",
+    "actor": "core-triage"
+  }
+}
+```
+
+Standalone `--config ./pm.json` or `~/.config/projectz/config.json` (may hold `token` or `projects[...]` overrides; relative paths resolve against the config file directory):
+
+```json
+{
+  "url": "https://projectz.virasak.com",
+  "projectKey": "CORE",
+  "pm": {
+    "runtime": "custom",
+    "model": "gpt-5",
+    "customCmd": "my-agent --model {model} --prompt {prompt}",
+    "lane": "triage",
+    "actor": "core-triage",
+    "token": "<TRIAGE_TOKEN>"
+  }
+}
+```
 
 ### Device authorization (`setup`)
 
@@ -194,12 +254,14 @@ Role-scoped actor tokens are selected from the resolved `<slug>-tokens.json` fil
 - **`--slug <slug>`**: Selects `~/.config/projectz/<slug>-tokens.json` (env: `PROJECTZ_SLUG`).
 - **`--token-file <path>`**: Uses an explicit `*-tokens.json` file path (env: `PROJECTZ_TOKEN_FILE`).
 - **`--config-dir <dir>`**: Overrides the global config directory (default: `~/.config/projectz`, env: `PROJECTZ_CONFIG_DIR`).
+- **`--config <path>`**: Loads an explicit config JSON file instead of `<configDir>/config.json` without falling back (env: `PROJECTZ_CONFIG_FILE`). Relative paths inside that file resolve against `path.dirname(configPath)`.
+- **`config [--json]`**: Inspection subcommand (`projectz-worker config [--json]`, `projectz-reviewer config [--json]`, `projectz-pm config [--json]`) that prints the resolved effective configuration with secrets redacted (`hasToken`), resolved `sources`, and runtime warnings (including `getEffortWarning`).
 - **`--actor <id>`**: Selects a specific actor ID from the resolved token file (env: `PROJECTZ_ACTOR`).
 - **`--role <builder|reviewer>`**: Selects daemon mode: `builder` (default, executes `ready`/`changes_requested` tickets) or `reviewer` (evaluates `in_review` work items). `projectz-reviewer` / `npm run reviewer` defaults `--role` to `reviewer` (`PROJECTZ_ROLE`).
 - **`--focus <name>`**: Review focus filter in reviewer mode (default: `code`, env: `PROJECTZ_REVIEW_FOCUS`).
 - **`--advisory`**: Marks reviewer verdicts as advisory (`isAdvisory: true`) so findings do not transition status or count against `maxFixRounds` (env: `PROJECTZ_REVIEW_ADVISORY`).
 - **`--base-branch <branch>`**: Overrides the default base branch used when computing `baseSha` and `frozenDefaultSha` for review diffs (env: `PROJECTZ_BASE_BRANCH`).
-- **`--runtime <name>`**: Selects the headless coding agent runtime: `agy` (default), `claude`, `codex` (defaults to `--full-auto` unless `--full-auto`, `--dangerously-bypass-approvals-and-sandbox`, `--sandbox`, or `-s` is passed via `--agent-arg`), or `custom` (pair with `--custom-cmd "<template>"` using `{prompt}`, `{workItemId}`, `{itemKey}`, `{projectId}`, `{projectKey}`, `{branch}`, `{repoDir}`, and `{fencingToken}` placeholders). `--effort` applies only to `agy` (ignored with a warning on other runtimes).
+- **`--runtime <name>`**: Selects the headless coding agent runtime: `agy` (default), `claude`, `codex` (defaults to `--full-auto` unless `--full-auto`, `--dangerously-bypass-approvals-and-sandbox`, `--sandbox`, or `-s` is passed via `--agent-arg`), or `custom` (pair with `--custom-cmd "<template>"` using `{prompt}`, `{workItemId}`, `{itemKey}`, `{projectId}`, `{projectKey}`, `{branch}`, `{repoDir}`, `{fencingToken}`, and `{model}` placeholders). `--effort` applies only to `agy` (ignored with a warning on other runtimes).
 - **`--lane <lane>`**: Restricts pushed and polled tasks to a single execution lane.
 - **`--concurrency <1..16>`**: Runs up to `N` work items in parallel (default: `1`).
 - **`--claim-mode <client|agent>`**: `client` (default) pre-claims the work item (or review lease) atomically and renews it in the background; `agent` defers claiming to the spawned agent.
