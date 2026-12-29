@@ -7,6 +7,7 @@
       "!dist",
       "!web/dist",
       "!worker-client/dist",
+      "!coverage",
       "!docs/manual",
       "!docs/slides",
       "!worker-configuration.d.ts",

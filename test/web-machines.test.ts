@@ -2415,7 +2415,12 @@ describe("api extensions", () => {
     }
 
     vi.stubGlobal("WebSocket", FakeWebSocket);
-    if (typeof window === "undefined") {
+    if (
+      typeof window === "undefined" ||
+      typeof window.setInterval !== "function" ||
+      typeof window.clearInterval !== "function" ||
+      !window.location?.host
+    ) {
       vi.stubGlobal("window", {
         location: { protocol: "http:", host: "localhost:8787" },
         setInterval: globalThis.setInterval.bind(globalThis),
