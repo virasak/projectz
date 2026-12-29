@@ -834,6 +834,68 @@ describe("worker-client prompt and command builders", () => {
       ],
     });
   });
+
+  it("substitutes {model} placeholder in custom runtime from config.model, context.model, or empty string", () => {
+    const baseContext = {
+      prompt: "do work",
+      workItemId: "wi_m1",
+      itemKey: "PROJ-1",
+      projectId: "proj_1",
+      projectKey: "PROJ",
+      branch: "feat/proj-1",
+      repoDir: "/tmp/repo",
+      mcpServer: "projectz-builder",
+      fencingToken: null,
+    };
+
+    const fromConfig = buildSpawnCommand(
+      {
+        runtime: "custom",
+        agentBin: undefined,
+        agentArgs: [],
+        customCmd: "agent --model {model} {prompt}",
+        model: "config-model",
+        effort: undefined,
+      },
+      baseContext
+    );
+    expect(fromConfig).toEqual({
+      bin: "agent",
+      args: ["--model", "config-model", "do work"],
+    });
+
+    const fromContext = buildSpawnCommand(
+      {
+        runtime: "custom",
+        agentBin: undefined,
+        agentArgs: [],
+        customCmd: "agent --model={model}",
+        model: "config-model",
+        effort: undefined,
+      },
+      { ...baseContext, model: "context-model" }
+    );
+    expect(fromContext).toEqual({
+      bin: "agent",
+      args: ["--model=context-model"],
+    });
+
+    const unset = buildSpawnCommand(
+      {
+        runtime: "custom",
+        agentBin: undefined,
+        agentArgs: [],
+        customCmd: "agent --model {model}",
+        model: undefined,
+        effort: undefined,
+      },
+      baseContext
+    );
+    expect(unset).toEqual({
+      bin: "agent",
+      args: ["--model", ""],
+    });
+  });
 });
 
 describe("worker-client API and WebSocket clients", () => {
@@ -1931,7 +1993,22 @@ describe("WorkerClientRunner", () => {
 
     const drySummary = await dryRunPromise;
     expect(drySummary).toEqual({ completedCount: 1, failedCount: 0 });
-    expect(entries.some((e) => e.event === "worker_dry_run_ticket")).toBe(true);
+    const dryEvent = entries.find((e) => e.event === "worker_dry_run_ticket");
+    expect(dryEvent?.fields).toMatchObject({
+      runtime: "agy",
+      model: null,
+      effort: null,
+      agentArgsCount: 0,
+    });
+    const resolvedEvent = entries.find((e) => e.event === "worker_project_resolved");
+    expect(resolvedEvent?.fields).toMatchObject({
+      model: null,
+      effort: null,
+      agentBin: null,
+      agentArgsCount: 0,
+      skill: "projectz-worker",
+      mcpServer: "projectz-builder",
+    });
 
     const warnCases: Array<{
       runtime: "codex" | "claude" | "custom" | "agy";
@@ -2658,7 +2735,13 @@ describe("WorkerClientRunner", () => {
         backlogTickets: [],
     });
     expect(await dryPromise).toEqual({ completedCount: 1, failedCount: 0 });
-    expect(dryEntries.some((e) => e.event === "worker_dry_run_review_ticket")).toBe(true);
+    const dryReviewEvent = dryEntries.find((e) => e.event === "worker_dry_run_review_ticket");
+    expect(dryReviewEvent?.fields).toMatchObject({
+      runtime: "agy",
+      model: null,
+      effort: null,
+      agentArgsCount: 0,
+    });
 
     const emptySockets: FakeWebSocket[] = [];
     const { logger } = createSilentLogger();

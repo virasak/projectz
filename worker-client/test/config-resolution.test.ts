@@ -18,8 +18,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
   findProjectFiles,
+  formatInspectedWorkerConfig,
+  inspectWorkerConfig,
+  loadExplicitGlobalFileConfig,
   parseOrchestrateMarkdown,
   parseWorkerCliArgs,
+  parseWorkerConfigArgs,
   resolveProjectzConfig,
   type WorkerClientConfig,
 } from "../src/index";
@@ -1575,6 +1579,441 @@ describe("project + global config resolution", () => {
         ).rejects.toThrow();
       }
       expect(server.uploads).toHaveLength(1);
+    });
+  });
+
+  describe("PROJZ-55: --config, pm role blocks, and config inspection", () => {
+    it("overrides <configDir>/config.json without fallback and resolves relative paths against dirname(configFile)", async () => {
+      const { root, homeDir, configDir, repoDir } = await createSandbox();
+      await writeJson(path.join(configDir, "config.json"), {
+        url: "https://default-global.example.com",
+        projectId: "proj_default_global",
+        model: "default-global-model",
+        effort: "low",
+      });
+
+      const explicitDir = path.join(root, "explicit-configs");
+      const explicitRepo = path.join(explicitDir, "repos", "app");
+      const explicitTokenFile = path.join(explicitDir, "tokens", "app-tokens.json");
+      const explicitSkillPath = path.join(explicitDir, "skills", "custom-SKILL.md");
+      const explicitWorktreeDir = path.join(explicitDir, "worktrees");
+      await mkdir(explicitRepo, { recursive: true });
+      await writeJson(
+        explicitTokenFile,
+        makeTokensFixture({
+          baseUrl: "https://explicit.example.com",
+          projectId: "proj_explicit",
+          slugPrefix: "explicit",
+          builderToken: "tok_explicit_builder",
+        })
+      );
+      await writeText(explicitSkillPath, "# custom skill\n");
+
+      const explicitConfigPath = path.join(explicitDir, "worker.json");
+      await writeJson(explicitConfigPath, {
+        runtime: "claude",
+        model: "explicit-default-model",
+        projects: {
+          "./repos/app": {
+            url: "https://explicit.example.com",
+            projectId: "proj_explicit",
+            tokenFile: "./tokens/app-tokens.json",
+            skillPath: "./skills/custom-SKILL.md",
+            worktreeDir: "./worktrees",
+            model: "explicit-project-model",
+          },
+        },
+      });
+
+      const fromCli = parseConfigOrThrow(
+        ["--config", explicitConfigPath],
+        { HOME: homeDir },
+        explicitRepo
+      );
+      expect(fromCli.url).toBe("https://explicit.example.com");
+      expect(fromCli.project).toBe("proj_explicit");
+      expect(fromCli.token).toBe("tok_explicit_builder");
+      expect(fromCli.runtime).toBe("claude");
+      expect(fromCli.model).toBe("explicit-project-model");
+      expect(fromCli.effort).toBeUndefined();
+      expect(fromCli.skillPath).toBe(explicitSkillPath);
+      expect(fromCli.worktreeDir).toBe(explicitWorktreeDir);
+
+      // Relative path resolution & matching works even without HOME/configDir.
+      const withoutHome = resolveProjectzConfig({
+        cli: { configFile: explicitConfigPath },
+        env: {},
+        cwd: explicitRepo,
+        useHostHomeFallback: false,
+      });
+      expect(withoutHome.configDir).toBeUndefined();
+      expect(withoutHome.configFilePath).toBe(explicitConfigPath);
+      expect(withoutHome.globalConfigPath).toBe(explicitConfigPath);
+      expect(withoutHome.matchedGlobalProjectKey).toBe("./repos/app");
+      expect(withoutHome.token).toBe("tok_explicit_builder");
+      expect(withoutHome.skillPath).toBe(explicitSkillPath);
+      expect(withoutHome.worktreeDir).toBe(explicitWorktreeDir);
+
+      // Env PROJECTZ_CONFIG_FILE and CLI > env > config precedence.
+      const fromEnv = parseConfigOrThrow(
+        [],
+        {
+          HOME: homeDir,
+          PROJECTZ_CONFIG_FILE: explicitConfigPath,
+          PROJECTZ_MODEL: "env-override-model",
+        },
+        explicitRepo
+      );
+      expect(fromEnv.model).toBe("env-override-model");
+      expect(fromEnv.effort).toBeUndefined();
+
+      const cliBeatsEnvAndConfig = parseConfigOrThrow(
+        ["--model", "cli-override-model"],
+        {
+          HOME: homeDir,
+          PROJECTZ_CONFIG_FILE: explicitConfigPath,
+          PROJECTZ_MODEL: "env-override-model",
+        },
+        explicitRepo
+      );
+      expect(cliBeatsEnvAndConfig.model).toBe("cli-override-model");
+
+      // Non-matching repo does NOT fall back to <configDir>/config.json.
+      const unconfigured = inspectWorkerConfig(
+        { configFile: explicitConfigPath },
+        { HOME: homeDir },
+        { cwd: repoDir }
+      );
+      expect(unconfigured.url).toBeNull();
+      expect(unconfigured.project).toBeNull();
+      expect(unconfigured.model).toBe("explicit-default-model");
+      expect(unconfigured.effort).toBeNull();
+      expect(unconfigured.sources.configFilePath).toBe(explicitConfigPath);
+      expect(unconfigured.sources.globalConfigPath).toBe(explicitConfigPath);
+    });
+
+    it("fails loudly when --config file is missing, a directory, invalid JSON, or invalid schema", async () => {
+      const { root, homeDir, repoDir } = await createSandbox();
+      const missingPath = path.join(root, "does-not-exist.json");
+      const dirPath = path.join(root, "is-a-dir");
+      const badJsonPath = path.join(root, "bad-json.json");
+      const badSchemaPath = path.join(root, "bad-schema.json");
+      await mkdir(dirPath, { recursive: true });
+      await writeText(badJsonPath, "{ not valid json");
+      await writeJson(badSchemaPath, { unknownField: true });
+
+      expect(() => loadExplicitGlobalFileConfig(missingPath)).toThrow(/Config file not found/);
+      expect(() => loadExplicitGlobalFileConfig(dirPath)).toThrow(/Config file not found/);
+      expect(() => loadExplicitGlobalFileConfig(badJsonPath)).toThrow(/Invalid JSON/);
+      expect(() => loadExplicitGlobalFileConfig(badSchemaPath)).toThrow(/Invalid config file/);
+
+      for (const p of [missingPath, dirPath, badJsonPath, badSchemaPath]) {
+        expect(() => parseConfigOrThrow(["--config", p], { HOME: homeDir }, repoDir)).toThrow();
+        expect(() =>
+          inspectWorkerConfig({ configFile: p }, { HOME: homeDir }, { cwd: repoDir })
+        ).toThrow();
+      }
+    });
+
+    it("resolves pm role config blocks across repo, global, projects override, and --config files", async () => {
+      const { root, homeDir, configDir, repoDir } = await createSandbox();
+
+      await writeJson(path.join(repoDir, ".projectz.json"), {
+        url: "https://repo.example.com",
+        projectId: "proj_pm",
+        pm: {
+          runtime: "claude",
+          model: "repo-pm-model",
+          effort: "high",
+          agentBin: "/usr/local/bin/repo-claude",
+          agentArgs: ["--repo-pm-arg"],
+          customCmd: "repo-cmd {model}",
+          lane: "platform",
+          skill: "custom-pm-skill",
+          mcpServer: "repo-triage-mcp",
+          actor: "repo-triage-actor",
+          maxConcurrency: 2,
+        },
+      });
+      const fromDotProjectz = parseConfigOrThrow(["--role", "pm"], { HOME: homeDir }, repoDir);
+      expect(fromDotProjectz.role).toBe("pm");
+      expect(fromDotProjectz.runtime).toBe("claude");
+      expect(fromDotProjectz.model).toBe("repo-pm-model");
+      expect(fromDotProjectz.effort).toBe("high");
+      expect(fromDotProjectz.agentBin).toBe("/usr/local/bin/repo-claude");
+      expect(fromDotProjectz.agentArgs).toEqual(["--repo-pm-arg"]);
+      expect(fromDotProjectz.customCmd).toBe("repo-cmd {model}");
+      expect(fromDotProjectz.lane).toBe("platform");
+      expect(fromDotProjectz.skill).toBe("custom-pm-skill");
+      expect(fromDotProjectz.mcpServer).toBe("repo-triage-mcp");
+      expect(fromDotProjectz.maxConcurrency).toBe(2);
+
+      // .agent/projectz.json pm block
+      const agentRepo = path.join(root, "agent-pm-repo");
+      await writeJson(path.join(agentRepo, ".agent/projectz.json"), {
+        url: "https://agent.example.com",
+        projectId: "proj_agent_pm",
+        pm: {
+          runtime: "codex",
+          model: "agent-pm-model",
+          lane: "backend",
+          maxConcurrency: 4,
+        },
+      });
+      const fromAgentProjectz = parseConfigOrThrow(["--role", "pm"], { HOME: homeDir }, agentRepo);
+      expect(fromAgentProjectz.runtime).toBe("codex");
+      expect(fromAgentProjectz.model).toBe("agent-pm-model");
+      expect(fromAgentProjectz.lane).toBe("backend");
+      expect(fromAgentProjectz.maxConcurrency).toBe(4);
+
+      // Global config.json defaults + projects[...] pm overrides + token selection by pm.actor
+      await writeJson(
+        path.join(configDir, "pm-tokens.json"),
+        makeTokensFixture({
+          baseUrl: "https://global.example.com",
+          projectId: "proj_pm",
+          slugPrefix: "pm",
+          triageToken: "tok_default_triage",
+          extraActors: {
+            "custom-pm-actor": { role: "triage_agent", token: "tok_custom_triage" },
+          },
+        })
+      );
+      await writeJson(path.join(configDir, "config.json"), {
+        pm: {
+          model: "global-default-pm-model",
+          maxConcurrency: 3,
+        },
+        projects: {
+          proj_pm: {
+            slug: "pm",
+            pm: {
+              runtime: "codex",
+              model: "global-proj-pm-model",
+              effort: "medium",
+              agentBin: "/opt/codex",
+              agentArgs: ["--global-pm-arg"],
+              customCmd: "global-cmd {model}",
+              lane: "global-lane",
+              skill: "global-pm-skill",
+              mcpServer: "global-triage-mcp",
+              actor: "custom-pm-actor",
+              maxConcurrency: 5,
+            },
+          },
+        },
+      });
+      const fromGlobal = parseConfigOrThrow(["--role", "pm"], { HOME: homeDir }, repoDir);
+      expect(fromGlobal.runtime).toBe("codex");
+      expect(fromGlobal.model).toBe("global-proj-pm-model");
+      expect(fromGlobal.effort).toBe("medium");
+      expect(fromGlobal.agentBin).toBe("/opt/codex");
+      expect(fromGlobal.agentArgs).toEqual(["--global-pm-arg"]);
+      expect(fromGlobal.customCmd).toBe("global-cmd {model}");
+      expect(fromGlobal.lane).toBe("global-lane");
+      expect(fromGlobal.skill).toBe("global-pm-skill");
+      expect(fromGlobal.mcpServer).toBe("global-triage-mcp");
+      expect(fromGlobal.token).toBe("tok_custom_triage");
+      expect(fromGlobal.maxConcurrency).toBe(5);
+
+      // Explicit --config pm block: top-level serves as global default when repo has no .projectz.json
+      const cleanPmRepo = path.join(root, "clean-pm-repo");
+      await mkdir(cleanPmRepo, { recursive: true });
+      const explicitPmConfig = path.join(root, "pm-explicit.json");
+      await writeJson(explicitPmConfig, {
+        url: "https://explicit-pm.example.com",
+        projectId: "proj_explicit_pm",
+        pm: {
+          runtime: "custom",
+          model: "explicit-pm-model",
+          customCmd: "my-pm --model {model} {prompt}",
+          maxConcurrency: 6,
+        },
+        projects: {
+          proj_pm: {
+            pm: {
+              runtime: "custom",
+              model: "explicit-proj-pm-model",
+              customCmd: "my-pm-proj --model {model} {prompt}",
+              maxConcurrency: 7,
+            },
+          },
+        },
+      });
+      const fromExplicitDefault = parseConfigOrThrow(
+        ["--role", "pm", "--config", explicitPmConfig],
+        { HOME: homeDir },
+        cleanPmRepo
+      );
+      expect(fromExplicitDefault.runtime).toBe("custom");
+      expect(fromExplicitDefault.model).toBe("explicit-pm-model");
+      expect(fromExplicitDefault.customCmd).toBe("my-pm --model {model} {prompt}");
+      expect(fromExplicitDefault.maxConcurrency).toBe(6);
+
+      const fromExplicitProject = parseConfigOrThrow(
+        ["--role", "pm", "--config", explicitPmConfig],
+        { HOME: homeDir },
+        repoDir
+      );
+      expect(fromExplicitProject.runtime).toBe("custom");
+      expect(fromExplicitProject.model).toBe("explicit-proj-pm-model");
+      expect(fromExplicitProject.customCmd).toBe("my-pm-proj --model {model} {prompt}");
+      expect(fromExplicitProject.maxConcurrency).toBe(7);
+    });
+
+    it("rejects plaintext pm.token in .projectz.json and .agent/projectz.json", async () => {
+      const { root, homeDir } = await createSandbox();
+      const dotRepo = path.join(root, "dot-pm-token");
+      const agentRepo = path.join(root, "agent-pm-token");
+
+      await writeJson(path.join(dotRepo, ".projectz.json"), {
+        url: "https://repo.example.com",
+        projectId: "proj_1",
+        pm: { token: "pz_secret_should_fail" },
+      });
+      await writeJson(path.join(agentRepo, ".agent/projectz.json"), {
+        url: "https://repo.example.com",
+        projectId: "proj_1",
+        pm: { token: "pz_secret_should_fail" },
+      });
+
+      expect(() => parseConfigOrThrow(["--role", "pm"], { HOME: homeDir }, dotRepo)).toThrow(
+        /Plaintext "token" is not allowed/
+      );
+      expect(() => parseConfigOrThrow(["--role", "pm"], { HOME: homeDir }, agentRepo)).toThrow(
+        /Plaintext "token" is not allowed/
+      );
+    });
+
+    it("inspectWorkerConfig, parseWorkerConfigArgs, and formatInspectedWorkerConfig redact secrets and report sources/warnings", async () => {
+      const { root, homeDir, repoDir } = await createSandbox();
+      const secretToken = "pz_super_secret_token_987654";
+      const secretArgToken = "pz_arg_secret_123456";
+      const explicitConfigPath = path.join(root, "inspect.json");
+
+      await writeJson(explicitConfigPath, {
+        runtime: "claude",
+        model: "claude-sonnet-4",
+        effort: "high",
+        customCmd: `run-agent --api-key=${secretArgToken} --model {model}`,
+        agentArgs: ["--flag", `token=${secretArgToken}`],
+        token: secretToken,
+      });
+
+      const parsed = parseWorkerConfigArgs(
+        [
+          "--config",
+          explicitConfigPath,
+          "--role",
+          "reviewer",
+          "--repo-dir",
+          repoDir,
+          "--model",
+          "override-model",
+          "--effort",
+          "max",
+          "--json",
+        ],
+        { HOME: homeDir },
+        { cwd: repoDir }
+      );
+
+      expect(parsed.help).toBe(false);
+      if (!parsed.help) {
+        expect(parsed.json).toBe(true);
+        const cfg = parsed.config;
+        expect("token" in cfg).toBe(false);
+        expect(cfg.hasToken).toBe(true);
+        expect(cfg.url).toBeNull();
+        expect(cfg.project).toBeNull();
+        expect(cfg.role).toBe("reviewer");
+        expect(cfg.model).toBe("override-model");
+        expect(cfg.effort).toBe("max");
+        expect(cfg.sources.configFilePath).toBe(explicitConfigPath);
+        expect(cfg.sources.globalConfigPath).toBe(explicitConfigPath);
+        expect(cfg.customCmd).not.toContain(secretArgToken);
+        expect(cfg.customCmd).toContain("[REDACTED]");
+        expect(cfg.agentArgs.join(" ")).not.toContain(secretArgToken);
+        expect(cfg.warnings.some((w) => w.includes("--effort is only applied for agy"))).toBe(true);
+        expect(cfg.warnings.some((w) => w.includes("url is not configured"))).toBe(true);
+        expect(cfg.warnings.some((w) => w.includes("project is not configured"))).toBe(true);
+
+        const serialized = JSON.stringify(cfg);
+        expect(serialized).not.toContain(secretToken);
+        expect(serialized).not.toContain(secretArgToken);
+
+        const formatted = formatInspectedWorkerConfig(cfg);
+        expect(formatted).toContain("hasToken: true");
+        expect(formatted).toContain("role: reviewer");
+        expect(formatted).toContain("Warnings:");
+        expect(formatted).toContain(explicitConfigPath);
+        expect(formatted).not.toContain(secretToken);
+        expect(formatted).not.toContain(secretArgToken);
+      }
+
+      // Invalid values fail loudly during inspection.
+      expect(() =>
+        inspectWorkerConfig({ runtime: "bogus" }, { HOME: homeDir }, { cwd: repoDir })
+      ).toThrow(/Invalid worker client configuration/);
+      expect(() =>
+        inspectWorkerConfig({ maxConcurrency: 99 }, { HOME: homeDir }, { cwd: repoDir })
+      ).toThrow(/Invalid worker client configuration/);
+    });
+
+    it("supports config --json across built cli.js, reviewer-cli.js, and pm-cli.js and exits non-zero for missing --config", async () => {
+      const { root, homeDir, repoDir } = await createSandbox();
+      const explicitConfigPath = path.join(root, "subproc.json");
+      await writeJson(explicitConfigPath, {
+        url: "https://subproc.example.com",
+        projectId: "proj_subproc",
+        token: "pz_subproc_secret_value",
+        worker: { model: "builder-subproc-model" },
+        reviewer: { model: "reviewer-subproc-model" },
+        pm: { model: "pm-subproc-model" },
+      });
+
+      const cliEntries: Array<[string, string, string]> = [
+        ["worker-client/dist/cli.js", "builder", "builder-subproc-model"],
+        ["worker-client/dist/reviewer-cli.js", "reviewer", "reviewer-subproc-model"],
+        ["worker-client/dist/pm-cli.js", "pm", "pm-subproc-model"],
+      ];
+
+      for (const [relPath, expectedRole, expectedModel] of cliEntries) {
+        const scriptPath = path.join(REPO_ROOT, relPath);
+        const { stdout } = await execFileAsync(
+          process.execPath,
+          [scriptPath, "config", "--json", "--config", explicitConfigPath, "--repo-dir", repoDir],
+          {
+            cwd: repoDir,
+            env: buildCleanProcessEnv({ HOME: homeDir }),
+          }
+        );
+        expect(stdout).not.toContain("pz_subproc_secret_value");
+        const data = JSON.parse(stdout) as Record<string, unknown>;
+        expect(data.role).toBe(expectedRole);
+        expect(data.model).toBe(expectedModel);
+        expect(data.hasToken).toBe(true);
+        expect("token" in data).toBe(false);
+        expect((data.sources as Record<string, unknown>).configFilePath).toBe(explicitConfigPath);
+      }
+
+      const missingConfig = path.join(root, "no-such-config.json");
+      await expect(
+        execFileAsync(
+          process.execPath,
+          [
+            path.join(REPO_ROOT, "worker-client/dist/cli.js"),
+            "config",
+            "--json",
+            "--config",
+            missingConfig,
+          ],
+          {
+            cwd: repoDir,
+            env: buildCleanProcessEnv({ HOME: homeDir }),
+          }
+        )
+      ).rejects.toThrow(/Config file not found/);
     });
   });
 });

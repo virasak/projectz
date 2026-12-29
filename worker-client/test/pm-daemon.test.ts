@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +14,7 @@ import {
   ProjectzApiClient,
   ProjectzApiError,
   parseWorkerCliArgs,
+  resolveWorkerClientConfig,
   runDeviceAuthSetup,
   selectRoleTokenFromProfile,
   type SpawnAgentProcessOptions,
@@ -985,11 +986,19 @@ describe("WorkerClientRunner in pm role", () => {
     });
     const spawnAgent = vi.fn();
 
-    const runner = new WorkerClientRunner(makePmConfig(repoDir, { dryRun: true }), {
-      api,
-      logger,
-      spawner: { spawnAgent },
-    });
+    const runner = new WorkerClientRunner(
+      makePmConfig(repoDir, {
+        dryRun: true,
+        model: "claude-sonnet-pm",
+        effort: "high",
+        agentArgs: ["--secret-arg=pz_should_not_log"],
+      }),
+      {
+        api,
+        logger,
+        spawner: { spawnAgent },
+      }
+    );
 
     const summary = await runner.start();
     expect(summary).toEqual({ completedCount: 2, failedCount: 0 });
@@ -999,7 +1008,50 @@ describe("WorkerClientRunner in pm role", () => {
     const previewEvents = entries.filter((e) => e.event === "worker_dry_run_pm_ticket");
     expect(previewEvents).toHaveLength(2);
     expect(previewEvents[0]?.fields?.itemKey).toBe("PZ-302");
+    expect(previewEvents[0]?.fields).toMatchObject({
+      runtime: "agy",
+      model: "claude-sonnet-pm",
+      effort: "high",
+      agentArgsCount: 1,
+    });
+    expect(JSON.stringify(previewEvents[0]?.fields)).not.toContain("pz_should_not_log");
     expect(previewEvents[1]?.fields?.itemKey).toBe("PZ-301");
+  });
+
+  it("resolves pm role config blocks via resolveWorkerClientConfig", async () => {
+    const repoDir = await mkdtemp(path.join(os.tmpdir(), "pz-pm-role-cfg-"));
+    tempDirs.push(repoDir);
+    await writeFile(
+      path.join(repoDir, ".projectz.json"),
+      JSON.stringify({
+        url: "https://pm.example.com",
+        projectId: "proj_pm_cfg",
+        pm: {
+          runtime: "claude",
+          model: "pm-role-model",
+          effort: "medium",
+          agentBin: "/usr/local/bin/pm-claude",
+          agentArgs: ["--max-turns", "12"],
+          lane: "triage-lane",
+          skill: "custom-pm-skill",
+          mcpServer: "custom-triage-mcp",
+          maxConcurrency: 2,
+        },
+      }),
+      "utf8"
+    );
+
+    const cfg = resolveWorkerClientConfig({ role: "pm", repoDir }, {}, { cwd: repoDir });
+    expect(cfg.role).toBe("pm");
+    expect(cfg.runtime).toBe("claude");
+    expect(cfg.model).toBe("pm-role-model");
+    expect(cfg.effort).toBe("medium");
+    expect(cfg.agentBin).toBe("/usr/local/bin/pm-claude");
+    expect(cfg.agentArgs).toEqual(["--max-turns", "12"]);
+    expect(cfg.lane).toBe("triage-lane");
+    expect(cfg.skill).toBe("custom-pm-skill");
+    expect(cfg.mcpServer).toBe("custom-triage-mcp");
+    expect(cfg.maxConcurrency).toBe(2);
   });
 
   it("passes leaseTtlSeconds to claimBacklogTask, renews while running, and stops renewal on exit", async () => {

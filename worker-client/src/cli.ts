@@ -4,8 +4,10 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { ProjectzApiError } from "./api-client";
 import {
+  formatInspectedWorkerConfig,
   isVersionRequest,
   parseWorkerCliArgs,
+  parseWorkerConfigArgs,
   parseWorkerSetupArgs,
   resolveSetupConnectConfig,
 } from "./config";
@@ -179,9 +181,31 @@ export async function runWorkerSetupCli(argv: readonly string[]): Promise<number
   }
 }
 
+export async function runWorkerConfigCli(argv: readonly string[]): Promise<number> {
+  if (isVersionRequest(argv)) {
+    process.stdout.write(`${resolveCliVersion()}\n`);
+    return 0;
+  }
+
+  const parsed = parseWorkerConfigArgs(argv, process.env);
+  if (parsed.help) {
+    process.stdout.write(`${parsed.usage}\n`);
+    return 0;
+  }
+
+  const output = parsed.json
+    ? JSON.stringify(parsed.config, null, 2)
+    : formatInspectedWorkerConfig(parsed.config);
+  process.stdout.write(`${output}\n`);
+  return 0;
+}
+
 export async function runWorkerCli(argv: readonly string[]): Promise<number> {
   if (argv[0] === "setup") {
     return runWorkerSetupCli(argv.slice(1));
+  }
+  if (argv[0] === "config") {
+    return runWorkerConfigCli(argv.slice(1));
   }
 
   if (isVersionRequest(argv)) {
