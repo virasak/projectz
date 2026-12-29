@@ -1,0 +1,140 @@
+import { Show } from "solid-js";
+import type { AuthenticatedActor } from "../../api";
+import type { ThemePreference } from "../../lib/pwa";
+import { buildAdminPath, buildManualPath, isPlainLeftClick } from "../../router";
+import { Button } from "../ui/Button";
+import { cx } from "../ui/classes";
+import { BookOpen, Cpu, ExternalLink, Pause, Shield, Sparkles } from "../ui/icons";
+import { SegmentedControl } from "../ui/SegmentedControl";
+import { THEME_OPTIONS } from "./ViewShellHelpers";
+import type { WorkerSummary } from "./workerSummary";
+
+export interface AppSidebarFooterProps {
+  hasSelectedProject: boolean;
+  workerSummary: WorkerSummary;
+  onOpenTelemetry: () => void;
+  canReadActors: boolean;
+  isAdminRoute: boolean;
+  onNavigateAdmin: () => void;
+  onManualClick: () => void;
+  devMode: boolean;
+  seeding: boolean;
+  onSeedDemo: () => void;
+  theme: ThemePreference;
+  onThemeChange: (next: ThemePreference) => void;
+  actor: AuthenticatedActor | null;
+}
+
+export function AppSidebarFooter(props: AppSidebarFooterProps) {
+  return (
+    <div class="flex flex-col gap-2">
+      <Show when={props.hasSelectedProject}>
+        <button
+          type="button"
+          class={cx(
+            "inline-flex h-8 w-full cursor-pointer items-center gap-2 rounded-md border px-2.5 text-left text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring forced-colors:data-[state=active]:border-[Highlight]",
+            props.workerSummary.dispatchPaused
+              ? "border-status-active-fg/50 bg-status-active-bg text-status-active-fg hover:border-status-active-fg"
+              : props.workerSummary.connectedWorkers > 0
+                ? "border-accent/50 bg-accent-soft text-accent hover:border-accent"
+                : "border-border-subtle bg-surface-muted text-text-secondary hover:border-border-strong hover:text-text-primary"
+          )}
+          data-state={
+            props.workerSummary.dispatchPaused
+              ? "paused"
+              : props.workerSummary.connectedWorkers > 0
+                ? "active"
+                : "idle"
+          }
+          data-dispatch-paused={props.workerSummary.dispatchPaused ? "true" : "false"}
+          aria-label={props.workerSummary.workersAriaLabel}
+          title={props.workerSummary.workersLabel}
+          onClick={props.onOpenTelemetry}
+        >
+          <Show
+            when={props.workerSummary.dispatchPaused}
+            fallback={<Cpu class="size-3.5 shrink-0" aria-hidden="true" />}
+          >
+            <Pause class="size-3.5 shrink-0" aria-hidden="true" />
+          </Show>
+          <span class="min-w-0 flex-1 truncate tabular-nums">
+            {props.workerSummary.workersLabel}
+          </span>
+        </button>
+      </Show>
+
+      <Show when={props.canReadActors}>
+        <a
+          href={buildAdminPath()}
+          data-touch-target="true"
+          class={cx(
+            "inline-flex h-8 w-full items-center gap-2 rounded-md border px-2.5 text-xs font-medium no-underline transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring forced-colors:aria-[current=page]:border-[Highlight] forced-colors:aria-[current=page]:outline-2 forced-colors:aria-[current=page]:-outline-offset-2 forced-colors:aria-[current=page]:outline-[Highlight]",
+            props.isAdminRoute
+              ? "border-accent bg-accent-soft text-accent"
+              : "border-border-subtle bg-surface text-text-secondary hover:bg-surface-muted hover:text-text-primary"
+          )}
+          aria-current={props.isAdminRoute ? "page" : undefined}
+          onClick={(event) => {
+            if (!isPlainLeftClick(event)) {
+              return;
+            }
+            event.preventDefault();
+            props.onNavigateAdmin();
+          }}
+        >
+          <Shield class="size-3.5 shrink-0" aria-hidden="true" />
+          <span class="min-w-0 flex-1 truncate">Admin</span>
+        </a>
+      </Show>
+
+      <a
+        href={buildManualPath()}
+        target="_blank"
+        rel="noopener noreferrer"
+        data-touch-target="true"
+        class="inline-flex h-8 w-full items-center gap-2 rounded-md border border-border-subtle bg-surface px-2.5 text-xs font-medium text-text-secondary no-underline transition-colors hover:bg-surface-muted hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+        onClick={props.onManualClick}
+      >
+        <BookOpen class="size-3.5 shrink-0" aria-hidden="true" />
+        <span class="min-w-0 flex-1 truncate">Manual</span>
+        <ExternalLink class="size-3 shrink-0 opacity-70" aria-hidden="true" />
+        <span class="sr-only"> (opens in a new tab)</span>
+      </a>
+
+      <Show when={props.devMode}>
+        <Button
+          variant="primary"
+          size="sm"
+          class="w-full justify-center"
+          disabled={props.seeding}
+          onClick={props.onSeedDemo}
+        >
+          <Sparkles class="size-3.5 shrink-0" aria-hidden="true" />
+          <span>{props.seeding ? "Loading Demo…" : "Load Demo Data"}</span>
+        </Button>
+      </Show>
+
+      <SegmentedControl
+        ariaLabel="Color theme"
+        value={props.theme}
+        onValueChange={props.onThemeChange}
+        options={THEME_OPTIONS}
+        fullWidth
+      />
+
+      <Show when={props.actor}>
+        {(a) => (
+          <div
+            class="flex min-w-0 items-center justify-between gap-2 rounded-md border border-border-subtle bg-surface-muted px-2.5 py-1.5 font-mono text-xs text-text-secondary"
+            title={`${a().displayName} (${a().role})`}
+          >
+            <span class="min-w-0 truncate font-medium text-text-primary">{a().displayName}</span>
+            <span class="max-w-[55%] shrink-0 truncate text-[11px] text-text-muted">
+              {a().role}
+            </span>
+          </div>
+        )}
+      </Show>
+    </div>
+  );
+}
