@@ -7,6 +7,7 @@ import {
 import type { ActorRole, ApprovalGateRecord, BoardEvent, WorkItemStatus } from "../domain/types";
 import { generateUlid } from "../domain/ulid";
 import { DomainError } from "../lib/errors";
+import { logWarn } from "../lib/logger";
 import { assertReviewLeaseSync } from "./reviews";
 import {
   CountRowSchema,
@@ -142,7 +143,11 @@ export async function hydrateApprovalGatesFromD1IfSafe(
           decidedAt: parsed.decided_at,
         });
       }
-    } catch {
+    } catch (error) {
+      logWarn("approval_gates_d1_hydrate_failed", {
+        workItemId: parsedLocal.work_item_id,
+        error,
+      });
       return;
     }
     return;

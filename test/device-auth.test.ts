@@ -1,7 +1,9 @@
 import { env } from "cloudflare:test";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createApp } from "../src/api/routes";
+import { verifyEd25519Proof } from "../src/auth/device-auth";
+import { authenticateRequest } from "../src/auth/middleware";
 import {
   ApproveDeviceEnrollmentResponseSchema,
   DEVICE_AUTH_POP_MAX_SKEW_SECONDS,
@@ -518,5 +520,163 @@ describe("RFC 8628 worker device authorization API", () => {
     expect(result.actor.role).toBe("triage_agent");
     expect(result.actor.id).toMatch(/^pm-pm-host-01-/);
     expect(result.enrollment.requestedRole).toBe("pm");
+  });
+
+  it("logs structured warnings for Ed25519 import/verify failures without leaking keys or signatures", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const nowSeconds = Math.floor(Date.now() / 1000);
+
+    try {
+      const invalidSpki = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
+      const invalidSpkiB64 = encodeBase64Url(invalidSpki);
+      const invalidSpkiFp = await computePublicKeyFingerprint(invalidSpki);
+      const fakeSigB64 = encodeBase64Url(new Uint8Array(64).fill(9));
+
+      await expect(
+        verifyEd25519Proof({
+          publicKeySpki: invalidSpkiB64,
+          publicKeyFingerprint: invalidSpkiFp,
+          message: "test-message",
+          timestamp: nowSeconds,
+          signature: fakeSigB64,
+          nowSeconds,
+        })
+      ).rejects.toThrow("Invalid Ed25519 public key");
+
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const importLogRaw = String(warnSpy.mock.calls[0]?.[0]);
+      expect(importLogRaw).not.toContain(invalidSpkiB64);
+      expect(importLogRaw).not.toContain(fakeSigB64);
+      const importLog = z
+        .object({
+          level: z.literal("warn"),
+          event: z.literal("device_auth_import_key_failed"),
+          error: z.object({ name: z.string(), message: z.string() }),
+        })
+        .parse(JSON.parse(importLogRaw));
+      expect(importLog.event).toBe("device_auth_import_key_failed");
+
+      warnSpy.mockClear();
+      const identity = await generateTestEd25519Identity();
+      const validSig = await signMessage(identity.privateKey, "test-message-2");
+      const verifySpy = vi
+        .spyOn(crypto.subtle, "verify")
+        .mockRejectedValueOnce(new Error("subtle verify boom"));
+      try {
+        await expect(
+          verifyEd25519Proof({
+            publicKeySpki: identity.publicKeySpki,
+            publicKeyFingerprint: identity.publicKeyFingerprint,
+            message: "test-message-2",
+            timestamp: nowSeconds,
+            signature: validSig,
+            nowSeconds,
+          })
+        ).rejects.toThrow("Ed25519 signature verification failed");
+      } finally {
+        verifySpy.mockRestore();
+      }
+
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const verifyLogRaw = String(warnSpy.mock.calls[0]?.[0]);
+      expect(verifyLogRaw).not.toContain(identity.publicKeySpki);
+      expect(verifyLogRaw).not.toContain(validSig);
+      const verifyLog = z
+        .object({
+          level: z.literal("warn"),
+          event: z.literal("device_auth_verify_failed"),
+          error: z.object({ name: z.string(), message: z.string() }),
+        })
+        .parse(JSON.parse(verifyLogRaw));
+      expect(verifyLog.error.message).toContain("subtle verify boom");
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("logs auth_invalid_request_url without leaking the raw URL on cookie-authenticated requests", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const rs256Pair = (await crypto.subtle.generateKey(
+      {
+        name: "RSASSA-PKCS1-v1_5",
+        modulusLength: 2048,
+        publicExponent: new Uint8Array([1, 0, 1]),
+        hash: "SHA-256",
+      },
+      true,
+      ["sign", "verify"]
+    )) as CryptoKeyPair;
+    const jwk = (await crypto.subtle.exportKey("jwk", rs256Pair.publicKey)) as JsonWebKey;
+    const header = encodeBase64Url(
+      TEXT_ENCODER.encode(JSON.stringify({ alg: "RS256", kid: "k1", typ: "JWT" }))
+    );
+    const payload = encodeBase64Url(
+      TEXT_ENCODER.encode(
+        JSON.stringify({
+          aud: ["test-aud"],
+          iss: "https://test-team.cloudflareaccess.com",
+          sub: "u1",
+          email: "alice@example.com",
+          exp: Math.floor(Date.now() / 1000) + 300,
+        })
+      )
+    );
+    const signingInput = TEXT_ENCODER.encode(`${header}.${payload}`);
+    const sigBuf = await crypto.subtle.sign(
+      { name: "RSASSA-PKCS1-v1_5" },
+      rs256Pair.privateKey,
+      signingInput
+    );
+    const jwt = `${header}.${payload}.${encodeBase64Url(new Uint8Array(sigBuf))}`;
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ keys: [{ ...jwk, kid: "k1", alg: "RS256", use: "sig" }] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })) as typeof fetch;
+
+    const secretRawUrl = "not-a-valid-url-SECRET_TOKEN_MARKER";
+    try {
+      await seedActor({
+        id: "alice@example.com",
+        displayName: "Alice",
+        role: "human",
+        scopes: ["*"],
+      });
+      const fakeRequest = {
+        method: "POST",
+        url: secretRawUrl,
+        headers: new Headers({
+          Cookie: `CF_Authorization=${jwt}`,
+          Origin: "https://example.com",
+        }),
+      } as unknown as Request;
+
+      await expect(
+        authenticateRequest(fakeRequest, {
+          ...env,
+          DEV_BYPASS_AUTH: "false",
+          CF_ACCESS_TEAM_DOMAIN: "test-team.cloudflareaccess.com",
+          CF_ACCESS_AUD: "test-aud",
+        })
+      ).rejects.toThrow("Cross-origin cookie-authenticated requests are not allowed");
+
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const loggedRaw = String(warnSpy.mock.calls[0]?.[0]);
+      expect(loggedRaw).not.toContain(secretRawUrl);
+      expect(loggedRaw).not.toContain(jwt);
+      const logged = z
+        .object({
+          level: z.literal("warn"),
+          event: z.literal("auth_invalid_request_url"),
+          error: z.object({ name: z.string(), message: z.string() }),
+        })
+        .parse(JSON.parse(loggedRaw));
+      expect(logged.event).toBe("auth_invalid_request_url");
+    } finally {
+      globalThis.fetch = origFetch;
+      warnSpy.mockRestore();
+    }
   });
 });

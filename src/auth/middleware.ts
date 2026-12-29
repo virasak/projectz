@@ -3,6 +3,7 @@ import { ActorRowSchema, ActorScopeSchema, hasScope } from "../domain/schemas";
 import type { ActorScope, AuthenticatedActor, RequiredScope } from "../domain/types";
 import { DomainError } from "../lib/errors";
 import { parseJsonWithSchema } from "../lib/json";
+import { logWarn } from "../lib/logger";
 import { verifyCfAccessJwt } from "./cf-access";
 import { sha256Hex, timingSafeEqualHex } from "./crypto";
 
@@ -41,7 +42,8 @@ function getExpectedHttpOrigin(requestUrl: string): string | null {
       return null;
     }
     return origin.replace(/^ws(s?):/i, "http$1:");
-  } catch {
+  } catch (error) {
+    logWarn("auth_invalid_request_url", { error });
     return null;
   }
 }

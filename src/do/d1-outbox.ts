@@ -1,4 +1,5 @@
 import { parseJsonWithSchema } from "../lib/json";
+import { logWarn } from "../lib/logger";
 import {
   computeD1OutboxBackoffMs,
   D1OutboxRowSchema,
@@ -82,6 +83,11 @@ export async function syncD1Statements(
       return { synced: true, outboxId: null, results };
     } catch (error) {
       const nowMs = Date.now();
+      logWarn("d1_sync_queued_outbox", {
+        workItemId,
+        statementCount: statements.length,
+        error,
+      });
       deps.ctx.storage.sql.exec(
         `INSERT INTO d1_sync_outbox (
           work_item_id, statements_json, broadcast_json, attempts,
@@ -135,6 +141,13 @@ export async function flushD1SyncOutbox(deps: D1OutboxDeps, nowMs: number): Prom
       } catch (error) {
         const nextAttempts = row.attempts + 1;
         const nextRetryAtMs = Date.now() + computeD1OutboxBackoffMs(nextAttempts);
+        logWarn("d1_outbox_flush_failed", {
+          outboxId: row.id,
+          workItemId: row.work_item_id,
+          attempts: nextAttempts,
+          nextRetryAtMs,
+          error,
+        });
         deps.ctx.storage.sql.exec(
           `UPDATE d1_sync_outbox
            SET attempts = ?, next_retry_at_ms = ?, last_error = ?

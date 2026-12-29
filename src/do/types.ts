@@ -38,6 +38,7 @@ import {
   type WorkerReadyTicket,
 } from "../domain/worker-protocol";
 import { parseJsonWithSchema } from "../lib/json";
+import { logWarn } from "../lib/logger";
 
 export const ALARM_COALESCE_WINDOW_MS = 5_000;
 export const DEFAULT_SPECIFYING_LEASE_TTL_SECONDS = 900;
@@ -266,30 +267,56 @@ export function parseWsAttachment(ws: WebSocket): WsAttachment | null {
   try {
     const raw: unknown = ws.deserializeAttachment();
     const parsed = WsAttachmentSchema.safeParse(raw);
-    return parsed.success ? parsed.data : null;
-  } catch {
+    if (!parsed.success) {
+      if (raw !== null && raw !== undefined) {
+        logWarn("ws_attachment_invalid_schema", { issueCount: parsed.error.issues.length });
+      }
+      return null;
+    }
+    return parsed.data;
+  } catch (error) {
+    logWarn("ws_attachment_parse_failed", { error });
     return null;
   }
 }
 
-export function parseWorkerActiveJobs(rawJson: string): WorkerActiveJob[] {
+export function parseWorkerActiveJobs(rawJson: string, clientId: string): WorkerActiveJob[] {
   try {
     const decoded: unknown = JSON.parse(rawJson);
     const parsed = WorkerActiveJobsArraySchema.safeParse(decoded);
-    return parsed.success ? parsed.data : [];
-  } catch {
+    if (!parsed.success) {
+      logWarn("worker_active_jobs_invalid_schema", {
+        clientId,
+        issueCount: parsed.error.issues.length,
+      });
+      return [];
+    }
+    return parsed.data;
+  } catch (error) {
+    logWarn("worker_active_jobs_parse_failed", { clientId, error });
     return [];
   }
 }
 
-export function parseDetailsJson(rawJson: string | null): Record<string, unknown> | null {
+export function parseDetailsJson(
+  rawJson: string | null,
+  logId: number
+): Record<string, unknown> | null {
   if (!rawJson) {
     return null;
   }
   try {
     const parsed = DetailsRecordSchema.safeParse(JSON.parse(rawJson));
-    return parsed.success ? parsed.data : null;
-  } catch {
+    if (!parsed.success) {
+      logWarn("worker_log_details_invalid_schema", {
+        logId,
+        issueCount: parsed.error.issues.length,
+      });
+      return null;
+    }
+    return parsed.data;
+  } catch (error) {
+    logWarn("worker_log_details_parse_failed", { logId, error });
     return null;
   }
 }
@@ -304,7 +331,8 @@ export function serializeDetailsJson(details: Record<string, unknown> | null | u
   let raw: string;
   try {
     raw = JSON.stringify(details);
-  } catch {
+  } catch (error) {
+    logWarn("worker_log_details_serialize_failed", { error });
     const fallback = { unserializable: true };
     return { details: fallback, detailsJson: JSON.stringify(fallback) };
   }
@@ -643,14 +671,25 @@ export function parseGlobs(globsJson: string): string[] {
   );
 }
 
-export function parseExternalWait(rawJson: string | null | undefined): ExternalWaitInfo | null {
+export function parseExternalWait(
+  rawJson: string | null | undefined,
+  workItemId: string
+): ExternalWaitInfo | null {
   if (!rawJson) {
     return null;
   }
   try {
     const parsed = ExternalWaitInfoSchema.safeParse(JSON.parse(rawJson));
-    return parsed.success ? parsed.data : null;
-  } catch {
+    if (!parsed.success) {
+      logWarn("external_wait_invalid_schema", {
+        workItemId,
+        issueCount: parsed.error.issues.length,
+      });
+      return null;
+    }
+    return parsed.data;
+  } catch (error) {
+    logWarn("external_wait_parse_failed", { workItemId, error });
     return null;
   }
 }

@@ -6,6 +6,7 @@ import {
 } from "../domain/state-machine";
 import type { BoardEvent, WorkItemStatus } from "../domain/types";
 import { WORKER_HEARTBEAT_TIMEOUT_MS } from "../domain/worker-protocol";
+import { logError } from "../lib/logger";
 import {
   ALARM_COALESCE_WINDOW_MS,
   type D1OutboxStatement,
@@ -305,10 +306,7 @@ export async function runRetentionSweep(
       .bind(enrollmentCutoffIso)
       .run();
   } catch (error) {
-    console.error("retention_sweep_d1_error", {
-      projectId,
-      error: error instanceof Error ? error.message : String(error),
-    });
+    logError("retention_sweep_d1_error", { projectId, error });
   }
 
   await ctx.storage.put(LAST_RETENTION_SWEEP_AT_KEY, nowMs);

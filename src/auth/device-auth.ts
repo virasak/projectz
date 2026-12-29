@@ -8,6 +8,7 @@ import {
   encodeBase64Url,
 } from "../domain/device-auth";
 import { DomainError } from "../lib/errors";
+import { logWarn } from "../lib/logger";
 import { timingSafeEqualHex } from "./crypto";
 
 const TEXT_ENCODER = new TextEncoder();
@@ -57,6 +58,7 @@ export async function verifyEd25519Proof(
   try {
     spkiBytes = decodeBase64Url(params.publicKeySpki);
   } catch {
+    // Intentionally not logged: untrusted public key encoding is rejected as 401 UNAUTHORIZED.
     throw new DomainError("UNAUTHORIZED", "Invalid Ed25519 public key encoding");
   }
 
@@ -69,6 +71,7 @@ export async function verifyEd25519Proof(
   try {
     sigBytes = decodeBase64Url(params.signature);
   } catch {
+    // Intentionally not logged: untrusted signature encoding is rejected as 401 UNAUTHORIZED.
     throw new DomainError("UNAUTHORIZED", "Invalid Ed25519 signature encoding");
   }
   if (sigBytes.byteLength !== ED25519_SIGNATURE_BYTES) {
@@ -85,7 +88,8 @@ export async function verifyEd25519Proof(
       false,
       ["verify"]
     );
-  } catch {
+  } catch (error) {
+    logWarn("device_auth_import_key_failed", { error });
     throw new DomainError("UNAUTHORIZED", "Invalid Ed25519 public key");
   }
 
@@ -94,7 +98,8 @@ export async function verifyEd25519Proof(
   let valid: boolean;
   try {
     valid = await crypto.subtle.verify({ name: "Ed25519" }, key, sigCopy, msgCopy);
-  } catch {
+  } catch (error) {
+    logWarn("device_auth_verify_failed", { error });
     throw new DomainError("UNAUTHORIZED", "Ed25519 signature verification failed");
   }
   if (!valid) {

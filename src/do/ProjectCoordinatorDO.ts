@@ -52,6 +52,7 @@ import type {
 } from "../domain/worker-protocol";
 import { DomainError } from "../lib/errors";
 import { parseJsonWithSchema } from "../lib/json";
+import { logWarn } from "../lib/logger";
 import { dispatchOptionalWebhook } from "../services/alerts";
 import { putImmutableJsonArtifact, putImmutableJsonStringArtifact } from "../services/artifacts";
 import { mapWorkItemRow } from "../services/work-items";
@@ -394,7 +395,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     actor: WorkItemActor;
     emitted: WorkItemEmittedEvent[];
   } {
-    const externalWait = parseExternalWait(row.external_wait_json);
+    const externalWait = parseExternalWait(row.external_wait_json, row.work_item_id);
     const snapshot =
       row.snapshot_json && row.snapshot_json.length > 0
         ? reconcilePersistedSnapshot(row.snapshot_json, {
@@ -1407,7 +1408,12 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           .bind(input.workItemId)
           .first()
       );
-    } catch {
+    } catch (error) {
+      logWarn("work_item_post_sync_read_failed", {
+        workItemId: input.workItemId,
+        synced: syncRes.synced,
+        error,
+      });
       d1ReadFailed = true;
       updatedRaw = null;
     }
@@ -1463,7 +1469,10 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           labels: input.labels ?? [],
           lane: txResult.nextLane,
           isBrief: txResult.nextIsBrief === 1,
-          externalWait: parseExternalWait(txResult.doRow.external_wait_json),
+          externalWait: parseExternalWait(
+            txResult.doRow.external_wait_json,
+            txResult.doRow.work_item_id
+          ),
           budget: parseBudget(txResult.doRow.budget_json),
           attemptsUsed: txResult.doRow.attempts_used,
           fixRoundsUsed: txResult.doRow.fix_rounds_used,

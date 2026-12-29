@@ -63,6 +63,7 @@ function assertValidIssuer(issuer: string, domain: string): void {
   try {
     parsed = new URL(issuer);
   } catch {
+    // Intentionally not logged: untrusted JWT issuer is rejected as 401 UNAUTHORIZED.
     throw new DomainError("UNAUTHORIZED", "Cloudflare Access JWT issuer mismatch");
   }
   if (
@@ -86,6 +87,7 @@ function decodeBase64UrlBytes(segment: string): Uint8Array {
   try {
     binary = atob(padded);
   } catch {
+    // Intentionally not logged: untrusted JWT segment is rejected as 401 UNAUTHORIZED.
     throw new DomainError("UNAUTHORIZED", "Malformed JWT base64url segment");
   }
   const bytes = new Uint8Array(binary.length);
@@ -101,6 +103,7 @@ function decodeJsonSegment(segment: string): unknown {
   try {
     return JSON.parse(text);
   } catch {
+    // Intentionally not logged: untrusted JWT payload is rejected as 401 UNAUTHORIZED.
     throw new DomainError("UNAUTHORIZED", "Malformed JWT JSON payload");
   }
 }

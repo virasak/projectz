@@ -592,6 +592,7 @@ export async function handleWorkerWebSocketMessage(
   try {
     decoded = JSON.parse(message);
   } catch {
+    // Intentionally not logged: malformed client frame is rejected with BAD_REQUEST.
     sendWorkerError(ws, "BAD_REQUEST", "Invalid JSON message");
     return;
   }
@@ -732,7 +733,7 @@ export async function handleWorkerWebSocketMessage(
     }
 
     const existing = DoWorkerClientRowSchema.parse(first);
-    const existingJobs = parseWorkerActiveJobs(existing.active_jobs_json);
+    const existingJobs = parseWorkerActiveJobs(existing.active_jobs_json, existing.client_id);
     const existingJobsJson = JSON.stringify(existingJobs);
     const fallbackStatus = existing.status === "disconnected" ? "idle" : existing.status;
     const nextStatus = payload.status ?? fallbackStatus;
@@ -945,7 +946,7 @@ export async function listWorkerClients(
       isAdvisory: row.is_advisory !== 0,
       status: row.status,
       connected: isConnected,
-      activeJobs: parseWorkerActiveJobs(row.active_jobs_json),
+      activeJobs: parseWorkerActiveJobs(row.active_jobs_json, row.client_id),
       completedCount: row.completed_count,
       failedCount: row.failed_count,
       version: row.version,
@@ -1199,7 +1200,7 @@ export async function listWorkerLogs(
       workItemId: row.work_item_id,
       itemKey: row.item_key,
       runId: row.run_id,
-      details: parseDetailsJson(row.details_json),
+      details: parseDetailsJson(row.details_json, row.id),
       timestamp: row.timestamp,
     };
   });

@@ -6,6 +6,7 @@ import {
   type WorkerClientRole,
   type WorkerServerToClientMessage,
 } from "../domain/worker-protocol";
+import { logWarn } from "../lib/logger";
 import { listBacklogTasks, listReadyTasks } from "../services/work-items";
 import {
   parseWsAttachment,
@@ -67,6 +68,7 @@ export async function handleViewerWebSocketConnect(
     try {
       decodedProjectId = decodeURIComponent(pathMatch[1]);
     } catch {
+      // Intentionally not logged: malformed percent-encoded project ID is returned as 400.
       return new Response("Invalid project ID encoding", { status: 400 });
     }
   }
@@ -130,8 +132,11 @@ export async function handleViewerWebSocketConnect(
       const raw = JSON.parse(row.payload_json);
       if (raw && typeof raw === "object" && !Array.isArray(raw)) {
         parsedPayload = raw as Record<string, unknown>;
+      } else {
+        logWarn("ws_replay_payload_invalid_shape", { seq: row.seq });
       }
-    } catch {
+    } catch (error) {
+      logWarn("ws_replay_payload_parse_failed", { seq: row.seq, error });
       parsedPayload = {};
     }
     server.send(
