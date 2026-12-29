@@ -10,6 +10,14 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     include: ["test/web-*.test.tsx", "web/src/**/*.test.ts"],
+    coverage: {
+      provider: "v8",
+      enabled: false,
+      reportsDirectory: "coverage/web",
+      reporter: ["text", "json-summary", "lcov"],
+      include: ["web/src/**/*.{ts,tsx}"],
+      exclude: ["**/*.d.ts", "**/*.test.{ts,tsx}"],
+    },
     server: {
       deps: {
         inline: [/@xstate\/solid/, /@ui-sdk\/solid/, /solid-js/, /@solidjs\/web/],

@@ -26,6 +26,20 @@ jobs:
           cache: "npm"
       - run: npm ci
       - run: npm run check
+      - name: Run tests with coverage
+        id: coverage
+        run: npm run test:coverage
+      - name: Append coverage summary
+        if: always() && steps.coverage.outcome != 'skipped'
+        run: node scripts/coverage-summary.mjs >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload coverage artifacts
+        if: always() && steps.coverage.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-reports
+          path: coverage/
+          retention-days: 7
+          if-no-files-found: warn
 
   preview:
     name: Deploy Preview to Temporary Domain
