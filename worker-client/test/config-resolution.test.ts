@@ -14,6 +14,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { build } from "vite";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
@@ -1960,8 +1961,110 @@ describe("project + global config resolution", () => {
       ).toThrow(/Invalid worker client configuration/);
     });
 
+    it("fails loudly when --config or PROJECTZ_CONFIG_FILE is empty instead of falling back", async () => {
+      const { root, homeDir, configDir, repoDir } = await createSandbox();
+      await writeJson(path.join(configDir, "config.json"), {
+        url: "https://fallback.example.com",
+        projectId: "proj_fallback",
+      });
+      const explicitConfigPath = path.join(root, "explicit.json");
+      await writeJson(explicitConfigPath, {
+        url: "https://explicit.example.com",
+        projectId: "proj_explicit",
+      });
+
+      for (const emptyValue of ["", "   "]) {
+        expect(() =>
+          parseConfigOrThrow(["--config", emptyValue], { HOME: homeDir }, repoDir)
+        ).toThrow(/--config path must not be empty/);
+        expect(() =>
+          inspectWorkerConfig({ configFile: emptyValue }, { HOME: homeDir }, { cwd: repoDir })
+        ).toThrow(/--config path must not be empty/);
+        expect(() =>
+          parseConfigOrThrow([], { HOME: homeDir, PROJECTZ_CONFIG_FILE: emptyValue }, repoDir)
+        ).toThrow(/PROJECTZ_CONFIG_FILE must not be empty/);
+        expect(() =>
+          inspectWorkerConfig(
+            {},
+            { HOME: homeDir, PROJECTZ_CONFIG_FILE: emptyValue },
+            { cwd: repoDir }
+          )
+        ).toThrow(/PROJECTZ_CONFIG_FILE must not be empty/);
+      }
+
+      const cliBeatsEmptyEnv = parseConfigOrThrow(
+        ["--config", explicitConfigPath],
+        { HOME: homeDir, PROJECTZ_CONFIG_FILE: "" },
+        repoDir
+      );
+      expect(cliBeatsEmptyEnv.url).toBe("https://explicit.example.com");
+      expect(cliBeatsEmptyEnv.project).toBe("proj_explicit");
+    });
+
+    it("redacts space-separated and quoted secret flag values in agentArgs and customCmd", async () => {
+      const { root, homeDir, repoDir } = await createSandbox();
+      const apiSecret = "sk_live_space_secret_111";
+      const tokenSecret = "tok_live_space_secret_222";
+      const quotedDoubleSecret = "double quoted secret 333";
+      const quotedSingleSecret = "single quoted secret 444";
+      const explicitConfigPath = path.join(root, "redact-flags.json");
+
+      await writeJson(explicitConfigPath, {
+        runtime: "custom",
+        model: "keep-me",
+        customCmd: `run-agent --api-key ${apiSecret} --token "${quotedDoubleSecret}" --client-secret '${quotedSingleSecret}' --password {password} --auth-token [REDACTED] --model {model}`,
+        agentArgs: [
+          "--api-key",
+          apiSecret,
+          "--token",
+          tokenSecret,
+          "--secret",
+          "{model}",
+          "--password",
+          "--model",
+          "keep-me",
+        ],
+      });
+
+      const parsed = parseWorkerConfigArgs(
+        ["--config", explicitConfigPath, "--repo-dir", repoDir, "--json"],
+        { HOME: homeDir },
+        { cwd: repoDir }
+      );
+      expect(parsed.help).toBe(false);
+      if (!parsed.help) {
+        const cfg = parsed.config;
+        expect(cfg.agentArgs).toEqual([
+          "--api-key",
+          "[REDACTED]",
+          "--token",
+          "[REDACTED]",
+          "--secret",
+          "{model}",
+          "--password",
+          "--model",
+          "keep-me",
+        ]);
+        expect(cfg.customCmd).toBe(
+          "run-agent --api-key [REDACTED] --token \"[REDACTED]\" --client-secret '[REDACTED]' --password {password} --auth-token [REDACTED] --model {model}"
+        );
+        const serialized = JSON.stringify(cfg);
+        expect(serialized).not.toContain(apiSecret);
+        expect(serialized).not.toContain(tokenSecret);
+        expect(serialized).not.toContain(quotedDoubleSecret);
+        expect(serialized).not.toContain(quotedSingleSecret);
+      }
+    });
+
     it("supports config --json across built cli.js, reviewer-cli.js, and pm-cli.js and exits non-zero for missing --config", async () => {
       const { root, homeDir, repoDir } = await createSandbox();
+      const outDir = path.join(root, "dist");
+      await build({
+        configFile: path.join(REPO_ROOT, "worker-client/vite.config.ts"),
+        logLevel: "silent",
+        build: { outDir },
+      });
+
       const explicitConfigPath = path.join(root, "subproc.json");
       await writeJson(explicitConfigPath, {
         url: "https://subproc.example.com",
@@ -1973,13 +2076,13 @@ describe("project + global config resolution", () => {
       });
 
       const cliEntries: Array<[string, string, string]> = [
-        ["worker-client/dist/cli.js", "builder", "builder-subproc-model"],
-        ["worker-client/dist/reviewer-cli.js", "reviewer", "reviewer-subproc-model"],
-        ["worker-client/dist/pm-cli.js", "pm", "pm-subproc-model"],
+        ["cli.js", "builder", "builder-subproc-model"],
+        ["reviewer-cli.js", "reviewer", "reviewer-subproc-model"],
+        ["pm-cli.js", "pm", "pm-subproc-model"],
       ];
 
-      for (const [relPath, expectedRole, expectedModel] of cliEntries) {
-        const scriptPath = path.join(REPO_ROOT, relPath);
+      for (const [filename, expectedRole, expectedModel] of cliEntries) {
+        const scriptPath = path.join(outDir, filename);
         const { stdout } = await execFileAsync(
           process.execPath,
           [scriptPath, "config", "--json", "--config", explicitConfigPath, "--repo-dir", repoDir],
@@ -2001,19 +2104,13 @@ describe("project + global config resolution", () => {
       await expect(
         execFileAsync(
           process.execPath,
-          [
-            path.join(REPO_ROOT, "worker-client/dist/cli.js"),
-            "config",
-            "--json",
-            "--config",
-            missingConfig,
-          ],
+          [path.join(outDir, "cli.js"), "config", "--json", "--config", missingConfig],
           {
             cwd: repoDir,
             env: buildCleanProcessEnv({ HOME: homeDir }),
           }
         )
       ).rejects.toThrow(/Config file not found/);
-    });
+    }, 30_000);
   });
 });

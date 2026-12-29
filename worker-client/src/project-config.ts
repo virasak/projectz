@@ -976,7 +976,20 @@ export function resolveProjectzConfig(input: ResolveProjectzConfigInput): Resolv
   const orchestrate = projectFiles.orchestratePath
     ? parseOrchestrateMarkdown(readFileSync(projectFiles.orchestratePath, "utf8"))
     : undefined;
-  const explicitConfigFileRaw = nonEmpty(cli.configFile) ?? nonEmpty(env.PROJECTZ_CONFIG_FILE);
+  let explicitConfigFileRaw: string | undefined;
+  if (cli.configFile !== undefined) {
+    const trimmed = cli.configFile.trim();
+    if (trimmed.length === 0) {
+      throw new Error("--config path must not be empty");
+    }
+    explicitConfigFileRaw = trimmed;
+  } else if (env.PROJECTZ_CONFIG_FILE !== undefined) {
+    const trimmed = env.PROJECTZ_CONFIG_FILE.trim();
+    if (trimmed.length === 0) {
+      throw new Error("PROJECTZ_CONFIG_FILE must not be empty");
+    }
+    explicitConfigFileRaw = trimmed;
+  }
   const explicitConfigFilePath =
     explicitConfigFileRaw !== undefined
       ? resolvePathFromBase(explicitConfigFileRaw, cwd, homeDir)

@@ -17,7 +17,7 @@ import {
   deriveDefaultSlug,
   loadPendingDeviceAuth,
 } from "./device-auth";
-import { redactSecretText } from "./logger";
+import { redactCommandText, redactSecretArgs } from "./logger";
 import {
   type ResolvedProjectzConfig,
   type ResolveProjectzConfigCliOverrides,
@@ -608,8 +608,8 @@ export function inspectWorkerConfig(
     baseBranch: data.baseBranch ?? null,
     runtime: data.runtime,
     agentBin: data.agentBin ?? null,
-    agentArgs: data.agentArgs.map((arg) => redactSecretText(arg)),
-    customCmd: data.customCmd ? redactSecretText(data.customCmd) : null,
+    agentArgs: redactSecretArgs(data.agentArgs),
+    customCmd: data.customCmd ? redactCommandText(data.customCmd) : null,
     model: data.model ?? null,
     effort: data.effort ?? null,
     skill: data.skill,
