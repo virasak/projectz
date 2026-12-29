@@ -41,10 +41,20 @@
       label: "Specifying",
       tone: "neutral",
       description: "Spec and acceptance criteria are being written before the item becomes claimable.",
-      xstatePath: "running.lifecycle.specifying",
-      tags: ["specifying"],
+      xstatePath: "running.lifecycle.specifying.{unclaimed,claimed}",
+      tags: ["specifying", "hasActiveLease (when claimed)"],
       actors: ["human", "triage_agent"],
       transitions: [
+        {
+          event: "CLAIM_SPECIFYING / RENEW_SPECIFYING_LEASE",
+          targets: ["specifying"],
+          guard: "canClaimSpecifyingLease / active holder or expired lease",
+        },
+        {
+          event: "LEASE_EXPIRED",
+          targets: ["specifying"],
+          guard: "isLeaseExpired (returns to unclaimed)",
+        },
         {
           event: "DEPENDENCY_ADDED",
           targets: ["blocked"],
@@ -211,10 +221,15 @@
       label: "In Review",
       tone: "review",
       description: "Submitted for independent review verification.",
-      xstatePath: "running.lifecycle.review.in_review",
-      tags: ["inReview"],
+      xstatePath: "running.lifecycle.review.in_review.{unclaimed,claimed}",
+      tags: ["inReview", "hasActiveLease (when claimed)"],
       actors: ["reviewer_agent", "human", "system"],
       transitions: [
+        {
+          event: "CLAIM_REVIEW / RENEW_REVIEW / RELEASE_REVIEW / REVIEW_LEASE_EXPIRED",
+          targets: ["in_review"],
+          guard: "isNotSameNonHumanBuilder / multi-focus lease tracking",
+        },
         {
           event: "SUBMIT_REVIEW_VERDICT",
           targets: ["changes_requested", "quarantined", "in_review"],
