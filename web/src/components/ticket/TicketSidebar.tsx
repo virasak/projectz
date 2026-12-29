@@ -1,4 +1,4 @@
-import { createUniqueId, For, Show } from "solid-js";
+import { createMemo, createUniqueId, For, Show } from "solid-js";
 import { type AvailableEventSummary, isActionEnabled } from "../../../../src/domain/state-machine";
 import {
   formatProviderDisplayName,
@@ -6,7 +6,9 @@ import {
   type WorkItemDetail,
   type WorkItemStatus,
 } from "../../api";
+import { validateAndBuildBudgetOverride } from "../../lib/budgetReset";
 import { buildTicketPath } from "../../router";
+import { QuarantineBudgetFields } from "../QuarantineBudgetFields";
 import { StatechartInspector } from "../StatechartInspector";
 import {
   BANNER_TONE_CLASSES,
@@ -35,10 +37,14 @@ export interface TicketSidebarProps {
   canWriteTasks: boolean;
   canApproveGates: boolean;
   actionBusy: boolean;
+  maxAttemptsInput: string;
+  maxFixRoundsInput: string;
   maxTurnsInput: string;
   maxCostInput: string;
   laneDraft: string;
   labelsDraft: string;
+  onMaxAttemptsChange: (value: string) => void;
+  onMaxFixRoundsChange: (value: string) => void;
   onMaxTurnsChange: (value: string) => void;
   onMaxCostChange: (value: string) => void;
   onResetQuarantine: () => void;
@@ -59,6 +65,13 @@ export function TicketSidebar(props: TicketSidebarProps) {
 
   const item = () => props.detail.workItem;
   const parentItem = () => props.detail.parent;
+  const resetInputs = () => ({
+    maxAttempts: props.maxAttemptsInput,
+    maxFixRounds: props.maxFixRoundsInput,
+    maxAgentTurns: props.maxTurnsInput,
+    maxCostUsd: props.maxCostInput,
+  });
+  const resetValidation = createMemo(() => validateAndBuildBudgetOverride(item(), resetInputs()));
 
   return (
     <aside
@@ -88,30 +101,32 @@ export function TicketSidebar(props: TicketSidebarProps) {
             }
           >
             <div class="flex flex-col gap-3">
-              <Field>
-                <FieldLabel>New Max Agent Turns</FieldLabel>
-                <TextInput
-                  type="number"
-                  min={1}
-                  max={10000}
-                  value={props.maxTurnsInput}
-                  onValueChange={(value) => props.onMaxTurnsChange(value)}
-                />
-              </Field>
-              <Field>
-                <FieldLabel>New Max Cost USD</FieldLabel>
-                <TextInput
-                  type="number"
-                  min={0.1}
-                  step={0.5}
-                  value={props.maxCostInput}
-                  onValueChange={(value) => props.onMaxCostChange(value)}
-                />
-              </Field>
+              <QuarantineBudgetFields
+                inputs={resetInputs()}
+                fieldErrors={resetValidation().fieldErrors}
+                disabled={props.actionBusy}
+                gridClass="grid grid-cols-2 gap-2.5"
+                onFieldChange={(field, value) => {
+                  switch (field) {
+                    case "maxAttempts":
+                      props.onMaxAttemptsChange(value);
+                      break;
+                    case "maxFixRounds":
+                      props.onMaxFixRoundsChange(value);
+                      break;
+                    case "maxAgentTurns":
+                      props.onMaxTurnsChange(value);
+                      break;
+                    case "maxCostUsd":
+                      props.onMaxCostChange(value);
+                      break;
+                  }
+                }}
+              />
               <Button
                 type="button"
                 variant="primary"
-                disabled={props.actionBusy}
+                disabled={props.actionBusy || resetValidation().budgetOverride === null}
                 onClick={() => props.onResetQuarantine()}
               >
                 Reset Quarantine Budget

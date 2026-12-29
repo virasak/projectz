@@ -3296,12 +3296,16 @@ describe("View state management", () => {
     expect((noteInputs[1] as HTMLInputElement).value).toBe("Note for gate 2");
 
     const numberInputs = host.querySelectorAll('input[type="number"]');
-    expect(numberInputs.length).toBe(2);
-    setInputValue(numberInputs[0] as HTMLInputElement, "120");
-    setInputValue(numberInputs[1] as HTMLInputElement, "15.50");
+    expect(numberInputs.length).toBe(4);
+    setInputValue(numberInputs[0] as HTMLInputElement, "6");
+    setInputValue(numberInputs[1] as HTMLInputElement, "5");
+    setInputValue(numberInputs[2] as HTMLInputElement, "120");
+    setInputValue(numberInputs[3] as HTMLInputElement, "15.50");
     flush();
-    expect((numberInputs[0] as HTMLInputElement).value).toBe("120");
-    expect((numberInputs[1] as HTMLInputElement).value).toBe("15.50");
+    expect((numberInputs[0] as HTMLInputElement).value).toBe("6");
+    expect((numberInputs[1] as HTMLInputElement).value).toBe("5");
+    expect((numberInputs[2] as HTMLInputElement).value).toBe("120");
+    expect((numberInputs[3] as HTMLInputElement).value).toBe("15.50");
   });
 
   it("InboxView isolates per-item detail fetch failures without blocking healthy cards or showing a top-level alert", async () => {
@@ -8209,10 +8213,14 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
         canWriteTasks={false}
         canApproveGates={false}
         actionBusy={false}
+        maxAttemptsInput="3"
+        maxFixRoundsInput="3"
         maxTurnsInput="10"
         maxCostInput="2.5"
         laneDraft=""
         labelsDraft=""
+        onMaxAttemptsChange={vi.fn()}
+        onMaxFixRoundsChange={vi.fn()}
         onMaxTurnsChange={vi.fn()}
         onMaxCostChange={vi.fn()}
         onResetQuarantine={vi.fn()}
@@ -8286,5 +8294,165 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
       statusFilter: ALL_STATUSES_VALUE,
     });
     expect(noMatch).toEqual([]);
+  });
+
+  it("renders all 4 quarantine budget fields, helper text, and disables submit on invalid input across InboxView, TicketSidebar, and WorkItemDialog", async () => {
+    const helperText = "Leave a field blank to keep its cap and reset that counter to 0.";
+    const labels = [
+      "New Max Attempts",
+      "New Max Fix Rounds",
+      "New Max Agent Turns",
+      "New Max Cost USD",
+    ];
+    const quarantinedItem = makeWorkItem({
+      id: "wi-q4",
+      itemKey: "CORE-Q4",
+      title: "Attempts breached item",
+      status: "quarantined",
+      budget: { maxAttempts: 3, maxFixRounds: 3, maxAgentTurns: 100, maxCostUsd: 5 },
+      attemptsUsed: 4,
+      fixRoundsUsed: 0,
+      turnsUsed: 10,
+      costUsdUsed: 1,
+    });
+    const qDetail = withServerAllowedActions(makeWorkItemDetail(quarantinedItem));
+
+    // 1. InboxView
+    const inbox: ProjectInbox = {
+      projectId: "proj-1",
+      trustBoundaryGlobs: [],
+      pendingGates: [],
+      quarantinedItems: [quarantinedItem],
+      verdictsByWorkItemId: {},
+    };
+    const inboxHost = mountSolid(() => (
+      <InboxView inbox={inbox} refreshNonce={-1} onSelectWorkItem={vi.fn()} onMutated={vi.fn()} />
+    ));
+    for (const label of labels) {
+      expect(inboxHost.textContent).toContain(label);
+    }
+    expect(inboxHost.textContent).toContain(helperText);
+    const inboxInputs = inboxHost.querySelectorAll('input[type="number"]');
+    expect(inboxInputs).toHaveLength(4);
+    expect((inboxInputs[0] as HTMLInputElement).value).toBe("5");
+    expect((inboxInputs[1] as HTMLInputElement).value).toBe("3");
+    expect((inboxInputs[2] as HTMLInputElement).value).toBe("100");
+    expect((inboxInputs[3] as HTMLInputElement).value).toBe("5.00");
+
+    const inboxBtn = findButtonByText(inboxHost, "Reset Quarantine Budget") as HTMLButtonElement;
+    expect(inboxBtn.disabled).toBe(false);
+
+    // Modified still-breached value (attemptsUsed is 4, cap is 3, setting to 4)
+    setInputValue(inboxInputs[0] as HTMLInputElement, "4");
+    flush();
+    expect(inboxHost.textContent).toContain(
+      "Must be greater than attempts used (4), or leave blank to reset to 0."
+    );
+    expect(inboxBtn.disabled).toBe(true);
+
+    // Fix by raising to 6
+    setInputValue(inboxInputs[0] as HTMLInputElement, "6");
+    flush();
+    expect(inboxBtn.disabled).toBe(false);
+
+    // 2. TicketSidebar
+    cleanupAll();
+    const [attemptsVal, setAttemptsVal] = createSignal("5");
+    const sidebarHost = mountSolid(() => (
+      <TicketSidebar
+        detail={qDetail}
+        actions={[
+          {
+            eventType: "RESET_QUARANTINE",
+            label: "Reset Quarantine",
+            enabled: true,
+            targetStatuses: ["ready"],
+          },
+        ]}
+        statusOptions={[{ value: "quarantined", label: "Quarantined" }]}
+        otherAllowedTargets={[]}
+        hasActiveLease={false}
+        statusSelectDisabled={true}
+        canWriteTasks={false}
+        canApproveGates={true}
+        actionBusy={false}
+        maxAttemptsInput={attemptsVal()}
+        maxFixRoundsInput="3"
+        maxTurnsInput="100"
+        maxCostInput="5.00"
+        laneDraft=""
+        labelsDraft=""
+        onMaxAttemptsChange={setAttemptsVal}
+        onMaxFixRoundsChange={vi.fn()}
+        onMaxTurnsChange={vi.fn()}
+        onMaxCostChange={vi.fn()}
+        onResetQuarantine={vi.fn()}
+        onSaveMetadata={vi.fn()}
+        onLaneDraftChange={vi.fn()}
+        onLabelsDraftChange={vi.fn()}
+        onApplyLane={vi.fn()}
+        onApplyLabels={vi.fn()}
+        onCopyPermalink={vi.fn()}
+        onTicketLinkClick={vi.fn()}
+      />
+    ));
+    for (const label of labels) {
+      expect(sidebarHost.textContent).toContain(label);
+    }
+    expect(sidebarHost.textContent).toContain(helperText);
+    const sidebarBtn = findButtonByText(
+      sidebarHost,
+      "Reset Quarantine Budget"
+    ) as HTMLButtonElement;
+    expect(sidebarBtn.disabled).toBe(false);
+
+    setAttemptsVal("0");
+    flush();
+    expect(sidebarHost.textContent).toContain("Must be a whole number between 1 and 100.");
+    expect(sidebarBtn.disabled).toBe(true);
+
+    // 3. WorkItemDialog
+    cleanupAll();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(() =>
+        Promise.resolve(
+          new Response(JSON.stringify(qDetail), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        )
+      )
+    );
+    mountSolid(() => (
+      <WorkItemDialog
+        workItemId="wi-q4"
+        canWriteTasks={true}
+        canApproveGates={true}
+        refreshNonce={0}
+        onClose={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+    await vi.waitFor(() => {
+      expect(findButtonByText(document.body, "Reset Quarantine Budget")).toBeDefined();
+    });
+    for (const label of labels) {
+      expect(document.body.textContent).toContain(label);
+    }
+    expect(document.body.textContent).toContain(helperText);
+    const dialogInputs = document.body.querySelectorAll('input[type="number"]');
+    expect(dialogInputs).toHaveLength(4);
+    const dialogBtn = findButtonByText(
+      document.body,
+      "Reset Quarantine Budget"
+    ) as HTMLButtonElement;
+    expect(dialogBtn.disabled).toBe(false);
+
+    setInputValue(dialogInputs[0] as HTMLInputElement, "0");
+    flush();
+    expect(document.body.textContent).toContain("Must be a whole number between 1 and 100.");
+    expect(dialogBtn.disabled).toBe(true);
   });
 });
