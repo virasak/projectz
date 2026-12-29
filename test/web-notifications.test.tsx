@@ -27,9 +27,12 @@ import {
   detectNotificationEnvironment,
   type LocalNotificationPreferences,
   NOTIFICATION_PREFS_STORAGE_KEY,
+  PUSH_SUBSCRIPTION_ID_STORAGE_KEY,
   readLocalNotificationPreferences,
+  readStoredPushSubscriptionId,
   urlBase64ToUint8Array,
   writeLocalNotificationPreferences,
+  writeStoredPushSubscriptionId,
 } from "../web/src/lib/notifications";
 import {
   type BootWorkspaceOutput,
@@ -894,6 +897,253 @@ describe("NotificationsDialog", () => {
     // Send test notification
     findButtonByText("Send Test Notification")?.click();
     await flushAsync();
+    expect(document.body.textContent).toContain(
+      "Test notification result: 1 sent, 0 failed, 0 removed."
+    );
+    expect(readStoredPushSubscriptionId()).toBe("sub-new");
+  });
+
+  it("reads, writes, and clears stored push subscription ID", () => {
+    expect(readStoredPushSubscriptionId()).toBeNull();
+    writeStoredPushSubscriptionId("sub-persist-1");
+    expect(window.localStorage.getItem(PUSH_SUBSCRIPTION_ID_STORAGE_KEY)).toBe("sub-persist-1");
+    expect(readStoredPushSubscriptionId()).toBe("sub-persist-1");
+    writeStoredPushSubscriptionId(null);
+    expect(readStoredPushSubscriptionId()).toBeNull();
+  });
+
+  it("restores stored subscription ID and scope across remounts", async () => {
+    const fakeBrowserSub = {
+      endpoint: "https://fcm.googleapis.com/fcm/send/persisted-endpoint",
+      expirationTime: null,
+      options: {} as PushSubscriptionOptions,
+      getKey: vi.fn(),
+      unsubscribe: vi.fn(async () => true),
+      toJSON: () => ({
+        endpoint: "https://fcm.googleapis.com/fcm/send/persisted-endpoint",
+        keys: { p256dh: "p256dh-key-value-1234567890", auth: "auth-key-value-12345" },
+      }),
+    } as unknown as PushSubscription;
+
+    envRestorers.push(
+      stubNotificationGlobals({
+        supported: true,
+        permission: "granted",
+        subscription: fakeBrowserSub,
+      })
+    );
+
+    const project = makeProject({ id: "proj-1", key: "PROJZ" });
+    const persistedSub = makeSubscription({
+      id: "sub-persisted",
+      projectId: project.id,
+      deviceLabel: "Desktop Chrome",
+      endpointHost: "fcm.googleapis.com",
+    });
+    writeStoredPushSubscriptionId(persistedSub.id);
+
+    const config: NotificationConfigResponse = {
+      webPushConfigured: true,
+      vapidPublicKey: "AQIDBAUG",
+      defaultCategories: { ...DEFAULT_NOTIFICATION_PREFERENCES },
+    };
+
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url === "/api/v1/notifications/config") return jsonResponse(config);
+      if (url === "/api/v1/notifications/subscriptions" && method === "GET") {
+        return jsonResponse({ subscriptions: [persistedSub] });
+      }
+      if (url === "/api/v1/notifications/subscriptions/sub-persisted" && method === "PATCH") {
+        const body = JSON.parse(String(init?.body)) as Partial<PushSubscriptionView>;
+        return jsonResponse({
+          subscription: {
+            ...persistedSub,
+            ...body,
+            projectId: body.projectId === undefined ? persistedSub.projectId : body.projectId,
+          },
+        });
+      }
+      if (url === "/api/v1/notifications/subscriptions/sub-persisted" && method === "DELETE") {
+        return jsonResponse({ deleted: true, id: persistedSub.id });
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+
+    mountSolid(() => {
+      const [prefs, setPrefs] = createSignal<LocalNotificationPreferences>(
+        DEFAULT_LOCAL_NOTIFICATION_PREFERENCES
+      );
+      return (
+        <NotificationsDialog
+          open={true}
+          onClose={() => {}}
+          selectedProject={project}
+          localPrefs={prefs()}
+          onLocalPrefsChange={setPrefs}
+        />
+      );
+    });
+
+    await flushAsync();
+    expect(document.body.textContent).toContain("This device");
+
+    const projectScopeRadio = Array.from(document.querySelectorAll<HTMLElement>('[role="radio"]'))
+      .find((el) => el.textContent?.includes("Current project (PROJZ)"));
+    expect(projectScopeRadio?.getAttribute("aria-checked")).toBe("true");
+
+    const allProjectsRadio = Array.from(document.querySelectorAll<HTMLElement>('[role="radio"]'))
+      .find((el) => el.textContent?.includes("All projects"));
+    allProjectsRadio?.click();
+    await flushAsync();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/notifications/subscriptions/sub-persisted",
+      expect.objectContaining({
+        method: "PATCH",
+        body: JSON.stringify({ projectId: null }),
+      })
+    );
+
+    findCheckboxByLabel("Worker alerts")?.click();
+    await flushAsync();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/notifications/subscriptions/sub-persisted",
+      expect.objectContaining({
+        method: "PATCH",
+        body: JSON.stringify({
+          categories: { attention: true, state_change: true, worker: true },
+        }),
+      })
+    );
+
+    findButtonByText("Disable on This Device")?.click();
+    await flushAsync();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/notifications/subscriptions/sub-persisted",
+      expect.objectContaining({ method: "DELETE" })
+    );
+    expect(readStoredPushSubscriptionId()).toBeNull();
+  });
+
+  it("shows feedback instead of silently skipping when browser subscription has no tracked server ID", async () => {
+    const fakeBrowserSub = {
+      endpoint: "https://fcm.googleapis.com/fcm/send/untracked-endpoint",
+      expirationTime: null,
+      options: {} as PushSubscriptionOptions,
+      getKey: vi.fn(),
+      unsubscribe: vi.fn(async () => true),
+      toJSON: () => ({
+        endpoint: "https://fcm.googleapis.com/fcm/send/untracked-endpoint",
+        keys: { p256dh: "p256dh-key-value-1234567890", auth: "auth-key-value-12345" },
+      }),
+    } as unknown as PushSubscription;
+
+    envRestorers.push(
+      stubNotificationGlobals({
+        supported: true,
+        permission: "granted",
+        subscription: fakeBrowserSub,
+      })
+    );
+
+    const config: NotificationConfigResponse = {
+      webPushConfigured: true,
+      vapidPublicKey: "AQIDBAUG",
+      defaultCategories: { ...DEFAULT_NOTIFICATION_PREFERENCES },
+    };
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "/api/v1/notifications/config") return jsonResponse(config);
+      if (url === "/api/v1/notifications/subscriptions") {
+        return jsonResponse({ subscriptions: [makeSubscription({ id: "sub-other" })] });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    mountSolid(() => {
+      const [prefs, setPrefs] = createSignal<LocalNotificationPreferences>(
+        DEFAULT_LOCAL_NOTIFICATION_PREFERENCES
+      );
+      return (
+        <NotificationsDialog
+          open={true}
+          onClose={() => {}}
+          selectedProject={makeProject()}
+          localPrefs={prefs()}
+          onLocalPrefsChange={setPrefs}
+        />
+      );
+    });
+
+    await flushAsync();
+    findCheckboxByLabel("Worker alerts")?.click();
+    await flushAsync();
+    expect(document.body.textContent).toContain(
+      "Re-enable push on this device to sync background alert categories."
+    );
+    expect(fetchMock).not.toHaveBeenCalledWith(
+      expect.stringContaining("/api/v1/notifications/subscriptions/"),
+      expect.objectContaining({ method: "PATCH" })
+    );
+  });
+
+  it("shows Send Test Notification when permission is denied if devices are already registered", async () => {
+    envRestorers.push(stubNotificationGlobals({ supported: true, permission: "denied" }));
+    const config: NotificationConfigResponse = {
+      webPushConfigured: true,
+      vapidPublicKey: "AQIDBAUG",
+      defaultCategories: { ...DEFAULT_NOTIFICATION_PREFERENCES },
+    };
+    const sub = makeSubscription({ id: "sub-existing", deviceLabel: "Phone" });
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url === "/api/v1/notifications/config") return jsonResponse(config);
+      if (url === "/api/v1/notifications/subscriptions" && method === "GET") {
+        return jsonResponse({ subscriptions: [sub] });
+      }
+      if (url === "/api/v1/notifications/test" && method === "POST") {
+        return jsonResponse({
+          ok: true,
+          sent: 1,
+          removed: 0,
+          failed: 0,
+          results: [
+            {
+              subscriptionId: "sub-existing",
+              endpointHost: sub.endpointHost,
+              ok: true,
+              status: 201,
+              removed: false,
+              error: null,
+            },
+          ],
+        });
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+
+    mountSolid(() => (
+      <NotificationsDialog
+        open={true}
+        onClose={() => {}}
+        selectedProject={makeProject()}
+        localPrefs={DEFAULT_LOCAL_NOTIFICATION_PREFERENCES}
+        onLocalPrefsChange={() => {}}
+      />
+    ));
+
+    await flushAsync();
+    const testBtn = findButtonByText("Send Test Notification");
+    expect(testBtn).toBeDefined();
+    expect(testBtn?.disabled).toBe(false);
+    testBtn?.click();
+    await flushAsync();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/notifications/test",
+      expect.objectContaining({ method: "POST" })
+    );
     expect(document.body.textContent).toContain(
       "Test notification result: 1 sent, 0 failed, 0 removed."
     );

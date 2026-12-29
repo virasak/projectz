@@ -337,7 +337,7 @@ Non-secret configuration lives in `wrangler.jsonc`. Sensitive values belong in `
 | `VAPID_PUBLIC_KEY` | No (for Web Push) | Base64url-encoded P-256 VAPID public key served to browsers for W3C Web Push subscriptions |
 | `VAPID_PRIVATE_KEY` | No (for Web Push) | Base64url-encoded P-256 VAPID private key (PKCS#8 or raw scalar) used to sign Web Push requests |
 | `VAPID_SUBJECT` | No (for Web Push) | Contact URI (`mailto:` or `https://`) included in the VAPID `sub` claim |
-| `PUSH_ALLOWED_HOSTS` | No | Optional comma-separated allowlist override of push-service hostnames permitted for Web Push endpoints |
+| `PUSH_ALLOWED_HOSTS` | No | Optional comma-separated host suffixes added on top of the built-in default allowlist of push-service hostnames permitted for Web Push endpoints |
 
 ## Production deployment and CI/CD
 

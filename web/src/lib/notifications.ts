@@ -5,19 +5,16 @@ import {
   classifyBoardEventForNotification,
   type CreatePushSubscriptionInput,
   DEFAULT_NOTIFICATION_PREFERENCES,
-  GateTypeSchema,
+  NotifiableDomainEventSchema,
   type NotificationDescriptor,
   NotificationPreferencesSchema,
   type NotificationPreferences,
-  ReviewGateVerdictSchema,
-  WorkerAgentRuntimeSchema,
-  WorkerClientRoleSchema,
-  WorkerLogLevelSchema,
   type WorkItemStatus,
   WorkItemStatusSchema,
 } from "../api";
 
 export const NOTIFICATION_PREFS_STORAGE_KEY = "agent-pm-notification-prefs";
+export const PUSH_SUBSCRIPTION_ID_STORAGE_KEY = "agent-pm-push-subscription-id";
 
 export interface LocalNotificationPreferences {
   foregroundToasts: boolean;
@@ -71,6 +68,34 @@ export function writeLocalNotificationPreferences(prefs: LocalNotificationPrefer
   }
   try {
     window.localStorage.setItem(NOTIFICATION_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage quota or privacy-mode errors.
+  }
+}
+
+export function readStoredPushSubscriptionId(): string | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  try {
+    const raw = window.localStorage.getItem(PUSH_SUBSCRIPTION_ID_STORAGE_KEY)?.trim();
+    return raw && raw.length > 0 ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeStoredPushSubscriptionId(id: string | null): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  try {
+    const trimmed = id?.trim();
+    if (trimmed && trimmed.length > 0) {
+      window.localStorage.setItem(PUSH_SUBSCRIPTION_ID_STORAGE_KEY, trimmed);
+    } else {
+      window.localStorage.removeItem(PUSH_SUBSCRIPTION_ID_STORAGE_KEY);
+    }
   } catch {
     // Ignore storage quota or privacy-mode errors.
   }
@@ -338,149 +363,6 @@ export function buildNotificationDedupeKey(input: {
   }
   return null;
 }
-
-const NotifiableDomainEventSchema = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("approval_requested"),
-    projectId: z.string(),
-    workItemId: z.string(),
-    gateId: z.string(),
-    gateType: GateTypeSchema,
-    timestamp: z.string(),
-  }),
-  z.object({
-    kind: z.literal("review_submitted"),
-    projectId: z.string(),
-    workItemId: z.string(),
-    status: WorkItemStatusSchema,
-    gateId: z.string().optional(),
-    timestamp: z.string(),
-  }),
-  z.object({
-    kind: z.literal("work_item_transitioned"),
-    projectId: z.string(),
-    workItemId: z.string(),
-    fromStatus: WorkItemStatusSchema,
-    toStatus: WorkItemStatusSchema,
-    reason: z.string().optional(),
-    timestamp: z.string(),
-  }),
-  z.object({
-    kind: z.literal("lease_expired"),
-    projectId: z.string(),
-    workItemId: z.string(),
-    fencingToken: z.number(),
-    toStatus: WorkItemStatusSchema,
-    attemptsUsed: z.number(),
-    timestamp: z.string(),
-  }),
-  z.object({
-    kind: z.literal("review_verdict_recorded"),
-    projectId: z.string(),
-    workItemId: z.string(),
-    itemKey: z.string(),
-    verdictId: z.string(),
-    actorId: z.string(),
-    focus: z.string(),
-    isAdvisory: z.boolean(),
-    verdict: ReviewGateVerdictSchema,
-    reviewedSha: z.string(),
-    status: WorkItemStatusSchema,
-    lane: z.string().nullable().optional(),
-    timestamp: z.string(),
-  }),
-  z.object({
-    kind: z.literal("work_item_updated"),
-    projectId: z.string(),
-    workItemId: z.string(),
-    itemKey: z.string(),
-    status: WorkItemStatusSchema,
-    lane: z.string().nullable().optional(),
-    timestamp: z.string(),
-  }),
-  z.object({
-    kind: z.literal("approval_decided"),
-    projectId: z.string(),
-    workItemId: z.string(),
-    gateId: z.string(),
-    decision: z.enum(["approved", "rejected"]),
-    status: WorkItemStatusSchema,
-    timestamp: z.string(),
-  }),
-  z.object({
-    kind: z.literal("items_unlocked"),
-    projectId: z.string(),
-    triggerWorkItemId: z.string(),
-    unlockedWorkItemIds: z.array(z.string()),
-    timestamp: z.string(),
-  }),
-  z.object({
-    kind: z.literal("quarantine_reset"),
-    projectId: z.string(),
-    workItemId: z.string(),
-    actorId: z.string(),
-    timestamp: z.string(),
-  }),
-  z.object({
-    kind: z.literal("pr_event"),
-    projectId: z.string(),
-    workItemId: z.string().nullable().optional(),
-    itemKey: z.string().nullable().optional(),
-    prNumber: z.number(),
-    action: z.string(),
-    headSha: z.string().nullable().optional(),
-    authorLogin: z.string().nullable().optional(),
-    detail: z.string().nullable().optional(),
-    lane: z.string().nullable().optional(),
-    timestamp: z.string(),
-  }),
-  z.object({
-    kind: z.literal("worker_dispatch_updated"),
-    projectId: z.string(),
-    paused: z.boolean(),
-    actorId: z.string(),
-    reason: z.string().nullable().optional(),
-    timestamp: z.string(),
-  }),
-  z.object({
-    kind: z.literal("worker_disconnected"),
-    projectId: z.string(),
-    clientId: z.string(),
-    clientName: z.string(),
-    actorId: z.string(),
-    reason: z.string().nullable().optional(),
-    timestamp: z.string(),
-  }),
-  z.object({
-    kind: z.literal("worker_event"),
-    projectId: z.string(),
-    clientId: z.string(),
-    clientName: z.string(),
-    actorId: z.string(),
-    level: WorkerLogLevelSchema,
-    event: z.string(),
-    message: z.string(),
-    workItemId: z.string().nullable().optional(),
-    itemKey: z.string().nullable().optional(),
-    runId: z.string().nullable().optional(),
-    lane: z.string().nullable().optional(),
-    timestamp: z.string(),
-  }),
-  z.object({
-    kind: z.literal("worker_connected"),
-    projectId: z.string(),
-    clientId: z.string(),
-    clientName: z.string(),
-    actorId: z.string(),
-    hostname: z.string(),
-    lane: z.string().nullable().optional(),
-    runtime: WorkerAgentRuntimeSchema,
-    maxConcurrency: z.number(),
-    role: WorkerClientRoleSchema.optional(),
-    reviewFocus: z.string().nullable().optional(),
-    timestamp: z.string(),
-  }),
-]);
 
 function readOptionalFromStatus(rawEvent: BoardEvent): WorkItemStatus | null {
   if (!("fromStatus" in rawEvent)) {

@@ -1,5 +1,11 @@
 import { z } from "zod";
+import { GateTypeSchema, ReviewGateVerdictSchema, WorkItemStatusSchema } from "./schemas";
 import type { BoardEvent, WorkItemStatus } from "./types";
+import {
+  WorkerAgentRuntimeSchema,
+  WorkerClientRoleSchema,
+  WorkerLogLevelSchema,
+} from "./worker-protocol";
 
 export const NotificationCategorySchema = z.enum(["attention", "state_change", "worker"]);
 export type NotificationCategory = z.infer<typeof NotificationCategorySchema>;
@@ -559,6 +565,150 @@ export function classifyBoardEventForNotification(
       return null;
   }
 }
+
+export const NotifiableDomainEventSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("approval_requested"),
+    projectId: z.string(),
+    workItemId: z.string(),
+    gateId: z.string(),
+    gateType: GateTypeSchema,
+    timestamp: z.string(),
+  }),
+  z.object({
+    kind: z.literal("review_submitted"),
+    projectId: z.string(),
+    workItemId: z.string(),
+    status: WorkItemStatusSchema,
+    gateId: z.string().optional(),
+    timestamp: z.string(),
+  }),
+  z.object({
+    kind: z.literal("work_item_transitioned"),
+    projectId: z.string(),
+    workItemId: z.string(),
+    fromStatus: WorkItemStatusSchema,
+    toStatus: WorkItemStatusSchema,
+    reason: z.string().optional(),
+    timestamp: z.string(),
+  }),
+  z.object({
+    kind: z.literal("lease_expired"),
+    projectId: z.string(),
+    workItemId: z.string(),
+    fencingToken: z.number(),
+    toStatus: WorkItemStatusSchema,
+    attemptsUsed: z.number(),
+    timestamp: z.string(),
+  }),
+  z.object({
+    kind: z.literal("review_verdict_recorded"),
+    projectId: z.string(),
+    workItemId: z.string(),
+    itemKey: z.string(),
+    verdictId: z.string(),
+    actorId: z.string(),
+    focus: z.string(),
+    isAdvisory: z.boolean(),
+    verdict: ReviewGateVerdictSchema,
+    reviewedSha: z.string(),
+    status: WorkItemStatusSchema,
+    lane: z.string().nullable().optional(),
+    timestamp: z.string(),
+  }),
+  z.object({
+    kind: z.literal("work_item_updated"),
+    projectId: z.string(),
+    workItemId: z.string(),
+    itemKey: z.string(),
+    status: WorkItemStatusSchema,
+    lane: z.string().nullable().optional(),
+    timestamp: z.string(),
+  }),
+  z.object({
+    kind: z.literal("approval_decided"),
+    projectId: z.string(),
+    workItemId: z.string(),
+    gateId: z.string(),
+    decision: z.enum(["approved", "rejected"]),
+    status: WorkItemStatusSchema,
+    timestamp: z.string(),
+  }),
+  z.object({
+    kind: z.literal("items_unlocked"),
+    projectId: z.string(),
+    triggerWorkItemId: z.string(),
+    unlockedWorkItemIds: z.array(z.string()),
+    timestamp: z.string(),
+  }),
+  z.object({
+    kind: z.literal("quarantine_reset"),
+    projectId: z.string(),
+    workItemId: z.string(),
+    actorId: z.string(),
+    timestamp: z.string(),
+  }),
+  z.object({
+    kind: z.literal("pr_event"),
+    projectId: z.string(),
+    workItemId: z.string().nullable().optional(),
+    itemKey: z.string().nullable().optional(),
+    prNumber: z.number(),
+    action: z.string(),
+    headSha: z.string().nullable().optional(),
+    authorLogin: z.string().nullable().optional(),
+    detail: z.string().nullable().optional(),
+    lane: z.string().nullable().optional(),
+    timestamp: z.string(),
+  }),
+  z.object({
+    kind: z.literal("worker_dispatch_updated"),
+    projectId: z.string(),
+    paused: z.boolean(),
+    actorId: z.string(),
+    reason: z.string().nullable().optional(),
+    timestamp: z.string(),
+  }),
+  z.object({
+    kind: z.literal("worker_disconnected"),
+    projectId: z.string(),
+    clientId: z.string(),
+    clientName: z.string(),
+    actorId: z.string(),
+    reason: z.string().nullable().optional(),
+    timestamp: z.string(),
+  }),
+  z.object({
+    kind: z.literal("worker_event"),
+    projectId: z.string(),
+    clientId: z.string(),
+    clientName: z.string(),
+    actorId: z.string(),
+    level: WorkerLogLevelSchema,
+    event: z.string(),
+    message: z.string(),
+    workItemId: z.string().nullable().optional(),
+    itemKey: z.string().nullable().optional(),
+    runId: z.string().nullable().optional(),
+    lane: z.string().nullable().optional(),
+    timestamp: z.string(),
+  }),
+  z.object({
+    kind: z.literal("worker_connected"),
+    projectId: z.string(),
+    clientId: z.string(),
+    clientName: z.string(),
+    actorId: z.string(),
+    hostname: z.string(),
+    lane: z.string().nullable().optional(),
+    runtime: WorkerAgentRuntimeSchema,
+    maxConcurrency: z.number(),
+    role: WorkerClientRoleSchema.optional(),
+    reviewFocus: z.string().nullable().optional(),
+    timestamp: z.string(),
+  }),
+]);
+export type NotifiableDomainEvent = z.infer<typeof NotifiableDomainEventSchema> & BoardEvent;
 
 export const NotificationConfigResponseSchema = z.object({
   webPushConfigured: z.boolean(),

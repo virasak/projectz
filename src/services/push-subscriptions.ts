@@ -14,6 +14,7 @@ import {
   classifyBoardEventForNotification,
   validatePushEndpointUrl,
 } from "../domain/notifications";
+import { ActorScopeSchema, hasScope } from "../domain/schemas";
 import type { BoardEvent, WorkItemStatus } from "../domain/types";
 import { generateUlid } from "../domain/ulid";
 import { DomainError } from "../lib/errors";
@@ -47,13 +48,44 @@ const PushSubscriptionDeliveryRowSchema = PushSubscriptionViewRowSchema.extend({
   auth: z.string(),
 });
 
+const PushSubscriptionDispatchRowSchema = PushSubscriptionDeliveryRowSchema.extend({
+  actor_row_id: z.string().nullable(),
+  actor_is_active: z.number().nullable(),
+  actor_scopes_json: z.string().nullable(),
+});
+
 type PushSubscriptionViewRow = z.infer<typeof PushSubscriptionViewRowSchema>;
 type PushSubscriptionDeliveryRow = z.infer<typeof PushSubscriptionDeliveryRowSchema>;
+type PushSubscriptionDispatchRow = z.infer<typeof PushSubscriptionDispatchRowSchema>;
 
 const VIEW_COLUMNS = `id, project_id, endpoint_host, device_label, categories_json,
   enabled, failure_count, last_sent_at, last_error, created_at, updated_at`;
 
 const DELIVERY_COLUMNS = `${VIEW_COLUMNS}, endpoint, p256dh, auth`;
+
+const DISPATCH_COLUMNS = `ps.id, ps.project_id, ps.endpoint_host, ps.device_label, ps.categories_json,
+  ps.enabled, ps.failure_count, ps.last_sent_at, ps.last_error, ps.created_at, ps.updated_at,
+  ps.endpoint, ps.p256dh, ps.auth,
+  a.id AS actor_row_id, a.is_active AS actor_is_active, a.scopes_json AS actor_scopes_json`;
+
+function canActorReceivePush(row: PushSubscriptionDispatchRow): boolean {
+  if (row.actor_row_id === null) {
+    return true;
+  }
+  if (row.actor_is_active !== 1 || row.actor_scopes_json === null) {
+    return false;
+  }
+  try {
+    const scopes = parseJsonWithSchema(
+      row.actor_scopes_json,
+      z.array(ActorScopeSchema),
+      `actors.${row.actor_row_id}.scopes_json`
+    );
+    return hasScope({ scopes }, "tasks:read");
+  } catch {
+    return false;
+  }
+}
 
 function mergePreferences(
   base: NotificationPreferences,
@@ -442,9 +474,12 @@ export async function dispatchPushForProjectEvent(
     }
 
     const res = await env.DB.prepare(
-      `SELECT ${DELIVERY_COLUMNS}
-       FROM push_subscriptions
-       WHERE enabled = 1 AND (project_id IS NULL OR project_id = ?)`
+      `SELECT ${DISPATCH_COLUMNS}
+       FROM push_subscriptions ps
+       LEFT JOIN actors a ON a.id = ps.actor_id
+       WHERE ps.enabled = 1
+         AND (ps.project_id IS NULL OR ps.project_id = ?)
+         AND (a.id IS NULL OR a.is_active = 1)`
     )
       .bind(input.event.projectId)
       .all();
@@ -453,9 +488,12 @@ export async function dispatchPushForProjectEvent(
       return;
     }
 
-    const targets: PushSubscriptionDeliveryRow[] = [];
+    const targets: PushSubscriptionDispatchRow[] = [];
     for (const raw of res.results) {
-      const row = PushSubscriptionDeliveryRowSchema.parse(raw);
+      const row = PushSubscriptionDispatchRowSchema.parse(raw);
+      if (!canActorReceivePush(row)) {
+        continue;
+      }
       const categories = parseCategories(row.categories_json, row.id);
       if (categories[descriptor.category]) {
         targets.push(row);

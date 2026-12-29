@@ -386,7 +386,7 @@ The one-line GitHub Release installer above extracts all five `projectz` workflo
 
    Optionally set `APP_BASE_URL`, `R2_PUBLIC_HOST`, `ALERT_WEBHOOK_URL`, and `READY_TASK_WEBHOOK_URL` as Worker variables or secrets for outbound PR verification links, custom `/media/*` hosts, and event alerts.
 
-   To enable background W3C Web Push notifications for the PWA, also configure `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_SUBJECT` as Worker secrets (with optional `PUSH_ALLOWED_HOSTS` if restricting custom push-service hosts). When any required VAPID variable is unset, the Worker falls back gracefully with `webPushConfigured: false` while foreground WebSocket toast notifications continue to work.
+   To enable background W3C Web Push notifications for the PWA, also configure `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_SUBJECT` as Worker secrets (with optional `PUSH_ALLOWED_HOSTS` to add custom push-service host suffixes on top of the built-in defaults). When any required VAPID variable is unset, the Worker falls back gracefully with `webPushConfigured: false` while foreground WebSocket toast notifications continue to work.
 
 5. Build the SPA and deploy the Worker.
 

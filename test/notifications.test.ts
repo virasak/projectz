@@ -1327,4 +1327,82 @@ describe("notifications REST API, service dispatch, and DO funnel", () => {
     expect(delivered.map((d) => d.url)).toEqual([TEST_ENDPOINT, TEST_ENDPOINT]);
     expect(delivered.every((d) => d.urgency === "normal")).toBe(true);
   });
+
+  it("skips inactive actors and actors missing tasks:read during background dispatch", async () => {
+    const vapid = await generateVapidKeyPair();
+    const pushEnv = {
+      DB: env.DB,
+      VAPID_PUBLIC_KEY: vapid.publicKey,
+      VAPID_PRIVATE_KEY: vapid.privateKeyRaw,
+    };
+    const project = await seedProject({ key: "SEC" });
+    const activeRead = await seedActor({
+      displayName: "Active Reader",
+      role: "human",
+      scopes: ["tasks:read"],
+    });
+    const activeWildcard = await seedActor({
+      displayName: "Active Wildcard",
+      role: "human",
+      scopes: ["tasks:*"],
+    });
+    const activeNoRead = await seedActor({
+      displayName: "No Read",
+      role: "human",
+      scopes: ["projects:read"],
+    });
+    const inactiveActor = await seedActor({
+      displayName: "Inactive",
+      role: "human",
+      scopes: ["tasks:read"],
+    });
+    await env.DB.prepare("UPDATE actors SET is_active = 0 WHERE id = ?")
+      .bind(inactiveActor.actor.id)
+      .run();
+
+    const makeSub = async (actorId: string, suffix: string) => {
+      const keys = await generateClientSubscriptionKeys();
+      return upsertPushSubscription(env.DB, pushEnv, actorId, {
+        endpoint: `https://fcm.googleapis.com/fcm/send/${suffix}`,
+        keys: { p256dh: keys.p256dh, auth: keys.auth },
+        projectId: project.id,
+        categories: { attention: true, state_change: true, worker: false },
+      });
+    };
+
+    await makeSub(activeRead.actor.id, "active-read");
+    await makeSub(activeWildcard.actor.id, "active-wildcard");
+    await makeSub(activeNoRead.actor.id, "active-no-read");
+    await makeSub(inactiveActor.actor.id, "inactive-actor");
+    await makeSub("cf-access-no-row@example.com", "cf-no-row");
+
+    const deliveredUrls: string[] = [];
+    await dispatchPushForProjectEvent(
+      pushEnv,
+      {
+        event: {
+          kind: "work_item_transitioned",
+          projectId: project.id,
+          workItemId: "wi_sec",
+          fromStatus: "in_progress",
+          toStatus: "quarantined",
+          reason: "budget exceeded",
+          timestamp: NOW_ISO,
+        },
+        seq: 42,
+        projectKey: project.key,
+        itemKey: "SEC-1",
+      },
+      async (url) => {
+        deliveredUrls.push(String(url));
+        return new Response(null, { status: 201 });
+      }
+    );
+
+    expect(deliveredUrls.sort()).toEqual([
+      "https://fcm.googleapis.com/fcm/send/active-read",
+      "https://fcm.googleapis.com/fcm/send/active-wildcard",
+      "https://fcm.googleapis.com/fcm/send/cf-no-row",
+    ]);
+  });
 });

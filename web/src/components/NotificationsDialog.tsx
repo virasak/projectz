@@ -18,8 +18,10 @@ import {
   getCurrentPushSubscription,
   type LocalNotificationPreferences,
   type NotificationEnvironment,
+  readStoredPushSubscriptionId,
   subscribeBrowserPush,
   unsubscribeBrowserPush,
+  writeStoredPushSubscriptionId,
 } from "../lib/notifications";
 import { BANNER_TONE_CLASSES, PILL_BASE, PILL_NEUTRAL } from "./StatusBadge";
 import { Button } from "./ui/Button";
@@ -47,7 +49,7 @@ export interface NotificationsDialogProps {
   onStatusChanged?: (enabled: boolean) => void;
 }
 
-type PushScope = "all" | "project";
+type PushScope = "all" | "project" | "other";
 
 interface FeedbackBanner {
   tone: "info" | "success" | "warning" | "error";
@@ -85,7 +87,9 @@ export function NotificationsDialog(props: NotificationsDialogProps) {
   const [config, setConfig] = createSignal<NotificationConfigResponse | null>(null);
   const [subscriptions, setSubscriptions] = createSignal<PushSubscriptionView[]>([]);
   const [hasBrowserSub, setHasBrowserSub] = createSignal(false);
-  const [currentSubscriptionId, setCurrentSubscriptionId] = createSignal<string | null>(null);
+  const [currentSubscriptionId, setCurrentSubscriptionId] = createSignal<string | null>(
+    readStoredPushSubscriptionId()
+  );
   const [scope, setScope] = createSignal<PushScope>("all");
   const [loading, setLoading] = createSignal(false);
   const [loadError, setLoadError] = createSignal<string | null>(null);
@@ -124,20 +128,44 @@ export function NotificationsDialog(props: NotificationsDialogProps) {
       errors.push(getErrorMessage(configRes.reason, "Failed to load notification configuration."));
     }
 
+    const browserSubKnown = browserSubRes.status === "fulfilled";
+    const browserSubscribed = browserSubKnown && browserSubRes.value !== null;
+    if (browserSubKnown) {
+      setHasBrowserSub(browserSubscribed);
+      if (!browserSubscribed) {
+        setCurrentSubscriptionId(null);
+        writeStoredPushSubscriptionId(null);
+      }
+    }
+
     const nextSubs = subsRes.status === "fulfilled" ? subsRes.value : [];
     if (subsRes.status === "fulfilled") {
       setSubscriptions(nextSubs);
-      const trackedId = currentSubscriptionId();
-      if (trackedId && !nextSubs.some((sub) => sub.id === trackedId)) {
-        setCurrentSubscriptionId(null);
+      const candidateId = currentSubscriptionId() ?? readStoredPushSubscriptionId();
+      if (browserSubscribed || !browserSubKnown) {
+        const matchedSub = candidateId
+          ? (nextSubs.find((sub) => sub.id === candidateId) ?? null)
+          : null;
+        if (matchedSub) {
+          setCurrentSubscriptionId(matchedSub.id);
+          writeStoredPushSubscriptionId(matchedSub.id);
+          if (matchedSub.projectId === null) {
+            setScope("all");
+          } else if (matchedSub.projectId === props.selectedProject?.id) {
+            setScope("project");
+          } else {
+            setScope("other");
+          }
+        } else if (candidateId) {
+          setCurrentSubscriptionId(null);
+          writeStoredPushSubscriptionId(null);
+        }
       }
     } else {
       errors.push(getErrorMessage(subsRes.reason, "Failed to load push subscriptions."));
     }
 
-    const browserSubscribed = browserSubRes.status === "fulfilled" && browserSubRes.value !== null;
-    setHasBrowserSub(browserSubscribed);
-    notifyStatus(nextSubs, browserSubscribed);
+    notifyStatus(nextSubs, browserSubKnown ? browserSubscribed : hasBrowserSub());
 
     if (errors.length > 0) {
       setLoadError(errors.join(" "));
@@ -165,13 +193,19 @@ export function NotificationsDialog(props: NotificationsDialogProps) {
 
   const scopeOptions = createMemo(() => {
     const proj = props.selectedProject;
-    if (!proj) {
-      return [{ value: "all" as const, label: "All projects" }];
-    }
-    return [
-      { value: "all" as const, label: "All projects" },
-      { value: "project" as const, label: `Current project (${proj.key})` },
+    const activeSub = currentSubscription();
+    const otherProjectId =
+      activeSub?.projectId && activeSub.projectId !== proj?.id ? activeSub.projectId : null;
+    const options: Array<{ value: PushScope; label: string }> = [
+      { value: "all", label: "All projects" },
     ];
+    if (proj) {
+      options.push({ value: "project", label: `Current project (${proj.key})` });
+    }
+    if (otherProjectId) {
+      options.push({ value: "other", label: `Project ${otherProjectId}` });
+    }
+    return options;
   });
 
   const canManageBrowserPush = createMemo(() => {
@@ -212,6 +246,12 @@ export function NotificationsDialog(props: NotificationsDialogProps) {
 
     const activeSub = currentSubscription();
     if (!activeSub) {
+      if (hasBrowserSub()) {
+        setFeedback({
+          tone: "info",
+          text: "Saved locally for foreground toasts. Re-enable push on this device to sync background alert categories.",
+        });
+      }
       return;
     }
     setFeedback(null);
@@ -231,9 +271,18 @@ export function NotificationsDialog(props: NotificationsDialogProps) {
   };
 
   const handleScopeChange = async (nextScope: PushScope) => {
+    if (nextScope === "other") {
+      return;
+    }
     setScope(nextScope);
     const activeSub = currentSubscription();
     if (!activeSub) {
+      if (hasBrowserSub()) {
+        setFeedback({
+          tone: "info",
+          text: "Scope saved for your next subscription. Re-enable push on this device to update the active server subscription.",
+        });
+      }
       return;
     }
     const projectId = nextScope === "project" ? (props.selectedProject?.id ?? null) : null;
@@ -291,6 +340,14 @@ export function NotificationsDialog(props: NotificationsDialogProps) {
       });
 
       setCurrentSubscriptionId(created.id);
+      writeStoredPushSubscriptionId(created.id);
+      setScope(
+        created.projectId === null
+          ? "all"
+          : created.projectId === props.selectedProject?.id
+            ? "project"
+            : "other"
+      );
       setHasBrowserSub(true);
       setSubscriptions((prev) => {
         const next = [created, ...prev.filter((sub) => sub.id !== created.id)];
@@ -320,6 +377,7 @@ export function NotificationsDialog(props: NotificationsDialogProps) {
       if (activeSub) {
         await deletePushSubscription(activeSub.id);
         setCurrentSubscriptionId(null);
+        writeStoredPushSubscriptionId(null);
         setSubscriptions((prev) => {
           const next = prev.filter((sub) => sub.id !== activeSub.id);
           notifyStatus(next, false);
@@ -331,6 +389,7 @@ export function NotificationsDialog(props: NotificationsDialogProps) {
         });
       } else {
         setCurrentSubscriptionId(null);
+        writeStoredPushSubscriptionId(null);
         notifyStatus(subscriptions(), false);
         setFeedback({
           tone: "info",
@@ -401,6 +460,7 @@ export function NotificationsDialog(props: NotificationsDialogProps) {
       await deletePushSubscription(sub.id);
       if (currentSubscriptionId() === sub.id) {
         setCurrentSubscriptionId(null);
+        writeStoredPushSubscriptionId(null);
       }
       setSubscriptions((prev) => {
         const next = prev.filter((item) => item.id !== sub.id);
@@ -631,7 +691,7 @@ export function NotificationsDialog(props: NotificationsDialogProps) {
             </span>
           </div>
 
-          <Show when={props.selectedProject}>
+          <Show when={props.selectedProject || scope() === "other"}>
             <div class="flex flex-col gap-1.5">
               <span class="text-xs font-medium text-text-secondary">Project scope</span>
               <SegmentedControl<PushScope>
@@ -682,7 +742,21 @@ export function NotificationsDialog(props: NotificationsDialogProps) {
                 </span>
               </Button>
             </Show>
+          </div>
+        </section>
+      </Show>
 
+      <section class="flex flex-col gap-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <h2 class="m-0 text-xs font-semibold uppercase tracking-wide text-text-secondary">
+              Active devices
+            </h2>
+            <span class="text-xs tabular-nums text-text-muted">
+              {subscriptions().length} registered
+            </span>
+          </div>
+          <Show when={config()?.webPushConfigured}>
             <Button
               type="button"
               variant="default"
@@ -695,18 +769,7 @@ export function NotificationsDialog(props: NotificationsDialogProps) {
               <Bell class="size-3.5 shrink-0" aria-hidden="true" />
               <span>{busyAction() === "test" ? "Sending…" : "Send Test Notification"}</span>
             </Button>
-          </div>
-        </section>
-      </Show>
-
-      <section class="flex flex-col gap-2.5">
-        <div class="flex items-center justify-between gap-2">
-          <h2 class="m-0 text-xs font-semibold uppercase tracking-wide text-text-secondary">
-            Active devices
-          </h2>
-          <span class="text-xs tabular-nums text-text-muted">
-            {subscriptions().length} registered
-          </span>
+          </Show>
         </div>
 
         <Show
