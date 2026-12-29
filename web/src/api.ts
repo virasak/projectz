@@ -455,6 +455,7 @@ export const WorkItemDetailSchema = z.object({
   approvalGates: z.array(ApprovalGateRecordSchema),
   allowedActions: z.array(WorkItemActionSchema).default([]),
   events: z.array(ProjectEventRecordSchema).optional().default([]),
+  trajectoryEvents: z.array(ProjectEventRecordSchema).optional(),
   roleMessages: z.array(RoleMessageRecordSchema).optional().default([]),
   artifactUris: z.array(
     z.object({

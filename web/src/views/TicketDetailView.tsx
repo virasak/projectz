@@ -35,6 +35,7 @@ import {
   type TicketEditorState,
   type TicketMetadataDraftState,
 } from "../components/ticket/helpers";
+import { StateTrajectory } from "../components/ticket/StateTrajectory";
 import { TicketExternalWaitSection } from "../components/ticket/TicketExternalWaitSection";
 import { TicketHistoryAndGates } from "../components/ticket/TicketHistoryAndGates";
 import { TicketPullRequestsAndReviews } from "../components/ticket/TicketPullRequestsAndReviews";
@@ -707,6 +708,17 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                     findingsByVerdictId={d().findingsByVerdictId}
                     ungroupedFindings={d().ungroupedFindings}
                     media={d().detail.media}
+                  />
+
+                  <StateTrajectory
+                    workItem={item()}
+                    events={d().detail.trajectoryEvents ?? d().detail.events}
+                    checkpoints={d().detail.checkpoints}
+                    reviewVerdicts={d().detail.reviewVerdicts}
+                    reviewFindings={d().detail.reviewFindings}
+                    approvalGates={d().detail.approvalGates}
+                    pullRequests={d().detail.pullRequests}
+                    nowMs={nowMs()}
                   />
 
                   <TicketHistoryAndGates
