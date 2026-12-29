@@ -30,7 +30,6 @@ import {
   ActiveReviewLeaseKeyRowSchema,
   type D1OutboxStatement,
   type DoWorkItemRow,
-  ExpiredReviewLeaseRowSchema,
   type RecordReviewFindingInput,
   ReviewLeaseRowSchema,
   ReviewVerdictCheckRowSchema,
@@ -154,7 +153,15 @@ export function assertReviewLeaseSync(
     nowMs: number;
     consume?: boolean;
   }
-): { consumed: boolean } {
+): {
+  consumed: boolean;
+  deletedLease: {
+    workItemId: string;
+    focus: string;
+    reviewedSha: string;
+    leaseId: string;
+  } | null;
+} {
   if (params.reviewLeaseId !== undefined) {
     const rows = sql
       .exec(
@@ -198,32 +205,49 @@ export function assertReviewLeaseSync(
         params.reviewLeaseId,
         params.workItemId
       );
-      return { consumed: true };
+      return {
+        consumed: true,
+        deletedLease: {
+          workItemId: lease.work_item_id,
+          focus: lease.focus,
+          reviewedSha: lease.reviewed_sha,
+          leaseId: lease.lease_id,
+        },
+      };
     }
-    return { consumed: false };
+    return { consumed: false, deletedLease: null };
   }
 
   if (params.actorRole === "human") {
     if (params.consume && params.focus !== undefined && params.reviewedSha !== undefined) {
       const existing = sql
         .exec(
-          "SELECT lease_id FROM review_leases WHERE work_item_id = ? AND focus = ? AND reviewed_sha = ? LIMIT 1",
+          "SELECT * FROM review_leases WHERE work_item_id = ? AND focus = ? AND reviewed_sha = ? LIMIT 1",
           params.workItemId,
           params.focus,
           params.reviewedSha
         )
         .toArray();
-      if (existing.length > 0) {
+      if (existing[0]) {
+        const lease = ReviewLeaseRowSchema.parse(existing[0]);
         sql.exec(
           "DELETE FROM review_leases WHERE work_item_id = ? AND focus = ? AND reviewed_sha = ?",
           params.workItemId,
           params.focus,
           params.reviewedSha
         );
-        return { consumed: true };
+        return {
+          consumed: true,
+          deletedLease: {
+            workItemId: lease.work_item_id,
+            focus: lease.focus,
+            reviewedSha: lease.reviewed_sha,
+            leaseId: lease.lease_id,
+          },
+        };
       }
     }
-    return { consumed: false };
+    return { consumed: false, deletedLease: null };
   }
 
   throw new DomainError(
@@ -288,7 +312,7 @@ export async function claimReview(
 
   await assertReviewVerdictEligible(deps, input.workItemId, focus, reviewedSha);
 
-  const leaseId = deps.ctx.storage.transactionSync(() => {
+  const txResult = deps.ctx.storage.transactionSync(() => {
     const row = deps.getWorkItemRowSync(input.workItemId);
     if (deps.isDispatchPausedSync(row.project_id)) {
       throw new DomainError(
@@ -296,48 +320,26 @@ export async function claimReview(
         "Worker dispatch is paused for this project. Resume workers to claim new review tasks."
       );
     }
-    if (row.status !== "in_review") {
-      throw new DomainError(
-        "INVALID_TRANSITION",
-        `Cannot claim review when work item is '${row.status}'`
-      );
-    }
-    if (
-      effectiveRole !== "human" &&
-      (row.last_builder_actor_id === input.actorId || row.active_lease_actor_id === input.actorId)
-    ) {
-      throw new DomainError(
-        "ACTOR_SEPARATION_VIOLATION",
-        `Actor '${input.actorId}' cannot review its own work item`
-      );
-    }
-
-    const existingRows = deps.ctx.storage.sql
-      .exec(
-        "SELECT * FROM review_leases WHERE work_item_id = ? AND focus = ? AND reviewed_sha = ? LIMIT 1",
-        input.workItemId,
-        focus,
-        reviewedSha
-      )
-      .toArray();
-    const existingRaw = existingRows[0];
-    if (existingRaw) {
-      const existing = ReviewLeaseRowSchema.parse(existingRaw);
-      if (existing.expires_at_ms > nowMs) {
-        throw new DomainError(
-          "CONFLICT",
-          `Review lease already active for ${row.item_key} (${focus}) at ${reviewedSha}`
-        );
-      }
-      deps.ctx.storage.sql.exec(
-        "DELETE FROM review_leases WHERE work_item_id = ? AND focus = ? AND reviewed_sha = ?",
-        input.workItemId,
-        focus,
-        reviewedSha
-      );
-    }
-
+    const priorSnapshotJson = row.snapshot_json ?? null;
+    const { actor } = deps.hydrateActorFromRow(row);
     const nextLeaseId = generateUlid(nowMs);
+    deps.sendEventOrThrow(actor, {
+      type: "CLAIM_REVIEW",
+      leaseId: nextLeaseId,
+      focus,
+      reviewedSha,
+      actorId: input.actorId,
+      actorRole: effectiveRole,
+      expiresMs,
+      nowMs,
+    });
+    deps.persistActorRowSync(input.workItemId, actor, nowIso);
+    deps.ctx.storage.sql.exec(
+      "DELETE FROM review_leases WHERE work_item_id = ? AND focus = ? AND reviewed_sha = ?",
+      input.workItemId,
+      focus,
+      reviewedSha
+    );
     deps.ctx.storage.sql.exec(
       `INSERT INTO review_leases (
         work_item_id, focus, reviewed_sha, lease_id, project_id, actor_id,
@@ -353,24 +355,81 @@ export async function claimReview(
       nowIso,
       nowIso
     );
-    return nextLeaseId;
+    return {
+      leaseId: nextLeaseId,
+      projectId: row.project_id,
+      itemKey: row.item_key,
+      lane: row.lane ?? null,
+      priorSnapshotJson,
+    };
   });
 
   try {
     await assertReviewVerdictEligible(deps, input.workItemId, focus, reviewedSha);
   } catch (error) {
-    deps.ctx.storage.sql.exec(
-      "DELETE FROM review_leases WHERE lease_id = ? AND work_item_id = ?",
-      leaseId,
-      input.workItemId
-    );
+    deps.ctx.storage.transactionSync(() => {
+      deps.ctx.storage.sql.exec(
+        "DELETE FROM review_leases WHERE lease_id = ? AND work_item_id = ?",
+        txResult.leaseId,
+        input.workItemId
+      );
+      deps.ctx.storage.sql.exec(
+        "UPDATE work_item_state SET snapshot_json = ? WHERE work_item_id = ?",
+        txResult.priorSnapshotJson,
+        input.workItemId
+      );
+    });
     throw error;
   }
 
+  await deps.syncD1Statements(
+    [
+      {
+        sql: "DELETE FROM review_leases WHERE work_item_id = ? AND focus = ? AND reviewed_sha = ?",
+        params: [input.workItemId, focus, reviewedSha],
+      },
+      {
+        sql: `INSERT INTO review_leases (
+          work_item_id, focus, reviewed_sha, lease_id, project_id, actor_id,
+          expires_at_ms, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [
+          input.workItemId,
+          focus,
+          reviewedSha,
+          txResult.leaseId,
+          txResult.projectId,
+          input.actorId,
+          expiresMs,
+          nowIso,
+          nowIso,
+        ],
+      },
+    ],
+    { workItemId: input.workItemId }
+  );
+
   await deps.rescheduleAlarm();
 
+  await deps.emitProjectEvent(
+    {
+      kind: "review_lease_claimed",
+      projectId: txResult.projectId,
+      workItemId: input.workItemId,
+      leaseId: txResult.leaseId,
+      focus,
+      reviewedSha,
+      actorId: input.actorId,
+      expiresAt,
+      itemKey: txResult.itemKey,
+      lane: txResult.lane,
+      timestamp: nowIso,
+    },
+    { lane: txResult.lane, itemKey: txResult.itemKey, source: "reviewer" }
+  );
+
   return {
-    leaseId,
+    leaseId: txResult.leaseId,
     workItemId: input.workItemId,
     focus,
     reviewedSha,
@@ -395,32 +454,25 @@ export async function renewReview(
   const expiresMs = nowMs + ttlSeconds * 1000;
   const expiresAt = new Date(expiresMs).toISOString();
 
-  deps.ctx.storage.transactionSync(() => {
+  const txResult = deps.ctx.storage.transactionSync(() => {
     const row = deps.getWorkItemRowSync(input.workItemId);
-    if (row.status !== "in_review") {
-      throw new DomainError(
-        "INVALID_TRANSITION",
-        `Cannot renew review lease when work item is '${row.status}'`
-      );
-    }
-    const rows = deps.ctx.storage.sql
+    const { actor } = deps.hydrateActorFromRow(row);
+    deps.sendEventOrThrow(actor, {
+      type: "RENEW_REVIEW",
+      leaseId: input.leaseId,
+      actorId: input.actorId,
+      expiresMs,
+      nowMs,
+    });
+    deps.persistActorRowSync(input.workItemId, actor, nowIso);
+    const leaseRow = deps.ctx.storage.sql
       .exec(
         "SELECT * FROM review_leases WHERE lease_id = ? AND work_item_id = ? LIMIT 1",
         input.leaseId,
         input.workItemId
       )
-      .toArray();
-    const first = rows[0];
-    if (!first) {
-      throw new DomainError("CONFLICT", "Review lease not found or expired");
-    }
-    const lease = ReviewLeaseRowSchema.parse(first);
-    if (lease.expires_at_ms <= nowMs) {
-      throw new DomainError("CONFLICT", "Review lease not found or expired");
-    }
-    if (lease.actor_id !== input.actorId) {
-      throw new DomainError("FORBIDDEN", "Review lease is held by a different actor");
-    }
+      .one();
+    const lease = ReviewLeaseRowSchema.parse(leaseRow);
     deps.ctx.storage.sql.exec(
       `UPDATE review_leases
        SET expires_at_ms = ?,
@@ -431,9 +483,46 @@ export async function renewReview(
       input.leaseId,
       input.workItemId
     );
+    return {
+      projectId: row.project_id,
+      itemKey: row.item_key,
+      lane: row.lane ?? null,
+      focus: lease.focus,
+      reviewedSha: lease.reviewed_sha,
+    };
   });
 
+  await deps.syncD1Statements(
+    [
+      {
+        sql: `UPDATE review_leases
+         SET expires_at_ms = ?,
+             updated_at = ?
+         WHERE lease_id = ? AND work_item_id = ?`,
+        params: [expiresMs, nowIso, input.leaseId, input.workItemId],
+      },
+    ],
+    { workItemId: input.workItemId }
+  );
+
   await deps.rescheduleAlarm();
+
+  await deps.emitProjectEvent(
+    {
+      kind: "review_lease_renewed",
+      projectId: txResult.projectId,
+      workItemId: input.workItemId,
+      leaseId: input.leaseId,
+      focus: txResult.focus,
+      reviewedSha: txResult.reviewedSha,
+      actorId: input.actorId,
+      expiresAt,
+      itemKey: txResult.itemKey,
+      lane: txResult.lane,
+      timestamp: nowIso,
+    },
+    { lane: txResult.lane, itemKey: txResult.itemKey, source: "reviewer" }
+  );
 
   return {
     leaseId: input.leaseId,
@@ -452,6 +541,8 @@ export async function releaseReview(
   }
 ): Promise<ReleaseReviewResponse> {
   const effectiveRole = await deps.resolveActorRole(input.actorId, input.actorRole);
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
 
   const txResult = deps.ctx.storage.transactionSync(() => {
     const rows = deps.ctx.storage.sql
@@ -466,7 +557,30 @@ export async function releaseReview(
       return { released: false as const, projectId: null };
     }
     const lease = ReviewLeaseRowSchema.parse(first);
-    if (effectiveRole !== "human" && lease.actor_id !== input.actorId) {
+    const workItemRows = deps.ctx.storage.sql
+      .exec("SELECT * FROM work_item_state WHERE work_item_id = ? LIMIT 1", input.workItemId)
+      .toArray();
+    const workItemRaw = workItemRows[0];
+    let itemKey: string | null = null;
+    let lane: string | null = null;
+    if (workItemRaw) {
+      const row = deps.getWorkItemRowSync(input.workItemId);
+      itemKey = row.item_key;
+      lane = row.lane ?? null;
+      if (row.status === "in_review") {
+        const { actor } = deps.hydrateActorFromRow(row);
+        deps.sendEventOrThrow(actor, {
+          type: "RELEASE_REVIEW",
+          leaseId: input.leaseId,
+          actorId: input.actorId,
+          actorRole: effectiveRole,
+          nowMs,
+        });
+        deps.persistActorRowSync(input.workItemId, actor, nowIso);
+      } else if (effectiveRole !== "human" && lease.actor_id !== input.actorId) {
+        throw new DomainError("FORBIDDEN", "Review lease is held by a different actor");
+      }
+    } else if (effectiveRole !== "human" && lease.actor_id !== input.actorId) {
       throw new DomainError("FORBIDDEN", "Review lease is held by a different actor");
     }
     deps.ctx.storage.sql.exec(
@@ -474,11 +588,44 @@ export async function releaseReview(
       input.leaseId,
       input.workItemId
     );
-    return { released: true as const, projectId: lease.project_id };
+    return {
+      released: true as const,
+      projectId: lease.project_id,
+      focus: lease.focus,
+      reviewedSha: lease.reviewed_sha,
+      actorId: lease.actor_id,
+      itemKey,
+      lane,
+    };
   });
 
   if (txResult.released && txResult.projectId) {
+    await deps.syncD1Statements(
+      [
+        {
+          sql: "DELETE FROM review_leases WHERE lease_id = ? AND work_item_id = ?",
+          params: [input.leaseId, input.workItemId],
+        },
+      ],
+      { workItemId: input.workItemId }
+    );
     await deps.rescheduleAlarm();
+    await deps.emitProjectEvent(
+      {
+        kind: "review_lease_released",
+        projectId: txResult.projectId,
+        workItemId: input.workItemId,
+        leaseId: input.leaseId,
+        focus: txResult.focus,
+        reviewedSha: txResult.reviewedSha,
+        actorId: txResult.actorId,
+        reason: input.reason ?? null,
+        itemKey: txResult.itemKey,
+        lane: txResult.lane,
+        timestamp: nowIso,
+      },
+      { lane: txResult.lane, itemKey: txResult.itemKey, source: "reviewer" }
+    );
     await deps.notifyReviewersReady(
       txResult.projectId,
       [input.workItemId],
@@ -517,8 +664,16 @@ export async function submitReviewVerdict(
       verdict: input.verdict,
       isAdvisory,
       reviewedSha: input.reviewedSha,
+      consumedReviewLeaseId: input.reviewLeaseId,
+      focus,
+      nowMs,
     });
-    let deletedReviewLease = false;
+    let deletedReviewLease: {
+      workItemId: string;
+      focus: string;
+      reviewedSha: string;
+      leaseId: string;
+    } | null = null;
     if (row.status === "in_review" || input.reviewLeaseId !== undefined) {
       const leaseResult = assertReviewLeaseSync(deps.ctx.storage.sql, {
         workItemId: input.workItemId,
@@ -530,11 +685,17 @@ export async function submitReviewVerdict(
         nowMs,
         consume: true,
       });
-      deletedReviewLease = leaseResult.consumed;
+      deletedReviewLease = leaseResult.deletedLease;
+    }
+    const nextStatus = getWorkItemStatus(nextSnap);
+    const exitedInReview = row.status === "in_review" && nextStatus !== "in_review";
+    if (exitedInReview) {
+      deps.ctx.storage.sql.exec(
+        "DELETE FROM review_leases WHERE work_item_id = ?",
+        input.workItemId
+      );
     }
     deps.persistActorRowSync(input.workItemId, actor, nowIso);
-
-    const nextStatus = getWorkItemStatus(nextSnap);
     const supersedeEvent = emitted.find(
       (e): e is Extract<WorkItemEmittedEvent, { type: "SUPERSEDE_PENDING_GATES" }> =>
         e.type === "SUPERSEDE_PENDING_GATES"
@@ -561,6 +722,7 @@ export async function submitReviewVerdict(
       supersedeReason: supersedeEvent?.reason ?? null,
       quarantineReason: quarantinedEvent?.reason ?? null,
       deletedReviewLease,
+      exitedInReview,
     };
   });
 
@@ -631,6 +793,23 @@ export async function submitReviewVerdict(
     });
   }
 
+  if (txResult.exitedInReview) {
+    statements.push({
+      sql: "DELETE FROM review_leases WHERE work_item_id = ?",
+      params: [input.workItemId],
+    });
+  } else if (txResult.deletedReviewLease) {
+    statements.push({
+      sql: "DELETE FROM review_leases WHERE work_item_id = ? AND focus = ? AND reviewed_sha = ? AND lease_id = ?",
+      params: [
+        txResult.deletedReviewLease.workItemId,
+        txResult.deletedReviewLease.focus,
+        txResult.deletedReviewLease.reviewedSha,
+        txResult.deletedReviewLease.leaseId,
+      ],
+    });
+  }
+
   if (txResult.supersedeReason) {
     statements.push(
       deps.supersedePendingGatesOutboxStatement(
@@ -644,7 +823,7 @@ export async function submitReviewVerdict(
 
   await deps.syncD1Statements(statements, { workItemId: input.workItemId });
 
-  if (txResult.deletedReviewLease) {
+  if (txResult.deletedReviewLease || txResult.exitedInReview) {
     await deps.rescheduleAlarm();
   }
 
@@ -746,6 +925,13 @@ export async function recordReviewFinding(
     deps.persistActorRowSync(input.workItemId, actor, nowIso);
 
     const nextStatus = getWorkItemStatus(nextSnap);
+    const exitedInReview = row.status === "in_review" && nextStatus !== "in_review";
+    if (exitedInReview) {
+      deps.ctx.storage.sql.exec(
+        "DELETE FROM review_leases WHERE work_item_id = ?",
+        input.workItemId
+      );
+    }
     const supersedeEvent = emitted.find(
       (e): e is Extract<WorkItemEmittedEvent, { type: "SUPERSEDE_PENDING_GATES" }> =>
         e.type === "SUPERSEDE_PENDING_GATES"
@@ -770,6 +956,7 @@ export async function recordReviewFinding(
       nextFixRounds: nextSnap.context.fixRoundsUsed,
       supersedeReason: supersedeEvent?.reason ?? null,
       quarantineReason: quarantinedEvent?.reason ?? null,
+      exitedInReview,
     };
   });
 
@@ -801,6 +988,13 @@ export async function recordReviewFinding(
     },
   ];
 
+  if (txResult.exitedInReview) {
+    statements.push({
+      sql: "DELETE FROM review_leases WHERE work_item_id = ?",
+      params: [input.workItemId],
+    });
+  }
+
   if (txResult.supersedeReason) {
     statements.push(
       deps.supersedePendingGatesOutboxStatement(
@@ -813,6 +1007,10 @@ export async function recordReviewFinding(
   }
 
   await deps.syncD1Statements(statements, { workItemId: input.workItemId });
+
+  if (txResult.exitedInReview) {
+    await deps.rescheduleAlarm();
+  }
 
   await deps.emitProjectEvent(
     {
@@ -865,22 +1063,85 @@ export async function recordReviewFinding(
 }
 
 export async function expireReviewLeases(deps: ReviewDeps, nowMs: number): Promise<void> {
+  const nowIso = new Date(nowMs).toISOString();
   const expiredReviewLeases = deps.ctx.storage.transactionSync(() => {
     const rows = deps.ctx.storage.sql
-      .exec("SELECT work_item_id, project_id FROM review_leases WHERE expires_at_ms <= ?", nowMs)
+      .exec("SELECT * FROM review_leases WHERE expires_at_ms <= ?", nowMs)
       .toArray();
-    if (rows.length > 0) {
-      deps.ctx.storage.sql.exec("DELETE FROM review_leases WHERE expires_at_ms <= ?", nowMs);
+    if (rows.length === 0) {
+      return [];
     }
-    return rows.map((raw) => ExpiredReviewLeaseRowSchema.parse(raw));
+    const parsedLeases = rows.map((raw) => ReviewLeaseRowSchema.parse(raw));
+    const affectedItemIds = Array.from(new Set(parsedLeases.map((lease) => lease.work_item_id)));
+    const metaByItemId = new Map<string, { itemKey: string | null; lane: string | null }>();
+
+    for (const workItemId of affectedItemIds) {
+      const itemRows = deps.ctx.storage.sql
+        .exec("SELECT * FROM work_item_state WHERE work_item_id = ? LIMIT 1", workItemId)
+        .toArray();
+      if (!itemRows[0]) {
+        continue;
+      }
+      const row = deps.getWorkItemRowSync(workItemId);
+      metaByItemId.set(workItemId, { itemKey: row.item_key, lane: row.lane ?? null });
+      if (row.status === "in_review") {
+        const { actor } = deps.hydrateActorFromRow(row);
+        const expireEvent: WorkItemMachineEvent = { type: "REVIEW_LEASE_EXPIRED", nowMs };
+        if (actor.getSnapshot().can(expireEvent)) {
+          deps.sendEventOrThrow(actor, expireEvent);
+          deps.persistActorRowSync(workItemId, actor, nowIso);
+        }
+      }
+    }
+
+    for (const lease of parsedLeases) {
+      deps.ctx.storage.sql.exec(
+        "DELETE FROM review_leases WHERE work_item_id = ? AND focus = ? AND reviewed_sha = ? AND lease_id = ?",
+        lease.work_item_id,
+        lease.focus,
+        lease.reviewed_sha,
+        lease.lease_id
+      );
+    }
+
+    return parsedLeases.map((lease) => {
+      const meta = metaByItemId.get(lease.work_item_id);
+      return {
+        ...lease,
+        itemKey: meta?.itemKey ?? null,
+        lane: meta?.lane ?? null,
+      };
+    });
   });
 
   if (expiredReviewLeases.length > 0) {
+    const deleteStatements: D1OutboxStatement[] = expiredReviewLeases.map((lease) => ({
+      sql: "DELETE FROM review_leases WHERE work_item_id = ? AND focus = ? AND reviewed_sha = ? AND lease_id = ?",
+      params: [lease.work_item_id, lease.focus, lease.reviewed_sha, lease.lease_id],
+    }));
+    await deps.syncD1Statements(deleteStatements);
+
     const reviewByProject = new Map<string, Set<string>>();
-    for (const row of expiredReviewLeases) {
-      const set = reviewByProject.get(row.project_id) ?? new Set<string>();
-      set.add(row.work_item_id);
-      reviewByProject.set(row.project_id, set);
+    for (const lease of expiredReviewLeases) {
+      const set = reviewByProject.get(lease.project_id) ?? new Set<string>();
+      set.add(lease.work_item_id);
+      reviewByProject.set(lease.project_id, set);
+
+      await deps.emitProjectEvent(
+        {
+          kind: "review_lease_expired",
+          projectId: lease.project_id,
+          workItemId: lease.work_item_id,
+          leaseId: lease.lease_id,
+          focus: lease.focus,
+          reviewedSha: lease.reviewed_sha,
+          actorId: lease.actor_id,
+          itemKey: lease.itemKey,
+          lane: lease.lane,
+          timestamp: nowIso,
+        },
+        { lane: lease.lane, itemKey: lease.itemKey, source: "reviewer" }
+      );
     }
     for (const [projectId, workItemIdSet] of reviewByProject.entries()) {
       await deps.notifyReviewersReady(projectId, Array.from(workItemIdSet), "review_lease_expired");

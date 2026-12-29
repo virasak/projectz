@@ -2,6 +2,7 @@ import {
   createSnapshotFromWorkItem,
   getWorkItemCapabilities,
   isSpecComplete,
+  toActiveReviewLeaseContext,
 } from "../../../src/domain/state-machine";
 import type { WorkItemRecord, WorkItemStatus } from "../api";
 
@@ -73,6 +74,8 @@ export function getCardAllowedTargets(
     activeLeaseActorId: item.activeLeaseActorId,
     activeFencingToken: item.activeFencingToken,
     leaseExpiresAt: item.leaseExpiresAt,
+    activeReviewLeases: toActiveReviewLeaseContext(item.reviewLeases),
+    nowMs,
     externalWait: item.externalWait,
     trustBoundaryGlobs: [...trustBoundaryGlobs],
   });

@@ -1,6 +1,6 @@
 import { createMemo, Show } from "solid-js";
 import { WORK_ITEM_STATUS_META } from "../../../src/domain/state-machine";
-import type { ActorRole, WorkItemStatus } from "../api";
+import type { ActiveReviewLease, ActorRole, WorkItemStatus } from "../api";
 import { cx } from "./ui/classes";
 import { Clock } from "./ui/icons";
 import { Meter, type MeterLevel } from "./ui/Meter";
@@ -159,22 +159,83 @@ export function LeaseCountdown(props: {
   actorId: string | null;
   expiresAt: string | null;
   nowMs: number;
+  status?: WorkItemStatus;
+  roleLabel?: string;
+  metaLabel?: string;
+  tone?: "active" | "review" | "neutral";
 }) {
   const countdown = createMemo(() =>
     props.actorId && props.expiresAt ? formatCountdown(props.expiresAt, props.nowMs) : null
   );
 
+  const statusMeta = () => (props.status ? WORK_ITEM_STATUS_META[props.status] : undefined);
+
+  const resolvedTone = () => {
+    if (props.tone) {
+      return props.tone;
+    }
+    const metaTone = statusMeta()?.tone;
+    if (metaTone === "review") {
+      return "review";
+    }
+    if (metaTone === "neutral") {
+      return "neutral";
+    }
+    return "active";
+  };
+
+  const resolvedRoleLabel = () => {
+    if (props.roleLabel !== undefined) {
+      return props.roleLabel;
+    }
+    const meta = statusMeta();
+    return meta?.tone === "neutral" ? meta.label.toLowerCase() : undefined;
+  };
+
+  const activePillClass = () => {
+    switch (resolvedTone()) {
+      case "review":
+        return "bg-status-review-bg text-status-review-fg";
+      case "neutral":
+        return "bg-status-muted-bg text-status-muted-fg";
+      default:
+        return "bg-status-active-bg text-status-active-fg";
+    }
+  };
+
   return (
     <Show when={countdown()}>
       {(cd) => (
         <div class="flex flex-wrap items-center justify-between gap-1.5 text-xs">
-          <span class={cx(PILL_NEUTRAL, "font-mono")}>{props.actorId}</span>
+          <div class="flex min-w-0 flex-wrap items-center gap-1">
+            <span class={cx(PILL_NEUTRAL, "font-mono")}>{props.actorId}</span>
+            <Show when={resolvedRoleLabel()}>
+              {(role) => (
+                <span
+                  class={cx(
+                    PILL_BASE,
+                    "rounded-md px-1.5 py-0.5 text-[11px]",
+                    resolvedTone() === "review"
+                      ? "bg-status-review-bg text-status-review-fg"
+                      : "bg-status-muted-bg text-status-muted-fg"
+                  )}
+                >
+                  {role()}
+                </span>
+              )}
+            </Show>
+            <Show when={props.metaLabel}>
+              {(meta) => (
+                <span class={cx(PILL_NEUTRAL, "font-mono text-[11px]")}>{meta()}</span>
+              )}
+            </Show>
+          </div>
           <span
             class={cx(
               "inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums",
               cd().expired
                 ? "bg-status-quarantine-bg text-status-quarantine-fg"
-                : "bg-status-active-bg text-status-active-fg"
+                : activePillClass()
             )}
             data-expired={String(cd().expired)}
           >
@@ -184,6 +245,19 @@ export function LeaseCountdown(props: {
         </div>
       )}
     </Show>
+  );
+}
+
+export function ReviewLeaseBadge(props: { lease: ActiveReviewLease; nowMs: number }) {
+  return (
+    <LeaseCountdown
+      actorId={props.lease.actorId}
+      expiresAt={props.lease.expiresAt}
+      nowMs={props.nowMs}
+      roleLabel={props.lease.focus}
+      metaLabel={props.lease.reviewedSha.slice(0, 7)}
+      tone="review"
+    />
   );
 }
 

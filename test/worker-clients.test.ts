@@ -2728,7 +2728,7 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
       ).status
     ).toBe(409);
 
-    // request_human_approval consumes only caller's lease, leaving another focus's lease intact
+    // request_human_approval exits in_review and clears all active review leases
     const item3 = await submitItem("Lease checks 3");
     const r3CodeLease = await parseJsonResponse(
       await postJson(`/api/v1/work-items/${item3.id}/claim-review`, reviewerA.token, {
@@ -2753,20 +2753,15 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
         })
       ).status
     ).toBe(201);
-    await assertReviewLeaseCount(stub, item3.id, 1);
-    await runInDurableObject(stub, async (_instance, state) => {
-      const remaining = state.storage.sql
-        .exec("SELECT lease_id FROM review_leases WHERE work_item_id = ?", item3.id)
-        .toArray();
-      expect(remaining).toEqual([{ lease_id: r3SecLease.leaseId }]);
-    });
-    expect(
-      (
-        await postJson(`/api/v1/work-items/${item3.id}/renew-review`, reviewerA.token, {
-          leaseId: r3CodeLease.leaseId,
-        })
-      ).status
-    ).toBe(409);
+    await assertReviewLeaseCount(stub, item3.id, 0);
+    const staleCodeRenewRes = await postJson(
+      `/api/v1/work-items/${item3.id}/renew-review`,
+      reviewerA.token,
+      {
+        leaseId: r3CodeLease.leaseId,
+      }
+    );
+    expect(staleCodeRenewRes.status).toBe(409);
     const staleSecRenewRes = await postJson(
       `/api/v1/work-items/${item3.id}/renew-review`,
       reviewerB.token,
@@ -3468,6 +3463,40 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
         .bind(pastIso, itemToExpire.id)
         .run();
 
+      await runInDurableObject(stub, async (instance) => {
+        const doCtx = (instance as unknown as { ctx: DurableObjectState }).ctx;
+        doCtx.storage.sql.exec(
+          "UPDATE work_item_state SET lease_expires_at = ? WHERE work_item_id = ?",
+          pastMs,
+          itemToExpire.id
+        );
+      });
+
+      // Another PM actor can take over an expired specifying lease
+      const takeoverRes = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${itemToExpire.id}`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${otherPmActor.token}`,
+          },
+          body: JSON.stringify({
+            status: "specifying",
+            leaseTtlSeconds: 60,
+          }),
+        }
+      );
+      expect(takeoverRes.status).toBe(200);
+      const takenOver = (
+        await parseJsonResponse(takeoverRes, z.object({ workItem: WorkItemRecordSchema }))
+      ).workItem;
+      expect(takenOver.activeLeaseActorId).toBe(otherPmActor.actor.id);
+
+      // Re-expire so DO alarm test below runs cleanly
+      await env.DB.prepare("UPDATE work_items SET lease_expires_at = ? WHERE id = ?")
+        .bind(pastIso, itemToExpire.id)
+        .run();
       await runInDurableObject(stub, async (instance) => {
         const doCtx = (instance as unknown as { ctx: DurableObjectState }).ctx;
         doCtx.storage.sql.exec(

@@ -25,6 +25,7 @@ import {
   RepoIdentifierPartSchema,
   ReviewFindingRowSchema,
   ReviewGateVerdictSchema,
+  ReviewLeaseRowSchema,
   ReviewVerdictRowSchema,
   StringArraySchema,
   type UsageSummary,
@@ -41,8 +42,10 @@ import {
   createSnapshotFromWorkItem,
   getWorkItemCapabilities,
   isSpecComplete,
+  toActiveReviewLeaseContext,
 } from "../domain/state-machine";
 import type {
+  ActiveReviewLease,
   ActorRecord,
   ActorRole,
   ActorScope,
@@ -203,6 +206,7 @@ function mapWorkItemRowFields(
     activeLeaseActorId: row.active_lease_actor_id,
     activeFencingToken: row.active_fencing_token,
     leaseExpiresAt: row.lease_expires_at,
+    reviewLeases: [],
     createdBy: row.created_by,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -1948,6 +1952,83 @@ export async function getLatestVerdictsByProject(
   return result;
 }
 
+function mapReviewLeaseRow(rawRow: unknown): ActiveReviewLease {
+  const row = ReviewLeaseRowSchema.parse(rawRow);
+  return {
+    leaseId: row.lease_id,
+    workItemId: row.work_item_id,
+    focus: row.focus,
+    reviewedSha: row.reviewed_sha,
+    actorId: row.actor_id,
+    expiresAt: new Date(row.expires_at_ms).toISOString(),
+  };
+}
+
+function attachReviewLeasesFromList(
+  items: WorkItemRecord[],
+  leases: readonly ActiveReviewLease[]
+): WorkItemRecord[] {
+  if (items.length === 0) {
+    return items;
+  }
+  const byWorkItemId = new Map<string, ActiveReviewLease[]>();
+  for (const lease of leases) {
+    let list = byWorkItemId.get(lease.workItemId);
+    if (!list) {
+      list = [];
+      byWorkItemId.set(lease.workItemId, list);
+    }
+    list.push(lease);
+  }
+  return items.map((item) => ({
+    ...item,
+    reviewLeases: byWorkItemId.get(item.id) ?? [],
+  }));
+}
+
+export async function listActiveReviewLeasesForProject(
+  db: D1Database,
+  projectId: string,
+  nowMs = Date.now()
+): Promise<ActiveReviewLease[]> {
+  const res = await db
+    .prepare(
+      `SELECT * FROM review_leases
+       WHERE project_id = ? AND expires_at_ms > ?
+       ORDER BY focus ASC, expires_at_ms ASC`
+    )
+    .bind(projectId, nowMs)
+    .all();
+  return res.results.map((raw) => mapReviewLeaseRow(raw));
+}
+
+export async function attachActiveReviewLeases(
+  db: D1Database,
+  items: WorkItemRecord[],
+  nowMs = Date.now()
+): Promise<WorkItemRecord[]> {
+  if (items.length === 0) {
+    return items;
+  }
+  const uniqueIds = Array.from(new Set(items.map((item) => item.id)));
+  const chunks = chunkIds(uniqueIds);
+  const chunkResults = await Promise.all(
+    chunks.map(async (chunk) => {
+      const placeholders = chunk.map(() => "?").join(", ");
+      const res = await db
+        .prepare(
+          `SELECT * FROM review_leases
+           WHERE work_item_id IN (${placeholders}) AND expires_at_ms > ?
+           ORDER BY focus ASC, expires_at_ms ASC`
+        )
+        .bind(...chunk, nowMs)
+        .all();
+      return res.results.map((raw) => mapReviewLeaseRow(raw));
+    })
+  );
+  return attachReviewLeasesFromList(items, chunkResults.flat());
+}
+
 export async function getProjectBoard(
   db: D1Database,
   projectId: string
@@ -1958,11 +2039,13 @@ export async function getProjectBoard(
   countsByStatus: Record<WorkItemStatus, number>;
   verdictsByWorkItemId: Record<string, ReviewVerdictSummary[]>;
 }> {
-  const [project, items, verdictsByWorkItemId] = await Promise.all([
+  const [project, rawItems, verdictsByWorkItemId, activeLeases] = await Promise.all([
     getProjectById(db, projectId),
     listWorkItems(db, projectId),
     getLatestVerdictsByProject(db, projectId),
+    listActiveReviewLeasesForProject(db, projectId),
   ]);
+  const items = attachReviewLeasesFromList(rawItems, activeLeases);
 
   const columns: Record<WorkItemStatus, WorkItemRecord[]> = {
     backlog: [],
@@ -2097,7 +2180,10 @@ export async function getWorkItemDetail(
   artifactsBucket?: R2Bucket,
   mediaUrlEnv?: { R2_PUBLIC_HOST?: string; APP_BASE_URL?: string }
 ): Promise<WorkItemDetail> {
-  const workItem = await getWorkItemByIdOrKey(db, idOrKey);
+  const rawWorkItem = await getWorkItemByIdOrKey(db, idOrKey);
+  const nowMs = Date.now();
+  const [workItemWithLeases] = await attachActiveReviewLeases(db, [rawWorkItem], nowMs);
+  const workItem = workItemWithLeases ?? rawWorkItem;
   const [
     project,
     parentRow,
@@ -2238,12 +2324,15 @@ export async function getWorkItemDetail(
     activeLeaseActorId: workItem.activeLeaseActorId,
     activeFencingToken: workItem.activeFencingToken,
     leaseExpiresAt: workItem.leaseExpiresAt,
+    activeReviewLeases: toActiveReviewLeaseContext(workItem.reviewLeases),
+    nowMs,
     externalWait: workItem.externalWait,
     trustBoundaryGlobs: project.trustBoundaryGlobs,
   });
   const allowedActions = getWorkItemCapabilities(snapshot, {
     unfinishedBlockersCount: blockers.filter((b) => b.status !== "done").length,
     pendingGatesCount: approvalGates.filter((g) => g.status === "pending").length,
+    nowMs,
     specComplete: isSpecComplete(workItem),
   }).actions;
 
@@ -2337,7 +2426,10 @@ export async function getApprovalInbox(
     };
   });
 
-  const quarantinedItems = quarantinedRes.results.map((raw) => mapWorkItemRow(raw));
+  const quarantinedItems = await attachActiveReviewLeases(
+    db,
+    quarantinedRes.results.map((raw) => mapWorkItemRow(raw))
+  );
   const inboxItemIds = Array.from(
     new Set([
       ...pendingGates.map((gate) => gate.workItemId),
@@ -2410,12 +2502,17 @@ export async function getProjectTelemetry(
   db: D1Database,
   projectId: string
 ): Promise<ProjectTelemetry> {
-  const items = await listWorkItems(db, projectId);
-  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const [rawItems, activeReviewLeases] = await Promise.all([
+    listWorkItems(db, projectId),
+    listActiveReviewLeasesForProject(db, projectId, nowMs),
+  ]);
+  const items = attachReviewLeasesFromList(rawItems, activeReviewLeases);
 
   const countsByStatus = createEmptyStatusCounts();
 
-  let activeLeases = 0;
+  let activeLeases = activeReviewLeases.length;
   let attemptsUsed = 0;
   let fixRoundsUsed = 0;
   let turnsUsed = 0;
@@ -2587,6 +2684,13 @@ export async function getProjectTelemetry(
       if (entry) {
         entry.activeLeases += 1;
       }
+    }
+  }
+
+  for (const lease of activeReviewLeases) {
+    const entry = breakdownMap.get(getRoleForActor(lease.actorId));
+    if (entry) {
+      entry.activeLeases += 1;
     }
   }
 

@@ -12,6 +12,7 @@ import {
   UsageReportInputSchema,
 } from "../domain/schemas";
 import {
+  type ActiveReviewLeaseContext,
   createSnapshotFromWorkItem,
   explainTransitionRejection,
   getWorkItemStatus,
@@ -118,6 +119,7 @@ import {
   type RequestHumanApprovalInput,
   type ResetQuarantineInput,
   type ResumeFromExternalInput,
+  ReviewLeaseRowSchema,
   type SaveCheckpointInput,
   type SubmitForReviewInput,
   type SubmitReviewVerdictInput,
@@ -391,16 +393,37 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     return run;
   }
 
+  private loadReviewLeasesSync(workItemId: string): ActiveReviewLeaseContext[] {
+    const rows = this.ctx.storage.sql
+      .exec(
+        "SELECT * FROM review_leases WHERE work_item_id = ? ORDER BY focus ASC, expires_at_ms ASC",
+        workItemId
+      )
+      .toArray();
+    return rows.map((raw) => {
+      const parsed = ReviewLeaseRowSchema.parse(raw);
+      return {
+        leaseId: parsed.lease_id,
+        focus: parsed.focus,
+        reviewedSha: parsed.reviewed_sha,
+        actorId: parsed.actor_id,
+        expiresAtMs: parsed.expires_at_ms,
+      };
+    });
+  }
+
   private hydrateActorFromRow(row: DoWorkItemRow): {
     actor: WorkItemActor;
     emitted: WorkItemEmittedEvent[];
   } {
     const externalWait = parseExternalWait(row.external_wait_json, row.work_item_id);
+    const activeReviewLeases = this.loadReviewLeasesSync(row.work_item_id);
     const snapshot =
       row.snapshot_json && row.snapshot_json.length > 0
         ? reconcilePersistedSnapshot(row.snapshot_json, {
             leaseExpiresAt: row.lease_expires_at,
             activeLeaseActorId: row.active_lease_actor_id,
+            activeReviewLeases,
             externalWait,
             lastBlockedReviewSha: row.last_blocked_review_sha ?? null,
           })
@@ -418,6 +441,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
             activeLeaseActorId: row.active_lease_actor_id,
             activeFencingToken: row.active_fencing_token,
             leaseExpiresAt: row.lease_expires_at,
+            activeReviewLeases,
             lastBuilderActorId: row.last_builder_actor_id,
             lastBlockedReviewSha: row.last_blocked_review_sha ?? null,
             externalWait,
@@ -1154,6 +1178,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       activeLeaseActorId: null,
       activeFencingToken: 0,
       leaseExpiresAt: null,
+      reviewLeases: [],
       createdBy: input.createdBy,
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -1209,11 +1234,16 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       let nextStatus = row.status;
       let shouldRescheduleAlarm = false;
       let specifyingLeaseUpdated = false;
+      let clearedReviewLeases = false;
       let supersedeReason: string | null = null;
       let unlockedWorkItemIds: string[] = [];
 
       if (input.status !== undefined && input.status !== row.status) {
         const { actor, emitted } = this.hydrateActorFromRow(row);
+        const expiresMs =
+          input.status === "specifying"
+            ? nowMs + (input.leaseTtlSeconds ?? DEFAULT_SPECIFYING_LEASE_TTL_SECONDS) * 1000
+            : undefined;
         const nextSnap = this.sendEventOrThrow(actor, {
           type: "UPDATE_STATUS",
           toStatus: input.status,
@@ -1221,31 +1251,25 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           specComplete,
           actorRole: input.actorRole,
           actorId: input.actorId,
+          ...(expiresMs !== undefined ? { expiresMs } : {}),
         });
+        nextStatus = getWorkItemStatus(nextSnap);
+        if (row.status === "in_review" && nextStatus !== "in_review") {
+          this.ctx.storage.sql.exec(
+            "DELETE FROM review_leases WHERE work_item_id = ?",
+            input.workItemId
+          );
+          clearedReviewLeases = true;
+          shouldRescheduleAlarm = true;
+        }
         this.persistActorRowSync(input.workItemId, actor, nowIso, {
           priority: nextPriority,
           lane: nextLane,
           isBrief: nextIsBrief,
         });
-        nextStatus = getWorkItemStatus(nextSnap);
-        shouldRescheduleAlarm = emitted.some((e) => e.type === "RESCHEDULE_ALARM");
-        if (nextStatus === "specifying") {
-          const ttlSeconds = input.leaseTtlSeconds ?? DEFAULT_SPECIFYING_LEASE_TTL_SECONDS;
-          const expiresAtMs = nowMs + ttlSeconds * 1000;
-          this.ctx.storage.sql.exec(
-            `UPDATE work_item_state
-             SET active_lease_actor_id = ?,
-                 lease_expires_at = ?,
-                 updated_at = ?
-             WHERE work_item_id = ?`,
-            input.actorId,
-            expiresAtMs,
-            nowIso,
-            input.workItemId
-          );
-          shouldRescheduleAlarm = true;
-          specifyingLeaseUpdated = true;
-        } else if (row.status === "specifying") {
+        shouldRescheduleAlarm =
+          shouldRescheduleAlarm || emitted.some((e) => e.type === "RESCHEDULE_ALARM");
+        if (nextStatus === "specifying" || row.status === "specifying") {
           shouldRescheduleAlarm = true;
           specifyingLeaseUpdated = true;
         }
@@ -1271,30 +1295,19 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         input.status === "specifying" &&
         input.leaseTtlSeconds !== undefined
       ) {
-        if (row.active_lease_actor_id && row.active_lease_actor_id !== input.actorId) {
-          throw new DomainError(
-            "CONFLICT",
-            `Work item '${row.item_key}' specifying lease is held by '${row.active_lease_actor_id}'`
-          );
-        }
-        const expiresAtMs = nowMs + input.leaseTtlSeconds * 1000;
-        this.ctx.storage.sql.exec(
-          `UPDATE work_item_state
-           SET priority = ?,
-               lane = ?,
-               is_brief = ?,
-               active_lease_actor_id = ?,
-               lease_expires_at = ?,
-               updated_at = ?
-           WHERE work_item_id = ?`,
-          nextPriority,
-          nextLane,
-          nextIsBrief,
-          input.actorId,
-          expiresAtMs,
-          nowIso,
-          input.workItemId
-        );
+        const expiresMs = nowMs + input.leaseTtlSeconds * 1000;
+        const { actor } = this.hydrateActorFromRow(row);
+        this.sendEventOrThrow(actor, {
+          type: "RENEW_SPECIFYING_LEASE",
+          actorId: input.actorId,
+          expiresMs,
+          nowMs,
+        });
+        this.persistActorRowSync(input.workItemId, actor, nowIso, {
+          priority: nextPriority,
+          lane: nextLane,
+          isBrief: nextIsBrief,
+        });
         shouldRescheduleAlarm = true;
         specifyingLeaseUpdated = true;
       } else {
@@ -1324,6 +1337,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         nextIsBrief,
         shouldRescheduleAlarm,
         specifyingLeaseUpdated,
+        clearedReviewLeases,
         supersedeReason,
         unlockedWorkItemIds,
         doRow,
@@ -1379,6 +1393,13 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         params,
       },
     ];
+
+    if (txResult.clearedReviewLeases) {
+      statements.push({
+        sql: "DELETE FROM review_leases WHERE work_item_id = ?",
+        params: [input.workItemId],
+      });
+    }
 
     if (txResult.supersedeReason) {
       statements.push(
@@ -1484,6 +1505,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
             txResult.doRow.lease_expires_at !== null
               ? new Date(txResult.doRow.lease_expires_at).toISOString()
               : null,
+          reviewLeases: [],
           createdBy: "",
           createdAt: txResult.doRow.created_at,
           updatedAt: nowIso,
@@ -2444,6 +2466,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           nextExternalWaitJson: row.external_wait_json ?? null,
           terminal: row.status === "done" || row.status === "canceled",
           newlyQuarantined: false,
+          clearedReviewLeases: false,
           breachReasons: [] as string[],
           supersedeReason: null as string | null,
           shouldRescheduleAlarm: false,
@@ -2490,6 +2513,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           nextExternalWaitJson: row.external_wait_json ?? null,
           terminal: true,
           newlyQuarantined: false,
+          clearedReviewLeases: false,
           breachReasons: [] as string[],
           supersedeReason: null as string | null,
           shouldRescheduleAlarm: false,
@@ -2504,9 +2528,15 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         turnsDelta: validated.turnsDelta,
         costUsdDelta: validated.costUsdDelta,
       });
-      this.persistActorRowSync(input.workItemId, actor, nowIso);
-
       const nextStatus = getWorkItemStatus(nextSnap);
+      const clearedReviewLeases = row.status === "in_review" && nextStatus !== "in_review";
+      if (clearedReviewLeases) {
+        this.ctx.storage.sql.exec(
+          "DELETE FROM review_leases WHERE work_item_id = ?",
+          input.workItemId
+        );
+      }
+      this.persistActorRowSync(input.workItemId, actor, nowIso);
       const quarantinedEvent = emitted.find(
         (e): e is Extract<WorkItemEmittedEvent, { type: "QUARANTINED" }> => e.type === "QUARANTINED"
       );
@@ -2540,9 +2570,11 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           : null,
         terminal: false,
         newlyQuarantined: row.status !== "quarantined" && nextStatus === "quarantined",
+        clearedReviewLeases,
         breachReasons,
         supersedeReason: supersedeEvent?.reason ?? null,
-        shouldRescheduleAlarm: emitted.some((e) => e.type === "RESCHEDULE_ALARM"),
+        shouldRescheduleAlarm:
+          clearedReviewLeases || emitted.some((e) => e.type === "RESCHEDULE_ALARM"),
       };
     });
 
@@ -2597,6 +2629,13 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
             nowIso,
             input.workItemId,
           ],
+        });
+      }
+
+      if (txResult.clearedReviewLeases) {
+        statements.push({
+          sql: "DELETE FROM review_leases WHERE work_item_id = ?",
+          params: [input.workItemId],
         });
       }
 
@@ -3079,8 +3118,15 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       const row = this.getWorkItemRowSync(input.workItemId);
       const { actor } = this.hydrateActorFromRow(row);
       const fromStatus = getWorkItemStatus(actor.getSnapshot());
+      const clearedReviewLeases = fromStatus === "in_review";
 
       if (fromStatus !== "done") {
+        if (clearedReviewLeases) {
+          this.ctx.storage.sql.exec(
+            "DELETE FROM review_leases WHERE work_item_id = ?",
+            input.workItemId
+          );
+        }
         if (actor.getSnapshot().can({ type: "MARK_MERGED" })) {
           this.sendEventOrThrow(actor, { type: "MARK_MERGED" });
           this.persistActorRowSync(input.workItemId, actor, input.mergedAt);
@@ -3118,6 +3164,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       return {
         projectId: row.project_id,
         fromStatus,
+        clearedReviewLeases,
         unlockedWorkItemIds,
       };
     });
@@ -3140,6 +3187,13 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         params: [input.mergedAt, input.workItemId, input.prNumber],
       },
     ];
+
+    if (txResult.clearedReviewLeases) {
+      statements.push({
+        sql: "DELETE FROM review_leases WHERE work_item_id = ?",
+        params: [input.workItemId],
+      });
+    }
 
     for (const unlockedId of txResult.unlockedWorkItemIds) {
       statements.push({
@@ -3193,6 +3247,13 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       this.persistActorRowSync(input.workItemId, actor, nowIso);
 
       const targetStatus = getWorkItemStatus(nextSnap);
+      const clearedReviewLeases = row.status === "in_review" && targetStatus !== "in_review";
+      if (clearedReviewLeases) {
+        this.ctx.storage.sql.exec(
+          "DELETE FROM review_leases WHERE work_item_id = ?",
+          input.workItemId
+        );
+      }
       const supersedeEvent = emitted.find(
         (e): e is Extract<WorkItemEmittedEvent, { type: "SUPERSEDE_PENDING_GATES" }> =>
           e.type === "SUPERSEDE_PENDING_GATES"
@@ -3216,6 +3277,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         fromStatus: row.status,
         targetStatus,
         nextFixRounds: nextSnap.context.fixRoundsUsed,
+        clearedReviewLeases,
         supersedeReason: supersedeEvent?.reason ?? null,
         quarantineReason: quarantinedEvent?.reason ?? null,
       };
@@ -3233,6 +3295,13 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         params: [txResult.targetStatus, txResult.nextFixRounds, nowIso, input.workItemId],
       },
     ];
+
+    if (txResult.clearedReviewLeases) {
+      statements.push({
+        sql: "DELETE FROM review_leases WHERE work_item_id = ?",
+        params: [input.workItemId],
+      });
+    }
 
     if (txResult.supersedeReason) {
       statements.push(

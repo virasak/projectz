@@ -5,6 +5,7 @@ import {
   types,
   type EnqueueObject,
   type SnapshotFrom,
+  type StateValue,
 } from "xstate";
 import { z } from "zod";
 import type { DomainErrorCode } from "../lib/errors";
@@ -15,6 +16,7 @@ import {
   WorkItemTypeSchema,
 } from "./schemas";
 import type {
+  ActiveReviewLease,
   ActorRole,
   ExternalWaitInfo,
   ReviewGateVerdict,
@@ -149,6 +151,38 @@ export type WorkItemMachineTag =
   | "budgetWarning"
   | "budgetBreached";
 
+export const ActiveReviewLeaseContextSchema = z.object({
+  leaseId: z.string(),
+  focus: z.string(),
+  reviewedSha: z.string(),
+  actorId: z.string(),
+  expiresAtMs: z.number(),
+});
+export type ActiveReviewLeaseContext = z.infer<typeof ActiveReviewLeaseContextSchema>;
+
+export function toActiveReviewLeaseContext(
+  leases: readonly ActiveReviewLease[] | undefined
+): ActiveReviewLeaseContext[] {
+  if (!leases || leases.length === 0) {
+    return [];
+  }
+  const result: ActiveReviewLeaseContext[] = [];
+  for (const lease of leases) {
+    const expiresAtMs = Date.parse(lease.expiresAt);
+    if (!Number.isFinite(expiresAtMs)) {
+      continue;
+    }
+    result.push({
+      leaseId: lease.leaseId,
+      focus: lease.focus,
+      reviewedSha: lease.reviewedSha,
+      actorId: lease.actorId,
+      expiresAtMs,
+    });
+  }
+  return result;
+}
+
 export interface WorkItemMachineContext {
   workItemId: string;
   projectId: string;
@@ -162,6 +196,7 @@ export interface WorkItemMachineContext {
   activeLeaseActorId: string | null;
   activeFencingToken: number;
   leaseExpiresAt: number | null;
+  activeReviewLeases: ActiveReviewLeaseContext[];
   lastBuilderActorId: string | null;
   lastBlockedReviewSha: string | null;
   externalWait: ExternalWaitInfo | null;
@@ -183,6 +218,7 @@ export const WorkItemMachineContextSchema = z.object({
   activeLeaseActorId: z.string().nullable(),
   activeFencingToken: z.number(),
   leaseExpiresAt: z.number().nullable(),
+  activeReviewLeases: z.array(ActiveReviewLeaseContextSchema).default([]),
   lastBuilderActorId: z.string().nullable(),
   lastBlockedReviewSha: z.string().nullable().default(null),
   externalWait: ExternalWaitInfoSchema.nullable().default(null),
@@ -256,12 +292,55 @@ export type WorkItemMachineEvent =
       verdict: ReviewVerdict;
     }
   | {
+      type: "CLAIM_SPECIFYING";
+      actorId: string;
+      expiresMs: number;
+      nowMs: number;
+    }
+  | {
+      type: "RENEW_SPECIFYING_LEASE";
+      actorId: string;
+      expiresMs: number;
+      nowMs: number;
+    }
+  | {
+      type: "CLAIM_REVIEW";
+      leaseId: string;
+      focus: string;
+      reviewedSha: string;
+      actorId: string;
+      actorRole: ActorRole;
+      expiresMs: number;
+      nowMs: number;
+    }
+  | {
+      type: "RENEW_REVIEW";
+      leaseId: string;
+      actorId: string;
+      expiresMs: number;
+      nowMs: number;
+    }
+  | {
+      type: "RELEASE_REVIEW";
+      leaseId: string;
+      actorId: string;
+      actorRole: ActorRole;
+      nowMs: number;
+    }
+  | {
+      type: "REVIEW_LEASE_EXPIRED";
+      nowMs: number;
+    }
+  | {
       type: "SUBMIT_REVIEW_VERDICT";
       actorId: string;
       actorRole: ActorRole;
       verdict: ReviewGateVerdict;
       isAdvisory: boolean;
       reviewedSha: string;
+      consumedReviewLeaseId?: string;
+      focus?: string;
+      nowMs?: number;
     }
   | {
       type: "REQUEST_HUMAN_APPROVAL";
@@ -300,6 +379,7 @@ export type WorkItemMachineEvent =
       specComplete?: boolean;
       actorRole?: ActorRole;
       actorId?: string;
+      expiresMs?: number;
     }
   | {
       type: "WEBHOOK_TRANSITION";
@@ -370,6 +450,8 @@ export interface WorkItemHydrationData {
   activeLeaseActorId: string | null;
   activeFencingToken: number;
   leaseExpiresAt: number | string | null;
+  activeReviewLeases?: ActiveReviewLeaseContext[];
+  nowMs?: number;
   lastBuilderActorId?: string | null;
   lastBlockedReviewSha?: string | null;
   externalWait?: ExternalWaitInfo | null;
@@ -381,6 +463,8 @@ export interface WorkItemHydrationData {
 export interface PersistedSnapshotOverrides {
   leaseExpiresAt: number | null;
   activeLeaseActorId?: string | null;
+  activeReviewLeases?: ActiveReviewLeaseContext[];
+  nowMs?: number;
   externalWait?: ExternalWaitInfo | null;
   lastBlockedReviewSha?: string | null;
 }
@@ -639,13 +723,86 @@ function isBudgetWarning(context: WorkItemMachineContext): boolean {
 
 function isNotSameNonHumanBuilder(
   context: WorkItemMachineContext,
-  event: Extract<WorkItemMachineEvent, { type: "RECORD_REVIEW_FINDING" | "SUBMIT_REVIEW_VERDICT" }>
+  event: Extract<
+    WorkItemMachineEvent,
+    { type: "CLAIM_REVIEW" | "RECORD_REVIEW_FINDING" | "SUBMIT_REVIEW_VERDICT" }
+  >
 ): boolean {
   return (
     event.actorRole === "human" ||
     (context.lastBuilderActorId !== event.actorId &&
       context.activeLeaseActorId !== event.actorId)
   );
+}
+
+function canClaimSpecifyingLease(
+  context: WorkItemMachineContext,
+  actorId: string,
+  nowMs: number
+): boolean {
+  return (
+    context.activeLeaseActorId === null ||
+    isLeaseExpired(context, nowMs) ||
+    context.activeLeaseActorId === actorId
+  );
+}
+
+function hasActiveReviewLeaseForFocusSha(
+  context: WorkItemMachineContext,
+  focus: string,
+  reviewedSha: string,
+  nowMs: number
+): boolean {
+  return context.activeReviewLeases.some(
+    (lease) =>
+      lease.focus === focus &&
+      lease.reviewedSha === reviewedSha &&
+      lease.expiresAtMs > nowMs
+  );
+}
+
+function buildBlockVerdictTransition(
+  context: WorkItemMachineContext,
+  event: Extract<WorkItemMachineEvent, { type: "SUBMIT_REVIEW_VERDICT" }>,
+  value: StateValue,
+  enq: WorkItemEnqueue
+) {
+  const nextFixRounds =
+    context.lastBlockedReviewSha === event.reviewedSha
+      ? context.fixRoundsUsed
+      : context.fixRoundsUsed + 1;
+  if (willExhaustFixRoundsForVerdict(context, event)) {
+    if (matchesState(AWAITING_APPROVAL_STATE_VALUE, value)) {
+      enq.emit({
+        type: "SUPERSEDE_PENDING_GATES",
+        reason: "Superseded by review verdict 'quarantined'",
+      });
+    }
+    enq.emit({
+      type: "QUARANTINED",
+      reason: `fix_rounds_used (${nextFixRounds}) reached max_fix_rounds`,
+    });
+    return {
+      target: "#workItem.running.lifecycle.quarantined",
+      context: {
+        fixRoundsUsed: nextFixRounds,
+        lastBlockedReviewSha: event.reviewedSha,
+      },
+    };
+  }
+  if (matchesState(AWAITING_APPROVAL_STATE_VALUE, value)) {
+    enq.emit({
+      type: "SUPERSEDE_PENDING_GATES",
+      reason: "Superseded by review verdict 'changes_requested'",
+    });
+  }
+  return {
+    target: "#workItem.running.lifecycle.changes_requested",
+    context: {
+      fixRoundsUsed: nextFixRounds,
+      lastBlockedReviewSha: event.reviewedSha,
+    },
+  };
 }
 
 function isAdvisoryOrErrorVerdict(
@@ -895,6 +1052,12 @@ export const workItemMachine = createMachine({
       DEPENDENCY_REMOVED: types<EventPayloadSchema<"DEPENDENCY_REMOVED">>(),
       CLAIM_TASK: types<EventPayloadSchema<"CLAIM_TASK">>(),
       RENEW_LEASE: types<EventPayloadSchema<"RENEW_LEASE">>(),
+      CLAIM_SPECIFYING: types<EventPayloadSchema<"CLAIM_SPECIFYING">>(),
+      RENEW_SPECIFYING_LEASE: types<EventPayloadSchema<"RENEW_SPECIFYING_LEASE">>(),
+      CLAIM_REVIEW: types<EventPayloadSchema<"CLAIM_REVIEW">>(),
+      RENEW_REVIEW: types<EventPayloadSchema<"RENEW_REVIEW">>(),
+      RELEASE_REVIEW: types<EventPayloadSchema<"RELEASE_REVIEW">>(),
+      REVIEW_LEASE_EXPIRED: types<EventPayloadSchema<"REVIEW_LEASE_EXPIRED">>(),
       SAVE_CHECKPOINT: types<EventPayloadSchema<"SAVE_CHECKPOINT">>(),
       RECORD_USAGE: types<EventPayloadSchema<"RECORD_USAGE">>(),
       PAUSE_FOR_EXTERNAL: types<EventPayloadSchema<"PAUSE_FOR_EXTERNAL">>(),
@@ -935,6 +1098,7 @@ export const workItemMachine = createMachine({
     activeLeaseActorId: null,
     activeFencingToken: 0,
     leaseExpiresAt: null,
+    activeReviewLeases: [],
     lastBuilderActorId: null,
     lastBlockedReviewSha: null,
     externalWait: null,
@@ -1053,18 +1217,41 @@ export const workItemMachine = createMachine({
                   { status: "canceled", target: "#workItem.canceled" },
                   { status: "backlog" },
                 ]),
-                UPDATE_STATUS: buildUpdateRoutes([
-                  { status: "specifying", target: "specifying" },
-                  { status: "ready", target: "ready", emitReady: true },
-                  { status: "blocked", target: "blocked" },
-                  { status: "canceled", target: "#workItem.canceled" },
-                  { status: "backlog" },
-                ]),
+                UPDATE_STATUS: {
+                  meta: {
+                    targetStatuses: ["specifying", "ready", "blocked", "canceled", "backlog"],
+                  } satisfies WorkItemTransitionMeta,
+                  to: ({ context, event }, enq) => {
+                    if (event.toStatus === "specifying") {
+                      if (event.actorId && event.expiresMs !== undefined) {
+                        enq.emit({ type: "RESCHEDULE_ALARM" });
+                        return {
+                          target: "specifying.claimed",
+                          context: {
+                            activeLeaseActorId: event.actorId,
+                            leaseExpiresAt: event.expiresMs,
+                            lastTransitionReason: event.reason ?? null,
+                          },
+                        };
+                      }
+                      return {
+                        target: "specifying.unclaimed",
+                        context: { lastTransitionReason: event.reason ?? null },
+                      };
+                    }
+                    return buildUpdateRoutes([
+                      { status: "ready", target: "ready", emitReady: true },
+                      { status: "blocked", target: "blocked" },
+                      { status: "canceled", target: "#workItem.canceled" },
+                      { status: "backlog" },
+                    ]).to({ context, event }, enq);
+                  },
+                },
               },
             },
             specifying: {
+              initial: "unclaimed",
               tags: ["specifying"],
-              meta: WORK_ITEM_STATUS_META.specifying,
               exit: (_, enq) => {
                 enq.emit({ type: "RESCHEDULE_ALARM" });
                 return {
@@ -1084,24 +1271,38 @@ export const workItemMachine = createMachine({
                     return { target: "blocked" };
                   },
                 },
-                LEASE_EXPIRED: {
-                  meta: { targetStatuses: ["backlog"] },
+                CLAIM_SPECIFYING: {
+                  meta: { targetStatuses: ["specifying"] },
                   to: ({ context, event }, enq) => {
-                    if (!isLeaseExpired(context, event.nowMs)) {
+                    if (!canClaimSpecifyingLease(context, event.actorId, event.nowMs)) {
                       return;
                     }
-                    enq.emit({
-                      type: "LEASE_EXPIRED_EFFECT",
-                      fencingToken: context.activeFencingToken,
-                      toStatus: "backlog",
-                      attemptsUsed: context.attemptsUsed,
-                    });
+                    enq.emit({ type: "RESCHEDULE_ALARM" });
                     return {
-                      target: "backlog",
+                      target: ".claimed",
                       context: {
-                        activeLeaseActorId: null,
-                        leaseExpiresAt: null,
-                        lastTransitionReason: "lease_expired",
+                        activeLeaseActorId: event.actorId,
+                        leaseExpiresAt: event.expiresMs,
+                      },
+                    };
+                  },
+                },
+                RENEW_SPECIFYING_LEASE: {
+                  meta: { targetStatuses: ["specifying"] },
+                  to: ({ context, event }, enq) => {
+                    const canRenew =
+                      (context.activeLeaseActorId === event.actorId &&
+                        context.leaseExpiresAt !== null) ||
+                      isLeaseExpired(context, event.nowMs);
+                    if (!canRenew) {
+                      return;
+                    }
+                    enq.emit({ type: "RESCHEDULE_ALARM" });
+                    return {
+                      target: ".claimed",
+                      context: {
+                        activeLeaseActorId: event.actorId,
+                        leaseExpiresAt: event.expiresMs,
                       },
                     };
                   },
@@ -1112,18 +1313,81 @@ export const workItemMachine = createMachine({
                   { status: "canceled", target: "#workItem.canceled" },
                   { status: "specifying" },
                 ]),
-                UPDATE_STATUS: buildUpdateRoutes([
-                  {
-                    status: "ready",
-                    target: "ready",
-                    emitReady: true,
-                    requireSpecComplete: true,
+                UPDATE_STATUS: {
+                  meta: {
+                    targetStatuses: ["ready", "backlog", "blocked", "canceled", "specifying"],
+                  } satisfies WorkItemTransitionMeta,
+                  to: ({ context, event }, enq) => {
+                    if (event.toStatus === "specifying") {
+                      if (
+                        event.actorId &&
+                        !canClaimSpecifyingLease(context, event.actorId, event.nowMs)
+                      ) {
+                        return;
+                      }
+                      if (event.actorId && event.expiresMs !== undefined) {
+                        enq.emit({ type: "RESCHEDULE_ALARM" });
+                        return {
+                          target: ".claimed",
+                          context: {
+                            activeLeaseActorId: event.actorId,
+                            leaseExpiresAt: event.expiresMs,
+                            lastTransitionReason: event.reason ?? null,
+                          },
+                        };
+                      }
+                      return {
+                        context: {
+                          lastTransitionReason: event.reason ?? null,
+                        },
+                      };
+                    }
+                    return buildUpdateRoutes([
+                      {
+                        status: "ready",
+                        target: "ready",
+                        emitReady: true,
+                        requireSpecComplete: true,
+                      },
+                      { status: "backlog", target: "backlog" },
+                      { status: "blocked", target: "blocked" },
+                      { status: "canceled", target: "#workItem.canceled" },
+                    ]).to({ context, event }, enq);
                   },
-                  { status: "backlog", target: "backlog" },
-                  { status: "blocked", target: "blocked" },
-                  { status: "canceled", target: "#workItem.canceled" },
-                  { status: "specifying" },
-                ]),
+                },
+              },
+              states: {
+                unclaimed: {
+                  meta: WORK_ITEM_STATUS_META.specifying,
+                },
+                claimed: {
+                  tags: ["hasActiveLease"],
+                  meta: WORK_ITEM_STATUS_META.specifying,
+                  on: {
+                    LEASE_EXPIRED: {
+                      meta: { targetStatuses: ["backlog"] },
+                      to: ({ context, event }, enq) => {
+                        if (!isLeaseExpired(context, event.nowMs)) {
+                          return;
+                        }
+                        enq.emit({
+                          type: "LEASE_EXPIRED_EFFECT",
+                          fencingToken: context.activeFencingToken,
+                          toStatus: "backlog",
+                          attemptsUsed: context.attemptsUsed,
+                        });
+                        return {
+                          target: "#workItem.running.lifecycle.backlog",
+                          context: {
+                            activeLeaseActorId: null,
+                            leaseExpiresAt: null,
+                            lastTransitionReason: "lease_expired",
+                          },
+                        };
+                      },
+                    },
+                  },
+                },
               },
             },
             ready: {
@@ -1534,42 +1798,7 @@ export const workItemMachine = createMachine({
                       return;
                     }
                     if (event.verdict === "block") {
-                      const nextFixRounds =
-                        context.lastBlockedReviewSha === event.reviewedSha
-                          ? context.fixRoundsUsed
-                          : context.fixRoundsUsed + 1;
-                      if (willExhaustFixRoundsForVerdict(context, event)) {
-                        if (matchesState(AWAITING_APPROVAL_STATE_VALUE, value)) {
-                          enq.emit({
-                            type: "SUPERSEDE_PENDING_GATES",
-                            reason: "Superseded by review verdict 'quarantined'",
-                          });
-                        }
-                        enq.emit({
-                          type: "QUARANTINED",
-                          reason: `fix_rounds_used (${nextFixRounds}) reached max_fix_rounds`,
-                        });
-                        return {
-                          target: "#workItem.running.lifecycle.quarantined",
-                          context: {
-                            fixRoundsUsed: nextFixRounds,
-                            lastBlockedReviewSha: event.reviewedSha,
-                          },
-                        };
-                      }
-                      if (matchesState(AWAITING_APPROVAL_STATE_VALUE, value)) {
-                        enq.emit({
-                          type: "SUPERSEDE_PENDING_GATES",
-                          reason: "Superseded by review verdict 'changes_requested'",
-                        });
-                      }
-                      return {
-                        target: "#workItem.running.lifecycle.changes_requested",
-                        context: {
-                          fixRoundsUsed: nextFixRounds,
-                          lastBlockedReviewSha: event.reviewedSha,
-                        },
-                      };
+                      return buildBlockVerdictTransition(context, event, value, enq);
                     }
                     return {};
                   },
@@ -1577,8 +1806,169 @@ export const workItemMachine = createMachine({
               },
               states: {
                 in_review: {
-                  meta: WORK_ITEM_STATUS_META.in_review,
+                  initial: "unclaimed",
+                  exit: (_, enq) => {
+                    enq.emit({ type: "RESCHEDULE_ALARM" });
+                    return {
+                      context: {
+                        activeReviewLeases: [],
+                      },
+                    };
+                  },
                   on: {
+                    CLAIM_REVIEW: {
+                      meta: { targetStatuses: ["in_review"] },
+                      to: ({ context, event }, enq) => {
+                        if (
+                          !isNotSameNonHumanBuilder(context, event) ||
+                          hasActiveReviewLeaseForFocusSha(
+                            context,
+                            event.focus,
+                            event.reviewedSha,
+                            event.nowMs
+                          )
+                        ) {
+                          return;
+                        }
+                        const filtered = context.activeReviewLeases.filter(
+                          (lease) =>
+                            !(
+                              lease.focus === event.focus &&
+                              lease.reviewedSha === event.reviewedSha
+                            )
+                        );
+                        enq.emit({ type: "RESCHEDULE_ALARM" });
+                        return {
+                          target: ".claimed",
+                          context: {
+                            activeReviewLeases: [
+                              ...filtered,
+                              {
+                                leaseId: event.leaseId,
+                                focus: event.focus,
+                                reviewedSha: event.reviewedSha,
+                                actorId: event.actorId,
+                                expiresAtMs: event.expiresMs,
+                              },
+                            ],
+                          },
+                        };
+                      },
+                    },
+                    RENEW_REVIEW: {
+                      meta: { targetStatuses: ["in_review"] },
+                      to: ({ context, event }, enq) => {
+                        const existing = context.activeReviewLeases.find(
+                          (lease) => lease.leaseId === event.leaseId
+                        );
+                        if (
+                          !existing ||
+                          existing.expiresAtMs <= event.nowMs ||
+                          existing.actorId !== event.actorId
+                        ) {
+                          return;
+                        }
+                        enq.emit({ type: "RESCHEDULE_ALARM" });
+                        return {
+                          target: ".claimed",
+                          context: {
+                            activeReviewLeases: context.activeReviewLeases.map((lease) =>
+                              lease.leaseId === event.leaseId
+                                ? { ...lease, expiresAtMs: event.expiresMs }
+                                : lease
+                            ),
+                          },
+                        };
+                      },
+                    },
+                    RELEASE_REVIEW: {
+                      meta: { targetStatuses: ["in_review"] },
+                      to: ({ context, event }, enq) => {
+                        const existing = context.activeReviewLeases.find(
+                          (lease) => lease.leaseId === event.leaseId
+                        );
+                        if (
+                          !existing ||
+                          (event.actorRole !== "human" && existing.actorId !== event.actorId)
+                        ) {
+                          return;
+                        }
+                        const nextLeases = context.activeReviewLeases.filter(
+                          (lease) => lease.leaseId !== event.leaseId
+                        );
+                        const hasUnexpired = nextLeases.some(
+                          (lease) => lease.expiresAtMs > event.nowMs
+                        );
+                        enq.emit({ type: "RESCHEDULE_ALARM" });
+                        return {
+                          target: hasUnexpired ? ".claimed" : ".unclaimed",
+                          context: {
+                            activeReviewLeases: nextLeases,
+                          },
+                        };
+                      },
+                    },
+                    REVIEW_LEASE_EXPIRED: {
+                      meta: { targetStatuses: ["in_review"] },
+                      to: ({ context, event }, enq) => {
+                        const hasExpired = context.activeReviewLeases.some(
+                          (lease) => lease.expiresAtMs <= event.nowMs
+                        );
+                        if (!hasExpired) {
+                          return;
+                        }
+                        const nextLeases = context.activeReviewLeases.filter(
+                          (lease) => lease.expiresAtMs > event.nowMs
+                        );
+                        enq.emit({ type: "RESCHEDULE_ALARM" });
+                        return {
+                          target: nextLeases.length > 0 ? ".claimed" : ".unclaimed",
+                          context: {
+                            activeReviewLeases: nextLeases,
+                          },
+                        };
+                      },
+                    },
+                    SUBMIT_REVIEW_VERDICT: {
+                      meta: { targetStatuses: ["quarantined", "changes_requested"] },
+                      to: ({ context, event, value }, enq) => {
+                        if (!isNotSameNonHumanBuilder(context, event)) {
+                          return;
+                        }
+                        if (!isAdvisoryOrErrorVerdict(event) && event.verdict === "block") {
+                          return buildBlockVerdictTransition(context, event, value, enq);
+                        }
+                        const shouldConsume =
+                          event.consumedReviewLeaseId !== undefined ||
+                          (event.focus !== undefined && event.actorRole === "human");
+                        if (!shouldConsume) {
+                          return {};
+                        }
+                        const nextLeases =
+                          event.consumedReviewLeaseId !== undefined
+                            ? context.activeReviewLeases.filter(
+                                (lease) => lease.leaseId !== event.consumedReviewLeaseId
+                              )
+                            : context.activeReviewLeases.filter(
+                                (lease) =>
+                                  !(
+                                    lease.focus === event.focus &&
+                                    lease.reviewedSha === event.reviewedSha
+                                  )
+                              );
+                        const nowMs = event.nowMs ?? Date.now();
+                        const hasUnexpired = nextLeases.some(
+                          (lease) => lease.expiresAtMs > nowMs
+                        );
+                        enq.emit({ type: "RESCHEDULE_ALARM" });
+                        return {
+                          target: hasUnexpired ? ".claimed" : ".unclaimed",
+                          context: {
+                            activeReviewLeases: nextLeases,
+                          },
+                        };
+                      },
+                    },
                     REQUEST_HUMAN_APPROVAL: {
                       meta: { targetStatuses: ["awaiting_human_approval"] },
                       to: ({ event }) => {
@@ -1618,6 +2008,15 @@ export const workItemMachine = createMachine({
                       { status: "canceled", target: "#workItem.canceled" },
                       { status: "in_review" },
                     ]),
+                  },
+                  states: {
+                    unclaimed: {
+                      meta: WORK_ITEM_STATUS_META.in_review,
+                    },
+                    claimed: {
+                      tags: ["hasActiveLease"],
+                      meta: WORK_ITEM_STATUS_META.in_review,
+                    },
                   },
                 },
                 awaiting_human_approval: {
@@ -1970,7 +2369,11 @@ export function getWorkItemStateMeta(snapshot: WorkItemSnapshot): WorkItemStateM
 export function statusToStateValue(
   status: WorkItemStatus,
   counters: BudgetCounters,
-  budget: WorkItemBudget
+  budget: WorkItemBudget,
+  options?: {
+    hasActiveSpecifyingLease?: boolean;
+    hasActiveReviewLeases?: boolean;
+  }
 ): WorkItemSnapshot["value"] {
   if (status === "done") return "done";
   if (status === "canceled") return "canceled";
@@ -1982,16 +2385,33 @@ export function statusToStateValue(
       : "within_budget";
 
   switch (status) {
+    case "specifying":
+      return {
+        running: {
+          lifecycle: {
+            specifying: options?.hasActiveSpecifyingLease ? "claimed" : "unclaimed",
+          },
+          budgetHealth,
+        },
+      };
     case "leased":
       return { running: { lifecycle: { active: "leased" }, budgetHealth } };
     case "in_progress":
       return { running: { lifecycle: { active: "in_progress" }, budgetHealth } };
     case "in_review":
-      return { running: { lifecycle: { review: "in_review" }, budgetHealth } };
+      return {
+        running: {
+          lifecycle: {
+            review: {
+              in_review: options?.hasActiveReviewLeases ? "claimed" : "unclaimed",
+            },
+          },
+          budgetHealth,
+        },
+      };
     case "awaiting_human_approval":
       return { running: { lifecycle: { review: "awaiting_human_approval" }, budgetHealth } };
     case "backlog":
-    case "specifying":
     case "ready":
     case "awaiting_external":
     case "changes_requested":
@@ -2020,7 +2440,17 @@ export function createSnapshotFromWorkItem(data: WorkItemHydrationData): WorkIte
     turnsUsed: data.turnsUsed,
     costUsdUsed: data.costUsdUsed,
   };
-  const value = statusToStateValue(data.status, counters, data.budget);
+  const leaseExpiresAt = parseLeaseExpiresAtMs(data.leaseExpiresAt);
+  const activeReviewLeases = data.activeReviewLeases ?? [];
+  const effectiveNowMs = data.nowMs ?? Date.now();
+  const hasActiveSpecifyingLease = data.activeLeaseActorId !== null && leaseExpiresAt !== null;
+  const hasActiveReviewLeases = activeReviewLeases.some(
+    (lease) => lease.expiresAtMs > effectiveNowMs
+  );
+  const value = statusToStateValue(data.status, counters, data.budget, {
+    hasActiveSpecifyingLease,
+    hasActiveReviewLeases,
+  });
   const context: WorkItemMachineContext = {
     workItemId: data.workItemId,
     projectId: data.projectId,
@@ -2033,7 +2463,8 @@ export function createSnapshotFromWorkItem(data: WorkItemHydrationData): WorkIte
     costUsdUsed: data.costUsdUsed,
     activeLeaseActorId: data.activeLeaseActorId,
     activeFencingToken: data.activeFencingToken,
-    leaseExpiresAt: parseLeaseExpiresAtMs(data.leaseExpiresAt),
+    leaseExpiresAt,
+    activeReviewLeases,
     lastBuilderActorId: data.lastBuilderActorId ?? null,
     lastBlockedReviewSha: data.lastBlockedReviewSha ?? null,
     externalWait: data.externalWait ?? null,
@@ -2097,6 +2528,10 @@ export function reconcilePersistedSnapshot(
       overrides.activeLeaseActorId !== undefined
         ? overrides.activeLeaseActorId
         : rawContext.activeLeaseActorId,
+    activeReviewLeases:
+      overrides.activeReviewLeases !== undefined
+        ? overrides.activeReviewLeases
+        : rawContext.activeReviewLeases,
     externalWait:
       overrides.externalWait !== undefined
         ? overrides.externalWait
@@ -2114,7 +2549,16 @@ export function reconcilePersistedSnapshot(
   });
 
   const status = getWorkItemStatus(initialSnapshot);
-  const syncedValue = statusToStateValue(status, reconciledContext, reconciledContext.budget);
+  const effectiveNowMs = overrides.nowMs ?? Date.now();
+  const hasActiveSpecifyingLease =
+    reconciledContext.activeLeaseActorId !== null && reconciledContext.leaseExpiresAt !== null;
+  const hasActiveReviewLeases = reconciledContext.activeReviewLeases.some(
+    (lease) => lease.expiresAtMs > effectiveNowMs
+  );
+  const syncedValue = statusToStateValue(status, reconciledContext, reconciledContext.budget, {
+    hasActiveSpecifyingLease,
+    hasActiveReviewLeases,
+  });
   const output: WorkItemMachineOutput | undefined =
     status === "done" || status === "canceled"
       ? {
@@ -2245,6 +2689,120 @@ export function explainTransitionRejection(
       }
       return explainLeaseFailure(ctx, event.actorId, event.fencingToken, event.nowMs);
 
+    case "CLAIM_SPECIFYING":
+      if (status !== "specifying") {
+        return {
+          code: "INVALID_TRANSITION",
+          message: `Cannot claim specifying lease when work item is '${status}'`,
+        };
+      }
+      return {
+        code: "CONFLICT",
+        message: `Work item '${ctx.workItemId}' specifying lease is held by '${ctx.activeLeaseActorId}'`,
+      };
+
+    case "RENEW_SPECIFYING_LEASE":
+      if (status !== "specifying") {
+        return {
+          code: "INVALID_TRANSITION",
+          message: `Cannot renew specifying lease when work item is '${status}'`,
+        };
+      }
+      if (
+        ctx.activeLeaseActorId !== null &&
+        ctx.activeLeaseActorId !== event.actorId &&
+        ctx.leaseExpiresAt !== null &&
+        ctx.leaseExpiresAt > event.nowMs
+      ) {
+        return {
+          code: "CONFLICT",
+          message: `Work item '${ctx.workItemId}' specifying lease is held by '${ctx.activeLeaseActorId}'`,
+        };
+      }
+      return {
+        code: "CONFLICT",
+        message: `Work item '${ctx.workItemId}' has no specifying lease to renew`,
+      };
+
+    case "CLAIM_REVIEW":
+      if (status !== "in_review") {
+        return {
+          code: "INVALID_TRANSITION",
+          message: `Cannot claim review when work item is '${status}'`,
+        };
+      }
+      if (
+        event.actorRole !== "human" &&
+        (ctx.lastBuilderActorId === event.actorId || ctx.activeLeaseActorId === event.actorId)
+      ) {
+        return {
+          code: "ACTOR_SEPARATION_VIOLATION",
+          message: `Actor '${event.actorId}' cannot review its own work item`,
+        };
+      }
+      return {
+        code: "CONFLICT",
+        message: `Review lease already active for ${ctx.itemKey} (${event.focus}) at ${event.reviewedSha}`,
+      };
+
+    case "RENEW_REVIEW": {
+      if (status !== "in_review") {
+        return {
+          code: "INVALID_TRANSITION",
+          message: `Cannot renew review lease when work item is '${status}'`,
+        };
+      }
+      const existing = ctx.activeReviewLeases.find((lease) => lease.leaseId === event.leaseId);
+      if (!existing || existing.expiresAtMs <= event.nowMs) {
+        return {
+          code: "CONFLICT",
+          message: "Review lease not found or expired",
+        };
+      }
+      if (existing.actorId !== event.actorId) {
+        return {
+          code: "FORBIDDEN",
+          message: "Review lease is held by a different actor",
+        };
+      }
+      return {
+        code: "CONFLICT",
+        message: "Review lease cannot be renewed",
+      };
+    }
+
+    case "RELEASE_REVIEW": {
+      if (status !== "in_review") {
+        return {
+          code: "INVALID_TRANSITION",
+          message: `Cannot release review lease when work item is '${status}'`,
+        };
+      }
+      const existing = ctx.activeReviewLeases.find((lease) => lease.leaseId === event.leaseId);
+      if (existing && event.actorRole !== "human" && existing.actorId !== event.actorId) {
+        return {
+          code: "FORBIDDEN",
+          message: "Review lease is held by a different actor",
+        };
+      }
+      return {
+        code: "CONFLICT",
+        message: "Review lease not found",
+      };
+    }
+
+    case "REVIEW_LEASE_EXPIRED":
+      if (status !== "in_review") {
+        return {
+          code: "INVALID_TRANSITION",
+          message: `Work item '${ctx.workItemId}' has no review leases in status '${status}'`,
+        };
+      }
+      return {
+        code: "CONFLICT",
+        message: "No review leases have expired yet",
+      };
+
     case "SAVE_CHECKPOINT":
       if (status !== "leased" && status !== "in_progress") {
         return {
@@ -2363,7 +2921,7 @@ export function explainTransitionRejection(
       return explainLeaseFailure(ctx, event.actorId, event.fencingToken, event.nowMs);
 
     case "LEASE_EXPIRED":
-      if (status !== "leased" && status !== "in_progress") {
+      if (status !== "leased" && status !== "in_progress" && status !== "specifying") {
         return {
           code: "INVALID_TRANSITION",
           message: `Work item '${ctx.workItemId}' has no lease in status '${status}'`,
@@ -2423,6 +2981,20 @@ export function explainTransitionRejection(
         };
       }
       if (
+        status === "specifying" &&
+        event.toStatus === "specifying" &&
+        event.actorId &&
+        ctx.activeLeaseActorId !== null &&
+        ctx.activeLeaseActorId !== event.actorId &&
+        ctx.leaseExpiresAt !== null &&
+        ctx.leaseExpiresAt > event.nowMs
+      ) {
+        return {
+          code: "CONFLICT",
+          message: `Work item '${ctx.workItemId}' specifying lease is held by '${ctx.activeLeaseActorId}'`,
+        };
+      }
+      if (
         (status === "leased" || status === "in_progress") &&
         ctx.leaseExpiresAt !== null &&
         ctx.leaseExpiresAt > event.nowMs
@@ -2453,6 +3025,12 @@ const EVENT_LABELS: Record<WorkItemMachineEvent["type"], string> = {
   DEPENDENCY_REMOVED: "Remove Blocker Dependency",
   CLAIM_TASK: "Claim Task",
   RENEW_LEASE: "Renew Lease",
+  CLAIM_SPECIFYING: "Claim Specifying Lease",
+  RENEW_SPECIFYING_LEASE: "Renew Specifying Lease",
+  CLAIM_REVIEW: "Claim Review",
+  RENEW_REVIEW: "Renew Review Lease",
+  RELEASE_REVIEW: "Release Review Lease",
+  REVIEW_LEASE_EXPIRED: "Expire Review Lease",
   SAVE_CHECKPOINT: "Save Checkpoint",
   RECORD_USAGE: "Record Usage",
   PAUSE_FOR_EXTERNAL: "Pause for External Wait",
@@ -2536,6 +3114,56 @@ function buildSampleWorkItemEvent(
         actorId,
         fencingToken: ctx.activeFencingToken,
         expiresMs: nowMs + 60_000,
+        nowMs,
+      };
+    case "CLAIM_SPECIFYING":
+      return {
+        type: "CLAIM_SPECIFYING",
+        actorId,
+        expiresMs: nowMs + 60_000,
+        nowMs,
+      };
+    case "RENEW_SPECIFYING_LEASE":
+      return {
+        type: "RENEW_SPECIFYING_LEASE",
+        actorId,
+        expiresMs: nowMs + 60_000,
+        nowMs,
+      };
+    case "CLAIM_REVIEW":
+      return {
+        type: "CLAIM_REVIEW",
+        leaseId: "sample-review-lease",
+        focus: "code",
+        reviewedSha: "sample-sha",
+        actorId: reviewerId,
+        actorRole: "reviewer_agent",
+        expiresMs: nowMs + 60_000,
+        nowMs,
+      };
+    case "RENEW_REVIEW": {
+      const sampleLease = ctx.activeReviewLeases[0];
+      return {
+        type: "RENEW_REVIEW",
+        leaseId: sampleLease?.leaseId ?? "sample-review-lease",
+        actorId: sampleLease?.actorId ?? reviewerId,
+        expiresMs: nowMs + 60_000,
+        nowMs,
+      };
+    }
+    case "RELEASE_REVIEW": {
+      const sampleLease = ctx.activeReviewLeases[0];
+      return {
+        type: "RELEASE_REVIEW",
+        leaseId: sampleLease?.leaseId ?? "sample-review-lease",
+        actorId: sampleLease?.actorId ?? reviewerId,
+        actorRole: "reviewer_agent",
+        nowMs,
+      };
+    }
+    case "REVIEW_LEASE_EXPIRED":
+      return {
+        type: "REVIEW_LEASE_EXPIRED",
         nowMs,
       };
     case "SAVE_CHECKPOINT":
@@ -2822,12 +3450,17 @@ export function getWorkItemCapabilities(
           permissions.actorRole ?? "human"
         ).filter((status) => status !== getWorkItemStatus(snapshot));
 
+  const status = getWorkItemStatus(snapshot);
   const leaseExpiresAt = snapshot.context.leaseExpiresAt;
+  const hasActiveLease =
+    snapshot.hasTag("hasActiveLease") &&
+    (status === "in_review"
+      ? snapshot.context.activeReviewLeases.some((l) => l.expiresAtMs > nowMs)
+      : leaseExpiresAt !== null && leaseExpiresAt > nowMs);
   return {
     actions,
     statusTargets,
-    hasActiveLease:
-      snapshot.hasTag("hasActiveLease") && leaseExpiresAt !== null && leaseExpiresAt > nowMs,
+    hasActiveLease,
     isAwaitingExternal: snapshot.hasTag("awaitingExternal"),
     isTerminal: snapshot.hasTag("terminal"),
     needsHumanAttention: snapshot.hasTag("needsHumanAttention"),

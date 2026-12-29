@@ -2,7 +2,12 @@ import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { generateUlid } from "../src/domain/ulid";
-import { addProjectRepository } from "../src/services/work-items";
+import {
+  addProjectRepository,
+  getProjectBoard,
+  getProjectTelemetry,
+  getWorkItemDetail,
+} from "../src/services/work-items";
 import { applyTestMigrations, seedActor, seedProject } from "./helpers";
 
 async function expectRpcReject(
@@ -2616,5 +2621,268 @@ describe("ProjectCoordinatorDO", () => {
     } finally {
       warnSpy.mockRestore();
     }
+  });
+
+  it("mirrors review_leases to D1, emits review_lease_* events, populates read projections, and clears on in_review exit", async () => {
+    const project = await seedProject({ key: "RLMIRROR" });
+    const builder = await seedActor({
+      id: "builder-rl",
+      displayName: "Builder RL",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "tasks:write"],
+    });
+    const reviewerA = await seedActor({
+      id: "reviewer-rl-a",
+      displayName: "Reviewer RL A",
+      role: "reviewer_agent",
+      scopes: ["tasks:read", "reviews:write"],
+    });
+    const reviewerB = await seedActor({
+      id: "reviewer-rl-b",
+      displayName: "Reviewer RL B",
+      role: "reviewer_agent",
+      scopes: ["tasks:read", "reviews:write"],
+    });
+    const human = await seedActor({
+      id: "human-rl",
+      displayName: "Human RL",
+      role: "human",
+      scopes: ["*"],
+    });
+
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const moveToInReview = async (title: string, budget?: { maxCostUsd?: number }) => {
+      const item = await stub.registerWorkItem({
+        projectId: project.id,
+        projectKey: project.key,
+        type: "feature",
+        title,
+        specMarkdown: "Spec",
+        acceptanceCriteria: ["Done"],
+        budget,
+        createdBy: human.actor.id,
+      });
+      const lease = await stub.claimTask({ workItemId: item.id, actorId: builder.actor.id });
+      await stub.submitForReview({
+        workItemId: item.id,
+        actorId: builder.actor.id,
+        fencingToken: lease.fencingToken,
+        summary: "Ready",
+        filesChanged: ["src/app.ts"],
+      });
+      return item;
+    };
+
+    const countD1Leases = async (workItemId: string) => {
+      const row = await env.DB.prepare(
+        "SELECT COUNT(*) AS cnt FROM review_leases WHERE work_item_id = ?"
+      )
+        .bind(workItemId)
+        .first<{ cnt: number }>();
+      return row?.cnt ?? 0;
+    };
+
+    // 1. claimReview -> renewReview -> read projections -> releaseReview
+    const item1 = await moveToInReview("Item 1");
+    const claimedCode = await stub.claimReview({
+      workItemId: item1.id,
+      actorId: reviewerA.actor.id,
+      actorRole: "reviewer_agent",
+      focus: "code",
+      reviewedSha: "sha-111",
+    });
+    const claimedSec = await stub.claimReview({
+      workItemId: item1.id,
+      actorId: reviewerB.actor.id,
+      actorRole: "reviewer_agent",
+      focus: "security",
+      reviewedSha: "sha-111",
+    });
+    expect(await countD1Leases(item1.id)).toBe(2);
+
+    const renewed = await stub.renewReview({
+      workItemId: item1.id,
+      actorId: reviewerA.actor.id,
+      actorRole: "reviewer_agent",
+      leaseId: claimedCode.leaseId,
+      ttlSeconds: 1800,
+    });
+    const d1Renewed = await env.DB.prepare(
+      "SELECT expires_at_ms FROM review_leases WHERE lease_id = ?"
+    )
+      .bind(claimedCode.leaseId)
+      .first<{ expires_at_ms: number }>();
+    expect(d1Renewed?.expires_at_ms).toBe(Date.parse(renewed.expiresAt));
+
+    const board = await getProjectBoard(env.DB, project.id);
+    const boardItem1 = board.items.find((i) => i.id === item1.id);
+    expect(boardItem1?.reviewLeases).toHaveLength(2);
+
+    const detail = await getWorkItemDetail(env.DB, item1.id);
+    expect(detail.workItem.reviewLeases).toHaveLength(2);
+
+    const telemetry = await getProjectTelemetry(env.DB, project.id);
+    expect(telemetry.activeLeases).toBe(2);
+    expect(
+      telemetry.actorRoleBreakdown?.find((r) => r.role === "reviewer_agent")?.activeLeases
+    ).toBe(2);
+
+    // Multi-focus pass verdict removes only code lease
+    await stub.submitReviewVerdict({
+      workItemId: item1.id,
+      actorId: reviewerA.actor.id,
+      actorRole: "reviewer_agent",
+      focus: "code",
+      verdict: "pass",
+      reviewedSha: "sha-111",
+      reviewLeaseId: claimedCode.leaseId,
+    });
+    expect(await countD1Leases(item1.id)).toBe(1);
+
+    await stub.releaseReview({
+      workItemId: item1.id,
+      actorId: reviewerB.actor.id,
+      actorRole: "reviewer_agent",
+      leaseId: claimedSec.leaseId,
+      reason: "done_checking",
+    });
+    expect(await countD1Leases(item1.id)).toBe(0);
+
+    // 2. Expiry clears DO + D1 + emits review_lease_expired
+    const claimExpire = await stub.claimReview({
+      workItemId: item1.id,
+      actorId: reviewerA.actor.id,
+      actorRole: "reviewer_agent",
+      focus: "perf",
+      reviewedSha: "sha-111",
+    });
+    const pastMs = Date.now() - 5_000;
+    await env.DB.prepare("UPDATE review_leases SET expires_at_ms = ? WHERE lease_id = ?")
+      .bind(pastMs, claimExpire.leaseId)
+      .run();
+    await runInDurableObject(stub, async (instance) => {
+      const doCtx = (instance as unknown as { ctx: DurableObjectState }).ctx;
+      doCtx.storage.sql.exec(
+        "UPDATE review_leases SET expires_at_ms = ? WHERE lease_id = ?",
+        pastMs,
+        claimExpire.leaseId
+      );
+      await instance.alarm();
+    });
+    expect(await countD1Leases(item1.id)).toBe(0);
+
+    const eventsRes = await env.DB.prepare(
+      "SELECT event_type FROM project_events WHERE project_id = ? AND work_item_id = ? ORDER BY seq ASC"
+    )
+      .bind(project.id, item1.id)
+      .all<{ event_type: string }>();
+    const eventTypes = eventsRes.results.map((r) => r.event_type);
+    expect(eventTypes).toEqual(
+      expect.arrayContaining([
+        "review_lease_claimed",
+        "review_lease_renewed",
+        "review_lease_released",
+        "review_lease_expired",
+      ])
+    );
+
+    // 3. requestHumanApproval clears all review leases on in_review exit
+    const item2 = await moveToInReview("Item 2 approval");
+    const appLeaseA = await stub.claimReview({
+      workItemId: item2.id,
+      actorId: reviewerA.actor.id,
+      actorRole: "reviewer_agent",
+      focus: "code",
+      reviewedSha: "sha-222",
+    });
+    await stub.claimReview({
+      workItemId: item2.id,
+      actorId: reviewerB.actor.id,
+      actorRole: "reviewer_agent",
+      focus: "security",
+      reviewedSha: "sha-222",
+    });
+    await stub.requestHumanApproval({
+      workItemId: item2.id,
+      actorId: reviewerA.actor.id,
+      actorRole: "reviewer_agent",
+      gateType: "production_action",
+      reason: "Check migration",
+      reviewLeaseId: appLeaseA.leaseId,
+    });
+    expect(await countD1Leases(item2.id)).toBe(0);
+
+    // 4. updateWorkItem exit clears review leases
+    const item3 = await moveToInReview("Item 3 update");
+    await stub.claimReview({
+      workItemId: item3.id,
+      actorId: reviewerA.actor.id,
+      actorRole: "reviewer_agent",
+      focus: "code",
+      reviewedSha: "sha-333",
+    });
+    await stub.updateWorkItem({
+      workItemId: item3.id,
+      actorId: human.actor.id,
+      actorRole: "human",
+      status: "changes_requested",
+    });
+    expect(await countD1Leases(item3.id)).toBe(0);
+
+    // 5. recordUsage quarantine clears review leases
+    const item4 = await moveToInReview("Item 4 quarantine", { maxCostUsd: 0.5 });
+    await stub.claimReview({
+      workItemId: item4.id,
+      actorId: reviewerA.actor.id,
+      actorRole: "reviewer_agent",
+      focus: "code",
+      reviewedSha: "sha-444",
+    });
+    await stub.recordUsage({
+      workItemId: item4.id,
+      actorId: reviewerA.actor.id,
+      actorRole: "reviewer_agent",
+      runId: "run-quarantine-rl",
+      runtime: "claude",
+      turnsDelta: 1,
+      inputTokens: 100,
+      outputTokens: 50,
+      cachedTokens: 0,
+      costUsdDelta: 1.0,
+      costSource: "reported",
+    });
+    expect(await countD1Leases(item4.id)).toBe(0);
+
+    // 6. transitionFromWebhook clears review leases
+    const item5 = await moveToInReview("Item 5 webhook");
+    await stub.claimReview({
+      workItemId: item5.id,
+      actorId: reviewerA.actor.id,
+      actorRole: "reviewer_agent",
+      focus: "code",
+      reviewedSha: "sha-555",
+    });
+    await stub.transitionFromWebhook({
+      workItemId: item5.id,
+      toStatus: "changes_requested",
+      reason: "CI failed",
+    });
+    expect(await countD1Leases(item5.id)).toBe(0);
+
+    // 7. markMergedAndUnlock clears review leases
+    const item6 = await moveToInReview("Item 6 merged");
+    await stub.claimReview({
+      workItemId: item6.id,
+      actorId: reviewerA.actor.id,
+      actorRole: "reviewer_agent",
+      focus: "code",
+      reviewedSha: "sha-666",
+    });
+    await stub.markMergedAndUnlock({
+      workItemId: item6.id,
+      prNumber: 99,
+      mergedAt: new Date().toISOString(),
+    });
+    expect(await countD1Leases(item6.id)).toBe(0);
   });
 });

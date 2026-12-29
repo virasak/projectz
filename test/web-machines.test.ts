@@ -182,6 +182,7 @@ function makeWorkItem(overrides?: Partial<WorkItemRecord>): WorkItemRecord {
     activeLeaseActorId: null,
     activeFencingToken: 0,
     leaseExpiresAt: null,
+    reviewLeases: [],
     createdBy: "human-1",
     createdAt: "2026-01-01T00:00:00.000Z",
     updatedAt: "2026-01-01T00:00:00.000Z",

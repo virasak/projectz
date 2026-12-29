@@ -256,7 +256,14 @@ export async function requestHumanApproval(
       hasValidReviewLease,
       nowMs,
     });
-    if (shouldConsumeReviewLease && input.reviewLeaseId !== undefined) {
+    const nextStatus = getWorkItemStatus(nextSnap);
+    const exitedInReview = row.status === "in_review" && nextStatus !== "in_review";
+    if (exitedInReview) {
+      deps.ctx.storage.sql.exec(
+        "DELETE FROM review_leases WHERE work_item_id = ?",
+        input.workItemId
+      );
+    } else if (shouldConsumeReviewLease && input.reviewLeaseId !== undefined) {
       deps.ctx.storage.sql.exec(
         "DELETE FROM review_leases WHERE lease_id = ? AND work_item_id = ?",
         input.reviewLeaseId,
@@ -280,31 +287,44 @@ export async function requestHumanApproval(
     return {
       projectId: row.project_id,
       itemKey: row.item_key,
-      status: getWorkItemStatus(nextSnap),
+      status: nextStatus,
+      exitedInReview,
+      consumedReviewLeaseId:
+        !exitedInReview && shouldConsumeReviewLease ? (input.reviewLeaseId ?? null) : null,
     };
   });
 
-  await deps.syncD1Statements(
-    [
-      {
-        sql: `INSERT OR IGNORE INTO approval_gates (
-          id, work_item_id, gate_type, reason, requested_by, status,
-          decided_by, decision_note, created_at, decided_at
-        ) VALUES (?, ?, ?, ?, ?, 'pending', NULL, NULL, ?, NULL)`,
-        params: [gateId, input.workItemId, input.gateType, input.reason, input.actorId, nowIso],
-      },
-      {
-        sql: `UPDATE work_items
-         SET status = 'awaiting_human_approval',
-             active_lease_actor_id = NULL,
-             lease_expires_at = NULL,
-             updated_at = ?
-         WHERE id = ?`,
-        params: [nowIso, input.workItemId],
-      },
-    ],
-    { workItemId: input.workItemId }
-  );
+  const statements: D1OutboxStatement[] = [
+    {
+      sql: `INSERT OR IGNORE INTO approval_gates (
+        id, work_item_id, gate_type, reason, requested_by, status,
+        decided_by, decision_note, created_at, decided_at
+      ) VALUES (?, ?, ?, ?, ?, 'pending', NULL, NULL, ?, NULL)`,
+      params: [gateId, input.workItemId, input.gateType, input.reason, input.actorId, nowIso],
+    },
+    {
+      sql: `UPDATE work_items
+       SET status = 'awaiting_human_approval',
+           active_lease_actor_id = NULL,
+           lease_expires_at = NULL,
+           updated_at = ?
+       WHERE id = ?`,
+      params: [nowIso, input.workItemId],
+    },
+  ];
+  if (txResult.exitedInReview) {
+    statements.push({
+      sql: "DELETE FROM review_leases WHERE work_item_id = ?",
+      params: [input.workItemId],
+    });
+  } else if (txResult.consumedReviewLeaseId) {
+    statements.push({
+      sql: "DELETE FROM review_leases WHERE lease_id = ? AND work_item_id = ?",
+      params: [txResult.consumedReviewLeaseId, input.workItemId],
+    });
+  }
+
+  await deps.syncD1Statements(statements, { workItemId: input.workItemId });
 
   await deps.rescheduleAlarm();
 

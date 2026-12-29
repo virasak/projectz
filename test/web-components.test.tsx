@@ -45,6 +45,7 @@ import {
   SIDEBAR_OPEN_STORAGE_KEY,
   writeStoredSidebarOpen,
 } from "../web/src/components/ProjectSidebar";
+import { StatechartInspector } from "../web/src/components/StatechartInspector";
 import {
   TokenRevealDialog,
   type RevealedActorToken,
@@ -53,6 +54,11 @@ import { VerdictSummaryPills } from "../web/src/components/VerdictSummaryPills";
 import { WorkerLogsPanel } from "../web/src/components/WorkerLogsPanel";
 import { WorkItemDialog } from "../web/src/components/WorkItemDialog";
 import { KANBAN_COLUMNS } from "../web/src/lib/boardDnd";
+import {
+  ALL_LANES_VALUE,
+  ALL_STATUSES_VALUE,
+  filterBoardItems,
+} from "../web/src/lib/boardItems";
 import { createNowClock } from "../web/src/lib/clock";
 import { createKeyedStore } from "../web/src/lib/stores";
 import { buildManualPath } from "../web/src/router";
@@ -173,6 +179,7 @@ function makeWorkItem(overrides?: Partial<WorkItemRecord>): WorkItemRecord {
     activeLeaseActorId: null,
     activeFencingToken: 0,
     leaseExpiresAt: null,
+    reviewLeases: [],
     createdBy: "human-1",
     createdAt: "2026-01-01T00:00:00.000Z",
     updatedAt: "2026-01-01T00:00:00.000Z",
@@ -7824,5 +7831,391 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
     await vi.waitFor(() => {
       expect(findButtonByText(document.body, "Reset Quarantine Budget")).toBeDefined();
     });
+  });
+
+  it("BoardView renders review leases and specifying leases in both board and list views", () => {
+    const project = makeProject();
+    const futureIso = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    const reviewItem = makeWorkItem({
+      id: "wi-rev",
+      itemKey: "CORE-REV",
+      title: "Multi-focus review item",
+      status: "in_review",
+      reviewLeases: [
+        {
+          leaseId: "rlease-code",
+          workItemId: "wi-rev",
+          focus: "code",
+          reviewedSha: "abc1234567890",
+          actorId: "reviewer-code",
+          expiresAt: futureIso,
+        },
+        {
+          leaseId: "rlease-sec",
+          workItemId: "wi-rev",
+          focus: "security",
+          reviewedSha: "def9876543210",
+          actorId: "reviewer-sec",
+          expiresAt: futureIso,
+        },
+      ],
+    });
+    const specItem = makeWorkItem({
+      id: "wi-spec",
+      itemKey: "CORE-SPEC",
+      title: "Claimed specifying item",
+      status: "specifying",
+      activeLeaseActorId: "triage-1",
+      activeFencingToken: 0,
+      leaseExpiresAt: futureIso,
+    });
+    const board: ProjectBoard = {
+      project,
+      items: [reviewItem, specItem],
+      countsByStatus: makeCountsByStatus({ in_review: 1, specifying: 1 }),
+      verdictsByWorkItemId: {},
+    };
+
+    const boardHost = mountSolid(() => (
+      <BoardView
+        board={board}
+        viewMode="board"
+        onViewModeChange={vi.fn()}
+        canWriteTasks={true}
+        onSelectWorkItem={vi.fn()}
+        onOpenNewItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    const revCard = Array.from(boardHost.querySelectorAll("li")).find((li) =>
+      li.textContent?.includes("CORE-REV")
+    );
+    expect(revCard).toBeDefined();
+    expect(revCard?.textContent).toContain("reviewer-code");
+    expect(revCard?.textContent).toContain("code");
+    expect(revCard?.textContent).toContain("abc1234");
+    expect(revCard?.textContent).not.toContain("abc1234567890");
+    expect(revCard?.textContent).toContain("reviewer-sec");
+    expect(revCard?.textContent).toContain("security");
+    expect(revCard?.textContent).toContain("def9876");
+    expect(revCard?.querySelectorAll('[data-expired="false"]').length).toBe(2);
+
+    const specCard = Array.from(boardHost.querySelectorAll("li")).find((li) =>
+      li.textContent?.includes("CORE-SPEC")
+    );
+    expect(specCard).toBeDefined();
+    expect(specCard?.textContent).toContain("triage-1");
+    expect(specCard?.textContent).toContain("specifying");
+    expect(specCard?.querySelectorAll('[data-expired="false"]').length).toBe(1);
+
+    cleanupAll();
+    const listHost = mountSolid(() => (
+      <BoardView
+        board={board}
+        viewMode="list"
+        onViewModeChange={vi.fn()}
+        canWriteTasks={true}
+        onSelectWorkItem={vi.fn()}
+        onOpenNewItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    const rows = Array.from(listHost.querySelectorAll("tbody tr"));
+    const revCell = rows
+      .find((tr) => tr.textContent?.includes("CORE-REV"))
+      ?.querySelector('td[data-label="Lease / Agent"]');
+    expect(revCell?.textContent?.trim()).not.toBe("—");
+    expect(revCell?.textContent).toContain("reviewer-code");
+    expect(revCell?.textContent).toContain("code");
+    expect(revCell?.textContent).toContain("abc1234");
+    expect(revCell?.textContent).toContain("reviewer-sec");
+    expect(revCell?.textContent).toContain("security");
+    expect(revCell?.textContent).toContain("def9876");
+    expect(revCell?.querySelectorAll('[data-expired="false"]').length).toBe(2);
+
+    const specCell = rows
+      .find((tr) => tr.textContent?.includes("CORE-SPEC"))
+      ?.querySelector('td[data-label="Lease / Agent"]');
+    expect(specCell?.textContent?.trim()).not.toBe("—");
+    expect(specCell?.textContent).toContain("triage-1");
+    expect(specCell?.textContent).toContain("specifying");
+    expect(specCell?.querySelectorAll('[data-expired="false"]').length).toBe(1);
+  });
+
+  it("TicketDetailView and WorkItemDialog show Active Lease accurately for review, specifying, and builder leases", async () => {
+    const futureIso = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    const cases: Array<{
+      label: string;
+      item: WorkItemRecord;
+      expectTexts: string[];
+      forbidTexts: string[];
+      expectedCountdownCount: number;
+    }> = [
+      {
+        label: "in_review multi-focus",
+        item: makeWorkItem({
+          id: "wi-rev-detail",
+          itemKey: "CORE-RD",
+          title: "Review lease detail",
+          status: "in_review",
+          activeFencingToken: 0,
+          reviewLeases: [
+            {
+              leaseId: "rl-1",
+              workItemId: "wi-rev-detail",
+              focus: "code",
+              reviewedSha: "112233445566",
+              actorId: "reviewer-1",
+              expiresAt: futureIso,
+            },
+            {
+              leaseId: "rl-2",
+              workItemId: "wi-rev-detail",
+              focus: "security",
+              reviewedSha: "aabbccddeeff",
+              actorId: "reviewer-2",
+              expiresAt: futureIso,
+            },
+          ],
+        }),
+        expectTexts: ["Active Lease", "reviewer-1", "code", "1122334", "reviewer-2", "security", "aabbccd"],
+        forbidTexts: ["Fencing token #0"],
+        expectedCountdownCount: 2,
+      },
+      {
+        label: "specifying claimed",
+        item: makeWorkItem({
+          id: "wi-spec-detail",
+          itemKey: "CORE-SD",
+          title: "Specifying lease detail",
+          status: "specifying",
+          activeLeaseActorId: "triage-1",
+          activeFencingToken: 0,
+          leaseExpiresAt: futureIso,
+        }),
+        expectTexts: ["Active Lease", "triage-1", "specifying"],
+        forbidTexts: ["Fencing token #0"],
+        expectedCountdownCount: 1,
+      },
+      {
+        label: "builder leased",
+        item: makeWorkItem({
+          id: "wi-bld-detail",
+          itemKey: "CORE-BD",
+          title: "Builder lease detail",
+          status: "in_progress",
+          activeLeaseActorId: "builder-1",
+          activeFencingToken: 7,
+          leaseExpiresAt: futureIso,
+        }),
+        expectTexts: ["Active Lease", "builder-1", "Fencing token #7"],
+        forbidTexts: [],
+        expectedCountdownCount: 1,
+      },
+    ];
+
+    for (const tc of cases) {
+      const detail = withServerAllowedActions(makeWorkItemDetail(tc.item));
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockImplementation(() =>
+          Promise.resolve(
+            new Response(JSON.stringify(detail), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            })
+          )
+        )
+      );
+
+      // TicketDetailView
+      const ticketHost = mountSolid(() => (
+        <TicketDetailView
+          idOrKey={tc.item.itemKey}
+          canWriteTasks={true}
+          canApproveGates={true}
+          refreshNonce={0}
+          backLabel="Back to board"
+          backHref="/"
+          onNavigateWorkspace={vi.fn()}
+          onNavigateTicket={vi.fn()}
+          onTicketLoaded={vi.fn()}
+          onMutated={vi.fn()}
+        />
+      ));
+      await vi.waitFor(() => {
+        expect(ticketHost.textContent).toContain(tc.item.title);
+      });
+      const ticketLeaseSection = Array.from(ticketHost.querySelectorAll("section")).find((s) =>
+        s.querySelector("h2")?.textContent?.includes("Active Lease")
+      );
+      expect(ticketLeaseSection, `TicketDetailView (${tc.label})`).toBeDefined();
+      for (const expected of tc.expectTexts) {
+        expect(ticketLeaseSection?.textContent).toContain(expected);
+      }
+      for (const forbidden of tc.forbidTexts) {
+        expect(ticketLeaseSection?.textContent).not.toContain(forbidden);
+      }
+      expect(ticketLeaseSection?.querySelectorAll('[data-expired="false"]').length).toBe(
+        tc.expectedCountdownCount
+      );
+      cleanupAll();
+
+      // WorkItemDialog
+      mountSolid(() => (
+        <WorkItemDialog
+          workItemId={tc.item.id}
+          canWriteTasks={true}
+          canApproveGates={true}
+          refreshNonce={0}
+          onClose={vi.fn()}
+          onSelectWorkItem={vi.fn()}
+          onMutated={vi.fn()}
+        />
+      ));
+      await vi.waitFor(() => {
+        expect(document.body.textContent).toContain(tc.item.title);
+      });
+      const dialogLeaseSection = Array.from(document.body.querySelectorAll("section")).find((s) =>
+        s.querySelector("h2")?.textContent?.includes("Active Lease")
+      );
+      expect(dialogLeaseSection, `WorkItemDialog (${tc.label})`).toBeDefined();
+      for (const expected of tc.expectTexts) {
+        expect(dialogLeaseSection?.textContent).toContain(expected);
+      }
+      for (const forbidden of tc.forbidTexts) {
+        expect(dialogLeaseSection?.textContent).not.toContain(forbidden);
+      }
+      expect(dialogLeaseSection?.querySelectorAll('[data-expired="false"]').length).toBe(
+        tc.expectedCountdownCount
+      );
+      cleanupAll();
+    }
+  });
+
+  it("StatechartInspector shows claimed and unclaimed sub-states and hasActiveLease tag", () => {
+    const futureIso = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+
+    const cases: Array<{
+      label: string;
+      item: WorkItemRecord;
+      expectedPath: string;
+      expectHasActiveLease: boolean;
+    }> = [
+      {
+        label: "claimed specifying",
+        item: makeWorkItem({
+          id: "wi-sc-1",
+          status: "specifying",
+          activeLeaseActorId: "triage-1",
+          leaseExpiresAt: futureIso,
+        }),
+        expectedPath: "running.lifecycle.specifying.claimed",
+        expectHasActiveLease: true,
+      },
+      {
+        label: "unclaimed specifying",
+        item: makeWorkItem({
+          id: "wi-sc-2",
+          status: "specifying",
+          activeLeaseActorId: null,
+          leaseExpiresAt: null,
+        }),
+        expectedPath: "running.lifecycle.specifying.unclaimed",
+        expectHasActiveLease: false,
+      },
+      {
+        label: "claimed in_review",
+        item: makeWorkItem({
+          id: "wi-sc-3",
+          status: "in_review",
+          reviewLeases: [
+            {
+              leaseId: "rl-sc",
+              workItemId: "wi-sc-3",
+              focus: "code",
+              reviewedSha: "deadbeef1234",
+              actorId: "reviewer-1",
+              expiresAt: futureIso,
+            },
+          ],
+        }),
+        expectedPath: "running.lifecycle.review.in_review.claimed",
+        expectHasActiveLease: true,
+      },
+      {
+        label: "unclaimed in_review",
+        item: makeWorkItem({
+          id: "wi-sc-4",
+          status: "in_review",
+          reviewLeases: [],
+        }),
+        expectedPath: "running.lifecycle.review.in_review.unclaimed",
+        expectHasActiveLease: false,
+      },
+    ];
+
+    for (const tc of cases) {
+      const host = mountSolid(() => (
+        <StatechartInspector detail={makeWorkItemDetail(tc.item)} />
+      ));
+      expect(host.textContent, tc.label).toContain(tc.expectedPath);
+      if (tc.expectHasActiveLease) {
+        expect(host.textContent, tc.label).toContain("hasActiveLease");
+      } else {
+        expect(host.textContent, tc.label).not.toContain("hasActiveLease");
+      }
+      cleanupAll();
+    }
+  });
+
+  it("filterBoardItems matches review lease actorId and focus", () => {
+    const futureIso = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    const reviewed = makeWorkItem({
+      id: "wi-f1",
+      itemKey: "CORE-F1",
+      title: "Alpha task",
+      status: "in_review",
+      reviewLeases: [
+        {
+          leaseId: "rl-f1",
+          workItemId: "wi-f1",
+          focus: "security",
+          reviewedSha: "1234567890abcdef",
+          actorId: "sec-reviewer-bot",
+          expiresAt: futureIso,
+        },
+      ],
+    });
+    const plain = makeWorkItem({
+      id: "wi-f2",
+      itemKey: "CORE-F2",
+      title: "Beta task",
+      status: "ready",
+      reviewLeases: [],
+    });
+
+    const byActor = filterBoardItems([reviewed, plain], {
+      query: "sec-reviewer",
+      lane: ALL_LANES_VALUE,
+      statusFilter: ALL_STATUSES_VALUE,
+    });
+    expect(byActor.map((item) => item.id)).toEqual(["wi-f1"]);
+
+    const byFocus = filterBoardItems([reviewed, plain], {
+      query: "SECURITY",
+      lane: ALL_LANES_VALUE,
+      statusFilter: ALL_STATUSES_VALUE,
+    });
+    expect(byFocus.map((item) => item.id)).toEqual(["wi-f1"]);
+
+    const noMatch = filterBoardItems([reviewed, plain], {
+      query: "nonexistent-reviewer",
+      lane: ALL_LANES_VALUE,
+      statusFilter: ALL_STATUSES_VALUE,
+    });
+    expect(noMatch).toEqual([]);
   });
 });

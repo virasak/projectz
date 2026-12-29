@@ -5,6 +5,7 @@ import type {
   WorkerLogLevel,
 } from "./worker-protocol";
 import type {
+  ActiveReviewLease,
   ActiveVcsProviderId,
   ActorRecord,
   ActorRole,
@@ -52,6 +53,7 @@ import type {
 } from "./schemas";
 
 export type {
+  ActiveReviewLease,
   ActiveVcsProviderId,
   ActorRecord,
   ActorRole,
@@ -200,6 +202,57 @@ export type BoardEvent =
       findingId: string;
       verdict: ReviewVerdict;
       status: WorkItemStatus;
+      timestamp: string;
+    }
+  | {
+      kind: "review_lease_claimed";
+      projectId: string;
+      workItemId: string;
+      leaseId: string;
+      focus: string;
+      reviewedSha: string;
+      actorId: string;
+      expiresAt: string;
+      itemKey?: string | null;
+      lane?: string | null;
+      timestamp: string;
+    }
+  | {
+      kind: "review_lease_renewed";
+      projectId: string;
+      workItemId: string;
+      leaseId: string;
+      focus: string;
+      reviewedSha: string;
+      actorId: string;
+      expiresAt: string;
+      itemKey?: string | null;
+      lane?: string | null;
+      timestamp: string;
+    }
+  | {
+      kind: "review_lease_released";
+      projectId: string;
+      workItemId: string;
+      leaseId: string;
+      focus: string;
+      reviewedSha: string;
+      actorId: string;
+      reason?: string | null;
+      itemKey?: string | null;
+      lane?: string | null;
+      timestamp: string;
+    }
+  | {
+      kind: "review_lease_expired";
+      projectId: string;
+      workItemId: string;
+      leaseId: string;
+      focus: string;
+      reviewedSha: string;
+      actorId: string;
+      itemKey?: string | null;
+      lane?: string | null;
       timestamp: string;
     }
   | {

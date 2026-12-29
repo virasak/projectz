@@ -187,6 +187,38 @@ export function formatBoardEventLine(
         eventType: event.kind,
         eventLine: `worker:${itemKey ?? event.workItemId} finding ${event.verdict} ${event.status}`,
       };
+    case "review_lease_claimed":
+      return {
+        source: options?.source ?? "reviewer",
+        lane: event.lane ?? fallbackLane,
+        workItemId: event.workItemId,
+        eventType: event.kind,
+        eventLine: `reviewer:${itemKey ?? event.itemKey ?? event.workItemId} claimed ${event.actorId} focus=${event.focus} sha=${shortSha(event.reviewedSha)}`,
+      };
+    case "review_lease_renewed":
+      return {
+        source: options?.source ?? "reviewer",
+        lane: event.lane ?? fallbackLane,
+        workItemId: event.workItemId,
+        eventType: event.kind,
+        eventLine: `reviewer:${itemKey ?? event.itemKey ?? event.workItemId} renewed ${event.actorId} focus=${event.focus} sha=${shortSha(event.reviewedSha)}`,
+      };
+    case "review_lease_released":
+      return {
+        source: options?.source ?? "reviewer",
+        lane: event.lane ?? fallbackLane,
+        workItemId: event.workItemId,
+        eventType: event.kind,
+        eventLine: `reviewer:${itemKey ?? event.itemKey ?? event.workItemId} released ${event.actorId} focus=${event.focus} sha=${shortSha(event.reviewedSha)}`,
+      };
+    case "review_lease_expired":
+      return {
+        source: options?.source ?? "reviewer",
+        lane: event.lane ?? fallbackLane,
+        workItemId: event.workItemId,
+        eventType: event.kind,
+        eventLine: `reviewer:${itemKey ?? event.itemKey ?? event.workItemId} lease-expired ${event.actorId} focus=${event.focus} sha=${shortSha(event.reviewedSha)}`,
+      };
     case "review_verdict_recorded":
       return {
         source: options?.source ?? "worker",
