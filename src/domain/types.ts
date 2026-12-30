@@ -121,6 +121,9 @@ export interface BootReport {
   unreadMessages: RoleMessageRecord[];
 }
 
+/** Marks a `work_item_transitioned` event written by `declareBlocker`. DAG, webhook, and status-edit transitions omit it. */
+export const DECLARE_BLOCKER_EVENT_CAUSE = "declare_blocker" as const;
+
 export type BoardEvent =
   | {
       kind: "work_item_created";
@@ -137,6 +140,8 @@ export type BoardEvent =
       fromStatus: WorkItemStatus;
       toStatus: WorkItemStatus;
       reason?: string;
+      /** Set only by `declareBlocker`. Absent on DAG, webhook, and `UPDATE_STATUS` transitions. */
+      cause?: typeof DECLARE_BLOCKER_EVENT_CAUSE;
       /** Set when a companion event (`work_item_updated`, `items_unlocked`) owns the notification. */
       suppressNotification?: boolean;
       timestamp: string;

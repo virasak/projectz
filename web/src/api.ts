@@ -193,6 +193,7 @@ import {
   WorkItemBudgetSchema,
   type WorkItemMediaRecord,
   WorkItemMediaRecordSchema,
+  McpDeclareBlockerOutputSchema,
   type WorkItemModelUsageTag,
   WorkItemModelUsageTagSchema,
   type WorkItemRecord,
@@ -1061,6 +1062,21 @@ export async function resumeFromExternal(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(input ?? {}),
+    }
+  );
+}
+
+export async function declareBlocker(
+  workItemId: string,
+  input: { fencingToken: number; reason: string }
+): Promise<{ status: WorkItemStatus }> {
+  return requestJson(
+    `/api/v1/work-items/${encodeURIComponent(workItemId)}/block`,
+    McpDeclareBlockerOutputSchema,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
     }
   );
 }

@@ -183,7 +183,7 @@ export function buildWorkerAgentPrompt(input: BuildWorkerAgentPromptInput): stri
       "- Do NOT call claim_task again.",
       `- Start immediately by calling get_task_context with workItemId "${input.ticket.workItemId}".`,
       `- Use branch "${input.claimResult.recommendedBranch}" (or the current worktree branch if already prepared).`,
-      `- Pass fencingToken ${input.claimResult.fencingToken} to save_checkpoint, renew_lease, pause_for_external, and submit_for_review.`
+      `- Pass fencingToken ${input.claimResult.fencingToken} to save_checkpoint, renew_lease, pause_for_external, declare_blocker, and submit_for_review.`
     );
   } else {
     lines.push(
@@ -193,7 +193,7 @@ export function buildWorkerAgentPrompt(input: BuildWorkerAgentPromptInput): stri
       `- Call projectz tools using the "${mcpServer}" MCP server (never use a triage or reviewer MCP server).`,
       `- Call get_task_context with workItemId "${input.ticket.workItemId}".`,
       `- Call claim_task for workItemId "${input.ticket.workItemId}" per /${input.skill} before making edits.`,
-      "- Pass the returned fencingToken to save_checkpoint, renew_lease, pause_for_external, and submit_for_review."
+      "- Pass the returned fencingToken to save_checkpoint, renew_lease, pause_for_external, declare_blocker, and submit_for_review."
     );
   }
 

@@ -879,6 +879,7 @@ export function App() {
                   <Loading fallback={renderViewLoadingFallback("Ticket Detail")}>
                     <TicketDetailView
                       idOrKey={idOrKey()}
+                      currentActor={actor()}
                       canWriteTasks={canWriteTasks()}
                       canApproveGates={canApproveGates()}
                       refreshNonce={refreshNonce()}
@@ -968,6 +969,7 @@ export function App() {
       <ViewErrorBoundary label="Work Item Drawer">
         <WorkItemDialog
           workItemId={selectedWorkItemId()}
+          currentActor={actor()}
           repositories={repositories()}
           canWriteTasks={canWriteTasks()}
           canApproveGates={canApproveGates()}
