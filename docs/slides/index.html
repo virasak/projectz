@@ -1601,9 +1601,9 @@
                   <span class="cover-stat-sub">6 workspace tabs (Get Started, Board/List, DAG, Inbox, Telemetry, Settings) + Ticket, Admin &amp; Device pages</span>
                 </div>
                 <div class="cover-stat">
-                  <span class="cover-stat-val">583/583</span>
+                  <span class="cover-stat-val">656/656</span>
                   <span class="cover-stat-label">Passing tests</span>
-                  <span class="cover-stat-sub"><code>236/236</code> workerd tests (22 suites), <code>185/185</code> worker-client tests (9 suites), <code>162/162</code> Solid 2 web tests (9 suites)</span>
+                  <span class="cover-stat-sub"><code>240/240</code> workerd tests (22 suites), <code>240/240</code> worker-client tests (11 suites), <code>176/176</code> Solid 2 web tests (10 suites)</span>
                 </div>
               </div>
             </div>
@@ -2362,7 +2362,7 @@ External PR/MR comment or CI output...
                     <strong>Runaway checkpoint forensics.</strong> Displays chronological checkpoint deltas (<code>+14 turns · +$0.85</code>, then <code>+19 turns · +$1.45</code>) on <code>fix/core-8</code> to diagnose the signature retry loop.
                   </li>
                   <li>
-                    <strong>Human-only Reset Quarantine Budget.</strong> Enforces <code>role === "human"</code> (<code>403 FORBIDDEN</code> for agents) and applies new caps (<code>73</code> turns, <code>$5.30</code>) before moving the task back to <code>ready</code>.
+                    <strong>Human-only Reset Quarantine Budget.</strong> Enforces <code>role === "human"</code> (<code>403 FORBIDDEN</code> for agents) and exposes all four caps (<code>maxAttempts</code>, <code>maxFixRounds</code>, <code>maxAgentTurns</code>, <code>maxCostUsd</code>) with breach-aware defaults and blank-to-reset support before moving the task back to <code>ready</code>.
                   </li>
                   <li>
                     <strong>Accessible toast confirmation.</strong> <code>@ui-sdk/solid/toast</code> announces state changes after approving gates or resetting budgets.
@@ -2599,7 +2599,7 @@ External PR/MR comment or CI output...
                     <strong>WebSocket push &amp; worker logs.</strong> Connects to <code>/ws/projects/:projectId/worker</code> for <code>ticket_ready</code> / <code>review_ready</code> pushes and streams batched <code>worker_logs</code> to Telemetry.
                   </li>
                   <li>
-                    <strong>Per-role MCP &amp; runtimes.</strong> Passes <code>--mcp-server</code> (<code>projectz-builder</code> / <code>projectz-reviewer</code>) to <code>agy</code>, <code>claude</code>, <code>codex</code>, or <code>custom</code> with <code>--concurrency 1..16</code> and <code>--version</code>.
+                    <strong>XState v6 machines &amp; runtime adapters.</strong> Drives daemon/job lifecycles via XState v6 state machines (<code>worker-client/src/machines/</code>) and passes <code>--mcp-server</code> (<code>projectz-builder</code> / <code>projectz-reviewer</code>) through the <code>CodingAgentAdapter</code> registry to <code>agy</code> (with <code>stream-json</code> envelope parsing), <code>claude</code>, <code>codex</code>, or <code>custom</code> with <code>--concurrency 1..16</code> and <code>--version</code>.
                   </li>
                 </ul>
               </section>
@@ -2652,7 +2652,7 @@ projectz-reviewer --project CORE --focus security --advisory</pre>
         </section>
 
         <!-- SLIDE 15: VERIFICATION, SECURITY & QUICKSTART -->
-        <section class="slide" data-slide="15" data-tag="Verification" data-title="Verification, security, and quickstart" data-desc="583 passing tests across workerd, Node, and Solid 2 jsdom, npm run check gate, Access cookie CSRF guard, PWA shell, and local setup commands." aria-label="Slide 15 of 16">
+        <section class="slide" data-slide="15" data-tag="Verification" data-title="Verification, security, and quickstart" data-desc="656 passing tests across workerd, Node, and Solid 2 jsdom, npm run check gate, Access cookie CSRF guard, PWA shell, and local setup commands." aria-label="Slide 15 of 16">
           <header class="slide-head">
             <div class="slide-head-left">
               <div class="eyebrow-row">
@@ -2669,7 +2669,7 @@ projectz-reviewer --project CORE --focus security --advisory</pre>
                 <h3>Verification receipts</h3>
                 <ul class="receipt-list">
                   <li>
-                    <strong>583/583 passing tests.</strong> Runs <code>236/236</code> workerd Vitest tests (22 suites), <code>185/185</code> Node worker-client tests (9 suites), and <code>162/162</code> Solid 2 jsdom component tests (9 suites, <code>vitest.web.config.ts</code>).
+                    <strong>656/656 passing tests.</strong> Runs <code>240/240</code> workerd Vitest tests (22 suites), <code>240/240</code> Node worker-client tests (11 suites), and <code>176/176</code> Solid 2 jsdom component tests (10 suites, <code>vitest.web.config.ts</code>).
                   </li>
                   <li>
                     <strong>Multi-agent soak test.</strong> Races concurrent builder, reviewer, and human actors across a multi-item DAG with zero split-brain leases and exact D1 and DO parity.

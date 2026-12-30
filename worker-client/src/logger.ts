@@ -51,6 +51,17 @@ export const IMPORTANT_WORKER_EVENTS: ReadonlySet<string> = new Set([
 const REDACTED = "[REDACTED]";
 const SECRET_KEY_PATTERN =
   /token|secret|password|authorization|api[_-]?key|private[_-]?key|cookie|credential/i;
+const TOKEN_USAGE_COUNTER_KEYS: ReadonlySet<string> = new Set([
+  "inputTokens",
+  "outputTokens",
+  "cachedTokens",
+  "input_tokens",
+  "output_tokens",
+  "cached_tokens",
+  "cache_read_tokens",
+  "thinking_tokens",
+  "total_tokens",
+]);
 const PREFIXED_TOKEN_PATTERN = /\b(?:apm|pz)_[A-Za-z0-9._~+/=-]+/g;
 const BEARER_PREFIX_PATTERN = /\b(Bearer[ \t]+)/gi;
 const BEARER_TOKEN_HEAD_PATTERN = /[A-Za-z0-9._~+/=-]+/y;
@@ -950,15 +961,20 @@ export function createConsoleWorkerLogger(options?: ConsoleWorkerLoggerOptions):
   };
 }
 
+function shouldPreserveTokenUsageCounter(key: string, value: unknown): boolean {
+  return TOKEN_USAGE_COUNTER_KEYS.has(key) && typeof value === "number" && Number.isFinite(value);
+}
+
 function redactObject(value: object, seen: WeakSet<object>): Record<string, unknown> {
   const redacted: Record<string, unknown> = {};
   for (const [key, entryValue] of Object.entries(value)) {
     if (entryValue === undefined) {
       continue;
     }
-    redacted[key] = SECRET_KEY_PATTERN.test(key)
-      ? "[REDACTED]"
-      : redactLogDetails(entryValue, seen);
+    redacted[key] =
+      SECRET_KEY_PATTERN.test(key) && !shouldPreserveTokenUsageCounter(key, entryValue)
+        ? REDACTED
+        : redactLogDetails(entryValue, seen);
   }
   return redacted;
 }

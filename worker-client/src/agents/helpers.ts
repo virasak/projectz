@@ -74,6 +74,7 @@ export function readUsageTokens(obj: Record<string, unknown>): ExtractedTokens {
     "cachedTokens",
     "cached_input_tokens",
     "cache_read_input_tokens",
+    "cache_read_tokens",
     "cachedContentTokenCount",
   ]);
   return {

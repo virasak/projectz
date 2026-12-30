@@ -2,6 +2,29 @@
 
 All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-worker`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and portable skills).
 
+## v0.7.0 (2026-12-30)
+
+Minor release adding XState v6 worker daemon/job state machines, 4-field Web UI quarantine budget reset controls, `CodingAgentAdapter` runtime registry, and `agy` `stream-json` envelope parsing and token-counter logging fixes (656/656 tests across 43 suites, 10 D1 migrations, 20 D1 tables, 10 DO SQLite tables, 76 REST routes, 24 MCP tools).
+
+### Added
+
+- **XState v6 worker daemon and job state machines (`#117`, PROJZ-64).** Adds `worker-client/src/machines/workerRunnerMachine.ts` and `worker-client/src/machines/workerJobMachine.ts` modeling explicit daemon lifecycle, role-specific queues/cooldowns, concurrency, lease renewal backoff and permanent loss handling, and shutdown escalation; refactors `worker-client/src/runner.ts` into an imperative I/O shell driving both machines; adds 25 deterministic unit tests in `worker-client/test/worker-machines.test.ts`.
+- **Four-field quarantine budget reset controls in Web UI (`#113`, PROJZ-62).** Exposes `New Max Attempts` (`maxAttempts`) and `New Max Fix Rounds` (`maxFixRounds`) alongside `New Max Agent Turns` and `New Max Cost USD` via shared `web/src/components/QuarantineBudgetFields.tsx` and `web/src/lib/budgetReset.ts` across Approval Inbox, Ticket Sidebar / Detail View, and WorkItemDialog with breach-aware defaults, Zod-backed partial override validation, and blank-to-reset counter support.
+
+### Changed
+
+- **`CodingAgentAdapter` interface and runtime registry (`#112`, PROJZ-59).** Extracts runtime-specific command construction, config validation, dry-run placeholders, and NDJSON usage parsing for `agy`, `claude`, `codex`, and `custom` into `worker-client/src/agents/{types,helpers,registry,agy,claude,codex,custom}.ts`, removing hardcoded runtime switches from `spawner.ts`, `usage-parser.ts`, `config.ts`, and `runner.ts`.
+
+### Fixed
+
+- **`agy` `stream-json` event envelope parsing and token-counter logging (`#115`, PROJZ-61).** Parses `agy` v1.6.4 `step_update` and `result` event envelopes (including `cache_read_tokens` and future USD cost fields without double-counting) and preserves finite numeric values for the 9-key token-usage counter allowlist in `worker-client/src/logger.ts` while continuing to redact secret `*token*` fields.
+
+### Upgrade notes
+
+- No new D1 migrations since `v0.6.1` (remains at 10 migrations / 20 D1 tables).
+- Upgrade `projectz-worker`, `projectz-reviewer`, and `projectz-pm` together with the Worker to pick up the XState v6 daemon state machines, `CodingAgentAdapter` registry, and `agy` `stream-json` parsing/logging fixes.
+- UI screenshot PNGs under `docs/manual/assets/` and `docs/slides/assets/` were not recaptured for this release.
+
 ## v0.6.1 (2026-12-29)
 
 Patch release unifying `specifying` and `in_review` claiming under compound XState v6 substates with a D1 `review_leases` mirror, formatting console worker logs for human readability, fixing review blockers from `PROJZ-56`, and updating repository onboarding config (583/583 tests across 40 suites, 10 D1 migrations, 20 D1 tables, 10 DO SQLite tables, 76 REST routes, 24 MCP tools).
