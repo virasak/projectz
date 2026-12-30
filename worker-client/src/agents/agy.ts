@@ -4,6 +4,7 @@ import {
   hasFlag,
   isRecord,
   readCostUsd,
+  readEffortValue,
   truncateLogLine,
 } from "./helpers";
 import type { CodingAgentAdapter } from "./types";
@@ -39,21 +40,26 @@ export const agyAdapter: CodingAgentAdapter<"agy"> = {
       switch (event.event) {
         case "init": {
           sink.captureModel(event.model);
+          sink.captureEffort(readEffortValue(event));
           if (isRecord(event.init)) {
             sink.captureModel(event.init.model);
+            sink.captureEffort(readEffortValue(event.init));
           }
           return { logLine: null };
         }
         case "step_update": {
           const step = isRecord(event.step_update) ? event.step_update : null;
           sink.captureModel(event.model);
+          sink.captureEffort(readEffortValue(event));
           if (step) {
             sink.captureModel(step.model);
+            sink.captureEffort(readEffortValue(step));
           }
           const stepCost = (step ? readCostUsd(step) : null) ?? readCostUsd(event);
           if (step && step.state === "DONE" && isRecord(step.usage)) {
-            sink.incrementTurns();
-            sink.applyTurnUsage(step.usage);
+            if (sink.applyTurnUsage(step.usage)) {
+              sink.incrementTurns();
+            }
             sink.applyTurnCost(stepCost);
           } else if (step && step.state === "DONE") {
             sink.applyTurnCost(stepCost);
@@ -65,6 +71,7 @@ export const agyAdapter: CodingAgentAdapter<"agy"> = {
         case "result": {
           const resultPayload = isRecord(event.result) ? event.result : null;
           sink.captureModel(event.model);
+          sink.captureEffort(readEffortValue(event));
           const cost = (resultPayload ? readCostUsd(resultPayload) : null) ?? readCostUsd(event);
           const summaryEvent: Record<string, unknown> = resultPayload
             ? {
@@ -88,6 +95,7 @@ export const agyAdapter: CodingAgentAdapter<"agy"> = {
         }
         default: {
           sink.captureModel(event.model);
+          sink.captureEffort(readEffortValue(event));
           return { logLine: null };
         }
       }
@@ -95,8 +103,10 @@ export const agyAdapter: CodingAgentAdapter<"agy"> = {
 
     const type = typeof event.type === "string" ? event.type : "";
     sink.captureModel(event.model);
+    sink.captureEffort(readEffortValue(event));
     if (isRecord(event.message)) {
       sink.captureModel(event.message.model);
+      sink.captureEffort(readEffortValue(event.message));
     }
 
     if (AGY_TERMINAL_TYPES.has(type)) {

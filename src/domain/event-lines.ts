@@ -163,14 +163,24 @@ export function formatBoardEventLine(
         eventType: event.kind,
         eventLine: `worker:${itemKey ?? event.workItemId} checkpoint ${event.checkpointId} ${event.status}`,
       };
-    case "usage_recorded":
+    case "usage_recorded": {
+      const modelPart = event.model ? ` model=${event.model}` : "";
+      const effortPart = event.effort ? ` effort=${event.effort}` : "";
+      const hasTokens =
+        event.inputTokens !== undefined ||
+        event.outputTokens !== undefined ||
+        event.cachedTokens !== undefined;
+      const tokensPart = hasTokens
+        ? ` tokens=${event.inputTokens ?? 0}/${event.outputTokens ?? 0}/${event.cachedTokens ?? 0}`
+        : "";
       return {
         source: options?.source ?? (event.actorRole === "reviewer_agent" ? "reviewer" : "worker"),
         lane: fallbackLane,
         workItemId: event.workItemId,
         eventType: event.kind,
-        eventLine: `usage:${itemKey ?? event.workItemId} ${event.runtime} ${event.costSource} ${event.status}`,
+        eventLine: `usage:${itemKey ?? event.workItemId} ${event.runtime}${modelPart}${effortPart}${tokensPart} ${event.costSource} ${event.status}`,
       };
+    }
     case "review_submitted":
       return {
         source: options?.source ?? "worker",

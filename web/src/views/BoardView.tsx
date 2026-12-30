@@ -8,6 +8,7 @@ import {
   onCleanup,
   Show,
 } from "solid-js";
+import { WORK_ITEM_STATUS_META } from "../../../src/domain/state-machine";
 import {
   type ProjectBoard,
   updateWorkItem,
@@ -29,7 +30,6 @@ import {
   STATUS_PILL_CLASSES,
   StatusBadge,
 } from "../components/StatusBadge";
-import { VerdictSummaryPills } from "../components/VerdictSummaryPills";
 import { Button } from "../components/ui/Button";
 import { cx } from "../components/ui/classes";
 import { Dialog, DialogClose } from "../components/ui/Dialog";
@@ -45,7 +45,7 @@ import {
 import { SegmentedControl, type SegmentedOption } from "../components/ui/SegmentedControl";
 import { Select, type SelectOption } from "../components/ui/Select";
 import { toast } from "../components/ui/Toast";
-import { WORK_ITEM_STATUS_META } from "../../../src/domain/state-machine";
+import { VerdictSummaryPills } from "../components/VerdictSummaryPills";
 import {
   getCardAllowedTargets,
   getColumnDropTargets,
@@ -65,6 +65,7 @@ import {
   toggleBoardListSort,
 } from "../lib/boardItems";
 import { createNowClock } from "../lib/clock";
+import { formatTokenBreakdownTitle, formatTokenCount } from "../lib/format";
 import type { BoardViewMode } from "../router";
 
 interface BoardViewProps {
@@ -855,7 +856,10 @@ export function BoardView(props: BoardViewProps) {
                               return getCardAllowedTargets(
                                 current,
                                 props.board.project.trustBoundaryGlobs,
-                                current.leaseExpiresAt !== null || (current.reviewLeases ?? []).length > 0 ? nowMs() : 0
+                                current.leaseExpiresAt !== null ||
+                                  (current.reviewLeases ?? []).length > 0
+                                  ? nowMs()
+                                  : 0
                               );
                             });
                             const showGrip = () =>
@@ -970,6 +974,33 @@ export function BoardView(props: BoardViewProps) {
                                     max={item().budget.maxCostUsd}
                                     formatValue={(v) => `$${v.toFixed(2)}`}
                                   />
+                                  <Show
+                                    when={(() => {
+                                      const u = props.board.usageByWorkItemId[item().id];
+                                      return u &&
+                                        (u.inputTokens > 0 ||
+                                          u.outputTokens > 0 ||
+                                          u.cachedTokens > 0)
+                                        ? u
+                                        : undefined;
+                                    })()}
+                                  >
+                                    {(usage) => (
+                                      <div
+                                        class="text-[11px] text-text-muted tabular-nums"
+                                        data-token-summary="true"
+                                        title={formatTokenBreakdownTitle(
+                                          usage().inputTokens,
+                                          usage().outputTokens,
+                                          usage().cachedTokens
+                                        )}
+                                      >
+                                        {formatTokenCount(usage().inputTokens)} in ·{" "}
+                                        {formatTokenCount(usage().outputTokens)} out ·{" "}
+                                        {formatTokenCount(usage().cachedTokens)} cached
+                                      </div>
+                                    )}
+                                  </Show>
                                 </div>
                               </li>
                             );
@@ -1177,29 +1208,53 @@ export function BoardView(props: BoardViewProps) {
                                 status={item().status}
                               />
                             </Show>
-                            <For
-                              each={item().reviewLeases ?? []}
-                              keyed={(lease) => lease.leaseId}
-                            >
+                            <For each={item().reviewLeases ?? []} keyed={(lease) => lease.leaseId}>
                               {(lease) => <ReviewLeaseBadge lease={lease()} nowMs={nowMs()} />}
                             </For>
                           </div>
                         </Show>
                       </td>
                       <td data-label="Budget" data-stack="true" class="px-3 py-2.5 sm:min-w-56">
-                        <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                          <BudgetMeter
-                            label="Turns"
-                            used={item().turnsUsed}
-                            max={item().budget.maxAgentTurns}
-                            formatValue={(v) => String(v)}
-                          />
-                          <BudgetMeter
-                            label="Spend"
-                            used={item().costUsdUsed}
-                            max={item().budget.maxCostUsd}
-                            formatValue={(v) => `$${v.toFixed(2)}`}
-                          />
+                        <div class="flex flex-col gap-1">
+                          <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                            <BudgetMeter
+                              label="Turns"
+                              used={item().turnsUsed}
+                              max={item().budget.maxAgentTurns}
+                              formatValue={(v) => String(v)}
+                            />
+                            <BudgetMeter
+                              label="Spend"
+                              used={item().costUsdUsed}
+                              max={item().budget.maxCostUsd}
+                              formatValue={(v) => `$${v.toFixed(2)}`}
+                            />
+                          </div>
+                          <Show
+                            when={(() => {
+                              const u = props.board.usageByWorkItemId[item().id];
+                              return u &&
+                                (u.inputTokens > 0 || u.outputTokens > 0 || u.cachedTokens > 0)
+                                ? u
+                                : undefined;
+                            })()}
+                          >
+                            {(usage) => (
+                              <div
+                                class="text-[11px] text-text-muted tabular-nums"
+                                data-token-summary="true"
+                                title={formatTokenBreakdownTitle(
+                                  usage().inputTokens,
+                                  usage().outputTokens,
+                                  usage().cachedTokens
+                                )}
+                              >
+                                {formatTokenCount(usage().inputTokens)} in ·{" "}
+                                {formatTokenCount(usage().outputTokens)} out ·{" "}
+                                {formatTokenCount(usage().cachedTokens)} cached
+                              </div>
+                            )}
+                          </Show>
                         </div>
                       </td>
                     </tr>

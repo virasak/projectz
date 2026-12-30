@@ -12,6 +12,7 @@ import type {
   ActorRoleTelemetry,
   ActorScope,
   AgentCheckpoint,
+  AgentUsageEventRecord,
   ApprovalGateRecord,
   AuthenticatedActor,
   CostSource,
@@ -20,6 +21,7 @@ import type {
   GateStatus,
   GateType,
   GitHubProjectConfig,
+  ModelUsageTelemetry,
   ProjectEventRecord,
   ProjectRecord,
   ProjectRepositoryRecord,
@@ -47,6 +49,7 @@ import type {
   VerificationPacket,
   WorkItemBudget,
   WorkItemMediaRecord,
+  WorkItemModelUsageTag,
   WorkItemRecord,
   WorkItemStatus,
   WorkItemType,
@@ -60,6 +63,7 @@ export type {
   ActorRoleTelemetry,
   ActorScope,
   AgentCheckpoint,
+  AgentUsageEventRecord,
   ApprovalGateRecord,
   AuthenticatedActor,
   CostSource,
@@ -68,6 +72,7 @@ export type {
   GateStatus,
   GateType,
   GitHubProjectConfig,
+  ModelUsageTelemetry,
   ProjectEventRecord,
   ProjectRecord,
   ProjectRepositoryRecord,
@@ -95,6 +100,7 @@ export type {
   VerificationPacket,
   WorkItemBudget,
   WorkItemMediaRecord,
+  WorkItemModelUsageTag,
   WorkItemRecord,
   WorkItemStatus,
   WorkItemType,
@@ -183,6 +189,11 @@ export type BoardEvent =
       actorId: string;
       actorRole: ActorRole;
       runtime: string;
+      model?: string | null;
+      effort?: string | null;
+      inputTokens?: number;
+      outputTokens?: number;
+      cachedTokens?: number;
       turnsUsed: number;
       costUsdUsed: number;
       costSource: CostSource;

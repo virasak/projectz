@@ -1,13 +1,5 @@
 import { useActor } from "@xstate/solid";
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  For,
-  onSettled,
-  Show,
-  untrack,
-} from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import {
   createSnapshotFromWorkItem,
   getWorkItemCapabilities,
@@ -28,6 +20,11 @@ import {
 import { validateAndBuildBudgetOverride } from "../lib/budgetReset";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { createNowClock } from "../lib/clock";
+import {
+  collectDistinctModelEffortLabels,
+  formatTokenBreakdownTitle,
+  formatTokenCount,
+} from "../lib/format";
 import { workItemDialogMachine } from "../machines/workItemDialogMachine";
 import { buildTicketPath, buildTicketPermalink, isPlainLeftClick, isSafeLinkUrl } from "../router";
 import { MarkdownView } from "./MarkdownView";
@@ -81,8 +78,8 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
   const canWriteTasks = () => props.canWriteTasks !== false;
   const canApproveGates = () => props.canApproveGates !== false;
   const [snapshot, send, actorRef] = useActor(workItemDialogMachine);
-  const [specMode, setSpecMode] = createSignal<SpecViewMode>((): SpecViewMode =>
-    props.workItemId === null ? "rendered" : "rendered"
+  const [specMode, setSpecMode] = createSignal<SpecViewMode>(
+    (): SpecViewMode => (props.workItemId === null ? "rendered" : "rendered")
   );
   const [pendingTerminalStatus, setPendingTerminalStatus] = createSignal<WorkItemStatus | null>(
     null
@@ -259,6 +256,9 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
   const pendingGates = createMemo(
     () => detail()?.approvalGates.filter((g) => g.status === "pending") ?? []
   );
+  const modelEffortLabels = createMemo(() =>
+    collectDistinctModelEffortLabels(detail()?.usageEvents ?? [])
+  );
 
   const canDecideGates = () =>
     canApproveGates() && isActionEnabled(allowedActions(), "DECIDE_APPROVAL_GATE");
@@ -403,7 +403,11 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                   </section>
                 </Show>
 
-                <Show when={isActionEnabled(allowedActions(), "RESUME_FROM_EXTERNAL") && it().externalWait}>
+                <Show
+                  when={
+                    isActionEnabled(allowedActions(), "RESUME_FROM_EXTERNAL") && it().externalWait
+                  }
+                >
                   {(wait) => (
                     <section class="flex flex-col gap-2.5 rounded-lg border border-border-subtle bg-canvas p-3.5">
                       <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-text-muted">
@@ -544,9 +548,7 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                   <Show
                     when={it().specMarkdown.trim().length > 0}
                     fallback={
-                      <p class="m-0 text-xs text-text-muted">
-                        No specification markdown provided.
-                      </p>
+                      <p class="m-0 text-xs text-text-muted">No specification markdown provided.</p>
                     }
                   >
                     <Show
@@ -607,6 +609,62 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                       formatValue={(v) => `$${v.toFixed(2)}`}
                     />
                   </div>
+                  <Show
+                    when={(() => {
+                      const summary = currentDetail().usageSummary;
+                      return summary && summary.runCount > 0 ? summary : undefined;
+                    })()}
+                  >
+                    {(summary) => (
+                      <div
+                        class="flex flex-col gap-1.5 border-t border-border-subtle pt-2.5 text-xs"
+                        data-tokens-used="true"
+                      >
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                          <span class="font-medium text-text-muted">Tokens Used</span>
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <span
+                              class="font-mono text-xs tabular-nums text-text-primary"
+                              title={formatTokenBreakdownTitle(
+                                summary().inputTokens,
+                                summary().outputTokens,
+                                summary().cachedTokens
+                              )}
+                            >
+                              {formatTokenCount(summary().inputTokens)} in /{" "}
+                              {formatTokenCount(summary().outputTokens)} out /{" "}
+                              {formatTokenCount(summary().cachedTokens)} cached
+                            </span>
+                            <span class="text-[11px] text-text-muted tabular-nums">
+                              · {summary().runCount} run(s)
+                            </span>
+                            <Show when={summary().unpricedRunCount > 0}>
+                              <span
+                                class={cx(PILL_BASE, "bg-status-active-bg text-status-active-fg")}
+                                data-cost-source="unpriced"
+                              >
+                                {summary().unpricedRunCount} unpriced
+                              </span>
+                            </Show>
+                          </div>
+                        </div>
+                        <Show when={modelEffortLabels().length > 0}>
+                          <div class="flex flex-wrap gap-1">
+                            <For each={modelEffortLabels()}>
+                              {(label) => (
+                                <span
+                                  class={cx(PILL_NEUTRAL, "px-1.5 py-0 font-mono text-[11px]")}
+                                  data-model-tag={label}
+                                >
+                                  {label}
+                                </span>
+                              )}
+                            </For>
+                          </div>
+                        </Show>
+                      </div>
+                    )}
+                  </Show>
                 </section>
 
                 <StatechartInspector detail={currentDetail()} nowMs={nowMs()} />

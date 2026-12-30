@@ -41,6 +41,7 @@ import { TicketHistoryAndGates } from "../components/ticket/TicketHistoryAndGate
 import { TicketPullRequestsAndReviews } from "../components/ticket/TicketPullRequestsAndReviews";
 import { TicketSidebar } from "../components/ticket/TicketSidebar";
 import { TicketSpecSection } from "../components/ticket/TicketSpecSection";
+import { TicketUsageSection } from "../components/ticket/TicketUsageSection";
 import { TicketVerificationSection } from "../components/ticket/TicketVerificationSection";
 import { Button } from "../components/ui/Button";
 import { cx } from "../components/ui/classes";
@@ -90,9 +91,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
 
   const detail = () => snapshot.context.detail;
   const nowMs = createNowClock(() =>
-    Boolean(
-      detail()?.workItem.leaseExpiresAt || (detail()?.workItem.reviewLeases ?? []).length > 0
-    )
+    Boolean(detail()?.workItem.leaseExpiresAt || (detail()?.workItem.reviewLeases ?? []).length > 0)
   );
   const loadedItemId = createMemo(() => detail()?.workItem.id ?? "");
   const serverLane = createMemo(() => detail()?.workItem.lane ?? "");
@@ -736,6 +735,11 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                     onDecideGate={(gateId, decision) =>
                       send({ type: "DECIDE_GATE", gateId, decision })
                     }
+                  />
+
+                  <TicketUsageSection
+                    usageSummary={d().detail.usageSummary}
+                    usageEvents={d().detail.usageEvents}
                   />
                 </div>
 

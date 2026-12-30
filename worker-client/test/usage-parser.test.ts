@@ -194,6 +194,7 @@ describe("createUsageStreamParser", () => {
       runId: "run-claude-1",
       runtime: "claude",
       model: "claude-sonnet-4-5-20250929",
+      effort: null,
       turnsDelta: 3,
       inputTokens: 500,
       outputTokens: 150,
@@ -225,6 +226,7 @@ describe("createUsageStreamParser", () => {
       runId: "run-claude-model-fallback",
       runtime: "claude",
       model: "claude-opus-4-1",
+      effort: null,
       turnsDelta: 1,
       inputTokens: 10,
       outputTokens: 5,
@@ -266,6 +268,7 @@ describe("createUsageStreamParser", () => {
       runId: "run-claude-partial",
       runtime: "claude",
       model: "sonnet",
+      effort: null,
       turnsDelta: 2,
       inputTokens: 200,
       outputTokens: 50,
@@ -332,6 +335,7 @@ describe("createUsageStreamParser", () => {
       runId: "run-codex-1",
       runtime: "codex",
       model: "gpt-5-codex",
+      effort: null,
       turnsDelta: 2,
       inputTokens: 1000,
       outputTokens: 140,
@@ -395,6 +399,7 @@ describe("createUsageStreamParser", () => {
       runId: "run-agy-1",
       runtime: "agy",
       model: "gemini-3-pro",
+      effort: null,
       turnsDelta: 4,
       inputTokens: 900,
       outputTokens: 220,
@@ -421,6 +426,7 @@ describe("createUsageStreamParser", () => {
       runId: "run-agy-unpriced",
       runtime: "agy",
       model: null,
+      effort: null,
       turnsDelta: 1,
       inputTokens: 11,
       outputTokens: 7,
@@ -529,6 +535,7 @@ describe("createUsageStreamParser", () => {
       runId: "run-agy-v164-single",
       runtime: "agy",
       model: null,
+      effort: null,
       turnsDelta: 1,
       inputTokens: 21769,
       outputTokens: 22,
@@ -678,6 +685,7 @@ describe("createUsageStreamParser", () => {
       runId: "run-agy-v164-multi",
       runtime: "agy",
       model: null,
+      effort: null,
       turnsDelta: 1,
       inputTokens: 24119,
       outputTokens: 103,
@@ -789,6 +797,7 @@ describe("createUsageStreamParser", () => {
       runId: "run-agy-v164-partial",
       runtime: "agy",
       model: null,
+      effort: null,
       turnsDelta: 2,
       inputTokens: 24119,
       outputTokens: 103,
@@ -829,6 +838,7 @@ describe("createUsageStreamParser", () => {
       runId: "run-agy-v164-error",
       runtime: "agy",
       model: null,
+      effort: null,
       turnsDelta: 0,
       inputTokens: 0,
       outputTokens: 0,
@@ -864,6 +874,7 @@ describe("createUsageStreamParser", () => {
       runId: "run-agy-v164-error-after-step",
       runtime: "agy",
       model: null,
+      effort: null,
       turnsDelta: 0,
       inputTokens: 0,
       outputTokens: 0,
@@ -970,6 +981,7 @@ describe("createUsageStreamParser", () => {
       runId: "run-defensive",
       runtime: "agy",
       model: longModel.slice(0, 120),
+      effort: null,
       turnsDelta: 0,
       inputTokens: 0,
       outputTokens: 0,
@@ -998,6 +1010,7 @@ describe("createUsageStreamParser", () => {
       runId: "run-custom",
       runtime: "custom",
       model: null,
+      effort: null,
       turnsDelta: 2,
       inputTokens: 50,
       outputTokens: 25,
@@ -1068,6 +1081,7 @@ describe("createUsageStreamParser", () => {
       runId: "run-grok-single",
       runtime: "grok",
       model: "grok-4-fast",
+      effort: null,
       turnsDelta: 1,
       inputTokens: 10251,
       outputTokens: 92,
@@ -1138,6 +1152,7 @@ describe("createUsageStreamParser", () => {
       runId: "run-grok-multi",
       runtime: "grok",
       model: "grok-4",
+      effort: null,
       turnsDelta: 3,
       inputTokens: 10251,
       outputTokens: 92,
@@ -1183,6 +1198,7 @@ describe("createUsageStreamParser", () => {
       runId: "run-grok-partial",
       runtime: "grok",
       model: "grok-4",
+      effort: null,
       turnsDelta: 2,
       inputTokens: 300,
       outputTokens: 50,
@@ -1295,6 +1311,7 @@ describe("spawnAgentProcess NDJSON capture and buffer guard", () => {
       runId: "run-spawn-1",
       runtime: "custom",
       model: "claude-sonnet-4-5",
+      effort: null,
       turnsDelta: 2,
       inputTokens: 100,
       outputTokens: 40,
@@ -1360,6 +1377,7 @@ describe("spawnAgentProcess NDJSON capture and buffer guard", () => {
       runId: "run-claude-spawn",
       runtime: "claude",
       model: "claude-sonnet-4-5",
+      effort: null,
       turnsDelta: 1,
       inputTokens: 50,
       outputTokens: 20,
@@ -1534,6 +1552,9 @@ describe("WorkerClientRunner usage reporting", () => {
       })
     );
     expect(entries.some((entry) => entry.event === "worker_usage_report_failed")).toBe(true);
+    const failedLog = entries.find((entry) => entry.event === "worker_usage_report_failed");
+    expect(failedLog?.fields?.model).toBe("claude-sonnet-4-5");
+    expect(failedLog?.fields?.effort).toBeNull();
   });
 
   it("reports usage for reviewer runs with ticket.focus", async () => {
@@ -1646,5 +1667,419 @@ describe("WorkerClientRunner usage reporting", () => {
       })
     );
     expect(entries.some((entry) => entry.event === "worker_usage_reported")).toBe(true);
+    const reportedLog = entries.find((entry) => entry.event === "worker_usage_reported");
+    expect(reportedLog?.fields?.model).toBe("gpt-5");
+    expect(reportedLog?.fields?.effort).toBeNull();
+  });
+
+  it("skips reporting empty zero-counter usage on exit.error (e.g. ENOENT) but reports non-zero partial usage", async () => {
+    const ticket: WorkerReadyTicket = {
+      workItemId: "wi_enoent",
+      itemKey: "PROJ-9",
+      title: "Spawn failure",
+      type: "bug",
+      status: "ready",
+      priority: 1,
+      lane: null,
+      targetRepoId: null,
+      labels: [],
+    };
+    const reportUsage = vi.fn(async () => usageResponse);
+    const api: WorkerApiClientLike = {
+      resolveProject: async () => project,
+      listReadyTasks: async () => [ticket],
+      claimTask: async () => ({
+        ok: true,
+        leaseId: "lease_enoent",
+        fencingToken: 1,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        recommendedBranch: "fix/proj-9",
+      }),
+      renewLease: async () => ({
+        fencingToken: 1,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      }),
+      reportUsage,
+    };
+
+    const ws1 = new FakeWebSocket();
+    const { logger: logger1, entries: entries1 } = createSilentLogger();
+    const runner1 = new WorkerClientRunner(makeBaseConfig({ role: "builder", once: true }), {
+      api,
+      logger: logger1,
+      wsFactory: () => ws1,
+      spawner: {
+        prepareWorktree: async () => "/tmp/repo",
+        spawnAgent: (opts) => ({
+          runId: opts.runId,
+          pid: null,
+          workItemId: opts.ticket.workItemId,
+          itemKey: opts.ticket.itemKey,
+          branch: opts.branch,
+          completion: Promise.resolve({
+            exitCode: null,
+            signal: null,
+            error: Object.assign(new Error("spawn missing-bin ENOENT"), { code: "ENOENT" }),
+            usage: {
+              runId: opts.runId,
+              runtime: "claude",
+              model: "sonnet",
+              effort: null,
+              turnsDelta: 0,
+              inputTokens: 0,
+              outputTokens: 0,
+              cachedTokens: 0,
+              costUsdDelta: 0,
+              costSource: "unpriced",
+              reviewFocus: null,
+            },
+          }),
+          terminate: () => {},
+        }),
+      },
+    });
+
+    const run1 = runner1.start();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    ws1.emitOpen();
+    ws1.emitServerMessage({
+      kind: "worker_registered",
+      projectId: project.id,
+      clientId: "worker-test-1",
+      actorId: "actor_1",
+      serverTime: new Date().toISOString(),
+      heartbeatIntervalMs: 30_000,
+      heartbeatTimeoutMs: 90_000,
+      role: "builder",
+      reviewFocus: null,
+      readyTickets: [ticket],
+      reviewTickets: [],
+      backlogTickets: [],
+    });
+
+    await run1;
+    expect(reportUsage).not.toHaveBeenCalled();
+    expect(entries1.some((entry) => entry.event === "worker_usage_reported")).toBe(false);
+
+    const ws2 = new FakeWebSocket();
+    const { logger: logger2, entries: entries2 } = createSilentLogger();
+    const runner2 = new WorkerClientRunner(makeBaseConfig({ role: "builder", once: true }), {
+      api,
+      logger: logger2,
+      wsFactory: () => ws2,
+      spawner: {
+        prepareWorktree: async () => "/tmp/repo",
+        spawnAgent: (opts) => ({
+          runId: opts.runId,
+          pid: 99,
+          workItemId: opts.ticket.workItemId,
+          itemKey: opts.ticket.itemKey,
+          branch: opts.branch,
+          completion: Promise.resolve({
+            exitCode: null,
+            signal: null,
+            error: new Error("stream broken"),
+            usage: {
+              runId: opts.runId,
+              runtime: "agy",
+              model: "gemini-3",
+              effort: "high",
+              turnsDelta: 1,
+              inputTokens: 50,
+              outputTokens: 10,
+              cachedTokens: 0,
+              costUsdDelta: 0,
+              costSource: "unpriced",
+              reviewFocus: null,
+            },
+          }),
+          terminate: () => {},
+        }),
+      },
+    });
+
+    const run2 = runner2.start();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    ws2.emitOpen();
+    ws2.emitServerMessage({
+      kind: "worker_registered",
+      projectId: project.id,
+      clientId: "worker-test-1",
+      actorId: "actor_1",
+      serverTime: new Date().toISOString(),
+      heartbeatIntervalMs: 30_000,
+      heartbeatTimeoutMs: 90_000,
+      role: "builder",
+      reviewFocus: null,
+      readyTickets: [ticket],
+      reviewTickets: [],
+      backlogTickets: [],
+    });
+
+    await run2;
+    expect(reportUsage).toHaveBeenCalledTimes(1);
+    const reportedLog = entries2.find((entry) => entry.event === "worker_usage_reported");
+    expect(reportedLog?.fields?.model).toBe("gemini-3");
+    expect(reportedLog?.fields?.effort).toBe("high");
+  });
+
+  it("captures runtime effort, modelUsage fallback without double-counting, and custom multi-turn accumulation", () => {
+    const cases: Array<{
+      runtime: "agy" | "claude" | "codex" | "grok" | "custom";
+      lines: Record<string, unknown>[];
+      expectedModel: string | null;
+      expectedEffort: string | null;
+    }> = [
+      {
+        runtime: "agy",
+        lines: [
+          { event: "init", init: { model: "gemini-init", effort: "low" } },
+          { event: "step_update", step_update: { state: "DONE", usage: {} } },
+          {
+            event: "result",
+            result: { model: "gemini-final", thinking_effort: "high", num_turns: 1 },
+          },
+        ],
+        expectedModel: "gemini-final",
+        expectedEffort: "high",
+      },
+      {
+        runtime: "claude",
+        lines: [
+          { type: "system", subtype: "init", model: "claude-sonnet", effort: "medium" },
+          { type: "result", reasoningEffort: "high", num_turns: 1 },
+        ],
+        expectedModel: "claude-sonnet",
+        expectedEffort: "high",
+      },
+      {
+        runtime: "codex",
+        lines: [{ type: "thread.started", model: "gpt-5-codex", reasoning_effort: "xhigh" }],
+        expectedModel: "gpt-5-codex",
+        expectedEffort: "xhigh",
+      },
+      {
+        runtime: "grok",
+        lines: [
+          { type: "system", subtype: "init", model: "grok-4", reasoning_effort: "low" },
+          {
+            type: "assistant",
+            message: { effort: "high", usage: { inputTokens: 5, outputTokens: 2 } },
+          },
+        ],
+        expectedModel: "grok-4",
+        expectedEffort: "high",
+      },
+      {
+        runtime: "custom",
+        lines: [
+          {
+            type: "turn",
+            model: "c-1",
+            thinking_effort: "medium",
+            usage: { input_tokens: 10, output_tokens: 4 },
+          },
+          { type: "turn", reasoning_effort: "high", usage: { input_tokens: 20, output_tokens: 6 } },
+        ],
+        expectedModel: "c-1",
+        expectedEffort: "high",
+      },
+    ];
+
+    for (const tc of cases) {
+      const parser = createUsageStreamParser({
+        runId: `run-effort-${tc.runtime}`,
+        runtime: tc.runtime,
+        effort: "default-effort",
+      });
+      for (const line of tc.lines) {
+        parser.handleLine(JSON.stringify(line));
+      }
+      const finalized = UsageReportInputSchema.parse(parser.finalize());
+      expect(finalized.model, tc.runtime).toBe(tc.expectedModel);
+      expect(finalized.effort, tc.runtime).toBe(tc.expectedEffort);
+    }
+
+    // modelUsage fallback sums entries when event.usage is absent or empty, excluding thinking_tokens
+    const fallbackParser = createUsageStreamParser({
+      runId: "run-modelusage-fallback",
+      runtime: "claude",
+    });
+    fallbackParser.handleLine(
+      JSON.stringify({
+        type: "result",
+        num_turns: 2,
+        usage: {},
+        modelUsage: {
+          "claude-sonnet-4-5": {
+            inputTokens: 100,
+            outputTokens: 20,
+            thinking_tokens: 50,
+            cacheReadInputTokens: 30,
+          },
+          "claude-haiku-4-5": {
+            input_tokens: 40,
+            output_tokens: 10,
+            cache_read_input_tokens: 5,
+          },
+        },
+      })
+    );
+    expect(UsageReportInputSchema.parse(fallbackParser.finalize())).toEqual({
+      runId: "run-modelusage-fallback",
+      runtime: "claude",
+      model: "claude-sonnet-4-5",
+      effort: null,
+      turnsDelta: 2,
+      inputTokens: 140,
+      outputTokens: 30,
+      cachedTokens: 35,
+      costUsdDelta: 0,
+      costSource: "unpriced",
+      reviewFocus: null,
+    });
+
+    // Does NOT double-count modelUsage when event.usage already has token counts
+    const noDoubleParser = createUsageStreamParser({
+      runId: "run-modelusage-no-double",
+      runtime: "claude",
+    });
+    noDoubleParser.handleLine(
+      JSON.stringify({
+        type: "result",
+        num_turns: 1,
+        usage: { input_tokens: 50, output_tokens: 15, cache_read_input_tokens: 5 },
+        modelUsage: {
+          "claude-sonnet-4-5": {
+            inputTokens: 50,
+            outputTokens: 15,
+            cacheReadInputTokens: 5,
+          },
+        },
+      })
+    );
+    expect(UsageReportInputSchema.parse(noDoubleParser.finalize())).toEqual({
+      runId: "run-modelusage-no-double",
+      runtime: "claude",
+      model: "claude-sonnet-4-5",
+      effort: null,
+      turnsDelta: 1,
+      inputTokens: 50,
+      outputTokens: 15,
+      cachedTokens: 5,
+      costUsdDelta: 0,
+      costSource: "unpriced",
+      reviewFocus: null,
+    });
+
+    // custom accumulates multi-turn non-terminal frames and lets terminal result summarize cleanly
+    const customAccum = createUsageStreamParser({
+      runId: "run-custom-accum",
+      runtime: "custom",
+    });
+    customAccum.handleLine(
+      JSON.stringify({ usage: { input_tokens: 100, output_tokens: 20 }, cost_usd: 0.01 })
+    );
+    customAccum.handleLine(
+      JSON.stringify({ usage: { input_tokens: 200, output_tokens: 30 }, cost_usd: 0.02 })
+    );
+    expect(UsageReportInputSchema.parse(customAccum.finalize())).toEqual({
+      runId: "run-custom-accum",
+      runtime: "custom",
+      model: null,
+      effort: null,
+      turnsDelta: 2,
+      inputTokens: 300,
+      outputTokens: 50,
+      cachedTokens: 0,
+      costUsdDelta: 0.03,
+      costSource: "reported",
+      reviewFocus: null,
+    });
+    customAccum.handleLine(
+      JSON.stringify({
+        type: "result",
+        num_turns: 2,
+        total_cost_usd: 0.05,
+        usage: { input_tokens: 320, output_tokens: 55, cached_tokens: 10 },
+      })
+    );
+    expect(UsageReportInputSchema.parse(customAccum.finalize())).toEqual({
+      runId: "run-custom-accum",
+      runtime: "custom",
+      model: null,
+      effort: null,
+      turnsDelta: 2,
+      inputTokens: 320,
+      outputTokens: 55,
+      cachedTokens: 10,
+      costUsdDelta: 0.05,
+      costSource: "reported",
+      reviewFocus: null,
+    });
+  });
+
+  it("drops ignored config.effort on claude in spawnAgentProcess while keeping agentArgs effort", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "projectz-effort-spawn-"));
+    tempDirs.push(dir);
+    const binPath = path.join(dir, "noop-agent.mjs");
+    await writeFile(binPath, `#!/usr/bin/env node\nconsole.log("ok");\n`, {
+      encoding: "utf8",
+      mode: 0o755,
+    });
+    const { logger } = createSilentLogger();
+    const ticket: WorkerReadyTicket = {
+      workItemId: "wi_eff",
+      itemKey: "PROJ-E",
+      title: "Effort test",
+      type: "feature",
+      status: "ready",
+      priority: 1,
+      lane: null,
+      targetRepoId: null,
+      labels: [],
+    };
+    const projectObj = { id: "proj_1", key: "PROJ", name: "Project" };
+
+    const ignoredHandle = spawnAgentProcess({
+      runId: "run-eff-ignored",
+      config: makeBaseConfig({
+        runtime: "claude",
+        model: "claude-sonnet",
+        effort: "high",
+        agentBin: binPath,
+        repoDir: dir,
+      }),
+      project: projectObj,
+      ticket,
+      cwd: dir,
+      branch: "feat/eff",
+      prompt: "ignored",
+      logger,
+    });
+    const ignoredExit = await ignoredHandle.completion;
+    expect(ignoredExit.usage?.model).toBe("claude-sonnet");
+    expect(ignoredExit.usage?.effort).toBeNull();
+
+    const explicitHandle = spawnAgentProcess({
+      runId: "run-eff-explicit",
+      config: makeBaseConfig({
+        runtime: "claude",
+        model: "claude-sonnet",
+        effort: "low",
+        agentArgs: ["--model=arg-model", "--effort", "xhigh"],
+        agentBin: binPath,
+        repoDir: dir,
+      }),
+      project: projectObj,
+      ticket,
+      cwd: dir,
+      branch: "feat/eff",
+      prompt: "ignored",
+      logger,
+    });
+    const explicitExit = await explicitHandle.completion;
+    expect(explicitExit.usage?.model).toBe("arg-model");
+    expect(explicitExit.usage?.effort).toBe("xhigh");
   });
 });

@@ -4,6 +4,7 @@ import {
   type WorkerReadyTicket,
   type WorkerServerToClientMessage,
 } from "../../src/domain/worker-protocol";
+import { extractFlagValue, resolveEffectiveModelAndEffort } from "../src/agents/helpers";
 import {
   AGENT_ADAPTERS,
   agyAdapter,
@@ -46,6 +47,7 @@ function createContext(overrides: Partial<SpawnCommandContext> = {}): SpawnComma
 function createFakeSink() {
   const sink: UsageEventSink = {
     captureModel: vi.fn(),
+    captureEffort: vi.fn(),
     incrementTurns: vi.fn(),
     applyTurnUsage: vi.fn(() => true),
     applyTurnCost: vi.fn(),
@@ -477,6 +479,36 @@ describe("agyAdapter", () => {
     );
   });
 
+  it("does not increment turns on agy DONE step_update with empty usage object", () => {
+    const emptyUsageSink: UsageEventSink = {
+      captureModel: vi.fn(),
+      captureEffort: vi.fn(),
+      incrementTurns: vi.fn(),
+      applyTurnUsage: vi.fn(() => false),
+      applyTurnCost: vi.fn(),
+      applyFinalSummary: vi.fn(),
+    };
+    expect(
+      agyAdapter.handleUsageEvent(
+        {
+          event: "step_update",
+          step_update: {
+            step_index: 1,
+            state: "DONE",
+            step_type: "agent_response",
+            effort: "high",
+            usage: {},
+          },
+        },
+        "{}",
+        emptyUsageSink
+      )
+    ).toEqual({ logLine: null });
+    expect(emptyUsageSink.captureEffort).toHaveBeenCalledWith("high");
+    expect(emptyUsageSink.applyTurnUsage).toHaveBeenCalledWith({});
+    expect(emptyUsageSink.incrementTurns).not.toHaveBeenCalled();
+  });
+
   it("ignores unknown event-keyed frames even if they carry a synthetic type field", () => {
     const sink = createFakeSink();
     expect(
@@ -872,25 +904,114 @@ describe("customAdapter", () => {
     });
   });
 
-  it("reports summary events and passes through plain JSON lines", () => {
-    const usageRaw = JSON.stringify({ usage: { input_tokens: 3 }, text: "ok" });
+  it("accumulates non-terminal usage events, handles terminal summaries, and passes through plain JSON lines", () => {
+    const usageRaw = JSON.stringify({
+      usage: { input_tokens: 3 },
+      cost_usd: 0.02,
+      text: "ok",
+    });
     const usageSink = createFakeSink();
     expect(
       customAdapter.handleUsageEvent(
-        { usage: { input_tokens: 3 }, text: "ok" },
+        { usage: { input_tokens: 3 }, cost_usd: 0.02, text: "ok" },
         usageRaw,
         usageSink
       )
     ).toEqual({ logLine: "ok" });
-    expect(usageSink.applyFinalSummary).toHaveBeenCalledTimes(1);
+    expect(usageSink.applyTurnUsage).toHaveBeenCalledWith({ input_tokens: 3 });
+    expect(usageSink.applyTurnCost).toHaveBeenCalledWith(0.02);
+    expect(usageSink.incrementTurns).toHaveBeenCalledWith();
+    expect(usageSink.applyFinalSummary).not.toHaveBeenCalled();
 
-    const plainRaw = JSON.stringify({ model: "m-custom", hello: "world" });
+    const resultRaw = JSON.stringify({
+      type: "result",
+      num_turns: 2,
+      usage: { input_tokens: 10 },
+      result: "done",
+    });
+    const resultSink = createFakeSink();
+    expect(
+      customAdapter.handleUsageEvent(
+        { type: "result", num_turns: 2, usage: { input_tokens: 10 }, result: "done" },
+        resultRaw,
+        resultSink
+      )
+    ).toEqual({ logLine: "done" });
+    expect(resultSink.applyFinalSummary).toHaveBeenCalledTimes(1);
+
+    const plainRaw = JSON.stringify({
+      model: "m-custom",
+      reasoning_effort: "medium",
+      hello: "world",
+    });
     const plainSink = createFakeSink();
     expect(
-      customAdapter.handleUsageEvent({ model: "m-custom", hello: "world" }, plainRaw, plainSink)
+      customAdapter.handleUsageEvent(
+        { model: "m-custom", reasoning_effort: "medium", hello: "world" },
+        plainRaw,
+        plainSink
+      )
     ).toEqual({ logLine: plainRaw });
     expect(plainSink.applyFinalSummary).not.toHaveBeenCalled();
     expect(plainSink.captureModel).toHaveBeenCalledWith("m-custom");
+    expect(plainSink.captureEffort).toHaveBeenCalledWith("medium");
+  });
+});
+
+describe("extractFlagValue and resolveEffectiveModelAndEffort", () => {
+  it("supports --flag value, --flag=value, -m, repeated last-wins, and ignores trailing/empty flags", () => {
+    expect(extractFlagValue(["--model", "first", "--model=second"], ["--model", "-m"])).toBe(
+      "second"
+    );
+    expect(extractFlagValue(["-m", "short-model"], ["--model", "-m"])).toBe("short-model");
+    expect(extractFlagValue(["--model=first", "-m", "   "], ["--model", "-m"])).toBe("first");
+    expect(extractFlagValue(["--model"], ["--model", "-m"])).toBeNull();
+    expect(extractFlagValue(["--model", ""], ["--model", "-m"])).toBeNull();
+    expect(
+      extractFlagValue(
+        ["--effort", "low", "--reasoning-effort=high", "--effort"],
+        ["--effort", "--reasoning-effort"]
+      )
+    ).toBe("high");
+    expect(extractFlagValue(["--unrelated", "value"], ["--model"])).toBeNull();
+  });
+
+  it("resolves effective model and effort truthfully across all 5 runtimes", () => {
+    // supportsEffort === true runtimes keep config.effort
+    expect(
+      resolveEffectiveModelAndEffort(
+        { model: "gemini-3", effort: "high", agentArgs: [] },
+        agyAdapter
+      )
+    ).toEqual({ model: "gemini-3", effort: "high" });
+    expect(
+      resolveEffectiveModelAndEffort(
+        { model: "grok-4", effort: "medium", agentArgs: [] },
+        grokAdapter
+      )
+    ).toEqual({ model: "grok-4", effort: "medium" });
+
+    // supportsEffort === false runtimes drop ignored config.effort
+    for (const adapter of [claudeAdapter, codexAdapter, customAdapter]) {
+      expect(
+        resolveEffectiveModelAndEffort(
+          { model: "cfg-model", effort: "high", agentArgs: [] },
+          adapter
+        )
+      ).toEqual({ model: "cfg-model", effort: null });
+
+      // explicit agentArgs override IS attributed
+      expect(
+        resolveEffectiveModelAndEffort(
+          {
+            model: "cfg-model",
+            effort: "low",
+            agentArgs: ["--model=arg-model", "--reasoning-effort", "xhigh"],
+          },
+          adapter
+        )
+      ).toEqual({ model: "arg-model", effort: "xhigh" });
+    }
   });
 });
 

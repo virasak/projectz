@@ -1312,6 +1312,100 @@ describe("worker-client API and WebSocket clients", () => {
     expect(builderUrl.searchParams.get("isAdvisory")).toBeNull();
   });
 
+  it("includes model and effort in buildWorkerWebSocketUrl only when non-empty and resolves effective values in runner", async () => {
+    const withPresence = new URL(
+      buildWorkerWebSocketUrl({
+        baseUrl: "https://projectz.example.com",
+        projectId: "proj_1",
+        clientId: "wrk-m",
+        name: "builder-m",
+        hostname: "host-m",
+        runtime: "agy",
+        model: " gemini-3 ",
+        effort: " high ",
+        maxConcurrency: 1,
+      })
+    );
+    expect(withPresence.searchParams.get("model")).toBe("gemini-3");
+    expect(withPresence.searchParams.get("effort")).toBe("high");
+
+    const withoutPresence = new URL(
+      buildWorkerWebSocketUrl({
+        baseUrl: "https://projectz.example.com",
+        projectId: "proj_1",
+        clientId: "wrk-m",
+        name: "builder-m",
+        hostname: "host-m",
+        runtime: "claude",
+        model: "   ",
+        effort: "",
+        maxConcurrency: 1,
+      })
+    );
+    expect(withoutPresence.searchParams.get("model")).toBeNull();
+    expect(withoutPresence.searchParams.get("effort")).toBeNull();
+
+    const capturedUrls: string[] = [];
+    const runWithConfig = async (overrides: Partial<WorkerClientConfig>) => {
+      const ws = new FakeWebSocket();
+      const runner = new WorkerClientRunner(makeConfig({ once: true, ...overrides }), {
+        api: {
+          resolveProject: async () => ({ id: "proj_1", key: "PROJ", name: "Project" }),
+          listReadyTasks: async () => [],
+          claimTask: async () => {
+            throw new Error("unused");
+          },
+          renewLease: async () => {
+            throw new Error("unused");
+          },
+        },
+        logger: { info: () => {}, warn: () => {}, error: () => {} },
+        wsFactory: (url) => {
+          capturedUrls.push(url);
+          queueMicrotask(() => {
+            ws.emitOpen();
+            ws.emitServerMessage({
+              kind: "worker_registered",
+              projectId: "proj_1",
+              clientId: "worker-1",
+              actorId: "actor-1",
+              serverTime: new Date().toISOString(),
+              heartbeatIntervalMs: 30_000,
+              heartbeatTimeoutMs: 90_000,
+              role: "builder",
+              reviewFocus: null,
+              readyTickets: [],
+              reviewTickets: [],
+              backlogTickets: [],
+            });
+          });
+          return ws;
+        },
+      });
+      await runner.start();
+    };
+
+    await runWithConfig({
+      runtime: "claude",
+      model: "claude-sonnet",
+      effort: "high",
+      agentArgs: [],
+    });
+    const claudeUrl = new URL(capturedUrls[0] ?? "");
+    expect(claudeUrl.searchParams.get("model")).toBe("claude-sonnet");
+    expect(claudeUrl.searchParams.get("effort")).toBeNull();
+
+    await runWithConfig({
+      runtime: "codex",
+      model: "gpt-5",
+      effort: "low",
+      agentArgs: ["--reasoning-effort=xhigh"],
+    });
+    const codexUrl = new URL(capturedUrls[1] ?? "");
+    expect(codexUrl.searchParams.get("model")).toBe("gpt-5");
+    expect(codexUrl.searchParams.get("effort")).toBe("xhigh");
+  });
+
   it("detects silent half-open sockets with a pong liveness watchdog and reconnects once", () => {
     vi.useFakeTimers();
 

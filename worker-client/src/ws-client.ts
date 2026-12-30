@@ -47,6 +47,8 @@ export interface WorkerWebSocketClientOptions {
   reviewFocus?: string;
   isAdvisory?: boolean;
   runtime: WorkerAgentRuntime;
+  model?: string;
+  effort?: string;
   maxConcurrency: number;
   version?: string;
   token?: string;
@@ -82,6 +84,8 @@ export function buildWorkerWebSocketUrl(params: {
   reviewFocus?: string;
   isAdvisory?: boolean;
   runtime: WorkerAgentRuntime;
+  model?: string;
+  effort?: string;
   maxConcurrency: number;
   version?: string;
 }): string {
@@ -105,6 +109,14 @@ export function buildWorkerWebSocketUrl(params: {
     url.searchParams.set("isAdvisory", String(Boolean(params.isAdvisory)));
   }
   url.searchParams.set("runtime", params.runtime);
+  const model = params.model?.trim();
+  if (model) {
+    url.searchParams.set("model", model);
+  }
+  const effort = params.effort?.trim();
+  if (effort) {
+    url.searchParams.set("effort", effort);
+  }
   url.searchParams.set("maxConcurrency", String(params.maxConcurrency));
   if (params.version) {
     url.searchParams.set("version", params.version);
@@ -185,6 +197,8 @@ export class WorkerWebSocketClient {
       reviewFocus: this.options.reviewFocus,
       isAdvisory: this.options.isAdvisory,
       runtime: this.options.runtime,
+      model: this.options.model,
+      effort: this.options.effort,
       maxConcurrency: this.options.maxConcurrency,
       version: this.options.version,
     });

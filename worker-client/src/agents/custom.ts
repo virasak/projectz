@@ -1,6 +1,13 @@
-import { extractGenericReadableText, firstNonNegativeInt, isRecord, readCostUsd } from "./helpers";
+import {
+  extractGenericReadableText,
+  firstNonNegativeInt,
+  isRecord,
+  readCostUsd,
+  readEffortValue,
+} from "./helpers";
 import type { CodingAgentAdapter, SpawnCommandContext } from "./types";
 
+const CUSTOM_TERMINAL_TYPES = new Set(["result", "done", "session_complete", "final"]);
 const PLACEHOLDER_REGEX =
   /\{(prompt|workItemId|itemKey|projectId|projectKey|branch|repoDir|mcpServer|model|fencingToken|reviewedSha|baseSha|frozenDefaultSha|reviewFocus)\}/g;
 
@@ -154,17 +161,45 @@ export const customAdapter: CodingAgentAdapter<"custom"> = {
   },
 
   handleUsageEvent(event, rawLine, sink) {
-    const hasUsage = isRecord(event.usage);
-    const cost = readCostUsd(event);
-    const hasTurns = firstNonNegativeInt(event, ["num_turns", "turns"]) !== null;
+    const type = typeof event.type === "string" ? event.type : "";
+    const eventKind = typeof event.event === "string" ? event.event : "";
+    sink.captureModel(event.model);
+    sink.captureEffort(readEffortValue(event));
+    if (isRecord(event.init)) {
+      sink.captureModel(event.init.model);
+      sink.captureEffort(readEffortValue(event.init));
+    }
+    if (isRecord(event.message)) {
+      sink.captureModel(event.message.model);
+      sink.captureEffort(readEffortValue(event.message));
+    }
 
-    if (hasUsage || cost !== null || hasTurns) {
+    if (CUSTOM_TERMINAL_TYPES.has(type) || CUSTOM_TERMINAL_TYPES.has(eventKind)) {
       sink.applyFinalSummary(event);
       const readable = extractGenericReadableText(event);
       return { logLine: readable ?? rawLine };
     }
 
-    sink.captureModel(event.model);
+    const usageObj = isRecord(event.usage)
+      ? event.usage
+      : isRecord(event.message) && isRecord(event.message.usage)
+        ? event.message.usage
+        : null;
+    const cost = readCostUsd(event);
+    const explicitTurns = firstNonNegativeInt(event, ["num_turns", "turns"]);
+
+    if (usageObj !== null || cost !== null || explicitTurns !== null) {
+      const appliedUsage = usageObj !== null ? sink.applyTurnUsage(usageObj) : false;
+      sink.applyTurnCost(cost);
+      if (explicitTurns !== null) {
+        sink.incrementTurns(explicitTurns);
+      } else if (appliedUsage) {
+        sink.incrementTurns();
+      }
+      const readable = extractGenericReadableText(event);
+      return { logLine: readable ?? rawLine };
+    }
+
     return { logLine: rawLine };
   },
 };

@@ -7,6 +7,11 @@ import {
   type WorkItemStatus,
 } from "../../api";
 import { validateAndBuildBudgetOverride } from "../../lib/budgetReset";
+import {
+  collectDistinctModelEffortLabels,
+  formatTokenBreakdownTitle,
+  formatTokenCount,
+} from "../../lib/format";
 import { buildTicketPath } from "../../router";
 import { QuarantineBudgetFields } from "../QuarantineBudgetFields";
 import { StatechartInspector } from "../StatechartInspector";
@@ -72,6 +77,9 @@ export function TicketSidebar(props: TicketSidebarProps) {
     maxCostUsd: props.maxCostInput,
   });
   const resetValidation = createMemo(() => validateAndBuildBudgetOverride(item(), resetInputs()));
+  const modelEffortLabels = createMemo(() =>
+    collectDistinctModelEffortLabels(props.detail.usageEvents ?? [])
+  );
 
   return (
     <aside
@@ -418,6 +426,61 @@ export function TicketSidebar(props: TicketSidebarProps) {
             max={item().budget.maxCostUsd}
             formatValue={(v) => `$${v.toFixed(2)}`}
           />
+          <Show
+            when={
+              props.detail.usageSummary && props.detail.usageSummary.runCount > 0
+                ? props.detail.usageSummary
+                : undefined
+            }
+          >
+            {(summary) => (
+              <div
+                class="flex flex-col gap-1.5 border-t border-border-subtle pt-2.5 text-xs"
+                data-tokens-used="true"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-medium text-text-muted">Tokens Used</span>
+                  <span class="text-[11px] text-text-muted tabular-nums">
+                    {summary().runCount} run(s)
+                  </span>
+                </div>
+                <div
+                  class="font-mono text-xs tabular-nums text-text-primary"
+                  title={formatTokenBreakdownTitle(
+                    summary().inputTokens,
+                    summary().outputTokens,
+                    summary().cachedTokens
+                  )}
+                >
+                  {formatTokenCount(summary().inputTokens)} in /{" "}
+                  {formatTokenCount(summary().outputTokens)} out /{" "}
+                  {formatTokenCount(summary().cachedTokens)} cached
+                </div>
+                <Show when={summary().unpricedRunCount > 0}>
+                  <span
+                    class={cx(PILL_BASE, "w-fit bg-status-active-bg text-status-active-fg")}
+                    data-cost-source="unpriced"
+                  >
+                    {summary().unpricedRunCount} unpriced run(s)
+                  </span>
+                </Show>
+                <Show when={modelEffortLabels().length > 0}>
+                  <div class="flex flex-wrap gap-1 pt-0.5">
+                    <For each={modelEffortLabels()}>
+                      {(label) => (
+                        <span
+                          class={cx(PILL_NEUTRAL, "px-1.5 py-0 font-mono text-[11px]")}
+                          data-model-tag={label}
+                        >
+                          {label}
+                        </span>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+              </div>
+            )}
+          </Show>
         </div>
       </section>
 

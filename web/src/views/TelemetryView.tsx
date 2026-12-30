@@ -1,8 +1,8 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 import {
   type ActorRole,
-  pauseProjectWorkers,
   type ProjectTelemetry,
+  pauseProjectWorkers,
   resumeProjectWorkers,
   type WorkerClientRole,
   type WorkerClientStatus,
@@ -33,6 +33,13 @@ import {
   Terminal,
 } from "../components/ui/icons";
 import { WorkerLogsPanel } from "../components/WorkerLogsPanel";
+import {
+  formatModelEffortLabel,
+  formatTimestamp,
+  formatTokenBreakdownTitle,
+  formatTokenCount,
+  formatUsd,
+} from "../lib/format";
 import { countConnectedWorkersByRole } from "../lib/workerCounts";
 
 interface TelemetryViewProps {
@@ -82,46 +89,11 @@ const WORKER_ROLE_PILL_CLASSES: Record<WorkerClientRole, string> = {
   pm: ROLE_PILL_CLASSES.triage_agent,
 };
 
-function formatTokenCount(count: number): string {
-  if (count === 0) {
-    return "0";
-  }
-  if (count < 1000) {
-    return String(count);
-  }
-  if (count < 1_000_000) {
-    return `${(count / 1000).toFixed(1).replace(/\.0$/, "")}k`;
-  }
-  return `${(count / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M`;
-}
-
-function formatUsd(amount: number): string {
-  return `$${amount.toFixed(amount > 0 && amount < 0.01 ? 4 : 2)}`;
-}
-
-function formatTokenBreakdownTitle(
-  inputTokens: number,
-  outputTokens: number,
-  cachedTokens: number
-): string {
-  return `${inputTokens.toLocaleString()} in · ${outputTokens.toLocaleString()} out · ${cachedTokens.toLocaleString()} cached`;
-}
-
-function formatTimestamp(iso: string): string {
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) {
-    return iso;
-  }
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(ms);
-}
-
 export function TelemetryView(props: TelemetryViewProps) {
   const headingId = createUniqueId();
   const workersHeadingId = createUniqueId();
   const rolesCaptionId = createUniqueId();
+  const modelUsageCaptionId = createUniqueId();
   const budgetCaptionId = createUniqueId();
 
   const [selectedClientId, setSelectedClientId] = createSignal<string | null>(null);
@@ -213,6 +185,7 @@ export function TelemetryView(props: TelemetryViewProps) {
         : "0.0%";
 
     const roleRows = telemetry.actorRoleBreakdown ?? [];
+    const modelUsageRows = telemetry.modelUsageBreakdown ?? [];
 
     const connectedCount = props.workerClients?.connectedCount ?? 0;
     const idleCount = props.workerClients?.idleCount ?? 0;
@@ -230,6 +203,7 @@ export function TelemetryView(props: TelemetryViewProps) {
       avgFixRounds,
       quarantineRate,
       roleRows,
+      modelUsageRows,
       connectedCount,
       idleCount,
       busyCount,
@@ -326,9 +300,7 @@ export function TelemetryView(props: TelemetryViewProps) {
               <span class="text-sm font-semibold text-status-active-fg">Dispatch Paused</span>
               <p class="m-0 text-xs text-text-secondary">
                 New task and review claims are halted.
-                <Show when={dispatchPausedBy()}>
-                  {(actorId) => <> Paused by {actorId()}</>}
-                </Show>
+                <Show when={dispatchPausedBy()}>{(actorId) => <> Paused by {actorId()}</>}</Show>
                 <Show when={dispatchPausedAt()}>
                   {(ts) => (
                     <>
@@ -340,9 +312,7 @@ export function TelemetryView(props: TelemetryViewProps) {
                     </>
                   )}
                 </Show>
-                <Show when={dispatchPausedReason()}>
-                  {(reason) => <> · Reason: {reason()}</>}
-                </Show>
+                <Show when={dispatchPausedReason()}>{(reason) => <> · Reason: {reason()}</>}</Show>
               </p>
             </div>
           </div>
@@ -600,7 +570,11 @@ export function TelemetryView(props: TelemetryViewProps) {
                             <span class="font-mono text-xs text-text-muted">{worker.actorId}</span>
                           </div>
                         </td>
-                        <td data-label="Role / Runtime / Lane" data-stack="true" class="px-3.5 py-2.5">
+                        <td
+                          data-label="Role / Runtime / Lane"
+                          data-stack="true"
+                          class="px-3.5 py-2.5"
+                        >
                           <div class="flex flex-wrap items-center gap-1.5">
                             <span
                               class={cx(
@@ -625,10 +599,34 @@ export function TelemetryView(props: TelemetryViewProps) {
                               </span>
                             </Show>
                             <span class={cx(PILL_NEUTRAL, "font-mono")}>{worker.runtime}</span>
+                            <Show when={worker.model}>
+                              {(model) => (
+                                <span
+                                  class={cx(PILL_NEUTRAL, "font-mono")}
+                                  data-worker-model={model()}
+                                >
+                                  {model()}
+                                </span>
+                              )}
+                            </Show>
+                            <Show when={worker.effort}>
+                              {(effort) => (
+                                <span
+                                  class={cx(PILL_NEUTRAL, "font-mono")}
+                                  data-worker-effort={effort()}
+                                >
+                                  {effort()}
+                                </span>
+                              )}
+                            </Show>
                             <span class={PILL_LANE}>{worker.lane ?? "all lanes"}</span>
                           </div>
                         </td>
-                        <td data-label="Concurrency / Active Jobs" data-stack="true" class="px-3.5 py-2.5">
+                        <td
+                          data-label="Concurrency / Active Jobs"
+                          data-stack="true"
+                          class="px-3.5 py-2.5"
+                        >
                           <div class="flex flex-col gap-1.5">
                             <span class="font-mono text-xs tabular-nums text-text-primary">
                               {worker.activeJobs.length} / {worker.maxConcurrency}
@@ -659,10 +657,16 @@ export function TelemetryView(props: TelemetryViewProps) {
                             </Show>
                           </div>
                         </td>
-                        <td data-label="Completed / Failed" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-primary">
+                        <td
+                          data-label="Completed / Failed"
+                          class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-primary"
+                        >
                           {worker.completedCount} / {worker.failedCount}
                         </td>
-                        <td data-label="Last Heartbeat" class="px-3.5 py-2.5 text-xs tabular-nums text-text-secondary whitespace-nowrap">
+                        <td
+                          data-label="Last Heartbeat"
+                          class="px-3.5 py-2.5 text-xs tabular-nums text-text-secondary whitespace-nowrap"
+                        >
                           <time datetime={worker.lastHeartbeatAt} title={worker.lastHeartbeatAt}>
                             {formatTimestamp(worker.lastHeartbeatAt)}
                           </time>
@@ -690,10 +694,7 @@ export function TelemetryView(props: TelemetryViewProps) {
                                 </div>
                                 <Show when={worker.lastEventMessage}>
                                   {(msg) => (
-                                    <span
-                                      class="truncate text-text-secondary"
-                                      title={msg()}
-                                    >
+                                    <span class="truncate text-text-secondary" title={msg()}>
                                       {msg()}
                                     </span>
                                   )}
@@ -811,16 +812,28 @@ export function TelemetryView(props: TelemetryViewProps) {
                       <th scope="row" class="px-3.5 py-2.5 text-xs font-semibold text-text-primary">
                         {ROLE_LABELS[row.role]}
                       </th>
-                      <td data-label="Actors" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                      <td
+                        data-label="Actors"
+                        class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary"
+                      >
                         {row.actorCount}
                       </td>
-                      <td data-label="Active Leases" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                      <td
+                        data-label="Active Leases"
+                        class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary"
+                      >
                         {row.activeLeases}
                       </td>
-                      <td data-label="Checkpoints" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                      <td
+                        data-label="Checkpoints"
+                        class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary"
+                      >
                         {row.checkpointsCount}
                       </td>
-                      <td data-label="Turns Used" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                      <td
+                        data-label="Turns Used"
+                        class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary"
+                      >
                         {row.turnsUsed}
                       </td>
                       <td
@@ -841,7 +854,11 @@ export function TelemetryView(props: TelemetryViewProps) {
                           </span>
                         </Show>
                       </td>
-                      <td data-label="Spend USD" data-stack="true" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-primary whitespace-nowrap">
+                      <td
+                        data-label="Spend USD"
+                        data-stack="true"
+                        class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-primary whitespace-nowrap"
+                      >
                         <Show
                           when={row.costUsdUsed === 0 && unpricedRuns() > 0}
                           fallback={
@@ -877,16 +894,172 @@ export function TelemetryView(props: TelemetryViewProps) {
                           </div>
                         </Show>
                       </td>
-                      <td data-label="Review Findings" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                      <td
+                        data-label="Review Findings"
+                        class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary"
+                      >
                         {row.reviewFindingsCount}
                       </td>
-                      <td data-label="Approvals Decided" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                      <td
+                        data-label="Approvals Decided"
+                        class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary"
+                      >
                         {row.approvalsDecidedCount}
                       </td>
                     </tr>
                   );
                 }}
               </For>
+            </tbody>
+          </table>
+        </section>
+
+        <section
+          tabindex={0}
+          aria-labelledby={modelUsageCaptionId}
+          class="responsive-table-wrap overflow-x-auto rounded-xl border border-border-subtle bg-surface"
+        >
+          <table data-responsive-table="true" class="w-full border-collapse text-left text-sm">
+            <caption
+              id={modelUsageCaptionId}
+              class="border-b border-border-subtle bg-surface-muted/40 px-4 py-2.5 text-left text-xs font-semibold text-text-secondary"
+            >
+              Model &amp; Effort Breakdown ({stats().modelUsageRows.length})
+            </caption>
+            <thead>
+              <tr class="border-b border-border-subtle bg-surface-muted/60 text-xs font-semibold text-text-secondary">
+                <th scope="col" class="px-3.5 py-2.5">
+                  Runtime
+                </th>
+                <th scope="col" class="px-3.5 py-2.5">
+                  Model
+                </th>
+                <th scope="col" class="px-3.5 py-2.5">
+                  Effort
+                </th>
+                <th scope="col" class="px-3.5 py-2.5">
+                  Runs
+                </th>
+                <th scope="col" class="px-3.5 py-2.5">
+                  Turns
+                </th>
+                <th scope="col" class="px-3.5 py-2.5">
+                  Tokens (In / Out / Cached)
+                </th>
+                <th scope="col" class="px-3.5 py-2.5">
+                  Spend USD
+                </th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-border-subtle">
+              <Show
+                when={stats().modelUsageRows.length > 0}
+                fallback={
+                  <tr>
+                    <td colspan={7} class="px-4 py-6 text-center text-xs text-text-muted">
+                      No model usage recorded yet.
+                    </td>
+                  </tr>
+                }
+              >
+                <For each={stats().modelUsageRows}>
+                  {(row) => {
+                    const hasTokens = () =>
+                      row.inputTokens > 0 || row.outputTokens > 0 || row.cachedTokens > 0;
+                    const unpricedRuns = () => row.unpricedRunCount;
+                    return (
+                      <tr class="transition-colors hover:bg-surface-muted/40">
+                        <th scope="row" class="px-3.5 py-2.5 font-normal whitespace-nowrap">
+                          <span class={cx(PILL_NEUTRAL, "font-mono")}>{row.runtime}</span>
+                        </th>
+                        <td
+                          data-label="Model"
+                          class="px-3.5 py-2.5 font-mono text-xs text-text-primary"
+                        >
+                          {row.model ?? "—"}
+                        </td>
+                        <td
+                          data-label="Effort"
+                          class="px-3.5 py-2.5 font-mono text-xs text-text-secondary whitespace-nowrap"
+                        >
+                          {row.effort ?? "—"}
+                        </td>
+                        <td
+                          data-label="Runs"
+                          class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary"
+                        >
+                          {row.runCount}
+                        </td>
+                        <td
+                          data-label="Turns"
+                          class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary"
+                        >
+                          {row.turnsUsed}
+                        </td>
+                        <td
+                          data-label="Tokens (In / Out / Cached)"
+                          data-stack="true"
+                          class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary whitespace-nowrap"
+                        >
+                          <Show when={hasTokens()} fallback={<span>—</span>}>
+                            <span
+                              title={formatTokenBreakdownTitle(
+                                row.inputTokens,
+                                row.outputTokens,
+                                row.cachedTokens
+                              )}
+                            >
+                              {formatTokenCount(row.inputTokens)} /{" "}
+                              {formatTokenCount(row.outputTokens)} /{" "}
+                              {formatTokenCount(row.cachedTokens)}
+                            </span>
+                          </Show>
+                        </td>
+                        <td
+                          data-label="Spend USD"
+                          data-stack="true"
+                          class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-primary whitespace-nowrap"
+                        >
+                          <Show
+                            when={row.costUsdUsed === 0 && unpricedRuns() > 0}
+                            fallback={
+                              <div class="flex flex-wrap items-center gap-1.5">
+                                <span>{formatUsd(row.costUsdUsed)}</span>
+                                <Show when={unpricedRuns() > 0}>
+                                  <span
+                                    class={cx(
+                                      PILL_BASE,
+                                      "font-sans bg-status-active-bg text-status-active-fg"
+                                    )}
+                                    data-cost-source="unpriced"
+                                  >
+                                    +{unpricedRuns()} unpriced
+                                  </span>
+                                </Show>
+                              </div>
+                            }
+                          >
+                            <div class="flex flex-wrap items-center gap-1.5">
+                              <span
+                                class={cx(
+                                  PILL_BASE,
+                                  "font-sans bg-status-active-bg text-status-active-fg"
+                                )}
+                                data-cost-source="unpriced"
+                              >
+                                Unpriced
+                              </span>
+                              <span class="font-sans text-[11px] text-text-muted">
+                                {unpricedRuns()} run(s)
+                              </span>
+                            </div>
+                          </Show>
+                        </td>
+                      </tr>
+                    );
+                  }}
+                </For>
+              </Show>
             </tbody>
           </table>
         </section>
@@ -932,6 +1105,7 @@ export function TelemetryView(props: TelemetryViewProps) {
               <For each={stats().items}>
                 {(item) => {
                   const itemUsage = () => props.telemetry.usageByWorkItemId?.[item.id];
+                  const itemModelTags = () => props.telemetry.modelsByWorkItemId?.[item.id] ?? [];
                   const inputTokens = () => itemUsage()?.inputTokens ?? 0;
                   const outputTokens = () => itemUsage()?.outputTokens ?? 0;
                   const cachedTokens = () => itemUsage()?.cachedTokens ?? 0;
@@ -946,17 +1120,42 @@ export function TelemetryView(props: TelemetryViewProps) {
                           class="cursor-pointer border-0 bg-transparent p-0 text-left text-sm font-medium text-text-primary hover:text-accent hover:underline"
                           onClick={() => props.onSelectWorkItem(item.id)}
                         >
-                          <span class="font-mono text-xs text-text-secondary">{item.itemKey}</span> —{" "}
-                          {item.title}
+                          <span class="font-mono text-xs text-text-secondary">{item.itemKey}</span>{" "}
+                          — {item.title}
                         </button>
+                        <Show when={itemModelTags().length > 0}>
+                          <div class="mt-1 flex flex-wrap gap-1">
+                            <For each={itemModelTags()}>
+                              {(tag) => {
+                                const label = () =>
+                                  formatModelEffortLabel(tag.runtime, tag.model, tag.effort);
+                                return (
+                                  <span
+                                    class={cx(PILL_NEUTRAL, "px-1.5 py-0 font-mono text-[11px]")}
+                                    data-model-tag={label()}
+                                    title={`${tag.runCount} run(s)`}
+                                  >
+                                    {label()}
+                                  </span>
+                                );
+                              }}
+                            </For>
+                          </div>
+                        </Show>
                       </th>
                       <td data-label="Status" class="px-3.5 py-2.5 whitespace-nowrap">
                         <StatusBadge status={item.status} />
                       </td>
-                      <td data-label="Attempts" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                      <td
+                        data-label="Attempts"
+                        class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary"
+                      >
                         {item.attemptsUsed} / {item.budget.maxAttempts}
                       </td>
-                      <td data-label="Fix Rounds" class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary">
+                      <td
+                        data-label="Fix Rounds"
+                        class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-secondary"
+                      >
                         {item.fixRoundsUsed} / {item.budget.maxFixRounds}
                       </td>
                       <td data-label="Agent Turns" data-stack="true" class="min-w-40 px-3.5 py-2.5">
@@ -1017,7 +1216,8 @@ export function TelemetryView(props: TelemetryViewProps) {
                               Unpriced
                             </span>
                             <span class="text-[11px] text-text-muted tabular-nums">
-                              {unpricedRuns()} unpriced run(s) · max {formatUsd(item.budget.maxCostUsd)}
+                              {unpricedRuns()} unpriced run(s) · max{" "}
+                              {formatUsd(item.budget.maxCostUsd)}
                             </span>
                           </div>
                         </Show>

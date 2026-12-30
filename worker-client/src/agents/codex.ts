@@ -5,6 +5,7 @@ import {
   hasFlag,
   isRecord,
   readCostUsd,
+  readEffortValue,
   truncateLogLine,
 } from "./helpers";
 import type { CodingAgentAdapter } from "./types";
@@ -68,6 +69,11 @@ export const codexAdapter: CodingAgentAdapter<"codex"> = {
   handleUsageEvent(event, _rawLine, sink) {
     const type = typeof event.type === "string" ? event.type : "";
     sink.captureModel(event.model);
+    sink.captureEffort(readEffortValue(event));
+    if (isRecord(event.message)) {
+      sink.captureModel(event.message.model);
+      sink.captureEffort(readEffortValue(event.message));
+    }
 
     if (type === "thread.started") {
       return { logLine: null };

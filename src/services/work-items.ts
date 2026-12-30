@@ -10,6 +10,7 @@ import {
   type ActorRoleTelemetry,
   ActorRowSchema,
   ActorScopeSchema,
+  AgentUsageEventRowSchema,
   ApprovalGateRowSchema,
   CheckpointRowSchema,
   type CostSourceBreakdown,
@@ -51,8 +52,11 @@ import type {
   ActorRole,
   ActorScope,
   AgentCheckpoint,
+  AgentUsageEventRecord,
   ApprovalGateRecord,
   AuthenticatedActor,
+  CostSource,
+  ModelUsageTelemetry,
   ProjectEventRecord,
   ProjectRecord,
   ProjectRepositoryRecord,
@@ -64,6 +68,7 @@ import type {
   UpdateActorInput,
   WorkItemBudget,
   WorkItemMediaRecord,
+  WorkItemModelUsageTag,
   WorkItemRecord,
   WorkItemStatus,
   WorkItemType,
@@ -2039,14 +2044,42 @@ export async function getProjectBoard(
   columns: Record<WorkItemStatus, WorkItemRecord[]>;
   countsByStatus: Record<WorkItemStatus, number>;
   verdictsByWorkItemId: Record<string, ReviewVerdictSummary[]>;
+  usageByWorkItemId: Record<string, UsageSummary>;
 }> {
-  const [project, rawItems, verdictsByWorkItemId, activeLeases] = await Promise.all([
+  const [project, rawItems, verdictsByWorkItemId, activeLeases, usageAggRes] = await Promise.all([
     getProjectById(db, projectId),
     listWorkItems(db, projectId),
     getLatestVerdictsByProject(db, projectId),
     listActiveReviewLeasesForProject(db, projectId),
+    db
+      .prepare(
+        `SELECT work_item_id,
+                cost_source,
+                COUNT(*) AS run_count,
+                COALESCE(SUM(turns_delta), 0) AS turns_used,
+                COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                COALESCE(SUM(cost_usd_delta), 0.0) AS cost_usd_used
+         FROM agent_usage_events
+         WHERE project_id = ?
+         GROUP BY work_item_id, cost_source`
+      )
+      .bind(projectId)
+      .all(),
   ]);
   const items = attachReviewLeasesFromList(rawItems, activeLeases);
+
+  const usageByWorkItemId: Record<string, UsageSummary> = {};
+  for (const raw of usageAggRes.results) {
+    const row = WorkItemUsageAggRowSchema.parse(raw);
+    let itemUsage = usageByWorkItemId[row.work_item_id];
+    if (!itemUsage) {
+      itemUsage = createEmptyUsageSummary();
+      usageByWorkItemId[row.work_item_id] = itemUsage;
+    }
+    accumulateUsageSummary(itemUsage, row);
+  }
 
   const columns: Record<WorkItemStatus, WorkItemRecord[]> = {
     backlog: [],
@@ -2077,6 +2110,7 @@ export async function getProjectBoard(
     columns,
     countsByStatus,
     verdictsByWorkItemId,
+    usageByWorkItemId,
   };
 }
 
@@ -2165,6 +2199,8 @@ export interface WorkItemDetail {
   reviewVerdicts: ReviewVerdictRecord[];
   media: WorkItemMediaRecord[];
   approvalGates: ApprovalGateRecord[];
+  usageSummary: UsageSummary;
+  usageEvents: AgentUsageEventRecord[];
   /** Machine-derived actions for the current state (actor-independent; UI applies permissions). */
   allowedActions: WorkItemAction[];
   events: ProjectEventRecord[];
@@ -2204,6 +2240,8 @@ export async function getWorkItemDetail(
     eventsRes,
     trajectoryEventsRes,
     roleMessagesRes,
+    usageSummaryRes,
+    usageEventsRes,
     verificationListing,
   ] = await Promise.all([
     getProjectById(db, workItem.projectId),
@@ -2303,6 +2341,27 @@ export async function getWorkItemDetail(
       )
       .bind(workItem.projectId, workItem.id)
       .all(),
+    db
+      .prepare(
+        `SELECT cost_source,
+                COUNT(*) AS run_count,
+                COALESCE(SUM(turns_delta), 0) AS turns_used,
+                COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                COALESCE(SUM(cost_usd_delta), 0.0) AS cost_usd_used
+         FROM agent_usage_events
+         WHERE work_item_id = ?
+         GROUP BY cost_source`
+      )
+      .bind(workItem.id)
+      .all(),
+    db
+      .prepare(
+        "SELECT * FROM agent_usage_events WHERE work_item_id = ? ORDER BY created_at DESC, id DESC LIMIT 50"
+      )
+      .bind(workItem.id)
+      .all(),
     artifactsBucket
       ? artifactsBucket.list({
           prefix: `artifacts/${workItem.id}/verification-`,
@@ -2325,6 +2384,11 @@ export async function getWorkItemDetail(
   const events = eventsRes.results.map((raw) => mapProjectEventRow(raw));
   const trajectoryEvents = trajectoryEventsRes.results.map((raw) => mapProjectEventRow(raw));
   const roleMessages = roleMessagesRes.results.map((raw) => mapRoleMessageRow(raw));
+  const usageSummary = createEmptyUsageSummary();
+  for (const raw of usageSummaryRes.results) {
+    accumulateUsageSummary(usageSummary, UsageAggregateDeltaSchema.parse(raw));
+  }
+  const usageEvents = usageEventsRes.results.map((raw) => mapAgentUsageEventRow(raw));
 
   const snapshot = createSnapshotFromWorkItem({
     workItemId: workItem.id,
@@ -2390,6 +2454,8 @@ export async function getWorkItemDetail(
     reviewVerdicts,
     media,
     approvalGates,
+    usageSummary,
+    usageEvents,
     allowedActions,
     events,
     trajectoryEvents,
@@ -2483,9 +2549,7 @@ const LegacyCheckpointAggRowSchema = z.object({
   cost_usd_used: z.number(),
 });
 
-const UsageAggRowSchema = z.object({
-  work_item_id: z.string(),
-  role: ActorRoleSchema,
+const UsageAggregateDeltaSchema = z.object({
   cost_source: CostSourceSchema,
   run_count: z.number(),
   turns_used: z.number(),
@@ -2493,6 +2557,28 @@ const UsageAggRowSchema = z.object({
   output_tokens: z.number(),
   cached_tokens: z.number(),
   cost_usd_used: z.number(),
+});
+
+const WorkItemUsageAggRowSchema = UsageAggregateDeltaSchema.extend({
+  work_item_id: z.string(),
+});
+
+const UsageAggRowSchema = WorkItemUsageAggRowSchema.extend({
+  role: ActorRoleSchema,
+});
+
+const ModelUsageAggRowSchema = UsageAggregateDeltaSchema.extend({
+  runtime: z.string(),
+  model: z.string().nullable(),
+  effort: z.string().nullable(),
+});
+
+const WorkItemModelUsageAggRowSchema = z.object({
+  work_item_id: z.string(),
+  runtime: z.string(),
+  model: z.string().nullable(),
+  effort: z.string().nullable(),
+  run_count: z.number(),
 });
 
 const ActorCountAggRowSchema = z.object({
@@ -2506,6 +2592,80 @@ function createEmptyCostSources(): CostSourceBreakdown {
 
 function roundMicroUsd(value: number): number {
   return Math.round(value * 1_000_000) / 1_000_000;
+}
+
+function createEmptyUsageSummary(): UsageSummary {
+  return {
+    runCount: 0,
+    turnsUsed: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    cachedTokens: 0,
+    costUsdUsed: 0,
+    unpricedRunCount: 0,
+    costSources: createEmptyCostSources(),
+  };
+}
+
+function accumulateUsageSummary(
+  target: UsageSummary,
+  row: {
+    cost_source: CostSource;
+    run_count: number;
+    turns_used: number;
+    input_tokens: number;
+    output_tokens: number;
+    cached_tokens: number;
+    cost_usd_used: number;
+  }
+): void {
+  const unpricedDelta = row.cost_source === "unpriced" ? row.run_count : 0;
+  target.runCount += row.run_count;
+  target.turnsUsed += row.turns_used;
+  target.inputTokens += row.input_tokens;
+  target.outputTokens += row.output_tokens;
+  target.cachedTokens += row.cached_tokens;
+  target.costUsdUsed = roundMicroUsd(target.costUsdUsed + row.cost_usd_used);
+  target.unpricedRunCount += unpricedDelta;
+  target.costSources[row.cost_source] += row.run_count;
+}
+
+function mapAgentUsageEventRow(raw: unknown): AgentUsageEventRecord {
+  const row = AgentUsageEventRowSchema.parse(raw);
+  return {
+    id: row.id,
+    workItemId: row.work_item_id,
+    runId: row.run_id,
+    actorId: row.actor_id,
+    role: row.role,
+    runtime: row.runtime,
+    model: row.model,
+    effort: row.effort,
+    reviewFocus: row.review_focus,
+    turnsDelta: row.turns_delta,
+    inputTokens: row.input_tokens,
+    outputTokens: row.output_tokens,
+    cachedTokens: row.cached_tokens,
+    costUsdDelta: row.cost_usd_delta,
+    costSource: row.cost_source,
+    source: row.source,
+    createdAt: row.created_at,
+  };
+}
+
+function compareModelUsageIdentity(
+  a: { runtime: string; model: string | null; effort: string | null },
+  b: { runtime: string; model: string | null; effort: string | null }
+): number {
+  const rt = a.runtime.localeCompare(b.runtime);
+  if (rt !== 0) {
+    return rt;
+  }
+  const md = (a.model ?? "").localeCompare(b.model ?? "");
+  if (md !== 0) {
+    return md;
+  }
+  return (a.effort ?? "").localeCompare(b.effort ?? "");
 }
 
 const TELEMETRY_ROLES: readonly ActorRole[] = [
@@ -2557,6 +2717,8 @@ export async function getProjectTelemetry(
     cpAggRes,
     legacyCpAggRes,
     usageAggRes,
+    modelAggRes,
+    workItemModelAggRes,
     findingsAggRes,
     gatesAggRes,
   ] = await Promise.all([
@@ -2621,6 +2783,37 @@ export async function getProjectTelemetry(
          FROM agent_usage_events
          WHERE project_id = ?
          GROUP BY work_item_id, role, cost_source`
+      )
+      .bind(projectId)
+      .all(),
+    db
+      .prepare(
+        `SELECT runtime,
+                model,
+                effort,
+                cost_source,
+                COUNT(*) AS run_count,
+                COALESCE(SUM(turns_delta), 0) AS turns_used,
+                COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                COALESCE(SUM(cost_usd_delta), 0.0) AS cost_usd_used
+         FROM agent_usage_events
+         WHERE project_id = ?
+         GROUP BY runtime, model, effort, cost_source`
+      )
+      .bind(projectId)
+      .all(),
+    db
+      .prepare(
+        `SELECT work_item_id,
+                runtime,
+                model,
+                effort,
+                COUNT(*) AS run_count
+         FROM agent_usage_events
+         WHERE project_id = ?
+         GROUP BY work_item_id, runtime, model, effort`
       )
       .bind(projectId)
       .all(),
@@ -2761,26 +2954,62 @@ export async function getProjectTelemetry(
 
     let itemUsage = usageByWorkItemId[row.work_item_id];
     if (!itemUsage) {
-      itemUsage = {
-        runCount: 0,
-        turnsUsed: 0,
-        inputTokens: 0,
-        outputTokens: 0,
-        cachedTokens: 0,
-        costUsdUsed: 0,
-        unpricedRunCount: 0,
-        costSources: createEmptyCostSources(),
-      };
+      itemUsage = createEmptyUsageSummary();
       usageByWorkItemId[row.work_item_id] = itemUsage;
     }
-    itemUsage.runCount += row.run_count;
-    itemUsage.turnsUsed += row.turns_used;
-    itemUsage.inputTokens += row.input_tokens;
-    itemUsage.outputTokens += row.output_tokens;
-    itemUsage.cachedTokens += row.cached_tokens;
-    itemUsage.costUsdUsed = roundMicroUsd(itemUsage.costUsdUsed + row.cost_usd_used);
-    itemUsage.unpricedRunCount += unpricedDelta;
-    itemUsage.costSources[row.cost_source] += row.run_count;
+    accumulateUsageSummary(itemUsage, row);
+  }
+
+  const modelUsageMap = new Map<string, ModelUsageTelemetry>();
+  for (const raw of modelAggRes.results) {
+    const row = ModelUsageAggRowSchema.parse(raw);
+    const key = JSON.stringify([row.runtime, row.model, row.effort]);
+    let entry = modelUsageMap.get(key);
+    if (!entry) {
+      entry = {
+        runtime: row.runtime,
+        model: row.model,
+        effort: row.effort,
+        ...createEmptyUsageSummary(),
+      };
+      modelUsageMap.set(key, entry);
+    }
+    accumulateUsageSummary(entry, row);
+  }
+  const modelUsageBreakdown = Array.from(modelUsageMap.values()).sort((a, b) => {
+    const totalA = a.inputTokens + a.outputTokens + a.cachedTokens;
+    const totalB = b.inputTokens + b.outputTokens + b.cachedTokens;
+    if (totalB !== totalA) {
+      return totalB - totalA;
+    }
+    if (b.runCount !== a.runCount) {
+      return b.runCount - a.runCount;
+    }
+    return compareModelUsageIdentity(a, b);
+  });
+
+  const modelsByWorkItemId: Record<string, WorkItemModelUsageTag[]> = {};
+  for (const raw of workItemModelAggRes.results) {
+    const row = WorkItemModelUsageAggRowSchema.parse(raw);
+    let tags = modelsByWorkItemId[row.work_item_id];
+    if (!tags) {
+      tags = [];
+      modelsByWorkItemId[row.work_item_id] = tags;
+    }
+    tags.push({
+      runtime: row.runtime,
+      model: row.model,
+      effort: row.effort,
+      runCount: row.run_count,
+    });
+  }
+  for (const tags of Object.values(modelsByWorkItemId)) {
+    tags.sort((a, b) => {
+      if (b.runCount !== a.runCount) {
+        return b.runCount - a.runCount;
+      }
+      return compareModelUsageIdentity(a, b);
+    });
   }
 
   for (const raw of findingsAggRes.results) {
@@ -2842,6 +3071,8 @@ export async function getProjectTelemetry(
       costSources: totalCostSources,
     },
     actorRoleBreakdown,
+    modelUsageBreakdown,
+    modelsByWorkItemId,
     usageByWorkItemId,
     items,
   };

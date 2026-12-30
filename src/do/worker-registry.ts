@@ -206,6 +206,8 @@ export async function handleWorkerWebSocketConnect(
   const clientName = params.name ?? clientId;
   const lane = params.lane ?? null;
   const runtime = params.runtime;
+  const model = params.model ?? null;
+  const effort = params.effort ?? null;
   const maxConcurrency = params.maxConcurrency;
   const version = params.version ?? null;
   const role: WorkerClientRole = params.role;
@@ -235,6 +237,8 @@ export async function handleWorkerWebSocketConnect(
     hostname,
     lane,
     runtime,
+    model,
+    effort,
     maxConcurrency,
     version,
     role,
@@ -247,11 +251,11 @@ export async function handleWorkerWebSocketConnect(
   deps.ctx.storage.sql.exec(
     `INSERT INTO worker_clients (
       client_id, project_id, actor_id, actor_display_name, client_name, hostname,
-      lane, runtime, max_concurrency, role, review_focus, is_advisory,
+      lane, runtime, model, effort, max_concurrency, role, review_focus, is_advisory,
       status, active_jobs_json,
       completed_count, failed_count, version, connected_at, last_heartbeat_at,
       last_heartbeat_ms, disconnected_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', '[]', 0, 0, ?, ?, ?, ?, NULL)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', '[]', 0, 0, ?, ?, ?, ?, NULL)
     ON CONFLICT(client_id) DO UPDATE SET
       project_id = excluded.project_id,
       actor_id = excluded.actor_id,
@@ -260,6 +264,8 @@ export async function handleWorkerWebSocketConnect(
       hostname = excluded.hostname,
       lane = excluded.lane,
       runtime = excluded.runtime,
+      model = excluded.model,
+      effort = excluded.effort,
       max_concurrency = excluded.max_concurrency,
       role = excluded.role,
       review_focus = excluded.review_focus,
@@ -279,6 +285,8 @@ export async function handleWorkerWebSocketConnect(
     hostname,
     lane,
     runtime,
+    model,
+    effort,
     maxConcurrency,
     role,
     reviewFocus,
@@ -698,11 +706,11 @@ export async function handleWorkerWebSocketMessage(
       deps.ctx.storage.sql.exec(
         `INSERT INTO worker_clients (
           client_id, project_id, actor_id, actor_display_name, client_name, hostname,
-          lane, runtime, max_concurrency, role, review_focus, is_advisory,
+          lane, runtime, model, effort, max_concurrency, role, review_focus, is_advisory,
           status, active_jobs_json,
           completed_count, failed_count, version, connected_at, last_heartbeat_at,
           last_heartbeat_ms, disconnected_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
         attachment.clientId,
         attachment.projectId,
         attachment.actorId,
@@ -711,6 +719,8 @@ export async function handleWorkerWebSocketMessage(
         attachment.hostname,
         attachment.lane,
         attachment.runtime,
+        attachment.model ?? null,
+        attachment.effort ?? null,
         attachment.maxConcurrency,
         attachment.role,
         attachment.reviewFocus,
@@ -940,6 +950,8 @@ export async function listWorkerClients(
       hostname: row.hostname,
       lane: row.lane,
       runtime: row.runtime,
+      model: row.model ?? null,
+      effort: row.effort ?? null,
       maxConcurrency: row.max_concurrency,
       role: row.role,
       reviewFocus: row.review_focus,

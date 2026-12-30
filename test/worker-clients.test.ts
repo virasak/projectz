@@ -4294,4 +4294,84 @@ describe("Worker dispatch pause and resume", () => {
       await stub.listWorkerClients({ projectId: project.id });
     }
   });
+
+  it("persists and returns worker model and effort from WebSocket handshake", async () => {
+    const project = await seedProject({ key: "WMDE" });
+    const builder = await seedActor({
+      displayName: "Builder Model",
+      role: "builder_agent",
+      scopes: [...ROLE_DEFAULT_SCOPES.builder_agent],
+    });
+    const human = await seedActor({
+      displayName: "Human Viewer",
+      role: "human",
+      scopes: [...ROLE_DEFAULT_SCOPES.human],
+    });
+
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const sockets: TrackedSocket[] = [];
+    try {
+      const withModelWs = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-model-1&name=BuilderWithModel&runtime=agy&model=gemini-2.5-pro&effort=high`,
+        { Authorization: `Bearer ${builder.token}` },
+        sockets
+      );
+      await withModelWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg) => msg.kind === "worker_registered",
+        "withModelWs registered"
+      );
+
+      const withoutModelWs = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-model-2&name=BuilderPlain&runtime=claude`,
+        { Authorization: `Bearer ${builder.token}` },
+        sockets
+      );
+      await withoutModelWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg) => msg.kind === "worker_registered",
+        "withoutModelWs registered"
+      );
+
+      const res = await SELF.fetch(`https://example.com/api/v1/projects/${project.id}/workers`, {
+        headers: { Authorization: `Bearer ${human.token}` },
+      });
+      expect(res.status).toBe(200);
+      const parsed = await parseJsonResponse(res, WorkerClientsResponseSchema);
+      const withModel = parsed.workers.find((w) => w.clientId === "wrk-model-1");
+      const withoutModel = parsed.workers.find((w) => w.clientId === "wrk-model-2");
+
+      expect(withModel?.model).toBe("gemini-2.5-pro");
+      expect(withModel?.effort).toBe("high");
+      expect(withoutModel?.model).toBeNull();
+      expect(withoutModel?.effort).toBeNull();
+
+      // Reconnecting with updated model and omitted effort updates the persisted record.
+      const reconnectedWs = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-model-1&name=BuilderWithModel&runtime=codex&model=gpt-5`,
+        { Authorization: `Bearer ${builder.token}` },
+        sockets
+      );
+      await reconnectedWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg) => msg.kind === "worker_registered",
+        "reconnectedWs registered"
+      );
+
+      const res2 = await SELF.fetch(`https://example.com/api/v1/projects/${project.id}/workers`, {
+        headers: { Authorization: `Bearer ${human.token}` },
+      });
+      expect(res2.status).toBe(200);
+      const parsed2 = await parseJsonResponse(res2, WorkerClientsResponseSchema);
+      const updated = parsed2.workers.find((w) => w.clientId === "wrk-model-1");
+      expect(updated?.runtime).toBe("codex");
+      expect(updated?.model).toBe("gpt-5");
+      expect(updated?.effort).toBeNull();
+    } finally {
+      for (const s of sockets) {
+        await s.closeAndWait(1000, "test_cleanup");
+      }
+      await stub.listWorkerClients({ projectId: project.id });
+    }
+  });
 });

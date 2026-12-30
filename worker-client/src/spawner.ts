@@ -13,6 +13,7 @@ import type {
   WorkerReviewTicket,
 } from "../../src/domain/worker-protocol";
 import { tokenizeCommandTemplate } from "./agents/custom";
+import { resolveEffectiveModelAndEffort } from "./agents/helpers";
 import { getCodingAgentAdapter, listCodingAgentRuntimes } from "./agents/registry";
 import type { SpawnCommandContext, SpawnCommandSpec } from "./agents/types";
 import type { ResolvedProject } from "./api-client";
@@ -786,10 +787,16 @@ export function spawnAgentProcess(options: SpawnAgentProcessOptions): SpawnedAge
     detached: process.platform !== "win32",
   });
 
+  const adapter = getCodingAgentAdapter(options.config.runtime);
+  const { model: effectiveModel, effort: effectiveEffort } = resolveEffectiveModelAndEffort(
+    options.config,
+    adapter
+  );
   const usageParser = createUsageStreamParser({
     runId: options.runId,
     runtime: options.config.runtime,
-    model: options.config.model ?? null,
+    model: effectiveModel,
+    effort: effectiveEffort,
     reviewFocus: options.reviewContext?.reviewFocus ?? null,
   });
 

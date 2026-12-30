@@ -1,4 +1,10 @@
-import { extractContentBlocksText, hasFlag, isRecord, truncateLogLine } from "./helpers";
+import {
+  extractContentBlocksText,
+  hasFlag,
+  isRecord,
+  readEffortValue,
+  truncateLogLine,
+} from "./helpers";
 import type { CodingAgentAdapter } from "./types";
 
 export const claudeAdapter: CodingAgentAdapter<"claude"> = {
@@ -29,15 +35,22 @@ export const claudeAdapter: CodingAgentAdapter<"claude"> = {
     if (type === "system") {
       if (event.subtype === "init") {
         sink.captureModel(event.model);
+        sink.captureEffort(readEffortValue(event));
+        if (isRecord(event.init)) {
+          sink.captureModel(event.init.model);
+          sink.captureEffort(readEffortValue(event.init));
+        }
       }
       return { logLine: null };
     }
 
     if (type === "assistant") {
       sink.captureModel(event.model);
+      sink.captureEffort(readEffortValue(event));
       sink.incrementTurns();
       if (isRecord(event.message)) {
         sink.captureModel(event.message.model);
+        sink.captureEffort(readEffortValue(event.message));
         if (isRecord(event.message.usage)) {
           sink.applyTurnUsage(event.message.usage);
         }
