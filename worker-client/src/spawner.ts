@@ -575,18 +575,49 @@ export function spawnAgentProcess(options: SpawnAgentProcessOptions): SpawnedAge
     prompt: options.prompt,
   });
 
+  const adapter = getCodingAgentAdapter(options.config.runtime);
+  const { model: effectiveModel, effort: effectiveEffort } = resolveEffectiveModelAndEffort(
+    options.config,
+    adapter
+  );
+
+  if (adapter.spawnProcess) {
+    const handle = adapter.spawnProcess({
+      runId: options.runId,
+      command,
+      cwd: options.cwd,
+      env: childEnv,
+      prompt: options.prompt,
+      workItemId: options.ticket.workItemId,
+      itemKey: options.ticket.itemKey,
+      mcpServer: options.config.mcpServer,
+      mcpUrl: `${options.config.url}/mcp`,
+      authToken: options.config.token,
+      devActorId: options.config.devActorId,
+      model: effectiveModel,
+      effort: effectiveEffort,
+      reviewFocus: options.reviewContext?.reviewFocus ?? null,
+      logger: options.logger,
+      signalProcessGroup: (childProcess, signal) => signalSpawnedProcess(childProcess, signal),
+      attachLineStream,
+    });
+    return {
+      runId: options.runId,
+      pid: handle.pid,
+      workItemId: options.ticket.workItemId,
+      itemKey: options.ticket.itemKey,
+      branch: options.branch,
+      completion: handle.completion,
+      terminate: handle.terminate,
+    };
+  }
+
   const child = spawn(command.bin, command.args, {
     cwd: options.cwd,
     env: childEnv,
     stdio: ["ignore", "pipe", "pipe"],
     detached: process.platform !== "win32",
   });
-
-  const adapter = getCodingAgentAdapter(options.config.runtime);
-  const { model: effectiveModel, effort: effectiveEffort } = resolveEffectiveModelAndEffort(
-    options.config,
-    adapter
-  );
   const usageParser = createUsageStreamParser({
     runId: options.runId,
     runtime: options.config.runtime,

@@ -724,7 +724,7 @@ describe("worker-client prompt and command builders", () => {
     expect(getEffortWarning("codex", undefined)).toBeNull();
     expect(getEffortWarning("codex", "   ")).toBeNull();
 
-    for (const runtime of ["claude", "codex", "custom"] as const) {
+    for (const runtime of ["claude", "codex", "acp", "custom"] as const) {
       const warning = getEffortWarning(runtime, "high");
       expect(warning).not.toBeNull();
       expect(warning).toContain("--effort");
@@ -735,7 +735,7 @@ describe("worker-client prompt and command builders", () => {
 
     const usage = formatUsage();
     expect(usage).toContain("--full-auto");
-    expect(usage).toContain("agy|claude|codex|grok|custom");
+    expect(usage).toContain("agy|claude|codex|grok|acp|custom");
     expect(usage).toContain("--always-approve --output-format stream-json");
     expect(usage).toContain("agy and grok");
   });
@@ -2135,12 +2135,13 @@ describe("WorkerClientRunner", () => {
     });
 
     const warnCases: Array<{
-      runtime: "codex" | "claude" | "custom" | "agy" | "grok";
+      runtime: "codex" | "claude" | "acp" | "custom" | "agy" | "grok";
       customCmd?: string;
       expectWarning: boolean;
     }> = [
       { runtime: "codex", expectWarning: true },
       { runtime: "claude", expectWarning: true },
+      { runtime: "acp", expectWarning: true },
       { runtime: "custom", customCmd: "echo {prompt}", expectWarning: true },
       { runtime: "agy", expectWarning: false },
       { runtime: "grok", expectWarning: false },

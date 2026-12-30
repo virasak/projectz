@@ -773,13 +773,13 @@ describe("daemon startup validation", () => {
     for (const fileName of ["runner.ts", "spawner.ts", "config.ts"]) {
       const source = readFileSync(path.join(root, fileName), "utf8");
       expect(source).not.toMatch(/switch\s*\(\s*(?:this\.)?config\.runtime/);
-      expect(source).not.toMatch(/runtime\s*===\s*["'](?:agy|claude|codex|grok|custom)["']/);
+      expect(source).not.toMatch(/runtime\s*===\s*["'](?:agy|claude|codex|grok|acp|custom)["']/);
     }
     const protocol = readFileSync(
       path.resolve(root, "../../src/domain/worker-protocol.ts"),
       "utf8"
     );
-    expect(protocol).toContain('z.enum(["agy", "claude", "codex", "grok", "custom"])');
+    expect(protocol).toContain('z.enum(["agy", "claude", "codex", "grok", "acp", "custom"])');
     const workerClientSrc = readFileSync(path.join(root, "agents/process.ts"), "utf8");
     expect(workerClientSrc).not.toContain('z.enum(["agy"');
   });

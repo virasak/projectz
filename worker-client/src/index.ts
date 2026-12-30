@@ -1,3 +1,10 @@
+export {
+  ACP_PROTOCOL_VERSION,
+  acpAdapter,
+  buildAcpMcpServers,
+  mapAcpStopReasonToExitCode,
+  selectPermissionOptionId,
+} from "./agents/acp";
 export { agyAdapter } from "./agents/agy";
 export { claudeAdapter } from "./agents/claude";
 export { codexAdapter } from "./agents/codex";
@@ -14,6 +21,8 @@ export type {
   AgentCommandLookup,
   AgentExecFileResult,
   AgentProcessAccess,
+  AgentSpawnContext,
+  AgentSpawnHandle,
   AgentStartupConfig,
   CodingAgentAdapter,
   CodingAgentCommandConfig,
