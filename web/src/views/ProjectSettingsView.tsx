@@ -8,6 +8,7 @@ import type {
   VcsProviderMetadata,
 } from "../api";
 import { ConnectedRepositoriesSection } from "../components/settings/ConnectedRepositoriesSection";
+import { VcsSyncHealthSection } from "../components/settings/VcsSyncHealthSection";
 import {
   DEFAULT_VCS_PROVIDERS,
   resolveDefaultRepoProvider,
@@ -97,6 +98,12 @@ export function ProjectSettingsView(props: ProjectSettingsViewProps) {
           serverSyncKey={serverSyncKey()}
           canWriteProjects={canWriteProjects()}
           onMutated={props.onMutated}
+        />
+
+        <VcsSyncHealthSection
+          projectId={props.project.id}
+          providers={providers()}
+          canWriteProjects={canWriteProjects()}
         />
 
         <ConnectedRepositoriesSection

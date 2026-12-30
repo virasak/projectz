@@ -47,6 +47,7 @@ import {
   QuickWorkItemDialog,
   type QuickWorkItemPreset,
 } from "../web/src/components/QuickWorkItemDialog";
+import { VcsSyncHealthSection } from "../web/src/components/settings/VcsSyncHealthSection";
 import { StatechartInspector } from "../web/src/components/StatechartInspector";
 import {
   type RevealedActorToken,
@@ -60,6 +61,7 @@ import { WorkItemDialog } from "../web/src/components/WorkItemDialog";
 import { KANBAN_COLUMNS } from "../web/src/lib/boardDnd";
 import { ALL_LANES_VALUE, ALL_STATUSES_VALUE, filterBoardItems } from "../web/src/lib/boardItems";
 import { createNowClock } from "../web/src/lib/clock";
+import { formatTimestamp } from "../web/src/lib/format";
 import { createKeyedStore } from "../web/src/lib/stores";
 import { buildManualPath } from "../web/src/router";
 import { AdminTokensView } from "../web/src/views/AdminTokensView";
@@ -106,6 +108,27 @@ function setInputValue(el: HTMLInputElement | HTMLTextAreaElement, value: string
 function findButtonByText(root: ParentNode, text: string): HTMLButtonElement | undefined {
   return Array.from(root.querySelectorAll("button")).find((btn) =>
     (btn.textContent ?? "").includes(text)
+  );
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+/** Keeps Project Settings mounts from calling the live VCS sync endpoints. */
+function stubSettingsDeliveries(deliveries: unknown[] = []): void {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/vcs/webhook-deliveries")) {
+        return jsonResponse({ deliveries });
+      }
+      return jsonResponse({});
+    })
   );
 }
 
@@ -2742,6 +2765,7 @@ describe("WorkerLogsPanel", () => {
 
 describe("ProjectSettingsView", () => {
   it("renders VCS config, secret controls, auto-merge toggles, and none-provider warning", () => {
+    stubSettingsDeliveries();
     const project = makeProject();
     const providers = makeVcsProviders();
     const vcsSettings: ProjectVcsSettings = {
@@ -3741,6 +3765,7 @@ describe("Dialog state management", () => {
 
 describe("View state management", () => {
   it("ProjectSettingsView resets VCS fields on provider switch, toggles secret visibility, validates Add Repo, and confirms removal", () => {
+    stubSettingsDeliveries();
     const project = makeProject();
     const providers = makeVcsProviders();
     const vcsSettings: ProjectVcsSettings = {
@@ -8360,6 +8385,7 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
   });
 
   it("ProjectSettingsView gates VCS and repository mutations when canWriteProjects is false", () => {
+    stubSettingsDeliveries();
     const project = makeProject();
     const providers = makeVcsProviders();
     const vcsSettings: ProjectVcsSettings = {
@@ -8428,6 +8454,11 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
     expect(findButtonByText(readOnlyHost, "Remove")).toBeUndefined();
     expect(readOnlyHost.textContent).toContain("Read-only");
     expect(findButtonByText(readOnlyHost, "Add Repository")).toBeUndefined();
+    expect(findButtonByText(readOnlyHost, "Dry run")?.disabled).toBe(true);
+    expect(findButtonByText(readOnlyHost, "Reconcile now")?.disabled).toBe(true);
+    expect(findButtonByText(readOnlyHost, "Dry run")?.getAttribute("title")).toBe(
+      "Requires projects:write"
+    );
 
     cleanupAll();
     const authorizedHost = mountSolid(() => (
@@ -8445,6 +8476,8 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
     expect(findButtonByText(authorizedHost, "Generate")?.disabled).toBe(false);
     expect(findButtonByText(authorizedHost, "Remove")).toBeDefined();
     expect(findButtonByText(authorizedHost, "Add Repository")).toBeDefined();
+    expect(findButtonByText(authorizedHost, "Dry run")?.disabled).toBe(false);
+    expect(findButtonByText(authorizedHost, "Reconcile now")?.disabled).toBe(false);
   });
 
   it("TicketDetailView gates edit, external resume, triage, approval gates, and quarantine reset by scope", async () => {
@@ -10797,5 +10830,318 @@ describe("PROJZ-70 detail view tabs", () => {
     expect(host.textContent).toContain(
       "No pull requests, verification packets, or review verdicts recorded yet."
     );
+  });
+});
+
+describe("VCS sync health", () => {
+  const receivedAt = "2026-03-01T15:04:00.000Z";
+  const delivery = {
+    provider: "github",
+    deliveryId: "delivery-abc-123",
+    eventType: "pull_request",
+    receivedAt,
+  };
+
+  function reconcileItem(overrides?: Record<string, unknown>) {
+    return {
+      projectId: "proj-1",
+      repoId: "repo-1",
+      provider: "github",
+      owner: "acme",
+      repo: "projectz",
+      prNumber: 12,
+      workItemId: "wi-1",
+      itemKey: "CORE-9",
+      prState: "open",
+      outcome: "skipped",
+      reason: "vcs_provider_disabled",
+      ...overrides,
+    };
+  }
+
+  function reconcileResult(overrides?: Record<string, unknown>) {
+    return {
+      dryRun: true,
+      scanned: 1,
+      merged: 0,
+      closed: 0,
+      stillOpen: 0,
+      skipped: 1,
+      errors: 0,
+      items: [reconcileItem()],
+      ...overrides,
+    };
+  }
+
+  function stubVcsSync(options?: {
+    deliveries?: unknown[] | Promise<Response>;
+    reconcile?: (init?: RequestInit) => Promise<Response> | Response;
+    deliveryError?: string;
+  }) {
+    const calls: Array<{ url: string; method: string; body: string | null }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body = typeof init?.body === "string" ? init.body : null;
+      calls.push({ url, method, body });
+      if (url.includes("/vcs/webhook-deliveries")) {
+        if (options?.deliveries instanceof Promise) {
+          return options.deliveries;
+        }
+        if (options?.deliveryError) {
+          return jsonResponse(
+            { error: { code: "INTERNAL", message: options.deliveryError } },
+            500
+          );
+        }
+        return jsonResponse({ deliveries: options?.deliveries ?? [] });
+      }
+      if (url.includes("/vcs/reconcile-prs")) {
+        return options?.reconcile?.(init) ?? jsonResponse(reconcileResult());
+      }
+      return jsonResponse({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    return { calls, fetchMock };
+  }
+
+  it("renders the VCS sync section between provider settings and connected repositories", async () => {
+    stubSettingsDeliveries();
+    const project = makeProject();
+    const host = mountSolid(() => (
+      <ProjectSettingsView
+        project={project}
+        vcsSettings={{
+          projectId: project.id,
+          provider: "github",
+          enabled: true,
+          config: {
+            apiBaseUrl: "https://api.github.com",
+            appId: "998877",
+            defaultInstallationId: 12345,
+          },
+          secretsStatus: {
+            hasPrivateKey: true,
+            hasAccessToken: false,
+            hasWebhookSecret: true,
+          },
+          webhookUrl: "https://control.example/webhooks/projects/proj-1/github",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+        }}
+        vcsProviders={makeVcsProviders()}
+        repositories={[]}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    const headings = Array.from(host.querySelectorAll("h2")).map((heading) =>
+      heading.textContent?.trim()
+    );
+    const providerIndex = headings.indexOf("VCS Provider Configuration");
+    const syncIndex = headings.indexOf("VCS sync");
+    const reposIndex = headings.indexOf("Connected Repositories");
+    expect(providerIndex).toBeGreaterThanOrEqual(0);
+    expect(syncIndex).toBe(providerIndex + 1);
+    expect(reposIndex).toBe(syncIndex + 1);
+    const section = host.querySelector('[data-section="vcs-sync"]');
+    expect(section?.textContent).toContain("does not update projectz");
+    expect(section?.textContent).toContain("up to 50 per run");
+    expect(section?.textContent).toContain("accepted deliveries only");
+    expect(host.querySelectorAll("form")).toHaveLength(2);
+    await vi.waitFor(() => {
+      expect(section?.textContent).toContain("No accepted webhook deliveries in the last 30 days.");
+    });
+  });
+
+  it("shows a loading state until deliveries settle, then an empty or error state", async () => {
+    let resolveDeliveries: (response: Response) => void = () => {};
+    const pending = new Promise<Response>((resolve) => {
+      resolveDeliveries = resolve;
+    });
+    stubVcsSync({ deliveries: pending });
+    const loadingHost = mountSolid(() => (
+      <VcsSyncHealthSection projectId="proj-1" providers={makeVcsProviders()} />
+    ));
+    expect(loadingHost.textContent).toContain("Loading deliveries…");
+    expect(loadingHost.textContent).not.toContain("No accepted webhook deliveries");
+    resolveDeliveries(jsonResponse({ deliveries: [] }));
+    await vi.waitFor(() => {
+      expect(loadingHost.textContent).toContain(
+        "No accepted webhook deliveries in the last 30 days."
+      );
+    });
+    expect(loadingHost.textContent).not.toContain("Loading deliveries…");
+
+    cleanupAll();
+    stubVcsSync({ deliveryError: "Delivery store unavailable" });
+    const errorHost = mountSolid(() => (
+      <VcsSyncHealthSection projectId="proj-1" providers={makeVcsProviders()} />
+    ));
+    await vi.waitFor(() => {
+      const alert = errorHost.querySelector('[data-section="vcs-sync"] [role="alert"]');
+      expect(alert?.textContent).toContain("Delivery store unavailable");
+    });
+    expect(errorHost.textContent).not.toContain("No accepted webhook deliveries");
+  });
+
+  it("renders accepted deliveries and reconcile rows without marking delivery age", async () => {
+    const { calls } = stubVcsSync({
+      deliveries: [delivery],
+      reconcile: () =>
+        jsonResponse(
+          reconcileResult({
+            items: [
+              reconcileItem(),
+              reconcileItem({
+                prNumber: 13,
+                workItemId: "missing-work-item",
+                itemKey: null,
+                outcome: "error",
+                reason: undefined,
+                error: "provider_timeout",
+                prState: null,
+              }),
+            ],
+            scanned: 2,
+            errors: 1,
+          })
+        ),
+    });
+    const host = mountSolid(() => (
+      <VcsSyncHealthSection projectId="proj-1" providers={makeVcsProviders()} />
+    ));
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain(delivery.deliveryId);
+    });
+
+    const deliveryTime = host.querySelector("time");
+    expect(deliveryTime?.getAttribute("datetime")).toBe(receivedAt);
+    expect(deliveryTime?.getAttribute("title")).toBe(receivedAt);
+    expect(deliveryTime?.textContent).toBe(formatTimestamp(receivedAt));
+    expect(host.textContent).toContain("pull_request");
+    expect(host.textContent).toContain("GitHub");
+    expect(host.textContent).toContain("Accepted webhook deliveries (1)");
+    const deliveryTable = host.querySelectorAll("table")[0];
+    expect(deliveryTable?.textContent).not.toContain("Work item");
+    expect(deliveryTable?.textContent).not.toContain("healthy");
+    expect(deliveryTable?.textContent).not.toContain("unhealthy");
+
+    const getsBefore = calls.filter((call) => call.url.includes("/vcs/webhook-deliveries")).length;
+    findButtonByText(host, "Dry run")?.click();
+    flush();
+    await vi.waitFor(() => {
+      expect(host.querySelector('[role="status"]')?.textContent).toContain("Dry run.");
+    });
+    expect(host.textContent).toContain("acme/projectz#12");
+    expect(host.textContent).toContain("Skipped");
+    expect(host.textContent).toContain("vcs_provider_disabled");
+    expect(host.querySelector('a[href="/tickets/CORE-9"]')?.textContent).toBe("CORE-9");
+    expect(host.textContent).toContain("missing-work-item");
+    expect(host.textContent).toContain("Error");
+    expect(host.textContent).toContain("provider_timeout");
+    expect(host.querySelector('a[href="/tickets/missing-work-item"]')).toBeNull();
+    expect(calls.filter((call) => call.url.includes("/vcs/webhook-deliveries"))).toHaveLength(
+      getsBefore
+    );
+  });
+
+  it("dry-runs immediately and posts a live reconcile only after confirm", async () => {
+    const resolvers: Array<(response: Response) => void> = [];
+    const { calls } = stubVcsSync({
+      deliveries: [],
+      reconcile: () =>
+        new Promise<Response>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    });
+    const host = mountSolid(() => (
+      <VcsSyncHealthSection projectId="proj-1" providers={makeVcsProviders()} />
+    ));
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("No accepted webhook deliveries in the last 30 days.");
+    });
+
+    const dryRun = findButtonByText(host, "Dry run");
+    dryRun?.click();
+    dryRun?.click();
+    flush();
+    expect(calls.filter((call) => call.url.includes("/vcs/reconcile-prs"))).toHaveLength(1);
+    expect(JSON.parse(calls.find((call) => call.method === "POST")?.body ?? "{}")).toEqual({
+      dryRun: true,
+      minAgeSeconds: 0,
+      limit: 50,
+    });
+    expect(dryRun?.disabled).toBe(true);
+    expect(dryRun?.textContent).toContain("Running dry run");
+    expect(findButtonByText(host, "Reconcile now")?.disabled).toBe(true);
+
+    resolvers[0]?.(jsonResponse(reconcileResult({ scanned: 50, items: [], skipped: 0 })));
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("This batch stopped at 50 open links.");
+    });
+
+    const postsBeforeConfirm = calls.filter((call) => call.method === "POST").length;
+    findButtonByText(host, "Reconcile now")?.click();
+    flush();
+    expect(findButtonByText(host, "Confirm reconcile")).toBeDefined();
+    expect(calls.filter((call) => call.method === "POST")).toHaveLength(postsBeforeConfirm);
+    findButtonByText(host, "Cancel")?.click();
+    flush();
+    expect(findButtonByText(host, "Confirm reconcile")).toBeUndefined();
+    expect(calls.filter((call) => call.method === "POST")).toHaveLength(postsBeforeConfirm);
+
+    findButtonByText(host, "Reconcile now")?.click();
+    flush();
+    findButtonByText(host, "Confirm reconcile")?.click();
+    flush();
+    const posts = calls.filter((call) => call.url.includes("/vcs/reconcile-prs"));
+    expect(posts).toHaveLength(2);
+    expect(JSON.parse(posts[1]?.body ?? "{}")).toEqual({
+      dryRun: false,
+      minAgeSeconds: 0,
+      limit: 50,
+    });
+    resolvers[1]?.(
+      jsonResponse(reconcileResult({ dryRun: false, scanned: 0, items: [], skipped: 0 }))
+    );
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("There are no open PR or MR links to reconcile.");
+    });
+    expect(host.textContent).toContain("Live run.");
+    expect(host.textContent).not.toContain("This batch stopped at 50 open links.");
+  });
+
+  it("does not call reconcile without projects:write and still refreshes deliveries", async () => {
+    const { calls } = stubVcsSync({ deliveries: [delivery] });
+    const host = mountSolid(() => (
+      <VcsSyncHealthSection
+        projectId="proj-1"
+        providers={makeVcsProviders()}
+        canWriteProjects={false}
+      />
+    ));
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain(delivery.deliveryId);
+    });
+
+    const dryRun = findButtonByText(host, "Dry run");
+    const reconcile = findButtonByText(host, "Reconcile now");
+    expect(dryRun?.disabled).toBe(true);
+    expect(reconcile?.disabled).toBe(true);
+    expect(dryRun?.getAttribute("title")).toBe("Requires projects:write");
+    expect(reconcile?.textContent).toContain("Requires projects:write");
+    dryRun?.click();
+    reconcile?.click();
+    flush();
+    expect(calls.filter((call) => call.url.includes("/vcs/reconcile-prs"))).toHaveLength(0);
+
+    const getsBefore = calls.filter((call) => call.url.includes("/vcs/webhook-deliveries")).length;
+    findButtonByText(host, "Refresh deliveries")?.click();
+    flush();
+    await vi.waitFor(() => {
+      expect(
+        calls.filter((call) => call.url.includes("/vcs/webhook-deliveries?limit=20"))
+      ).toHaveLength(getsBefore + 1);
+    });
   });
 });

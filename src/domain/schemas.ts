@@ -2020,6 +2020,7 @@ export const ReconcileStalePrsItemSchema = z.object({
   repo: z.string(),
   prNumber: z.number().int().positive(),
   workItemId: z.string(),
+  itemKey: z.string().min(1).nullable(),
   prState: z.enum(["open", "closed", "merged"]).nullable(),
   outcome: ReconcileStalePrsOutcomeSchema,
   status: WorkItemStatusSchema.optional(),
@@ -2039,6 +2040,23 @@ export const ReconcileStalePrsResultSchema = z.object({
   items: z.array(ReconcileStalePrsItemSchema),
 });
 export type ReconcileStalePrsResult = z.infer<typeof ReconcileStalePrsResultSchema>;
+
+export const VcsWebhookDeliverySchema = z.object({
+  provider: z.string().min(1),
+  deliveryId: z.string().min(1),
+  eventType: z.string().min(1),
+  receivedAt: z.string().min(1),
+});
+export type VcsWebhookDelivery = z.infer<typeof VcsWebhookDeliverySchema>;
+
+export const VcsWebhookDeliveriesResponseSchema = z.object({
+  deliveries: z.array(VcsWebhookDeliverySchema),
+});
+export type VcsWebhookDeliveriesResponse = z.infer<typeof VcsWebhookDeliveriesResponseSchema>;
+
+export const VcsWebhookDeliveriesQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+});
 
 export * from "./device-auth";
 export * from "./worker-protocol";

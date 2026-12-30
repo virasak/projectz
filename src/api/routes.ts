@@ -17,6 +17,8 @@ import {
   DeclareBlockerInputSchema,
   PauseForExternalInputSchema,
   ReconcileStalePrsInputSchema,
+  VcsWebhookDeliveriesQuerySchema,
+  VcsWebhookDeliveriesResponseSchema,
   RecordReviewFindingInputSchema,
   ReleaseReviewInputSchema,
   RenewLeaseInputSchema,
@@ -127,7 +129,7 @@ import {
   saveProjectVcsSettings,
   testProjectVcsConnection,
 } from "../vcs/settings";
-import { handleProjectVcsWebhook } from "../vcs/webhook";
+import { handleProjectVcsWebhook, listProjectWebhookDeliveries } from "../vcs/webhook";
 import { reconcileStaleOpenPrLinks } from "../workflows/reconcile";
 
 type AppBindings = {
@@ -429,6 +431,18 @@ export function createApp(): Hono<AppBindings> {
       dryRun: input.dryRun,
     });
     return c.json(result);
+  });
+
+  app.get("/api/v1/projects/:projectId/vcs/webhook-deliveries", async (c) => {
+    requireScope(c.get("actor"), "projects:read");
+    const projectId = c.req.param("projectId");
+    await getProjectById(c.env.DB, projectId);
+    const limitParam = c.req.query("limit");
+    const { limit } = VcsWebhookDeliveriesQuerySchema.parse(
+      limitParam === undefined ? {} : { limit: limitParam }
+    );
+    const deliveries = await listProjectWebhookDeliveries(c.env.DB, projectId, limit);
+    return c.json(VcsWebhookDeliveriesResponseSchema.parse({ deliveries }));
   });
 
   app.get("/api/v1/projects/:projectId/repositories", async (c) => {
