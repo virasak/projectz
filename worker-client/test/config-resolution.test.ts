@@ -2123,4 +2123,251 @@ describe("project + global config resolution", () => {
       ).rejects.toThrow(/Config file not found/);
     }, 30_000);
   });
+
+  describe("PROJZ-66: grok runtime, per-role runtimes, and cross-runtime option isolation", () => {
+    it("resolves per-role runtime overrides across .projectz.json, .agent/projectz.json, config.json, projects[...], and --config", async () => {
+      const { root, homeDir, configDir, repoDir } = await createSandbox();
+
+      // 1. .projectz.json
+      await writeJson(path.join(repoDir, ".projectz.json"), {
+        url: "https://roles.example.com",
+        projectId: "proj_rt",
+        runtime: "codex",
+        builder: { runtime: "grok" },
+        reviewer: { runtime: "claude" },
+      });
+      const dotInspected = inspectWorkerConfig({ role: "builder" }, { HOME: homeDir }, { cwd: repoDir });
+      expect(dotInspected.runtime).toBe("grok");
+      expect(dotInspected.builderRuntime).toBe("grok");
+      expect(dotInspected.reviewerRuntime).toBe("claude");
+      expect(dotInspected.pmRuntime).toBe("codex");
+
+      // 2. .agent/projectz.json
+      const agentRepo = path.join(root, "agent-rt-repo");
+      await writeJson(path.join(agentRepo, ".agent/projectz.json"), {
+        url: "https://roles.example.com",
+        projectId: "proj_agent_rt",
+        pm: { runtime: "grok" },
+        builder: { runtime: "claude" },
+      });
+      const agentInspected = inspectWorkerConfig({ role: "pm" }, { HOME: homeDir }, { cwd: agentRepo });
+      expect(agentInspected.runtime).toBe("grok");
+      expect(agentInspected.builderRuntime).toBe("claude");
+      expect(agentInspected.reviewerRuntime).toBe("agy");
+      expect(agentInspected.pmRuntime).toBe("grok");
+
+      // 3. Global config.json + projects[...]
+      await writeJson(path.join(configDir, "config.json"), {
+        runtime: "agy",
+        pm: { runtime: "codex" },
+        projects: {
+          proj_rt: {
+            reviewer: { runtime: "grok" },
+          },
+        },
+      });
+      const globalInspected = inspectWorkerConfig(
+        { role: "reviewer" },
+        { HOME: homeDir },
+        { cwd: repoDir }
+      );
+      expect(globalInspected.runtime).toBe("grok");
+      expect(globalInspected.builderRuntime).toBe("grok");
+      expect(globalInspected.reviewerRuntime).toBe("grok");
+      expect(globalInspected.pmRuntime).toBe("codex");
+
+      // CLI --runtime overrides only the active role runtime
+      const cliOverride = inspectWorkerConfig(
+        { role: "builder", runtime: "custom" },
+        { HOME: homeDir },
+        { cwd: repoDir }
+      );
+      expect(cliOverride.runtime).toBe("custom");
+      expect(cliOverride.builderRuntime).toBe("custom");
+      expect(cliOverride.reviewerRuntime).toBe("grok");
+      expect(cliOverride.pmRuntime).toBe("codex");
+
+      // 4. Explicit --config
+      const cleanExplicitRepo = path.join(root, "explicit-rt-repo");
+      await mkdir(cleanExplicitRepo, { recursive: true });
+      const explicitConfigPath = path.join(root, "rt-explicit.json");
+      await writeJson(explicitConfigPath, {
+        url: "https://explicit-rt.example.com",
+        projectId: "proj_explicit_rt",
+        builder: { runtime: "grok" },
+        reviewer: { runtime: "codex" },
+        pm: { runtime: "claude" },
+      });
+      const explicitInspected = inspectWorkerConfig(
+        { configFile: explicitConfigPath, role: "reviewer" },
+        { HOME: homeDir },
+        { cwd: cleanExplicitRepo }
+      );
+      expect(explicitInspected.runtime).toBe("codex");
+      expect(explicitInspected.builderRuntime).toBe("grok");
+      expect(explicitInspected.reviewerRuntime).toBe("codex");
+      expect(explicitInspected.pmRuntime).toBe("claude");
+    });
+
+    it("isolates model, effort, agentBin, agentArgs, and customCmd across runtime overrides", async () => {
+      const { root, homeDir, configDir, repoDir } = await createSandbox();
+
+      // Role override isolates lower runtime options
+      await writeJson(path.join(repoDir, ".projectz.json"), {
+        url: "https://iso.example.com",
+        projectId: "proj_iso",
+        runtime: "claude",
+        model: "claude-sonnet-4",
+        effort: "medium",
+        agentBin: "/opt/claude",
+        agentArgs: ["--claude-flag"],
+        customCmd: "claude-custom {prompt}",
+        reviewer: {
+          runtime: "grok",
+        },
+      });
+      const roleOverride = parseConfigOrThrow(["--role", "reviewer"], { HOME: homeDir }, repoDir);
+      expect(roleOverride.runtime).toBe("grok");
+      expect(roleOverride.model).toBeUndefined();
+      expect(roleOverride.effort).toBeUndefined();
+      expect(roleOverride.agentBin).toBeUndefined();
+      expect(roleOverride.agentArgs).toEqual([]);
+      expect(roleOverride.customCmd).toBeUndefined();
+
+      // CLI --runtime isolates lower runtime options while still appending cli.agentArgs
+      const cliOverride = parseConfigOrThrow(
+        ["--role", "builder", "--runtime", "grok", "--agent-arg", "--grok-cli"],
+        { HOME: homeDir },
+        repoDir
+      );
+      expect(cliOverride.runtime).toBe("grok");
+      expect(cliOverride.model).toBeUndefined();
+      expect(cliOverride.effort).toBeUndefined();
+      expect(cliOverride.agentBin).toBeUndefined();
+      expect(cliOverride.agentArgs).toEqual(["--grok-cli"]);
+      expect(cliOverride.customCmd).toBeUndefined();
+
+      // env PROJECTZ_RUNTIME isolates lower runtime options
+      const envOverride = parseConfigOrThrow(
+        ["--role", "builder"],
+        { HOME: homeDir, PROJECTZ_RUNTIME: "grok" },
+        repoDir
+      );
+      expect(envOverride.runtime).toBe("grok");
+      expect(envOverride.model).toBeUndefined();
+      expect(envOverride.effort).toBeUndefined();
+      expect(envOverride.agentBin).toBeUndefined();
+      expect(envOverride.agentArgs).toEqual([]);
+      expect(envOverride.customCmd).toBeUndefined();
+
+      // CLI --model without --runtime still applies over env PROJECTZ_RUNTIME
+      const cliModelOverEnvRuntime = parseConfigOrThrow(
+        ["--role", "builder", "--model", "grok-4"],
+        { HOME: homeDir, PROJECTZ_RUNTIME: "grok" },
+        repoDir
+      );
+      expect(cliModelOverEnvRuntime.runtime).toBe("grok");
+      expect(cliModelOverEnvRuntime.model).toBe("grok-4");
+      expect(cliModelOverEnvRuntime.effort).toBeUndefined();
+      expect(cliModelOverEnvRuntime.agentBin).toBeUndefined();
+      expect(cliModelOverEnvRuntime.agentArgs).toEqual([]);
+      expect(cliModelOverEnvRuntime.customCmd).toBeUndefined();
+
+      // Untagged lower layer inheriting implicit agy does not leak into --runtime grok
+      const untaggedRepo = path.join(root, "untagged-repo");
+      await writeJson(path.join(untaggedRepo, ".projectz.json"), {
+        url: "https://untagged.example.com",
+        projectId: "proj_untagged",
+        model: "implicit-agy-model",
+        effort: "high",
+        agentBin: "/opt/agy",
+        agentArgs: ["--agy-only"],
+        customCmd: "agy-cmd {prompt}",
+      });
+      const untaggedToGrok = parseConfigOrThrow(
+        ["--runtime", "grok"],
+        { HOME: homeDir },
+        untaggedRepo
+      );
+      expect(untaggedToGrok.runtime).toBe("grok");
+      expect(untaggedToGrok.model).toBeUndefined();
+      expect(untaggedToGrok.effort).toBeUndefined();
+      expect(untaggedToGrok.agentBin).toBeUndefined();
+      expect(untaggedToGrok.agentArgs).toEqual([]);
+      expect(untaggedToGrok.customCmd).toBeUndefined();
+
+      // Compatible lower layer matching overridden runtime still inherits
+      await writeJson(path.join(configDir, "config.json"), {
+        runtime: "grok",
+        model: "grok-base",
+        effort: "high",
+        agentBin: "/opt/grok-base",
+        agentArgs: ["--grok-base"],
+        customCmd: "grok-base {prompt}",
+      });
+      const compatRepo = path.join(root, "compat-repo");
+      await writeJson(path.join(compatRepo, ".projectz.json"), {
+        url: "https://compat.example.com",
+        projectId: "proj_compat",
+        runtime: "claude",
+        model: "claude-middle",
+        effort: "low",
+        agentBin: "/opt/claude-middle",
+        agentArgs: ["--claude-middle"],
+        customCmd: "claude-middle {prompt}",
+      });
+      const compatGrok = parseConfigOrThrow(
+        ["--runtime", "grok", "--agent-arg", "--tail"],
+        { HOME: homeDir },
+        compatRepo
+      );
+      expect(compatGrok.runtime).toBe("grok");
+      expect(compatGrok.model).toBe("grok-base");
+      expect(compatGrok.effort).toBe("high");
+      expect(compatGrok.agentBin).toBe("/opt/grok-base");
+      expect(compatGrok.agentArgs).toEqual(["--grok-base", "--tail"]);
+      expect(compatGrok.customCmd).toBe("grok-base {prompt}");
+    });
+
+    it("reports per-role runtimes in formatInspectedWorkerConfig and rejects invalid non-active role runtime", async () => {
+      const { root, homeDir, repoDir } = await createSandbox();
+      const validCfgPath = path.join(root, "valid-roles.json");
+      await writeJson(validCfgPath, {
+        url: "https://fmt.example.com",
+        projectId: "proj_fmt",
+        builder: { runtime: "grok" },
+        reviewer: { runtime: "claude" },
+        pm: { runtime: "codex" },
+      });
+      const inspected = inspectWorkerConfig(
+        { configFile: validCfgPath, role: "builder" },
+        { HOME: homeDir },
+        { cwd: repoDir }
+      );
+      expect(inspected.runtime).toBe("grok");
+      expect(inspected.builderRuntime).toBe("grok");
+      expect(inspected.reviewerRuntime).toBe("claude");
+      expect(inspected.pmRuntime).toBe("codex");
+      const formatted = formatInspectedWorkerConfig(inspected);
+      expect(formatted).toContain("runtime: grok");
+      expect(formatted).toContain("builderRuntime: grok");
+      expect(formatted).toContain("reviewerRuntime: claude");
+      expect(formatted).toContain("pmRuntime: codex");
+
+      const invalidRoleCfgPath = path.join(root, "invalid-role-rt.json");
+      await writeJson(invalidRoleCfgPath, {
+        url: "https://fmt.example.com",
+        projectId: "proj_fmt",
+        builder: { runtime: "grok" },
+        reviewer: { runtime: "not-a-runtime" },
+      });
+      expect(() =>
+        inspectWorkerConfig(
+          { configFile: invalidRoleCfgPath, role: "builder" },
+          { HOME: homeDir },
+          { cwd: repoDir }
+        )
+      ).toThrow(/Invalid/);
+    });
+  });
 });

@@ -5,7 +5,7 @@ import { z } from "zod";
 import { HttpUrlSchema } from "../../src/domain/schemas";
 import { WorkerAgentRuntimeSchema, type WorkerClientRole } from "../../src/domain/worker-protocol";
 
-export const ProjectzHarnessSchema = z.enum(["antigravity", "claude", "codex", "all"]);
+export const ProjectzHarnessSchema = z.enum(["antigravity", "claude", "codex", "grok", "all"]);
 export type ProjectzHarness = z.infer<typeof ProjectzHarnessSchema>;
 
 export const ProjectzShortRoleSchema = z.enum(["triage", "builder", "reviewer"]);
@@ -240,6 +240,9 @@ export interface ResolvedProjectzConfig {
   isAdvisory?: boolean;
   baseBranch?: string;
   runtime?: string;
+  builderRuntime?: string;
+  reviewerRuntime?: string;
+  pmRuntime?: string;
   agentBin?: string;
   agentArgs: string[];
   customCmd?: string;
@@ -1345,15 +1348,100 @@ export function resolveProjectzConfig(input: ResolveProjectzConfigInput): Resolv
       ? parseStrictIntEnv(pollFallbackEnvRaw, "PROJECTZ_POLL_FALLBACK_MS")
       : undefined;
 
-  const configAgentArgs =
-    pickFirst(
-      globalProjectView.roleOptions?.agentArgs,
-      globalProjectView.entry?.agentArgs,
-      projectJsonView.roleOptions?.agentArgs,
-      projectJsonView.entry?.agentArgs,
-      globalDefaultsView.roleOptions?.agentArgs,
-      globalDefaultsView.entry?.agentArgs
-    ) ?? [];
+  interface RuntimeOptionLayer {
+    runtime?: string;
+    effectiveRuntime?: string;
+    model?: string;
+    effort?: string;
+    agentBin?: string;
+    agentArgs?: readonly string[];
+    customCmd?: string;
+  }
+
+  const runtimeLayerFromOptions = (
+    options: ProjectzGlobalDaemonOptions | ProjectzDaemonOptions | undefined
+  ): RuntimeOptionLayer => ({
+    runtime: options?.runtime,
+    model: nonEmpty(options?.model),
+    effort: nonEmpty(options?.effort),
+    agentBin: nonEmpty(options?.agentBin),
+    agentArgs: options?.agentArgs,
+    customCmd: nonEmpty(options?.customCmd),
+  });
+
+  const runtimeLayers: RuntimeOptionLayer[] = [
+    runtimeLayerFromOptions(globalDefaultsView.entry),
+    runtimeLayerFromOptions(globalDefaultsView.roleOptions),
+    runtimeLayerFromOptions(projectJsonView.entry),
+    runtimeLayerFromOptions(projectJsonView.roleOptions),
+    runtimeLayerFromOptions(globalProjectView.entry),
+    runtimeLayerFromOptions(globalProjectView.roleOptions),
+    {
+      runtime: nonEmpty(env.PROJECTZ_RUNTIME),
+      model: nonEmpty(env.PROJECTZ_MODEL),
+      effort: nonEmpty(env.PROJECTZ_EFFORT),
+      agentBin: nonEmpty(env.PROJECTZ_AGENT_BIN),
+      customCmd: nonEmpty(env.PROJECTZ_CUSTOM_CMD),
+    },
+    {
+      runtime: nonEmpty(cli.runtime),
+      model: nonEmpty(cli.model),
+      effort: nonEmpty(cli.effort),
+      agentBin: nonEmpty(cli.agentBin),
+      customCmd: nonEmpty(cli.customCmd),
+    },
+  ];
+
+  let inheritedRuntime: string | undefined;
+  let runtimeLayerIndex = -1;
+  for (let i = 0; i < runtimeLayers.length; i += 1) {
+    const layer = runtimeLayers[i];
+    if (!layer) {
+      continue;
+    }
+    layer.effectiveRuntime = layer.runtime ?? inheritedRuntime;
+    inheritedRuntime = layer.effectiveRuntime;
+    if (layer.runtime !== undefined) {
+      runtimeLayerIndex = i;
+    }
+  }
+  const finalRuntime =
+    runtimeLayerIndex >= 0 ? runtimeLayers[runtimeLayerIndex]?.runtime : undefined;
+  const normalizedFinalRuntime = finalRuntime ?? "agy";
+  const compatibleRuntimeLayers = runtimeLayers.filter(
+    (layer, i) =>
+      i >= runtimeLayerIndex || (layer.effectiveRuntime ?? "agy") === normalizedFinalRuntime
+  );
+
+  function pickRuntimeOption<K extends "model" | "effort" | "agentBin" | "customCmd" | "agentArgs">(
+    key: K
+  ): RuntimeOptionLayer[K] {
+    for (let i = compatibleRuntimeLayers.length - 1; i >= 0; i -= 1) {
+      const value = compatibleRuntimeLayers[i]?.[key];
+      if (value !== undefined) {
+        return value;
+      }
+    }
+    return undefined;
+  }
+
+  const resolveRoleRuntime = (targetRole: "builder" | "reviewer" | "pm"): string | undefined => {
+    const gpView = makeScopedView(matchedGlobal?.entry, targetRole, globalConfigBaseDir);
+    const pjView = makeScopedView(projectConfig, targetRole, projectFiles.projectRoot);
+    const gdView = makeScopedView(globalConfig, targetRole, globalConfigBaseDir);
+    return pickFirst(
+      targetRole === effectiveShortRole ? nonEmpty(cli.runtime) : undefined,
+      targetRole === effectiveShortRole ? nonEmpty(env.PROJECTZ_RUNTIME) : undefined,
+      gpView.roleOptions?.runtime,
+      gpView.entry?.runtime,
+      pjView.roleOptions?.runtime,
+      pjView.entry?.runtime,
+      gdView.roleOptions?.runtime,
+      gdView.entry?.runtime
+    );
+  };
+
+  const configAgentArgs = pickRuntimeOption("agentArgs") ?? [];
   const resolvedAgentArgs = [...configAgentArgs, ...(cli.agentArgs ?? [])];
 
   const orchestrateRoleKey = effectiveShortRole === "pm" ? "triage" : effectiveShortRole;
@@ -1523,57 +1611,15 @@ export function resolveProjectzConfig(input: ResolveProjectzConfigInput): Resolv
       nonEmpty(globalDefaultsView.roleOptions?.baseBranch),
       nonEmpty(globalDefaultsView.entry?.baseBranch)
     ),
-    runtime: pickFirst(
-      nonEmpty(cli.runtime),
-      nonEmpty(env.PROJECTZ_RUNTIME),
-      globalProjectView.roleOptions?.runtime,
-      globalProjectView.entry?.runtime,
-      projectJsonView.roleOptions?.runtime,
-      projectJsonView.entry?.runtime,
-      globalDefaultsView.roleOptions?.runtime,
-      globalDefaultsView.entry?.runtime
-    ),
-    agentBin: pickFirst(
-      nonEmpty(cli.agentBin),
-      nonEmpty(env.PROJECTZ_AGENT_BIN),
-      nonEmpty(globalProjectView.roleOptions?.agentBin),
-      nonEmpty(globalProjectView.entry?.agentBin),
-      nonEmpty(projectJsonView.roleOptions?.agentBin),
-      nonEmpty(projectJsonView.entry?.agentBin),
-      nonEmpty(globalDefaultsView.roleOptions?.agentBin),
-      nonEmpty(globalDefaultsView.entry?.agentBin)
-    ),
+    runtime: finalRuntime,
+    builderRuntime: resolveRoleRuntime("builder"),
+    reviewerRuntime: resolveRoleRuntime("reviewer"),
+    pmRuntime: resolveRoleRuntime("pm"),
+    agentBin: pickRuntimeOption("agentBin"),
     agentArgs: resolvedAgentArgs,
-    customCmd: pickFirst(
-      nonEmpty(cli.customCmd),
-      nonEmpty(env.PROJECTZ_CUSTOM_CMD),
-      nonEmpty(globalProjectView.roleOptions?.customCmd),
-      nonEmpty(globalProjectView.entry?.customCmd),
-      nonEmpty(projectJsonView.roleOptions?.customCmd),
-      nonEmpty(projectJsonView.entry?.customCmd),
-      nonEmpty(globalDefaultsView.roleOptions?.customCmd),
-      nonEmpty(globalDefaultsView.entry?.customCmd)
-    ),
-    model: pickFirst(
-      nonEmpty(cli.model),
-      nonEmpty(env.PROJECTZ_MODEL),
-      nonEmpty(globalProjectView.roleOptions?.model),
-      nonEmpty(globalProjectView.entry?.model),
-      nonEmpty(projectJsonView.roleOptions?.model),
-      nonEmpty(projectJsonView.entry?.model),
-      nonEmpty(globalDefaultsView.roleOptions?.model),
-      nonEmpty(globalDefaultsView.entry?.model)
-    ),
-    effort: pickFirst(
-      nonEmpty(cli.effort),
-      nonEmpty(env.PROJECTZ_EFFORT),
-      nonEmpty(globalProjectView.roleOptions?.effort),
-      nonEmpty(globalProjectView.entry?.effort),
-      nonEmpty(projectJsonView.roleOptions?.effort),
-      nonEmpty(projectJsonView.entry?.effort),
-      nonEmpty(globalDefaultsView.roleOptions?.effort),
-      nonEmpty(globalDefaultsView.entry?.effort)
-    ),
+    customCmd: pickRuntimeOption("customCmd"),
+    model: pickRuntimeOption("model"),
+    effort: pickRuntimeOption("effort"),
     skill: pickFirst(
       nonEmpty(cli.skill),
       nonEmpty(env.PROJECTZ_SKILL),

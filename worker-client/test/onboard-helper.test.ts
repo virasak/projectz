@@ -415,6 +415,7 @@ describe("onboard-helper.sh", () => {
       path.join(sandbox.homeDir, ".gemini/config/skills"),
       path.join(sandbox.homeDir, ".claude/skills"),
       path.join(sandbox.homeDir, ".codex/skills"),
+      path.join(sandbox.homeDir, ".grok/skills"),
     ]) {
       for (const skillName of [
         "projectz-onboard",
@@ -457,6 +458,7 @@ describe("onboard-helper.sh", () => {
     const agyConfigPath = path.join(sandbox.homeDir, ".gemini/config/mcp_config.json");
     const claudeConfigPath = path.join(sandbox.homeDir, ".claude.json");
     const codexConfigPath = path.join(sandbox.homeDir, ".codex/config.toml");
+    const grokConfigPath = path.join(sandbox.homeDir, ".grok/config.toml");
 
     await runHelper(["link-skills", "--harness", "all"], sandbox.env);
 
@@ -518,6 +520,34 @@ describe("onboard-helper.sh", () => {
       ].join("\n")
     );
     expect(existsSync(codexDir)).toBe(true);
+    const grokDir = path.join(sandbox.homeDir, ".grok");
+    await mkdir(grokDir, { recursive: true });
+    await writeFile(
+      grokConfigPath,
+      [
+        "[marketplace]",
+        'auto_update = true',
+        "",
+        "[[marketplace.sources]]",
+        'name = "official"',
+        'url = "https://marketplace.example/grok"',
+        "",
+        "[mcp_servers.other]",
+        'url = "https://other.example/mcp"',
+        "enabled = true",
+        "",
+        "[mcp_servers.other.headers]",
+        'Authorization = "Bearer keep-other-token"',
+        "",
+        "[mcp_servers.projectz]",
+        `url = "${server.baseUrl}/mcp"`,
+        "enabled = true",
+        "",
+        "[mcp_servers.projectz.headers]",
+        'Authorization = "Bearer stale-legacy-grok-token"',
+        "",
+      ].join("\n")
+    );
 
     const cfgRes = await runHelper(
       ["configure-mcp", "--harness", "all", "--slug", "demo-app"],
@@ -527,6 +557,7 @@ describe("onboard-helper.sh", () => {
     expect(cfgRes.stdout).toContain("harness=antigravity");
     expect(cfgRes.stdout).toContain("harness=claude");
     expect(cfgRes.stdout).toContain("harness=codex");
+    expect(cfgRes.stdout).toContain("harness=grok");
     expect(cfgRes.stdout).toContain("legacy_removed=projectz");
     expect(cfgRes.stdout).not.toContain("apm_minted_");
     expect(cfgRes.stderr).not.toContain("apm_minted_");
@@ -598,6 +629,28 @@ describe("onboard-helper.sh", () => {
     expect(codexEnvRaw).toContain(`export PROJECTZ_BUILDER_TOKEN='${builderToken}'`);
     expect(codexEnvRaw).toContain(`export PROJECTZ_REVIEWER_TOKEN='${reviewerToken}'`);
 
+    // Verify Grok config
+    expect((await stat(grokConfigPath)).mode & 0o777).toBe(0o600);
+    const grokToml = await readFile(grokConfigPath, "utf8");
+    expect(grokToml).toContain("[marketplace]");
+    expect(grokToml).toContain("[[marketplace.sources]]");
+    expect(grokToml).toContain('name = "official"');
+    expect(grokToml).toContain("[mcp_servers.other]");
+    expect(grokToml).toContain('Authorization = "Bearer keep-other-token"');
+    expect(grokToml).not.toContain("[mcp_servers.projectz]\n");
+    expect(grokToml).not.toContain("[mcp_servers.projectz.headers]");
+    expect(grokToml).not.toContain("stale-legacy-grok-token");
+    expect(grokToml).toContain("[mcp_servers.projectz-triage]");
+    expect(grokToml).toContain("[mcp_servers.projectz-triage.headers]");
+    expect(grokToml).toContain(`Authorization = "Bearer ${triageToken}"`);
+    expect(grokToml).toContain("[mcp_servers.projectz-builder]");
+    expect(grokToml).toContain("[mcp_servers.projectz-builder.headers]");
+    expect(grokToml).toContain(`Authorization = "Bearer ${builderToken}"`);
+    expect(grokToml).toContain("[mcp_servers.projectz-reviewer]");
+    expect(grokToml).toContain("[mcp_servers.projectz-reviewer.headers]");
+    expect(grokToml).toContain(`Authorization = "Bearer ${reviewerToken}"`);
+    expect(grokToml).toContain("enabled = true");
+
     // Run smoke-mcp against token file (verifies all 3 roles)
     const tokenSmoke = await runHelper(
       ["smoke-mcp", "--slug", "demo-app", "--project-id", "proj_1"],
@@ -622,6 +675,9 @@ describe("onboard-helper.sh", () => {
     expect(harnessSmoke.stdout).toContain("harness=antigravity server=projectz-triage");
     expect(harnessSmoke.stdout).toContain("harness=claude server=projectz-builder");
     expect(harnessSmoke.stdout).toContain("harness=codex server=projectz-reviewer");
+    expect(harnessSmoke.stdout).toContain("harness=grok server=projectz-triage");
+    expect(harnessSmoke.stdout).toContain("harness=grok server=projectz-builder");
+    expect(harnessSmoke.stdout).toContain("harness=grok server=projectz-reviewer");
     expect(harnessSmoke.stdout).toContain("role=reviewer_agent tool=list_review_tasks");
     expect(harnessSmoke.stdout).not.toContain("apm_minted_");
 
@@ -1085,6 +1141,7 @@ describe("onboard-helper.sh", () => {
     expect(linkAllRes.stdout).toContain("harness=antigravity");
     expect(linkAllRes.stdout).toContain("harness=claude");
     expect(linkAllRes.stdout).toContain("harness=codex");
+    expect(linkAllRes.stdout).toContain("harness=grok");
 
     // With configured harness in .projectz.json, link-skills honors it
     const configuredRepo = path.join(path.dirname(sandbox.homeDir), "configured-harness-repo");
@@ -1106,6 +1163,7 @@ describe("onboard-helper.sh", () => {
     expect(cfgRes.stdout).toContain("harness=antigravity");
     expect(cfgRes.stdout).toContain("harness=claude");
     expect(cfgRes.stdout).toContain("harness=codex");
+    expect(cfgRes.stdout).toContain("harness=grok");
     expect(cfgRes.stdout).toContain("actor=zero-app-builder");
 
     // smoke-mcp resolves projectId and token file with zero flags
@@ -1141,5 +1199,236 @@ describe("onboard-helper.sh", () => {
 
     const failRes = await runHelperExpectFail(["show-config"], sandbox.env, { cwd: repoRoot });
     expect(failRes.stderr).toContain('Plaintext "token" is not allowed in repository config');
+  });
+
+  it("supports grok link-skills, configure-mcp (dotted prefix, enabled/header preservation, inline migration, legacy keep), smoke-mcp (subtable + inline + duplicate rejection), and show-config runtime fields", async () => {
+    const server = await startMockControlPlane({ sseMcp: true });
+    cleanups.push(() => server.close());
+    const sandbox = await createSandbox();
+
+    // link-skills --harness grok only touches ~/.grok/skills
+    const linkRes = await runHelper(["link-skills", "--harness", "grok"], sandbox.env);
+    expect(linkRes.stdout).toContain("harness=grok");
+    expect(linkRes.stdout).not.toContain("harness=claude");
+    expect(existsSync(path.join(sandbox.homeDir, ".grok/skills/projectz-builder/SKILL.md"))).toBe(
+      true
+    );
+    expect(existsSync(path.join(sandbox.homeDir, ".claude/skills"))).toBe(false);
+
+    const roles: Array<{ id: string; role: string; scopes: string[]; token: string }> = [
+      {
+        id: "my-triage",
+        role: "triage_agent",
+        scopes: ["projects:read", "tasks:read", "tasks:create", "tasks:write"],
+        token: "apm_grok_triage_secret",
+      },
+      {
+        id: "my-builder",
+        role: "builder_agent",
+        scopes: ["projects:read", "tasks:read", "tasks:claim", "tasks:write"],
+        token: "apm_grok_builder_secret",
+      },
+      {
+        id: "my-reviewer",
+        role: "reviewer_agent",
+        scopes: ["projects:read", "tasks:read", "reviews:write"],
+        token: "apm_grok_reviewer_secret",
+      },
+    ];
+    for (const r of roles) {
+      server.actorsById.set(r.id, { ...r, displayName: r.id });
+      server.actorsByToken.set(r.token, { ...r, displayName: r.id });
+    }
+
+    await runHelper(
+      [
+        "wire-tokens",
+        "--url",
+        server.baseUrl,
+        "--slug",
+        "my.app",
+        "--project-id",
+        "proj_grok",
+        "--triage-actor",
+        "my-triage",
+        "--builder-actor",
+        "my-builder",
+        "--reviewer-actor",
+        "my-reviewer",
+      ],
+      {
+        ...sandbox.env,
+        PROJECTZ_TRIAGE_TOKEN: "apm_grok_triage_secret",
+        PROJECTZ_BUILDER_TOKEN: "apm_grok_builder_secret",
+        PROJECTZ_REVIEWER_TOKEN: "apm_grok_reviewer_secret",
+      }
+    );
+
+    const grokConfigPath = path.join(sandbox.homeDir, ".grok/config.toml");
+    await mkdir(path.dirname(grokConfigPath), { recursive: true });
+    await writeFile(
+      grokConfigPath,
+      [
+        "[marketplace]",
+        "enabled = true",
+        "",
+        "[[marketplace.sources]]",
+        'name = "community"',
+        "",
+        '[mcp_servers."my.app-builder"]',
+        'url = "https://stale.example/mcp"',
+        "enabled = false",
+        'headers = { Authorization = "Bearer stale-inline", "X-Inline-Keep" = "inline-val" }',
+        "",
+        '[mcp_servers."my.app-builder".headers]',
+        'Authorization = "Bearer stale-table"',
+        '"X-Table-Keep" = "table-val"',
+        "",
+        "[mcp_servers.projectz]",
+        `url = "${server.baseUrl}/mcp"`,
+        "enabled = true",
+        "",
+        "[mcp_servers.projectz.headers]",
+        'Authorization = "Bearer keep-legacy-tok"',
+        "",
+      ].join("\n")
+    );
+
+    const cfgRes = await runHelper(
+      [
+        "configure-mcp",
+        "--harness",
+        "grok",
+        "--slug",
+        "my.app",
+        "--server-prefix",
+        "my.app",
+        "--triage-actor",
+        "my-triage",
+        "--builder-actor",
+        "my-builder",
+        "--reviewer-actor",
+        "my-reviewer",
+      ],
+      sandbox.env
+    );
+    expect(cfgRes.stdout).toContain("harness=grok");
+    expect(cfgRes.stdout).not.toContain("apm_grok_");
+    expect(cfgRes.stderr).not.toContain("apm_grok_");
+    expect((await stat(grokConfigPath)).mode & 0o777).toBe(0o600);
+
+    const grokToml = await readFile(grokConfigPath, "utf8");
+    expect(grokToml).toContain('[mcp_servers."my.app-triage"]');
+    expect(grokToml).toContain('[mcp_servers."my.app-triage".headers]');
+    expect(grokToml).toContain('[mcp_servers."my.app-builder"]');
+    expect(grokToml).toContain("enabled = false");
+    expect(grokToml).not.toContain("headers = {");
+    expect(grokToml).not.toContain("stale-inline");
+    expect(grokToml).not.toContain("stale-table");
+    expect(grokToml).toContain('X-Inline-Keep = "inline-val"');
+    expect(grokToml).toContain('"X-Table-Keep" = "table-val"');
+    expect(grokToml).toContain('Authorization = "Bearer apm_grok_builder_secret"');
+    expect(grokToml).toContain('[mcp_servers."my.app-reviewer"]');
+    expect(grokToml).toContain('[mcp_servers."my.app-reviewer".headers]');
+    // Non-projectz prefix does not delete [mcp_servers.projectz]
+    expect(grokToml).toContain("[mcp_servers.projectz]");
+    expect(grokToml).toContain('Authorization = "Bearer keep-legacy-tok"');
+
+    // smoke-mcp passes against subtable headers with dotted prefix
+    const smokeSubtable = await runHelper(
+      ["smoke-mcp", "--slug", "my.app", "--harness", "grok", "--server-prefix", "my.app"],
+      sandbox.env
+    );
+    expect(smokeSubtable.stdout).toContain("harness=grok server=my.app-triage");
+    expect(smokeSubtable.stdout).toContain("harness=grok server=my.app-builder");
+    expect(smokeSubtable.stdout).toContain("harness=grok server=my.app-reviewer");
+    expect(smokeSubtable.stdout).not.toContain("apm_grok_");
+
+    // smoke-mcp passes against inline headers = { Authorization = "Bearer ..." }
+    await writeFile(
+      grokConfigPath,
+      [
+        '[mcp_servers."my.app-triage"]',
+        `url = "${server.baseUrl}/mcp"`,
+        'headers = { Authorization = "Bearer apm_grok_triage_secret" }',
+        "",
+        '[mcp_servers."my.app-builder"]',
+        `url = "${server.baseUrl}/mcp"`,
+        'headers = { authorization = "Bearer apm_grok_builder_secret", "X-Other" = "1" }',
+        "",
+        '[mcp_servers."my.app-reviewer"]',
+        `url = "${server.baseUrl}/mcp"`,
+        'headers = { Authorization = "Bearer apm_grok_reviewer_secret" }',
+        "",
+      ].join("\n"),
+      { mode: 0o600 }
+    );
+    const smokeInline = await runHelper(
+      ["smoke-mcp", "--slug", "my.app", "--harness", "grok", "--server-prefix", "my.app"],
+      sandbox.env
+    );
+    expect(smokeInline.stdout).toContain("harness=grok server=my.app-triage");
+    expect(smokeInline.stdout).toContain("harness=grok server=my.app-builder");
+    expect(smokeInline.stdout).toContain("harness=grok server=my.app-reviewer");
+
+    // smoke-mcp rejects duplicate tokens in grok config
+    await writeFile(
+      grokConfigPath,
+      [
+        "[mcp_servers.projectz-triage]",
+        `url = "${server.baseUrl}/mcp"`,
+        'headers = { Authorization = "Bearer apm_grok_builder_secret" }',
+        "",
+        "[mcp_servers.projectz-builder]",
+        `url = "${server.baseUrl}/mcp"`,
+        "",
+        "[mcp_servers.projectz-builder.headers]",
+        'Authorization = "Bearer apm_grok_builder_secret"',
+        "",
+        "[mcp_servers.projectz-reviewer]",
+        `url = "${server.baseUrl}/mcp"`,
+        'headers = { Authorization = "Bearer apm_grok_reviewer_secret" }',
+        "",
+      ].join("\n"),
+      { mode: 0o600 }
+    );
+    const dupFail = await runHelperExpectFail(
+      ["smoke-mcp", "--slug", "my.app", "--harness", "grok"],
+      sandbox.env
+    );
+    expect(dupFail.stderr).toContain("share the same Bearer token");
+
+    // show-config emits runtime fields in text and --json output
+    const rtRepo = path.join(path.dirname(sandbox.homeDir), "rt-repo");
+    await mkdir(path.join(rtRepo, ".git"), { recursive: true });
+    await writeFile(
+      path.join(rtRepo, ".projectz.json"),
+      JSON.stringify(
+        {
+          harness: "grok",
+          runtime: "grok",
+          builder: { runtime: "codex" },
+          reviewer: { runtime: "claude" },
+          pm: { runtime: "agy" },
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+    const showText = await runHelper(["show-config"], sandbox.env, { cwd: rtRepo });
+    expect(showText.stdout).toContain("harness=grok");
+    expect(showText.stdout).toContain("runtime=grok");
+    expect(showText.stdout).toContain("builder_runtime=codex");
+    expect(showText.stdout).toContain("reviewer_runtime=claude");
+    expect(showText.stdout).toContain("pm_runtime=agy");
+
+    const showJson = JSON.parse(
+      (await runHelper(["show-config", "--json"], sandbox.env, { cwd: rtRepo })).stdout
+    ) as Record<string, unknown>;
+    expect(showJson.runtime).toBe("grok");
+    expect(showJson.builderRuntime).toBe("codex");
+    expect(showJson.reviewerRuntime).toBe("claude");
+    expect(showJson.pmRuntime).toBe("agy");
   });
 });

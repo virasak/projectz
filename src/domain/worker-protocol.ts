@@ -90,7 +90,7 @@ export type WorkerClientRole = z.infer<typeof WorkerClientRoleSchema>;
 export const WorkerClientStatusSchema = z.enum(["idle", "busy", "draining", "disconnected"]);
 export type WorkerClientStatus = z.infer<typeof WorkerClientStatusSchema>;
 
-export const WorkerAgentRuntimeSchema = z.enum(["agy", "claude", "codex", "custom"]);
+export const WorkerAgentRuntimeSchema = z.enum(["agy", "claude", "codex", "grok", "custom"]);
 export type WorkerAgentRuntime = z.infer<typeof WorkerAgentRuntimeSchema>;
 
 export const WorkerActiveJobSchema = z.object({

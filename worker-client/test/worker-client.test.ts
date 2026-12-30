@@ -259,6 +259,7 @@ describe("worker-client config", () => {
       {
         PROJECTZ_DEV_ACTOR_ID: "actor-dev",
         PROJECTZ_LANE: "backend",
+        PROJECTZ_RUNTIME: "claude",
         PROJECTZ_MODEL: "claude-sonnet",
       }
     );
@@ -715,8 +716,9 @@ describe("worker-client prompt and command builders", () => {
     }
   });
 
-  it("returns an --effort warning only for non-agy runtimes and documents defaults in usage", () => {
+  it("returns an --effort warning only for runtimes without effort support and documents defaults in usage", () => {
     expect(getEffortWarning("agy", "high")).toBeNull();
+    expect(getEffortWarning("grok", "high")).toBeNull();
     expect(getEffortWarning("codex", undefined)).toBeNull();
     expect(getEffortWarning("codex", "   ")).toBeNull();
 
@@ -725,12 +727,15 @@ describe("worker-client prompt and command builders", () => {
       expect(warning).not.toBeNull();
       expect(warning).toContain("--effort");
       expect(warning).toContain("agy");
+      expect(warning).toContain("grok");
       expect(warning).toContain(runtime);
     }
 
     const usage = formatUsage();
     expect(usage).toContain("--full-auto");
-    expect(usage).toContain("agy only");
+    expect(usage).toContain("agy|claude|codex|grok|custom");
+    expect(usage).toContain("--always-approve --output-format stream-json");
+    expect(usage).toContain("agy and grok");
   });
 
   it("builds reviewer prompts and substitutes reviewer placeholders in custom commands", () => {
@@ -2020,7 +2025,7 @@ describe("WorkerClientRunner", () => {
     });
 
     const warnCases: Array<{
-      runtime: "codex" | "claude" | "custom" | "agy";
+      runtime: "codex" | "claude" | "custom" | "agy" | "grok";
       customCmd?: string;
       expectWarning: boolean;
     }> = [
@@ -2028,6 +2033,7 @@ describe("WorkerClientRunner", () => {
       { runtime: "claude", expectWarning: true },
       { runtime: "custom", customCmd: "echo {prompt}", expectWarning: true },
       { runtime: "agy", expectWarning: false },
+      { runtime: "grok", expectWarning: false },
     ];
     for (const testCase of warnCases) {
       const sockets: FakeWebSocket[] = [];

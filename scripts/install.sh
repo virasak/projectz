@@ -25,7 +25,7 @@ Options:
   --repo <owner/repo>         GitHub repository (default: virasak/projectz, env: PROJECTZ_RELEASE_REPO)
   --bin-dir <dir>             Directory for executable symlinks (default: ~/.local/bin, env: PROJECTZ_BIN_DIR)
   --install-dir <dir>         Installation directory (default: ~/.local/share/projectz, env: PROJECTZ_INSTALL_DIR)
-  --harness <name>            Link portable skills for harness: antigravity|claude|codex|all|none (default: all)
+  --harness <name>            Link portable skills for harness: antigravity|claude|codex|grok|all|none (default: all)
   --base-url <url>            Override release download base URL (for mirrors or local testing)
   --uninstall                 Remove installed binaries, managed skill symlinks, and install directory
   -h, --help                  Show this help message and exit
@@ -89,11 +89,11 @@ validate_repo() {
 validate_harness() {
   local harness="$1"
   case "$harness" in
-    antigravity|claude|codex|all|none)
+    antigravity|claude|codex|grok|all|none)
       return 0
       ;;
     *)
-      echo "Error: invalid --harness '$harness' (expected antigravity, claude, codex, all, or none)" >&2
+      echo "Error: invalid --harness '$harness' (expected antigravity, claude, codex, grok, all, or none)" >&2
       exit 1
       ;;
   esac
@@ -322,6 +322,7 @@ run_uninstall() {
     "${HOME}/.gemini/config/skills"
     "${HOME}/.claude/skills"
     "${HOME}/.codex/skills"
+    "${HOME}/.grok/skills"
   )
   local hdir
   for hdir in "${harness_dirs[@]}"; do

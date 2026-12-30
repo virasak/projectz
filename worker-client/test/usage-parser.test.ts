@@ -1007,6 +1007,191 @@ describe("createUsageStreamParser", () => {
       reviewFocus: null,
     });
   });
+
+  it("parses real grok 1.0.122 single-turn stream with cacheReadTokens and cost_usd", () => {
+    const parser = createUsageStreamParser({
+      runId: "run-grok-single",
+      runtime: "grok",
+    });
+
+    expect(
+      parser.handleLine(
+        JSON.stringify({
+          type: "system",
+          subtype: "init",
+          model: "grok-4-fast",
+        })
+      )
+    ).toEqual({ logLine: null });
+    expect(
+      parser.handleLine(JSON.stringify({ type: "user", message: { content: "hi" } }))
+    ).toEqual({ logLine: null });
+    expect(
+      parser.handleLine(JSON.stringify({ type: "thinking", content: "hmm" }))
+    ).toEqual({ logLine: null });
+    expect(
+      parser.handleLine(
+        JSON.stringify({
+          type: "assistant",
+          message: {
+            usage: {
+              inputTokens: 10251,
+              outputTokens: 92,
+              cacheReadTokens: 28800,
+              cacheWriteTokens: 0,
+              reasoningTokens: 49,
+            },
+            content: [{ type: "text", text: "Done." }],
+          },
+        })
+      )
+    ).toEqual({ logLine: "Done." });
+    expect(
+      parser.handleLine(
+        JSON.stringify({
+          type: "result",
+          num_turns: 1,
+          cost_usd: 0.042,
+          usage: {
+            inputTokens: 10251,
+            outputTokens: 92,
+            cacheReadTokens: 28800,
+            cacheWriteTokens: 0,
+            reasoningTokens: 49,
+          },
+          result: "Done.",
+        })
+      )
+    ).toEqual({ logLine: "Done." });
+
+    expect(UsageReportInputSchema.parse(parser.finalize())).toEqual({
+      runId: "run-grok-single",
+      runtime: "grok",
+      model: "grok-4-fast",
+      turnsDelta: 1,
+      inputTokens: 10251,
+      outputTokens: 92,
+      cachedTokens: 28800,
+      costUsdDelta: 0.042,
+      costSource: "reported",
+      reviewFocus: null,
+    });
+  });
+
+  it("parses real grok 1.0.122 multi-step tool_call stream, partial runs, and num_turns override", () => {
+    const parser = createUsageStreamParser({
+      runId: "run-grok-multi",
+      runtime: "grok",
+    });
+
+    parser.handleLine(JSON.stringify({ type: "system", subtype: "init", model: "grok-4" }));
+    parser.handleLine(
+      JSON.stringify({
+        type: "assistant",
+        message: {
+          usage: {
+            inputTokens: 5000,
+            outputTokens: 40,
+            cacheReadTokens: 10000,
+            cacheWriteTokens: 0,
+            reasoningTokens: 15,
+          },
+          content: [{ type: "text", text: "Checking repo" }],
+        },
+      })
+    );
+    expect(
+      parser.handleLine(JSON.stringify({ type: "tool_call", name: "bash", input: { cmd: "ls" } }))
+    ).toEqual({ logLine: null });
+    parser.handleLine(
+      JSON.stringify({
+        type: "assistant",
+        message: {
+          usage: {
+            inputTokens: 5251,
+            outputTokens: 52,
+            cacheReadTokens: 18800,
+            cacheWriteTokens: 0,
+            reasoningTokens: 34,
+          },
+          content: [{ type: "text", text: "All clear" }],
+        },
+      })
+    );
+    parser.handleLine(
+      JSON.stringify({
+        type: "result",
+        num_turns: 3,
+        cost_usd: 0.088,
+        usage: {
+          inputTokens: 10251,
+          outputTokens: 92,
+          cacheReadTokens: 28800,
+          cacheWriteTokens: 0,
+          reasoningTokens: 49,
+        },
+        result: "Finished.",
+      })
+    );
+
+    expect(UsageReportInputSchema.parse(parser.finalize())).toEqual({
+      runId: "run-grok-multi",
+      runtime: "grok",
+      model: "grok-4",
+      turnsDelta: 3,
+      inputTokens: 10251,
+      outputTokens: 92,
+      cachedTokens: 28800,
+      costUsdDelta: 0.088,
+      costSource: "reported",
+      reviewFocus: null,
+    });
+
+    const partial = createUsageStreamParser({
+      runId: "run-grok-partial",
+      runtime: "grok",
+    });
+    partial.handleLine(JSON.stringify({ type: "system", subtype: "init", model: "grok-4" }));
+    partial.handleLine(
+      JSON.stringify({
+        type: "assistant",
+        message: {
+          usage: {
+            inputTokens: 100,
+            outputTokens: 20,
+            cacheReadTokens: 300,
+          },
+          content: [{ type: "text", text: "Step 1" }],
+        },
+      })
+    );
+    partial.handleLine(
+      JSON.stringify({
+        type: "assistant",
+        message: {
+          usage: {
+            inputTokens: 200,
+            outputTokens: 30,
+            cacheReadTokens: 400,
+          },
+          content: [{ type: "text", text: "Step 2" }],
+        },
+      })
+    );
+
+    expect(UsageReportInputSchema.parse(partial.finalize())).toEqual({
+      runId: "run-grok-partial",
+      runtime: "grok",
+      model: "grok-4",
+      turnsDelta: 2,
+      inputTokens: 300,
+      outputTokens: 50,
+      cachedTokens: 700,
+      costUsdDelta: 0,
+      costSource: "unpriced",
+      reviewFocus: null,
+    });
+  });
 });
 
 describe("buildSpawnCommand structured output flags", () => {
