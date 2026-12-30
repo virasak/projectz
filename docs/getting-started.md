@@ -38,7 +38,7 @@ For shared vocabulary and state-machine rules, see the [Glossary of terms](gloss
    curl http://localhost:8787/api/v1/health
    ```
 
-   Expect a JSON payload shaped like `{"ok":true,"service":"agent-pm-control-plane","version":"v0.9.0","timestamp":"..."}`. `version` is the deployed release.
+   Expect a JSON payload shaped like `{"ok":true,"service":"agent-pm-control-plane","version":"v0.10.0","timestamp":"..."}`. `version` is the deployed release.
 
 5. Seed the demo workspace by opening `http://localhost:8787` and clicking **Load Demo Data**, or call the dev seed endpoint directly.
 

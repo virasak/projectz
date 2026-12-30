@@ -316,7 +316,7 @@ async function main() {
         baseSha: "8a1b004c",
         provider: "anthropic",
         model: "claude-sonnet-4",
-        summary: "All 24 MCP tool schemas, scope checks, and unit tests pass.",
+        summary: "All 26 MCP tool schemas, scope checks, and unit tests pass.",
       },
     });
   }

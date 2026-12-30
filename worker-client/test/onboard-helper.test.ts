@@ -1449,6 +1449,10 @@ describe("onboard-helper.sh", () => {
   });
 
   it("warns on stderr when the local CLI is behind and stays quiet otherwise", async () => {
+    const pkg = JSON.parse(await readFile(path.join(REPO_ROOT, "package.json"), "utf8")) as {
+      version: string;
+    };
+    const localVersion = `v${pkg.version}`;
     const sandbox = await createSandbox();
     const behind = await startMockControlPlane({ healthVersion: "v1.0.0" });
     cleanups.push(() => behind.close());
@@ -1457,14 +1461,14 @@ describe("onboard-helper.sh", () => {
       "health=ok service=agent-pm-control-plane devMode=false version=v1.0.0"
     );
     expect(behindRes.stderr).toContain(
-      "Warning: local CLI v0.9.0 is behind control plane v1.0.0. Upgrade projectz-builder, projectz-reviewer, projectz-pm, and projectz-onboard together."
+      `Warning: local CLI ${localVersion} is behind control plane v1.0.0. Upgrade projectz-builder, projectz-reviewer, projectz-pm, and projectz-onboard together.`
     );
 
-    const same = await startMockControlPlane({ healthVersion: "v0.9.0" });
+    const same = await startMockControlPlane({ healthVersion: localVersion });
     cleanups.push(() => same.close());
     const sameRes = await runHelper(["check", "--url", same.baseUrl], sandbox.env);
     expect(sameRes.stdout.trim()).toBe(
-      "health=ok service=agent-pm-control-plane devMode=false version=v0.9.0"
+      `health=ok service=agent-pm-control-plane devMode=false version=${localVersion}`
     );
     expect(sameRes.stderr).not.toContain("Warning:");
 
