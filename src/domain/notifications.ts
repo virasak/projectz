@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { GateTypeSchema, ReviewGateVerdictSchema, WorkItemStatusSchema } from "./schemas";
-import type { BoardEvent, WorkItemStatus } from "./types";
+import { DECLARE_BLOCKER_EVENT_CAUSE, type BoardEvent, type WorkItemStatus } from "./types";
 import {
   WorkerAgentRuntimeSchema,
   WorkerClientRoleSchema,
@@ -593,6 +593,7 @@ export const NotifiableDomainEventSchema = z.discriminatedUnion("kind", [
     fromStatus: WorkItemStatusSchema,
     toStatus: WorkItemStatusSchema,
     reason: z.string().optional(),
+    cause: z.literal(DECLARE_BLOCKER_EVENT_CAUSE).optional(),
     suppressNotification: z.boolean().optional(),
     timestamp: z.string(),
   }),

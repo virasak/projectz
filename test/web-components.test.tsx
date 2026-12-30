@@ -9,6 +9,7 @@ import {
   getWorkItemCapabilities,
   isSpecComplete,
 } from "../src/domain/state-machine";
+import { DECLARE_BLOCKER_EVENT_CAUSE } from "../src/domain/types";
 import { App } from "../web/src/App";
 import {
   ACTOR_ROLE_METADATA,
@@ -16,8 +17,8 @@ import {
   type AuthenticatedActor,
   type ProjectBoard,
   type ProjectDag,
-  type ProjectInbox,
   type ProjectEventRecord,
+  type ProjectInbox,
   type ProjectRecord,
   type ProjectRepositoryRecord,
   type ProjectTelemetry,
@@ -10831,7 +10832,8 @@ describe("PROJZ-70 detail view tabs", () => {
     function transitionEvent(
       reason: string,
       seq: number,
-      toStatus = "blocked"
+      toStatus = "blocked",
+      cause?: string
     ): ProjectEventRecord {
       return {
         projectId: "proj-1",
@@ -10841,7 +10843,11 @@ describe("PROJZ-70 detail view tabs", () => {
         workItemId: "wi-block",
         eventType: "work_item_transitioned",
         eventLine: `worker:CORE-BLK status leased->${toStatus}`,
-        payload: { toStatus, reason },
+        payload: {
+          toStatus,
+          reason,
+          ...(cause !== undefined ? { cause } : {}),
+        },
         createdAt: "2026-01-02T00:00:00.000Z",
       };
     }
@@ -10970,11 +10976,8 @@ describe("PROJZ-70 detail view tabs", () => {
       "Only the active lease holder can declare a blocker."
     );
     expect(
-      (
-        omittedTicket.querySelector(
-          'textarea[aria-label="Blocker reason"]'
-        ) as HTMLTextAreaElement
-      ).disabled
+      (omittedTicket.querySelector('textarea[aria-label="Blocker reason"]') as HTMLTextAreaElement)
+        .disabled
     ).toBe(true);
     cleanupAll();
 
@@ -11011,12 +11014,12 @@ describe("PROJZ-70 detail view tabs", () => {
       )
     );
     blocked.events = [
-      transitionEvent("   ", 5),
+      transitionEvent("Need a production credential", 6, "blocked", DECLARE_BLOCKER_EVENT_CAUSE),
       {
         ...transitionEvent("ignored", 4, "leased"),
         eventType: "work_item_updated",
       },
-      transitionEvent("Need a production credential", 2),
+      transitionEvent("Blocked by 01OLDERBLOCKER", 2),
     ];
     stubDetail(blocked);
     const blockedTicket = await mountTicket(blocked, { currentActor: holder });
@@ -11044,8 +11047,14 @@ describe("PROJZ-70 detail view tabs", () => {
         })
       )
     );
+    blockedWithoutReason.events = [
+      transitionEvent("Blocked by 01MB38KTFME3ECFJD9ZSPV33SM", 3),
+      transitionEvent("work_item_updated", 2),
+      transitionEvent("Webhook moved the item to blocked", 1),
+    ];
     stubDetail(blockedWithoutReason);
     const dagTicket = await mountTicket(blockedWithoutReason, { currentActor: holder });
+    expect(dagTicket.textContent).not.toContain("Declared blocker");
     expect(dagTicket.querySelector("[data-declare-blocker]")).toBeNull();
     cleanupAll();
 
@@ -11067,7 +11076,14 @@ describe("PROJZ-70 detail view tabs", () => {
               })
             )
           );
-          current.events = [transitionEvent("Need a production credential", 6)];
+          current.events = [
+            transitionEvent(
+              "Need a production credential",
+              6,
+              "blocked",
+              DECLARE_BLOCKER_EVENT_CAUSE
+            ),
+          ];
           return Promise.resolve(
             new Response(JSON.stringify({ status: "blocked" }), {
               status: 200,

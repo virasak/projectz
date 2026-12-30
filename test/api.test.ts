@@ -2048,8 +2048,10 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
     const payload = JSON.parse(transition?.payload_json ?? "{}") as {
       toStatus?: string;
       reason?: string;
+      cause?: string;
     };
     expect(payload.toStatus).toBe("blocked");
     expect(payload.reason).toBe("Missing production asset");
+    expect(payload.cause).toBe("declare_blocker");
   });
 });

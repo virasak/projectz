@@ -23,22 +23,23 @@ import {
   type WorkItemSnapshot,
   workItemMachine,
 } from "../domain/state-machine";
-import type {
-  ActiveReviewLease,
-  ActorRole,
-  AgentCheckpoint,
-  ApprovalGateRecord,
-  BoardEvent,
-  CostSource,
-  ExternalWaitInfo,
-  ProjectEventRecord,
-  ReviewFinding,
-  ReviewVerdictRecord,
-  UsageReportResponse,
-  VerificationPacket,
-  WorkItemBudget,
-  WorkItemRecord,
-  WorkItemStatus,
+import {
+  type ActiveReviewLease,
+  type ActorRole,
+  type AgentCheckpoint,
+  type ApprovalGateRecord,
+  type BoardEvent,
+  type CostSource,
+  DECLARE_BLOCKER_EVENT_CAUSE,
+  type ExternalWaitInfo,
+  type ProjectEventRecord,
+  type ReviewFinding,
+  type ReviewVerdictRecord,
+  type UsageReportResponse,
+  type VerificationPacket,
+  type WorkItemBudget,
+  type WorkItemRecord,
+  type WorkItemStatus,
 } from "../domain/types";
 import { generateUlid } from "../domain/ulid";
 import type {
@@ -3169,6 +3170,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       fromStatus: txResult.fromStatus,
       toStatus: "blocked",
       reason: input.reason,
+      cause: DECLARE_BLOCKER_EVENT_CAUSE,
       timestamp: nowIso,
     });
 

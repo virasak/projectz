@@ -1177,9 +1177,11 @@ describe("Remote MCP server (/mcp)", () => {
     const payload = JSON.parse(transition?.payload_json ?? "{}") as {
       toStatus?: string;
       reason?: string;
+      cause?: string;
     };
     expect(payload.toStatus).toBe("blocked");
     expect(payload.reason).toBe("Missing API credential");
+    expect(payload.cause).toBe("declare_blocker");
 
     const alreadyBlocked = await callDeclare(holder.token, {
       workItemId: item.id,
