@@ -2,6 +2,7 @@ import { useActor } from "@xstate/solid";
 import {
   createEffect,
   createMemo,
+  createSignal,
   createStore,
   For,
   Match,
@@ -20,6 +21,7 @@ import {
   WORK_ITEM_STATUS_META,
 } from "../../../src/domain/state-machine";
 import { getTrustBoundaryMatches, type WorkItemDetail } from "../api";
+import { StatechartInspector } from "../components/StatechartInspector";
 import {
   BANNER_TONE_CLASSES,
   LeaseCountdown,
@@ -31,6 +33,9 @@ import {
   StatusBadge,
 } from "../components/StatusBadge";
 import {
+  buildDetailTabItems,
+  type DetailTabId,
+  getDetailTabBadgeCounts,
   groupReviewFindings,
   type TicketEditorState,
   type TicketMetadataDraftState,
@@ -38,6 +43,8 @@ import {
 import { StateTrajectory } from "../components/ticket/StateTrajectory";
 import { TicketExternalWaitSection } from "../components/ticket/TicketExternalWaitSection";
 import { TicketHistoryAndGates } from "../components/ticket/TicketHistoryAndGates";
+import { TicketMediaSection } from "../components/ticket/TicketMediaSection";
+import { TicketPendingGatesSection } from "../components/ticket/TicketPendingGatesSection";
 import { TicketPullRequestsAndReviews } from "../components/ticket/TicketPullRequestsAndReviews";
 import { TicketSidebar } from "../components/ticket/TicketSidebar";
 import { TicketSpecSection } from "../components/ticket/TicketSpecSection";
@@ -47,6 +54,7 @@ import { Button } from "../components/ui/Button";
 import { cx } from "../components/ui/classes";
 import { AlertCircle, ArrowLeft, Link2, Pencil, X } from "../components/ui/icons";
 import type { SelectOption } from "../components/ui/Select";
+import { Tabs, TabsNavList, TabsPanel } from "../components/ui/Tabs";
 import { toast } from "../components/ui/Toast";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { createNowClock } from "../lib/clock";
@@ -77,6 +85,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
   const canApproveGates = () => props.canApproveGates !== false;
   const [snapshot, send, actorRef] = useActor(ticketPageMachine);
 
+  const [activeTab, setActiveTab] = createSignal<DetailTabId>("overview");
   const [editor, setEditor] = createStore<TicketEditorState>({
     specMode: "rendered",
     editing: false,
@@ -137,6 +146,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
         });
       }
       if (loadedWorkItemId !== null && loadedWorkItemId !== event.detail.workItem.id) {
+        setActiveTab("overview");
         setEditor((draft) => {
           draft.editing = false;
           draft.specMode = "rendered";
@@ -166,6 +176,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
     (idOrKey) => {
       const loadedItem = untrack(() => detail()?.workItem);
       if (loadedItem && loadedItem.itemKey !== idOrKey && loadedItem.id !== idOrKey) {
+        setActiveTab("overview");
         setEditor((draft) => {
           draft.editing = false;
         });
@@ -273,12 +284,19 @@ export function TicketDetailView(props: TicketDetailViewProps) {
     const statusSelectDisabled =
       !canWriteTasks() || actionBusy() || otherAllowedTargets.length === 0 || hasActiveLease;
 
+    const hasVerificationSection = packetEntry() !== null || currentDetail.artifactUris.length > 0;
+    const tabItems = buildDetailTabItems(
+      getDetailTabBadgeCounts(currentDetail, { mode: "page", hasVerificationSection })
+    );
+
     return {
       detail: currentDetail,
       item,
       parentItem: currentDetail.parent,
       packet,
       packetBoundarySet,
+      hasVerificationSection,
+      tabItems,
       findingsByVerdictId,
       ungroupedFindings,
       pendingGates,
@@ -301,6 +319,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
     if (!canWriteTasks()) return;
     const item = detail()?.workItem;
     if (!item) return;
+    setActiveTab("overview");
     setEditor((draft) => {
       draft.title = item.title;
       draft.spec = item.specMarkdown;
@@ -584,168 +603,222 @@ export function TicketDetailView(props: TicketDetailViewProps) {
               </Show>
 
               <div class="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
-                <div class="flex min-w-0 flex-col gap-5">
-                  <Show
-                    when={
-                      Boolean(item().activeLeaseActorId && item().leaseExpiresAt) ||
-                      (item().reviewLeases ?? []).length > 0
-                    }
-                  >
-                    <section class="flex flex-col gap-2.5 rounded-xl border border-status-active-fg/30 bg-status-active-bg/30 p-4">
-                      <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-status-active-fg">
-                        Active Lease
-                      </h2>
-                      <div class="flex flex-col gap-1.5">
-                        <Show when={item().activeLeaseActorId && item().leaseExpiresAt}>
-                          <div class="flex flex-wrap items-center gap-2">
-                            <LeaseCountdown
-                              actorId={item().activeLeaseActorId}
-                              expiresAt={item().leaseExpiresAt}
-                              nowMs={nowMs()}
-                              status={item().status}
-                            />
-                            <Show when={item().activeFencingToken > 0}>
-                              <span class={cx(PILL_NEUTRAL, "font-mono")}>
-                                Fencing token #{item().activeFencingToken}
-                              </span>
+                <Tabs
+                  value={activeTab()}
+                  onValueChange={setActiveTab}
+                  class="flex min-w-0 flex-col gap-5"
+                >
+                  <div class="border-b border-border-subtle">
+                    <TabsNavList
+                      ariaLabel="Ticket detail sections"
+                      items={d().tabItems}
+                      class="flex-nowrap overflow-x-auto scrollbar-none"
+                    />
+                  </div>
+
+                  <TabsPanel value="overview" keepMounted class="flex flex-col gap-5">
+                    <Show when={activeTab() === "overview"}>
+                      <Show
+                        when={
+                          Boolean(item().activeLeaseActorId && item().leaseExpiresAt) ||
+                          (item().reviewLeases ?? []).length > 0
+                        }
+                      >
+                        <section class="flex flex-col gap-2.5 rounded-xl border border-status-active-fg/30 bg-status-active-bg/30 p-4">
+                          <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-status-active-fg">
+                            Active Lease
+                          </h2>
+                          <div class="flex flex-col gap-1.5">
+                            <Show when={item().activeLeaseActorId && item().leaseExpiresAt}>
+                              <div class="flex flex-wrap items-center gap-2">
+                                <LeaseCountdown
+                                  actorId={item().activeLeaseActorId}
+                                  expiresAt={item().leaseExpiresAt}
+                                  nowMs={nowMs()}
+                                  status={item().status}
+                                />
+                                <Show when={item().activeFencingToken > 0}>
+                                  <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                                    Fencing token #{item().activeFencingToken}
+                                  </span>
+                                </Show>
+                              </div>
                             </Show>
+                            <For each={item().reviewLeases ?? []} keyed={(lease) => lease.leaseId}>
+                              {(lease) => <ReviewLeaseBadge lease={lease()} nowMs={nowMs()} />}
+                            </For>
                           </div>
-                        </Show>
-                        <For each={item().reviewLeases ?? []} keyed={(lease) => lease.leaseId}>
-                          {(lease) => <ReviewLeaseBadge lease={lease()} nowMs={nowMs()} />}
-                        </For>
-                      </div>
-                    </section>
-                  </Show>
+                        </section>
+                      </Show>
 
-                  <Show
-                    when={hasAction(d().actions, "RESUME_FROM_EXTERNAL") && item().externalWait}
-                  >
-                    {(wait) => (
-                      <TicketExternalWaitSection
-                        wait={wait()}
-                        canWriteTasks={canWriteTasks()}
-                        resumeEnabled={isActionEnabled(d().actions, "RESUME_FROM_EXTERNAL")}
+                      <Show
+                        when={hasAction(d().actions, "RESUME_FROM_EXTERNAL") && item().externalWait}
+                      >
+                        {(wait) => (
+                          <TicketExternalWaitSection
+                            wait={wait()}
+                            canWriteTasks={canWriteTasks()}
+                            resumeEnabled={isActionEnabled(d().actions, "RESUME_FROM_EXTERNAL")}
+                            actionBusy={actionBusy()}
+                            onResume={() => send({ type: "RESUME_EXTERNAL" })}
+                          />
+                        )}
+                      </Show>
+
+                      <TicketPendingGatesSection
+                        pendingGates={d().pendingGates}
+                        canApproveGates={canApproveGates()}
+                        decisionNote={decisionNote()}
                         actionBusy={actionBusy()}
-                        onResume={() => send({ type: "RESUME_EXTERNAL" })}
+                        variant="card"
+                        onDecisionNoteChange={(value) => send({ type: "SET_DECISION_NOTE", value })}
+                        onDecideGate={(gateId, decision) =>
+                          send({ type: "DECIDE_GATE", gateId, decision })
+                        }
                       />
-                    )}
-                  </Show>
 
-                  <TicketSpecSection
-                    specMarkdown={item().specMarkdown}
-                    acceptanceCriteria={item().acceptanceCriteria}
-                    packet={packet()}
-                    allTestsPassed={d().allTestsPassed}
-                    hasBlockingFinding={d().hasBlockingFinding}
-                    canWriteTasks={canWriteTasks()}
-                    specMode={editor.specMode}
-                    editing={editor.editing}
-                    title={editor.title}
-                    spec={editor.spec}
-                    criteria={editor.criteria}
-                    titleInvalid={titleInvalid()}
-                    specInvalid={specInvalid()}
-                    actionBusy={actionBusy()}
-                    savingContent={savingContent()}
-                    onSpecModeChange={(mode) =>
-                      setEditor((draft) => {
-                        draft.specMode = mode;
-                      })
-                    }
-                    onTitleChange={(val) =>
-                      setEditor((draft) => {
-                        draft.title = val;
-                      })
-                    }
-                    onSpecChange={(val) =>
-                      setEditor((draft) => {
-                        draft.spec = val;
-                      })
-                    }
-                    onCriteriaChange={(val) =>
-                      setEditor((draft) => {
-                        draft.criteria = val;
-                      })
-                    }
-                    onTitleBlur={() =>
-                      setEditor((draft) => {
-                        draft.touched.title = true;
-                      })
-                    }
-                    onSpecBlur={() =>
-                      setEditor((draft) => {
-                        draft.touched.spec = true;
-                      })
-                    }
-                    onTitleInputRef={(el) => {
-                      titleInputRef = el;
-                    }}
-                    onSpecInputRef={(el) => {
-                      specInputRef = el;
-                    }}
-                    onSubmit={handleSaveContent}
-                    onCancel={() =>
-                      setEditor((draft) => {
-                        draft.editing = false;
-                      })
-                    }
-                  />
+                      <TicketSpecSection
+                        specMarkdown={item().specMarkdown}
+                        acceptanceCriteria={item().acceptanceCriteria}
+                        packet={packet()}
+                        allTestsPassed={d().allTestsPassed}
+                        hasBlockingFinding={d().hasBlockingFinding}
+                        canWriteTasks={canWriteTasks()}
+                        specMode={editor.specMode}
+                        editing={editor.editing}
+                        title={editor.title}
+                        spec={editor.spec}
+                        criteria={editor.criteria}
+                        titleInvalid={titleInvalid()}
+                        specInvalid={specInvalid()}
+                        actionBusy={actionBusy()}
+                        savingContent={savingContent()}
+                        onSpecModeChange={(mode) =>
+                          setEditor((draft) => {
+                            draft.specMode = mode;
+                          })
+                        }
+                        onTitleChange={(val) =>
+                          setEditor((draft) => {
+                            draft.title = val;
+                          })
+                        }
+                        onSpecChange={(val) =>
+                          setEditor((draft) => {
+                            draft.spec = val;
+                          })
+                        }
+                        onCriteriaChange={(val) =>
+                          setEditor((draft) => {
+                            draft.criteria = val;
+                          })
+                        }
+                        onTitleBlur={() =>
+                          setEditor((draft) => {
+                            draft.touched.title = true;
+                          })
+                        }
+                        onSpecBlur={() =>
+                          setEditor((draft) => {
+                            draft.touched.spec = true;
+                          })
+                        }
+                        onTitleInputRef={(el) => {
+                          titleInputRef = el;
+                        }}
+                        onSpecInputRef={(el) => {
+                          specInputRef = el;
+                        }}
+                        onSubmit={handleSaveContent}
+                        onCancel={() =>
+                          setEditor((draft) => {
+                            draft.editing = false;
+                          })
+                        }
+                      />
+                    </Show>
+                  </TabsPanel>
 
-                  <TicketVerificationSection
-                    packetEntry={packetEntry()}
-                    packetBoundarySet={d().packetBoundarySet}
-                    artifactUris={d().detail.artifactUris}
-                  />
+                  <TabsPanel value="reviews" keepMounted class="flex flex-col gap-5">
+                    <Show when={activeTab() === "reviews"}>
+                      <Show
+                        when={
+                          d().detail.pullRequests.length > 0 ||
+                          d().detail.reviewVerdicts.length > 0 ||
+                          d().detail.reviewFindings.length > 0 ||
+                          d().hasVerificationSection
+                        }
+                        fallback={
+                          <section class="rounded-xl border border-border-subtle bg-surface p-4 sm:p-5">
+                            <p class="m-0 text-xs text-text-muted">
+                              No pull requests, verification packets, or review verdicts recorded
+                              yet.
+                            </p>
+                          </section>
+                        }
+                      >
+                        <TicketVerificationSection
+                          packetEntry={packetEntry()}
+                          packetBoundarySet={d().packetBoundarySet}
+                          artifactUris={d().detail.artifactUris}
+                        />
 
-                  <TicketPullRequestsAndReviews
-                    pullRequests={d().detail.pullRequests}
-                    targetRepo={d().detail.targetRepo}
-                    reviewVerdicts={d().detail.reviewVerdicts}
-                    reviewFindings={d().detail.reviewFindings}
-                    lastReviewedSha={d().detail.lastReviewedSha}
-                    findingsByVerdictId={d().findingsByVerdictId}
-                    ungroupedFindings={d().ungroupedFindings}
-                    media={d().detail.media}
-                  />
+                        <TicketPullRequestsAndReviews
+                          pullRequests={d().detail.pullRequests}
+                          targetRepo={d().detail.targetRepo}
+                          reviewVerdicts={d().detail.reviewVerdicts}
+                          reviewFindings={d().detail.reviewFindings}
+                          lastReviewedSha={d().detail.lastReviewedSha}
+                          findingsByVerdictId={d().findingsByVerdictId}
+                          ungroupedFindings={d().ungroupedFindings}
+                        />
+                      </Show>
+                    </Show>
+                  </TabsPanel>
 
-                  <StateTrajectory
-                    workItem={item()}
-                    events={d().detail.trajectoryEvents ?? d().detail.events}
-                    checkpoints={d().detail.checkpoints}
-                    reviewVerdicts={d().detail.reviewVerdicts}
-                    reviewFindings={d().detail.reviewFindings}
-                    approvalGates={d().detail.approvalGates}
-                    nowMs={nowMs()}
-                  />
+                  <TabsPanel value="media" keepMounted class="flex flex-col gap-5">
+                    <Show when={activeTab() === "media"}>
+                      <TicketMediaSection media={d().detail.media} variant="card" />
+                    </Show>
+                  </TabsPanel>
 
-                  <TicketHistoryAndGates
-                    checkpoints={d().detail.checkpoints}
-                    trustBoundaryGlobs={d().detail.project.trustBoundaryGlobs}
-                    artifactUriByKey={d().artifactUriByKey}
-                    approvalGates={d().detail.approvalGates}
-                    pendingGates={d().pendingGates}
-                    decidedGates={d().decidedGates}
-                    events={d().detail.events}
-                    roleMessages={d().detail.roleMessages}
-                    canApproveGates={canApproveGates()}
-                    decisionNote={decisionNote()}
-                    actionBusy={actionBusy()}
-                    onDecisionNoteChange={(value) => send({ type: "SET_DECISION_NOTE", value })}
-                    onDecideGate={(gateId, decision) =>
-                      send({ type: "DECIDE_GATE", gateId, decision })
-                    }
-                  />
+                  <TabsPanel value="activity" keepMounted class="flex flex-col gap-5">
+                    <Show when={activeTab() === "activity"}>
+                      <TicketHistoryAndGates
+                        checkpoints={d().detail.checkpoints}
+                        trustBoundaryGlobs={d().detail.project.trustBoundaryGlobs}
+                        artifactUriByKey={d().artifactUriByKey}
+                        decidedGates={d().decidedGates}
+                        events={d().detail.events}
+                        roleMessages={d().detail.roleMessages}
+                      />
 
-                  <TicketUsageSection
-                    usageSummary={d().detail.usageSummary}
-                    usageEvents={d().detail.usageEvents}
-                  />
-                </div>
+                      <TicketUsageSection
+                        usageSummary={d().detail.usageSummary}
+                        usageEvents={d().detail.usageEvents}
+                      />
+                    </Show>
+                  </TabsPanel>
+
+                  <TabsPanel value="state" keepMounted class="flex flex-col gap-5">
+                    <Show when={activeTab() === "state"}>
+                      <StateTrajectory
+                        workItem={item()}
+                        events={d().detail.trajectoryEvents ?? d().detail.events}
+                        checkpoints={d().detail.checkpoints}
+                        reviewVerdicts={d().detail.reviewVerdicts}
+                        reviewFindings={d().detail.reviewFindings}
+                        approvalGates={d().detail.approvalGates}
+                        nowMs={nowMs()}
+                      />
+
+                      <StatechartInspector detail={d().detail} nowMs={nowMs()} />
+                    </Show>
+                  </TabsPanel>
+                </Tabs>
 
                 <TicketSidebar
                   detail={d().detail}
-                  nowMs={nowMs()}
                   actions={d().actions}
                   statusOptions={d().statusOptions}
                   otherAllowedTargets={d().otherAllowedTargets}

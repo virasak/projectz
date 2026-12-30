@@ -108,6 +108,19 @@ function findButtonByText(root: ParentNode, text: string): HTMLButtonElement | u
   );
 }
 
+function clickDetailTab(root: ParentNode, label: string): HTMLButtonElement {
+  const tab = Array.from(root.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find((el) => {
+    const text = (el.textContent ?? "").trim();
+    return text === label || new RegExp(`^${label}\\d+$`).test(text);
+  });
+  if (!tab) {
+    throw new Error(`Detail tab "${label}" not found`);
+  }
+  tab.click();
+  flush();
+  return tab;
+}
+
 function makeCountsByStatus(
   overrides?: Partial<Record<WorkItemStatus, number>>
 ): Record<WorkItemStatus, number> {
@@ -7188,19 +7201,26 @@ describe("Verdict visibility in InboxView and BoardView", () => {
       expect(host.textContent).toContain("URL safety ticket");
     });
 
-    const hrefs = Array.from(host.querySelectorAll("a[href]")).map(
+    clickDetailTab(host, "Reviews");
+    const reviewHrefs = Array.from(host.querySelectorAll("a[href]")).map(
+      (a) => a.getAttribute("href") ?? ""
+    );
+    expect(reviewHrefs.some((h) => h.startsWith("javascript:"))).toBe(false);
+    expect(reviewHrefs).toContain("/pulls/1");
+    expect(reviewHrefs).toContain("/api/v1/artifacts/wi-1/report%20%231%3F.json");
+    expect(host.textContent).toContain("artifacts/wi-1/evil.json");
+
+    clickDetailTab(host, "Media");
+    const mediaHrefs = Array.from(host.querySelectorAll("a[href]")).map(
       (a) => a.getAttribute("href") ?? ""
     );
     const imgSrcs = Array.from(host.querySelectorAll("img[src]")).map(
       (img) => img.getAttribute("src") ?? ""
     );
-    expect(hrefs.some((h) => h.startsWith("javascript:"))).toBe(false);
+    expect(mediaHrefs.some((h) => h.startsWith("javascript:"))).toBe(false);
     expect(imgSrcs.some((s) => s.startsWith("javascript:"))).toBe(false);
-    expect(hrefs).toContain("/pulls/1");
-    expect(hrefs).toContain("/media/a.png");
+    expect(mediaHrefs).toContain("/media/a.png");
     expect(imgSrcs).toContain("/media/a.png");
-    expect(hrefs).toContain("/api/v1/artifacts/wi-1/report%20%231%3F.json");
-    expect(hrefs).toContain("/api/v1/artifacts/wi-1/cp%20%231%3F.json");
 
     const badFigure = Array.from(host.querySelectorAll("figure")).find((f) =>
       f.textContent?.includes("Bad shot")
@@ -7209,6 +7229,13 @@ describe("Verdict visibility in InboxView and BoardView", () => {
     expect(badFigure?.querySelector("a[href]")).toBeNull();
     expect(badFigure?.querySelector("img[src]")).toBeNull();
     expect((badFigure?.textContent ?? "").match(/Invalid media URL/g)).toHaveLength(1);
+
+    clickDetailTab(host, "Activity");
+    const activityHrefs = Array.from(host.querySelectorAll("a[href]")).map(
+      (a) => a.getAttribute("href") ?? ""
+    );
+    expect(activityHrefs.some((h) => h.startsWith("javascript:"))).toBe(false);
+    expect(activityHrefs).toContain("/api/v1/artifacts/wi-1/cp%20%231%3F.json");
     expect(host.textContent).toContain("artifacts/wi-1/evil.json");
   });
 
@@ -7304,16 +7331,23 @@ describe("Verdict visibility in InboxView and BoardView", () => {
       expect(document.body.textContent).toContain("Dialog URL safety");
     });
 
-    const hrefs = Array.from(document.body.querySelectorAll("a[href]")).map(
+    clickDetailTab(document.body, "Reviews");
+    const reviewHrefs = Array.from(document.body.querySelectorAll("a[href]")).map(
+      (a) => a.getAttribute("href") ?? ""
+    );
+    expect(reviewHrefs.some((h) => h.startsWith("javascript:"))).toBe(false);
+    expect(reviewHrefs).toContain("/pulls/1");
+
+    clickDetailTab(document.body, "Media");
+    const mediaHrefs = Array.from(document.body.querySelectorAll("a[href]")).map(
       (a) => a.getAttribute("href") ?? ""
     );
     const imgSrcs = Array.from(document.body.querySelectorAll("img[src]")).map(
       (img) => img.getAttribute("src") ?? ""
     );
-    expect(hrefs.some((h) => h.startsWith("javascript:"))).toBe(false);
+    expect(mediaHrefs.some((h) => h.startsWith("javascript:"))).toBe(false);
     expect(imgSrcs.some((s) => s.startsWith("javascript:"))).toBe(false);
-    expect(hrefs).toContain("/pulls/1");
-    expect(hrefs).toContain("/media/a.png");
+    expect(mediaHrefs).toContain("/media/a.png");
     expect(imgSrcs).toContain("/media/a.png");
 
     const badFigure = Array.from(document.body.querySelectorAll("figure")).find((f) =>
@@ -8551,7 +8585,6 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
     const sidebarHost = mountSolid(() => (
       <TicketSidebar
         detail={detail}
-        nowMs={nowMs()}
         actions={[]}
         statusOptions={[{ value: "in_review", label: "In Review" }]}
         otherAllowedTargets={[]}
@@ -8583,15 +8616,15 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
 
     expect(inspectorHost.textContent).toContain("running.lifecycle.review.in_review.claimed");
     expect(inspectorHost.textContent).toContain("hasActiveLease");
-    expect(sidebarHost.textContent).toContain("running.lifecycle.review.in_review.claimed");
-    expect(sidebarHost.textContent).toContain("hasActiveLease");
+    expect(sidebarHost.textContent).not.toContain("running.lifecycle.review.in_review.claimed");
+    expect(sidebarHost.textContent).not.toContain("hasActiveLease");
 
     setNowMs(baseMs + 30_000);
     flush();
 
     expect(inspectorHost.textContent).toContain("running.lifecycle.review.in_review.unclaimed");
     expect(inspectorHost.textContent).not.toContain("hasActiveLease");
-    expect(sidebarHost.textContent).toContain("running.lifecycle.review.in_review.unclaimed");
+    expect(sidebarHost.textContent).not.toContain("running.lifecycle.review.in_review.unclaimed");
     expect(sidebarHost.textContent).not.toContain("hasActiveLease");
   });
 
@@ -9126,13 +9159,20 @@ describe("StateTrajectory", () => {
       expect(host.textContent).toContain(item.title);
     });
 
-    const headings = Array.from(host.querySelectorAll("h2")).map((h) => h.textContent?.trim());
-    const trajIdx = headings.indexOf("State Trajectory");
-    const cpIdx = headings.findIndex((t) => t?.startsWith("Checkpoint Timeline"));
-    expect(trajIdx).toBeGreaterThanOrEqual(0);
-    expect(cpIdx).toBe(trajIdx + 1);
+    // State Trajectory and StatechartInspector are not mounted on Overview
+    expect(host.querySelector('ol[aria-label="State trajectory"]')).toBeNull();
+    expect(host.textContent).not.toContain("Statechart Inspector");
 
-    // Uses trajectoryEvents (3 steps including traj-builder), not single-event fallback
+    // Activity tab renders Checkpoint Timeline without State Trajectory or StatechartInspector
+    clickDetailTab(host, "Activity");
+    expect(host.textContent).toContain("Checkpoint Timeline");
+    expect(host.querySelector('ol[aria-label="State trajectory"]')).toBeNull();
+    expect(host.textContent).not.toContain("Statechart Inspector");
+
+    // State tab renders State Trajectory and StatechartInspector
+    clickDetailTab(host, "State");
+    const headings = Array.from(host.querySelectorAll("h2")).map((h) => h.textContent?.trim());
+    expect(headings).toContain("State Trajectory");
     const trajList = host.querySelector('ol[aria-label="State trajectory"]');
     expect(trajList?.querySelectorAll(":scope > li")).toHaveLength(3);
     expect(trajList?.textContent).toContain("traj-builder");
@@ -9183,6 +9223,7 @@ describe("StateTrajectory", () => {
       expect(fallbackHost.textContent).toContain(item.title);
     });
 
+    clickDetailTab(fallbackHost, "State");
     const fallbackList = fallbackHost.querySelector('ol[aria-label="State trajectory"]');
     expect(fallbackList?.textContent).toContain("fallback-builder");
     expect(fallbackList?.textContent).not.toContain("traj-builder");
@@ -9459,7 +9500,7 @@ describe("PROJZ-68 token, model, and effort visibility", () => {
     ));
 
     await vi.waitFor(() => {
-      expect(host.textContent).toContain("Agent Usage & Runs (2)");
+      expect(host.querySelector('[data-tokens-used="true"]')).not.toBeNull();
     });
 
     const sidebarTokens = host.querySelector('[data-tokens-used="true"]');
@@ -9475,6 +9516,8 @@ describe("PROJZ-68 token, model, and effort visibility", () => {
       sidebarTokens?.querySelector('[data-model-tag="claude · claude-sonnet-4 (medium)"]')
     ).not.toBeNull();
 
+    clickDetailTab(host, "Activity");
+    expect(host.textContent).toContain("Agent Usage & Runs (2)");
     const usageTable = host.querySelector('table[data-responsive-table="true"]');
     expect(usageTable).not.toBeNull();
     expect(usageTable?.textContent).toContain("builder-1");
@@ -9516,10 +9559,12 @@ describe("PROJZ-68 token, model, and effort visibility", () => {
       />
     ));
     await vi.waitFor(() => {
-      expect(emptyHost.textContent).toContain("Agent Usage & Runs (0)");
+      expect(emptyHost.textContent).toContain(item.title);
     });
-    expect(emptyHost.textContent).toContain("No agent usage runs recorded yet.");
     expect(emptyHost.querySelector('[data-tokens-used="true"]')).toBeNull();
+    clickDetailTab(emptyHost, "Activity");
+    expect(emptyHost.textContent).toContain("Agent Usage & Runs (0)");
+    expect(emptyHost.textContent).toContain("No agent usage runs recorded yet.");
   });
 
   it("WorkItemDialog renders compact Tokens Used summary and distinct model/effort pills", async () => {
@@ -9692,5 +9737,421 @@ describe("PROJZ-68 token, model, and effort visibility", () => {
     expect(listSummaries[0]?.textContent).toContain("12.5k in · 3.2k out · 5k cached");
     // List view keeps exact 9-column header count
     expect(listHost.querySelectorAll("table thead th").length).toBe(9);
+  });
+});
+
+describe("PROJZ-70 detail view tabs", () => {
+  it("WorkItemDialog defaults to Overview, lazily mounts off-tab content, renders neutral badges, resets on item switch, preserves tab on refresh, and keeps pending gate only on Overview", async () => {
+    const itemA = makeWorkItem({
+      id: "wi-tab-a",
+      itemKey: "CORE-701",
+      title: "Tabbed drawer item A",
+      status: "awaiting_human_approval",
+      specMarkdown: "Drawer spec A",
+    });
+    const detailA: WorkItemDetail = {
+      ...withServerAllowedActions(makeWorkItemDetail(itemA)),
+      pullRequests: [
+        {
+          id: "pr-a1",
+          workItemId: itemA.id,
+          repoId: "repo-1",
+          prNumber: 70,
+          prUrl: "/pulls/70",
+          branchName: "feat/tabs",
+          headSha: "1111222233334444",
+          prState: "open",
+          ciStatus: "success",
+          verificationR2Key: null,
+          lastSyncedAt: "2026-04-01T10:00:00.000Z",
+        },
+      ],
+      media: [
+        {
+          id: "m-a1",
+          workItemId: itemA.id,
+          actorId: "builder-1",
+          label: "Drawer screenshot",
+          pairGroup: null,
+          pairRole: null,
+          r2Key: "media/drawer.png",
+          url: "/media/drawer.png",
+          contentType: "image/png",
+          byteSize: 100,
+          sha256: "aaa",
+          createdAt: "2026-04-01T10:00:00.000Z",
+        },
+      ],
+      checkpoints: [
+        {
+          id: "cp-a1",
+          workItemId: itemA.id,
+          fencingToken: 1,
+          actorId: "builder-1",
+          summary: "Drawer checkpoint",
+          decisions: [],
+          filesTouched: [],
+          gitBranch: null,
+          gitHeadSha: null,
+          nextStep: "Verify tabs",
+          turnsUsedDelta: 1,
+          costUsdDelta: 0.1,
+          artifactR2Key: null,
+          createdAt: "2026-04-01T10:00:00.000Z",
+        },
+      ],
+      approvalGates: [
+        {
+          id: "gate-a1",
+          workItemId: itemA.id,
+          gateType: "trust_boundary",
+          reason: "Pending gate in overview only",
+          requestedBy: "builder-1",
+          status: "pending",
+          decidedBy: null,
+          decisionNote: null,
+          createdAt: "2026-04-01T10:00:00.000Z",
+          decidedAt: null,
+        },
+      ],
+    };
+
+    const itemB = makeWorkItem({
+      id: "wi-tab-b",
+      itemKey: "CORE-702",
+      title: "Tabbed drawer item B",
+      status: "ready",
+      specMarkdown: "Drawer spec B",
+    });
+    const detailB = withServerAllowedActions(makeWorkItemDetail(itemB));
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((url: string) => {
+        const payload = url.includes("wi-tab-b") ? detailB : detailA;
+        return Promise.resolve(
+          new Response(JSON.stringify(payload), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      })
+    );
+
+    const [workItemId, setWorkItemId] = createSignal<string | null>(itemA.id);
+    const [refreshNonce, setRefreshNonce] = createSignal(0);
+
+    mountSolid(() => (
+      <WorkItemDialog
+        workItemId={workItemId()}
+        canWriteTasks={true}
+        canApproveGates={true}
+        refreshNonce={refreshNonce()}
+        onClose={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("Tabbed drawer item A");
+    });
+
+    const tabs = Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    expect(tabs).toHaveLength(5);
+    expect(tabs[0]?.getAttribute("aria-selected")).toBe("true");
+
+    // Neutral badge tone on Reviews, Media, Activity
+    for (const [label, expectedCount] of [
+      ["Reviews", "1"],
+      ["Media", "1"],
+      ["Activity", "1"],
+    ] as const) {
+      const tab = tabs.find((el) => (el.textContent ?? "").startsWith(label));
+      expect(tab?.textContent?.trim()).toBe(`${label}${expectedCount}`);
+      const badge = tab?.querySelector("span.rounded-full");
+      expect(badge?.className).toContain("bg-surface-muted");
+      expect(badge?.className).not.toContain("bg-status-approval-bg");
+    }
+
+    // All 5 panels exist in DOM; off-tab panels are hidden and lazily gated
+    const panels = Array.from(document.body.querySelectorAll<HTMLElement>('[role="tabpanel"]'));
+    expect(panels).toHaveLength(5);
+    expect(panels.filter((p) => !p.hasAttribute("hidden"))).toHaveLength(1);
+    expect(document.body.textContent).toContain("Drawer spec A");
+    expect(document.body.textContent).toContain("Pending gate in overview only");
+    expect(document.body.textContent).not.toContain("Drawer screenshot");
+    expect(document.body.textContent).not.toContain("Drawer checkpoint");
+    expect(document.body.textContent).not.toContain("Statechart Inspector");
+
+    // Switch through all tabs
+    clickDetailTab(document.body, "Reviews");
+    expect(document.body.textContent).toContain("feat/tabs");
+    expect(document.body.textContent).not.toContain("Pending gate in overview only");
+
+    clickDetailTab(document.body, "Media");
+    expect(document.body.textContent).toContain("Drawer screenshot");
+
+    clickDetailTab(document.body, "Activity");
+    expect(document.body.textContent).toContain("Drawer checkpoint");
+    expect(document.body.textContent).not.toContain("Pending gate in overview only");
+    expect(document.body.textContent).not.toContain("Approve Gate");
+
+    // Same-item refresh preserves active tab
+    setRefreshNonce(1);
+    flush();
+    await vi.waitFor(() => {
+      const activityTab = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+      ).find((el) => (el.textContent ?? "").startsWith("Activity"));
+      expect(activityTab?.getAttribute("aria-selected")).toBe("true");
+    });
+
+    clickDetailTab(document.body, "State");
+    expect(document.body.textContent).toContain("Statechart");
+
+    // Switching work item resets tab back to Overview and shows empty states on empty tabs
+    setWorkItemId(itemB.id);
+    flush();
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("Tabbed drawer item B");
+    });
+    const overviewTabB = Array.from(
+      document.body.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+    ).find((el) => (el.textContent ?? "").trim() === "Overview");
+    expect(overviewTabB?.getAttribute("aria-selected")).toBe("true");
+
+    clickDetailTab(document.body, "Reviews");
+    expect(document.body.textContent).toContain("No pull requests or review verdicts recorded yet.");
+
+    clickDetailTab(document.body, "Media");
+    expect(document.body.textContent).toContain("No screenshots or media uploaded yet.");
+
+    clickDetailTab(document.body, "Activity");
+    expect(document.body.textContent).toContain("No checkpoints recorded yet.");
+  });
+
+  it("TicketDetailView switches all 5 tabs, keeps pending gates on Overview only, Edit Content jumps to Overview, refresh preserves tab, and item switch resets tab", async () => {
+    const itemA = makeWorkItem({
+      id: "wi-page-a",
+      itemKey: "CORE-710",
+      title: "Tabbed page item A",
+      status: "awaiting_human_approval",
+      specMarkdown: "Page spec A",
+    });
+    const detailA: WorkItemDetail = {
+      ...withServerAllowedActions(makeWorkItemDetail(itemA)),
+      artifactUris: [{ r2Key: "artifacts/wi-page-a/report.json", uri: "/api/v1/report" }],
+      pullRequests: [
+        {
+          id: "pr-pa1",
+          workItemId: itemA.id,
+          repoId: "repo-1",
+          prNumber: 71,
+          prUrl: "/pulls/71",
+          branchName: "feat/page-tabs",
+          headSha: "aaaabbbbccccdddd",
+          prState: "open",
+          ciStatus: "success",
+          verificationR2Key: null,
+          lastSyncedAt: "2026-04-01T10:00:00.000Z",
+        },
+      ],
+      media: [
+        {
+          id: "m-pa1",
+          workItemId: itemA.id,
+          actorId: "builder-1",
+          label: "Page screenshot",
+          pairGroup: null,
+          pairRole: null,
+          r2Key: "media/page.png",
+          url: "/media/page.png",
+          contentType: "image/png",
+          byteSize: 100,
+          sha256: "bbb",
+          createdAt: "2026-04-01T10:00:00.000Z",
+        },
+      ],
+      checkpoints: [
+        {
+          id: "cp-pa1",
+          workItemId: itemA.id,
+          fencingToken: 1,
+          actorId: "builder-1",
+          summary: "Page checkpoint",
+          decisions: [],
+          filesTouched: [],
+          gitBranch: null,
+          gitHeadSha: null,
+          nextStep: "Ship it",
+          turnsUsedDelta: 1,
+          costUsdDelta: 0.1,
+          artifactR2Key: null,
+          createdAt: "2026-04-01T10:00:00.000Z",
+        },
+      ],
+      approvalGates: [
+        {
+          id: "gate-pa-pending",
+          workItemId: itemA.id,
+          gateType: "trust_boundary",
+          reason: "Pending page gate reason",
+          requestedBy: "builder-1",
+          status: "pending",
+          decidedBy: null,
+          decisionNote: null,
+          createdAt: "2026-04-01T10:00:00.000Z",
+          decidedAt: null,
+        },
+        {
+          id: "gate-pa-decided",
+          workItemId: itemA.id,
+          gateType: "trust_boundary",
+          reason: "Previously approved gate",
+          requestedBy: "builder-1",
+          status: "approved",
+          decidedBy: "human-1",
+          decisionNote: "LGTM",
+          createdAt: "2026-04-01T09:00:00.000Z",
+          decidedAt: "2026-04-01T09:30:00.000Z",
+        },
+      ],
+      events: [
+        {
+          projectId: "proj-1",
+          workItemId: itemA.id,
+          seq: 1,
+          lane: null,
+          eventType: "work_item_created",
+          source: "system",
+          eventLine: "Created CORE-710",
+          payload: {},
+          createdAt: "2026-04-01T08:00:00.000Z",
+        },
+      ],
+      roleMessages: [],
+    };
+
+    const itemB = makeWorkItem({
+      id: "wi-page-b",
+      itemKey: "CORE-711",
+      title: "Tabbed page item B",
+      status: "ready",
+      specMarkdown: "Page spec B",
+    });
+    const detailB = withServerAllowedActions(makeWorkItemDetail(itemB));
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((url: string) => {
+        const payload = url.includes("CORE-711") ? detailB : detailA;
+        return Promise.resolve(
+          new Response(JSON.stringify(payload), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      })
+    );
+
+    const [idOrKey, setIdOrKey] = createSignal(itemA.itemKey);
+    const [refreshNonce, setRefreshNonce] = createSignal(0);
+
+    const host = mountSolid(() => (
+      <TicketDetailView
+        idOrKey={idOrKey()}
+        canWriteTasks={true}
+        canApproveGates={true}
+        refreshNonce={refreshNonce()}
+        backLabel="Back to board"
+        backHref="/"
+        onNavigateWorkspace={vi.fn()}
+        onNavigateTicket={vi.fn()}
+        onTicketLoaded={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("Tabbed page item A");
+    });
+
+    const tabs = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    expect(tabs).toHaveLength(5);
+    expect(tabs[0]?.getAttribute("aria-selected")).toBe("true");
+    // Reviews: 1 PR + 1 verification section = 2
+    // Media: 1
+    // Activity: 1 checkpoint + 1 decided gate + 1 event = 3 (pending gate excluded)
+    expect(tabs[1]?.textContent?.trim()).toBe("Reviews2");
+    expect(tabs[2]?.textContent?.trim()).toBe("Media1");
+    expect(tabs[3]?.textContent?.trim()).toBe("Activity3");
+    for (const idx of [1, 2, 3]) {
+      const badge = tabs[idx]?.querySelector("span.rounded-full");
+      expect(badge?.className).toContain("bg-surface-muted");
+      expect(badge?.className).not.toContain("bg-status-approval-bg");
+    }
+
+    // Overview has spec and pending gate, not reviews/media/activity/state
+    expect(host.textContent).toContain("Page spec A");
+    expect(host.textContent).toContain("Pending page gate reason");
+    expect(host.textContent).not.toContain("Page screenshot");
+    expect(host.textContent).not.toContain("Page checkpoint");
+
+    clickDetailTab(host, "Reviews");
+    expect(host.textContent).toContain("feat/page-tabs");
+    expect(host.textContent).toContain("artifacts/wi-page-a/report.json");
+
+    clickDetailTab(host, "Media");
+    expect(host.textContent).toContain("Page screenshot");
+
+    clickDetailTab(host, "Activity");
+    expect(host.textContent).toContain("Page checkpoint");
+    expect(host.textContent).toContain("Decided Gates (1)");
+    expect(host.textContent).toContain("Previously approved gate");
+    expect(host.textContent).not.toContain("Pending page gate reason");
+    expect(host.textContent).not.toContain("Approve Gate");
+
+    // Same-item refresh preserves active tab
+    setRefreshNonce(1);
+    flush();
+    await vi.waitFor(() => {
+      const activityTab = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+        (el) => (el.textContent ?? "").startsWith("Activity")
+      );
+      expect(activityTab?.getAttribute("aria-selected")).toBe("true");
+    });
+
+    // Clicking Edit Content switches back to Overview and reveals inline edit form
+    const editBtn = findButtonByText(host, "Edit Content");
+    expect(editBtn).toBeDefined();
+    editBtn?.click();
+    flush();
+    expect(
+      Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"]'))[0]?.getAttribute(
+        "aria-selected"
+      )
+    ).toBe("true");
+    expect(host.querySelector('form button[type="submit"]')).not.toBeNull();
+
+    // Switching to State tab then switching work item resets to Overview
+    clickDetailTab(host, "State");
+    expect(host.textContent).toContain("State Trajectory");
+
+    setIdOrKey(itemB.itemKey);
+    flush();
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("Tabbed page item B");
+    });
+    expect(
+      Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"]'))[0]?.getAttribute(
+        "aria-selected"
+      )
+    ).toBe("true");
+
+    clickDetailTab(host, "Reviews");
+    expect(host.textContent).toContain(
+      "No pull requests, verification packets, or review verdicts recorded yet."
+    );
   });
 });

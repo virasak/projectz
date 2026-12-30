@@ -2,6 +2,15 @@ import { ALL_WORK_ITEM_STATUSES } from "../../../../src/domain/state-machine";
 import type { ApprovalGateRecord, ReviewFinding, WorkItemDetail, WorkItemStatus } from "../../api";
 import type { SegmentedOption } from "../ui/SegmentedControl";
 import type { SelectOption } from "../ui/Select";
+import type { TabNavItem } from "../ui/Tabs";
+
+export type DetailTabId = "overview" | "reviews" | "media" | "activity" | "state";
+
+export interface DetailTabBadgeCounts {
+  reviews: number;
+  media: number;
+  activity: number;
+}
 
 export type SpecViewMode = "rendered" | "raw";
 
@@ -67,4 +76,38 @@ export function groupReviewFindings(detail: WorkItemDetail): {
   }
 
   return { findingsByVerdictId, ungroupedFindings };
+}
+
+export function getDetailTabBadgeCounts(
+  detail: WorkItemDetail,
+  options: { mode: "drawer" | "page"; hasVerificationSection?: boolean }
+): DetailTabBadgeCounts {
+  const { ungroupedFindings } = groupReviewFindings(detail);
+  const reviews =
+    detail.pullRequests.length +
+    detail.reviewVerdicts.length +
+    ungroupedFindings.length +
+    (options.mode === "page" && options.hasVerificationSection ? 1 : 0);
+  const media = detail.media.length;
+  const activity =
+    options.mode === "drawer"
+      ? detail.checkpoints.length
+      : detail.checkpoints.length +
+        detail.approvalGates.filter((g) => g.status !== "pending").length +
+        detail.events.length +
+        detail.roleMessages.length;
+
+  return { reviews, media, activity };
+}
+
+export function buildDetailTabItems(
+  counts: DetailTabBadgeCounts
+): readonly TabNavItem<DetailTabId>[] {
+  return [
+    { value: "overview", label: "Overview" },
+    { value: "reviews", label: "Reviews", badgeCount: counts.reviews, badgeTone: "neutral" },
+    { value: "media", label: "Media", badgeCount: counts.media, badgeTone: "neutral" },
+    { value: "activity", label: "Activity", badgeCount: counts.activity, badgeTone: "neutral" },
+    { value: "state", label: "State" },
+  ];
 }

@@ -1,7 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { ALL_WORK_ITEM_STATUSES } from "../../../../src/domain/state-machine";
-import type { ReviewFinding, ReviewVerdictRecord, WorkItemDetail } from "../../api";
-import { groupReviewFindings, isWorkItemStatus } from "./helpers";
+import type {
+  ApprovalGateRecord,
+  ReviewFinding,
+  ReviewVerdictRecord,
+  WorkItemDetail,
+} from "../../api";
+import {
+  buildDetailTabItems,
+  getDetailTabBadgeCounts,
+  groupReviewFindings,
+  isWorkItemStatus,
+} from "./helpers";
 
 function makeVerdict(id: string): ReviewVerdictRecord {
   return {
@@ -111,5 +121,116 @@ describe("groupReviewFindings", () => {
     const resultNoVerdicts = groupReviewFindings(makeDetail([], [fNoVerdicts]));
     expect(resultNoVerdicts.findingsByVerdictId.size).toBe(0);
     expect(resultNoVerdicts.ungroupedFindings).toEqual([fNoVerdicts]);
+  });
+});
+
+function makeGate(id: string, status: ApprovalGateRecord["status"]): ApprovalGateRecord {
+  return {
+    id,
+    workItemId: "wi-1",
+    gateType: "trust_boundary",
+    reason: "Needs human review",
+    requestedBy: "builder-1",
+    status,
+    decidedBy: status === "pending" ? null : "human-1",
+    decisionNote: null,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    decidedAt: status === "pending" ? null : "2026-01-01T01:00:00.000Z",
+  };
+}
+
+function makeTabDetail(overrides: Partial<WorkItemDetail> = {}): WorkItemDetail {
+  return {
+    pullRequests: [],
+    reviewVerdicts: [],
+    reviewFindings: [],
+    media: [],
+    checkpoints: [],
+    approvalGates: [],
+    events: [],
+    roleMessages: [],
+    ...overrides,
+  } as WorkItemDetail;
+}
+
+describe("getDetailTabBadgeCounts", () => {
+  it("returns zero counts for an empty detail in both drawer and page modes", () => {
+    const empty = makeTabDetail();
+    expect(getDetailTabBadgeCounts(empty, { mode: "drawer" })).toEqual({
+      reviews: 0,
+      media: 0,
+      activity: 0,
+    });
+    expect(getDetailTabBadgeCounts(empty, { mode: "page", hasVerificationSection: false })).toEqual(
+      {
+        reviews: 0,
+        media: 0,
+        activity: 0,
+      }
+    );
+  });
+
+  it("counts ungrouped findings only, excludes grouped findings, and respects page verification section", () => {
+    const detail = makeTabDetail({
+      pullRequests: [{ id: "pr-1" } as WorkItemDetail["pullRequests"][number]],
+      reviewVerdicts: [makeVerdict("v-1")],
+      reviewFindings: [
+        makeFinding("f-grouped", "v-1", "Nested under verdict"),
+        makeFinding("f-ungrouped-null", null, "Top-level"),
+        makeFinding("f-ungrouped-orphan", "v-missing", "Orphan"),
+      ],
+      media: [
+        { id: "m-1" } as WorkItemDetail["media"][number],
+        { id: "m-2" } as WorkItemDetail["media"][number],
+      ],
+      checkpoints: [{ id: "cp-1" } as WorkItemDetail["checkpoints"][number]],
+      approvalGates: [
+        makeGate("g-pending", "pending"),
+        makeGate("g-approved", "approved"),
+        makeGate("g-rejected", "rejected"),
+      ],
+      events: [
+        { seq: 1 } as WorkItemDetail["events"][number],
+        { seq: 2 } as WorkItemDetail["events"][number],
+      ],
+      roleMessages: [{ id: "rm-1" } as WorkItemDetail["roleMessages"][number]],
+    });
+
+    expect(getDetailTabBadgeCounts(detail, { mode: "drawer", hasVerificationSection: true })).toEqual(
+      {
+        reviews: 4,
+        media: 2,
+        activity: 1,
+      }
+    );
+
+    expect(
+      getDetailTabBadgeCounts(detail, { mode: "page", hasVerificationSection: false })
+    ).toEqual({
+      reviews: 4,
+      media: 2,
+      activity: 6,
+    });
+
+    expect(getDetailTabBadgeCounts(detail, { mode: "page", hasVerificationSection: true })).toEqual(
+      {
+        reviews: 5,
+        media: 2,
+        activity: 6,
+      }
+    );
+  });
+});
+
+describe("buildDetailTabItems", () => {
+  it("builds the 5 detail tabs in order with neutral badges on reviews, media, and activity", () => {
+    const items = buildDetailTabItems({ reviews: 3, media: 1, activity: 7 });
+    expect(items).toEqual([
+      { value: "overview", label: "Overview" },
+      { value: "reviews", label: "Reviews", badgeCount: 3, badgeTone: "neutral" },
+      { value: "media", label: "Media", badgeCount: 1, badgeTone: "neutral" },
+      { value: "activity", label: "Activity", badgeCount: 7, badgeTone: "neutral" },
+      { value: "state", label: "State" },
+    ]);
   });
 });
