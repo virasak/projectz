@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process";
-import { createUsageStreamParser } from "../usage-parser";
 import {
   asNonNegativeFinite,
   extractContentBlocksText,
@@ -170,13 +169,7 @@ function spawnAcpProcess(context: AgentSpawnContext): AgentSpawnHandle {
     detached: process.platform !== "win32",
   });
 
-  const usageParser = createUsageStreamParser({
-    runId: context.runId,
-    runtime: "acp",
-    model: context.model,
-    effort: context.effort,
-    reviewFocus: context.reviewFocus,
-  });
+  const { usageParser } = context;
 
   const baseLogFields = {
     runId: context.runId,

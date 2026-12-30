@@ -5,7 +5,7 @@ import {
   readCostUsd,
   readEffortValue,
 } from "./helpers";
-import { executableWarnings } from "./process";
+import { executableWarnings, spawnCliAgentProcess } from "./process";
 import type {
   AgentCommandLookup,
   AgentProcessAccess,
@@ -166,6 +166,7 @@ export const customAdapter: CodingAgentAdapter<"custom"> = {
   id: "custom",
   supportsEffort: false,
   preservesRoleTokenEnv: false,
+  spawnProcess: spawnCliAgentProcess,
   dryRunPlaceholderBin: "<custom-cmd-not-set>",
   validateConfig: (config) =>
     config.customCmd ? null : "--custom-cmd is required when --runtime is 'custom'",

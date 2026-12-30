@@ -16,9 +16,7 @@ export const AGENT_ADAPTERS: { [K in WorkerAgentRuntime]: CodingAgentAdapter<K> 
   claude: claudeAdapter,
   codex: codexAdapter,
   grok: grokAdapter,
-  get acp() {
-    return acpAdapter;
-  },
+  acp: acpAdapter,
   custom: customAdapter,
 };
 

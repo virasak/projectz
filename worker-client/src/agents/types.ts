@@ -2,6 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import type { UsageReportInput } from "../../../src/domain/schemas";
 import type { WorkerAgentRuntime } from "../../../src/domain/worker-protocol";
 import type { WorkerLogger } from "../logger";
+import type { UsageStreamParser } from "../usage-parser";
 
 export interface SpawnCommandContext {
   prompt: string;
@@ -101,6 +102,7 @@ export interface AgentSpawnContext {
   model: string | null;
   effort: string | null;
   reviewFocus: string | null;
+  usageParser: UsageStreamParser;
   logger: WorkerLogger;
   signalProcessGroup: (child: Pick<ChildProcess, "pid" | "kill">, signal: NodeJS.Signals) => void;
   attachLineStream: (
@@ -115,7 +117,7 @@ export interface CodingAgentAdapter<TRuntime extends WorkerAgentRuntime = Worker
   readonly preservesRoleTokenEnv: boolean;
   readonly dryRunPlaceholderBin?: string;
   readonly validateConfig?: (config: CodingAgentConfigInput) => string | null;
-  readonly spawnProcess?: (context: AgentSpawnContext) => AgentSpawnHandle;
+  spawnProcess(context: AgentSpawnContext): AgentSpawnHandle;
   collectInspectWarnings(config: AgentStartupConfig, lookup: AgentCommandLookup): string[];
   validateStartup(config: AgentStartupConfig, access: AgentProcessAccess): Promise<void>;
   buildCommand(config: CodingAgentCommandConfig, context: SpawnCommandContext): SpawnCommandSpec;

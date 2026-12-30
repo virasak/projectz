@@ -8,7 +8,7 @@ import {
   readEffortValue,
   truncateLogLine,
 } from "./helpers";
-import { executableStartupMethods } from "./process";
+import { executableStartupMethods, spawnCliAgentProcess } from "./process";
 import type { CodingAgentAdapter } from "./types";
 
 const CODEX_HEADLESS_OVERRIDE_FLAGS = [
@@ -48,6 +48,7 @@ export const codexAdapter: CodingAgentAdapter<"codex"> = {
   id: "codex",
   supportsEffort: false,
   preservesRoleTokenEnv: true,
+  spawnProcess: spawnCliAgentProcess,
   ...executableStartupMethods("codex", "codex"),
 
   buildCommand(config, context) {
