@@ -22,6 +22,8 @@ export interface WorkerLogsPanelProps {
   latestWorkerLogBatch?: { seq: number; entries: readonly WorkerLogEntry[] } | null;
   socketConnected?: boolean;
   onSelectWorkItem: (workItemId: string) => void;
+  /** Drawer layout: drop the outer card, heading, and 420px log cap. */
+  embedded?: boolean;
 }
 
 type LogCategory = "all" | "events" | "output" | "daemon";
@@ -248,12 +250,15 @@ function formatLogTimestamp(iso: string): string {
   }).format(ms);
 }
 
-function hasDetailKeys(details: Record<string, unknown> | null): details is Record<string, unknown> {
+function hasDetailKeys(
+  details: Record<string, unknown> | null
+): details is Record<string, unknown> {
   return details !== null && Object.keys(details).length > 0;
 }
 
 export function WorkerLogsPanel(props: WorkerLogsPanelProps) {
   const headingId = createUniqueId();
+  const embedded = () => props.embedded === true;
   const workerSelectId = createUniqueId();
   const workerLabelId = createUniqueId();
   const categorySelectId = createUniqueId();
@@ -506,37 +511,49 @@ export function WorkerLogsPanel(props: WorkerLogsPanelProps) {
 
   return (
     <section
-      aria-labelledby={headingId}
-      class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4"
+      aria-labelledby={embedded() ? undefined : headingId}
+      aria-label={embedded() ? "Worker Activity & Logs" : undefined}
+      class={
+        embedded()
+          ? "flex min-h-0 flex-1 flex-col gap-3"
+          : "flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4"
+      }
     >
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex flex-wrap items-center gap-2">
-          <h2
-            id={headingId}
-            class="m-0 flex items-center gap-2 text-sm font-semibold text-text-primary"
-          >
-            <Terminal class="size-4 text-accent" aria-hidden="true" />
-            <span>Worker Activity &amp; Logs</span>
-          </h2>
-          <span
-            class={cx(
-              PILL_BASE,
-              props.socketConnected
-                ? "bg-status-done-bg text-status-done-fg"
-                : "bg-status-muted-bg text-status-muted-fg"
-            )}
-            data-stream-state={props.socketConnected ? "live" : "offline"}
-          >
+      <div
+        class={cx(
+          "flex flex-wrap items-center gap-2",
+          embedded() ? "justify-end" : "justify-between"
+        )}
+      >
+        <Show when={!embedded()}>
+          <div class="flex flex-wrap items-center gap-2">
+            <h2
+              id={headingId}
+              class="m-0 flex items-center gap-2 text-sm font-semibold text-text-primary"
+            >
+              <Terminal class="size-4 text-accent" aria-hidden="true" />
+              <span>Worker Activity &amp; Logs</span>
+            </h2>
             <span
               class={cx(
-                "size-1.5 rounded-full",
-                props.socketConnected ? "bg-status-done-fg" : "bg-status-muted-fg"
+                PILL_BASE,
+                props.socketConnected
+                  ? "bg-status-done-bg text-status-done-fg"
+                  : "bg-status-muted-bg text-status-muted-fg"
               )}
-              aria-hidden="true"
-            />
-            {props.socketConnected ? "Live" : "Offline"}
-          </span>
-        </div>
+              data-stream-state={props.socketConnected ? "live" : "offline"}
+            >
+              <span
+                class={cx(
+                  "size-1.5 rounded-full",
+                  props.socketConnected ? "bg-status-done-fg" : "bg-status-muted-fg"
+                )}
+                aria-hidden="true"
+              />
+              {props.socketConnected ? "Live" : "Offline"}
+            </span>
+          </div>
+        </Show>
 
         <div class="flex flex-wrap items-center gap-2">
           <Show when={!following() && visibleEntries().length > 0}>
@@ -566,7 +583,13 @@ export function WorkerLogsPanel(props: WorkerLogsPanelProps) {
         </div>
       </div>
 
-      <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+      <div
+        class={
+          embedded()
+            ? "grid grid-cols-1 gap-2.5 sm:grid-cols-2"
+            : "grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4"
+        }
+      >
         <div class="flex min-w-0 flex-col gap-1">
           <Label id={workerLabelId} for={workerSelectId}>
             Worker
@@ -657,16 +680,17 @@ export function WorkerLogsPanel(props: WorkerLogsPanelProps) {
         onScroll={handleLogScroll}
         tabindex={0}
         aria-label="Worker logs and events output"
-        class="max-h-[420px] overflow-y-auto rounded-lg border border-border-subtle bg-canvas focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+        class={
+          embedded()
+            ? "min-h-[240px] flex-1 overflow-y-auto rounded-lg border border-border-subtle bg-canvas focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+            : "max-h-[420px] overflow-y-auto rounded-lg border border-border-subtle bg-canvas focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+        }
       >
         <Show
           when={visibleEntries().length > 0}
           fallback={
             <div class="flex min-h-28 items-center justify-center p-6 text-center text-xs text-text-muted">
-              <Show
-                when={!loading()}
-                fallback={<span>Loading worker activity and logs…</span>}
-              >
+              <Show when={!loading()} fallback={<span>Loading worker activity and logs…</span>}>
                 <span>
                   {hasActiveFilters()
                     ? "No worker logs or events match the active filters."
@@ -778,7 +802,9 @@ export function WorkerLogsPanel(props: WorkerLogsPanelProps) {
       <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
         <span class="tabular-nums">
           {visibleEntries().length} {visibleEntries().length === 1 ? "entry" : "entries"} shown
-          <Show when={normalizedSearch().length > 0 && visibleEntries().length !== entries().length}>
+          <Show
+            when={normalizedSearch().length > 0 && visibleEntries().length !== entries().length}
+          >
             <span> ({entries().length} loaded)</span>
           </Show>
         </span>

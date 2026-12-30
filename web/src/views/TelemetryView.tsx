@@ -4,6 +4,7 @@ import {
   type ProjectTelemetry,
   pauseProjectWorkers,
   resumeProjectWorkers,
+  type WorkerClientRecord,
   type WorkerClientRole,
   type WorkerClientStatus,
   type WorkerClientsResponse,
@@ -21,6 +22,7 @@ import {
 } from "../components/StatusBadge";
 import { Button } from "../components/ui/Button";
 import { cx } from "../components/ui/classes";
+import { Dialog } from "../components/ui/Dialog";
 import {
   Activity,
   AlertTriangle,
@@ -32,6 +34,7 @@ import {
   RefreshCw,
   Terminal,
 } from "../components/ui/icons";
+import { type TabNavItem, Tabs, TabsNavList, TabsPanel } from "../components/ui/Tabs";
 import { WorkerLogsPanel } from "../components/WorkerLogsPanel";
 import {
   formatModelEffortLabel,
@@ -89,6 +92,352 @@ const WORKER_ROLE_PILL_CLASSES: Record<WorkerClientRole, string> = {
   pm: ROLE_PILL_CLASSES.triage_agent,
 };
 
+type WorkerStatusFilter = "online" | "offline" | "all";
+
+function workerFilterCaption(filter: WorkerStatusFilter, count: number): string {
+  if (filter === "online") {
+    return `Online worker clients (${count})`;
+  }
+  if (filter === "offline") {
+    return `Offline worker clients (${count})`;
+  }
+  return `All worker clients (${count})`;
+}
+
+function WorkerConnectGuidance(props: {
+  connectCommand: string;
+  reviewerConnectCommand: string;
+  pmConnectCommand: string;
+}) {
+  return (
+    <div class="flex flex-col gap-2 rounded-lg border border-dashed border-border-strong bg-canvas p-4">
+      <p class="m-0 text-sm font-semibold text-text-primary">
+        No worker clients are registered for this project yet.
+      </p>
+      <p class="m-0 text-xs text-text-muted">
+        Connect a local or remote builder daemon to execute ready tickets:
+      </p>
+      <pre class="m-0 overflow-x-auto rounded-md border border-border-subtle bg-surface p-2.5 font-mono text-xs text-text-primary">
+        <code>{props.connectCommand}</code>
+      </pre>
+      <p class="mt-1 mb-0 text-xs text-text-muted">
+        Connect a reviewer daemon to evaluate submitted work items:
+      </p>
+      <pre class="m-0 overflow-x-auto rounded-md border border-border-subtle bg-surface p-2.5 font-mono text-xs text-text-primary">
+        <code>{props.reviewerConnectCommand}</code>
+      </pre>
+      <p class="mt-1 mb-0 text-xs text-text-muted">
+        Connect a PM backlog daemon to specify and triage backlog items:
+      </p>
+      <pre class="m-0 overflow-x-auto rounded-md border border-border-subtle bg-surface p-2.5 font-mono text-xs text-text-primary">
+        <code>{props.pmConnectCommand}</code>
+      </pre>
+    </div>
+  );
+}
+
+function OnlineWorkersEmpty(props: { offlineCount: number; onViewOffline: () => void }) {
+  return (
+    <div class="flex flex-col items-start gap-2 rounded-lg border border-dashed border-border-strong bg-canvas p-4">
+      <p class="m-0 text-sm font-semibold text-text-primary">
+        No active workers are currently connected.
+      </p>
+      <Button size="sm" data-action="view-offline-workers" onClick={props.onViewOffline}>
+        View offline workers ({props.offlineCount})
+      </Button>
+    </div>
+  );
+}
+
+function OfflineWorkersEmpty() {
+  return (
+    <p class="m-0 rounded-lg border border-dashed border-border-strong bg-canvas p-4 text-sm text-text-secondary">
+      No offline workers recorded.
+    </p>
+  );
+}
+
+function WorkerRosterTable(props: {
+  headingId: string;
+  caption: string;
+  workers: readonly WorkerClientRecord[];
+  selectedClientId: string | null;
+  logsDrawerOpen: boolean;
+  onInspectLogs: (clientId: string) => void;
+  onSelectWorkItem: (workItemId: string) => void;
+}) {
+  return (
+    <section
+      tabindex={0}
+      aria-labelledby={props.headingId}
+      class="responsive-table-wrap overflow-x-auto rounded-lg border border-border-subtle"
+    >
+      <table data-responsive-table="true" class="w-full border-collapse text-left text-sm">
+        <caption class="sr-only">{props.caption}</caption>
+        <thead>
+          <tr class="border-b border-border-subtle bg-surface-muted/60 text-xs font-semibold text-text-secondary">
+            <th scope="col" class="px-3.5 py-2.5">
+              Worker
+            </th>
+            <th scope="col" class="px-3.5 py-2.5">
+              Status
+            </th>
+            <th scope="col" class="px-3.5 py-2.5">
+              Actor
+            </th>
+            <th scope="col" class="px-3.5 py-2.5">
+              Role / Runtime / Lane
+            </th>
+            <th scope="col" class="px-3.5 py-2.5">
+              Concurrency / Active Jobs
+            </th>
+            <th scope="col" class="px-3.5 py-2.5">
+              Completed / Failed
+            </th>
+            <th scope="col" class="px-3.5 py-2.5">
+              Last Heartbeat
+            </th>
+            <th scope="col" class="px-3.5 py-2.5">
+              Latest Event
+            </th>
+            <th scope="col" class="px-3.5 py-2.5">
+              Logs
+            </th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-border-subtle">
+          <For each={props.workers}>
+            {(worker) => {
+              const logsPressed = () =>
+                props.logsDrawerOpen && props.selectedClientId === worker.clientId;
+              return (
+                <tr class="transition-colors hover:bg-surface-muted/40">
+                  <th scope="row" class="px-3.5 py-2.5 font-normal">
+                    <div class="flex flex-col gap-0.5">
+                      <span class="font-medium text-text-primary">{worker.clientName}</span>
+                      <span class="font-mono text-xs text-text-muted">
+                        {worker.hostname}
+                        {worker.version ? ` · v${worker.version}` : ""}
+                      </span>
+                    </div>
+                  </th>
+                  <td data-label="Status" class="px-3.5 py-2.5 whitespace-nowrap">
+                    <span
+                      class={cx(PILL_BASE, WORKER_STATUS_PILL_CLASSES[worker.status])}
+                      data-worker-status={worker.status}
+                    >
+                      {WORKER_STATUS_LABELS[worker.status]}
+                    </span>
+                  </td>
+                  <td data-label="Actor" class="px-3.5 py-2.5">
+                    <div class="flex flex-col gap-0.5">
+                      <span class="text-sm text-text-primary">{worker.actorDisplayName}</span>
+                      <span class="font-mono text-xs text-text-muted">{worker.actorId}</span>
+                    </div>
+                  </td>
+                  <td data-label="Role / Runtime / Lane" data-stack="true" class="px-3.5 py-2.5">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span
+                        class={cx(PILL_BASE, WORKER_ROLE_PILL_CLASSES[worker.role], "font-mono")}
+                        data-worker-role={worker.role}
+                      >
+                        {worker.role}
+                      </span>
+                      <Show when={worker.role === "reviewer"}>
+                        <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                          {worker.reviewFocus ?? "code"}
+                        </span>
+                      </Show>
+                      <Show when={worker.isAdvisory}>
+                        <span class={cx(PILL_BASE, "bg-status-active-bg text-status-active-fg")}>
+                          advisory
+                        </span>
+                      </Show>
+                      <span class={cx(PILL_NEUTRAL, "font-mono")}>{worker.runtime}</span>
+                      <Show when={worker.model}>
+                        {(model) => (
+                          <span class={cx(PILL_NEUTRAL, "font-mono")} data-worker-model={model()}>
+                            {model()}
+                          </span>
+                        )}
+                      </Show>
+                      <Show when={worker.effort}>
+                        {(effort) => (
+                          <span class={cx(PILL_NEUTRAL, "font-mono")} data-worker-effort={effort()}>
+                            {effort()}
+                          </span>
+                        )}
+                      </Show>
+                      <span class={PILL_LANE}>{worker.lane ?? "all lanes"}</span>
+                    </div>
+                  </td>
+                  <td
+                    data-label="Concurrency / Active Jobs"
+                    data-stack="true"
+                    class="px-3.5 py-2.5"
+                  >
+                    <div class="flex flex-col gap-1.5">
+                      <span class="font-mono text-xs tabular-nums text-text-primary">
+                        {worker.activeJobs.length} / {worker.maxConcurrency}
+                      </span>
+                      <Show
+                        when={worker.activeJobs.length > 0}
+                        fallback={<span class="text-xs text-text-muted">No active jobs</span>}
+                      >
+                        <div class="flex flex-wrap gap-1">
+                          <For each={worker.activeJobs}>
+                            {(job) => {
+                              const jobLabel = job.focus
+                                ? `${job.itemKey} (${job.focus})`
+                                : job.itemKey;
+                              return (
+                                <button
+                                  type="button"
+                                  class="cursor-pointer rounded border border-accent/40 bg-accent-soft px-2 py-0.5 font-mono text-xs font-medium text-accent transition-colors hover:border-accent forced-colors:border-[Highlight]"
+                                  aria-label={`${jobLabel} — inspect work item`}
+                                  onClick={() => props.onSelectWorkItem(job.workItemId)}
+                                >
+                                  {jobLabel}
+                                </button>
+                              );
+                            }}
+                          </For>
+                        </div>
+                      </Show>
+                    </div>
+                  </td>
+                  <td
+                    data-label="Completed / Failed"
+                    class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-primary"
+                  >
+                    {worker.completedCount} / {worker.failedCount}
+                  </td>
+                  <td
+                    data-label="Last Heartbeat"
+                    class="px-3.5 py-2.5 text-xs tabular-nums text-text-secondary whitespace-nowrap"
+                  >
+                    <time datetime={worker.lastHeartbeatAt} title={worker.lastHeartbeatAt}>
+                      {formatTimestamp(worker.lastHeartbeatAt)}
+                    </time>
+                  </td>
+                  <td data-label="Latest Event" class="max-w-56 px-3.5 py-2.5 text-xs">
+                    <Show
+                      when={worker.lastEvent}
+                      fallback={<span class="text-text-muted">No events yet</span>}
+                    >
+                      {(lastEvent) => (
+                        <div class="flex flex-col gap-0.5">
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <span class="font-mono font-medium text-text-primary">
+                              {lastEvent()}
+                            </span>
+                            <span
+                              class={cx(
+                                PILL_BASE,
+                                "px-1.5 py-0 font-mono text-[10px] uppercase",
+                                WORKER_EVENT_LEVEL_CLASSES[worker.lastEventLevel ?? "info"]
+                              )}
+                            >
+                              {worker.lastEventLevel ?? "info"}
+                            </span>
+                          </div>
+                          <Show when={worker.lastEventMessage}>
+                            {(msg) => (
+                              <span class="truncate text-text-secondary" title={msg()}>
+                                {msg()}
+                              </span>
+                            )}
+                          </Show>
+                          <Show when={worker.lastEventAt}>
+                            {(eventAt) => (
+                              <time
+                                datetime={eventAt()}
+                                title={eventAt()}
+                                class="tabular-nums text-[11px] text-text-muted"
+                              >
+                                {formatTimestamp(eventAt())}
+                              </time>
+                            )}
+                          </Show>
+                        </div>
+                      )}
+                    </Show>
+                  </td>
+                  <td data-label="Logs" class="px-3.5 py-2.5 whitespace-nowrap">
+                    <Button
+                      size="sm"
+                      variant={logsPressed() ? "primary" : "default"}
+                      aria-label={`Inspect logs for ${worker.clientName}`}
+                      aria-pressed={logsPressed() ? "true" : "false"}
+                      onClick={() => props.onInspectLogs(worker.clientId)}
+                    >
+                      <Terminal class="size-3.5 shrink-0" aria-hidden="true" />
+                      <span>Logs</span>
+                    </Button>
+                  </td>
+                </tr>
+              );
+            }}
+          </For>
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+function WorkerFilterPanel(props: {
+  headingId: string;
+  filter: WorkerStatusFilter;
+  totalCount: number;
+  rows: readonly WorkerClientRecord[];
+  offlineCount: number;
+  connectCommand: string;
+  reviewerConnectCommand: string;
+  pmConnectCommand: string;
+  selectedClientId: string | null;
+  logsDrawerOpen: boolean;
+  onViewOffline: () => void;
+  onInspectLogs: (clientId: string) => void;
+  onSelectWorkItem: (workItemId: string) => void;
+}) {
+  return (
+    <Show
+      when={props.totalCount > 0}
+      fallback={
+        <WorkerConnectGuidance
+          connectCommand={props.connectCommand}
+          reviewerConnectCommand={props.reviewerConnectCommand}
+          pmConnectCommand={props.pmConnectCommand}
+        />
+      }
+    >
+      <Show
+        when={props.rows.length > 0}
+        fallback={
+          props.filter === "online" ? (
+            <OnlineWorkersEmpty
+              offlineCount={props.offlineCount}
+              onViewOffline={props.onViewOffline}
+            />
+          ) : props.filter === "offline" ? (
+            <OfflineWorkersEmpty />
+          ) : null
+        }
+      >
+        <WorkerRosterTable
+          headingId={props.headingId}
+          caption={workerFilterCaption(props.filter, props.rows.length)}
+          workers={props.rows}
+          selectedClientId={props.selectedClientId}
+          logsDrawerOpen={props.logsDrawerOpen}
+          onInspectLogs={props.onInspectLogs}
+          onSelectWorkItem={props.onSelectWorkItem}
+        />
+      </Show>
+    </Show>
+  );
+}
+
 export function TelemetryView(props: TelemetryViewProps) {
   const headingId = createUniqueId();
   const workersHeadingId = createUniqueId();
@@ -97,10 +446,11 @@ export function TelemetryView(props: TelemetryViewProps) {
   const budgetCaptionId = createUniqueId();
 
   const [selectedClientId, setSelectedClientId] = createSignal<string | null>(null);
+  const [workerStatusFilter, setWorkerStatusFilter] = createSignal<WorkerStatusFilter>("online");
+  const [logsDrawerOpen, setLogsDrawerOpen] = createSignal(false);
   const [dispatchBusy, setDispatchBusy] = createSignal(false);
   const [dispatchError, setDispatchError] = createSignal<string | null>(null);
   const [pauseReason, setPauseReason] = createSignal("");
-  let logsPanelRef: HTMLDivElement | undefined;
 
   const canWriteProjects = () => props.canWriteProjects === true;
   const dispatchPaused = () => props.workerClients?.dispatchPaused === true;
@@ -112,6 +462,8 @@ export function TelemetryView(props: TelemetryViewProps) {
     () => props.projectId ?? null,
     () => {
       setSelectedClientId(null);
+      setLogsDrawerOpen(false);
+      setWorkerStatusFilter("online");
       setDispatchError(null);
       setPauseReason("");
     }
@@ -157,13 +509,19 @@ export function TelemetryView(props: TelemetryViewProps) {
     }
   };
 
-  const handleToggleWorkerLogs = (clientId: string) => {
-    if (selectedClientId() === clientId) {
-      setSelectedClientId(null);
-      return;
-    }
+  const openWorkerLogs = (clientId: string) => {
     setSelectedClientId(clientId);
-    logsPanelRef?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+    setLogsDrawerOpen(true);
+  };
+
+  const openAllWorkerLogs = () => {
+    setSelectedClientId(null);
+    setLogsDrawerOpen(true);
+  };
+
+  const closeLogsDrawer = () => {
+    setLogsDrawerOpen(false);
+    setSelectedClientId(null);
   };
 
   const stats = createMemo(() => {
@@ -217,6 +575,37 @@ export function TelemetryView(props: TelemetryViewProps) {
       pmConnectCommand: `npm run pm -- --url <origin> --project ${resolvedProjectKey} --token <TRIAGE_TOKEN>`,
     };
   });
+
+  const onlineWorkers = createMemo(() => stats().workers.filter((worker) => worker.connected));
+  const offlineWorkers = createMemo(() => stats().workers.filter((worker) => !worker.connected));
+  const selectedWorker = createMemo(() => {
+    const clientId = selectedClientId();
+    if (clientId === null) {
+      return null;
+    }
+    return stats().workers.find((worker) => worker.clientId === clientId) ?? null;
+  });
+
+  const workerFilterTabs: readonly TabNavItem<WorkerStatusFilter>[] = [
+    {
+      value: "online",
+      label: "Online",
+      badgeText: () => String(onlineWorkers().length),
+      badgeTone: () => (onlineWorkers().length > 0 ? "done" : "neutral"),
+    },
+    {
+      value: "offline",
+      label: "Offline",
+      badgeText: () => String(offlineWorkers().length),
+      badgeTone: "neutral",
+    },
+    {
+      value: "all",
+      label: "All",
+      badgeText: () => String(stats().workers.length),
+      badgeTone: "neutral",
+    },
+  ];
 
   return (
     <section aria-labelledby={headingId} class="flex flex-col gap-5">
@@ -473,285 +862,164 @@ export function TelemetryView(props: TelemetryViewProps) {
                 {stats().reviewerCount} reviewer · {stats().pmCount} pm
               </p>
             </div>
+            <Show when={Boolean(props.projectId)}>
+              <Button size="sm" data-action="open-all-worker-logs" onClick={openAllWorkerLogs}>
+                <Terminal class="size-3.5 shrink-0" aria-hidden="true" />
+                <span>All Logs</span>
+              </Button>
+            </Show>
           </div>
 
-          <Show
-            when={stats().workers.length > 0}
-            fallback={
-              <div class="flex flex-col gap-2 rounded-lg border border-dashed border-border-strong bg-canvas p-4">
-                <p class="m-0 text-sm font-semibold text-text-primary">
-                  No worker clients are registered for this project yet.
-                </p>
-                <p class="m-0 text-xs text-text-muted">
-                  Connect a local or remote builder daemon to execute ready tickets:
-                </p>
-                <pre class="m-0 overflow-x-auto rounded-md border border-border-subtle bg-surface p-2.5 font-mono text-xs text-text-primary">
-                  <code>{stats().connectCommand}</code>
-                </pre>
-                <p class="mt-1 mb-0 text-xs text-text-muted">
-                  Connect a reviewer daemon to evaluate submitted work items:
-                </p>
-                <pre class="m-0 overflow-x-auto rounded-md border border-border-subtle bg-surface p-2.5 font-mono text-xs text-text-primary">
-                  <code>{stats().reviewerConnectCommand}</code>
-                </pre>
-                <p class="mt-1 mb-0 text-xs text-text-muted">
-                  Connect a PM backlog daemon to specify and triage backlog items:
-                </p>
-                <pre class="m-0 overflow-x-auto rounded-md border border-border-subtle bg-surface p-2.5 font-mono text-xs text-text-primary">
-                  <code>{stats().pmConnectCommand}</code>
-                </pre>
-              </div>
-            }
+          <Tabs
+            value={workerStatusFilter()}
+            onValueChange={setWorkerStatusFilter}
+            class="flex flex-col gap-3"
           >
-            <section
-              tabindex={0}
-              aria-labelledby={workersHeadingId}
-              class="responsive-table-wrap overflow-x-auto rounded-lg border border-border-subtle"
-            >
-              <table data-responsive-table="true" class="w-full border-collapse text-left text-sm">
-                <caption class="sr-only">
-                  Connected Worker Clients ({stats().workers.length})
-                </caption>
-                <thead>
-                  <tr class="border-b border-border-subtle bg-surface-muted/60 text-xs font-semibold text-text-secondary">
-                    <th scope="col" class="px-3.5 py-2.5">
-                      Worker
-                    </th>
-                    <th scope="col" class="px-3.5 py-2.5">
-                      Status
-                    </th>
-                    <th scope="col" class="px-3.5 py-2.5">
-                      Actor
-                    </th>
-                    <th scope="col" class="px-3.5 py-2.5">
-                      Role / Runtime / Lane
-                    </th>
-                    <th scope="col" class="px-3.5 py-2.5">
-                      Concurrency / Active Jobs
-                    </th>
-                    <th scope="col" class="px-3.5 py-2.5">
-                      Completed / Failed
-                    </th>
-                    <th scope="col" class="px-3.5 py-2.5">
-                      Last Heartbeat
-                    </th>
-                    <th scope="col" class="px-3.5 py-2.5">
-                      Latest Event
-                    </th>
-                    <th scope="col" class="px-3.5 py-2.5">
-                      Logs
-                    </th>
-                  </tr>
-                </thead>
-                <tbody class="divide-y divide-border-subtle">
-                  <For each={stats().workers}>
-                    {(worker) => (
-                      <tr class="transition-colors hover:bg-surface-muted/40">
-                        <th scope="row" class="px-3.5 py-2.5 font-normal">
-                          <div class="flex flex-col gap-0.5">
-                            <span class="font-medium text-text-primary">{worker.clientName}</span>
-                            <span class="font-mono text-xs text-text-muted">
-                              {worker.hostname}
-                              {worker.version ? ` · v${worker.version}` : ""}
-                            </span>
-                          </div>
-                        </th>
-                        <td data-label="Status" class="px-3.5 py-2.5 whitespace-nowrap">
-                          <span
-                            class={cx(PILL_BASE, WORKER_STATUS_PILL_CLASSES[worker.status])}
-                            data-worker-status={worker.status}
-                          >
-                            {WORKER_STATUS_LABELS[worker.status]}
-                          </span>
-                        </td>
-                        <td data-label="Actor" class="px-3.5 py-2.5">
-                          <div class="flex flex-col gap-0.5">
-                            <span class="text-sm text-text-primary">{worker.actorDisplayName}</span>
-                            <span class="font-mono text-xs text-text-muted">{worker.actorId}</span>
-                          </div>
-                        </td>
-                        <td
-                          data-label="Role / Runtime / Lane"
-                          data-stack="true"
-                          class="px-3.5 py-2.5"
-                        >
-                          <div class="flex flex-wrap items-center gap-1.5">
-                            <span
-                              class={cx(
-                                PILL_BASE,
-                                WORKER_ROLE_PILL_CLASSES[worker.role],
-                                "font-mono"
-                              )}
-                              data-worker-role={worker.role}
-                            >
-                              {worker.role}
-                            </span>
-                            <Show when={worker.role === "reviewer"}>
-                              <span class={cx(PILL_NEUTRAL, "font-mono")}>
-                                {worker.reviewFocus ?? "code"}
-                              </span>
-                            </Show>
-                            <Show when={worker.isAdvisory}>
-                              <span
-                                class={cx(PILL_BASE, "bg-status-active-bg text-status-active-fg")}
-                              >
-                                advisory
-                              </span>
-                            </Show>
-                            <span class={cx(PILL_NEUTRAL, "font-mono")}>{worker.runtime}</span>
-                            <Show when={worker.model}>
-                              {(model) => (
-                                <span
-                                  class={cx(PILL_NEUTRAL, "font-mono")}
-                                  data-worker-model={model()}
-                                >
-                                  {model()}
-                                </span>
-                              )}
-                            </Show>
-                            <Show when={worker.effort}>
-                              {(effort) => (
-                                <span
-                                  class={cx(PILL_NEUTRAL, "font-mono")}
-                                  data-worker-effort={effort()}
-                                >
-                                  {effort()}
-                                </span>
-                              )}
-                            </Show>
-                            <span class={PILL_LANE}>{worker.lane ?? "all lanes"}</span>
-                          </div>
-                        </td>
-                        <td
-                          data-label="Concurrency / Active Jobs"
-                          data-stack="true"
-                          class="px-3.5 py-2.5"
-                        >
-                          <div class="flex flex-col gap-1.5">
-                            <span class="font-mono text-xs tabular-nums text-text-primary">
-                              {worker.activeJobs.length} / {worker.maxConcurrency}
-                            </span>
-                            <Show
-                              when={worker.activeJobs.length > 0}
-                              fallback={<span class="text-xs text-text-muted">No active jobs</span>}
-                            >
-                              <div class="flex flex-wrap gap-1">
-                                <For each={worker.activeJobs}>
-                                  {(job) => {
-                                    const jobLabel = job.focus
-                                      ? `${job.itemKey} (${job.focus})`
-                                      : job.itemKey;
-                                    return (
-                                      <button
-                                        type="button"
-                                        class="cursor-pointer rounded border border-accent/40 bg-accent-soft px-2 py-0.5 font-mono text-xs font-medium text-accent transition-colors hover:border-accent forced-colors:border-[Highlight]"
-                                        aria-label={`${jobLabel} — inspect work item`}
-                                        onClick={() => props.onSelectWorkItem(job.workItemId)}
-                                      >
-                                        {jobLabel}
-                                      </button>
-                                    );
-                                  }}
-                                </For>
-                              </div>
-                            </Show>
-                          </div>
-                        </td>
-                        <td
-                          data-label="Completed / Failed"
-                          class="px-3.5 py-2.5 font-mono text-xs tabular-nums text-text-primary"
-                        >
-                          {worker.completedCount} / {worker.failedCount}
-                        </td>
-                        <td
-                          data-label="Last Heartbeat"
-                          class="px-3.5 py-2.5 text-xs tabular-nums text-text-secondary whitespace-nowrap"
-                        >
-                          <time datetime={worker.lastHeartbeatAt} title={worker.lastHeartbeatAt}>
-                            {formatTimestamp(worker.lastHeartbeatAt)}
-                          </time>
-                        </td>
-                        <td data-label="Latest Event" class="max-w-56 px-3.5 py-2.5 text-xs">
-                          <Show
-                            when={worker.lastEvent}
-                            fallback={<span class="text-text-muted">No events yet</span>}
-                          >
-                            {(lastEvent) => (
-                              <div class="flex flex-col gap-0.5">
-                                <div class="flex flex-wrap items-center gap-1.5">
-                                  <span class="font-mono font-medium text-text-primary">
-                                    {lastEvent()}
-                                  </span>
-                                  <span
-                                    class={cx(
-                                      PILL_BASE,
-                                      "px-1.5 py-0 font-mono text-[10px] uppercase",
-                                      WORKER_EVENT_LEVEL_CLASSES[worker.lastEventLevel ?? "info"]
-                                    )}
-                                  >
-                                    {worker.lastEventLevel ?? "info"}
-                                  </span>
-                                </div>
-                                <Show when={worker.lastEventMessage}>
-                                  {(msg) => (
-                                    <span class="truncate text-text-secondary" title={msg()}>
-                                      {msg()}
-                                    </span>
-                                  )}
-                                </Show>
-                                <Show when={worker.lastEventAt}>
-                                  {(eventAt) => (
-                                    <time
-                                      datetime={eventAt()}
-                                      title={eventAt()}
-                                      class="tabular-nums text-[11px] text-text-muted"
-                                    >
-                                      {formatTimestamp(eventAt())}
-                                    </time>
-                                  )}
-                                </Show>
-                              </div>
-                            )}
-                          </Show>
-                        </td>
-                        <td data-label="Logs" class="px-3.5 py-2.5 whitespace-nowrap">
-                          <Button
-                            size="sm"
-                            variant={selectedClientId() === worker.clientId ? "primary" : "default"}
-                            aria-label={`Inspect logs for ${worker.clientName}`}
-                            aria-pressed={selectedClientId() === worker.clientId ? "true" : "false"}
-                            onClick={() => handleToggleWorkerLogs(worker.clientId)}
-                          >
-                            <Terminal class="size-3.5 shrink-0" aria-hidden="true" />
-                            <span>Logs</span>
-                          </Button>
-                        </td>
-                      </tr>
-                    )}
-                  </For>
-                </tbody>
-              </table>
-            </section>
-          </Show>
+            <TabsNavList ariaLabel="Filter worker clients by status" items={workerFilterTabs} />
+            <TabsPanel value="online">
+              <Show when={workerStatusFilter() === "online"}>
+                <WorkerFilterPanel
+                  headingId={workersHeadingId}
+                  filter="online"
+                  totalCount={stats().workers.length}
+                  rows={onlineWorkers()}
+                  offlineCount={offlineWorkers().length}
+                  connectCommand={stats().connectCommand}
+                  reviewerConnectCommand={stats().reviewerConnectCommand}
+                  pmConnectCommand={stats().pmConnectCommand}
+                  selectedClientId={selectedClientId()}
+                  logsDrawerOpen={logsDrawerOpen()}
+                  onViewOffline={() => setWorkerStatusFilter("offline")}
+                  onInspectLogs={openWorkerLogs}
+                  onSelectWorkItem={props.onSelectWorkItem}
+                />
+              </Show>
+            </TabsPanel>
+            <TabsPanel value="offline">
+              <Show when={workerStatusFilter() === "offline"}>
+                <WorkerFilterPanel
+                  headingId={workersHeadingId}
+                  filter="offline"
+                  totalCount={stats().workers.length}
+                  rows={offlineWorkers()}
+                  offlineCount={offlineWorkers().length}
+                  connectCommand={stats().connectCommand}
+                  reviewerConnectCommand={stats().reviewerConnectCommand}
+                  pmConnectCommand={stats().pmConnectCommand}
+                  selectedClientId={selectedClientId()}
+                  logsDrawerOpen={logsDrawerOpen()}
+                  onViewOffline={() => setWorkerStatusFilter("offline")}
+                  onInspectLogs={openWorkerLogs}
+                  onSelectWorkItem={props.onSelectWorkItem}
+                />
+              </Show>
+            </TabsPanel>
+            <TabsPanel value="all">
+              <Show when={workerStatusFilter() === "all"}>
+                <WorkerFilterPanel
+                  headingId={workersHeadingId}
+                  filter="all"
+                  totalCount={stats().workers.length}
+                  rows={stats().workers}
+                  offlineCount={offlineWorkers().length}
+                  connectCommand={stats().connectCommand}
+                  reviewerConnectCommand={stats().reviewerConnectCommand}
+                  pmConnectCommand={stats().pmConnectCommand}
+                  selectedClientId={selectedClientId()}
+                  logsDrawerOpen={logsDrawerOpen()}
+                  onViewOffline={() => setWorkerStatusFilter("offline")}
+                  onInspectLogs={openWorkerLogs}
+                  onSelectWorkItem={props.onSelectWorkItem}
+                />
+              </Show>
+            </TabsPanel>
+          </Tabs>
         </div>
 
         <Show when={props.projectId}>
           {(projectId) => (
-            <div
-              ref={(el) => {
-                logsPanelRef = el;
+            <Dialog
+              variant="drawer"
+              open={logsDrawerOpen()}
+              onOpenChange={(nextOpen) => {
+                if (!nextOpen) {
+                  closeLogsDrawer();
+                }
               }}
+              title={
+                selectedWorker()
+                  ? `Worker Logs — ${selectedWorker()?.clientName}`
+                  : selectedClientId()
+                    ? `Worker Logs — ${selectedClientId()}`
+                    : "Worker Activity & Logs"
+              }
+              description={
+                selectedWorker()
+                  ? `${selectedWorker()?.hostname}${selectedWorker()?.version ? ` · v${selectedWorker()?.version}` : ""} · ${selectedWorker()?.actorDisplayName}`
+                  : "Live activity and recent logs across all project workers."
+              }
+              headerMeta={
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span
+                    class={cx(
+                      PILL_BASE,
+                      props.socketConnected
+                        ? "bg-status-done-bg text-status-done-fg"
+                        : "bg-status-muted-bg text-status-muted-fg"
+                    )}
+                    data-stream-state={props.socketConnected ? "live" : "offline"}
+                  >
+                    <span
+                      class={cx(
+                        "size-1.5 rounded-full",
+                        props.socketConnected ? "bg-status-done-fg" : "bg-status-muted-fg"
+                      )}
+                      aria-hidden="true"
+                    />
+                    {props.socketConnected ? "Live" : "Offline"}
+                  </span>
+                  <Show when={selectedWorker()}>
+                    {(selected) => (
+                      <>
+                        <span
+                          class={cx(PILL_BASE, WORKER_STATUS_PILL_CLASSES[selected().status])}
+                          data-worker-status={selected().status}
+                        >
+                          {WORKER_STATUS_LABELS[selected().status]}
+                        </span>
+                        <span
+                          class={cx(
+                            PILL_BASE,
+                            WORKER_ROLE_PILL_CLASSES[selected().role],
+                            "font-mono"
+                          )}
+                          data-worker-role={selected().role}
+                        >
+                          {selected().role}
+                        </span>
+                        <span class={cx(PILL_NEUTRAL, "font-mono")}>{selected().runtime}</span>
+                      </>
+                    )}
+                  </Show>
+                </div>
+              }
             >
-              <WorkerLogsPanel
-                projectId={projectId()}
-                workers={stats().workers}
-                selectedClientId={selectedClientId()}
-                onSelectClientId={setSelectedClientId}
-                latestWorkerLogBatch={props.latestWorkerLogBatch}
-                socketConnected={props.socketConnected}
-                onSelectWorkItem={props.onSelectWorkItem}
-              />
-            </div>
+              <Show when={logsDrawerOpen()}>
+                <WorkerLogsPanel
+                  embedded
+                  projectId={projectId()}
+                  workers={stats().workers}
+                  selectedClientId={selectedClientId()}
+                  onSelectClientId={setSelectedClientId}
+                  latestWorkerLogBatch={props.latestWorkerLogBatch}
+                  socketConnected={props.socketConnected}
+                  onSelectWorkItem={(workItemId) => {
+                    closeLogsDrawer();
+                    props.onSelectWorkItem(workItemId);
+                  }}
+                />
+              </Show>
+            </Dialog>
           )}
         </Show>
 
