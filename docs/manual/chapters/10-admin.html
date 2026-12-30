@@ -1,0 +1,104 @@
+<section id="ch-admin" class="manual-chapter" data-toc-section data-keywords="admin role token management /admin /admin/tokens actors:read actors:write tokenprefix tokenrotatedat rotate revoke activate deactivate self lockout">
+  <header class="chapter-header">
+    <span class="chapter-badge">Chapter 10</span>
+    <h2>Global Admin &amp; Role Token Management</h2>
+  </header>
+  <p>
+    Clicking <code>Admin</code> in the <code>ProjectSidebar</code> footer (or visiting <code>/admin</code> or <code>/admin/tokens</code>) opens <code>AdminTokensView</code>. Operators with <code>actors:read</code> can inspect control-plane identities and pending device authorization request badges linking directly to <code>/device</code> (backed by <code>worker_device_enrollments</code> in migration <code>0006_worker_device_auth.sql</code>), while admins holding <code>actors:write</code> can provision, scope, rotate, revoke, and activate or deactivate SHA-256 Bearer credentials.
+  </p>
+
+  <div id="sec-admin-roles" data-toc-section data-keywords="control-plane roles human builder_agent reviewer_agent triage_agent system filter role status">
+    <h3>Control-Plane Roles Overview &amp; Filtering</h3>
+    <p>
+      Five <code>Control-Plane Roles</code> cards summarize actor counts, active accounts, issued tokens, and default scopes for <code>human</code>, <code>builder_agent</code>, <code>reviewer_agent</code>, <code>triage_agent</code>, and <code>system</code>. Clicking <code>Filter Role</code> scopes the <code>Role Actors &amp; Bearer Tokens</code> table below alongside status filters (<code>All Statuses</code>, <code>Active</code>, <code>Inactive</code>, <code>No Token</code>) and search.
+    </p>
+
+    <figure class="annotated-figure" data-figure="fig-10-1">
+      <div class="figure-toolbar">
+        <span class="figure-title">Figure 10.1 · Global Admin — Role Token Management (<code>/admin</code>)</span>
+        <div class="figure-actions">
+          <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+          <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+        </div>
+      </div>
+      <div class="figure-stage">
+        <img
+          class="annotated-img"
+          src="assets/admin-tokens-light.png"
+          data-light="assets/admin-tokens-light.png"
+          data-dark="assets/admin-tokens-dark.png"
+          alt="Admin Role Token Management page showing Admin header button, Back to Workspace link, Refresh and New Role Token buttons, and Control-Plane Roles overview cards"
+          loading="lazy"
+        />
+        <ol class="callout-pins" aria-label="Screenshot callout pins">
+          <li><button type="button" class="callout-pin" data-callout="1" style="left: 7.2%; top: 82.5%;" aria-label="Callout 1: Admin sidebar link">1</button></li>
+          <li><button type="button" class="callout-pin" data-callout="2" style="left: 93.4%; top: 14.0%;" aria-label="Callout 2: Refresh and New Role Token buttons">2</button></li>
+          <li><button type="button" class="callout-pin" data-callout="3" style="left: 55.0%; top: 26.2%;" aria-label="Callout 3: Pending Device Requests banner">3</button></li>
+          <li><button type="button" class="callout-pin" data-callout="4" style="left: 44.0%; top: 50.0%;" aria-label="Callout 4: Control-Plane Roles overview cards">4</button></li>
+        </ol>
+      </div>
+      <figcaption>
+        <ol class="callout-legend">
+          <li data-callout="1"><div><strong>Global <code>Admin</code> route (<code>/admin</code>).</strong> Accessible from the collapsible sidebar footer when <code>actors:read</code> is present, with a one-click <code>← Back to &lt;KEY&gt; Workspace</code> link.</div></li>
+          <li data-callout="2"><div><strong><code>Refresh</code> &amp; <code>+ New Role Token</code>.</strong> Reloads actors from <code>GET /api/v1/actors</code> or opens <code>Create Role Token</code> (<code>ActorTokenDialog</code>) pre-filled with role default scopes.</div></li>
+          <li data-callout="3"><div><strong><code>Pending Device Requests</code> banner.</strong> Alerts admins to pending RFC 8628 worker enrollments with user code, Ed25519 fingerprint prefix, and a <code>Review</code> link to <code>/device</code>.</div></li>
+          <li data-callout="4"><div><strong><code>Control-Plane Roles</code> cards.</strong> Displays live actor, active, and token counts plus default scopes (<code>ROLE_DEFAULT_SCOPES</code>), with <code>Filter Role</code> and <code>+ New &lt;Role&gt; Token</code> actions.</div></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
+
+  <div id="sec-admin-tokens" data-toc-section data-keywords="tokenrevealDialog tokenprefix tokenrotatedat rotate-token revoke-token cache-control no-store self-lockout">
+    <h3>One-Time Token Reveal, Rotation &amp; Self-Lockout Guards</h3>
+    <div class="card-grid">
+      <div class="info-card">
+        <h4>One-Time <code>TokenRevealDialog</code></h4>
+        <p>Creating (<code>POST /api/v1/actors</code>) or rotating (<code>POST /api/v1/actors/:actorId/rotate-token</code>) returns <code>Cache-Control: no-store</code> and shows the <code>apm_...</code> secret once alongside a ready-to-run daemon or <code>curl</code> snippet. Migration <code>0005_actor_token_metadata.sql</code> retains only the 8-character <code>tokenPrefix</code> and <code>tokenRotatedAt</code>.</p>
+      </div>
+      <div class="info-card">
+        <h4>Two-Step Rotate, Revoke &amp; Self-Guards</h4>
+        <p>Rotating or revoking requires two clicks (<code>Rotate Token</code> → <code>Confirm Rotate</code>, <code>Revoke Token</code> → <code>Confirm Revoke</code>). Admins cannot deactivate their own actor, remove their own <code>actors:write</code> scope, or revoke the active Bearer token they are currently authenticated with.</p>
+      </div>
+    </div>
+  </div>
+
+  <div id="sec-device-auth" data-toc-section data-keywords="device auth /device /setup/worker rfc 8628 ed25519 qr fingerprint approval">
+    <h3>Device Authorization Approval (<code>/device</code>)</h3>
+    <p>
+      Running <code>projectz-builder setup</code> or <code>projectz-reviewer setup</code> starts an RFC 8628-style device enrollment paired with an Ed25519 proof-of-possession keypair. Admins scan the terminal QR code or open <code>/device?code=XXXX-XXXX</code> (also accessible via <code>/setup/worker</code>) to verify the user code and key fingerprint before approving a scoped actor token.
+    </p>
+    <figure class="annotated-figure" data-figure="fig-10-2">
+      <div class="figure-toolbar">
+        <span class="figure-title">Figure 10.2 · Worker Device Authorization Approval (<code>/device</code>)</span>
+        <div class="figure-actions">
+          <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+          <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+        </div>
+      </div>
+      <div class="figure-stage">
+        <img
+          class="annotated-img"
+          src="assets/device-approval-light.png"
+          data-light="assets/device-approval-light.png"
+          data-dark="assets/device-approval-dark.png"
+          alt="Device Authorization Approval view showing verification code EQ8T-CLHE, Ed25519 SHA256 public key fingerprint, device metadata for macbook-studio-builder on grok runtime, and Approval Configuration form"
+          loading="lazy"
+        />
+        <ol class="callout-pins" aria-label="Screenshot callout pins">
+          <li><button type="button" class="callout-pin" data-callout="1" style="left: 42.0%; top: 34.5%;" aria-label="Callout 1: Verification Code">1</button></li>
+          <li><button type="button" class="callout-pin" data-callout="2" style="left: 69.0%; top: 33.5%;" aria-label="Callout 2: Ed25519 Public Key Fingerprint">2</button></li>
+          <li><button type="button" class="callout-pin" data-callout="3" style="left: 55.0%; top: 53.0%;" aria-label="Callout 3: Device metadata">3</button></li>
+          <li><button type="button" class="callout-pin" data-callout="4" style="left: 55.0%; top: 82.0%;" aria-label="Callout 4: Approval Configuration scopes">4</button></li>
+        </ol>
+      </div>
+      <figcaption>
+        <ol class="callout-legend">
+          <li data-callout="1"><div><strong>Verification Code.</strong> 8-character code formatted as <code>XXXX-XXXX</code> that must match the terminal output printed by <code>setup</code>.</div></li>
+          <li data-callout="2"><div><strong>Ed25519 Public Key Fingerprint.</strong> <code>SHA256:...</code> digest binding the issued Bearer token to the requesting machine's private key.</div></li>
+          <li data-callout="3"><div><strong>Device metadata.</strong> Displays device name, hostname, requested role (<code>builder</code> / <code>reviewer</code>), project, lane, runtime (<code>grok</code>, <code>agy</code>, <code>claude</code>, <code>codex</code>), version, and expiration countdown.</div></li>
+          <li data-callout="4"><div><strong>Approval Configuration.</strong> Lets the admin customize display name, actor ID, role, project, and permission scopes before approving or denying the request.</div></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
+</section>

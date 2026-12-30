@@ -49,7 +49,7 @@ Update every affected doc in one consistent sweep:
 - `CHANGELOG.md`: add the new `## vX.Y.Z (YYYY-MM-DD)` section covering commits/PRs since the previous tag, plus upgrade notes (for example new D1 migrations or `npm run prepare`).
 - `README.md`: architecture table, CLI flags, REST routes, MCP table (`test/guardrails.test.ts` enforces exact parity with `src/mcp/server.ts`), docs links, and repo tree.
 - `docs/getting-started.md`, `docs/glossary.md`, and `docs/onboarding-project.md`: new UI views, lifecycle states, CLI flows, endpoints, and error codes.
-- `docs/manual/index.html`, `docs/manual/manual.js`, and `docs/manual/seed-manual-demo.mjs`: counts, chapter text, SVG diagrams, MCP tool table, and `STATECHART_DATA`. Keep Figure 1.2 `.sc-node[data-state]` SVG nodes 1-to-1 with `STATECHART_DATA` keys in `docs/manual/manual.js`.
+- `docs/manual/chapters/*.html`, `docs/manual/template.html`, `docs/manual/manual.js`, and `docs/manual/seed-manual-demo.mjs`: counts, chapter text, SVG diagrams, MCP tool table, and `STATECHART_DATA`. Keep Figure 1.2 `.sc-node[data-state]` SVG nodes in `docs/manual/chapters/01-overview.html` 1-to-1 with `STATECHART_DATA` keys in `docs/manual/manual.js` and `ALL_WORK_ITEM_STATUSES` in `src/domain/state-machine.ts`.
 - `docs/slides/index.html`: counts (including exact `workerd`, `worker-client`, and `web` test totals), architecture diagram labels, and new feature bullets.
 - `.agents/skills/verify-projectz/SKILL.md` and `features/*.md`: UI labels, column counts, status counts, and MCP tool counts.
 - Optional UI screenshot refresh: capture updated Light/Dark PNGs under `docs/manual/assets/` and `docs/slides/assets/` when UI layout changed significantly; otherwise explicitly record that PNGs were not recaptured.
@@ -66,8 +66,8 @@ Update every affected doc in one consistent sweep:
    - `npm run dry-run` (pass `XDG_CONFIG_HOME=/tmp` if `~/.config/.wrangler` is not writable)
 2. Run doc integrity checks:
    - `npx vitest run test/guardrails.test.ts`
+   - `npm run build:docs && npm run check:docs` (builds `docs/dist/` and verifies all links, anchors, image assets, and 1-to-1 statechart parity across `01-overview.html`, `manual.js`, and `ALL_WORK_ITEM_STATUSES`)
    - `node --check docs/manual/manual.js && node --check docs/manual/seed-manual-demo.mjs` (`biome.json` intentionally ignores `docs/manual/`, so `biome lint` on those files exits `1` with 0 processed files)
-   - Verify `.sc-node[data-state]` SVG nodes in `docs/manual/index.html` match `STATECHART_DATA` keys in `docs/manual/manual.js`.
    - Grep `README.md`, `CHANGELOG.md`, `docs/`, and `.agents/skills/verify-projectz/` (excluding `assets/`) for stale counts from the prior release.
 3. Dry-run CLI packaging to a temp directory so the worktree stays clean:
 

@@ -2,7 +2,7 @@
 
 This guide walks human operators and coding agents through running Agent PM Control Plane locally, creating projects and agent tokens, connecting an MCP client to `/mcp`, and deploying to Cloudflare Workers.
 
-For shared vocabulary and state-machine rules, see the [Glossary of terms](glossary.md). To onboard another repository onto a live deployment, see [Onboarding a project](onboarding-project.md). For annotated Light/Dark UI walkthroughs, an interactive lifecycle statechart, and troubleshooting tables, open the [Visual user manual](manual/index.html) (also hosted at `/manual/` when running the Worker). For a compact overview deck, open the [Interactive slide deck](slides/index.html).
+For shared vocabulary and state-machine rules, see the [Glossary of terms](glossary.md). To onboard another repository onto a live deployment, see [Onboarding a project](onboarding-project.md). For annotated Light/Dark UI walkthroughs, an interactive lifecycle statechart, and troubleshooting tables, open the [Visual user manual](https://virasak.github.io/projectz/manual/) (also hosted at `/manual/` when running the Worker and built from `docs/manual/chapters/` via `npm run build:docs`). For a compact overview deck, open the [Interactive slide deck](https://virasak.github.io/projectz/slides/) (also hosted at `/slides/` on the Worker).
 
 ## Prerequisites
 

@@ -750,69 +750,58 @@
     return setOpen;
   }
 
-  function buildSearchIndex() {
-    var entries = [];
-    var tocChapters = document.querySelectorAll(".toc-chapter");
-
-    for (var i = 0; i < tocChapters.length; i += 1) {
-      var chapterEl = tocChapters[i];
-      var primaryLink = chapterEl.querySelector(".toc-link");
-      var subLinks = chapterEl.querySelectorAll(".toc-sublink");
-      var subEntries = [];
-
-      for (var s = 0; s < subLinks.length; s += 1) {
-        var subLink = subLinks[s];
-        var subTargetId = (subLink.getAttribute("href") || "").replace(/^#/, "");
-        var subTarget = subTargetId ? document.getElementById(subTargetId) : null;
-        var subText = [
-          subLink.textContent || "",
-          subTarget ? subTarget.getAttribute("data-keywords") || "" : "",
-          subTarget ? subTarget.textContent || "" : "",
-        ]
-          .join(" ")
-          .toLowerCase();
-        subEntries.push({
-          link: subLink,
-          item: subLink.parentElement,
-          target: subTarget,
-          text: subText,
-        });
-      }
-
-      var chTargetId = primaryLink
-        ? (primaryLink.getAttribute("href") || "").replace(/^#/, "")
-        : "";
-      var chTarget = chTargetId ? document.getElementById(chTargetId) : null;
-      var chText = [
-        primaryLink ? primaryLink.textContent || "" : "",
-        chTarget ? chTarget.getAttribute("data-keywords") || "" : "",
-        chTarget ? chTarget.textContent || "" : "",
-      ]
-        .join(" ")
-        .toLowerCase();
-
-      entries.push({
-        chapterEl: chapterEl,
-        primaryLink: primaryLink,
-        target: chTarget,
-        text: chText,
-        subEntries: subEntries,
-      });
-    }
-
-    return entries;
-  }
-
   function initSidebarSearchAndScrollSpy(closeDrawer) {
     var searchInput = document.getElementById("toc-search");
     var clearBtn = document.getElementById("toc-search-clear");
     var statusEl = document.getElementById("toc-search-status");
+    var resultsEl = document.getElementById("search-results");
     var shortcutHint = document.getElementById("search-shortcut-hint");
-    var index = buildSearchIndex();
+    var globalIndex = Array.isArray(window.__MANUAL_SEARCH_INDEX__)
+      ? window.__MANUAL_SEARCH_INDEX__
+      : [];
+    var defaultStatusText = statusEl ? statusEl.textContent : "12 chapters · 3 guides";
 
-    if (statusEl) {
-      statusEl.textContent = index.length + " chapters";
+    function buildGlobalFlatEntries() {
+      var list = [];
+      for (var i = 0; i < globalIndex.length; i += 1) {
+        var page = globalIndex[i];
+        var pageHaystack = [
+          page.title || "",
+          page.num || "",
+          page.keywords || "",
+          page.text || "",
+        ]
+          .join(" ")
+          .toLowerCase();
+        list.push({
+          title: (page.num ? page.num + " · " : "") + (page.title || page.id),
+          subtitle: page.kind === "guide" ? "Guide" : page.kind === "home" ? "Overview" : "Chapter",
+          href: page.href,
+          haystack: pageHaystack,
+        });
+
+        var secs = Array.isArray(page.sections) ? page.sections : [];
+        for (var s = 0; s < secs.length; s += 1) {
+          var sec = secs[s];
+          list.push({
+            title: sec.title || sec.id,
+            subtitle: (page.num ? page.num + " · " : "") + (page.title || page.id),
+            href: sec.href,
+            haystack: [
+              sec.title || "",
+              sec.keywords || "",
+              page.title || "",
+              page.num || "",
+            ]
+              .join(" ")
+              .toLowerCase(),
+          });
+        }
+      }
+      return list;
     }
+
+    var flatGlobalEntries = buildGlobalFlatEntries();
 
     function applyFilter() {
       if (!searchInput) {
@@ -824,22 +813,17 @@
       }
 
       if (!rawQuery) {
-        for (var i = 0; i < index.length; i += 1) {
-          index[i].chapterEl.classList.remove("toc-hidden");
-          for (var j = 0; j < index[i].subEntries.length; j += 1) {
-            index[i].subEntries[j].item.classList.remove("toc-hidden");
-          }
+        if (resultsEl) {
+          resultsEl.hidden = true;
+          resultsEl.textContent = "";
         }
         if (statusEl) {
-          statusEl.textContent = index.length + " chapters";
+          statusEl.textContent = defaultStatusText;
         }
         return null;
       }
 
       var terms = rawQuery.split(/\s+/).filter(Boolean);
-      var matchCount = 0;
-      var firstMatchLink = null;
-
       function matchesAll(haystack) {
         for (var t = 0; t < terms.length; t += 1) {
           if (haystack.indexOf(terms[t]) === -1) {
@@ -849,56 +833,62 @@
         return true;
       }
 
-      for (var c = 0; c < index.length; c += 1) {
-        var entry = index[c];
-        var chapterOwnMatch = matchesAll(entry.text);
-        var matchedSubCount = 0;
+      var matches = [];
+      for (var i = 0; i < flatGlobalEntries.length; i += 1) {
+        if (matchesAll(flatGlobalEntries[i].haystack)) {
+          matches.push(flatGlobalEntries[i]);
+        }
+      }
 
-        for (var s = 0; s < entry.subEntries.length; s += 1) {
-          var sub = entry.subEntries[s];
-          var subMatch = matchesAll(sub.text);
-          if (subMatch) {
-            sub.item.classList.remove("toc-hidden");
-            matchedSubCount += 1;
-            matchCount += 1;
-            if (!firstMatchLink) {
-              firstMatchLink = sub.link;
+      if (resultsEl) {
+        resultsEl.textContent = "";
+        var maxShown = Math.min(matches.length, 20);
+        for (var m = 0; m < maxShown; m += 1) {
+          var entry = matches[m];
+          var link = document.createElement("a");
+          link.className = "search-result-item";
+          link.href = entry.href;
+
+          var titleSpan = document.createElement("span");
+          titleSpan.className = "search-result-title";
+          titleSpan.textContent = entry.title;
+
+          var subSpan = document.createElement("span");
+          subSpan.className = "search-result-sub";
+          subSpan.textContent = entry.subtitle;
+
+          link.appendChild(titleSpan);
+          link.appendChild(subSpan);
+          link.addEventListener("click", function () {
+            if (window.innerWidth <= 960) {
+              closeDrawer(false);
             }
-          } else {
-            sub.item.classList.toggle("toc-hidden", !chapterOwnMatch);
-          }
+          });
+          resultsEl.appendChild(link);
         }
-
-        var chapterVisible = chapterOwnMatch || matchedSubCount > 0;
-        entry.chapterEl.classList.toggle("toc-hidden", !chapterVisible);
-        if (chapterOwnMatch) {
-          matchCount += 1;
-          if (!firstMatchLink) {
-            firstMatchLink = entry.primaryLink;
-          }
-        }
+        resultsEl.hidden = maxShown === 0;
       }
 
       if (statusEl) {
         statusEl.textContent =
-          matchCount === 0
-            ? "No matching sections"
-            : matchCount === 1
-              ? "1 section"
-              : matchCount + " sections";
+          matches.length === 0
+            ? "No matching pages"
+            : matches.length === 1
+              ? "1 match"
+              : matches.length + " matches";
       }
 
-      return firstMatchLink;
+      return matches.length > 0 ? matches[0].href : null;
     }
 
     if (searchInput) {
       searchInput.addEventListener("input", applyFilter);
       searchInput.addEventListener("keydown", function (event) {
         if (event.key === "Enter") {
-          var firstLink = applyFilter();
-          if (firstLink) {
+          var firstHref = applyFilter();
+          if (firstHref) {
             event.preventDefault();
-            firstLink.click();
+            window.location.href = firstHref;
           }
         } else if (event.key === "Escape" && searchInput.value) {
           searchInput.value = "";
@@ -944,16 +934,16 @@
       });
     }
 
-    // Scroll-spy with IntersectionObserver
-    var sections = document.querySelectorAll("[data-toc-section]");
-    if (!("IntersectionObserver" in window) || sections.length === 0) {
+    // Scroll-spy for section sublinks on the current page only
+    var sections = document.querySelectorAll("[data-toc-section][id^='sec-']");
+    var subLinks = document.querySelectorAll(".toc-sublink");
+    if (!("IntersectionObserver" in window) || sections.length === 0 || subLinks.length === 0) {
       return;
     }
 
-    function setCurrentSection(sectionId) {
-      var allLinks = document.querySelectorAll(".toc-link, .toc-sublink");
-      for (var i = 0; i < allLinks.length; i += 1) {
-        var link = allLinks[i];
+    function setCurrentSubSection(sectionId) {
+      for (var i = 0; i < subLinks.length; i += 1) {
+        var link = subLinks[i];
         var href = (link.getAttribute("href") || "").replace(/^#/, "");
         var isCurrent = href === sectionId;
         link.classList.toggle("is-active", isCurrent);
@@ -977,7 +967,7 @@
         for (var s = 0; s < sections.length; s += 1) {
           var sid = sections[s].getAttribute("id");
           if (sid && visibleMap[sid]) {
-            setCurrentSection(sid);
+            setCurrentSubSection(sid);
             break;
           }
         }
@@ -991,7 +981,7 @@
     for (var s = 0; s < sections.length; s += 1) {
       observer.observe(sections[s]);
     }
-    setCurrentSection("ch-overview");
+    setCurrentSubSection(sections[0].getAttribute("id"));
   }
 
   function renderStateDetail(stateKey) {

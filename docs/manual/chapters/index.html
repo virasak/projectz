@@ -1,0 +1,120 @@
+<section class="manual-hero">
+  <div class="hero-eyebrow">Operator &amp; Agent Handbook</div>
+  <h1>Agent PM Control Plane Visual User Manual</h1>
+  <p>
+    Operate deterministic work items, atomic leases, dependency graphs, multi-VCS webhooks, global role tokens, worker and reviewer daemons, token/model/effort usage telemetry, R2 verification packets, and human trust-boundary gates from one control plane. Click any screenshot to zoom, toggle numbered pins, search across all pages with <kbd>/</kbd>, or switch between System, Light, and Dark themes.
+  </p>
+  <div class="hero-meta-row">
+    <span class="pill pill-accent">v0.8.0+ · 100% Offline Ready</span>
+    <span class="pill pill-neutral">Solid 2 + Tailwind v4 + PWA</span>
+    <span class="pill pill-neutral">6 Tabs + Ticket, Admin &amp; Device Pages</span>
+    <span class="pill pill-neutral">13 XState v6 Lifecycle States</span>
+    <span class="pill pill-neutral">24 Streamable HTTP MCP Tools</span>
+    <span class="pill pill-neutral">21 D1 (12 Migrations) &amp; 10 DO Tables</span>
+    <span class="pill pill-neutral">11 Domain Error Codes</span>
+  </div>
+  <div class="hero-cta-row">
+    <a class="btn-primary" href="overview.html">Start Reading (Chapter 01) &rarr;</a>
+    <a class="btn-chip" href="getting-started.html">Getting Started</a>
+    <a class="btn-chip" href="onboarding-project.html">Onboarding a Project</a>
+    <a class="btn-chip" href="../slides/index.html">Feature Slide Deck</a>
+  </div>
+</section>
+
+<section class="manual-chapter" id="sec-chapters">
+  <header class="chapter-header">
+    <span class="chapter-badge">Contents</span>
+    <h2>12 Chapters</h2>
+  </header>
+  <div class="chapter-cards">
+    <a class="chapter-card" href="overview.html">
+      <span class="chapter-card-num">01</span>
+      <h3>Overview &amp; Architecture</h3>
+      <p>Single-writer <code>ProjectCoordinatorDO</code> architecture, 12 D1 migrations, and the interactive 13-state XState v6 lifecycle statechart.</p>
+    </a>
+    <a class="chapter-card" href="app-shell.html">
+      <span class="chapter-card-num">02</span>
+      <h3>App Shell &amp; Get Started</h3>
+      <p>Collapsible sidebar, footer controls, mobile PWA &amp; Web Push notifications, guided Get Started checklist, and project creation.</p>
+    </a>
+    <a class="chapter-card" href="board.html">
+      <span class="chapter-card-num">03</span>
+      <h3>Execution Board, List View &amp; Lanes</h3>
+      <p>Seven-column Kanban board, drag-and-drop transitions, sortable List view, status and lane filters, and mobile scroll-snap.</p>
+    </a>
+    <a class="chapter-card" href="creating-work-items.html">
+      <span class="chapter-card-num">04</span>
+      <h3>Creating Work Items &amp; Briefs</h3>
+      <p>Quick creation dialog, briefs, acceptance criteria validation, target repository linking, and budget configuration.</p>
+    </a>
+    <a class="chapter-card" href="inspector.html">
+      <span class="chapter-card-num">05</span>
+      <h3>Work Item Inspector &amp; Ticket Page</h3>
+      <p>Detail drawer, review verdicts, R2 before/after media pairs, statechart inspector, and ticket permalink with State Trajectory and Token Usage.</p>
+    </a>
+    <a class="chapter-card" href="dependency-dag.html">
+      <span class="chapter-card-num">06</span>
+      <h3>Dependency DAG</h3>
+      <p>Topological graph, critical path highlighting, unlock impact badges, DFS cycle detection, and edge management.</p>
+    </a>
+    <a class="chapter-card" href="approval-inbox.html">
+      <span class="chapter-card-num">07</span>
+      <h3>Approval Inbox &amp; Quarantine</h3>
+      <p>Trust-boundary gates, R2 verification packets, review findings, and 4-cap quarantine budget reset controls.</p>
+    </a>
+    <a class="chapter-card" href="telemetry.html">
+      <span class="chapter-card-num">08</span>
+      <h3>Telemetry &amp; Budgets</h3>
+      <p>Token/spend KPIs, Model &amp; Effort Breakdown, connected builder/reviewer daemons, Pause/Resume dispatch, and live Worker Logs.</p>
+    </a>
+    <a class="chapter-card" href="settings.html">
+      <span class="chapter-card-num">09</span>
+      <h3>Project Settings &amp; Multi-VCS</h3>
+      <p>GitHub, GitLab, Gitea, and Forgejo integration, AES-256-GCM encrypted secrets, webhook URLs, and connected repositories.</p>
+    </a>
+    <a class="chapter-card" href="admin.html">
+      <span class="chapter-card-num">10</span>
+      <h3>Admin Tokens &amp; Device Auth</h3>
+      <p>Global role token management at <code>/admin</code> and RFC 8628 Ed25519 QR device authorization approval at <code>/device</code>.</p>
+    </a>
+    <a class="chapter-card" href="daemons.html">
+      <span class="chapter-card-num">11</span>
+      <h3>Builder, Reviewer &amp; PM Daemons</h3>
+      <p>Installing <code>projectz-builder</code>, <code>projectz-reviewer</code>, <code>projectz-pm</code>, and <code>projectz-onboard</code> across <code>agy</code>, <code>claude</code>, <code>codex</code>, <code>grok</code>, and <code>custom</code>.</p>
+    </a>
+    <a class="chapter-card" href="lifecycle.html">
+      <span class="chapter-card-num">12</span>
+      <h3>Agent Lifecycle &amp; Troubleshooting</h3>
+      <p>End-to-end execution loop, 5 portable skills, all 24 MCP tools, and the error-recovery matrix.</p>
+    </a>
+  </div>
+</section>
+
+<section class="manual-chapter" id="sec-guides">
+  <header class="chapter-header">
+    <span class="chapter-badge">Guides</span>
+    <h2>Reference Guides &amp; Deck</h2>
+  </header>
+  <div class="chapter-cards">
+    <a class="chapter-card" href="getting-started.html">
+      <span class="chapter-card-num">G1</span>
+      <h3>Getting Started</h3>
+      <p>Run locally in 5 minutes, provision actor tokens, connect Remote MCP, run daemons, and deploy to Cloudflare Workers.</p>
+    </a>
+    <a class="chapter-card" href="onboarding-project.html">
+      <span class="chapter-card-num">G2</span>
+      <h3>Onboarding a Project</h3>
+      <p>Register a repository, configure encrypted VCS webhooks, provision scoped agent tokens, and run <code>smoke-mcp</code>.</p>
+    </a>
+    <a class="chapter-card" href="glossary.html">
+      <span class="chapter-card-num">G3</span>
+      <h3>Glossary of Terms</h3>
+      <p>Shared vocabulary for humans and coding agents: 13 states, fencing tokens, usage events, review leases, scopes, and error codes.</p>
+    </a>
+    <a class="chapter-card" href="../slides/index.html">
+      <span class="chapter-card-num">S1</span>
+      <h3>Feature Slide Deck</h3>
+      <p>Compact 16-slide walkthrough highlighting architecture, MCP tools, daemons, admin, device approval, and UI screenshots.</p>
+    </a>
+  </div>
+</section>

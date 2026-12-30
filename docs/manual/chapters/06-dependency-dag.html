@@ -1,0 +1,83 @@
+<section id="ch-dag" class="manual-chapter" data-toc-section data-keywords="dependency dag critical path unlocks layer blocker cycle detected dfs remove edge">
+  <header class="chapter-header">
+    <span class="chapter-badge">Chapter 06</span>
+    <h2>Dependency DAG</h2>
+  </header>
+  <p>
+    The <code>Dependency DAG</code> tab renders a topological layered graph computed by <code>computeDagMetrics</code> with Fit and 100% zoom controls. Every blocking edge prevents downstream items from entering <code>ready</code> until all blockers reach <code>done</code>.
+  </p>
+
+  <div id="sec-dag-graph" data-toc-section data-keywords="critical path core-1 unlocks layer-0 parallel">
+    <h3>Topological Graph &amp; Critical Path</h3>
+    <figure class="annotated-figure" data-figure="fig-6-1">
+      <div class="figure-toolbar">
+        <span class="figure-title">Figure 6.1 · Dependency DAG Visualization</span>
+        <div class="figure-actions">
+          <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+          <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+        </div>
+      </div>
+      <div class="figure-stage">
+        <img
+          class="annotated-img"
+          src="assets/dependency-dag-light.png"
+          data-light="assets/dependency-dag-light.png"
+          data-dark="assets/dependency-dag-dark.png"
+          alt="Dependency DAG view showing summary critical path subtitle, CORE-1 root node, highlighted critical path chain, and parallel Layer-0 nodes"
+          loading="lazy"
+        />
+        <ol class="callout-pins" aria-label="Screenshot callout pins">
+          <li><button type="button" class="callout-pin" data-callout="1" style="left: 33.0%; top: 11.0%;" aria-label="Callout 1: Summary and critical path">1</button></li>
+          <li><button type="button" class="callout-pin" data-callout="2" style="left: 25.5%; top: 22.0%;" aria-label="Callout 2: CORE-1 root node">2</button></li>
+          <li><button type="button" class="callout-pin" data-callout="3" style="left: 59.0%; top: 22.0%;" aria-label="Callout 3: Critical path chain">3</button></li>
+          <li><button type="button" class="callout-pin" data-callout="4" style="left: 25.5%; top: 44.0%;" aria-label="Callout 4: Parallel and L0 nodes">4</button></li>
+        </ol>
+      </div>
+      <figcaption>
+        <ol class="callout-legend">
+          <li data-callout="1"><div><strong>Summary &amp; critical path.</strong> Prints total items, edge count, and the longest dependency chain in the header subtitle.</div></li>
+          <li data-callout="2"><div><strong><code>CORE-1</code> root node.</strong> Shows a Layer-0 blocker with its status color bar and <code>Unlocks N</code> downstream impact badge. Clicking any node opens its Work Item Inspector.</div></li>
+          <li data-callout="3"><div><strong>Critical path chain.</strong> Accent node borders, thicker Bezier connectors, and <code>Critical Path</code> labels highlight the chain governing project completion.</div></li>
+          <li data-callout="4"><div><strong>Parallel &amp; L0 nodes.</strong> Independent Layer-0 and parallel-branch items with zero unfinished blockers can be claimed concurrently by agents.</div></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
+
+  <div id="sec-dag-manage" data-toc-section data-keywords="manage dependencies add dependency dfs cycle guard topological dependency table remove">
+    <h3>Manage Dependencies &amp; Topological Table</h3>
+    <figure class="annotated-figure" data-figure="fig-6-2">
+      <div class="figure-toolbar">
+        <span class="figure-title">Figure 6.2 · Manage Dependencies &amp; Topological Table</span>
+        <div class="figure-actions">
+          <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+          <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+        </div>
+      </div>
+      <div class="figure-stage">
+        <img
+          class="annotated-img"
+          src="assets/dependency-dag-manage-light.png"
+          data-light="assets/dependency-dag-manage-light.png"
+          data-dark="assets/dependency-dag-manage-dark.png"
+          alt="Manage Dependencies form with Blocker and Blocked Item selectors, Add Dependency button, Topological dependency table, and Remove buttons"
+          loading="lazy"
+        />
+        <ol class="callout-pins" aria-label="Screenshot callout pins">
+          <li><button type="button" class="callout-pin" data-callout="1" style="left: 44.0%; top: 38.5%;" aria-label="Callout 1: Blocker and Blocked selectors">1</button></li>
+          <li><button type="button" class="callout-pin" data-callout="2" style="left: 92.5%; top: 38.5%;" aria-label="Callout 2: Add Dependency DFS cycle guard">2</button></li>
+          <li><button type="button" class="callout-pin" data-callout="3" style="left: 38.0%; top: 49.0%;" aria-label="Callout 3: Topological dependency table">3</button></li>
+          <li><button type="button" class="callout-pin" data-callout="4" style="left: 82.0%; top: 80.0%;" aria-label="Callout 4: Critical Path, Unlocks, and edge Remove controls">4</button></li>
+        </ol>
+      </div>
+      <figcaption>
+        <ol class="callout-legend">
+          <li data-callout="1"><div><strong><code>Blocker</code> &amp; <code>Blocked Item</code> selectors.</strong> Selects an upstream prerequisite and a downstream work item to link.</div></li>
+          <li data-callout="2"><div><strong><code>Add Dependency</code> DFS cycle guard.</strong> Runs a depth-first reachability check inside <code>ProjectCoordinatorDO</code> and rejects self-loops or cycles with <code>409 CYCLE_DETECTED</code>.</div></li>
+          <li data-callout="3"><div><strong><code>Topological dependency table</code>.</strong> Displays every item ordered by topological layer (<code>L0</code>, <code>L1</code>, and deeper) with <code>Status</code>, <code>Critical Path</code>, <code>Unlocks</code>, and <code>Blockers</code>.</div></li>
+          <li data-callout="4"><div><strong><code>Critical Path</code>, <code>Unlocks</code> &amp; edge <code>Remove</code> buttons.</strong> Highlights critical-path items, shows downstream impact counts, and lets operators delete blocker edges (automatically promoting downstream items to <code>ready</code> when no blockers remain).</div></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
+</section>

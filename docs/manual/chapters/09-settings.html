@@ -1,0 +1,116 @@
+<section id="ch-settings" class="manual-chapter" data-toc-section data-keywords="project settings multi-vcs github gitlab gitea forgejo none webhook secret generate show test connection settings_encryption_key aes-256-gcm connected repositories add repository auto-merge">
+  <header class="chapter-header">
+    <span class="chapter-badge">Chapter 09</span>
+    <h2>Project Settings &amp; Multi-VCS Integration</h2>
+  </header>
+  <p>
+    The <code>Settings</code> tab (<code>ProjectSettingsView</code>) configures per-project VCS provider credentials, project-scoped webhook ingress, outbound credential checks, and connected repositories. Each project chooses one active provider independently without server restarts.
+  </p>
+
+  <div id="sec-settings-vcs" data-toc-section data-keywords="vcs provider configuration webhook url generate secret show test connection">
+    <h3>VCS Provider Configuration</h3>
+    <p>
+      Select a provider card, toggle integration activation, copy the generated <code>Project Webhook URL</code> into your Git host, and configure either a generated webhook secret or provider API credentials. Clicking <code>Test Connection</code> calls <code>POST /api/v1/projects/:projectId/vcs/test</code> to verify outbound API access against your configured <code>apiBaseUrl</code> and credentials.
+    </p>
+
+    <figure class="annotated-figure" data-figure="fig-9-1">
+      <div class="figure-toolbar">
+        <span class="figure-title">Figure 9.1 · Project Settings &amp; VCS Provider Configuration</span>
+        <div class="figure-actions">
+          <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+          <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+        </div>
+      </div>
+      <div class="figure-stage">
+        <img
+          class="annotated-img"
+          src="assets/project-settings-light.png"
+          data-light="assets/project-settings-light.png"
+          data-dark="assets/project-settings-dark.png"
+          alt="Project Settings view showing the five VCS Provider cards, Enable checkbox, Project Webhook URL with Copy button, and Webhook Secret with Show and Generate buttons"
+          loading="lazy"
+        />
+        <ol class="callout-pins" aria-label="Screenshot callout pins">
+          <li><button type="button" class="callout-pin" data-callout="1" style="left: 26.0%; top: 17.5%;" aria-label="Callout 1: VCS Provider Configuration header">1</button></li>
+          <li><button type="button" class="callout-pin" data-callout="2" style="left: 41.0%; top: 32.0%;" aria-label="Callout 2: Five VCS Provider cards">2</button></li>
+          <li><button type="button" class="callout-pin" data-callout="3" style="left: 93.8%; top: 64.5%;" aria-label="Callout 3: Webhook secret Show and Generate buttons">3</button></li>
+        </ol>
+      </div>
+      <figcaption>
+        <ol class="callout-legend">
+          <li data-callout="1"><div><strong><code>VCS Provider Configuration</code> header.</strong> Displays the current configuration timestamp and manages per-project webhook/API integration without restarting the Worker.</div></li>
+          <li data-callout="2"><div><strong><code>VCS Provider</code> selector.</strong> Picks <code>None (Disabled)</code>, <code>GitHub</code>, <code>GitLab</code>, <code>Gitea</code>, or <code>Forgejo</code>, revealing the <code>Enable</code> toggle, project webhook URL (<code>/webhooks/projects/:projectId/:provider</code>), and encrypted credential inputs below.</div></li>
+          <li data-callout="3"><div><strong>Capability pills &amp; <code>Generate</code> / <code>Test Connection</code>.</strong> Shows supported capabilities (<code>Webhooks</code>, <code>PR Comments</code>, <code>Auto-Merge</code>), lets operators generate a random 64-hex webhook secret (returned once as <code>generatedWebhookSecret</code>), and runs <code>POST /api/v1/projects/:projectId/vcs/test</code>.</div></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
+
+  <div id="sec-settings-repos" data-toc-section data-keywords="github gitlab gitea forgejo none encryption settings_encryption_key aes-256-gcm connected repositories nested subgroups auto-merge">
+    <h3>Supported Providers, Encryption &amp; Connected Repositories</h3>
+    <p>
+      All sensitive VCS credentials (<code>webhookSecret</code>, <code>privateKeyPem</code>, and <code>accessToken</code>) are encrypted at rest with AES-256-GCM inside <code>project_vcs_integrations.secrets_json</code> using the Worker secret <code>SETTINGS_ENCRYPTION_KEY</code> (<code>src/lib/secret-box.ts</code>). API reads from <code>GET /api/v1/projects/:projectId/vcs</code> never return plaintext secrets; they return <code>secretsStatus</code> presence flags (<code>hasPrivateKey</code>, <code>hasAccessToken</code>, <code>hasWebhookSecret</code>).
+    </p>
+
+    <div class="note-box">
+      <strong>Security note.</strong> Configure <code>SETTINGS_ENCRYPTION_KEY</code> in <code>.dev.vars</code> locally and via <code>wrangler secret put SETTINGS_ENCRYPTION_KEY</code> in production before saving VCS secrets. Saving <code>None (Disabled)</code> clears stored provider configuration and encrypted secrets for that project.
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <caption>Table 9.1 · Multi-VCS Provider Capabilities &amp; Auth Fields</caption>
+        <thead>
+          <tr>
+            <th scope="col">Provider ID</th>
+            <th scope="col">Authentication &amp; Config</th>
+            <th scope="col">Webhook Verification</th>
+            <th scope="col">Notes</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code>none</code></th>
+            <td>No credentials stored</td>
+            <td>Disabled</td>
+            <td>Turns off external VCS webhooks and PR/MR sync for the project.</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>github</code></th>
+            <td>GitHub App (<code>appId</code>, <code>defaultInstallationId</code>, <code>privateKeyPem</code>) or PAT (<code>accessToken</code>), <code>apiBaseUrl</code></td>
+            <td>HMAC-SHA256 via <code>X-Hub-Signature-256</code></td>
+            <td>Supports GitHub.com and GitHub Enterprise Server (<code>/api/v3</code>).</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>gitlab</code></th>
+            <td><code>apiBaseUrl</code>, <code>accessToken</code>, <code>mergeMethod</code> (<code>SQUASH</code>, <code>MERGE</code>, <code>REBASE</code>)</td>
+            <td>Secret token via <code>X-Gitlab-Token</code></td>
+            <td>Supports nested subgroups in repository owner paths (such as <code>org/group/subgroup</code>) and <code>MR !N</code> links.</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>gitea</code></th>
+            <td><code>apiBaseUrl</code>, <code>accessToken</code>, <code>mergeMethod</code></td>
+            <td>HMAC-SHA256 via <code>X-Gitea-Signature</code></td>
+            <td>Supports self-hosted instances, PR comments, commit statuses, and auto-merge.</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>forgejo</code></th>
+            <td><code>apiBaseUrl</code>, <code>accessToken</code>, <code>mergeMethod</code></td>
+            <td>HMAC-SHA256 via <code>X-Forgejo-Signature</code></td>
+            <td>Shares the Gitea adapter family with Forgejo-native headers and Codeberg defaults.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card-grid">
+      <div class="info-card">
+        <h4>Connected Repositories Table</h4>
+        <p>Lists every repository registered via <code>/api/v1/projects/:projectId/repositories</code> with its provider pill, <code>owner/repo</code>, default branch, GitHub installation ID, inline <code>Auto-Merge</code> toggle, and two-step <code>Remove</code> confirmation.</p>
+      </div>
+      <div class="info-card">
+        <h4>Add Repository &amp; Auto-Merge</h4>
+        <p>Registers repositories with optional <code>autoMergeEnabled</code>. When CI passes, the item is <code>in_review</code>, and zero <code>approval_gates</code> remain pending, <code>PrReconciliationWorkflow</code> triggers provider-side auto-merge.</p>
+      </div>
+    </div>
+  </div>
+</section>

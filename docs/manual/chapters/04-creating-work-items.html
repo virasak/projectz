@@ -1,0 +1,45 @@
+<section id="ch-creating" class="manual-chapter" data-toc-section data-keywords="create work item dialog brief title type priority specification markdown acceptance criteria lane labels budget blocked by">
+  <header class="chapter-header">
+    <span class="chapter-badge">Chapter 04</span>
+    <h2>Creating Work Items &amp; Briefs</h2>
+  </header>
+  <p>
+    Click <code>New Work Item</code> on the Execution Board to open the <code>Create Work Item</code> modal. New items receive a monotonic <code>&lt;PROJECT_KEY&gt;-&lt;N&gt;</code> key inside <code>ProjectCoordinatorDO</code>.
+  </p>
+
+  <figure class="annotated-figure" data-figure="fig-4-1">
+    <div class="figure-toolbar">
+      <span class="figure-title">Figure 4.1 · Create Work Item Dialog</span>
+      <div class="figure-actions">
+        <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+        <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+      </div>
+    </div>
+    <div class="figure-stage">
+      <img
+        class="annotated-img"
+        src="assets/new-work-item-light.png"
+        data-light="assets/new-work-item-light.png"
+        data-dark="assets/new-work-item-dark.png"
+        alt="Create Work Item modal form with Title, metadata fields, Specification Markdown, Acceptance Criteria, Lane, Labels, budget inputs, Lightweight brief checkbox, and Blocked By selector"
+        loading="lazy"
+      />
+      <ol class="callout-pins" aria-label="Screenshot callout pins">
+        <li><button type="button" class="callout-pin" data-callout="1" style="left: 32.0%; top: 18.0%;" aria-label="Callout 1: Title">1</button></li>
+        <li><button type="button" class="callout-pin" data-callout="2" style="left: 48.0%; top: 28.5%;" aria-label="Callout 2: Metadata grid">2</button></li>
+        <li><button type="button" class="callout-pin" data-callout="3" style="left: 40.0%; top: 42.0%;" aria-label="Callout 3: Specification Markdown">3</button></li>
+        <li><button type="button" class="callout-pin" data-callout="4" style="left: 40.0%; top: 55.0%;" aria-label="Callout 4: Acceptance Criteria">4</button></li>
+        <li><button type="button" class="callout-pin" data-callout="5" style="left: 70.0%; top: 90.8%;" aria-label="Callout 5: Create Work Item submit button">5</button></li>
+      </ol>
+    </div>
+    <figcaption>
+      <ol class="callout-legend">
+        <li data-callout="1"><div><strong><code>Title *</code>.</strong> Required concise summary shown on board cards, DAG nodes, and Approval Inbox headers.</div></li>
+        <li data-callout="2"><div><strong>Metadata grid.</strong> Sets <code>Type</code> (<code>Feature</code>, <code>Bug</code>, <code>Chore</code>, <code>Spike</code>, <code>Epic</code>), <code>Priority</code> (<code>P0</code> through <code>P4</code>), <code>Initial Status</code> (<code>Ready</code> or <code>Backlog</code>), and <code>Target Repository</code>.</div></li>
+        <li data-callout="3"><div><strong><code>Specification Markdown *</code>.</strong> Required technical instructions delivered to agents via <code>get_task_context</code>.</div></li>
+        <li data-callout="4"><div><strong><code>Acceptance Criteria (one per line)</code>.</strong> Line-separated checklist items verified by reviewers and cross-checked in the Approval Inbox, followed below by <code>Lane</code>, <code>Labels</code>, budget overrides, <code>Lightweight brief</code>, and <code>Blocked By</code>.</div></li>
+        <li data-callout="5"><div><strong><code>Create Work Item</code> submit button.</strong> Validates required fields and persists the item. Any unfinished selected blocker moves initial status automatically to <code>blocked</code>.</div></li>
+      </ol>
+    </figcaption>
+  </figure>
+</section>

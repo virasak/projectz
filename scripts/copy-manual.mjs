@@ -1,47 +1,38 @@
-import { cpSync, copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { buildManual, MANUAL_EXCLUDED_FILES } from "./build-docs.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-export const MANUAL_FILES = ["index.html", "manual.css", "manual.js"];
-export const MANUAL_DIRS = ["assets"];
-export const EXCLUDED_FILES = new Set(["seed-manual-demo.mjs"]);
-
 export function copyManual({
-  sourceDir = path.join(REPO_ROOT, "docs", "manual"),
+  docsDir = path.join(REPO_ROOT, "docs"),
   destDir = path.join(REPO_ROOT, "web", "dist", "manual"),
+  slidesDestDir = path.join(path.dirname(destDir), "slides"),
+  copySlides = true,
 } = {}) {
-  if (!existsSync(sourceDir)) {
-    throw new Error(`Manual source directory does not exist: ${sourceDir}`);
-  }
+  const result = buildManual({
+    docsDir,
+    outDir: destDir,
+  });
 
-  rmSync(destDir, { recursive: true, force: true });
-  mkdirSync(destDir, { recursive: true });
-
-  for (const filename of MANUAL_FILES) {
-    if (EXCLUDED_FILES.has(filename)) {
-      continue;
+  if (copySlides) {
+    const slidesSourceDir = path.join(docsDir, "slides");
+    if (!existsSync(slidesSourceDir)) {
+      throw new Error(`Slides source directory does not exist: ${slidesSourceDir}`);
     }
-    const src = path.join(sourceDir, filename);
-    if (!existsSync(src)) {
-      throw new Error(`Required manual file is missing: ${src}`);
-    }
-    copyFileSync(src, path.join(destDir, filename));
-  }
-
-  for (const dirname of MANUAL_DIRS) {
-    const src = path.join(sourceDir, dirname);
-    if (!existsSync(src)) {
-      throw new Error(`Required manual directory is missing: ${src}`);
-    }
-    cpSync(src, path.join(destDir, dirname), {
+    rmSync(slidesDestDir, { recursive: true, force: true });
+    mkdirSync(slidesDestDir, { recursive: true });
+    cpSync(slidesSourceDir, slidesDestDir, {
       recursive: true,
-      filter: (entry) => !EXCLUDED_FILES.has(path.basename(entry)),
+      filter: (entry) => !MANUAL_EXCLUDED_FILES.has(path.basename(entry)),
     });
   }
+
+  return result;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  copyManual();
+  const result = copyManual();
+  console.log(`Built and copied manual (${result.pagesBuilt} pages) and slides into web/dist/`);
 }

@@ -1,0 +1,137 @@
+<section id="ch-app-shell" class="manual-chapter" data-toc-section data-keywords="app shell navigation project switcher new project create project admin load demo data live ws websocket connected workers builder reviewer actor role theme switcher tabs settings">
+  <header class="chapter-header">
+    <span class="chapter-badge">Chapter 02</span>
+    <h2>App Shell &amp; Project Creation</h2>
+  </header>
+  <p>
+    The collapsible left <code>ProjectSidebar</code> keeps project selection, project creation (<code>+ New Project</code>), and workspace navigation pinned across all six workspace tabs (<code>Get Started</code>, <code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code>, <code>Telemetry</code>, and <code>Settings</code>), ticket pages at <code>/tickets/:itemKey</code>, <code>/admin</code>, and <code>/device</code>. Its footer houses account identity, the connected-worker badge, <strong>Notifications</strong> dialog, <strong>Admin</strong>, <strong>Manual</strong>, and theme controls. On mobile viewports, <code>MobileBottomNav</code>, a swipe-to-dismiss sidebar drawer, an offline banner, bottom-sheet dialogs, and <code>RESUME_SYNC</code> WebSocket reconnect handling keep operations responsive. The app ships as an installable PWA via <code>web/public/manifest.webmanifest</code> (with Board, Approval Inbox, and Telemetry shortcuts) and service worker <code>web/public/sw.js</code> (cache <code>agent-pm-shell-v5</code>, offline 503 fallback, <code>SKIP_WAITING</code>, Web Push / <code>notificationclick</code> handling, and foreground WebSocket toast deduplication).
+  </p>
+
+  <div id="sec-shell-controls" data-toc-section data-keywords="header navigation project switcher admin load demo data live ws connected workers theme switcher tabs">
+    <h3>Global Header &amp; Navigation</h3>
+    <figure class="annotated-figure" data-figure="fig-2-1">
+      <div class="figure-toolbar">
+        <span class="figure-title">Figure 2.1 · App Shell &amp; Global Controls</span>
+        <div class="figure-actions">
+          <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+          <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+        </div>
+      </div>
+      <div class="figure-stage">
+        <img
+          class="annotated-img"
+          src="assets/board-light.png"
+          data-light="assets/board-light.png"
+          data-dark="assets/board-dark.png"
+          alt="App shell top bar showing project switcher, New Project button, Admin link, Load Demo Data button, Live WS badge, Connected Workers pill, theme switcher, and five primary navigation tabs"
+          loading="lazy"
+        />
+        <ol class="callout-pins" aria-label="Screenshot callout pins">
+          <li><button type="button" class="callout-pin" data-callout="1" style="left: 26.5%; top: 2.5%;" aria-label="Callout 1: Project switcher">1</button></li>
+          <li><button type="button" class="callout-pin" data-callout="2" style="left: 35.0%; top: 2.5%;" aria-label="Callout 2: New Project button">2</button></li>
+          <li><button type="button" class="callout-pin" data-callout="3" style="left: 7.2%; top: 82.5%;" aria-label="Callout 3: Admin role tokens link">3</button></li>
+          <li><button type="button" class="callout-pin" data-callout="4" style="left: 7.2%; top: 90.2%;" aria-label="Callout 4: Load Demo Data">4</button></li>
+          <li><button type="button" class="callout-pin" data-callout="5" style="left: 96.0%; top: 2.5%;" aria-label="Callout 5: Live WS badge">5</button></li>
+          <li><button type="button" class="callout-pin" data-callout="6" style="left: 7.2%; top: 94.2%;" aria-label="Callout 6: Theme switcher">6</button></li>
+          <li><button type="button" class="callout-pin" data-callout="7" style="left: 7.2%; top: 21.0%;" aria-label="Callout 7: Control plane tabs">7</button></li>
+          <li><button type="button" class="callout-pin" data-callout="8" style="left: 7.2%; top: 74.6%;" aria-label="Callout 8: Connected Workers badge">8</button></li>
+        </ol>
+      </div>
+      <figcaption>
+        <ol class="callout-legend">
+          <li data-callout="1"><div><strong>Project switcher.</strong> Selects the active workspace such as <code>CORE — Agent PM Core</code>, reloads board, telemetry, and settings views, and reconnects the WebSocket stream.</div></li>
+          <li data-callout="2"><div><strong><code>+ New Project</code> button.</strong> Visible to actors with <code>projects:write</code> scope; opens the <code>Create Project</code> modal directly from the header.</div></li>
+          <li data-callout="3"><div><strong><code>Admin</code> link (<code>/admin</code>).</strong> In the collapsible sidebar footer; visible to actors with <code>actors:read</code> scope and opens <code>Admin — Role Token Management</code>.</div></li>
+          <li data-callout="4"><div><strong><code>Load Demo Data</code>.</strong> Appears when <code>DEV_BYPASS_AUTH=true</code> is active. Calls <code>POST /api/v1/dev/seed</code> to populate sample work items, a dependency DAG, an R2 packet, and a quarantined item.</div></li>
+          <li data-callout="5"><div><strong><code>Live WS</code> badge.</strong> Displays hibernatable WebSocket connection status on <code>/ws/projects/:projectId</code>.</div></li>
+          <li data-callout="6"><div><strong>Theme switcher.</strong> Switches between <code>System</code>, <code>Light</code>, and <code>Dark</code> modes and stores the choice in <code>localStorage</code> under <code>agent-pm-theme</code>.</div></li>
+          <li data-callout="7"><div><strong>Control plane tabs.</strong> Collapsible left sidebar switching across all six workspace views: <code>Get Started</code> (with completion badge), <code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code> (with pending count), <code>Telemetry</code>, and <code>Settings</code>.</div></li>
+          <li data-callout="8"><div><strong><code>Connected Workers</code> badge.</strong> Displays live daemon counts (for example <code>2 Workers (1B/1R)</code>) or amber <code>Paused</code> state in the sidebar footer, linking directly to <code>Telemetry</code>.</div></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
+
+  <div id="sec-new-project" data-toc-section data-keywords="new project create project dialog key trust boundary globs default budget">
+    <h3>Creating Projects from the Web UI</h3>
+    <p>
+      Operators with <code>projects:write</code> scope can click <code>+ New Project</code> in the header (or from the empty-state prompt) to open <code>Create Project</code> (<code>NewProjectDialog</code>). The form validates uppercase project keys (<code>^[A-Z][A-Z0-9_]{1,15}$</code>), trust-boundary globs, and default execution budgets before selecting the newly created project automatically.
+    </p>
+
+    <figure class="annotated-figure" data-figure="fig-2-2">
+      <div class="figure-toolbar">
+        <span class="figure-title">Figure 2.2 · Create Project Dialog (<code>+ New Project</code>)</span>
+        <div class="figure-actions">
+          <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+          <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+        </div>
+      </div>
+      <div class="figure-stage">
+        <img
+          class="annotated-img"
+          src="assets/new-project-light.png"
+          data-light="assets/new-project-light.png"
+          data-dark="assets/new-project-dark.png"
+          alt="Create Project modal showing Project Key, Project Name, Description, Trust Boundary Globs, and Create Project submit button"
+          loading="lazy"
+        />
+        <ol class="callout-pins" aria-label="Screenshot callout pins">
+          <li><button type="button" class="callout-pin" data-callout="1" style="left: 32.0%; top: 23.8%;" aria-label="Callout 1: Project Key">1</button></li>
+          <li><button type="button" class="callout-pin" data-callout="2" style="left: 32.0%; top: 33.8%;" aria-label="Callout 2: Project Name">2</button></li>
+          <li><button type="button" class="callout-pin" data-callout="3" style="left: 42.0%; top: 44.5%;" aria-label="Callout 3: Description">3</button></li>
+          <li><button type="button" class="callout-pin" data-callout="4" style="left: 36.0%; top: 58.0%;" aria-label="Callout 4: Trust Boundary Globs">4</button></li>
+          <li><button type="button" class="callout-pin" data-callout="5" style="left: 70.6%; top: 85.4%;" aria-label="Callout 5: Create Project button">5</button></li>
+        </ol>
+      </div>
+      <figcaption>
+        <ol class="callout-legend">
+          <li data-callout="1"><div><strong><code>Project Key *</code>.</strong> Auto-uppercases input and enforces 2–16 characters starting with <code>A–Z</code> (used as the prefix for <code>&lt;KEY&gt;-&lt;N&gt;</code> item keys).</div></li>
+          <li data-callout="2"><div><strong><code>Project Name *</code>.</strong> Required human-readable workspace title shown in the header combobox.</div></li>
+          <li data-callout="3"><div><strong><code>Description (optional)</code>.</strong> Summarizes repository scope and control-plane purpose.</div></li>
+          <li data-callout="4"><div><strong><code>Trust Boundary Globs (optional)</code>.</strong> Line-separated paths (such as <code>src/auth/**</code> and <code>src/migrations/**</code>) that trigger human approval gates on review, paired with default budget fields below.</div></li>
+          <li data-callout="5"><div><strong><code>Create Project</code> button.</strong> Calls <code>POST /api/v1/projects</code>, switches the active workspace to the new project, and displays a confirmation banner.</div></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
+
+  <div id="sec-get-started" data-toc-section data-keywords="get started checklist onboarding 5/5 project created repository linked vcs integration daemon connected">
+    <h3>Guided Get Started Checklist (<code>?tab=get-started</code>)</h3>
+    <p>
+      Creating a new project opens the <strong>Get Started</strong> tab automatically. It computes a live <code>0/5</code>–<code>5/5</code> onboarding badge from existing workspace state (project created, repository linked, VCS integration enabled, agent daemon connected, and first work item created) and surfaces copyable project IDs, webhook URLs, <code>install.sh</code>, <code>/projectz-onboard</code>, and <code>projectz-builder setup</code> commands.
+    </p>
+    <figure class="annotated-figure" data-figure="fig-2-3">
+      <div class="figure-toolbar">
+        <span class="figure-title">Figure 2.3 · Guided Get Started Onboarding Checklist</span>
+        <div class="figure-actions">
+          <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+          <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+        </div>
+      </div>
+      <div class="figure-stage">
+        <img
+          class="annotated-img"
+          src="assets/get-started-light.png"
+          data-light="assets/get-started-light.png"
+          data-dark="assets/get-started-dark.png"
+          alt="Get Started onboarding checklist showing 5/5 complete badge, Project ID copy control, linked GitHub repository, and project webhook ingress URL"
+          loading="lazy"
+        />
+        <ol class="callout-pins" aria-label="Screenshot callout pins">
+          <li><button type="button" class="callout-pin" data-callout="1" style="left: 7.2%; top: 11.8%;" aria-label="Callout 1: Get Started sidebar item and badge">1</button></li>
+          <li><button type="button" class="callout-pin" data-callout="2" style="left: 93.8%; top: 11.4%;" aria-label="Callout 2: Onboarding completion progress badge">2</button></li>
+          <li><button type="button" class="callout-pin" data-callout="3" style="left: 74.0%; top: 34.0%;" aria-label="Callout 3: Copyable Project ID">3</button></li>
+          <li><button type="button" class="callout-pin" data-callout="4" style="left: 55.0%; top: 85.0%;" aria-label="Callout 4: Project webhook ingress URL">4</button></li>
+        </ol>
+      </div>
+      <figcaption>
+        <ol class="callout-legend">
+          <li data-callout="1"><div><strong>Sidebar progress badge.</strong> Tracks setup progress (<code>5/5</code>) right in the collapsible navigation rail.</div></li>
+          <li data-callout="2"><div><strong>Completion bar &amp; Manual link.</strong> Summarizes onboarding percentage alongside a quick button opening the Visual Manual.</div></li>
+          <li data-callout="3"><div><strong>Copyable Project ID &amp; defaults.</strong> Displays the ULID <code>PROJECT ID</code>, trust-boundary globs, and default execution budget limits.</div></li>
+          <li data-callout="4"><div><strong>Webhook URL &amp; Settings links.</strong> Provides the exact <code>/webhooks/projects/:projectId/:provider</code> ingress URL with one-click copy and direct deep links into <code>Settings</code>.</div></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
+</section>

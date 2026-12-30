@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
+  <title>{{TITLE}} — Agent PM Control Plane Manual</title>
+  <script>
+    (function () {
+      try {
+        var theme = window.localStorage.getItem("agent-pm-manual-theme");
+        if (theme === "light" || theme === "dark") {
+          document.documentElement.dataset.theme = theme;
+          var meta = document.querySelector('meta[name="color-scheme"]');
+          if (meta) {
+            meta.setAttribute("content", theme);
+          }
+        }
+      } catch (e) {
+        // Ignore storage read blocks in restricted contexts
+      }
+    })();
+  </script>
+  <link rel="stylesheet" href="manual.css" />
+  <script src="search-index.js"></script>
+  <script defer src="manual.js"></script>
+</head>
+<body data-page="{{PAGE_ID}}" class="{{BODY_CLASS}}">
+  <a href="#main-content" class="skip-link visually-hidden">Skip to main content</a>
+
+  <header class="manual-header">
+    <div class="manual-header-inner">
+      <div class="header-left">
+        <button
+          type="button"
+          id="drawer-toggle-btn"
+          class="menu-toggle-btn"
+          aria-controls="manual-sidebar"
+          aria-expanded="false"
+        >
+          Menu
+        </button>
+        <a class="brand-mark brand-link" href="index.html">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <span>Agent PM Control Plane — User Manual</span>
+        </a>
+      </div>
+
+      <div class="header-controls">
+        <button type="button" id="search-shortcut-hint" class="shortcut-hint" title="Focus manual search">
+          <span>Search</span>
+          <kbd>/</kbd>
+        </button>
+
+        <div class="segmented-control" role="group" aria-label="Color theme">
+          <button type="button" class="segmented-btn" data-theme-choice="system" aria-pressed="false">System</button>
+          <button type="button" class="segmented-btn" data-theme-choice="light" aria-pressed="false">Light</button>
+          <button type="button" class="segmented-btn" data-theme-choice="dark" aria-pressed="false">Dark</button>
+        </div>
+
+        <button type="button" class="btn-action" data-print-manual>
+          <span class="btn-print-label">Print / PDF</span>
+          <span class="visually-hidden">Print or export manual to PDF</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div id="sidebar-backdrop" class="sidebar-backdrop"></div>
+
+  <div class="manual-layout">
+    <aside id="manual-sidebar" class="manual-sidebar" aria-label="Manual navigation">
+      <div class="sidebar-mobile-head">
+        <span>Manual Contents</span>
+        <button type="button" id="drawer-close-btn" class="btn-chip">Close</button>
+      </div>
+
+      <div class="sidebar-search-box">
+        <label for="toc-search" class="visually-hidden">Search across manual pages</label>
+        <div class="search-input-wrap">
+          <input
+            id="toc-search"
+            class="search-input"
+            type="search"
+            placeholder="Search chapters, errors, tools..."
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button
+            type="button"
+            id="toc-search-clear"
+            class="search-clear-btn"
+            aria-label="Clear search"
+          >
+            &times;
+          </button>
+        </div>
+        <div id="toc-search-status" class="search-status" aria-live="polite">{{SEARCH_STATUS}}</div>
+        <div id="search-results" class="search-results" hidden aria-label="Search results"></div>
+      </div>
+
+      <nav class="toc-nav" aria-label="Table of contents">
+{{NAV_ITEMS}}
+      </nav>
+    </aside>
+
+    <main id="main-content" class="manual-main" tabindex="-1">
+      <div class="manual-content">
+{{CONTENT}}
+{{PREV_NEXT}}
+        <footer class="manual-footer">
+          <span>Agent PM Control Plane Visual User Manual</span>
+          <nav class="footer-links" aria-label="Related documentation">
+            <a href="index.html">Manual Home</a>
+            <a href="getting-started.html">Getting Started</a>
+            <a href="onboarding-project.html">Onboarding a Project</a>
+            <a href="glossary.html">Glossary</a>
+            <a href="../slides/index.html">Slide Deck</a>
+          </nav>
+        </footer>
+      </div>
+    </main>
+  </div>
+
+  <dialog id="lightbox-dialog" class="lightbox-dialog" aria-labelledby="lightbox-title">
+    <div class="lightbox-shell">
+      <div class="lightbox-header">
+        <h2 id="lightbox-title" class="lightbox-title">Screenshot Preview</h2>
+        <div class="lightbox-actions">
+          <div class="segmented-control" role="group" aria-label="Lightbox color theme">
+            <button type="button" class="segmented-btn" data-theme-choice="system" aria-pressed="false">System</button>
+            <button type="button" class="segmented-btn" data-theme-choice="light" aria-pressed="false">Light</button>
+            <button type="button" class="segmented-btn" data-theme-choice="dark" aria-pressed="false">Dark</button>
+          </div>
+          <button type="button" id="lightbox-close" class="btn-chip">Close</button>
+        </div>
+      </div>
+      <div class="lightbox-body">
+        <img id="lightbox-img" class="lightbox-img" src="" alt="" />
+      </div>
+      <div id="lightbox-caption" class="lightbox-caption"></div>
+    </div>
+  </dialog>
+</body>
+</html>

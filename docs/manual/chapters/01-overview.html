@@ -1,0 +1,301 @@
+<section id="ch-overview" class="manual-chapter" data-toc-section data-keywords="architecture overview durable object projectcoordinatordo d1 r2 queue workflow solid 2 xstate v6 tailwind mcp multi-vcs github gitlab gitea forgejo worker reviewer admin">
+  <header class="chapter-header">
+    <span class="chapter-badge">Chapter 01</span>
+    <h2>Overview &amp; Architecture</h2>
+  </header>
+  <p>
+    Agent PM Control Plane replaces informal issue comments and memory files with a single-writer Durable Object coordinator. Every project isolates its leases, fencing tokens, dependency checks, worker presence, review leases, and budget counters inside Cloudflare Workers.
+  </p>
+
+  <div id="sec-system-architecture" data-toc-section data-keywords="workers hono projectcoordinatordo d1 r2 queues prreconciliationworkflow websocket webhooks github gitlab gitea forgejo worker_clients review_leases admin tokens cf_authorization">
+    <h3>System Architecture</h3>
+    <p>
+      Human operators use an installable Solid 2, <code>@ui-sdk/solid</code>, Tailwind CSS v4, and XState v6 PWA spanning six workspace tabs (<code>Get Started</code>, <code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code>, <code>Telemetry</code>, and <code>Settings</code>), direct ticket permalinks at <code>/tickets/:itemKey</code>, global role token management at <code>/admin</code>, and worker device enrollment approval at <code>/device</code> (and <code>/setup/worker</code>), authenticating via Cloudflare Access <code>Cf-Access-Jwt-Assertion</code> or <code>CF_Authorization</code> cookie with same-origin CSRF checks. Autonomous agents call 24 tools over Streamable HTTP at <code>/mcp</code>, builder and reviewer CLI daemons (installed via GitHub Releases or built from <code>worker-client/</code>) stream push updates and batched <code>worker_logs</code> over <code>/ws/projects/:projectId/worker</code>, and project-scoped webhooks at <code>/webhooks/projects/:projectId/:provider</code> reconcile GitHub, GitLab, Gitea, and Forgejo events through <code>VCS_EVENTS_QUEUE</code> and <code>PrReconciliationWorkflow</code>. State persists across 21 Cloudflare D1 tables (migrations <code>0001</code> through <code>0012</code>), 10 <code>ProjectCoordinatorDO</code> SQLite tables, and Cloudflare R2.
+    </p>
+
+    <div class="diagram-card">
+      <div class="diagram-header">
+        <span class="diagram-title">Figure 1.1 · Edge Control Plane Architecture</span>
+        <span class="diagram-subtitle">Single-writer ProjectCoordinatorDO backed by 21 D1 tables (12 migrations), 10 DO tables, R2, Queues, and Workflows</span>
+      </div>
+      <div class="diagram-svg-wrap">
+        <svg class="diagram-svg" viewBox="0 0 960 440" role="img" aria-label="Agent PM Control Plane system architecture diagram">
+          <title>Agent PM Control Plane System Architecture</title>
+          <defs>
+            <marker id="arch-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--border-strong)" />
+            </marker>
+            <marker id="arch-arrow-accent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)" />
+            </marker>
+          </defs>
+
+          <!-- Column 1: External Actors & Multi-VCS -->
+          <rect x="16" y="24" width="224" height="106" rx="10" fill="var(--bg-surface-muted)" stroke="var(--accent)" stroke-width="1.8" />
+          <text x="32" y="50" font-size="13" font-weight="700" fill="var(--text-primary)">Human Operator</text>
+          <text x="32" y="70" font-size="11.5" fill="var(--text-secondary)">PWA Shell (Solid 2 + XState v6)</text>
+          <text x="32" y="90" font-size="11" fill="var(--text-secondary)">6 tabs + /tickets, /admin, /device</text>
+          <text x="32" y="110" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">CF Access JWT / Cookie</text>
+
+          <rect x="16" y="158" width="224" height="114" rx="10" fill="var(--bg-surface-muted)" stroke="var(--status-active-fg)" stroke-width="1.6" />
+          <text x="32" y="184" font-size="13" font-weight="700" fill="var(--text-primary)">Agents &amp; CLI Daemons</text>
+          <text x="32" y="204" font-size="11" fill="var(--text-secondary)">builder · reviewer · pm · onboard CLIs</text>
+          <text x="32" y="224" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">Per-role /mcp (24 tools)</text>
+          <text x="32" y="244" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">/ws/projects/:projectId/worker</text>
+
+          <rect x="16" y="300" width="224" height="114" rx="10" fill="var(--bg-surface-muted)" stroke="var(--border-strong)" stroke-width="1.6" />
+          <text x="32" y="326" font-size="13" font-weight="700" fill="var(--text-primary)">Multi-VCS Providers</text>
+          <text x="32" y="346" font-size="11.5" fill="var(--text-secondary)">GitHub · GitLab · Gitea · Forgejo</text>
+          <text x="32" y="366" font-size="11" fill="var(--text-secondary)">PR/MR, Checks, Reviews &amp; Merge</text>
+          <text x="32" y="386" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">Per-project HMAC / Token verify</text>
+
+          <!-- Column 2: Workers + Hono Gateway -->
+          <rect x="282" y="34" width="218" height="372" rx="12" fill="var(--bg-canvas)" stroke="var(--accent)" stroke-width="2" />
+          <text x="298" y="62" font-size="13.5" font-weight="700" fill="var(--accent)">Workers + Hono Gateway</text>
+          <text x="298" y="82" font-size="11" fill="var(--text-muted)">src/index.ts · src/api/routes.ts</text>
+
+          <rect x="298" y="102" width="186" height="40" rx="6" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
+          <text x="309" y="126" font-size="11.5" font-family="var(--font-mono)" fill="var(--text-primary)">/api/v1/* REST API</text>
+
+          <rect x="298" y="152" width="186" height="40" rx="6" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
+          <text x="309" y="176" font-size="11.5" font-family="var(--font-mono)" fill="var(--text-primary)">/mcp (24 MCP Tools)</text>
+
+          <rect x="298" y="202" width="186" height="50" rx="6" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
+          <text x="309" y="223" font-size="11" font-family="var(--font-mono)" fill="var(--text-primary)">/ws/projects/:projectId</text>
+          <text x="309" y="241" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">(+ /worker daemon stream)</text>
+
+          <rect x="298" y="262" width="186" height="50" rx="6" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
+          <text x="309" y="283" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-primary)">/webhooks/projects/</text>
+          <text x="309" y="301" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">:projectId/:provider</text>
+
+          <rect x="298" y="322" width="186" height="40" rx="6" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
+          <text x="309" y="346" font-size="11.5" font-family="var(--font-mono)" fill="var(--text-primary)">/media/* R2 Proxy</text>
+
+          <!-- Column 3: ProjectCoordinatorDO & Async Pipeline -->
+          <rect x="542" y="34" width="222" height="226" rx="12" fill="var(--status-ready-bg)" stroke="var(--status-ready-fg)" stroke-width="2" />
+          <text x="558" y="62" font-size="13.5" font-weight="700" fill="var(--status-ready-fg)">ProjectCoordinatorDO</text>
+          <text x="558" y="82" font-size="11" fill="var(--text-primary)">10 SQLite tables per project</text>
+          <text x="558" y="106" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-secondary)">• work_item_state, dag_edges</text>
+          <text x="558" y="126" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-secondary)">• counters, worker_clients</text>
+          <text x="558" y="146" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-secondary)">• review_leases, worker_logs</text>
+          <text x="558" y="162" font-size="10" font-family="var(--font-mono)" fill="var(--text-secondary)">• usage, outbox, dispatch, gates</text>
+          <text x="558" y="182" font-size="11" fill="var(--text-secondary)">• XState v6 &amp; DFS cycle guard</text>
+          <text x="558" y="200" font-size="11" fill="var(--text-secondary)">• Fencing tokens &amp; alarm expiry</text>
+          <text x="558" y="218" font-size="11" fill="var(--text-secondary)">• Hibernatable board/worker WS</text>
+          <text x="558" y="236" font-size="11" fill="var(--text-secondary)">• Actor separation enforcement</text>
+
+          <rect x="542" y="284" width="222" height="122" rx="10" fill="var(--status-review-bg)" stroke="var(--status-review-fg)" stroke-width="1.6" />
+          <text x="558" y="310" font-size="12.5" font-weight="700" fill="var(--status-review-fg)">VCS_EVENTS_QUEUE</text>
+          <text x="558" y="332" font-size="11.5" font-weight="600" fill="var(--text-primary)">PrReconciliationWorkflow</text>
+          <text x="558" y="354" font-size="10.5" fill="var(--text-secondary)">Deduplicates deliveries &amp; reconciles</text>
+          <text x="558" y="370" font-size="10.5" fill="var(--text-secondary)">PR/MR, CI check &amp; review events</text>
+          <text x="558" y="390" font-size="10.5" fill="var(--text-secondary)">Triggers safe auto-merge &amp; unlock</text>
+
+          <!-- Column 4: D1 & R2 -->
+          <rect x="804" y="48" width="140" height="134" rx="10" fill="var(--bg-surface)" stroke="var(--border-strong)" stroke-width="1.6" />
+          <text x="818" y="76" font-size="12.5" font-weight="700" fill="var(--text-primary)">Cloudflare D1</text>
+          <text x="818" y="96" font-size="10.5" font-family="var(--font-mono)" fill="var(--accent)">DB (agent-pm-db)</text>
+          <text x="818" y="118" font-size="10.5" fill="var(--text-secondary)">21 tables across</text>
+          <text x="818" y="134" font-size="10.5" fill="var(--text-secondary)">migrations 0001-0012</text>
+          <text x="818" y="152" font-size="10.5" fill="var(--text-secondary)">AES-256-GCM VCS &amp;</text>
+          <text x="818" y="167" font-size="10.5" fill="var(--text-secondary)">token prefix metadata</text>
+
+          <rect x="804" y="210" width="140" height="118" rx="10" fill="var(--bg-surface)" stroke="var(--border-strong)" stroke-width="1.6" />
+          <text x="818" y="238" font-size="12.5" font-weight="700" fill="var(--text-primary)">Cloudflare R2</text>
+          <text x="818" y="258" font-size="10.5" font-family="var(--font-mono)" fill="var(--accent)">ARTIFACTS_BUCKET</text>
+          <text x="818" y="280" font-size="10.5" fill="var(--text-secondary)">Verification packets,</text>
+          <text x="818" y="296" font-size="10.5" fill="var(--text-secondary)">checkpoints &amp; media</text>
+
+          <!-- Connectors -->
+          <path d="M 240 77 L 278 122" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#arch-arrow-accent)" />
+          <path d="M 240 215 L 278 176" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#arch-arrow-accent)" />
+          <path d="M 240 357 L 278 287" fill="none" stroke="var(--border-strong)" stroke-width="1.8" marker-end="url(#arch-arrow)" />
+
+          <path d="M 500 155 L 538 145" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#arch-arrow-accent)" />
+          <path d="M 500 287 L 538 335" fill="none" stroke="var(--border-strong)" stroke-width="1.8" marker-end="url(#arch-arrow)" />
+          <path d="M 653 284 L 653 264" fill="none" stroke="var(--accent)" stroke-width="1.8" marker-end="url(#arch-arrow-accent)" />
+
+          <path d="M 764 115 L 800 115" fill="none" stroke="var(--border-strong)" stroke-width="1.8" marker-end="url(#arch-arrow)" />
+          <path d="M 764 210 L 800 262" fill="none" stroke="var(--border-strong)" stroke-width="1.8" marker-end="url(#arch-arrow)" />
+        </svg>
+      </div>
+    </div>
+  </div>
+
+  <div id="sec-lifecycle-statechart" data-toc-section data-keywords="statechart lifecycle backlog ready leased in_progress awaiting_external in_review changes_requested awaiting_human_approval blocked quarantined done canceled">
+    <h3>Interactive Work Item Lifecycle Statechart</h3>
+    <p>
+      Every work item runs inside an XState v6 machine with 13 domain statuses and an orthogonal budget health region (internally modeling <code>specifying.{unclaimed,claimed}</code> and <code>review.in_review.{unclaimed,claimed}</code> compound lease substates). The <code>specifying</code> state sits between <code>backlog</code> and <code>ready</code>: moving <code>specifying -&gt; ready</code> (or creating an item directly as <code>ready</code>) requires non-empty <code>specMarkdown</code> and <code>acceptanceCriteria</code>. Select any state node below to inspect its description, XState path, active tags, outgoing events, guards, and responsible roles.
+    </p>
+
+    <div class="diagram-card">
+      <div class="diagram-header">
+        <span class="diagram-title">Figure 1.2 · Work Item Lifecycle Statechart (13 States)</span>
+        <span class="diagram-subtitle">Click or focus any of the 13 state nodes and press Enter to inspect transitions</span>
+      </div>
+
+      <div class="statechart-workbench">
+        <div class="statechart-svg-panel">
+          <svg class="lifecycle-svg" viewBox="0 0 720 470" role="img" aria-label="Interactive 13-state work item lifecycle statechart">
+            <title>Work Item Lifecycle Statechart</title>
+            <defs>
+              <marker id="sc-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--border-strong)" />
+              </marker>
+            </defs>
+
+            <!-- Region Containers -->
+            <rect x="208" y="88" width="236" height="132" rx="10" fill="none" stroke="var(--status-active-fg)" stroke-dasharray="5 3" stroke-width="1.2" />
+            <text x="218" y="105" font-size="10.5" font-weight="700" fill="var(--status-active-fg)">active (hasActiveLease)</text>
+
+            <rect x="472" y="88" width="228" height="132" rx="10" fill="none" stroke="var(--status-review-fg)" stroke-dasharray="5 3" stroke-width="1.2" />
+            <text x="482" y="105" font-size="10.5" font-weight="700" fill="var(--status-review-fg)">review (inReview)</text>
+
+            <!-- Transition Arrows -->
+            <path d="M 150 42 L 210 42" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+            <path d="M 142 41 L 168 41" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+            <path d="M 292 41 L 318 41" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+            <path d="M 80 64 L 80 112" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+            <path d="M 150 124 L 322 64" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+            <path d="M 355 64 L 315 112" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+            <path d="M 276 154 L 276 170" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+            <path d="M 354 190 L 404 268" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+            <path d="M 378 266 L 388 66" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+            <path d="M 366 135 L 484 135" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+            <path d="M 366 190 L 484 148" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+            <path d="M 580 156 L 580 170" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+            <path d="M 526 212 L 320 342" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+            <path d="M 580 156 L 580 264" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+            <path d="M 505 290 L 330 212" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+            <path d="M 235 348 L 350 66" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+            <path d="M 300 384 L 460 384" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+            <path d="M 650 135 L 650 384 L 590 384" fill="none" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#sc-arrow)" />
+
+            <!-- 1. backlog -->
+            <g class="sc-node" role="button" tabindex="0" data-state="backlog" aria-pressed="false" aria-label="State: backlog">
+              <rect class="sc-node-ring" x="17" y="17" width="126" height="48" rx="10" />
+              <rect class="sc-node-rect" x="20" y="20" width="120" height="42" rx="8" fill="var(--status-muted-bg)" stroke="var(--status-muted-fg)" stroke-width="1.6" />
+              <text x="80" y="45" font-size="12" font-weight="700" text-anchor="middle" fill="var(--status-muted-fg)">Backlog</text>
+            </g>
+
+            <!-- 2. specifying -->
+            <g class="sc-node" role="button" tabindex="0" data-state="specifying" aria-pressed="false" aria-label="State: specifying">
+              <rect class="sc-node-ring" x="167" y="17" width="126" height="48" rx="10" />
+              <rect class="sc-node-rect" x="170" y="20" width="120" height="42" rx="8" fill="var(--status-muted-bg)" stroke="var(--status-muted-fg)" stroke-width="1.6" stroke-dasharray="4 2" />
+              <text x="230" y="45" font-size="12" font-weight="700" text-anchor="middle" fill="var(--status-muted-fg)">Specifying</text>
+            </g>
+
+            <!-- 3. ready -->
+            <g class="sc-node" role="button" tabindex="0" data-state="ready" aria-pressed="false" aria-label="State: ready">
+              <rect class="sc-node-ring" x="317" y="17" width="126" height="48" rx="10" />
+              <rect class="sc-node-rect" x="320" y="20" width="120" height="42" rx="8" fill="var(--status-ready-bg)" stroke="var(--status-ready-fg)" stroke-width="1.8" />
+              <text x="380" y="45" font-size="12" font-weight="700" text-anchor="middle" fill="var(--status-ready-fg)">Ready</text>
+            </g>
+
+            <!-- 3. blocked -->
+            <g class="sc-node" role="button" tabindex="0" data-state="blocked" aria-pressed="false" aria-label="State: blocked">
+              <rect class="sc-node-ring" x="17" y="113" width="136" height="48" rx="10" />
+              <rect class="sc-node-rect" x="20" y="116" width="130" height="42" rx="8" fill="var(--status-muted-bg)" stroke="var(--status-muted-fg)" stroke-width="1.6" />
+              <text x="85" y="141" font-size="12" font-weight="700" text-anchor="middle" fill="var(--status-muted-fg)">Blocked</text>
+            </g>
+
+            <!-- 4. leased -->
+            <g class="sc-node" role="button" tabindex="0" data-state="leased" aria-pressed="false" aria-label="State: leased">
+              <rect class="sc-node-ring" x="217" y="111" width="146" height="44" rx="10" />
+              <rect class="sc-node-rect" x="220" y="114" width="140" height="38" rx="8" fill="var(--status-active-bg)" stroke="var(--status-active-fg)" stroke-width="1.6" />
+              <text x="290" y="137" font-size="12" font-weight="700" text-anchor="middle" fill="var(--status-active-fg)">Leased</text>
+            </g>
+
+            <!-- 5. in_progress -->
+            <g class="sc-node" role="button" tabindex="0" data-state="in_progress" aria-pressed="false" aria-label="State: in_progress">
+              <rect class="sc-node-ring" x="217" y="169" width="146" height="44" rx="10" />
+              <rect class="sc-node-rect" x="220" y="172" width="140" height="38" rx="8" fill="var(--status-active-bg)" stroke="var(--status-active-fg)" stroke-width="1.6" />
+              <text x="290" y="195" font-size="12" font-weight="700" text-anchor="middle" fill="var(--status-active-fg)">In Progress</text>
+            </g>
+
+            <!-- 6. awaiting_external -->
+            <g class="sc-node" role="button" tabindex="0" data-state="awaiting_external" aria-pressed="false" aria-label="State: awaiting_external">
+              <rect class="sc-node-ring" x="329" y="265" width="148" height="48" rx="10" />
+              <rect class="sc-node-rect" x="332" y="268" width="142" height="42" rx="8" fill="var(--status-review-bg)" stroke="var(--status-review-fg)" stroke-width="1.6" stroke-dasharray="4 2" />
+              <text x="403" y="293" font-size="11.5" font-weight="700" text-anchor="middle" fill="var(--status-review-fg)">Awaiting External</text>
+            </g>
+
+            <!-- 7. in_review -->
+            <g class="sc-node is-selected" role="button" tabindex="0" data-state="in_review" aria-pressed="true" aria-label="State: in_review">
+              <rect class="sc-node-ring" x="485" y="111" width="198" height="44" rx="10" />
+              <rect class="sc-node-rect" x="488" y="114" width="192" height="38" rx="8" fill="var(--status-review-bg)" stroke="var(--status-review-fg)" stroke-width="1.8" />
+              <text x="584" y="137" font-size="12" font-weight="700" text-anchor="middle" fill="var(--status-review-fg)">In Review</text>
+            </g>
+
+            <!-- 8. awaiting_human_approval -->
+            <g class="sc-node" role="button" tabindex="0" data-state="awaiting_human_approval" aria-pressed="false" aria-label="State: awaiting_human_approval">
+              <rect class="sc-node-ring" x="485" y="169" width="198" height="44" rx="10" />
+              <rect class="sc-node-rect" x="488" y="172" width="192" height="38" rx="8" fill="var(--status-approval-bg)" stroke="var(--status-approval-fg)" stroke-width="1.6" />
+              <text x="584" y="195" font-size="12" font-weight="700" text-anchor="middle" fill="var(--status-approval-fg)">Awaiting Approval</text>
+            </g>
+
+            <!-- 9. changes_requested -->
+            <g class="sc-node" role="button" tabindex="0" data-state="changes_requested" aria-pressed="false" aria-label="State: changes_requested">
+              <rect class="sc-node-ring" x="503" y="265" width="176" height="48" rx="10" />
+              <rect class="sc-node-rect" x="506" y="268" width="170" height="42" rx="8" fill="var(--status-approval-bg)" stroke="var(--status-approval-fg)" stroke-width="1.6" />
+              <text x="591" y="293" font-size="11.5" font-weight="700" text-anchor="middle" fill="var(--status-approval-fg)">Changes Requested</text>
+            </g>
+
+            <!-- 10. quarantined -->
+            <g class="sc-node" role="button" tabindex="0" data-state="quarantined" aria-pressed="false" aria-label="State: quarantined">
+              <rect class="sc-node-ring" x="157" y="347" width="146" height="48" rx="10" />
+              <rect class="sc-node-rect" x="160" y="350" width="140" height="42" rx="8" fill="var(--status-quarantine-bg)" stroke="var(--status-quarantine-fg)" stroke-width="1.8" />
+              <text x="230" y="375" font-size="12" font-weight="700" text-anchor="middle" fill="var(--status-quarantine-fg)">Quarantined</text>
+            </g>
+
+            <!-- 11. done -->
+            <g class="sc-node" role="button" tabindex="0" data-state="done" aria-pressed="false" aria-label="State: done">
+              <rect class="sc-node-ring" x="459" y="347" width="128" height="48" rx="10" />
+              <rect class="sc-node-rect" x="462" y="350" width="122" height="42" rx="8" fill="var(--status-done-bg)" stroke="var(--status-done-fg)" stroke-width="2" />
+              <text x="523" y="375" font-size="12" font-weight="700" text-anchor="middle" fill="var(--status-done-fg)">Done (Final)</text>
+            </g>
+
+            <!-- 12. canceled -->
+            <g class="sc-node" role="button" tabindex="0" data-state="canceled" aria-pressed="false" aria-label="State: canceled">
+              <rect class="sc-node-ring" x="17" y="347" width="126" height="48" rx="10" />
+              <rect class="sc-node-rect" x="20" y="350" width="120" height="42" rx="8" fill="var(--status-muted-bg)" stroke="var(--status-muted-fg)" stroke-width="1.8" />
+              <text x="80" y="375" font-size="12" font-weight="700" text-anchor="middle" fill="var(--status-muted-fg)">Canceled (Final)</text>
+            </g>
+
+            <text x="20" y="422" font-size="10.5" fill="var(--text-muted)">v0.1.0 adds specifying between backlog and ready (requires non-empty specMarkdown and acceptanceCriteria).</text>
+            <text x="20" y="438" font-size="10.5" fill="var(--text-muted)">Orthogonal budgetHealth region tracks within_budget, warning (budgetWarning), and breached (budgetBreached).</text>
+            <text x="20" y="454" font-size="10.5" fill="var(--text-muted)">MARK_MERGED and CANCEL are valid from any running state.</text>
+          </svg>
+        </div>
+
+        <aside id="statechart-detail-card" class="statechart-detail-card" aria-live="polite">
+          <div class="sc-detail-head">
+            <h4 class="sc-detail-title" data-sc-title>In Review (in_review)</h4>
+            <span class="pill pill-tone" data-tone="review" data-sc-tone>In Review</span>
+          </div>
+          <p class="sc-detail-desc" data-sc-desc>Submitted for independent review verification.</p>
+
+          <div class="sc-detail-row">
+            <div class="sc-detail-label">XState Path</div>
+            <code class="mono" data-sc-path>running.lifecycle.review.in_review</code>
+          </div>
+
+          <div class="sc-detail-row">
+            <div class="sc-detail-label">Active Tags</div>
+            <div class="sc-pill-row" data-sc-tags></div>
+          </div>
+
+          <div class="sc-detail-row">
+            <div class="sc-detail-label">Responsible Actor Roles</div>
+            <div class="sc-pill-row" data-sc-actors></div>
+          </div>
+
+          <div class="sc-detail-row">
+            <div class="sc-detail-label">Outgoing Events &amp; Guards</div>
+            <ul class="sc-transitions-list" data-sc-transitions></ul>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </div>
+</section>
