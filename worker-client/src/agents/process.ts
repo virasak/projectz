@@ -1,4 +1,4 @@
-import { execFile as execFileCallback } from "node:child_process";
+import { execFile as execFileCallback, spawn } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -7,6 +7,8 @@ import type {
   AgentCommandLookup,
   AgentExecFileResult,
   AgentProcessAccess,
+  AgentSpawnContext,
+  AgentSpawnHandle,
   AgentStartupConfig,
   CodingAgentAdapter,
 } from "./types";
@@ -147,4 +149,73 @@ export function setDefaultAgentProcessFactoryForTests(
 
 export function createDefaultAgentProcess(): AgentProcessAccess {
   return (defaultAgentProcessFactory ?? createRealAgentProcess)();
+}
+
+export function spawnCliAgentProcess(context: AgentSpawnContext): AgentSpawnHandle {
+  const child = spawn(context.command.bin, context.command.args, {
+    cwd: context.cwd,
+    env: context.env,
+    stdio: ["ignore", "pipe", "pipe"],
+    detached: process.platform !== "win32",
+  });
+
+  const flushStdout = context.attachLineStream(child.stdout, (line) => {
+    const parsed = context.usageParser.handleLine(line);
+    if (parsed.logLine !== null && parsed.logLine.length > 0) {
+      context.logger.info("agent_stdout", {
+        runId: context.runId,
+        workItemId: context.workItemId,
+        itemKey: context.itemKey,
+        line: parsed.logLine,
+      });
+    }
+  });
+
+  const flushStderr = context.attachLineStream(child.stderr, (line) => {
+    context.logger.warn("agent_stderr", {
+      runId: context.runId,
+      workItemId: context.workItemId,
+      itemKey: context.itemKey,
+      line,
+    });
+  });
+
+  let settled = false;
+
+  const completion: AgentSpawnHandle["completion"] = new Promise((resolve) => {
+    const settle = (result: {
+      exitCode: number | null;
+      signal: NodeJS.Signals | null;
+      error?: Error;
+    }): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      flushStdout();
+      flushStderr();
+      resolve({
+        ...result,
+        usage: context.usageParser.finalize(),
+      });
+    };
+
+    child.once("error", (error) => {
+      settle({ exitCode: null, signal: null, error });
+    });
+
+    child.once("close", (exitCode, signal) => {
+      settle({ exitCode, signal });
+    });
+  });
+
+  return {
+    pid: child.pid ?? null,
+    completion,
+    terminate(signal = "SIGTERM") {
+      if (!settled) {
+        context.signalProcessGroup(child, signal);
+      }
+    },
+  };
 }

@@ -5,13 +5,14 @@ import {
   readEffortValue,
   truncateLogLine,
 } from "./helpers";
-import { executableStartupMethods } from "./process";
+import { executableStartupMethods, spawnCliAgentProcess } from "./process";
 import type { CodingAgentAdapter } from "./types";
 
 export const claudeAdapter: CodingAgentAdapter<"claude"> = {
   id: "claude",
   supportsEffort: false,
   preservesRoleTokenEnv: false,
+  spawnProcess: spawnCliAgentProcess,
   ...executableStartupMethods("claude", "claude"),
 
   buildCommand(config, context) {

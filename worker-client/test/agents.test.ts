@@ -6,8 +6,11 @@ import {
 } from "../../src/domain/worker-protocol";
 import { extractFlagValue, resolveEffectiveModelAndEffort } from "../src/agents/helpers";
 import {
+  ACP_PROTOCOL_VERSION,
   AGENT_ADAPTERS,
+  acpAdapter,
   agyAdapter,
+  buildAcpMcpServers,
   claudeAdapter,
   codexAdapter,
   customAdapter,
@@ -15,6 +18,8 @@ import {
   grokAdapter,
   isWorkerAgentRuntime,
   listCodingAgentRuntimes,
+  mapAcpStopReasonToExitCode,
+  selectPermissionOptionId,
   type SpawnCommandContext,
   type UsageEventSink,
   type WorkerApiClientLike,
@@ -1012,6 +1017,184 @@ describe("extractFlagValue and resolveEffectiveModelAndEffort", () => {
         )
       ).toEqual({ model: "arg-model", effort: "xhigh" });
     }
+  });
+});
+
+describe("acpAdapter", () => {
+  it("is registered in schema, registry, and runtime guards", () => {
+    expect(WorkerAgentRuntimeSchema.parse("acp")).toBe("acp");
+    expect(isWorkerAgentRuntime("acp")).toBe(true);
+    expect(listCodingAgentRuntimes()).toContain("acp");
+    expect(AGENT_ADAPTERS.acp).toBe(acpAdapter);
+    expect(acpAdapter.id).toBe("acp");
+    expect(acpAdapter.supportsEffort).toBe(false);
+    expect(acpAdapter.preservesRoleTokenEnv).toBe(false);
+    expect(typeof acpAdapter.spawnProcess).toBe("function");
+    expect(ACP_PROTOCOL_VERSION).toBe(1);
+  });
+
+  it("builds command from agentBin and agentArgs", () => {
+    const context = createContext();
+    expect(acpAdapter.buildCommand({ agentArgs: ["--stdio"] }, context)).toEqual({
+      bin: "acp",
+      args: ["--stdio"],
+    });
+    expect(
+      acpAdapter.buildCommand({ agentBin: "/usr/local/bin/my-acp", agentArgs: ["--fast"] }, context)
+    ).toEqual({
+      bin: "/usr/local/bin/my-acp",
+      args: ["--fast"],
+    });
+  });
+
+  it("selects permission options preferring allow_always, then allow_once, then allow*", () => {
+    expect(
+      selectPermissionOptionId([
+        { optionId: "deny", kind: "reject_once" },
+        { optionId: "once", kind: "allow_once" },
+        { optionId: "always", kind: "allow_always" },
+      ])
+    ).toBe("always");
+    expect(
+      selectPermissionOptionId([
+        { optionId: "other-allow", kind: "allow_custom" },
+        { optionId: "once", kind: "allow_once" },
+      ])
+    ).toBe("once");
+    expect(selectPermissionOptionId([{ optionId: "other-allow", kind: "allow_custom" }])).toBe(
+      "other-allow"
+    );
+    expect(selectPermissionOptionId([{ optionId: "deny", kind: "reject_always" }])).toBeNull();
+    expect(selectPermissionOptionId(null)).toBeNull();
+  });
+
+  it("maps ACP stopReason to exit code", () => {
+    expect(mapAcpStopReasonToExitCode("end_turn")).toBe(0);
+    expect(mapAcpStopReasonToExitCode("refusal")).toBe(1);
+    expect(mapAcpStopReasonToExitCode("max_tokens")).toBe(1);
+    expect(mapAcpStopReasonToExitCode("cancelled")).toBe(1);
+  });
+
+  it("builds HTTP MCP servers only when supported and configured", () => {
+    expect(
+      buildAcpMcpServers(
+        {
+          mcpServer: "projectz-builder",
+          mcpUrl: "https://example.test/mcp",
+          authToken: "tok_123",
+          devActorId: "dev-1",
+        },
+        false
+      )
+    ).toEqual([]);
+    expect(
+      buildAcpMcpServers(
+        {
+          mcpServer: "",
+          mcpUrl: "https://example.test/mcp",
+        },
+        true
+      )
+    ).toEqual([]);
+    expect(
+      buildAcpMcpServers(
+        {
+          mcpServer: "projectz-builder",
+          mcpUrl: "https://example.test/mcp",
+          authToken: "tok_123",
+          devActorId: "dev-1",
+        },
+        true
+      )
+    ).toEqual([
+      {
+        type: "http",
+        name: "projectz-builder",
+        url: "https://example.test/mcp",
+        headers: [
+          { name: "Authorization", value: "Bearer tok_123" },
+          { name: "x-dev-actor-id", value: "dev-1" },
+        ],
+      },
+    ]);
+  });
+
+  it("handles ACP session/update notifications and prompt usage payloads", () => {
+    const chunkSink = createFakeSink();
+    expect(
+      acpAdapter.handleUsageEvent(
+        {
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Hello from ACP" },
+            },
+          },
+        },
+        "{}",
+        chunkSink
+      )
+    ).toEqual({ logLine: "Hello from ACP" });
+
+    const toolSink = createFakeSink();
+    expect(
+      acpAdapter.handleUsageEvent(
+        {
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            update: {
+              sessionUpdate: "tool_call",
+              title: "Read package.json",
+              status: "in_progress",
+            },
+          },
+        },
+        "{}",
+        toolSink
+      )
+    ).toEqual({ logLine: "[tool:in_progress] Read package.json" });
+
+    const usageSink = createFakeSink();
+    expect(
+      acpAdapter.handleUsageEvent(
+        {
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            update: {
+              sessionUpdate: "usage_update",
+              usage: { input_tokens: 100, output_tokens: 40 },
+              cost: { amount: 0.025, currency: "USD" },
+            },
+          },
+        },
+        "{}",
+        usageSink
+      )
+    ).toEqual({ logLine: null });
+    expect(usageSink.applyTurnUsage).toHaveBeenCalledWith({ input_tokens: 100, output_tokens: 40 });
+    expect(usageSink.applyTurnCost).toHaveBeenCalledWith(0.025);
+
+    const promptSink = createFakeSink();
+    expect(
+      acpAdapter.handleUsageEvent(
+        {
+          stopReason: "end_turn",
+          usage: { inputTokens: 12, outputTokens: 8, cacheReadTokens: 4 },
+        },
+        "{}",
+        promptSink
+      )
+    ).toEqual({ logLine: null });
+    expect(promptSink.applyTurnUsage).toHaveBeenCalledWith({
+      inputTokens: 12,
+      outputTokens: 8,
+      cacheReadTokens: 4,
+    });
+    expect(promptSink.incrementTurns).toHaveBeenCalledWith(1);
   });
 });
 

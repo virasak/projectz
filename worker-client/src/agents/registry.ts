@@ -1,4 +1,5 @@
 import type { WorkerAgentRuntime } from "../../../src/domain/worker-protocol";
+import { acpAdapter } from "./acp";
 import { agyAdapter } from "./agy";
 import { claudeAdapter } from "./claude";
 import { codexAdapter } from "./codex";
@@ -15,6 +16,7 @@ export const AGENT_ADAPTERS: { [K in WorkerAgentRuntime]: CodingAgentAdapter<K> 
   claude: claudeAdapter,
   codex: codexAdapter,
   grok: grokAdapter,
+  acp: acpAdapter,
   custom: customAdapter,
 };
 

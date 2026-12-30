@@ -13,6 +13,7 @@ import {
   executableWarnings,
   redactExecutableToken,
   runtimeExecutable,
+  spawnCliAgentProcess,
 } from "./process";
 import type {
   AgentCommandLookup,
@@ -111,6 +112,7 @@ export const agyAdapter: CodingAgentAdapter<"agy"> = {
   id: "agy",
   supportsEffort: true,
   preservesRoleTokenEnv: false,
+  spawnProcess: spawnCliAgentProcess,
 
   collectInspectWarnings(config, lookup) {
     return collectAgyInspectWarnings(config, lookup);

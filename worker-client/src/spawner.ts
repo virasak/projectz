@@ -1,4 +1,4 @@
-import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { type ChildProcess, execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
@@ -575,18 +575,12 @@ export function spawnAgentProcess(options: SpawnAgentProcessOptions): SpawnedAge
     prompt: options.prompt,
   });
 
-  const child = spawn(command.bin, command.args, {
-    cwd: options.cwd,
-    env: childEnv,
-    stdio: ["ignore", "pipe", "pipe"],
-    detached: process.platform !== "win32",
-  });
-
   const adapter = getCodingAgentAdapter(options.config.runtime);
   const { model: effectiveModel, effort: effectiveEffort } = resolveEffectiveModelAndEffort(
     options.config,
     adapter
   );
+
   const usageParser = createUsageStreamParser({
     runId: options.runId,
     runtime: options.config.runtime,
@@ -595,63 +589,34 @@ export function spawnAgentProcess(options: SpawnAgentProcessOptions): SpawnedAge
     reviewFocus: options.reviewContext?.reviewFocus ?? null,
   });
 
-  const flushStdout = attachLineStream(child.stdout, (line) => {
-    const parsed = usageParser.handleLine(line);
-    if (parsed.logLine !== null && parsed.logLine.length > 0) {
-      options.logger.info("agent_stdout", {
-        runId: options.runId,
-        workItemId: options.ticket.workItemId,
-        itemKey: options.ticket.itemKey,
-        line: parsed.logLine,
-      });
-    }
-  });
-
-  const flushStderr = attachLineStream(child.stderr, (line) => {
-    options.logger.warn("agent_stderr", {
-      runId: options.runId,
-      workItemId: options.ticket.workItemId,
-      itemKey: options.ticket.itemKey,
-      line,
-    });
-  });
-
-  let settled = false;
-
-  const completion = new Promise<SpawnedAgentExit>((resolve) => {
-    const settle = (result: SpawnedAgentExit): void => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      flushStdout();
-      flushStderr();
-      resolve({
-        ...result,
-        usage: usageParser.finalize(),
-      });
-    };
-
-    child.once("error", (error) => {
-      settle({ exitCode: null, signal: null, error });
-    });
-
-    child.once("close", (exitCode, signal) => {
-      settle({ exitCode, signal });
-    });
+  const handle = adapter.spawnProcess({
+    runId: options.runId,
+    command,
+    cwd: options.cwd,
+    env: childEnv,
+    prompt: options.prompt,
+    workItemId: options.ticket.workItemId,
+    itemKey: options.ticket.itemKey,
+    mcpServer: options.config.mcpServer,
+    mcpUrl: `${options.config.url}/mcp`,
+    authToken: options.config.token,
+    devActorId: options.config.devActorId,
+    model: effectiveModel,
+    effort: effectiveEffort,
+    reviewFocus: options.reviewContext?.reviewFocus ?? null,
+    usageParser,
+    logger: options.logger,
+    signalProcessGroup: (childProcess, signal) => signalSpawnedProcess(childProcess, signal),
+    attachLineStream,
   });
 
   return {
     runId: options.runId,
-    pid: child.pid ?? null,
+    pid: handle.pid,
     workItemId: options.ticket.workItemId,
     itemKey: options.ticket.itemKey,
     branch: options.branch,
-    completion,
-    terminate(signal = "SIGTERM") {
-      if (!settled) {
-        signalSpawnedProcess(child, signal);
-      }
-    },
+    completion: handle.completion,
+    terminate: handle.terminate,
   };
 }

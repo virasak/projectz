@@ -12,6 +12,7 @@ import {
   executableWarnings,
   redactExecutableToken,
   runtimeExecutable,
+  spawnCliAgentProcess,
 } from "./process";
 import type {
   AgentCommandLookup,
@@ -113,6 +114,7 @@ export const grokAdapter: CodingAgentAdapter<"grok"> = {
   id: "grok",
   supportsEffort: true,
   preservesRoleTokenEnv: false,
+  spawnProcess: spawnCliAgentProcess,
 
   collectInspectWarnings(config, lookup) {
     return collectGrokInspectWarnings(config, lookup);
