@@ -63,6 +63,8 @@ Wait for the user to confirm the proposed project metadata, lanes, and `trustBou
    # projectz-onboard check
    ```
 
+   `projectz-onboard check` prints the control-plane health `version` and warns on stderr when the installed CLI bundle is older than that release; the command still exits 0.
+
 2. **Attach or create the project:**
    - When `devMode=false`, pass `Authorization: Bearer <admin-token>` (from `PM_ADMIN_TOKEN` or `~/.config/projectz/admin-token.json`, never printed to stdout/stderr) on `GET`/`POST`/`PATCH`/`PUT` setup calls below.
    - **Attach to an existing project:** List projects via `GET ${PM_BASE_URL}/api/v1/projects` and record `PROJECT_ID` and `PROJECT_KEY`.

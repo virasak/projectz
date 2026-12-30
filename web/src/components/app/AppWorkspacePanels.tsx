@@ -40,6 +40,7 @@ export interface AppWorkspacePanelsProps {
   selectedProject: ProjectRecord | null;
   activeTab: ActiveTab;
   devMode: boolean;
+  controlPlaneVersion?: string | null;
   seeding: boolean;
   repositories: ProjectRepositoryRecord[];
   vcsSettings: ProjectVcsSettings | null;
@@ -243,6 +244,7 @@ export function AppWorkspacePanels(props: AppWorkspacePanelsProps) {
                     latestWorkerLogBatch={props.latestWorkerLogBatch}
                     socketConnected={props.socketConnected}
                     canWriteProjects={props.canCreateProject}
+                    controlPlaneVersion={props.controlPlaneVersion}
                     onMutated={props.onMutated}
                     onSelectWorkItem={props.onSelectWorkItem}
                   />

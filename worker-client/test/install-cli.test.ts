@@ -78,7 +78,11 @@ async function startMockWorkerControlPlane(options: {
   builderToken: string;
   reviewerActorId: string;
   reviewerToken: string;
+  healthStatus?: number;
+  healthVersion?: string | null;
 }): Promise<MockWorkerControlPlaneHandle> {
+  const healthStatus = options.healthStatus ?? 200;
+  const healthVersion = options.healthVersion;
   const projectRequests: MockWorkerControlPlaneHandle["projectRequests"] = [];
   const wsUpgrades: MockWorkerControlPlaneHandle["wsUpgrades"] = [];
   const activeSockets = new Set<net.Socket>();
@@ -88,8 +92,20 @@ async function startMockWorkerControlPlane(options: {
     const method = req.method ?? "GET";
 
     if (method === "GET" && reqUrl === "/api/v1/health") {
+      if (healthStatus !== 200) {
+        res.writeHead(healthStatus, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: { code: "UNAVAILABLE", message: "down" } }));
+        return;
+      }
+      const healthBody: { ok: true; service: string; version?: string } = {
+        ok: true,
+        service: "agent-pm-control-plane",
+      };
+      if (typeof healthVersion === "string" && healthVersion.length > 0) {
+        healthBody.version = healthVersion;
+      }
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true, service: "agent-pm-control-plane" }));
+      res.end(JSON.stringify(healthBody));
       return;
     }
 
@@ -1205,5 +1221,59 @@ describe("projectz CLI packaging and GitHub Release installer", () => {
     expect(res.stdout).toContain("harness=antigravity skill=projectz-builder");
     expect(res.stdout).toContain("status=created");
     expect(res.stdout).toContain("skills:      linked (antigravity)");
+  });
+
+  it("warns when the packaged CLI bundle is behind the control plane", async () => {
+    const extractDir = await mkdtemp(path.join(os.tmpdir(), "projectz-pkg-skew-"));
+    cleanupDirs.push(extractDir);
+    const tarball = path.join(releaseV1Dir, "projectz-cli-v0.1.0-test.1.tar.gz");
+    await execFileAsync("tar", ["-xzf", tarball, "-C", extractDir]);
+    const helper = path.join(extractDir, "skills/projectz-onboard/onboard-helper.sh");
+    const mockOptions = {
+      projectId: "proj_e2e_1",
+      projectKey: "E2E",
+      projectName: "E2E",
+      builderActorId: "e2e-builder",
+      builderToken: "apm_builder",
+      reviewerActorId: "e2e-reviewer",
+      reviewerToken: "apm_reviewer",
+    };
+
+    const behind = await startMockWorkerControlPlane({
+      ...mockOptions,
+      healthVersion: "v0.9.0",
+    });
+    activeServers.push({ baseUrl: behind.baseUrl, close: behind.close });
+    const behindRes = await execFileAsync("bash", [helper, "check", "--url", behind.baseUrl]);
+    expect(behindRes.stdout.trim()).toBe(
+      "health=ok service=agent-pm-control-plane devMode=false version=v0.9.0"
+    );
+    expect(behindRes.stderr).toContain(
+      "Warning: local CLI v0.1.0-test.1 is behind control plane v0.9.0. Upgrade projectz-builder, projectz-reviewer, projectz-pm, and projectz-onboard together."
+    );
+
+    const same = await startMockWorkerControlPlane({
+      ...mockOptions,
+      healthVersion: "v0.1.0-test.1",
+    });
+    activeServers.push({ baseUrl: same.baseUrl, close: same.close });
+    const sameRes = await execFileAsync("bash", [helper, "check", "--url", same.baseUrl]);
+    expect(sameRes.stdout).toContain("version=v0.1.0-test.1");
+    expect(sameRes.stderr).not.toContain("Warning:");
+
+    const legacy = await startMockWorkerControlPlane(mockOptions);
+    activeServers.push({ baseUrl: legacy.baseUrl, close: legacy.close });
+    const legacyRes = await execFileAsync("bash", [helper, "check", "--url", legacy.baseUrl]);
+    expect(legacyRes.stdout.trim()).toBe("health=ok service=agent-pm-control-plane devMode=false");
+    expect(legacyRes.stderr).not.toContain("Warning:");
+
+    const down = await startMockWorkerControlPlane({ ...mockOptions, healthStatus: 503 });
+    activeServers.push({ baseUrl: down.baseUrl, close: down.close });
+    await expect(
+      execFileAsync("bash", [helper, "check", "--url", down.baseUrl])
+    ).rejects.toMatchObject({
+      code: 1,
+      stderr: expect.stringContaining("HTTP 503"),
+    });
   });
 });
