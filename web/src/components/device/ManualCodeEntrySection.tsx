@@ -105,7 +105,7 @@ export function ManualCodeEntrySection(props: ManualCodeEntrySectionProps) {
                   No pending device requests.
                 </p>
                 <p class="mt-1 mb-0 text-xs text-text-muted">
-                  Run <span class="font-mono">projectz-worker setup</span> on a worker machine to
+                  Run <span class="font-mono">projectz-builder setup</span> on a worker machine to
                   initiate a new enrollment request.
                 </p>
               </div>

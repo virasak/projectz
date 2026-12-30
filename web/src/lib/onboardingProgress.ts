@@ -84,7 +84,7 @@ export function buildOnboardingCommands(origin: string, projectKey: string): Onb
     installCli: CLI_INSTALL_COMMAND,
     onboardSkill: "/projectz-onboard",
     onboardShowConfig: "projectz-onboard show-config",
-    workerSetup: `projectz-worker setup --url ${safeOrigin} --project ${safeKey}`,
+    workerSetup: `projectz-builder setup --url ${safeOrigin} --project ${safeKey}`,
     reviewerSetup: `projectz-reviewer setup --url ${safeOrigin} --project ${safeKey}`,
   };
 }
