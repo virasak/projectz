@@ -1,11 +1,13 @@
 # Telemetry dashboard
 
-The Telemetry dashboard aggregates pass rate, fix-round averages, quarantine rate, total spend and turns, connected worker/reviewer counts, live Connected Worker Clients, per-role actor metrics, and per-item budget utilization.
+The Telemetry dashboard aggregates pass rate, fix-round averages, quarantine rate, total spend and turns, token/model/effort usage, connected worker/reviewer counts, a worker roster that defaults to online daemons, per-role actor metrics, and per-item budget utilization.
 
 ## Sub-features
 
 - `telemetry-kpis` renders the five top KPI cards (`Pass Rate`, `Avg Fix Rounds`, `Quarantine Rate`, `Total Spend & Turns`, and `Connected Workers`).
-- `telemetry-workers` renders the `Connected Worker Clients` table (or empty CLI connection hints) showing role (`builder` or `reviewer`), `reviewFocus`, `advisory` badge, runtime, lane, and active jobs.
+- `telemetry-workers` renders the `Connected Worker Clients` roster (or empty CLI connection hints). It opens on the `Online` tab; `Offline` and `All` filter the same list in the browser. Rows show role (`builder`, `reviewer`, or `pm`), `reviewFocus`, `advisory` badge, runtime, model, effort, lane, and active jobs. Connected-worker totals stay project-wide.
+- `telemetry-logs` opens `Worker Activity & Logs` in a right-hand drawer from `All Logs` or a row `Logs` button. The drawer loads only while it is open.
+- `telemetry-models` renders `Model & Effort Breakdown` grouped by runtime, model, and effort.
 - `telemetry-roles` renders the `Actor Role Breakdown` table across human, builder, reviewer, and triage roles (`system` is not reported).
 - `telemetry-items` renders `Per-Item Budget Utilization` meters and links each row to `WorkItemDialog`.
 - `telemetry-api-parity` verifies UI figures match `GET /api/v1/projects/:projectId/telemetry` and `GET /api/v1/projects/:projectId/workers`.
@@ -22,7 +24,7 @@ Preconditions:
 - Isolated instance is running, `doctor` passed, and `CORE` demo data is seeded (`verify-env.sh seed "$RUN_ID"`).
 
 - **Open Telemetry tab.** Click tab `Telemetry`. Confirm heading `Agent Telemetry & Budget Dashboard` and subtitle showing `8 total work items · 2 active lease(s) · 1 pending gate(s) · 2 open PR(s)` (or updated counts if prior mutations ran).
-- **Verify KPI cards and Connected Worker Clients.** Read `Pass Rate` (`50.0%` with `1 done · 1 quarantined` on fresh `CORE` seed), `Avg Fix Rounds`, `Quarantine Rate` (`12.5%` with `1 of 8 work item(s)`), `Total Spend & Turns`, and `Connected Workers`. Confirm `Connected Worker Clients` shows either the CLI quickstart commands when empty or active builder/reviewer rows with role, focus, advisory badges, and active jobs.
+- **Verify KPI cards and Connected Worker Clients.** Read `Pass Rate` (`50.0%` with `1 done · 1 quarantined` on fresh `CORE` seed), `Avg Fix Rounds`, `Quarantine Rate` (`12.5%` with `1 of 8 work item(s)`), `Total Spend & Turns`, and `Connected Workers`. Confirm the roster opens on tab `Online` (`aria-label` `Filter worker clients by status`) and shows either the CLI quickstart commands when empty or connected builder/reviewer rows with role, focus, advisory badges, model, effort, and active jobs. `Offline` and `All` are separate tabs. Click `All Logs` and confirm dialog `Worker Activity & Logs` opens.
 - **Verify tables and drill into an item.** Confirm `Actor Role Breakdown` shows rows for `Builder Agent`, `Reviewer Agent`, `Triage Agent`, and `Human`. In `Per-Item Budget Utilization`, click `CORE-8 — Investigate flaky webhook signature retry loop` to open `WorkItemDialog`, confirm `33 / 30` turns and `$2.30 / $2.00` spend match the row, then click `Close`.
 - **Cross-check REST telemetry and capture proof.** Save the verified screenshot to `$EVIDENCE_DIR/telemetry.png` and compare UI numbers against the API payloads.
   ```bash
