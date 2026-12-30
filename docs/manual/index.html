@@ -192,7 +192,7 @@
             Operate deterministic work items, atomic leases, dependency graphs, multi-VCS webhooks, global role tokens, worker and reviewer daemons, R2 verification packets, and human trust-boundary gates from one control plane. Click any screenshot to zoom, toggle numbered pins, or switch between System, Light, and Dark themes.
           </p>
           <div class="hero-meta-row">
-            <span class="pill pill-accent">v0.7.1 · 100% Offline Ready</span>
+            <span class="pill pill-accent">v0.7.2 · 100% Offline Ready</span>
             <span class="pill pill-neutral">Solid 2 + Tailwind v4 + PWA</span>
             <span class="pill pill-neutral">6 Tabs + Ticket, Admin &amp; Device Pages</span>
             <span class="pill pill-neutral">13 XState v6 Lifecycle States</span>
@@ -1384,6 +1384,11 @@
             <p>
               Install prebuilt binaries and all five portable skills in one command (Node.js 22+, <code>curl</code>, <code>tar</code>, and <code>sha256sum</code>/<code>shasum</code>), or build locally with <code>npm run build:worker</code>. Every connection option can also be passed through <code>PROJECTZ_*</code> environment variables.
             </p>
+
+            <div class="info-card">
+              <h4>Breaking Change in v0.7.2: <code>projectz-worker</code> Is Now <code>projectz-builder</code></h4>
+              <p>No alias is kept, and default builder <code>clientId</code> values now start with <code>bld-</code>. Manually remove stale <code>projectz-worker</code> binary and skill symlinks, then re-run the installer. In <code>~/.config/projectz/config.json</code>, any <code>--config</code> file, and repository <code>.projectz.json</code> / <code>.agent/projectz.json</code> files, rename the <code>worker</code> section to <code>builder</code> and set <code>skill</code> to <code>projectz-builder</code>. A leftover <code>worker</code> key is rejected as unrecognized.</p>
+            </div>
 
             <pre class="code-block"><code># Install prebuilt CLIs (projectz-builder, projectz-reviewer, projectz-onboard) + 5 skills
 curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash
