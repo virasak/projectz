@@ -340,7 +340,7 @@ projectz-reviewer --url "${PM_BASE_URL}" --project "${PROJECT_ID}" --token "${RE
 
 From a local `projectz` repository checkout, build first with `npm run build:worker` and run `npx projectz-builder` / `npx projectz-reviewer` (or `npm run builder` / `npm run reviewer`).
 
-> **Breaking change (existing installs):** `projectz-worker` was renamed to `projectz-builder` with no alias. Remove stale `projectz-worker` bin and skill symlinks, reinstall, and update `"worker"` / `"skill": "projectz-worker"` entries in `~/.config/projectz/*.json` to `"builder"` / `"projectz-builder"`.
+> **Breaking change in `v0.7.2` (existing installs):** `projectz-worker` was renamed to `projectz-builder` with no alias, and the default builder `clientId` prefix changed from `wrk-` to `bld-`. Manually remove stale `projectz-worker` binary and skill symlinks (for example `~/.local/bin/projectz-worker` and `~/.claude/skills/projectz-worker`), then re-run the installer. In `~/.config/projectz/config.json` (including `projects` entries), any `--config` file, and repository `.projectz.json` / `.agent/projectz.json` files, rename the `"worker"` section to `"builder"` and change `"skill": "projectz-worker"` to `"projectz-builder"`. All three daemons and `projectz-onboard` reject a leftover `"worker"` key as unrecognized.
 
 ## Step 7. Verify board, DAG, and live Remote MCP
 

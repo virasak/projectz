@@ -37,6 +37,7 @@ Preconditions:
 
 ## Gotchas
 
+- Since `v0.7.2`, the builder CLI and skill are `projectz-builder` (`npm run builder`), and default builder `clientId` values start with `bld-`. A leftover `"worker"` config section fails with an `Unrecognized key` error; rename it to `"builder"`.
 - `claim-review`, `renew-review`, and `release-review` require `reviews:write` scope and an explicit `reviewedSha` (7–64 chars; it is not checked against the linked PR `headSha`).
 - `GET /api/v1/projects/:projectId/workers` includes disconnected history only when `includeDisconnected=true`; default queries return connected workers only (the Telemetry UI requests `includeDisconnected=true`).
 - `submit_review_verdict` automatically releases the matching review lease on completion; use `release-review` only when aborting before verdict submission.

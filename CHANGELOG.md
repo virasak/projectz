@@ -2,11 +2,21 @@
 
 All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-builder`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and portable skills).
 
-## [Unreleased]
+## v0.7.2 (2026-12-30)
+
+Patch release renaming the builder CLI and skill from `projectz-worker` to `projectz-builder` so the builder role is distinct from the generic "worker" term used for all role daemons (712/712 tests across 46 suites, 11 D1 migrations, 21 D1 tables, 10 DO SQLite tables, 82 REST routes, 24 MCP tools).
 
 ### Breaking changes
 
-- **Rename `projectz-worker` to `projectz-builder` (PROJZ-65).** Renames the builder CLI binary, portable skill (`skills/projectz-builder/`), npm script (`npm run builder`), and config section key (`"worker"` -> `"builder"`, `worker.token` -> `builder.token`) to `projectz-builder`, and changes the default builder `clientId` prefix from `wrk-` to `bld-`. No legacy `projectz-worker` alias is kept. Existing installs must uninstall or remove stale `projectz-worker` binary and skill symlinks, reinstall via `scripts/install.sh` (or rebuild locally with `npm run build:worker`), and update local `~/.config/projectz/*.json` and repo `.projectz.json` entries from `"worker"` / `"skill": "projectz-worker"` to `"builder"` / `"projectz-builder"`.
+- **Rename `projectz-worker` to `projectz-builder` (`#121`, PROJZ-65).** Renames the builder CLI binary, portable skill (`skills/projectz-builder/`, `/projectz-builder`), and npm script (`npm run worker` -> `npm run builder`). The config section key changes from `"worker"` to `"builder"` (including `builder.token` and `builder.actor`) across `worker-client/src/project-config.ts`, `skills/projectz-onboard/onboard-helper.sh`, and `skills/projectz-upload-screenshot/upload-screenshot.sh`, and the default builder `clientId` prefix changes from `wrk-` to `bld-`. No legacy alias is kept, and the daemons and `projectz-onboard` reject a leftover `"worker"` key as unrecognized. `scripts/install.sh`, `scripts/package-cli.sh`, Web UI setup and connect commands, and documentation use the new name. Generic names such as `worker-client/`, `npm run build:worker`, `npm run test:worker`, `/ws/projects/:projectId/worker`, and `PROJECTZ_WORKER_NAME` are unchanged.
+
+### Upgrade notes
+
+- No new D1 migrations since `v0.7.1` (remains at 11 migrations / 21 D1 tables).
+- Manually remove stale `projectz-worker` binary and skill symlinks (for example `~/.local/bin/projectz-worker` and `~/.claude/skills/projectz-worker`), because the `v0.7.2` installer leaves them in place. Then reinstall via `scripts/install.sh`. In a local checkout, run `npm run build:worker` and `npm run prepare`, and remove stale `.agents/skills/projectz-worker` and `.claude/skills/projectz-worker` entries.
+- In `~/.config/projectz/config.json` (including `projects` entries), any `--config` file, and repository `.projectz.json` / `.agent/projectz.json` files, rename `"worker"` to `"builder"` and change `"skill": "projectz-worker"` to `"projectz-builder"`. Update any `PROJECTZ_SKILL` / `PROJECTZ_SKILL_PATH` values, `.agent/orchestrate.md` references, and scripts or service units that call `projectz-worker`.
+- Upgrade `projectz-builder`, `projectz-reviewer`, `projectz-pm`, and `projectz-onboard` together, since older CLIs reject the new `"builder"` key.
+- UI screenshot PNGs under `docs/manual/assets/` and `docs/slides/assets/` were not recaptured for this release.
 
 ## v0.7.1 (2026-12-30)
 

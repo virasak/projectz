@@ -266,7 +266,7 @@ Instead of polling `/mcp` manually, you can run the standalone builder, reviewer
 
    Pass `--version <vX.Y.Z>`, `--harness <antigravity|claude|codex|all|none>`, `--bin-dir <dir>`, `--install-dir <dir>`, or `--uninstall` after `bash -s --` to customize installation.
 
-   > **Breaking change (existing installs):** `projectz-worker` was renamed to `projectz-builder` with no alias. Remove stale `projectz-worker` bin and skill symlinks, reinstall, and rename `"worker"` / `"skill": "projectz-worker"` entries in `~/.config/projectz/*.json` to `"builder"` / `"projectz-builder"`.
+   > **Breaking change in `v0.7.2` (existing installs):** `projectz-worker` was renamed to `projectz-builder` with no alias, and the default builder `clientId` prefix changed from `wrk-` to `bld-`. Manually remove stale `projectz-worker` binary and skill symlinks (for example `~/.local/bin/projectz-worker` and `~/.claude/skills/projectz-worker`), then re-run the installer. In `~/.config/projectz/config.json` (including `projects` entries), any `--config` file, and repository `.projectz.json` / `.agent/projectz.json` files, rename the `"worker"` section to `"builder"` and change `"skill": "projectz-worker"` to `"projectz-builder"`. All three daemons and `projectz-onboard` reject a leftover `"worker"` key as unrecognized.
 
 2. Pair the machine with an Ed25519 device keypair and approve it in `/device` (or skip directly to step 3 if you already have tokens configured by `projectz-onboard`):
 

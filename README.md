@@ -107,7 +107,7 @@ curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/insta
 
 The installer verifies `SHA256SUMS.txt`, extracts atomically into `~/.local/share/projectz`, symlinks `projectz-builder`, `projectz-reviewer`, and `projectz-onboard` into `~/.local/bin`, and links all five skills into Antigravity, Claude Code, and Codex. Pass flags after `bash -s --` to customize (`--version <vX.Y.Z>`, `--harness <antigravity|claude|codex|all|none>`, `--bin-dir <dir>`, `--install-dir <dir>`, or `--uninstall`).
 
-> **Breaking change (existing installs):** `projectz-worker` was renamed to `projectz-builder` with no legacy alias. Uninstall or remove stale `projectz-worker` binary and skill symlinks, re-run the installer above, and rename `"worker"` / `"skill": "projectz-worker"` entries in local `~/.config/projectz/*.json` files to `"builder"` / `"projectz-builder"`.
+> **Breaking change in `v0.7.2` (existing installs):** `projectz-worker` was renamed to `projectz-builder` with no alias, and the default builder `clientId` prefix changed from `wrk-` to `bld-`. Manually remove stale `projectz-worker` binary and skill symlinks (for example `~/.local/bin/projectz-worker` and `~/.claude/skills/projectz-worker`), then re-run the installer. In `~/.config/projectz/config.json` (including `projects` entries), any `--config` file, and repository `.projectz.json` / `.agent/projectz.json` files, rename the `"worker"` section to `"builder"` and change `"skill": "projectz-worker"` to `"projectz-builder"`. All three daemons and `projectz-onboard` reject a leftover `"worker"` key as unrecognized.
 
 For local-repo contributors, you can instead link directly from a checkout: `bash skills/projectz-onboard/onboard-helper.sh link-skills --harness all`.
 
@@ -489,7 +489,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 - [Onboarding a project](docs/onboarding-project.md) runbook for registering a repository (`github`, `gitlab`, `gitea`, or `forgejo`), provisioning agent tokens, and verifying Remote MCP on a live deployment.
 - [Glossary of terms](docs/glossary.md) for human operators and coding agents (13 states, fencing tokens, DAG rules, scopes, review leases, device auth, worker logs, and error codes).
 - [Interactive slide deck](docs/slides/index.html) walking through architecture, 24 MCP tools, worker/reviewer daemons, `/admin` role token management, `/device` approval, PWA mobile UX, and every Web UI view across 16 slides.
-- [Changelog](CHANGELOG.md) summarizing release milestones from `v0.0.1` through `v0.7.1`.
+- [Changelog](CHANGELOG.md) summarizing release milestones from `v0.0.1` through `v0.7.2`.
 
 ## Scripts and repository layout
 
@@ -520,7 +520,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── ci.yml
 │   └── release-cli.yml
 ├── AGENTS.md                   Project verification gate and architecture invariants
-├── CHANGELOG.md                Release history (`v0.0.1` through `v0.7.1`)
+├── CHANGELOG.md                Release history (`v0.0.1` through `v0.7.2`)
 ├── biome.json                  Biome formatter and lint configuration
 ├── docs/
 │   ├── getting-started.md     Local setup, MCP onboarding, and deployment guide
