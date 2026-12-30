@@ -1591,9 +1591,9 @@
                   <span class="cover-stat-sub">Scoped Streamable HTTP tools on <code>/mcp</code> with per-role Bearer SHA-256 auth</span>
                 </div>
                 <div class="cover-stat">
-                  <span class="cover-stat-val">20</span>
+                  <span class="cover-stat-val">21</span>
                   <span class="cover-stat-label">D1 tables</span>
-                  <span class="cover-stat-sub">Across 10 migrations (<code>0001</code>-<code>0010</code>) plus 10 <code>ProjectCoordinatorDO</code> SQLite tables</span>
+                  <span class="cover-stat-sub">Across 11 migrations (<code>0001</code>-<code>0011</code>) plus 10 <code>ProjectCoordinatorDO</code> SQLite tables</span>
                 </div>
                 <div class="cover-stat">
                   <span class="cover-stat-val">9</span>
@@ -1601,9 +1601,9 @@
                   <span class="cover-stat-sub">6 workspace tabs (Get Started, Board/List, DAG, Inbox, Telemetry, Settings) + Ticket, Admin &amp; Device pages</span>
                 </div>
                 <div class="cover-stat">
-                  <span class="cover-stat-val">656/656</span>
+                  <span class="cover-stat-val">711/711</span>
                   <span class="cover-stat-label">Passing tests</span>
-                  <span class="cover-stat-sub"><code>240/240</code> workerd tests (22 suites), <code>240/240</code> worker-client tests (11 suites), <code>176/176</code> Solid 2 web tests (10 suites)</span>
+                  <span class="cover-stat-sub"><code>270/270</code> workerd tests (24 suites), <code>240/240</code> worker-client tests (11 suites), <code>201/201</code> Solid 2 web tests (11 suites)</span>
                 </div>
               </div>
             </div>
@@ -1824,7 +1824,7 @@
                   <g>
                     <rect x="646" y="158" width="218" height="102" rx="10" fill="var(--bg-slide)" stroke="var(--border-strong)" stroke-width="1.3" />
                     <text x="662" y="182" font-size="13.5" font-weight="700" fill="var(--text-primary)">Cloudflare D1 (DB)</text>
-                    <text x="662" y="201" font-size="11" fill="var(--text-secondary)">20 tables across 10 migrations</text>
+                    <text x="662" y="201" font-size="11" fill="var(--text-secondary)">21 tables across 11 migrations</text>
                     <text x="662" y="220" font-size="10" font-family="var(--font-mono)" fill="var(--text-muted)">work_items · review_verdicts</text>
                     <text x="662" y="236" font-size="10" font-family="var(--font-mono)" fill="var(--text-muted)">project_vcs_integrations · actors</text>
                     <text x="662" y="250" font-size="10" fill="var(--text-muted)">Mirrored by DO on every commit</text>
@@ -1876,7 +1876,7 @@
 
               <div class="arch-footer">
                 <div class="arch-note">
-                  <strong>Coordinated writes.</strong> <code>ProjectCoordinatorDO</code> maintains 10 SQLite tables including <code>worker_clients</code>, <code>worker_dispatch_state</code>, <code>review_leases</code>, <code>worker_logs</code>, <code>agent_usage_events</code>, <code>d1_sync_outbox</code>, and <code>approval_gates</code>, running XState v6 transitions before mirroring to 20 D1 tables across 10 migrations (<code>0001</code>-<code>0010</code>).
+                  <strong>Coordinated writes.</strong> <code>ProjectCoordinatorDO</code> maintains 10 SQLite tables including <code>worker_clients</code>, <code>worker_dispatch_state</code>, <code>review_leases</code>, <code>worker_logs</code>, <code>agent_usage_events</code>, <code>d1_sync_outbox</code>, and <code>approval_gates</code>, running XState v6 transitions before mirroring to 21 D1 tables across 11 migrations (<code>0001</code>-<code>0011</code>).
                 </div>
                 <div class="arch-note">
                   <strong>Artifacts and media.</strong> Verification packets and checkpoint logs upload to R2 under <code>artifacts/&lt;workItemId&gt;/</code>, while screenshots serve publicly from <code>/media/*</code>.
@@ -2054,7 +2054,7 @@ External PR/MR comment or CI output...
                     <strong>Capability-driven drag-and-drop.</strong> Unleased, non-terminal cards drop onto valid statuses from <code>getWorkItemCapabilities</code>, enforcing non-empty <code>specMarkdown</code> and <code>acceptanceCriteria</code> on <code>specifying -&gt; ready</code>.
                   </li>
                   <li>
-                    <strong>Collapsible sidebar &amp; PWA shell.</strong> Houses account identity, worker badge, Admin, and theme in the <code>ProjectSidebar</code> footer, with <code>MobileBottomNav</code>, swipe-to-dismiss drawer, offline banner, and <code>sw.js</code> (<code>agent-pm-shell-v4</code>).
+                    <strong>Collapsible sidebar &amp; PWA shell.</strong> Houses account identity, worker badge, Notifications dialog, Admin, and theme in the <code>ProjectSidebar</code> footer, with <code>MobileBottomNav</code>, swipe-to-dismiss drawer, offline banner, hybrid Web Push + foreground WS toast notifications, and <code>sw.js</code> (<code>agent-pm-shell-v5</code>).
                   </li>
                   <li>
                     <strong>@ui-sdk/solid + Tailwind v4 controls.</strong> Uses <code>@ui-sdk/solid/segmented-control</code> for themes &amp; Board/List mode plus <code>@ui-sdk/solid/meter</code> for turn and USD gauges.
@@ -2179,7 +2179,7 @@ External PR/MR comment or CI output...
                     <strong>Permalinks and inline editing.</strong> <code>Copy Link</code> and the <code>Permanent Link</code> box (<code>/tickets/CORE-3</code>) share direct URLs while <code>Edit Content</code> edits title, Markdown spec, and acceptance criteria inline.
                   </li>
                   <li>
-                    <strong>Statechart Inspector and Triage Controls.</strong> Side panel embeds <code>StatechartInspector</code> driven by XState v6 alongside Status, Priority, Brief, Lane, and Labels controls.
+                    <strong>State Trajectory, Statechart Inspector, and Triage Controls.</strong> Displays the chronological <strong>State Trajectory</strong> flow diagram above history and gates alongside <code>StatechartInspector</code> driven by XState v6 and Status, Priority, Brief, Lane, and Labels controls.
                   </li>
                   <li>
                     <strong>Grouped review verdicts.</strong> Organizes SHA-bound <code>reviewVerdicts</code> with nested <code>path:line</code> findings and tracks whether blocking issues remain open.
@@ -2192,6 +2192,7 @@ External PR/MR comment or CI output...
                   <span class="spec-pill" data-tone="ready">/tickets/:itemKey</span>
                   <span class="spec-pill">Copy Link</span>
                   <span class="spec-pill">Edit Content</span>
+                  <span class="spec-pill">State Trajectory</span>
                   <span class="spec-pill">Statechart Inspector</span>
                 </div>
               </div>
@@ -2652,7 +2653,7 @@ projectz-reviewer --project CORE --focus security --advisory</pre>
         </section>
 
         <!-- SLIDE 15: VERIFICATION, SECURITY & QUICKSTART -->
-        <section class="slide" data-slide="15" data-tag="Verification" data-title="Verification, security, and quickstart" data-desc="656 passing tests across workerd, Node, and Solid 2 jsdom, npm run check gate, Access cookie CSRF guard, PWA shell, and local setup commands." aria-label="Slide 15 of 16">
+        <section class="slide" data-slide="15" data-tag="Verification" data-title="Verification, security, and quickstart" data-desc="711 passing tests across workerd, Node, and Solid 2 jsdom, npm run check gate, Access cookie CSRF guard, PWA shell, and local setup commands." aria-label="Slide 15 of 16">
           <header class="slide-head">
             <div class="slide-head-left">
               <div class="eyebrow-row">
@@ -2669,7 +2670,7 @@ projectz-reviewer --project CORE --focus security --advisory</pre>
                 <h3>Verification receipts</h3>
                 <ul class="receipt-list">
                   <li>
-                    <strong>656/656 passing tests.</strong> Runs <code>240/240</code> workerd Vitest tests (22 suites), <code>240/240</code> Node worker-client tests (11 suites), and <code>176/176</code> Solid 2 jsdom component tests (10 suites, <code>vitest.web.config.ts</code>).
+                    <strong>711/711 passing tests.</strong> Runs <code>270/270</code> workerd Vitest tests (24 suites), <code>240/240</code> Node worker-client tests (11 suites), and <code>201/201</code> Solid 2 jsdom component tests (11 suites, <code>vitest.web.config.ts</code>).
                   </li>
                   <li>
                     <strong>Multi-agent soak test.</strong> Races concurrent builder, reviewer, and human actors across a multi-item DAG with zero split-brain leases and exact D1 and DO parity.
@@ -2678,7 +2679,7 @@ projectz-reviewer --project CORE --focus security --advisory</pre>
                     <strong>Full npm run check gate.</strong> Executes <code>lint</code> (<code>biome lint .</code>), <code>typecheck</code> (TS <code>7.1.2</code>), <code>test</code>, <code>test:worker</code>, <code>test:web</code>, <code>build:worker</code>, and <code>dry-run</code>.
                   </li>
                   <li>
-                    <strong>PWA &amp; mobile UX (v0.1.0).</strong> Installable manifest with shortcuts, <code>agent-pm-shell-v4</code> offline 503 fallback, collapsible sidebar, bottom-sheet dialogs, DAG Fit/100% zoom, and <code>RESUME_SYNC</code> reconnect.
+                    <strong>PWA &amp; mobile UX (v0.1.0–v0.7.1).</strong> Installable manifest with shortcuts, <code>agent-pm-shell-v5</code> offline 503 fallback, hybrid Web Push + foreground toast notifications, collapsible sidebar, bottom-sheet dialogs, DAG Fit/100% zoom, and <code>RESUME_SYNC</code> reconnect.
                   </li>
                 </ul>
               </section>

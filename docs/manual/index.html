@@ -192,12 +192,12 @@
             Operate deterministic work items, atomic leases, dependency graphs, multi-VCS webhooks, global role tokens, worker and reviewer daemons, R2 verification packets, and human trust-boundary gates from one control plane. Click any screenshot to zoom, toggle numbered pins, or switch between System, Light, and Dark themes.
           </p>
           <div class="hero-meta-row">
-            <span class="pill pill-accent">v0.7.0 · 100% Offline Ready</span>
+            <span class="pill pill-accent">v0.7.1 · 100% Offline Ready</span>
             <span class="pill pill-neutral">Solid 2 + Tailwind v4 + PWA</span>
             <span class="pill pill-neutral">6 Tabs + Ticket, Admin &amp; Device Pages</span>
             <span class="pill pill-neutral">13 XState v6 Lifecycle States</span>
             <span class="pill pill-neutral">24 Streamable HTTP MCP Tools</span>
-            <span class="pill pill-neutral">20 D1 (10 Migrations) &amp; 10 DO Tables</span>
+            <span class="pill pill-neutral">21 D1 (11 Migrations) &amp; 10 DO Tables</span>
             <span class="pill pill-neutral">11 Domain Error Codes</span>
           </div>
         </section>
@@ -215,13 +215,13 @@
           <div id="sec-system-architecture" data-toc-section data-keywords="workers hono projectcoordinatordo d1 r2 queues prreconciliationworkflow websocket webhooks github gitlab gitea forgejo worker_clients review_leases admin tokens cf_authorization">
             <h3>System Architecture</h3>
             <p>
-              Human operators use an installable Solid 2, <code>@ui-sdk/solid</code>, Tailwind CSS v4, and XState v6 PWA spanning six workspace tabs (<code>Get Started</code>, <code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code>, <code>Telemetry</code>, and <code>Settings</code>), direct ticket permalinks at <code>/tickets/:itemKey</code>, global role token management at <code>/admin</code>, and worker device enrollment approval at <code>/device</code> (and <code>/setup/worker</code>), authenticating via Cloudflare Access <code>Cf-Access-Jwt-Assertion</code> or <code>CF_Authorization</code> cookie with same-origin CSRF checks. Autonomous agents call 24 tools over Streamable HTTP at <code>/mcp</code>, builder and reviewer CLI daemons (installed via GitHub Releases or built from <code>worker-client/</code>) stream push updates and batched <code>worker_logs</code> over <code>/ws/projects/:projectId/worker</code>, and project-scoped webhooks at <code>/webhooks/projects/:projectId/:provider</code> reconcile GitHub, GitLab, Gitea, and Forgejo events through <code>VCS_EVENTS_QUEUE</code> and <code>PrReconciliationWorkflow</code>. State persists across 20 Cloudflare D1 tables (migrations <code>0001</code> through <code>0010</code>), 10 <code>ProjectCoordinatorDO</code> SQLite tables, and Cloudflare R2.
+              Human operators use an installable Solid 2, <code>@ui-sdk/solid</code>, Tailwind CSS v4, and XState v6 PWA spanning six workspace tabs (<code>Get Started</code>, <code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code>, <code>Telemetry</code>, and <code>Settings</code>), direct ticket permalinks at <code>/tickets/:itemKey</code>, global role token management at <code>/admin</code>, and worker device enrollment approval at <code>/device</code> (and <code>/setup/worker</code>), authenticating via Cloudflare Access <code>Cf-Access-Jwt-Assertion</code> or <code>CF_Authorization</code> cookie with same-origin CSRF checks. Autonomous agents call 24 tools over Streamable HTTP at <code>/mcp</code>, builder and reviewer CLI daemons (installed via GitHub Releases or built from <code>worker-client/</code>) stream push updates and batched <code>worker_logs</code> over <code>/ws/projects/:projectId/worker</code>, and project-scoped webhooks at <code>/webhooks/projects/:projectId/:provider</code> reconcile GitHub, GitLab, Gitea, and Forgejo events through <code>VCS_EVENTS_QUEUE</code> and <code>PrReconciliationWorkflow</code>. State persists across 21 Cloudflare D1 tables (migrations <code>0001</code> through <code>0011</code>), 10 <code>ProjectCoordinatorDO</code> SQLite tables, and Cloudflare R2.
             </p>
 
             <div class="diagram-card">
               <div class="diagram-header">
                 <span class="diagram-title">Figure 1.1 · Edge Control Plane Architecture</span>
-                <span class="diagram-subtitle">Single-writer ProjectCoordinatorDO backed by 20 D1 tables (10 migrations), 10 DO tables, R2, Queues, and Workflows</span>
+                <span class="diagram-subtitle">Single-writer ProjectCoordinatorDO backed by 21 D1 tables (11 migrations), 10 DO tables, R2, Queues, and Workflows</span>
               </div>
               <div class="diagram-svg-wrap">
                 <svg class="diagram-svg" viewBox="0 0 960 440" role="img" aria-label="Agent PM Control Plane system architecture diagram">
@@ -300,8 +300,8 @@
                   <rect x="804" y="48" width="140" height="134" rx="10" fill="var(--bg-surface)" stroke="var(--border-strong)" stroke-width="1.6" />
                   <text x="818" y="76" font-size="12.5" font-weight="700" fill="var(--text-primary)">Cloudflare D1</text>
                   <text x="818" y="96" font-size="10.5" font-family="var(--font-mono)" fill="var(--accent)">DB (agent-pm-db)</text>
-                  <text x="818" y="118" font-size="10.5" fill="var(--text-secondary)">20 tables across</text>
-                  <text x="818" y="134" font-size="10.5" fill="var(--text-secondary)">migrations 0001-0010</text>
+                  <text x="818" y="118" font-size="10.5" fill="var(--text-secondary)">21 tables across</text>
+                  <text x="818" y="134" font-size="10.5" fill="var(--text-secondary)">migrations 0001-0011</text>
                   <text x="818" y="152" font-size="10.5" fill="var(--text-secondary)">AES-256-GCM VCS &amp;</text>
                   <text x="818" y="167" font-size="10.5" fill="var(--text-secondary)">token prefix metadata</text>
 
@@ -512,7 +512,7 @@
             <h2>App Shell &amp; Project Creation</h2>
           </header>
           <p>
-            The collapsible left <code>ProjectSidebar</code> keeps project selection, project creation (<code>+ New Project</code>), and workspace navigation pinned across all six workspace tabs (<code>Get Started</code>, <code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code>, <code>Telemetry</code>, and <code>Settings</code>), ticket pages at <code>/tickets/:itemKey</code>, <code>/admin</code>, and <code>/device</code>. Its footer houses account identity, the connected-worker badge, <strong>Admin</strong>, and theme controls. On mobile viewports, <code>MobileBottomNav</code>, a swipe-to-dismiss sidebar drawer, an offline banner, bottom-sheet dialogs, and <code>RESUME_SYNC</code> WebSocket reconnect handling keep operations responsive. The app ships as an installable PWA via <code>web/public/manifest.webmanifest</code> (with Board, Approval Inbox, and Telemetry shortcuts) and service worker <code>web/public/sw.js</code> (cache <code>agent-pm-shell-v4</code>, offline 503 fallback, and <code>SKIP_WAITING</code>).
+            The collapsible left <code>ProjectSidebar</code> keeps project selection, project creation (<code>+ New Project</code>), and workspace navigation pinned across all six workspace tabs (<code>Get Started</code>, <code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code>, <code>Telemetry</code>, and <code>Settings</code>), ticket pages at <code>/tickets/:itemKey</code>, <code>/admin</code>, and <code>/device</code>. Its footer houses account identity, the connected-worker badge, <strong>Notifications</strong> dialog, <strong>Admin</strong>, <strong>Manual</strong>, and theme controls. On mobile viewports, <code>MobileBottomNav</code>, a swipe-to-dismiss sidebar drawer, an offline banner, bottom-sheet dialogs, and <code>RESUME_SYNC</code> WebSocket reconnect handling keep operations responsive. The app ships as an installable PWA via <code>web/public/manifest.webmanifest</code> (with Board, Approval Inbox, and Telemetry shortcuts) and service worker <code>web/public/sw.js</code> (cache <code>agent-pm-shell-v5</code>, offline 503 fallback, <code>SKIP_WAITING</code>, Web Push / <code>notificationclick</code> handling, and foreground WebSocket toast deduplication).
           </p>
 
           <div id="sec-shell-controls" data-toc-section data-keywords="header navigation project switcher admin load demo data live ws connected workers theme switcher tabs">
@@ -933,7 +933,7 @@
           <div id="sec-ticket-detail-page" data-toc-section data-keywords="ticket detail page /tickets/:idOrKey open full page copy link edit content rendered raw triage controls permanent link statechart inspector verification packet">
             <h3>Full-Detail Ticket Page (<code>/tickets/:itemKey</code>)</h3>
             <p>
-              Clicking <code>Open full page</code> inside <code>WorkItemDialog</code> or opening a bookmarkable URL such as <code>/tickets/CORE-3</code> renders <code>TicketDetailView</code>. The full-page layout keeps the workspace header pinned while giving operators inline content editing (<code>title</code>, <code>specMarkdown</code>, and <code>acceptanceCriteria</code>), a <code>Rendered</code>/<code>Raw</code> Markdown toggle, live <code>Triage Controls</code>, <code>Verification Packet &amp; Artifacts</code>, <code>Permanent Link</code> copy actions, and an embedded <code>Statechart Inspector</code>.
+              Clicking <code>Open full page</code> inside <code>WorkItemDialog</code> or opening a bookmarkable URL such as <code>/tickets/CORE-3</code> renders <code>TicketDetailView</code>. The full-page layout keeps the workspace header pinned while giving operators inline content editing (<code>title</code>, <code>specMarkdown</code>, and <code>acceptanceCriteria</code>), a <code>Rendered</code>/<code>Raw</code> Markdown toggle, live <code>Triage Controls</code>, <code>Verification Packet &amp; Artifacts</code>, <code>Permanent Link</code> copy actions, the chronological <strong>State Trajectory</strong> flow diagram rendered above history and gates, and an embedded <code>Statechart Inspector</code>.
             </p>
 
             <figure class="annotated-figure" data-figure="fig-5-4">
@@ -964,7 +964,7 @@
                 <ol class="callout-legend">
                   <li data-callout="1"><div><strong>Back link &amp; breadcrumbs.</strong> Returns to the active workspace tab via <code>← Back to Execution Board</code> or navigates project and parent-epic links (<code>CORE / CORE-3</code>).</div></li>
                   <li data-callout="2"><div><strong><code>Copy Link</code> &amp; <code>Edit Content</code>.</strong> Copies the full ticket permalink to the clipboard or opens inline editors for <code>Title</code>, <code>Specification Markdown</code>, and <code>Acceptance Criteria</code>.</div></li>
-                  <li data-callout="3"><div><strong><code>Rendered</code> / <code>Raw</code> toggle &amp; criteria verification.</strong> Switches specification display between formatted Markdown and raw text above the <code>Acceptance Criteria Verification</code> table, R2 packet, grouped verdicts, checkpoints, and <code>Statechart Inspector</code>.</div></li>
+                  <li data-callout="3"><div><strong><code>Rendered</code> / <code>Raw</code> toggle &amp; criteria verification.</strong> Switches specification display between formatted Markdown and raw text above the <code>Acceptance Criteria Verification</code> table, R2 packet, grouped verdicts, chronological <strong>State Trajectory</strong> diagram, checkpoints, and <code>Statechart Inspector</code>.</div></li>
                   <li data-callout="4"><div><strong><code>Triage Controls</code> &amp; <code>Permanent Link</code>.</strong> Updates <code>Status</code> (constrained by <code>getWorkItemCapabilities</code> and locked while an active lease is held), <code>Priority</code>, <code>Brief</code> checkbox, <code>Lane</code>, and comma-separated <code>Labels</code>, with canonical <code>/tickets/CORE-3</code> copy and target repository badges below.</div></li>
                 </ol>
               </figcaption>
