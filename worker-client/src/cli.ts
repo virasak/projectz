@@ -2,6 +2,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import type { WorkerClientRole } from "../../src/domain/worker-protocol";
 import { ProjectzApiError } from "./api-client";
 import {
   formatInspectedWorkerConfig,
@@ -18,6 +19,16 @@ import { WorkerClientRunner } from "./runner";
 const PackageVersionSchema = z.object({
   version: z.string().trim().min(1),
 });
+
+function roleCliName(role: WorkerClientRole | undefined): string {
+  if (role === "pm") {
+    return "projectz-pm";
+  }
+  if (role === "reviewer") {
+    return "projectz-reviewer";
+  }
+  return "projectz-builder";
+}
 
 export function resolveCliVersion(entryPath: string = fileURLToPath(import.meta.url)): string {
   let cliDir: string;
@@ -113,12 +124,7 @@ export async function runWorkerSetupCli(argv: readonly string[]): Promise<number
   }
 
   if (result.status === "pending") {
-    const cliName =
-      config.role === "pm"
-        ? "projectz-pm"
-        : config.role === "reviewer"
-          ? "projectz-reviewer"
-          : "projectz-worker";
+    const cliName = roleCliName(config.role);
     process.stdout.write(
       `Pending session saved to: ${result.pendingFilePath}\nResume later with: ${cliName} setup --resume\n`
     );
@@ -132,7 +138,7 @@ export async function runWorkerSetupCli(argv: readonly string[]): Promise<number
   const targetProject = result.tokenData.projectId ?? result.tokenData.projectKey ?? config.project;
   if (!targetProject) {
     process.stderr.write(
-      "projectz-worker error: --connect requires a project (none was specified or assigned on approval).\n"
+      `${roleCliName(config.role)} error: --connect requires a project (none was specified or assigned on approval).\n`
     );
     return 1;
   }
@@ -253,12 +259,7 @@ export async function runWorkerCli(argv: readonly string[]): Promise<number> {
       !parsed.config.token &&
       !parsed.config.devActorId
     ) {
-      const cliName =
-        parsed.config.role === "pm"
-          ? "projectz-pm"
-          : parsed.config.role === "reviewer"
-            ? "projectz-reviewer"
-            : "projectz-worker";
+      const cliName = roleCliName(parsed.config.role);
       process.stderr.write(
         `Hint: authorize this machine with: ${cliName} setup --url ${parsed.config.url}\n`
       );
@@ -276,6 +277,6 @@ runWorkerCli(process.argv.slice(2))
   })
   .catch((error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);
-    process.stderr.write(`projectz-worker error: ${message}\n`);
+    process.stderr.write(`projectz-builder error: ${message}\n`);
     process.exitCode = 1;
   });

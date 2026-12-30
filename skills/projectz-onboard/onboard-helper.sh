@@ -283,8 +283,8 @@ resolve_projectz_config() {
       "tokenFile", "harness", "serverPrefix", "roles", "actors",
       ...DAEMON_KEYS,
     ]);
-    const PROJECT_KEYS = new Set([...BASE_KEYS, "worker", "reviewer", "pm"]);
-    const GLOBAL_ENTRY_KEYS = new Set([...BASE_KEYS, "token", "worker", "reviewer", "pm"]);
+    const PROJECT_KEYS = new Set([...BASE_KEYS, "builder", "reviewer", "pm"]);
+    const GLOBAL_ENTRY_KEYS = new Set([...BASE_KEYS, "token", "builder", "reviewer", "pm"]);
     const GLOBAL_ROOT_KEYS = new Set([...GLOBAL_ENTRY_KEYS, "projects"]);
 
     function nonEmpty(value) {
@@ -514,10 +514,10 @@ resolve_projectz_config() {
     function assertNoRepoPlaintextToken(raw, filePath) {
       if (!isPlainObject(raw)) return;
       const hasTopLevelToken = "token" in raw;
-      const hasWorkerToken = isPlainObject(raw.worker) && "token" in raw.worker;
+      const hasBuilderToken = isPlainObject(raw.builder) && "token" in raw.builder;
       const hasReviewerToken = isPlainObject(raw.reviewer) && "token" in raw.reviewer;
       const hasPmToken = isPlainObject(raw.pm) && "token" in raw.pm;
-      if (hasTopLevelToken || hasWorkerToken || hasReviewerToken || hasPmToken) {
+      if (hasTopLevelToken || hasBuilderToken || hasReviewerToken || hasPmToken) {
         fail(`Plaintext "token" is not allowed in repository config (${filePath}). Store tokens in ~/.config/projectz/<slug>-tokens.json or ~/.config/projectz/config.json instead.`);
       }
     }
@@ -578,7 +578,7 @@ resolve_projectz_config() {
       if (raw.serverPrefix !== undefined) out.serverPrefix = validateSlug(raw.serverPrefix, `${label}.serverPrefix`);
       if (raw.roles !== undefined) out.roles = validateRolesArray(raw.roles, `${label}.roles`);
       if (raw.actors !== undefined) out.actors = validateActorsMap(raw.actors, label);
-      if (raw.worker !== undefined) out.worker = validateDaemonSection(raw.worker, `${label}.worker`, allowToken);
+      if (raw.builder !== undefined) out.builder = validateDaemonSection(raw.builder, `${label}.builder`, allowToken);
       if (raw.reviewer !== undefined) out.reviewer = validateDaemonSection(raw.reviewer, `${label}.reviewer`, allowToken);
       if (raw.pm !== undefined) out.pm = validateDaemonSection(raw.pm, `${label}.pm`, allowToken);
       return out;
@@ -1018,12 +1018,12 @@ resolve_projectz_config() {
 
     const resolvedBaseBranch = pickFirst(
       envBaseBranch,
-      globalProject && globalProject.worker && globalProject.worker.baseBranch,
+      globalProject && globalProject.builder && globalProject.builder.baseBranch,
       globalProject && globalProject.baseBranch,
-      projectConfig && projectConfig.worker && projectConfig.worker.baseBranch,
+      projectConfig && projectConfig.builder && projectConfig.builder.baseBranch,
       projectConfig && projectConfig.baseBranch,
       orchestrate && orchestrate.baseBranch,
-      globalConfig && globalConfig.worker && globalConfig.worker.baseBranch,
+      globalConfig && globalConfig.builder && globalConfig.builder.baseBranch,
       globalConfig && globalConfig.baseBranch
     );
 
@@ -1066,13 +1066,13 @@ resolve_projectz_config() {
     const resolvedBuilderActor = pickFirst(
       cliBuilderActor,
       globalProject && globalProject.actors && globalProject.actors.builder,
-      globalProject && globalProject.worker && globalProject.worker.actor,
+      globalProject && globalProject.builder && globalProject.builder.actor,
       globalProject && globalProject.actor,
       projectConfig && projectConfig.actors && projectConfig.actors.builder,
-      projectConfig && projectConfig.worker && projectConfig.worker.actor,
+      projectConfig && projectConfig.builder && projectConfig.builder.actor,
       projectConfig && projectConfig.actor,
       globalConfig && globalConfig.actors && globalConfig.actors.builder,
-      globalConfig && globalConfig.worker && globalConfig.worker.actor,
+      globalConfig && globalConfig.builder && globalConfig.builder.actor,
       globalConfig && globalConfig.actor
     );
 

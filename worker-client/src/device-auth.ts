@@ -621,7 +621,7 @@ export async function runDeviceAuthSetup(
     const pending = loadPendingDeviceAuth(pendingFilePath);
     if (!pending) {
       throw new Error(
-        `No pending device authorization session found at ${pendingFilePath}. Run 'projectz-worker setup' first.`
+        `No pending device authorization session found at ${pendingFilePath}. Run 'projectz-builder setup' first.`
       );
     }
     serverUrl = normalizeServerUrl(options.serverUrl ?? pending.serverUrl);
@@ -790,7 +790,7 @@ export async function runDeviceAuthSetup(
           ? "projectz-reviewer"
           : role === "pm"
             ? "projectz-pm"
-            : "projectz-worker";
+            : "projectz-builder";
       writeOutput(
         [
           `Approved! Actor: ${outcome.data.actorId} (${outcome.data.role})`,

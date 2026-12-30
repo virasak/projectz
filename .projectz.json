@@ -7,9 +7,9 @@
   "serverPrefix": "projectz",
   "roles": ["triage", "builder", "reviewer"],
   "runtime": "agy",
-  "worker": {
+  "builder": {
     "model": "gemini-helium-high",
-    "skill": "projectz-worker",
+    "skill": "projectz-builder",
     "mcpServer": "projectz-builder"
   },
   "reviewer": {

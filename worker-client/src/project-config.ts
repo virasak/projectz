@@ -82,7 +82,7 @@ const ProjectzBaseConfigShape = {
 export const ProjectzProjectFileConfigSchema = z
   .object({
     ...ProjectzBaseConfigShape,
-    worker: ProjectzDaemonOptionsSchema.optional(),
+    builder: ProjectzDaemonOptionsSchema.optional(),
     reviewer: ProjectzDaemonOptionsSchema.optional(),
     pm: ProjectzDaemonOptionsSchema.optional(),
   })
@@ -93,7 +93,7 @@ export const ProjectzGlobalProjectEntrySchema = z
   .object({
     ...ProjectzBaseConfigShape,
     token: z.string().trim().min(1).optional(),
-    worker: ProjectzGlobalDaemonOptionsSchema.optional(),
+    builder: ProjectzGlobalDaemonOptionsSchema.optional(),
     reviewer: ProjectzGlobalDaemonOptionsSchema.optional(),
     pm: ProjectzGlobalDaemonOptionsSchema.optional(),
   })
@@ -536,10 +536,10 @@ function assertNoRepoPlaintextToken(raw: unknown, filePath: string): void {
     return;
   }
   const hasTopLevelToken = "token" in raw;
-  const hasWorkerToken = isPlainObject(raw.worker) && "token" in raw.worker;
+  const hasBuilderToken = isPlainObject(raw.builder) && "token" in raw.builder;
   const hasReviewerToken = isPlainObject(raw.reviewer) && "token" in raw.reviewer;
   const hasPmToken = isPlainObject(raw.pm) && "token" in raw.pm;
-  if (hasTopLevelToken || hasWorkerToken || hasReviewerToken || hasPmToken) {
+  if (hasTopLevelToken || hasBuilderToken || hasReviewerToken || hasPmToken) {
     throw new Error(
       `Plaintext "token" is not allowed in repository config (${filePath}). Store tokens in ~/.config/projectz/<slug>-tokens.json or ~/.config/projectz/config.json instead.`
     );
@@ -677,7 +677,7 @@ export function selectRoleTokenFromProfile(
   }
   if (matches.length > 1) {
     const roleFlag =
-      role === "pm" ? "pm.actor" : role === "reviewer" ? "reviewer.actor" : "worker.actor";
+      role === "pm" ? "pm.actor" : role === "reviewer" ? "reviewer.actor" : "builder.actor";
     throw new Error(
       `Multiple ${expectedActorRole} actors found in ${profile.filePath} (${matches.map((m) => m.actorId).join(", ")}). Pass --actor <id> or configure ${roleFlag}.`
     );
@@ -851,7 +851,7 @@ interface ScopedConfigView {
 
 function makeScopedView(
   entry: ProjectzGlobalProjectEntry | ProjectzProjectFileConfig | undefined,
-  roleKey: "worker" | "reviewer" | "pm",
+  roleKey: "builder" | "reviewer" | "pm",
   baseDir: string | undefined
 ): ScopedConfigView {
   if (!entry) {
@@ -860,7 +860,7 @@ function makeScopedView(
   return {
     entry,
     roleOptions:
-      roleKey === "pm" ? entry.pm : roleKey === "reviewer" ? entry.reviewer : entry.worker,
+      roleKey === "pm" ? entry.pm : roleKey === "reviewer" ? entry.reviewer : entry.builder,
     baseDir,
   };
 }
@@ -1014,8 +1014,7 @@ export function resolveProjectzConfig(input: ResolveProjectzConfigInput): Resolv
   const resolvedRoleRaw = cliRole ?? envRole ?? "builder";
   const effectiveShortRole: "builder" | "reviewer" | "pm" =
     resolvedRoleRaw === "pm" ? "pm" : resolvedRoleRaw === "reviewer" ? "reviewer" : "builder";
-  const roleKey: "worker" | "reviewer" | "pm" =
-    effectiveShortRole === "pm" ? "pm" : effectiveShortRole === "reviewer" ? "reviewer" : "worker";
+  const roleKey: "builder" | "reviewer" | "pm" = effectiveShortRole;
 
   const cliToken = nonEmpty(cli.token);
   const envToken = nonEmpty(env.PROJECTZ_TOKEN);

@@ -38,7 +38,7 @@ export function buildDefaultClientId(
   role: WorkerClientRole = "builder"
 ): string {
   const safeHost = hostname.replace(/[^a-zA-Z0-9._:-]+/g, "-").replace(/^-+|-+$/g, "") || "host";
-  const prefix = role === "pm" ? "pm" : role === "reviewer" ? "rev" : "wrk";
+  const prefix = role === "pm" ? "pm" : role === "reviewer" ? "rev" : "bld";
   const raw = `${prefix}-${safeHost}-${pid}`;
   return raw.slice(0, 80);
 }
@@ -141,7 +141,7 @@ function applyWorkerConfigDefaults<T extends WorkerClientConfigBase>(value: T) {
       ? "projectz-pm"
       : value.role === "reviewer"
         ? "projectz-review-gate"
-        : "projectz-worker");
+        : "projectz-builder");
   const resolvedMcpServer =
     value.mcpServer ??
     (value.role === "pm"
@@ -328,9 +328,9 @@ export interface ParseWorkerCliOptions {
 
 export function formatUsage(): string {
   return [
-    "Usage: projectz-worker [options]",
-    "       projectz-worker setup [options]",
-    "       projectz-worker config [options]",
+    "Usage: projectz-builder [options]",
+    "       projectz-builder setup [options]",
+    "       projectz-builder config [options]",
     "       projectz-reviewer [options]",
     "       projectz-reviewer setup [options]",
     "       projectz-reviewer config [options]",
@@ -339,7 +339,7 @@ export function formatUsage(): string {
     "       projectz-pm config [options]",
     "",
     "Setup subcommand (device authorization):",
-    "  projectz-worker setup --url <url> [--project <idOrKey>] [--slug <slug>]",
+    "  projectz-builder setup --url <url> [--project <idOrKey>] [--slug <slug>]",
     "  --new-key                  Generate a new Ed25519 device keypair",
     "  --no-qr                    Do not print the terminal QR code",
     "  --no-wait                  Print URL/code, save pending session, and exit",
@@ -348,7 +348,7 @@ export function formatUsage(): string {
     "  --expires-in <seconds>     Requested enrollment TTL (60..1800)",
     "",
     "Config subcommand (inspect resolved config):",
-    "  projectz-worker config [--json] [options]",
+    "  projectz-builder config [--json] [options]",
     "  --json                     Print resolved configuration and sources as JSON",
     "",
     "Options:",
@@ -375,7 +375,7 @@ export function formatUsage(): string {
     "  --custom-cmd <cmd>         Custom command template for --runtime custom (supports {model}, {prompt}, {workItemId}, {itemKey}, {projectId}, {projectKey}, {branch}, {repoDir}, {mcpServer}, {fencingToken}, {reviewedSha}, {baseSha}, {frozenDefaultSha}, {reviewFocus})",
     "  --model <model>            Model name passed to agent runtime (env: PROJECTZ_MODEL)",
     "  --effort <effort>          Effort level (agy only; ignored with warning on other runtimes; env: PROJECTZ_EFFORT)",
-    "  --skill <name>             Skill slash command (default: projectz-worker, projectz-review-gate, or projectz-pm)",
+    "  --skill <name>             Skill slash command (default: projectz-builder, projectz-review-gate, or projectz-pm)",
     "  --skill-path <path>        Explicit path to SKILL.md",
     "  --mcp-server <name>        Role MCP server name (default: projectz-builder, projectz-reviewer, or projectz-triage, env: PROJECTZ_MCP_SERVER)",
     "  --repo-dir <path>          Target repository directory (default: cwd)",

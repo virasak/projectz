@@ -447,7 +447,7 @@ describe("project + global config resolution", () => {
   });
 
   describe("3. Global config.json, role blocks, and projects overrides", () => {
-    it("applies top-level defaults and worker vs reviewer blocks via --role and PROJECTZ_DEFAULT_ROLE", async () => {
+    it("applies top-level defaults and builder vs reviewer blocks via --role and PROJECTZ_DEFAULT_ROLE", async () => {
       const { homeDir, configDir, repoDir } = await createSandbox();
       await writeJson(path.join(configDir, "config.json"), {
         url: "https://global.example.com",
@@ -455,7 +455,7 @@ describe("project + global config resolution", () => {
         runtime: "claude",
         model: "default-model",
         baseBranch: "main",
-        worker: {
+        builder: {
           model: "builder-model",
           maxConcurrency: 3,
           mcpServer: "custom-builder",
@@ -713,7 +713,7 @@ describe("project + global config resolution", () => {
         url: "https://example.com",
         projectId: "proj_1",
         agentArgs: ["--g-base"],
-        worker: {
+        builder: {
           agentArgs: ["--g-worker"],
         },
       });
@@ -726,7 +726,7 @@ describe("project + global config resolution", () => {
 
       await writeJson(path.join(repoDir, ".projectz.json"), {
         agentArgs: ["--repo-base"],
-        worker: {
+        builder: {
           agentArgs: ["--repo-worker"],
         },
       });
@@ -1000,7 +1000,7 @@ describe("project + global config resolution", () => {
       ).toThrow(/does not contain a valid builder_agent token/);
     });
 
-    it("rejects plaintext token in .projectz.json and .agent/projectz.json (top-level, worker, and reviewer)", async () => {
+    it("rejects plaintext token in .projectz.json and .agent/projectz.json (top-level, builder, and reviewer)", async () => {
       const { homeDir, root } = await createSandbox();
 
       const cases: Array<{ relPath: string; body: Record<string, unknown> }> = [
@@ -1010,7 +1010,7 @@ describe("project + global config resolution", () => {
         },
         {
           relPath: ".projectz.json",
-          body: { url: "https://a.example.com", projectId: "p1", worker: { token: "secret" } },
+          body: { url: "https://a.example.com", projectId: "p1", builder: { token: "secret" } },
         },
         {
           relPath: ".agent/projectz.json",
@@ -1025,6 +1025,16 @@ describe("project + global config resolution", () => {
           /Plaintext "token" is not allowed in repository config/
         );
       }
+
+      const legacyDir = path.join(root, "legacy-worker-section");
+      await writeJson(path.join(legacyDir, ".projectz.json"), {
+        url: "https://a.example.com",
+        projectId: "p1",
+        worker: { model: "legacy-model" },
+      });
+      expect(() => parseConfigOrThrow([], { HOME: homeDir }, legacyDir)).toThrow(
+        /Unrecognized key.*"worker"/i
+      );
     });
   });
 
@@ -2070,7 +2080,7 @@ describe("project + global config resolution", () => {
         url: "https://subproc.example.com",
         projectId: "proj_subproc",
         token: "pz_subproc_secret_value",
-        worker: { model: "builder-subproc-model" },
+        builder: { model: "builder-subproc-model" },
         reviewer: { model: "reviewer-subproc-model" },
         pm: { model: "pm-subproc-model" },
       });
