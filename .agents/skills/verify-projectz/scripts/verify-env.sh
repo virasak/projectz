@@ -145,7 +145,7 @@ cmd_start() {
     die "Missing $REPO_ROOT/node_modules. Run 'npm ci' first."
   fi
 
-  if [[ ! -f "$REPO_ROOT/web/dist/index.html" ]]; then
+  if [[ ! -f "$REPO_ROOT/web/dist/index.html" ]] || [[ -n "$(find "$REPO_ROOT/web/src" -type f -newer "$REPO_ROOT/web/dist/index.html" -print -quit)" ]]; then
     (cd "$REPO_ROOT" && npm run build:web) >&2
   fi
 

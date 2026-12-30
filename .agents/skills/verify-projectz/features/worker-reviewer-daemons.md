@@ -1,11 +1,11 @@
 # Worker and reviewer daemons
 
-The worker and reviewer daemon subsystem (`worker-client/`, `/ws/projects/:projectId/worker`, and `review_leases`) registers live builder and reviewer daemons in `ProjectCoordinatorDO`, pushes ready or reviewable items over WebSocket, and prevents non-human self-review.
+The worker and reviewer daemon subsystem (`worker-client/`, `/ws/projects/:projectId/worker`, and `review_leases`) registers live `builder`, `reviewer`, and `pm` daemons in `ProjectCoordinatorDO`, pushes ready, reviewable, or backlog items over WebSocket, and prevents non-human self-review.
 
 ## Sub-features
 
 - `workers-ws-register` authenticates builder and reviewer clients over `GET /ws/projects/:projectId/worker` and tracks presence in `ProjectCoordinatorDO`.
-- `workers-ui-telemetry` updates the sidebar-footer connected-worker badge (with `B/R` breakdown) and the `Connected Worker Clients` roster in `Telemetry` (default `Online` tab, with model and effort on the row). Usage reports include tokens, model, and effective effort.
+- `workers-ui-telemetry` updates the sidebar-footer connected-worker badge (with `B/R` or `B/R/P` breakdown) and the `Connected Worker Clients` roster in `Telemetry` (default `Online` tab, with model and effort on the row). Usage reports include tokens, model, and effective effort.
 - `workers-mcp-discovery` exposes live workers via `list_connected_workers` and eligible `in_review` items via `list_review_tasks`.
 - `review-lease-lifecycle` claims, renews, and releases exclusive `(workItemId, focus, reviewedSha)` leases via `claim-review`, `renew-review`, and `release-review`, while rejecting builder self-review with `403 ACTOR_SEPARATION_VIOLATION`.
 
@@ -38,7 +38,8 @@ Preconditions:
 ## Gotchas
 
 - Since `v0.7.2`, the builder CLI and skill are `projectz-builder` (`npm run builder`), and default builder `clientId` values start with `bld-`. A leftover `"worker"` config section fails with an `Unrecognized key` error; rename it to `"builder"`.
-- Since `v0.8.0`, `--runtime grok` is accepted by the daemons and the control plane. Preview it with `npm run builder -- --url "$BASE_URL" --project CORE --dev-actor-id builder-alpha --runtime grok --dry-run`; spawned commands default to `grok -p <prompt> --always-approve --output-format stream-json`. `config --json` also reports `builderRuntime`, `reviewerRuntime`, and `pmRuntime`.
+- Since `v0.8.0`, `--runtime grok` is accepted by the daemons and the control plane. `acp` is also supported (`agy|claude|codex|grok|acp|custom`), speaking JSON-RPC 2.0 over stdio via `--agent-bin` / `--agent-arg`. `config --json` reports `builderRuntime`, `reviewerRuntime`, and `pmRuntime`.
+- `WorkerClientRunner.start` runs `validateStartup` even with `--dry-run`, so `--runtime agy|grok|acp|claude|codex --dry-run` fails if the binary is missing from `PATH`. Pass `--agent-bin /bin/true` (or use `--runtime custom` without `--custom-cmd`) to preview config without external agent binaries.
 - `claim-review`, `renew-review`, and `release-review` require `reviews:write` scope and an explicit `reviewedSha` (7–64 chars; it is not checked against the linked PR `headSha`).
 - `GET /api/v1/projects/:projectId/workers` includes disconnected history only when `includeDisconnected=true`; default queries return connected workers only (the Telemetry UI requests `includeDisconnected=true`).
 - `submit_review_verdict` automatically releases the matching review lease on completion; use `release-review` only when aborting before verdict submission.
