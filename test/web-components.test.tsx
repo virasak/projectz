@@ -638,10 +638,49 @@ describe("TelemetryView", () => {
     expect(popHtml).toContain('data-worker-status="busy"');
     expect(popHtml).toContain('data-worker-status="idle"');
     expect(popHtml).toContain('data-worker-status="draining"');
-    expect(popHtml).toContain('data-worker-status="disconnected"');
+    expect(popHtml).not.toContain('data-worker-status="disconnected"');
+    expect(popText).not.toContain("Offline Builder");
+    expect(popText).not.toContain("Offline PM");
+    expect(popText).not.toContain("Offline Reviewer");
+    expect(popHtml).toContain('aria-label="Filter worker clients by status"');
+    expect(popHtml).toContain("Online worker clients (4)");
+    const selectedTab = populatedHost.querySelector(
+      '[role="tab"][aria-selected="true"]'
+    ) as HTMLElement | null;
+    expect(selectedTab?.textContent).toContain("Online");
+    expect(selectedTab?.textContent).toContain("4");
+    const offlineTab = Array.from(populatedHost.querySelectorAll('[role="tab"]')).find((el) =>
+      (el.textContent ?? "").includes("Offline")
+    );
+    expect(offlineTab?.textContent).toContain("3");
     expect(popHtml).toContain('datetime="2026-01-01T00:05:00.000Z"');
     expect(popText).toContain("No events yet");
     expect(popHtml).toContain('aria-label="Inspect logs for Builder One"');
+
+    clickDetailTab(populatedHost, "Offline");
+    flush();
+    expect(populatedHost.textContent).toContain("Offline Builder");
+    expect(populatedHost.textContent).toContain("Offline PM");
+    expect(populatedHost.textContent).toContain("Offline Reviewer");
+    expect(populatedHost.textContent).not.toContain("Builder One");
+    expect(populatedHost.innerHTML).toContain('data-worker-status="disconnected"');
+    expect(populatedHost.innerHTML).toContain("Offline worker clients (3)");
+    expect(populatedHost.textContent).toContain(
+      "4 connected (2 idle · 1 busy · 1 draining) · 2 builder · 1 reviewer · 1 pm"
+    );
+
+    clickDetailTab(populatedHost, "All");
+    flush();
+    const allNames = Array.from(populatedHost.querySelectorAll("tbody th")).map((el) =>
+      (el.textContent ?? "").replace(/\s+/g, " ")
+    );
+    expect(allNames.some((name) => name.includes("Builder One"))).toBe(true);
+    expect(allNames.some((name) => name.includes("Offline Builder"))).toBe(true);
+    const builderIndex = allNames.findIndex((name) => name.includes("Builder One"));
+    const offlineIndex = allNames.findIndex((name) => name.includes("Offline Builder"));
+    expect(builderIndex).toBeGreaterThanOrEqual(0);
+    expect(offlineIndex).toBeGreaterThan(builderIndex);
+    expect(populatedHost.innerHTML).toContain("All worker clients (7)");
   });
 
   it("shows latest worker event and toggles selected worker logs filter", async () => {
@@ -740,9 +779,8 @@ describe("TelemetryView", () => {
       />
     ));
 
-    await vi.waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(host.textContent).not.toContain("Worker Activity & Logs");
 
     expect(host.textContent).toContain("task_claimed");
     expect(host.textContent).toContain("Retrying claim on CORE-1");
@@ -764,6 +802,19 @@ describe("TelemetryView", () => {
         expect.anything()
       );
     });
+    expect(document.body.textContent).toContain("Worker Logs — Builder Alpha");
+    expect(document.body.textContent).toContain("alpha.local · v1.0.0 · Builder Agent 1");
+    const stream = document.body.querySelector("[data-stream-state]");
+    expect(stream?.getAttribute("data-stream-state")).toBe("live");
+    expect(stream?.textContent).toContain("Live");
+
+    const closeBtn = findButtonByText(document.body, "Close");
+    expect(closeBtn).toBeDefined();
+    closeBtn?.click();
+    flush();
+    expect(logsBtn?.getAttribute("aria-pressed")).toBe("false");
+    expect(document.body.querySelector('[role="dialog"]')?.hasAttribute("data-closed")).toBe(true);
+    expect(document.body.querySelector('[aria-label="Worker logs and events output"]')).toBeNull();
   });
 
   it("displays sub-cent spend and formatted tokens globally, per role, and per item", () => {
@@ -1293,6 +1344,378 @@ describe("TelemetryView", () => {
     expect(resumeCall).toBeDefined();
     expect(String(resumeCall?.[0])).toBe(`/api/v1/projects/${project.id}/workers/resume`);
     expect(resumeCall?.[1]?.method).toBe("POST");
+  });
+
+  it("filters online and offline empty states and resets the online tab when the project changes", () => {
+    const project = makeProject();
+    const otherProject = makeProject({ id: "proj-other", key: "OTHER" });
+    const item = makeWorkItem();
+    const telemetry: ProjectTelemetry = {
+      projectId: project.id,
+      totalWorkItems: 0,
+      countsByStatus: makeCountsByStatus(),
+      totals: {
+        attemptsUsed: 0,
+        fixRoundsUsed: 0,
+        turnsUsed: 0,
+        costUsdUsed: 0,
+        runCount: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedTokens: 0,
+        unpricedRunCount: 0,
+        costSources: { reported: 0, estimated: 0, unpriced: 0 },
+      },
+      activeLeases: 0,
+      pendingApprovals: 0,
+      openPullRequests: 0,
+      actorRoleBreakdown: [],
+      modelUsageBreakdown: [],
+      modelsByWorkItemId: {},
+      usageByWorkItemId: {},
+      items: [item],
+    };
+    const offlineOnly: WorkerClientsResponse = {
+      projectId: project.id,
+      connectedCount: 0,
+      idleCount: 0,
+      busyCount: 0,
+      drainingCount: 0,
+      dispatchPaused: false,
+      dispatchPausedAt: null,
+      dispatchPausedBy: null,
+      dispatchPausedReason: null,
+      workers: [
+        {
+          clientId: "wc-off",
+          projectId: project.id,
+          clientName: "Offline Builder",
+          actorId: "builder-off",
+          actorDisplayName: "Builder Offline",
+          role: "builder",
+          reviewFocus: null,
+          isAdvisory: false,
+          runtime: "claude",
+          model: null,
+          effort: null,
+          lane: null,
+          status: "disconnected",
+          connected: false,
+          maxConcurrency: 1,
+          activeJobs: [],
+          completedCount: 0,
+          failedCount: 1,
+          lastHeartbeatAt: "2026-01-01T00:01:00.000Z",
+          connectedAt: "2026-01-01T00:00:00.000Z",
+          disconnectedAt: "2026-01-01T00:02:00.000Z",
+          hostname: "offline.local",
+          version: null,
+        },
+      ],
+    };
+    const onlineOnly: WorkerClientsResponse = {
+      projectId: otherProject.id,
+      connectedCount: 1,
+      idleCount: 1,
+      busyCount: 0,
+      drainingCount: 0,
+      dispatchPaused: false,
+      dispatchPausedAt: null,
+      dispatchPausedBy: null,
+      dispatchPausedReason: null,
+      workers: [
+        {
+          clientId: "wc-on",
+          projectId: otherProject.id,
+          clientName: "Online Builder",
+          actorId: "builder-on",
+          actorDisplayName: "Builder Online",
+          role: "builder",
+          reviewFocus: null,
+          isAdvisory: false,
+          runtime: "codex",
+          model: null,
+          effort: null,
+          lane: null,
+          status: "idle",
+          connected: true,
+          maxConcurrency: 1,
+          activeJobs: [],
+          completedCount: 2,
+          failedCount: 0,
+          lastHeartbeatAt: "2026-01-01T00:05:00.000Z",
+          connectedAt: "2026-01-01T00:00:00.000Z",
+          disconnectedAt: null,
+          hostname: "online.local",
+          version: "2.0.0",
+        },
+      ],
+    };
+
+    const [projectId, setProjectId] = createSignal(project.id);
+    const [clients, setClients] = createSignal(offlineOnly);
+    const host = mountSolid(() => (
+      <TelemetryView
+        telemetry={telemetry}
+        fallbackItems={[item]}
+        workerClients={clients()}
+        projectId={projectId()}
+        projectKey="CORE"
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+
+    expect(host.textContent).toContain("No active workers are currently connected.");
+    expect(host.textContent).not.toContain("npm run builder");
+    const viewOffline = host.querySelector(
+      'button[data-action="view-offline-workers"]'
+    ) as HTMLButtonElement | null;
+    expect(viewOffline?.textContent).toContain("View offline workers (1)");
+    viewOffline?.click();
+    flush();
+    expect(host.textContent).toContain("Offline Builder");
+    const selectedOffline = host.querySelector('[role="tab"][aria-selected="true"]');
+    expect(selectedOffline?.textContent).toContain("Offline");
+
+    const logsBtn = host.querySelector(
+      'button[aria-label="Inspect logs for Offline Builder"]'
+    ) as HTMLButtonElement | null;
+    logsBtn?.click();
+    flush();
+    expect(logsBtn?.getAttribute("aria-pressed")).toBe("true");
+
+    setProjectId(otherProject.id);
+    setClients(onlineOnly);
+    flush();
+
+    const selectedOnline = host.querySelector('[role="tab"][aria-selected="true"]');
+    expect(selectedOnline?.textContent).toContain("Online");
+    expect(host.textContent).toContain("Online Builder");
+    expect(host.textContent).not.toContain("Offline Builder");
+    expect(document.body.textContent).not.toContain("Worker Logs —");
+    expect(
+      host
+        .querySelector('button[aria-label="Inspect logs for Online Builder"]')
+        ?.getAttribute("aria-pressed")
+    ).toBe("false");
+
+    clickDetailTab(host, "Offline");
+    flush();
+    expect(host.textContent).toContain("No offline workers recorded.");
+    expect(host.textContent).not.toContain("npm run builder");
+    expect(host.textContent).not.toContain("Online Builder");
+  });
+
+  it("opens worker logs in a drawer, switches workers, and closes before selecting a work item", async () => {
+    const project = makeProject();
+    const item = makeWorkItem();
+    const telemetry: ProjectTelemetry = {
+      projectId: project.id,
+      totalWorkItems: 1,
+      countsByStatus: makeCountsByStatus({ ready: 1 }),
+      totals: {
+        attemptsUsed: 0,
+        fixRoundsUsed: 0,
+        turnsUsed: 1,
+        costUsdUsed: 0,
+        runCount: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedTokens: 0,
+        unpricedRunCount: 0,
+        costSources: { reported: 0, estimated: 0, unpriced: 0 },
+      },
+      activeLeases: 0,
+      pendingApprovals: 0,
+      openPullRequests: 0,
+      actorRoleBreakdown: [],
+      modelUsageBreakdown: [],
+      modelsByWorkItemId: {},
+      usageByWorkItemId: {},
+      items: [item],
+    };
+    const clients: WorkerClientsResponse = {
+      projectId: project.id,
+      connectedCount: 1,
+      idleCount: 1,
+      busyCount: 0,
+      drainingCount: 0,
+      dispatchPaused: false,
+      dispatchPausedAt: null,
+      dispatchPausedBy: null,
+      dispatchPausedReason: null,
+      workers: [
+        {
+          clientId: "wc-1",
+          projectId: project.id,
+          clientName: "Builder Alpha",
+          actorId: "builder-1",
+          actorDisplayName: "Builder Agent 1",
+          role: "builder",
+          reviewFocus: null,
+          isAdvisory: false,
+          runtime: "claude",
+          model: null,
+          effort: null,
+          lane: null,
+          status: "idle",
+          connected: true,
+          maxConcurrency: 1,
+          activeJobs: [],
+          completedCount: 0,
+          failedCount: 0,
+          lastHeartbeatAt: "2026-01-01T00:05:00.000Z",
+          connectedAt: "2026-01-01T00:00:00.000Z",
+          disconnectedAt: null,
+          hostname: "alpha.local",
+          version: "1.0.0",
+        },
+        {
+          clientId: "wc-2",
+          projectId: project.id,
+          clientName: "Offline Beta",
+          actorId: "builder-2",
+          actorDisplayName: "Builder Agent 2",
+          role: "builder",
+          reviewFocus: null,
+          isAdvisory: false,
+          runtime: "codex",
+          model: null,
+          effort: null,
+          lane: null,
+          status: "disconnected",
+          connected: false,
+          maxConcurrency: 1,
+          activeJobs: [],
+          completedCount: 0,
+          failedCount: 0,
+          lastHeartbeatAt: "2026-01-01T00:01:00.000Z",
+          connectedAt: "2026-01-01T00:00:00.000Z",
+          disconnectedAt: "2026-01-01T00:02:00.000Z",
+          hostname: "beta.local",
+          version: null,
+        },
+      ],
+    };
+    const entry: WorkerLogEntry = {
+      id: 4,
+      projectId: project.id,
+      clientId: "wc-1",
+      clientName: "Builder Alpha",
+      actorId: "builder-1",
+      kind: "event",
+      level: "info",
+      stream: "daemon",
+      event: "task_submitted",
+      message: "Submitted CORE-4",
+      workItemId: "wi-4",
+      itemKey: "CORE-4",
+      runId: "run-4",
+      details: null,
+      timestamp: "2026-01-01T00:05:00.000Z",
+    };
+
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      return new Response(
+        JSON.stringify({
+          projectId: project.id,
+          entries: [entry],
+          latestId: 4,
+          hasMore: false,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    });
+    const onSelectWorkItem = vi.fn();
+    const host = mountSolid(() => (
+      <TelemetryView
+        telemetry={telemetry}
+        fallbackItems={[item]}
+        workerClients={clients}
+        projectId={project.id}
+        projectKey="CORE"
+        socketConnected={false}
+        onSelectWorkItem={onSelectWorkItem}
+      />
+    ));
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(host.textContent).not.toContain("Offline Beta");
+
+    const allLogs = host.querySelector(
+      'button[data-action="open-all-worker-logs"]'
+    ) as HTMLButtonElement | null;
+    expect(allLogs).not.toBeNull();
+    allLogs?.click();
+    flush();
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalled();
+    });
+    const firstUrl = String(fetchMock.mock.calls[0]?.[0]);
+    expect(firstUrl).not.toContain("clientId=");
+    expect(document.body.textContent).toContain("Worker Activity & Logs");
+    expect(document.body.textContent).toContain(
+      "Live activity and recent logs across all project workers."
+    );
+    expect(
+      document.body.querySelector("[data-stream-state]")?.getAttribute("data-stream-state")
+    ).toBe("offline");
+
+    const label = Array.from(document.body.querySelectorAll("label")).find(
+      (el) => (el.textContent ?? "").trim() === "Worker"
+    );
+    const triggerId = label?.getAttribute("for");
+    const trigger = triggerId ? document.getElementById(triggerId) : null;
+    expect(trigger).not.toBeNull();
+    (trigger as HTMLElement).click();
+    flush();
+    const option = await vi.waitFor(() => {
+      const found = Array.from(document.body.querySelectorAll('[role="option"]')).find((el) =>
+        (el.textContent ?? "").includes("Builder Alpha")
+      );
+      expect(found).toBeDefined();
+      return found as HTMLElement;
+    });
+    option.click();
+    flush();
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining("clientId=wc-1"),
+        expect.anything()
+      );
+    });
+    expect(document.body.textContent).toContain("Worker Logs — Builder Alpha");
+
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("CORE-4");
+    });
+    const itemBtn = Array.from(document.body.querySelectorAll("button")).find(
+      (btn) => (btn.textContent ?? "").trim() === "CORE-4"
+    );
+    expect(itemBtn).toBeDefined();
+    itemBtn?.click();
+    flush();
+    expect(onSelectWorkItem).toHaveBeenCalledWith("wi-4");
+    expect(document.body.querySelector('[role="dialog"]')?.hasAttribute("data-closed")).toBe(true);
+    expect(document.body.querySelector('[aria-label="Worker logs and events output"]')).toBeNull();
+    expect(
+      host
+        .querySelector('button[aria-label="Inspect logs for Builder Alpha"]')
+        ?.getAttribute("aria-pressed")
+    ).toBe("false");
+
+    allLogs?.click();
+    flush();
+    await vi.waitFor(() => {
+      expect(
+        document.body.querySelector('[aria-label="Worker logs and events output"]')
+      ).not.toBeNull();
+    });
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    flush();
+    expect(document.body.querySelector('[role="dialog"]')?.hasAttribute("data-closed")).toBe(true);
+    expect(document.body.querySelector('[aria-label="Worker logs and events output"]')).toBeNull();
   });
 });
 
@@ -2095,6 +2518,55 @@ describe("WorkerLogsPanel", () => {
     expect(firstSignal?.aborted).toBe(true);
     expect(host.querySelector('[role="alert"]')).toBeNull();
     expect(host.textContent).toContain("Fresh error entry");
+  });
+
+  it("keeps the standalone card when embedded is omitted and drops it in embedded mode", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      jsonResponse({
+        projectId: "proj-1",
+        entries: [],
+        latestId: 0,
+        hasMore: false,
+      })
+    );
+
+    const standalone = mountSolid(() => (
+      <WorkerLogsPanel
+        projectId="proj-1"
+        workers={makeWorkers()}
+        selectedClientId={null}
+        onSelectClientId={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+    expect(standalone.textContent).toContain("Worker Activity & Logs");
+    expect(standalone.querySelector("h2")).not.toBeNull();
+    const standaloneOutput = standalone.querySelector(
+      '[aria-label="Worker logs and events output"]'
+    );
+    expect(standaloneOutput?.className).toContain("max-h-[420px]");
+    expect(standalone.querySelector(".grid")?.className).toContain("lg:grid-cols-4");
+
+    const embedded = mountSolid(() => (
+      <WorkerLogsPanel
+        embedded
+        projectId="proj-1"
+        workers={makeWorkers()}
+        selectedClientId={null}
+        onSelectClientId={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+    expect(embedded.querySelector("h2")).toBeNull();
+    expect(embedded.textContent).not.toContain("Worker Activity & Logs");
+    expect(embedded.querySelector('[aria-label="Worker Activity & Logs"]')).not.toBeNull();
+    const embeddedOutput = embedded.querySelector('[aria-label="Worker logs and events output"]');
+    expect(embeddedOutput?.className).toContain("min-h-[240px]");
+    expect(embeddedOutput?.className).not.toContain("max-h-[420px]");
+    expect(embedded.querySelector(".grid")?.className).toContain("sm:grid-cols-2");
+    expect(embedded.querySelector(".grid")?.className).not.toContain("lg:grid-cols-4");
+    expect(findButtonByText(embedded, "Refresh")).toBeDefined();
+    expect(findButtonByText(embedded, "Follow")).toBeDefined();
   });
 });
 
@@ -9922,7 +10394,9 @@ describe("PROJZ-70 detail view tabs", () => {
     expect(overviewTabB?.getAttribute("aria-selected")).toBe("true");
 
     clickDetailTab(document.body, "Reviews");
-    expect(document.body.textContent).toContain("No pull requests or review verdicts recorded yet.");
+    expect(document.body.textContent).toContain(
+      "No pull requests or review verdicts recorded yet."
+    );
 
     clickDetailTab(document.body, "Media");
     expect(document.body.textContent).toContain("No screenshots or media uploaded yet.");
