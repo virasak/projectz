@@ -2,6 +2,26 @@
 
 All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-worker`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and portable skills).
 
+## v0.7.1 (2026-12-30)
+
+Patch release adding hybrid Web Push and foreground toast notifications, chronological State Trajectory visualization on the Ticket Detail View, and duplicate-notification suppression fixes for status edits and dependency unlocks (711/711 tests across 46 suites, 11 D1 migrations, 21 D1 tables, 10 DO SQLite tables, 82 REST routes, 24 MCP tools).
+
+### Added
+
+- **Web Push and foreground toast notifications (`#114`, PROJZ-60).** Adds shared notification contracts and classifier (`src/domain/notifications.ts`), `migrations/0011_push_subscriptions.sql` (11 migrations, 21 D1 tables), zero-dependency RFC 8292 VAPID ES256 / RFC 8291 `aes128gcm` Web Push (`src/services/web-push.ts`, `src/services/push-subscriptions.ts`) with SSRF endpoint validation and `404`/`410` cleanup, 6 notification REST endpoints under `/api/v1/notifications/*` (82 REST routes total), non-blocking `ProjectCoordinatorDO` push dispatch via `ctx.waitUntil()`, `web/public/sw.js` (`agent-pm-shell-v5`) `push` and `notificationclick` handling with foreground suppression, and the **Notifications** dialog (`web/src/components/NotificationsDialog.tsx`) in `AppSidebarFooter` with deduplicated foreground WebSocket + Service Worker toast alerts.
+- **Work item State Trajectory on Ticket Detail View (`#116`, PROJZ-63).** Adds pure shared trajectory builder (`src/domain/trajectory.ts`), lifecycle-only `trajectoryEvents` query (`ORDER BY seq ASC LIMIT 200`) in `src/services/work-items.ts`, `work_item_transitioned` emissions for status updates and dependency unlocks in `ProjectCoordinatorDO`, and the accessible directional **State Trajectory** flow diagram (`web/src/components/ticket/StateTrajectory.tsx`) rendered above history and gates on `/tickets/:idOrKey` with rework-loop visit counters and per-visit contextual details.
+
+### Fixed
+
+- **Duplicate notifications for status edits and dependency unlocks (`#119`).** Marks companion `work_item_transitioned` events emitted for status edits and dependency unlocks with `suppressNotification: true` so Web Push and foreground toasts fire once while preserving full state trajectory reconstruction, and makes DO push notification tests deterministic with unlock and in-app coverage.
+
+### Upgrade notes
+
+- Apply D1 migration `0011_push_subscriptions.sql` (automated by `.github/workflows/ci.yml` on `v*` release tags).
+- Optional: configure `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and `VAPID_SUBJECT` (plus optional `PUSH_ALLOWED_HOSTS`) as Wrangler secrets to enable background W3C Web Push; when unset, the Worker falls back gracefully (`webPushConfigured: false`) while foreground WebSocket toasts continue to work.
+- CLI daemons (`projectz-worker`, `projectz-reviewer`, `projectz-pm`) have no behavioral changes from `v0.7.0`, and `v0.7.1` CLI release assets are published with the updated version stamp.
+- UI screenshot PNGs under `docs/manual/assets/` and `docs/slides/assets/` were not recaptured for this release.
+
 ## v0.7.0 (2026-12-30)
 
 Minor release adding XState v6 worker daemon/job state machines, 4-field Web UI quarantine budget reset controls, `CodingAgentAdapter` runtime registry, and `agy` `stream-json` envelope parsing and token-counter logging fixes (656/656 tests across 43 suites, 10 D1 migrations, 20 D1 tables, 10 DO SQLite tables, 76 REST routes, 24 MCP tools).
