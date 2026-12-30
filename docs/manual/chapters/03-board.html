@@ -1,0 +1,143 @@
+<section id="ch-board" class="manual-chapter" data-toc-section data-keywords="execution board kanban list view status filter drag and drop columns lanes search brief awaiting external quarantined done">
+  <header class="chapter-header">
+    <span class="chapter-badge">Chapter 03</span>
+    <h2>Execution Board, List View &amp; Lanes</h2>
+  </header>
+  <p>
+    The <code>Board</code> tab switches seamlessly between a seven-column Kanban view (single full-width desktop row with mobile scroll-snap and a Column Jump Strip) and a sortable 8-column <code>List</code> view (<code>?view=list</code>), backed by live search, lane filtering, and a <code>Status</code> filter covering <code>All statuses</code>, <code>Open only</code>, and all 13 lifecycle states. Operators with <code>tasks:write</code> scope can drag unleased, non-terminal cards to valid target statuses derived from <code>getWorkItemCapabilities</code> in <code>src/domain/state-machine.ts</code>, which drives enabled actions and valid status targets across Board drag-and-drop, the <code>WorkItemDialog</code> Move Status control, and <code>TicketDetailView</code>. Moving an item from <code>specifying</code> to <code>ready</code> (or creating as <code>ready</code>) requires non-empty <code>specMarkdown</code> and <code>acceptanceCriteria</code>. Invalid columns dim, single-target columns accept drops directly, grouped columns with multiple valid targets reveal per-status drop zones, and terminal drops (<code>done</code> or <code>canceled</code>) prompt for confirmation.
+  </p>
+
+  <div id="sec-board-kanban" data-toc-section data-keywords="kanban board columns drag and drop grip handles brief awaiting external quarantined done">
+    <h3>Kanban Board &amp; Transition-Driven Drag-and-Drop</h3>
+    <figure class="annotated-figure" data-figure="fig-3-1">
+      <div class="figure-toolbar">
+        <span class="figure-title">Figure 3.1 · Execution Board &amp; Kanban Columns</span>
+        <div class="figure-actions">
+          <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+          <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+        </div>
+      </div>
+      <div class="figure-stage">
+        <img
+          class="annotated-img"
+          src="assets/board-light.png"
+          data-light="assets/board-light.png"
+          data-dark="assets/board-dark.png"
+          alt="Execution Board view with Board/List toggle, New Work Item button, search filter, lane filter, status filter, status summary pills, grip drag handles, and Kanban columns"
+          loading="lazy"
+        />
+        <ol class="callout-pins" aria-label="Screenshot callout pins">
+          <li><button type="button" class="callout-pin" data-callout="1" style="left: 90.0%; top: 9.5%;" aria-label="Callout 1: Board/List toggle and New Work Item button">1</button></li>
+          <li><button type="button" class="callout-pin" data-callout="2" style="left: 25.0%; top: 16.5%;" aria-label="Callout 2: Live search box">2</button></li>
+          <li><button type="button" class="callout-pin" data-callout="3" style="left: 46.5%; top: 16.5%;" aria-label="Callout 3: Lane and Status dropdown filters">3</button></li>
+          <li><button type="button" class="callout-pin" data-callout="4" style="left: 83.0%; top: 16.5%;" aria-label="Callout 4: Status summary pills">4</button></li>
+          <li><button type="button" class="callout-pin" data-callout="5" style="left: 48.0%; top: 36.0%;" aria-label="Callout 5: Ready column and CORE-9 Brief badge">5</button></li>
+          <li><button type="button" class="callout-pin" data-callout="6" style="left: 62.0%; top: 41.0%;" aria-label="Callout 6: Active / Waiting column and CORE-10 Awaiting External card">6</button></li>
+          <li><button type="button" class="callout-pin" data-callout="7" style="left: 19.3%; top: 28.5%;" aria-label="Callout 7: Drag grip handle on unleased cards">7</button></li>
+        </ol>
+      </div>
+      <figcaption>
+        <ol class="callout-legend">
+          <li data-callout="1"><div><strong><code>Board | List</code> toggle &amp; <code>+ New Work Item</code>.</strong> Switches between Kanban cards and the sortable List table, or opens <code>Create Work Item</code>.</div></li>
+          <li data-callout="2"><div><strong>Live search box.</strong> Filters items instantly across item key, title, type, status, lane, active lease actor, and labels using placeholder <code>Filter by key, title, agent, lane, or label…</code>.</div></li>
+          <li data-callout="3"><div><strong><code>All lanes</code> &amp; <code>All statuses</code> filters.</strong> Narrows items by execution lane or by status (<code>All statuses</code>, <code>Open only</code>, or any of the 13 statuses with live counts).</div></li>
+          <li data-callout="4"><div><strong>Status summary pills.</strong> Displays live counts for <code>Ready</code>, <code>Active</code>, <code>Awaiting External</code> when greater than zero, <code>Blocked</code>, and <code>Done</code>.</div></li>
+          <li data-callout="5"><div><strong>Ready column &amp; <code>Brief</code> badge.</strong> Lists claimable <code>ready</code> and <code>changes_requested</code> items sorted by priority. The <code>Brief</code> pill on <code>CORE-9</code> marks a lightweight brief.</div></li>
+          <li data-callout="6"><div><strong>Active / Waiting column &amp; <code>Awaiting External</code> card.</strong> Groups leased, in-progress, and external-wait items. Dashed/purple styling highlights <code>CORE-10</code> in <code>Awaiting External</code> status alongside leased <code>CORE-4</code> with live countdown.</div></li>
+          <li data-callout="7"><div><strong>Drag grip handles.</strong> Appears on unleased, non-terminal cards when the actor holds <code>tasks:write</code> scope. Leased items like <code>CORE-4</code> omit the grip until the lease releases or expires.</div></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
+
+  <div id="sec-board-list-view" data-toc-section data-keywords="list view ?view=list sortable table status filter open only priority lane type lease budget">
+    <h3>List View &amp; Status Filter</h3>
+    <p>
+      Selecting <code>List</code> in the <code>Board display mode</code> segmented control updates the URL to <code>/?project=&lt;KEY&gt;&amp;tab=board&amp;view=list</code> and renders an 8-column work-items table. Operators can sort ascending or descending across <code>Key</code>, <code>Title</code>, <code>Status</code>, <code>Priority</code>, <code>Lane</code>, and <code>Type</code> while keeping the lane, status, and search filters active.
+    </p>
+
+    <figure class="annotated-figure" data-figure="fig-3-2">
+      <div class="figure-toolbar">
+        <span class="figure-title">Figure 3.2 · Execution Board List View (<code>?view=list</code>) &amp; Status Filter</span>
+        <div class="figure-actions">
+          <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+          <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+        </div>
+      </div>
+      <div class="figure-stage">
+        <img
+          class="annotated-img"
+          src="assets/board-list-light.png"
+          data-light="assets/board-list-light.png"
+          data-dark="assets/board-list-dark.png"
+          alt="Execution Board in List mode showing Board/List segmented control, Status filter dropdown, sortable table columns, and per-row status, priority, lane, lease, and budget meters"
+          loading="lazy"
+        />
+        <ol class="callout-pins" aria-label="Screenshot callout pins">
+          <li><button type="button" class="callout-pin" data-callout="1" style="left: 85.8%; top: 9.5%;" aria-label="Callout 1: List display mode selected">1</button></li>
+          <li><button type="button" class="callout-pin" data-callout="2" style="left: 51.5%; top: 16.5%;" aria-label="Callout 2: Status filter dropdown">2</button></li>
+          <li><button type="button" class="callout-pin" data-callout="3" style="left: 40.5%; top: 22.8%;" aria-label="Callout 3: Sortable column headers">3</button></li>
+          <li><button type="button" class="callout-pin" data-callout="4" style="left: 72.0%; top: 69.0%;" aria-label="Callout 4: Work item row with verdicts and token usage">4</button></li>
+        </ol>
+      </div>
+      <figcaption>
+        <ol class="callout-legend">
+          <li data-callout="1"><div><strong><code>List</code> display mode.</strong> Persists <code>view=list</code> in the URL so bookmarked filtered views reload directly into table mode.</div></li>
+          <li data-callout="2"><div><strong><code>Filter by status</code> dropdown.</strong> Offers <code>All statuses</code>, <code>Open only (N)</code> (excluding terminal <code>done</code> and <code>canceled</code>), and each of the 13 statuses with live counts.</div></li>
+          <li data-callout="3"><div><strong>Sortable column headers.</strong> Click <code>Key</code>, <code>Title</code>, <code>Status</code>, <code>Priority</code>, <code>Lane</code>, or <code>Type</code> to toggle ascending/descending sort with accessible <code>aria-sort</code> state.</div></li>
+          <li data-callout="4"><div><strong>Dense operational rows.</strong> Clicking any item key or title opens <code>WorkItemDialog</code>, while active lease countdowns and turn/USD meters update live over WebSocket.</div></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
+
+  <div id="sec-kanban-columns" class="table-wrap" data-toc-section data-keywords="kanban columns status mapping backlog blocked ready changes_requested leased in_progress awaiting_external in_review awaiting_human_approval quarantined done canceled">
+    <table>
+      <caption>Table 3.1 · Kanban Column to WorkItemStatus Mapping</caption>
+      <thead>
+        <tr>
+          <th scope="col">Kanban Column</th>
+          <th scope="col">Included Statuses</th>
+          <th scope="col">Sort Order &amp; Operator Focus</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th scope="row">Backlog / Blocked</th>
+          <td><code>backlog</code>, <code>blocked</code></td>
+          <td>Sorted by priority then key. Shows queued items and dependency-blocked tasks.</td>
+        </tr>
+        <tr>
+          <th scope="row">Specifying</th>
+          <td><code>specifying</code></td>
+          <td>Items being refined before execution. Moving to <code>ready</code> requires non-empty <code>specMarkdown</code> and <code>acceptanceCriteria</code>.</td>
+        </tr>
+        <tr>
+          <th scope="row">Ready</th>
+          <td><code>ready</code>, <code>changes_requested</code></td>
+          <td>Sorted by priority then key. Mirrors the agent claimable queue from <code>list_ready_tasks</code>.</td>
+        </tr>
+        <tr>
+          <th scope="row">Active / Waiting</th>
+          <td><code>leased</code>, <code>in_progress</code>, <code>awaiting_external</code></td>
+          <td>Shows active lease actor countdowns and dashed external-wait cards.</td>
+        </tr>
+        <tr>
+          <th scope="row">In Review</th>
+          <td><code>in_review</code></td>
+          <td>Awaits independent review findings, SHA-bound verdicts, or PR merge.</td>
+        </tr>
+        <tr>
+          <th scope="row">Awaiting Approval</th>
+          <td><code>awaiting_human_approval</code></td>
+          <td>Paused on a trust-boundary or manual gate awaiting a human decision.</td>
+        </tr>
+        <tr>
+          <th scope="row">Quarantined / Done</th>
+          <td><code>quarantined</code>, <code>done</code>, <code>canceled</code></td>
+          <td>Places <code>quarantined</code> items first, followed by <code>done</code>, then <code>canceled</code>.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>

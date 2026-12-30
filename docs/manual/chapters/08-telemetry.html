@@ -1,0 +1,47 @@
+<section id="ch-telemetry" class="manual-chapter" data-toc-section data-keywords="telemetry budgets kpi pass rate avg fix rounds quarantine rate total spend turns tokens model effort breakdown pause resume workers worker logs connected workers worker clients builder reviewer focus advisory actor role breakdown per-item budget utilization">
+  <header class="chapter-header">
+    <span class="chapter-badge">Chapter 08</span>
+    <h2>Telemetry &amp; Budgets</h2>
+  </header>
+  <p>
+    The <code>Telemetry</code> tab tracks project-wide completion efficiency, token/model/effort usage telemetry (backed by <code>agent_usage_events</code> and migration <code>0012_usage_effort.sql</code>), live WebSocket worker daemon presence with <strong>Pause Workers</strong> / <strong>Resume Workers</strong> dispatch controls, streamed daemon logs via the live <code>WorkerLogsPanel</code>, role activity, and per-item budget consumption. Connected daemons send batched <code>worker_logs</code> frames over <code>/ws/projects/:projectId/worker</code>, stored in <code>ProjectCoordinatorDO</code> SQLite (500 entries per client, 5,000 per project retention) and exposed via <code>GET /api/v1/projects/:projectId/worker-logs</code> and the <code>list_worker_logs</code> MCP tool.
+  </p>
+
+  <figure class="annotated-figure" data-figure="fig-8-1">
+    <div class="figure-toolbar">
+      <span class="figure-title">Figure 8.1 · Agent Telemetry, Connected Workers, Logs &amp; Model/Effort Usage</span>
+      <div class="figure-actions">
+        <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+        <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+      </div>
+    </div>
+    <div class="figure-stage">
+      <img
+        class="annotated-img"
+        src="assets/telemetry-light.png"
+        data-light="assets/telemetry-light.png"
+        data-dark="assets/telemetry-dark.png"
+        alt="Telemetry dashboard showing Pause Workers control, five KPI cards including Total Spend with token totals and Connected Workers, Connected Worker Clients table, live Worker Activity and Logs panel, Actor Role Breakdown, Model and Effort Breakdown, and Per-Item Budget Utilization"
+        loading="lazy"
+      />
+      <ol class="callout-pins" aria-label="Screenshot callout pins">
+        <li><button type="button" class="callout-pin" data-callout="1" style="left: 93.8%; top: 3.4%;" aria-label="Callout 1: Pause Workers dispatch control">1</button></li>
+        <li><button type="button" class="callout-pin" data-callout="2" style="left: 72.0%; top: 8.6%;" aria-label="Callout 2: Total Spend, turns, and token KPI card">2</button></li>
+        <li><button type="button" class="callout-pin" data-callout="3" style="left: 88.0%; top: 8.6%;" aria-label="Callout 3: Connected Workers KPI card">3</button></li>
+        <li><button type="button" class="callout-pin" data-callout="4" style="left: 48.0%; top: 20.5%;" aria-label="Callout 4: Connected Worker Clients table">4</button></li>
+        <li><button type="button" class="callout-pin" data-callout="5" style="left: 48.0%; top: 38.5%;" aria-label="Callout 5: Worker Activity and Logs panel">5</button></li>
+        <li><button type="button" class="callout-pin" data-callout="6" style="left: 48.0%; top: 70.0%;" aria-label="Callout 6: Model and Effort Breakdown table">6</button></li>
+      </ol>
+    </div>
+    <figcaption>
+      <ol class="callout-legend">
+        <li data-callout="1"><div><strong><code>Pause Workers</code> / <code>Resume Workers</code>.</strong> Available to <code>projects:write</code> actors; persists dispatch pause state in <code>ProjectCoordinatorDO</code> SQLite with an optional reason, gates new claims with <code>409 CONFLICT</code> while active jobs drain, and updates connected UI badges.</div></li>
+        <li data-callout="2"><div><strong>Efficiency, Spend &amp; Token KPI cards.</strong> Reports <code>Pass Rate</code>, <code>Avg Fix Rounds</code>, <code>Quarantine Rate</code>, and <code>Total Spend &amp; Turns</code> including aggregated input, output, and cached token counts.</div></li>
+        <li data-callout="3"><div><strong><code>Connected Workers</code> KPI card.</strong> Counts live WebSocket worker daemons and breaks them down across <code>idle</code>, <code>busy</code>, <code>draining</code>, <code>builder</code>, <code>reviewer</code>, and <code>pm</code> roles.</div></li>
+        <li data-callout="4"><div><strong><code>Connected Worker Clients</code> table.</strong> Lists each registered daemon (such as <code>ci-reviewer</code> on <code>claude-sonnet-4-6</code> and <code>studio-builder</code> on <code>grok-4</code> / <code>high</code>), status, actor, runtime/lane, active jobs, heartbeat, and quick log filtering.</div></li>
+        <li data-callout="5"><div><strong><code>Worker Activity &amp; Logs</code> panel.</strong> Streams live batched logs and lifecycle events with Worker, Category (<code>All activity</code>, <code>Important Events</code>, <code>Agent Output</code>, <code>Daemon Logs</code>), Level, Search, and <code>Follow</code> controls.</div></li>
+        <li data-callout="6"><div><strong><code>Model &amp; Effort Breakdown</code> &amp; Per-Item table.</strong> Groups runs, turns, input/output/cached tokens, and USD spend by <code>(runtime, model, effort)</code> alongside <code>Actor Role Breakdown</code> and <code>Per-Item Budget Utilization</code>.</div></li>
+      </ol>
+    </figcaption>
+  </figure>
+</section>

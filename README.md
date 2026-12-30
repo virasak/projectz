@@ -4,7 +4,7 @@ Single-tenant project management and issue tracking control plane for autonomous
 
 This system replaces GitHub Issues and GitHub Projects as the system of record for work items, dependency DAGs, task leases, checkpoints, and human approval gates. Git providers (GitHub, GitLab, Gitea, and Forgejo) remain the source of truth for Git branches, Pull/Merge Requests, and CI check signals.
 
-Docs site (GitHub Pages): https://virasak.github.io/projectz/ with a landing page, the [user manual](docs/manual/index.html), and the [feature walkthrough](docs/slides/index.html). It is deployed by `.github/workflows/pages.yml`; enable it once under Settings → Pages → Source: GitHub Actions.
+Docs site (GitHub Pages): https://virasak.github.io/projectz/ with a landing page, the multi-page [user manual](https://virasak.github.io/projectz/manual/), compiled guides, and the [feature walkthrough](https://virasak.github.io/projectz/slides/). Sources live in `docs/manual/chapters/` and `docs/*.md`, built into gitignored `docs/dist/` via `npm run build:docs` and deployed by `.github/workflows/pages.yml`.
 
 ## Architecture
 
@@ -486,7 +486,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 
 ## Documentation
 
-- [Visual user manual](docs/manual/index.html) interactive offline guide (12 chapters) covering every Web UI view, collapsible sidebar, mobile PWA UX, Board List View & state-machine-driven Drag-and-Drop, `specifying` status, UI Project Creation, Full-Detail Ticket Page, Project Settings, Global Admin Role Token Management (`/admin`), Ed25519 QR device approval (`/device`), Worker & Reviewer Daemons with live logs, GitHub Releases installer & `projectz-onboard`, annotated Light/Dark screenshots, interactive lifecycle statechart, 24 MCP tools, and troubleshooting matrix.
+- [Visual user manual](https://virasak.github.io/projectz/manual/) multi-page interactive guide (12 chapters + 3 compiled Markdown guides, built from `docs/manual/chapters/` via `npm run build:docs`) covering every Web UI view, collapsible sidebar, Get Started checklist, mobile PWA UX & notifications, Board List View & state-machine-driven Drag-and-Drop, `specifying` status, UI Project Creation, Full-Detail Ticket Page with State Trajectory & Token Usage, 4-cap Quarantine reset, Telemetry with Model & Effort Breakdown and Pause/Resume Workers, Project Settings, Global Admin Role Token Management (`/admin`), Ed25519 QR device approval (`/device`), Builder/Reviewer/PM Daemons (`agy`/`claude`/`codex`/`grok`/`custom`), GitHub Releases installer & `projectz-onboard`, annotated Light/Dark screenshots, interactive lifecycle statechart, 24 MCP tools, and troubleshooting matrix.
 - [Getting started](docs/getting-started.md) step-by-step setup for local development, Remote MCP agent onboarding, worker/reviewer daemons, and Cloudflare deployment.
 - [Onboarding a project](docs/onboarding-project.md) runbook for registering a repository (`github`, `gitlab`, `gitea`, or `forgejo`), provisioning agent tokens, and verifying Remote MCP on a live deployment.
 - [Glossary of terms](docs/glossary.md) for human operators and coding agents (13 states, fencing tokens, DAG rules, scopes, review leases, device auth, worker logs, and error codes).
@@ -498,7 +498,9 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 | Script | Command |
 | :--- | :--- |
 | `npm run dev` | Runs `wrangler dev` locally |
-| `npm run build:web` | Builds the Solid 2 SPA into `web/dist` |
+| `npm run build:docs` | Builds the multi-page docs site into `docs/dist/` |
+| `npm run check:docs` | Verifies links, anchors, image assets, and statechart parity in `docs/dist/` (and `web/dist/` if present) |
+| `npm run build:web` | Builds the Solid 2 SPA into `web/dist` and builds/copies `manual/` and `slides/` |
 | `npm run build:worker` | Builds all three CLI bundles (`worker-client/dist/cli.js`, `reviewer-cli.js`, and `pm-cli.js`) |
 | `npm run package:cli` | Packages `dist/projectz-cli-<version>.tar.gz` and `dist/SHA256SUMS.txt` |
 | `npm run builder` | Runs the compiled `projectz-builder` CLI (`npm run builder -- ...`) |
@@ -541,8 +543,11 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── 0008_composite_indexes.sql
 │   ├── 0009_pm_worker_role.sql
 │   ├── 0010_review_leases.sql
-│   └── 0011_push_subscriptions.sql
+│   ├── 0011_push_subscriptions.sql
+│   └── 0012_usage_effort.sql
 ├── scripts/
+│   ├── build-docs.mjs          Static site builder & link/anchor/statechart parity verifier
+│   ├── copy-manual.mjs         Builds/copies multi-page manual and slides into web/dist/
 │   ├── coverage-summary.mjs    Generates Markdown coverage summary table for CI
 │   ├── install.sh              GitHub Release installer and uninstaller for CLI daemons and skills
 │   └── package-cli.sh          Builds release tarball and SHA256SUMS.txt

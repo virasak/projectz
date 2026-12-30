@@ -1,0 +1,392 @@
+<section id="ch-lifecycle" class="manual-chapter" data-toc-section data-keywords="end-to-end lifecycle skills projectz-onboard projectz-pm projectz-builder projectz-review-gate projectz-upload-screenshot 24 mcp tools list_connected_workers list_worker_logs list_review_tasks troubleshooting error recovery cf_authorization">
+  <header class="chapter-header">
+    <span class="chapter-badge">Chapter 12</span>
+    <h2>End-to-End Agent Lifecycle &amp; Quick Troubleshooting Matrix</h2>
+  </header>
+  <p>
+    Autonomous runs coordinate across five portable skills, per-role MCP server entries (<code>projectz-triage</code>, <code>projectz-builder</code>, <code>projectz-reviewer</code>), builder and reviewer CLI daemons, and 24 MCP tools while preserving actor separation, lease fencing, and human trust-boundary review.
+  </p>
+
+  <div id="sec-e2e-workflow" data-toc-section data-keywords="workflow pm builder screenshot upload projectz-reviewer daemon human gate multi-vcs merge">
+    <h3>End-to-End Agent Workflow</h3>
+    <div class="diagram-card">
+      <div class="diagram-header">
+        <span class="diagram-title">Figure 11.1 · Multi-Actor Execution &amp; Reconciliation Flow</span>
+        <span class="diagram-subtitle">PM planning through builder daemon execution, UI proof, automated post-submit review, human gate, and multi-VCS PR/MR merge</span>
+      </div>
+      <div class="diagram-svg-wrap">
+        <svg class="diagram-svg" viewBox="0 0 960 225" role="img" aria-label="End-to-end agent lifecycle workflow diagram">
+          <title>End-to-End Agent Lifecycle Workflow</title>
+          <defs>
+            <marker id="wf-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)" />
+            </marker>
+          </defs>
+
+          <!-- Step 1 -->
+          <rect x="12" y="22" width="142" height="176" rx="10" fill="var(--bg-surface-muted)" stroke="var(--border-strong)" stroke-width="1.5" />
+          <text x="24" y="46" font-size="11.5" font-weight="700" fill="var(--accent)">1. PM / Triage</text>
+          <text x="24" y="64" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-primary)">projectz-pm</text>
+          <text x="24" y="90" font-size="10" fill="var(--text-secondary)">• get_boot_report</text>
+          <text x="24" y="108" font-size="10" fill="var(--text-secondary)">• create_work_item</text>
+          <text x="24" y="126" font-size="10" fill="var(--text-secondary)">• search_work_items</text>
+          <text x="24" y="144" font-size="10" fill="var(--text-secondary)">• send_role_message</text>
+          <text x="24" y="178" font-size="9.5" fill="var(--text-muted)">Status: ready</text>
+
+          <!-- Step 2 -->
+          <rect x="172" y="22" width="146" height="176" rx="10" fill="var(--status-active-bg)" stroke="var(--status-active-fg)" stroke-width="1.5" />
+          <text x="184" y="46" font-size="11.5" font-weight="700" fill="var(--status-active-fg)">2. Builder Daemon</text>
+          <text x="184" y="64" font-size="10" font-family="var(--font-mono)" fill="var(--text-primary)">projectz-builder</text>
+          <text x="184" y="90" font-size="10" fill="var(--text-secondary)">• claim_task (token)</text>
+          <text x="184" y="108" font-size="10" fill="var(--text-secondary)">• save_checkpoint</text>
+          <text x="184" y="126" font-size="10" fill="var(--text-secondary)">• pause_for_external</text>
+          <text x="184" y="144" font-size="10" fill="var(--text-secondary)">• submit_for_review</text>
+          <text x="184" y="178" font-size="9.5" fill="var(--text-muted)">leased -&gt; in_progress</text>
+
+          <!-- Step 3 -->
+          <rect x="336" y="22" width="142" height="176" rx="10" fill="var(--status-ready-bg)" stroke="var(--status-ready-fg)" stroke-width="1.5" />
+          <text x="348" y="46" font-size="11.5" font-weight="700" fill="var(--status-ready-fg)">3. UI Proof</text>
+          <text x="348" y="64" font-size="10" font-family="var(--font-mono)" fill="var(--text-primary)">projectz-upload-</text>
+          <text x="348" y="78" font-size="10" font-family="var(--font-mono)" fill="var(--text-primary)">screenshot</text>
+          <text x="348" y="104" font-size="10" fill="var(--text-secondary)">• POST .../media</text>
+          <text x="348" y="122" font-size="10" fill="var(--text-secondary)">• R2 /media/* URLs</text>
+          <text x="348" y="140" font-size="10" fill="var(--text-secondary)">• before/after pairs</text>
+          <text x="348" y="178" font-size="9.5" fill="var(--text-muted)">Attached to PR &amp; ticket</text>
+
+          <!-- Step 4 -->
+          <rect x="496" y="22" width="146" height="176" rx="10" fill="var(--status-review-bg)" stroke="var(--status-review-fg)" stroke-width="1.5" />
+          <text x="508" y="46" font-size="11.5" font-weight="700" fill="var(--status-review-fg)">4. Reviewer Daemon</text>
+          <text x="508" y="64" font-size="10" font-family="var(--font-mono)" fill="var(--text-primary)">projectz-reviewer</text>
+          <text x="508" y="90" font-size="10" fill="var(--text-secondary)">• list_review_tasks</text>
+          <text x="508" y="108" font-size="10" fill="var(--text-secondary)">• review_leases lock</text>
+          <text x="508" y="126" font-size="10" fill="var(--text-secondary)">• Detached worktree</text>
+          <text x="508" y="144" font-size="10" fill="var(--text-secondary)">• submit_review_verdict</text>
+          <text x="508" y="178" font-size="9.5" fill="var(--text-muted)">pass / block / error</text>
+
+          <!-- Step 5 -->
+          <rect x="660" y="22" width="142" height="176" rx="10" fill="var(--status-approval-bg)" stroke="var(--status-approval-fg)" stroke-width="1.5" />
+          <text x="672" y="46" font-size="11.5" font-weight="700" fill="var(--status-approval-fg)">5. Human Gate</text>
+          <text x="672" y="64" font-size="10.5" fill="var(--text-primary)">Approval Inbox</text>
+          <text x="672" y="90" font-size="10" fill="var(--text-secondary)">• Trust-boundary glob</text>
+          <text x="672" y="108" font-size="10" fill="var(--text-secondary)">• Inspect R2 packet</text>
+          <text x="672" y="126" font-size="10" fill="var(--text-secondary)">• Approve Gate or</text>
+          <text x="672" y="144" font-size="10" fill="var(--text-secondary)">  Request Changes</text>
+          <text x="672" y="178" font-size="9.5" fill="var(--text-muted)">awaiting_human_approval</text>
+
+          <!-- Step 6 -->
+          <rect x="820" y="22" width="128" height="176" rx="10" fill="var(--status-done-bg)" stroke="var(--status-done-fg)" stroke-width="1.5" />
+          <text x="832" y="46" font-size="11.5" font-weight="700" fill="var(--status-done-fg)">6. PR/MR Merge</text>
+          <text x="832" y="64" font-size="10" font-family="var(--font-mono)" fill="var(--text-primary)">PrReconciliation</text>
+          <text x="832" y="78" font-size="10" font-family="var(--font-mono)" fill="var(--text-primary)">Workflow</text>
+          <text x="832" y="104" font-size="10" fill="var(--text-secondary)">• Multi-VCS webhook</text>
+          <text x="832" y="122" font-size="10" fill="var(--text-secondary)">• Safe auto-merge</text>
+          <text x="832" y="140" font-size="10" fill="var(--text-secondary)">• Mark done &amp; unlock</text>
+          <text x="832" y="178" font-size="9.5" fill="var(--text-muted)">done -&gt; children ready</text>
+
+          <path d="M 154 110 L 168 110" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#wf-arrow)" />
+          <path d="M 318 110 L 332 110" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#wf-arrow)" />
+          <path d="M 478 110 L 492 110" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#wf-arrow)" />
+          <path d="M 642 110 L 656 110" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#wf-arrow)" />
+          <path d="M 802 110 L 816 110" fill="none" stroke="var(--accent)" stroke-width="2" marker-end="url(#wf-arrow)" />
+        </svg>
+      </div>
+    </div>
+  </div>
+
+  <div id="sec-skills-mcp" data-toc-section data-keywords="skills mcp tools claim_review renew_review release_review list_ready_tasks search_work_items get_task_context get_boot_report poll_lane_events list_connected_workers list_worker_logs list_review_tasks create_work_item update_work_item create_subtask claim_task renew_lease save_checkpoint pause_for_external submit_for_review record_review_finding submit_review_verdict request_human_approval send_role_message ack_role_message projectz-onboard">
+    <h3>5 Portable Skills &amp; 24 MCP Tools</h3>
+
+    <div class="table-wrap">
+      <table>
+        <caption>Table 12.1 · Five Portable Projectz Skills (<code>skills/</code>) &amp; Per-Role MCP Servers</caption>
+        <thead>
+          <tr>
+            <th scope="col">Skill</th>
+            <th scope="col">Actor Role / MCP Server</th>
+            <th scope="col">Responsibility</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code>projectz-onboard</code></th>
+            <td><code>human</code> (CLI + setup)</td>
+            <td>Inspects target repo, links project &amp; VCS, provisions secret-safe role tokens under <code>~/.config/projectz/</code>, writes <code>.agent/</code> rules, configures per-role MCP entries via <code>configure-mcp</code>, and verifies with <code>smoke-mcp</code>.</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>projectz-pm</code></th>
+            <td><code>triage_agent</code> (<code>projectz-triage</code>)</td>
+            <td>Boots with <code>get_boot_report</code>, searches work items with <code>search_work_items</code>, creates and updates tasks, sends role messages, and monitors <code>poll_lane_events</code>.</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>projectz-builder</code></th>
+            <td><code>builder_agent</code> (<code>projectz-builder</code>)</td>
+            <td>Claims ready items (or reads <code>PROJECTZ_FENCING_TOKEN</code> in daemon <code>client</code> claim mode), builds in an isolated git worktree, saves checkpoints, pauses on external waits, and calls <code>submit_for_review</code>.</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>projectz-upload-screenshot</code></th>
+            <td><code>builder_agent</code> / <code>human</code></td>
+            <td>Uploads synthetic screenshots or before/after pairs to R2 via <code>POST /api/v1/work-items/:id/media</code> for PR/MR embeds and ticket inspection.</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>projectz-review-gate</code></th>
+            <td><code>reviewer_agent</code> (<code>projectz-reviewer</code>)</td>
+            <td>Lists eligible work with <code>list_review_tasks</code>, loads context via <code>get_task_context</code>, inspects the SHA-bound delta in a detached worktree, and submits <code>pass</code>, <code>block</code>, or <code>error</code> verdicts via <code>submit_review_verdict</code>.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <caption>Table 12.2 · All 24 MCP Tools Grouped by Lifecycle Phase (<code>/mcp</code>)</caption>
+        <thead>
+          <tr>
+            <th scope="col">Phase</th>
+            <th scope="col">Tool Name</th>
+            <th scope="col">Required Scope</th>
+            <th scope="col">Purpose</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row" rowspan="8">Discovery &amp; Telemetry</th>
+            <td><code>list_ready_tasks</code></td>
+            <td><code>tasks:read</code></td>
+            <td>Lists unblocked <code>ready</code> or <code>changes_requested</code> items sorted by priority and creation time.</td>
+          </tr>
+          <tr>
+            <td><code>search_work_items</code></td>
+            <td><code>tasks:read</code></td>
+            <td>Searches project work items by query text, lane, status, type, or linked PRs.</td>
+          </tr>
+          <tr>
+            <td><code>get_task_context</code></td>
+            <td><code>tasks:read</code></td>
+            <td>Returns a 10,000-character context bundle with spec, checkpoints, PRs, <code>lastReviewedSha</code>, findings, and media URIs.</td>
+          </tr>
+          <tr>
+            <td><code>get_boot_report</code></td>
+            <td><code>tasks:read</code></td>
+            <td>Builds a Layer 2 role boot report and marks unread role messages as <code>seen</code>.</td>
+          </tr>
+          <tr>
+            <td><code>poll_lane_events</code></td>
+            <td><code>tasks:read</code></td>
+            <td>Polls compact project and lane event lines since the role cursor.</td>
+          </tr>
+          <tr>
+            <td><code>list_connected_workers</code></td>
+            <td><code>tasks:read</code></td>
+            <td>Lists worker daemon clients connected over WebSocket, including status counts and active jobs.</td>
+          </tr>
+          <tr>
+            <td><code>list_worker_logs</code></td>
+            <td><code>tasks:read</code></td>
+            <td>Lists recent logs and lifecycle events streamed by connected worker daemons from DO SQLite, filtered by client, work item, run, kind, level, or stream.</td>
+          </tr>
+          <tr>
+            <td><code>list_review_tasks</code></td>
+            <td><code>tasks:read</code></td>
+            <td>Lists <code>in_review</code> work items eligible for review in a given <code>focus</code>, excluding items with active review leases or finalized verdicts.</td>
+          </tr>
+
+          <tr><th scope="row" rowspan="3">Review Leases</th><td><code>claim_review</code></td><td><code>reviews:write</code></td><td>Claims an exclusive time-bounded review lease keyed by <code>(workItemId, focus, reviewedSha)</code>; required before non-human mutations on <code>in_review</code> items.</td></tr>
+          <tr><td><code>renew_review</code></td><td><code>reviews:write</code></td><td>Extends the expiration of an active review lease held by the calling actor.</td></tr>
+          <tr><td><code>release_review</code></td><td><code>reviews:write</code></td><td>Releases an active review lease without submitting a verdict.</td></tr>
+
+          <tr>
+            <th scope="row" rowspan="5">Planning &amp; Role Bus</th>
+            <td><code>create_work_item</code></td>
+            <td><code>tasks:create</code></td>
+            <td>Registers a new top-level or child work item with lane, brief flag, blockers, and budget overrides.</td>
+          </tr>
+          <tr>
+            <td><code>update_work_item</code></td>
+            <td><code>tasks:write</code></td>
+            <td>Updates title, spec, acceptance criteria, priority, lane, labels, brief flag, or status.</td>
+          </tr>
+          <tr>
+            <td><code>create_subtask</code></td>
+            <td><code>tasks:create</code></td>
+            <td>Creates a child item under a parent work item and inherits its lane by default.</td>
+          </tr>
+          <tr>
+            <td><code>send_role_message</code></td>
+            <td><code>tasks:write</code></td>
+            <td>Sends a coordination message to another role on the Layer 2 role bus.</td>
+          </tr>
+          <tr>
+            <td><code>ack_role_message</code></td>
+            <td><code>tasks:write</code></td>
+            <td>Marks a Layer 2 role message as <code>seen</code> or <code>archived</code>.</td>
+          </tr>
+
+          <tr>
+            <th scope="row" rowspan="5">Execution &amp; Leasing</th>
+            <td><code>claim_task</code></td>
+            <td><code>tasks:claim</code></td>
+            <td>Atomically leases a claimable item and issues a monotonic <code>fencingToken</code>.</td>
+          </tr>
+          <tr>
+            <td><code>renew_lease</code></td>
+            <td><code>tasks:claim</code></td>
+            <td>Extends the active lease TTL up to 3,600 seconds using the matching <code>fencingToken</code>.</td>
+          </tr>
+          <tr>
+            <td><code>save_checkpoint</code></td>
+            <td><code>tasks:write</code></td>
+            <td>Saves incremental progress, updates turn and USD counters, and transitions <code>leased</code> to <code>in_progress</code>.</td>
+          </tr>
+          <tr>
+            <td><code>pause_for_external</code></td>
+            <td><code>tasks:write</code></td>
+            <td>Moves a leased item to <code>awaiting_external</code> without incrementing <code>attemptsUsed</code>.</td>
+          </tr>
+          <tr>
+            <td><code>submit_for_review</code></td>
+            <td><code>tasks:write</code></td>
+            <td>Stores the verification packet in R2, links PR metadata, and checks trust-boundary globs.</td>
+          </tr>
+
+          <tr>
+            <th scope="row" rowspan="3">Review &amp; Gates</th>
+            <td><code>record_review_finding</code></td>
+            <td><code>reviews:write</code></td>
+            <td>Records a structured finding while enforcing actor separation and fix-round limits.</td>
+          </tr>
+          <tr>
+            <td><code>submit_review_verdict</code></td>
+            <td><code>reviews:write</code></td>
+            <td>Records a SHA-bound review gate verdict (<code>pass</code>, <code>block</code>, or <code>error</code>) with optional findings.</td>
+          </tr>
+          <tr>
+            <td><code>request_human_approval</code></td>
+            <td><code>approvals:request</code></td>
+            <td>Creates an explicit human approval gate and pauses the item in <code>awaiting_human_approval</code>.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div id="sec-troubleshooting" data-toc-section data-keywords="troubleshooting error recovery bad_request unauthorized forbidden actor_separation_violation not_found conflict stale_fencing_token cycle_detected budget_exceeded invalid_transition offline load demo data lease expired settings_encryption_key test connection review_leases">
+    <h3>Quick Troubleshooting &amp; Error Recovery Matrix</h3>
+    <div class="table-wrap">
+      <table>
+        <caption>Table 12.3 · Domain Error Codes, Auth, VCS &amp; Daemon Recovery</caption>
+        <thead>
+          <tr>
+            <th scope="col">Code / Symptom</th>
+            <th scope="col">HTTP / Signal</th>
+            <th scope="col">Root Cause</th>
+            <th scope="col">Recovery Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code>BAD_REQUEST</code></th>
+            <td><code>400</code></td>
+            <td>Payload failed Zod schema validation or project key rules.</td>
+            <td>Check required fields, UUIDs, and schema bounds, then retry.</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>UNAUTHORIZED</code></th>
+            <td><code>401</code></td>
+            <td>Missing, expired, or invalid Bearer token or Cloudflare Access JWT.</td>
+            <td>Refresh credentials or verify Access policy configuration.</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>FORBIDDEN</code></th>
+            <td><code>403</code></td>
+            <td>Actor lacks the required scope, attempted a human-only action, failed self-lockout protection in <code>/admin</code>, or sent a cross-origin <code>CF_Authorization</code> cookie mutation/WS request.</td>
+            <td>Use an authorized role token or same-origin Web UI session; admins cannot deactivate themselves, drop their own <code>actors:write</code>, or revoke their own active Bearer token.</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>ACTOR_SEPARATION_VIOLATION</code></th>
+            <td><code>403</code></td>
+            <td>A non-human actor tried to claim a review or submit findings/verdicts for a work item it built or leases.</td>
+            <td>Dispatch <code>projectz-reviewer</code> with an independent <code>reviewer_agent</code> actor token.</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>NOT_FOUND</code></th>
+            <td><code>404</code></td>
+            <td>Referenced project, work item, approval gate, or R2 object does not exist.</td>
+            <td>Re-query <code>list_ready_tasks</code> or <code>search_work_items</code> to verify current IDs.</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>PAYLOAD_TOO_LARGE</code></th>
+            <td><code>413</code></td>
+            <td>Uploaded media payload exceeds the 5 MiB limit (enforced via <code>Content-Length</code> pre-check and streaming byte cap).</td>
+            <td>Resize or compress the media asset below 5 MiB and retry.</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>CONFLICT</code></th>
+            <td><code>409</code></td>
+            <td>Item is already leased, quarantined, blocked, or not claimable (or an active <code>review_leases</code> entry already exists).</td>
+            <td>Pick another item from <code>list_ready_tasks</code> or <code>list_review_tasks</code>.</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>STALE_FENCING_TOKEN</code></th>
+            <td><code>409</code></td>
+            <td>Supplied <code>fencingToken</code> does not match the active lease or the lease expired.</td>
+            <td>Stop writing immediately. Re-check ownership with <code>get_task_context</code> before reclaiming.</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>CYCLE_DETECTED</code></th>
+            <td><code>409</code></td>
+            <td>Proposed dependency edge is a self-loop or introduces a cycle in the DAG.</td>
+            <td>Remove the cyclic blocker edge before adding the dependency.</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>BUDGET_EXCEEDED</code></th>
+            <td><code>409</code></td>
+            <td>Operation breached configured attempt, fix-round, turn, or USD limits.</td>
+            <td>Inspect runaway checkpoints in Approval Inbox and run <code>Reset Quarantine Budget</code>.</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>INVALID_TRANSITION</code></th>
+            <td><code>409</code></td>
+            <td>Requested event or status update is disallowed from the current XState node.</td>
+            <td>Inspect <code>Statechart Inspector</code> or <code>get_task_context</code> to align with valid outgoing transitions.</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>SETTINGS_ENCRYPTION_KEY</code> error</th>
+            <td>Settings Save / 500</td>
+            <td><code>SETTINGS_ENCRYPTION_KEY</code> is missing or rotated relative to stored <code>project_vcs_integrations.secrets_json</code> ciphertext.</td>
+            <td>Set a consistent <code>SETTINGS_ENCRYPTION_KEY</code> in <code>.dev.vars</code> or Wrangler secrets, then re-save credentials in <code>Settings</code>.</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>Test Connection</code> failure</th>
+            <td>Settings Tab</td>
+            <td>Invalid <code>apiBaseUrl</code>, expired API token, or missing GitHub App private key or installation ID.</td>
+            <td>Verify provider base URL, credentials, and repository permissions, save settings, and re-run <code>Test Connection</code>.</td>
+          </tr>
+          <tr>
+            <th scope="row">Review lease contention</th>
+            <td><code>review_leases</code> / 409</td>
+            <td>Another <code>projectz-reviewer</code> instance holds an active lease for <code>(workItemId, focus, reviewedSha)</code>.</td>
+            <td>Allow the active reviewer to finish or wait for lease TTL expiry; aborted daemons release leases via <code>release-review</code>.</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>Offline</code> WS badge</th>
+            <td>UI Header</td>
+            <td>WebSocket to <code>/ws/projects/:projectId</code> disconnected or failed auth.</td>
+            <td>Confirm Worker availability and authentication headers, then reload the workspace.</td>
+          </tr>
+          <tr>
+            <th scope="row">Missing <code>Load Demo Data</code></th>
+            <td>UI Header</td>
+            <td><code>DEV_BYPASS_AUTH</code> is disabled in staging or production deployments.</td>
+            <td>Create projects via REST or MCP, or enable <code>DEV_BYPASS_AUTH=true</code> only in local dev.</td>
+          </tr>
+          <tr>
+            <th scope="row">Expired lease recovery</th>
+            <td>DO Alarm</td>
+            <td>Worker crashed or failed to call <code>renew_lease</code> before <code>leaseExpiresAt</code>.</td>
+            <td><code>ProjectCoordinatorDO</code> alarm increments <code>attemptsUsed</code> and returns the item to <code>ready</code> (or <code>quarantined</code> if attempts exhausted).</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>

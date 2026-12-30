@@ -1,6 +1,6 @@
 const CACHE = "agent-pm-shell-v5";
 const SHELL = ["/", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon.svg"];
-const BYPASS = /^\/(api|mcp|webhooks|ws|media|manual)(\/|$)/;
+const BYPASS = /^\/(api|mcp|webhooks|ws|media|manual|slides)(\/|$)/;
 const OFFLINE_HTML =
   '<!doctype html><html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><title>Offline — Agent PM</title></head><body><main><h1>You are offline</h1><p>Check your connection and try reloading.</p></main></body></html>';
 const SAFE_RELATIVE_URL = /^\/(?![/\\])/;

@@ -11,53 +11,70 @@
     @media (prefers-color-scheme: dark) { :root { --bg:#0e1116; --fg:#e8ecf0; --muted:#9aa5b1; --card:#171c23; --accent:#6ea0ff; --border:#2a313b; } }
     * { box-sizing: border-box; }
     body { margin:0; font:16px/1.6 system-ui,-apple-system,Segoe UI,sans-serif; background:var(--bg); color:var(--fg); }
-    main { max-width: 960px; margin: 0 auto; padding: 4rem 1.25rem; }
+    main { max-width: 980px; margin: 0 auto; padding: 3.5rem 1.25rem 4rem; }
     h1 { font-size: clamp(2rem, 5vw, 3.2rem); line-height:1.15; margin:0 0 1rem; }
     h2 { margin-top: 3rem; }
-    p.lead { font-size:1.2rem; color:var(--muted); max-width: 42em; }
+    p.lead { font-size:1.15rem; color:var(--muted); max-width: 48em; }
     a { color: var(--accent); }
-    .cta { display:flex; flex-wrap:wrap; gap:.75rem; margin:1.75rem 0; }
-    .btn { padding:.6rem 1.1rem; border-radius:8px; border:1px solid var(--accent); text-decoration:none; font-weight:600; }
-    .btn.primary { background:var(--accent); color:var(--bg); }
-    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:1rem; }
+    .eyebrow { display:inline-block; font-size:.78rem; font-weight:700; letter-spacing:.04em; text-transform:uppercase; color:var(--accent); background:var(--card); border:1px solid var(--border); border-radius:999px; padding:.2rem .7rem; margin-bottom:.9rem; }
+    .cta { display:flex; flex-wrap:wrap; gap:.65rem; margin:1.5rem 0 2rem; }
+    .btn { padding:.55rem 1.05rem; border-radius:8px; border:1px solid var(--border); background:var(--card); text-decoration:none; font-weight:600; font-size:.95rem; }
+    .btn:hover { border-color:var(--accent); }
+    .btn.primary { background:var(--accent); border-color:var(--accent); color:var(--bg); }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(270px,1fr)); gap:1rem; }
     .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:1.1rem 1.25rem; }
-    .card h3 { margin:.1rem 0 .4rem; }
-    .card p { margin:0; color:var(--muted); }
+    .card h3 { margin:.1rem 0 .4rem; font-size:1.05rem; }
+    .card p { margin:0; color:var(--muted); font-size:.93rem; }
     img { max-width:100%; height:auto; border:1px solid var(--border); border-radius:12px; }
     pre { background:var(--card); border:1px solid var(--border); border-radius:8px; padding:1rem; overflow-x:auto; }
-    footer { margin-top:4rem; color:var(--muted); font-size:.9rem; }
+    nav.docs-links { display:flex; flex-wrap:wrap; gap:.6rem 1.25rem; margin-top:.75rem; font-size:.95rem; }
+    footer { margin-top:4rem; padding-top:1.25rem; border-top:1px solid var(--border); color:var(--muted); font-size:.9rem; display:flex; flex-wrap:wrap; justify-content:space-between; gap:.75rem; }
   </style>
 </head>
 <body>
 <main>
+  <div class="eyebrow">v0.8.0+ · Cloudflare Workers + Durable Objects + Solid 2</div>
   <h1>Agent PM Control Plane</h1>
-  <p class="lead">A single-tenant project management and issue tracking control plane for autonomous coding agents, running on Cloudflare Workers. Work items, dependency DAGs, task leases, checkpoints, and human approval gates, with Git providers remaining the source of truth for code.</p>
+  <p class="lead">A single-tenant project management and issue tracking control plane for autonomous coding agents. Coordinate work items, dependency DAGs, atomic task leases, token/model/effort telemetry, review gates, and human approvals — with Git providers remaining the source of truth for code.</p>
   <div class="cta">
-    <a class="btn primary" href="manual/">User manual</a>
-    <a class="btn" href="slides/">Feature walkthrough</a>
-    <a class="btn" href="https://github.com/virasak/projectz">GitHub repository</a>
+    <a class="btn primary" href="manual/">User Manual</a>
+    <a class="btn" href="manual/getting-started.html">Getting Started</a>
+    <a class="btn" href="manual/onboarding-project.html">Onboarding</a>
+    <a class="btn" href="manual/glossary.html">Glossary</a>
+    <a class="btn" href="slides/">Feature Walkthrough</a>
+    <a class="btn" href="https://github.com/virasak/projectz">GitHub</a>
   </div>
 
   <picture>
     <source srcset="assets/board-dark.png" media="(prefers-color-scheme: dark)" />
-    <img src="assets/board-light.png" alt="Execution Board with Kanban columns of work items" />
+    <img src="assets/board-light.png" alt="Execution Board with collapsible sidebar, Get Started checklist badge, connected workers pill, and Kanban columns of work items" />
   </picture>
 
   <h2>Highlights</h2>
   <div class="grid">
-    <div class="card"><h3>Lease-based coordination</h3><p>A Durable Object per project gives atomic task claims, fencing tokens, cycle-checked dependency DAGs, and lease expiry.</p></div>
-    <div class="card"><h3>Remote MCP server</h3><p>Agents connect over Streamable HTTP with role-scoped tokens, so builders cannot approve their own work.</p></div>
-    <div class="card"><h3>Human on the loop</h3><p>Execution board, approval inbox, budget telemetry, and live worker logs in a Solid SPA.</p></div>
-    <div class="card"><h3>Review gates</h3><p>SHA-bound review verdicts, findings, and trust-boundary checks before anything merges.</p></div>
-    <div class="card"><h3>Worker daemons</h3><p>Node CLIs pair via device authorization and run <code>agy</code>, <code>claude</code>, <code>codex</code>, or <code>grok</code> in isolated git worktrees.</p></div>
-    <div class="card"><h3>Git provider agnostic</h3><p>GitHub, GitLab, Gitea, and Forgejo webhooks reconcile PRs, reviews, and CI checks.</p></div>
+    <div class="card"><h3>Lease-based coordination</h3><p>A single-writer SQLite Durable Object per project delivers atomic task claims, monotonic fencing tokens, cycle-checked dependency DAGs, and alarm-based lease recovery across 12 D1 migrations.</p></div>
+    <div class="card"><h3>Remote MCP server</h3><p>Agents connect over Streamable HTTP (<code>/mcp</code>) with 24 tools and role-scoped Bearer tokens enforced so builders cannot approve their own work.</p></div>
+    <div class="card"><h3>Human-on-the-loop PWA</h3><p>Collapsible sidebar, 6 workspace tabs including Get Started, State Trajectory permalinks, 4-cap quarantine resets, mobile bottom nav, and hybrid Web Push + WebSocket notifications.</p></div>
+    <div class="card"><h3>Token, model &amp; effort telemetry</h3><p>Track input, output, and cached tokens, USD spend, and effective reasoning effort per run across Board cards, Ticket Detail, and the Model &amp; Effort Breakdown table.</p></div>
+    <div class="card"><h3>Builder, reviewer &amp; PM daemons</h3><p>Pair <code>projectz-builder</code>, <code>projectz-reviewer</code>, and <code>projectz-pm</code> via Ed25519 QR device auth (<code>/device</code>) and run <code>agy</code>, <code>claude</code>, <code>codex</code>, <code>grok</code>, or <code>custom</code> agents in isolated git worktrees.</p></div>
+    <div class="card"><h3>Git provider agnostic</h3><p>Per-project AES-256-GCM encrypted webhooks reconcile GitHub, GitLab, Gitea, and Forgejo PRs/MRs, CI checks, and reviews with safe auto-merge.</p></div>
   </div>
 
   <h2>Quick install</h2>
   <pre><code>curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash</code></pre>
-  <p>Installs <code>projectz-builder</code>, <code>projectz-reviewer</code>, <code>projectz-onboard</code>, and the portable <code>projectz-*</code> skills. See the <a href="https://github.com/virasak/projectz#readme">README</a> for local development and setup.</p>
+  <p>Installs <code>projectz-builder</code>, <code>projectz-reviewer</code>, <code>projectz-onboard</code>, and all five portable <code>projectz-*</code> skills into Antigravity, Claude Code, Codex, and Grok.</p>
+  <nav class="docs-links" aria-label="Documentation links">
+    <a href="manual/">Browse 12-chapter User Manual &rarr;</a>
+    <a href="manual/getting-started.html">Getting Started &rarr;</a>
+    <a href="manual/onboarding-project.html">Onboarding a Project &rarr;</a>
+    <a href="manual/glossary.html">Glossary &rarr;</a>
+    <a href="slides/">Feature Slide Deck &rarr;</a>
+  </nav>
 
-  <footer>Released under the MIT License.</footer>
+  <footer>
+    <span>Released under the MIT License.</span>
+    <span><a href="https://github.com/virasak/projectz">github.com/virasak/projectz</a></span>
+  </footer>
 </main>
 </body>
 </html>

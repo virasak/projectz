@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { buildDocsSite, buildManual, MANUAL_PAGES, verifyDocsLinks } from "../scripts/build-docs.mjs";
 import { copyManual } from "../scripts/copy-manual.mjs";
 
 const tempDirs: string[] = [];
@@ -22,62 +23,103 @@ afterEach(() => {
   }
 });
 
-describe("copyManual", () => {
-  it("copies allowlisted files and assets, excludes seed script and unlisted files, and removes stale output", () => {
-    const sourceDir = createTempDir("manual-src-");
-    const destDir = createTempDir("manual-dst-");
+describe("buildManual / copyManual / verifyDocsLinks", () => {
+  it("builds multi-page manual and copies slides while excluding seed script and source fragments", () => {
+    const docsDir = path.resolve(process.cwd(), "docs");
+    const rootOut = createTempDir("worker-dist-");
+    const destDir = path.join(rootOut, "manual");
+    const slidesDestDir = path.join(rootOut, "slides");
 
-    mkdirSync(path.join(sourceDir, "assets", "nested"), { recursive: true });
-    writeFileSync(path.join(sourceDir, "index.html"), "<html>manual</html>");
-    writeFileSync(path.join(sourceDir, "manual.css"), "body {}");
-    writeFileSync(path.join(sourceDir, "manual.js"), "console.log('ok');");
-    writeFileSync(path.join(sourceDir, "seed-manual-demo.mjs"), "export {};");
-    writeFileSync(path.join(sourceDir, "README.tmp"), "ignore me");
-    writeFileSync(path.join(sourceDir, "assets", "board-light.png"), "png-data");
-    writeFileSync(path.join(sourceDir, "assets", "nested", "diagram.svg"), "<svg/>");
-    writeFileSync(path.join(sourceDir, "assets", "seed-manual-demo.mjs"), "export {};");
-
+    // Pre-populate stale file to verify clean overwrite
+    mkdirSync(destDir, { recursive: true });
     writeFileSync(path.join(destDir, "stale.txt"), "old");
 
-    copyManual({ sourceDir, destDir });
+    copyManual({ docsDir, destDir, slidesDestDir });
 
     expect(existsSync(path.join(destDir, "stale.txt"))).toBe(false);
-    expect(readFileSync(path.join(destDir, "index.html"), "utf8")).toBe("<html>manual</html>");
-    expect(readFileSync(path.join(destDir, "manual.css"), "utf8")).toBe("body {}");
-    expect(readFileSync(path.join(destDir, "manual.js"), "utf8")).toBe("console.log('ok');");
-    expect(readFileSync(path.join(destDir, "assets", "board-light.png"), "utf8")).toBe("png-data");
-    expect(readFileSync(path.join(destDir, "assets", "nested", "diagram.svg"), "utf8")).toBe(
-      "<svg/>"
-    );
-    expect(existsSync(path.join(destDir, "seed-manual-demo.mjs"))).toBe(false);
-    expect(existsSync(path.join(destDir, "assets", "seed-manual-demo.mjs"))).toBe(false);
-    expect(existsSync(path.join(destDir, "README.tmp"))).toBe(false);
-  });
-
-  it("copies real docs/manual into a temp destination without seed-manual-demo.mjs", () => {
-    const sourceDir = path.resolve(process.cwd(), "docs", "manual");
-    const destDir = createTempDir("manual-real-");
-
-    copyManual({ sourceDir, destDir });
-
-    expect(existsSync(path.join(destDir, "index.html"))).toBe(true);
+    for (const page of MANUAL_PAGES) {
+      expect(existsSync(path.join(destDir, page.output))).toBe(true);
+    }
+    expect(existsSync(path.join(destDir, "search-index.js"))).toBe(true);
     expect(existsSync(path.join(destDir, "manual.css"))).toBe(true);
     expect(existsSync(path.join(destDir, "manual.js"))).toBe(true);
     expect(existsSync(path.join(destDir, "assets", "board-light.png"))).toBe(true);
+    expect(existsSync(path.join(slidesDestDir, "index.html"))).toBe(true);
+
+    // Excluded authoring/dev files
     expect(existsSync(path.join(destDir, "seed-manual-demo.mjs"))).toBe(false);
+    expect(existsSync(path.join(destDir, "template.html"))).toBe(false);
+    expect(existsSync(path.join(destDir, "chapters"))).toBe(false);
+
+    // Validate every link, anchor, image asset, and statechart node in Worker layout
+    const workerCheck = verifyDocsLinks({ rootDir: rootOut });
+    expect(workerCheck.errors).toEqual([]);
+    expect(workerCheck.ok).toBe(true);
+    expect(workerCheck.htmlFilesChecked).toBe(MANUAL_PAGES.length + 1);
   });
 
-  it("throws when source directory or required files are missing", () => {
+  it("builds full GitHub Pages layout into a temp dir with zero broken links or anchors", () => {
+    const docsDir = path.resolve(process.cwd(), "docs");
+    const outDir = createTempDir("pages-dist-");
+
+    const result = buildDocsSite({ docsDir, outDir });
+    expect(result.manual.pagesBuilt).toBe(MANUAL_PAGES.length);
+    expect(existsSync(path.join(outDir, "index.html"))).toBe(true);
+    expect(existsSync(path.join(outDir, ".nojekyll"))).toBe(true);
+    expect(existsSync(path.join(outDir, "assets", "board-light.png"))).toBe(true);
+    expect(existsSync(path.join(outDir, "slides", "index.html"))).toBe(true);
+    expect(existsSync(path.join(outDir, "manual", "seed-manual-demo.mjs"))).toBe(false);
+
+    const pagesCheck = verifyDocsLinks({ rootDir: outDir });
+    expect(pagesCheck.errors).toEqual([]);
+    expect(pagesCheck.ok).toBe(true);
+  });
+
+  it("rewrites internal Markdown links and repo-root links inside compiled guide HTML", () => {
+    const docsDir = path.resolve(process.cwd(), "docs");
+    const destDir = createTempDir("manual-guides-");
+    buildManual({ docsDir, outDir: destDir });
+
+    const gettingStarted = readFileSync(path.join(destDir, "getting-started.html"), "utf8");
+    expect(gettingStarted).toContain('href="glossary.html"');
+    expect(gettingStarted).toContain('href="onboarding-project.html"');
+    expect(gettingStarted).toContain(
+      'href="https://github.com/virasak/projectz/blob/main/templates/orchestrate.md"'
+    );
+    expect(gettingStarted).not.toContain('href="glossary.md"');
+
+    const onboarding = readFileSync(path.join(destDir, "onboarding-project.html"), "utf8");
+    expect(onboarding).toContain(
+      'href="https://github.com/virasak/projectz/blob/main/skills/projectz-onboard/SKILL.md"'
+    );
+    expect(onboarding).not.toContain('href="../skills/');
+  });
+
+  it("detects raw .md links, missing anchors, and missing image assets", () => {
+    const rootDir = createTempDir("docs-check-bad-");
+    mkdirSync(path.join(rootDir, "manual"), { recursive: true });
+    writeFileSync(
+      path.join(rootDir, "manual", "index.html"),
+      '<a href="guide.md">raw</a><a href="other.html#nope">bad</a><img src="missing.png" />'
+    );
+    writeFileSync(path.join(rootDir, "manual", "other.html"), '<h2 id="real">Real</h2>');
+
+    const check = verifyDocsLinks({ rootDir });
+    expect(check.ok).toBe(false);
+    expect(check.errors.some((e) => e.includes("raw Markdown link"))).toBe(true);
+    expect(check.errors.some((e) => e.includes("missing anchor #nope"))).toBe(true);
+    expect(check.errors.some((e) => e.includes("missing asset"))).toBe(true);
+  });
+
+  it("throws when source directory or template is missing", () => {
     const missingDir = path.join(createTempDir("manual-missing-"), "does-not-exist");
     const destDir = createTempDir("manual-dst-err-");
-    expect(() => copyManual({ sourceDir: missingDir, destDir })).toThrow(
-      /does not exist/
-    );
+    expect(() => buildManual({ docsDir: missingDir, outDir: destDir })).toThrow(/does not exist/);
 
-    const incompleteDir = createTempDir("manual-incomplete-");
-    writeFileSync(path.join(incompleteDir, "index.html"), "<html></html>");
-    expect(() => copyManual({ sourceDir: incompleteDir, destDir })).toThrow(
-      /Required manual file is missing/
+    const incompleteDocs = createTempDir("manual-incomplete-");
+    mkdirSync(path.join(incompleteDocs, "manual"), { recursive: true });
+    expect(() => buildManual({ docsDir: incompleteDocs, outDir: destDir })).toThrow(
+      /Required manual template is missing/
     );
   });
 });
@@ -177,7 +219,7 @@ function loadServiceWorker() {
   };
 }
 
-describe("service worker manual bypass", () => {
+describe("service worker manual and slides bypass", () => {
   it("uses agent-pm-shell-v5 cache on install", async () => {
     const sw = loadServiceWorker();
     await sw.dispatchInstall();
@@ -186,7 +228,7 @@ describe("service worker manual bypass", () => {
     expect(sw.cacheAddAll).toHaveBeenCalledTimes(1);
   });
 
-  it("bypasses /manual and its assets without calling respondWith or caches.open", () => {
+  it("bypasses /manual, /slides, and their assets without calling respondWith or caches.open", () => {
     const sw = loadServiceWorker();
     const cases: Array<[string, string]> = [
       ["/manual", "navigate"],
@@ -194,11 +236,15 @@ describe("service worker manual bypass", () => {
       ["/manual/", "navigate"],
       ["/manual/", "no-cors"],
       ["/manual/index.html", "navigate"],
-      ["/manual/index.html", "cors"],
+      ["/manual/overview.html", "navigate"],
+      ["/manual/getting-started.html", "navigate"],
       ["/manual/manual.css", "no-cors"],
-      ["/manual/manual.css", "cors"],
+      ["/manual/search-index.js", "no-cors"],
       ["/manual/assets/board-light.png", "no-cors"],
-      ["/manual/assets/board-light.png", "navigate"],
+      ["/slides", "navigate"],
+      ["/slides/", "navigate"],
+      ["/slides/index.html", "navigate"],
+      ["/slides/assets/board-light.png", "no-cors"],
     ];
 
     for (const [pathname, mode] of cases) {

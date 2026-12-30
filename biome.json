@@ -10,6 +10,7 @@
       "!coverage",
       "!docs/manual",
       "!docs/slides",
+      "!docs/dist",
       "!worker-configuration.d.ts",
       "!.wrangler",
       "!node_modules"

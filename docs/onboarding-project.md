@@ -10,7 +10,7 @@ This runbook shows how to register a repository (GitHub, GitLab, Gitea, or Forge
 >
 > Then invoke `/projectz-onboard` ([skills/projectz-onboard/SKILL.md](../skills/projectz-onboard/SKILL.md)) backed by `projectz-onboard` (or [`skills/projectz-onboard/onboard-helper.sh`](../skills/projectz-onboard/onboard-helper.sh) in a local checkout) for an interactive, idempotent workflow covering repo inspection, secret-safe actor/token wiring (`~/.config/projectz/<slug>-tokens.json` at `0600`), tailored `.agent/` rules generation, harness setup, and `/mcp` verification. The steps below remain the manual REST/curl reference.
 
-For initial local setup and production deployment, see [Getting started](getting-started.md). For annotated Web UI walkthroughs and error recovery tables, open the [Visual user manual](manual/index.html). For shared terminology and error recovery rules, see [Glossary of terms](glossary.md).
+For initial local setup and production deployment, see [Getting started](getting-started.md). For annotated Web UI walkthroughs and error recovery tables, open the [Visual user manual](https://virasak.github.io/projectz/manual/) (also served at `/manual/` on the Worker). For shared terminology and error recovery rules, see [Glossary of terms](glossary.md).
 
 ## Prerequisites
 

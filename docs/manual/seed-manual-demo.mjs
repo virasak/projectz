@@ -1,3 +1,4 @@
+import { generateKeyPairSync, createHash, sign } from "node:crypto";
 import { deflateSync } from "node:zlib";
 
 const baseUrl = (process.argv[2] || "http://127.0.0.1:8787").replace(/\/+$/, "");
@@ -335,6 +336,162 @@ async function main() {
     });
   }
 
+  // Seed realistic token/model/effort usage events across items & runtimes (idempotent by runId)
+  const usageSeeds = [
+    {
+      itemKey: "CORE-1",
+      actorId: "builder-alpha",
+      runId: "demo-usage-core1-build",
+      runtime: "agy",
+      model: "gemini-2.5-pro",
+      effort: "high",
+      turnsDelta: 8,
+      inputTokens: 42500,
+      outputTokens: 6800,
+      cachedTokens: 18400,
+      costUsdDelta: 0.28,
+      costSource: "reported",
+    },
+    {
+      itemKey: "CORE-2",
+      actorId: "builder-beta",
+      runId: "demo-usage-core2-build",
+      runtime: "claude",
+      model: "claude-sonnet-4-6",
+      effort: null,
+      turnsDelta: 11,
+      inputTokens: 58200,
+      outputTokens: 9100,
+      cachedTokens: 24000,
+      costUsdDelta: 0.44,
+      costSource: "reported",
+    },
+    {
+      itemKey: "CORE-3",
+      actorId: "builder-alpha",
+      runId: "demo-usage-core3-build",
+      runtime: "grok",
+      model: "grok-4",
+      effort: "high",
+      turnsDelta: 14,
+      inputTokens: 68400,
+      outputTokens: 11200,
+      cachedTokens: 31500,
+      costUsdDelta: 0.36,
+      costSource: "reported",
+    },
+    {
+      itemKey: "CORE-3",
+      actorId: "reviewer-omega",
+      runId: "demo-usage-core3-review",
+      runtime: "claude",
+      model: "claude-sonnet-4-6",
+      effort: null,
+      turnsDelta: 5,
+      inputTokens: 34200,
+      outputTokens: 4100,
+      cachedTokens: 12000,
+      costUsdDelta: 0.19,
+      costSource: "reported",
+      reviewFocus: "code",
+    },
+    {
+      itemKey: "CORE-4",
+      actorId: "builder-beta",
+      runId: "demo-usage-core4-build",
+      runtime: "codex",
+      model: "gpt-5.2",
+      effort: null,
+      turnsDelta: 9,
+      inputTokens: 46100,
+      outputTokens: 7300,
+      cachedTokens: 19800,
+      costUsdDelta: 0.31,
+      costSource: "estimated",
+    },
+    {
+      itemKey: "CORE-5",
+      actorId: "builder-alpha",
+      runId: "demo-usage-core5-build",
+      runtime: "agy",
+      model: "gemini-2.5-flash",
+      effort: "medium",
+      turnsDelta: 6,
+      inputTokens: 29400,
+      outputTokens: 4900,
+      cachedTokens: 11200,
+      costUsdDelta: 0.09,
+      costSource: "reported",
+    },
+  ];
+
+  for (const seed of usageSeeds) {
+    const target = items.find((entry) => entry.itemKey === seed.itemKey);
+    if (!target) continue;
+    await requestJson(`/api/v1/work-items/${target.id}/usage`, {
+      method: "POST",
+      headers: { "X-Dev-Actor-Id": seed.actorId },
+      body: {
+        runId: seed.runId,
+        runtime: seed.runtime,
+        model: seed.model,
+        effort: seed.effort,
+        turnsDelta: seed.turnsDelta,
+        inputTokens: seed.inputTokens,
+        outputTokens: seed.outputTokens,
+        cachedTokens: seed.cachedTokens,
+        costUsdDelta: seed.costUsdDelta,
+        costSource: seed.costSource,
+        ...(seed.reviewFocus ? { reviewFocus: seed.reviewFocus } : {}),
+      },
+    }).catch(() => {
+      // Ignore duplicate/role guard edge cases on re-seed
+    });
+  }
+
+  // Ensure at least one pending Ed25519 device enrollment exists for /device screenshots
+  let deviceApproval = null;
+  const pendingDevices = await requestJson("/api/v1/device-auth/requests?status=pending");
+  const existingPending = (pendingDevices?.requests || pendingDevices?.items || [])[0];
+  if (existingPending) {
+    deviceApproval = {
+      userCode: existingPending.userCode,
+      verificationPath: `/device?code=${encodeURIComponent(existingPending.userCode)}`,
+    };
+  } else {
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const spkiDer = publicKey.export({ type: "spki", format: "der" });
+    const publicKeySpki = spkiDer.toString("base64url");
+    const publicKeyFingerprint = `SHA256:${createHash("sha256").update(spkiDer).digest("base64url")}`;
+    const timestamp = Math.floor(Date.now() / 1000);
+    const message = Buffer.from(
+      `projectz-device-auth-start\n${publicKeyFingerprint}\n${timestamp}`,
+      "utf8"
+    );
+    const signature = sign(null, message, privateKey).toString("base64url");
+    const started = await requestJson("/api/v1/device-auth/start", {
+      method: "POST",
+      body: {
+        publicKeySpki,
+        publicKeyFingerprint,
+        timestamp,
+        signature,
+        deviceName: "macbook-studio-builder",
+        hostname: "studio.local",
+        requestedRole: "builder",
+        requestedProject: "CORE",
+        lane: "backend",
+        runtime: "grok",
+        clientVersion: "0.8.0",
+        expiresIn: 1800,
+      },
+    });
+    deviceApproval = {
+      userCode: started.userCode,
+      verificationPath: `/device?code=${encodeURIComponent(started.userCode)}`,
+    };
+  }
+
   const [finalBoard, finalDetail] = await Promise.all([
     requestJson(`/api/v1/projects/${project.id}/board`),
     requestJson(`/api/v1/work-items/${core3.id}`),
@@ -359,6 +516,7 @@ async function main() {
         itemsByKey,
         core3ReviewVerdicts: (finalDetail.reviewVerdicts || []).length,
         core3MediaCount: (finalDetail.media || []).length,
+        deviceApproval,
       },
       null,
       2

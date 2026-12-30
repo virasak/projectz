@@ -1,0 +1,178 @@
+<section id="ch-inspector" class="manual-chapter" data-toc-section data-keywords="work item dialog inspector ticket detail page permalink /tickets/ statechart review verdicts findings screenshots media r2 checkpoints lease external wait copy link edit content triage controls">
+  <header class="chapter-header">
+    <span class="chapter-badge">Chapter 05</span>
+    <h2>Work Item Inspector, Ticket Page &amp; Statechart</h2>
+  </header>
+  <p>
+    Clicking any card, DAG node, or telemetry row opens the Work Item Inspector modal (<code>WorkItemDialog</code>). It aggregates specifications, budgets, live XState transition evaluations, SHA-bound verdicts, R2 media, checkpoints, and inline gate actions. Use the dialog footer buttons (<code>Copy link</code> and <code>Open full page</code>) or visit <code>/tickets/:itemKey</code> directly to open the dedicated Full-Detail Ticket Page.
+  </p>
+
+  <div id="sec-inspector-detail" data-toc-section data-keywords="badges specification acceptance criteria budget utilization attempts fix rounds agent turns spend usd">
+    <h3>Detail Header, Specification &amp; Budgets</h3>
+    <figure class="annotated-figure" data-figure="fig-5-1">
+      <div class="figure-toolbar">
+        <span class="figure-title">Figure 5.1 · Work Item Detail, Specification &amp; Budget Utilization</span>
+        <div class="figure-actions">
+          <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+          <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+        </div>
+      </div>
+      <div class="figure-stage">
+        <img
+          class="annotated-img"
+          src="assets/work-item-detail-light.png"
+          data-light="assets/work-item-detail-light.png"
+          data-dark="assets/work-item-detail-dark.png"
+          alt="Work item detail modal showing header badges, Specification, Acceptance Criteria, and Budget Utilization meters"
+          loading="lazy"
+        />
+        <ol class="callout-pins" aria-label="Screenshot callout pins">
+          <li><button type="button" class="callout-pin" data-callout="1" style="left: 59.0%; top: 2.8%;" aria-label="Callout 1: Header badges">1</button></li>
+          <li><button type="button" class="callout-pin" data-callout="2" style="left: 65.0%; top: 26.5%;" aria-label="Callout 2: Specification">2</button></li>
+          <li><button type="button" class="callout-pin" data-callout="3" style="left: 65.0%; top: 43.0%;" aria-label="Callout 3: Acceptance Criteria">3</button></li>
+          <li><button type="button" class="callout-pin" data-callout="4" style="left: 65.0%; top: 58.0%;" aria-label="Callout 4: Budget Utilization and Tokens Used">4</button></li>
+        </ol>
+      </div>
+      <figcaption>
+        <ol class="callout-legend">
+          <li data-callout="1"><div><strong>Header badges.</strong> Shows item key, priority badge, current <code>StatusBadge</code>, type pill, optional lane badge, and <code>Brief</code> flag.</div></li>
+          <li data-callout="2"><div><strong><code>Specification</code>.</strong> Displays the full <code>specMarkdown</code> instructions returned inside <code>get_task_context</code> with <code>Rendered</code>/<code>Raw</code> toggle.</div></li>
+          <li data-callout="3"><div><strong><code>Acceptance Criteria</code>.</strong> Lists every line-item requirement that must pass before merge.</div></li>
+          <li data-callout="4"><div><strong><code>Budget Utilization</code> &amp; <code>Tokens Used</code>.</strong> Tracks <code>Attempts</code>, <code>Fix Rounds</code>, <code>Agent Turns</code>, and <code>Spend USD</code> progress bars alongside per-run token totals and runtime/model/effort pills (<code>claude · claude-sonnet-4-6</code>, <code>grok · grok-4 (high)</code>).</div></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
+
+  <div id="sec-inspector-media" data-toc-section data-keywords="review verdicts review findings screenshots media r2 before after sha">
+    <h3>Review Verdicts, Findings &amp; R2 Media Gallery</h3>
+    <figure class="annotated-figure" data-figure="fig-5-2">
+      <div class="figure-toolbar">
+        <span class="figure-title">Figure 5.2 · Verdicts, Findings &amp; Screenshots Gallery</span>
+        <div class="figure-actions">
+          <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+          <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+        </div>
+      </div>
+      <div class="figure-stage">
+        <img
+          class="annotated-img"
+          src="assets/work-item-media-light.png"
+          data-light="assets/work-item-media-light.png"
+          data-dark="assets/work-item-media-dark.png"
+          alt="Work item detail modal showing SHA-bound Review Verdicts, Review Findings, and Screenshots and Media before/after gallery"
+          loading="lazy"
+        />
+        <ol class="callout-pins" aria-label="Screenshot callout pins">
+          <li><button type="button" class="callout-pin" data-callout="1" style="left: 65.0%; top: 14.0%;" aria-label="Callout 1: SHA-bound Review Verdicts">1</button></li>
+          <li><button type="button" class="callout-pin" data-callout="2" style="left: 65.0%; top: 42.0%;" aria-label="Callout 2: Review Findings">2</button></li>
+          <li><button type="button" class="callout-pin" data-callout="3" style="left: 65.0%; top: 62.0%;" aria-label="Callout 3: Screenshots and Media gallery">3</button></li>
+        </ol>
+      </div>
+      <figcaption>
+        <ol class="callout-legend">
+          <li data-callout="1"><div><strong>SHA-bound <code>Review Verdicts</code>.</strong> Displays <code>PASS</code>, <code>BLOCK</code>, or <code>ERROR</code> verdicts tied to a specific <code>reviewedSha</code>, focus area, <code>Advisory</code> flag, and <code>provider / model</code>.</div></li>
+          <li data-callout="2"><div><strong><code>Review Findings</code>.</strong> Lists grouped or standalone reviewer findings with severity, optional <code>ruleName</code>, <code>filePath:lineNumber</code> tag, and <code>Resolved</code> status.</div></li>
+          <li data-callout="3"><div><strong><code>Screenshots &amp; Media</code> before/after gallery.</strong> Renders R2 images served from <code>/media/*</code> with <code>pairGroup · pairRole</code> labels and <code>Open in new tab</code> links.</div></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
+
+  <div id="sec-inspector-statechart" data-toc-section data-keywords="statechart inspector active state path active tags next transitions enabled guarded lease external wait checkpoint timeline">
+    <h3>Statechart Inspector &amp; Operational Sections</h3>
+    <figure class="annotated-figure" data-figure="fig-5-3">
+      <div class="figure-toolbar">
+        <span class="figure-title">Figure 5.3 · Statechart Inspector &amp; Next Transitions</span>
+        <div class="figure-actions">
+          <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+          <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+        </div>
+      </div>
+      <div class="figure-stage">
+        <img
+          class="annotated-img"
+          src="assets/work-item-statechart-light.png"
+          data-light="assets/work-item-statechart-light.png"
+          data-dark="assets/work-item-statechart-dark.png"
+          alt="Statechart Inspector showing Active State Path, Budget Health, Active Tags, and Next Transitions with Enabled and Guarded pills"
+          loading="lazy"
+        />
+        <ol class="callout-pins" aria-label="Screenshot callout pins">
+          <li><button type="button" class="callout-pin" data-callout="1" style="left: 65.0%; top: 18.0%;" aria-label="Callout 1: Active State Path and Budget Health">1</button></li>
+          <li><button type="button" class="callout-pin" data-callout="2" style="left: 58.0%; top: 28.5%;" aria-label="Callout 2: Active Tags">2</button></li>
+          <li><button type="button" class="callout-pin" data-callout="3" style="left: 65.0%; top: 48.0%;" aria-label="Callout 3: Next Transitions">3</button></li>
+        </ol>
+      </div>
+      <figcaption>
+        <ol class="callout-legend">
+          <li data-callout="1"><div><strong><code>Active State Path</code> &amp; Budget Health.</strong> Displays the XState path such as <code>running.lifecycle.review.in_review.claimed</code> alongside <code>Within Budget</code>, <code>Budget Warning</code>, <code>Budget Breached</code>, or <code>Terminal</code>.</div></li>
+          <li data-callout="2"><div><strong><code>Active Tags</code>.</strong> Lists machine tags active on the current snapshot, such as <code>claimable</code>, <code>hasActiveLease</code>, <code>inReview</code>, or <code>needsHumanAttention</code>.</div></li>
+          <li data-callout="3"><div><strong><code>Next Transitions</code> with <code>Enabled</code> / <code>Guarded</code> pills.</strong> Evaluates candidate events live via <code>getAvailableEventSummaries</code>, printing target statuses and guard failure explanations when <code>Guarded</code>.</div></li>
+        </ol>
+      </figcaption>
+    </figure>
+
+    <div class="card-grid">
+      <div class="info-card">
+        <h4>Active Lease</h4>
+        <p>Shows the live lease countdown for <code>activeLeaseActorId</code> and the current monotonic <code>Fencing token #N</code>.</p>
+      </div>
+      <div class="info-card">
+        <h4>External Wait</h4>
+        <p>Appears when status is <code>awaiting_external</code>. Displays <code>externalRef</code>, <code>checkCommand</code>, <code>Remaining work</code>, and the <code>Resume to Ready</code> button.</p>
+      </div>
+      <div class="info-card">
+        <h4>Dependencies &amp; Pull Requests</h4>
+        <p><code>Blocked By</code> and <code>Unlocks</code> buttons jump directly to related items. <code>Pull Requests</code> lists PR links, branch, SHA, and <code>CI</code> status.</p>
+      </div>
+      <div class="info-card">
+        <h4>Checkpoint Timeline &amp; Inline Controls</h4>
+        <p>Lists saved <code>agent_checkpoints</code> with turn/cost deltas and trust-boundary file pills. Also renders inline <code>Pending Approval Gate</code> and <code>Reset Quarantine Budget</code> controls when active.</p>
+      </div>
+    </div>
+  </div>
+
+  <div id="sec-ticket-detail-page" data-toc-section data-keywords="ticket detail page /tickets/:idOrKey open full page copy link edit content rendered raw triage controls permanent link statechart inspector verification packet">
+    <h3>Full-Detail Ticket Page (<code>/tickets/:itemKey</code>)</h3>
+    <p>
+      Clicking <code>Open full page</code> inside <code>WorkItemDialog</code> or opening a bookmarkable URL such as <code>/tickets/CORE-3</code> renders <code>TicketDetailView</code>. The full-page layout keeps the workspace header pinned while giving operators inline content editing (<code>title</code>, <code>specMarkdown</code>, and <code>acceptanceCriteria</code>), a <code>Rendered</code>/<code>Raw</code> Markdown toggle, live <code>Triage Controls</code>, <code>Verification Packet &amp; Artifacts</code>, <code>Permanent Link</code> copy actions, the chronological <strong>State Trajectory</strong> flow diagram rendered above history and gates, and an embedded <code>Statechart Inspector</code>.
+    </p>
+
+    <figure class="annotated-figure" data-figure="fig-5-4">
+      <div class="figure-toolbar">
+        <span class="figure-title">Figure 5.4 · Full-Detail Ticket Page (<code>/tickets/CORE-3</code>)</span>
+        <div class="figure-actions">
+          <button type="button" class="btn-chip" data-toggle-pins aria-pressed="false">Hide pins</button>
+          <button type="button" class="btn-chip" data-zoom-figure>Zoom</button>
+        </div>
+      </div>
+      <div class="figure-stage">
+        <img
+          class="annotated-img"
+          src="assets/ticket-detail-light.png"
+          data-light="assets/ticket-detail-light.png"
+          data-dark="assets/ticket-detail-dark.png"
+          alt="Full-Detail Ticket Page for CORE-3 showing Back navigation, Copy Link, Edit Content, Rendered and Raw spec toggle, Triage Controls, Verification Packet and Artifacts, and Permanent Link"
+          loading="lazy"
+        />
+        <ol class="callout-pins" aria-label="Screenshot callout pins">
+          <li><button type="button" class="callout-pin" data-callout="1" style="left: 23.0%; top: 7.0%;" aria-label="Callout 1: Back link and breadcrumbs">1</button></li>
+          <li><button type="button" class="callout-pin" data-callout="2" style="left: 90.0%; top: 7.0%;" aria-label="Callout 2: Copy Link and Edit Content buttons">2</button></li>
+          <li><button type="button" class="callout-pin" data-callout="3" style="left: 69.0%; top: 17.0%;" aria-label="Callout 3: Rendered or Raw specification toggle and verification table">3</button></li>
+          <li><button type="button" class="callout-pin" data-callout="4" style="left: 85.0%; top: 22.0%;" aria-label="Callout 4: Triage Controls">4</button></li>
+          <li><button type="button" class="callout-pin" data-callout="5" style="left: 85.0%; top: 78.0%;" aria-label="Callout 5: Budget Utilization and Tokens Used">5</button></li>
+        </ol>
+      </div>
+      <figcaption>
+        <ol class="callout-legend">
+          <li data-callout="1"><div><strong>Back link &amp; breadcrumbs.</strong> Returns to the active workspace tab via <code>← Back to Execution Board</code> or navigates project and parent-epic links (<code>CORE / CORE-3</code>).</div></li>
+          <li data-callout="2"><div><strong><code>Copy Link</code> &amp; <code>Edit Content</code>.</strong> Copies the full ticket permalink to the clipboard or opens inline editors for <code>Title</code>, <code>Specification Markdown</code>, and <code>Acceptance Criteria</code>.</div></li>
+          <li data-callout="3"><div><strong><code>Rendered</code> / <code>Raw</code> toggle &amp; criteria verification.</strong> Switches specification display between formatted Markdown and raw text above the <code>Acceptance Criteria Verification</code> table, R2 packet, grouped verdicts, chronological <strong>State Trajectory</strong> diagram, checkpoints, and <code>Statechart Inspector</code>.</div></li>
+          <li data-callout="4"><div><strong><code>Triage Controls</code> &amp; <code>Permanent Link</code>.</strong> Updates <code>Status</code> (constrained by <code>getWorkItemCapabilities</code> and locked while an active lease is held), <code>Priority</code>, <code>Brief</code> checkbox, <code>Lane</code>, and comma-separated <code>Labels</code>, with canonical <code>/tickets/CORE-3</code> copy and target repository badges below.</div></li>
+          <li data-callout="5"><div><strong><code>Budget Utilization</code> &amp; <code>Tokens Used</code>.</strong> Shows turn/USD meters plus aggregated input/output/cached token counts and runtime/model/effort chips recorded by builder and reviewer daemons.</div></li>
+        </ol>
+      </figcaption>
+    </figure>
+  </div>
+</section>
