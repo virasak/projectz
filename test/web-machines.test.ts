@@ -896,6 +896,7 @@ describe("workspaceMachine", () => {
         ),
     });
 
+    expect(meFail.snapshot.context.controlPlaneVersion).toBe("");
     expect(meFail.snapshot.context.actor).toBeNull();
     expect(meFail.snapshot.context.projects).toEqual([proj1]);
     expect(meFail.snapshot.context.selectedProjectId).toBe(proj1.id);
@@ -922,6 +923,7 @@ describe("workspaceMachine", () => {
         ),
     });
 
+    expect(bothFail.snapshot.context.controlPlaneVersion).toBe("");
     expect(bothFail.snapshot.context.actor).toBeNull();
     expect(bothFail.snapshot.context.projects).toEqual([proj1]);
     expect(bothFail.snapshot.context.selectedProjectId).toBe(proj1.id);
@@ -936,6 +938,21 @@ describe("workspaceMachine", () => {
       title: "Workspace initialization error",
       description: bothFail.snapshot.context.banner?.text,
     });
+
+    const withVersion = await runBootCase({
+      configResponse: () =>
+        new Response(JSON.stringify({ devMode: false, version: " v0.9.0 " }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      meResponse: () =>
+        new Response(
+          JSON.stringify({ error: { code: "UNAUTHORIZED", message: "Session expired" } }),
+          { status: 401, headers: { "Content-Type": "application/json" } }
+        ),
+    });
+    expect(withVersion.snapshot.context.controlPlaneVersion).toBe("v0.9.0");
+    expect(withVersion.snapshot.context.devMode).toBe(false);
 
     vi.unstubAllGlobals();
   });

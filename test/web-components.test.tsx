@@ -23,6 +23,7 @@ import {
   type ProjectVcsSettings,
   type ReviewVerdictSummary,
   type VcsProviderMetadata,
+  type WorkerClientRecord,
   type WorkerClientsResponse,
   type WorkerLogEntry,
   type WorkerLogsResponse,
@@ -1716,6 +1717,175 @@ describe("TelemetryView", () => {
     flush();
     expect(document.body.querySelector('[role="dialog"]')?.hasAttribute("data-closed")).toBe(true);
     expect(document.body.querySelector('[aria-label="Worker logs and events output"]')).toBeNull();
+  });
+
+  it("warns when a connected daemon is behind the control plane", () => {
+    const project = makeProject();
+    const item = makeWorkItem();
+    const telemetry: ProjectTelemetry = {
+      projectId: project.id,
+      totalWorkItems: 1,
+      countsByStatus: makeCountsByStatus({ ready: 1 }),
+      totals: {
+        attemptsUsed: 0,
+        fixRoundsUsed: 0,
+        turnsUsed: 0,
+        costUsdUsed: 0,
+        runCount: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedTokens: 0,
+        unpricedRunCount: 0,
+        costSources: { reported: 0, estimated: 0, unpriced: 0 },
+      },
+      activeLeases: 0,
+      pendingApprovals: 0,
+      openPullRequests: 0,
+      actorRoleBreakdown: [],
+      modelUsageBreakdown: [],
+      modelsByWorkItemId: {},
+      usageByWorkItemId: {},
+      items: [item],
+    };
+    const baseWorker = {
+      projectId: project.id,
+      actorId: "builder-1",
+      actorDisplayName: "Builder Agent 1",
+      role: "builder" as const,
+      reviewFocus: null,
+      isAdvisory: false,
+      runtime: "claude" as const,
+      model: null,
+      effort: null,
+      lane: null,
+      maxConcurrency: 1,
+      activeJobs: [],
+      completedCount: 0,
+      failedCount: 0,
+      lastHeartbeatAt: "2026-01-01T00:05:00.000Z",
+      connectedAt: "2026-01-01T00:00:00.000Z",
+      disconnectedAt: null,
+    };
+    const workers: WorkerClientRecord[] = [
+      {
+        ...baseWorker,
+        clientId: "stale",
+        clientName: "Stale Daemon",
+        hostname: "stale.local",
+        status: "idle",
+        connected: true,
+        version: "v0.8.0",
+      },
+      {
+        ...baseWorker,
+        clientId: "current",
+        clientName: "Current Daemon",
+        hostname: "current.local",
+        status: "idle",
+        connected: true,
+        version: "v0.9.0",
+      },
+      {
+        ...baseWorker,
+        clientId: "unknown",
+        clientName: "Unknown Daemon",
+        hostname: "unknown.local",
+        status: "busy",
+        connected: true,
+        version: null,
+      },
+      {
+        ...baseWorker,
+        clientId: "offline-stale",
+        clientName: "Offline Stale",
+        hostname: "offline.local",
+        status: "disconnected",
+        connected: false,
+        version: "0.8.0",
+        disconnectedAt: "2026-01-01T00:06:00.000Z",
+      },
+    ];
+    const workerClients: WorkerClientsResponse = {
+      projectId: project.id,
+      connectedCount: 3,
+      idleCount: 2,
+      busyCount: 1,
+      drainingCount: 0,
+      dispatchPaused: false,
+      dispatchPausedAt: null,
+      dispatchPausedBy: null,
+      dispatchPausedReason: null,
+      workers,
+    };
+
+    const host = mountSolid(() => (
+      <TelemetryView
+        telemetry={telemetry}
+        fallbackItems={[item]}
+        workerClients={workerClients}
+        projectKey="CORE"
+        controlPlaneVersion="v0.9.0"
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+
+    const banner = host.querySelector("[data-version-skew-banner='true']");
+    expect(banner?.getAttribute("role")).toBe("status");
+    expect(banner?.textContent).toContain(
+      "1 daemon is behind control plane v0.9.0. Upgrade projectz-builder, projectz-reviewer, projectz-pm, and projectz-onboard together."
+    );
+    expect(host.textContent).not.toContain("vv0.9.0");
+    expect(host.textContent).toContain("stale.local · v0.8.0");
+    expect(host.textContent).toContain("current.local · v0.9.0");
+    const stalePill = host.querySelector("[data-version-skew='behind']");
+    expect(stalePill?.textContent).toContain("update CLI");
+    expect(stalePill?.getAttribute("aria-label")).toBe(
+      "Daemon v0.8.0 is behind control plane v0.9.0"
+    );
+    expect(host.querySelectorAll("[data-version-skew='behind']")).toHaveLength(1);
+
+    const offlineTab = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+      (tab) => (tab.textContent ?? "").includes("Offline")
+    );
+    offlineTab?.click();
+    flush();
+    expect(host.textContent).toContain("offline.local · v0.8.0");
+    expect(host.querySelector("[data-version-skew='behind']")?.textContent).toContain("update CLI");
+    expect(host.querySelector("[data-version-skew-banner='true']")?.textContent).toContain(
+      "1 daemon is behind"
+    );
+
+    const equalHost = mountSolid(() => (
+      <TelemetryView
+        telemetry={telemetry}
+        fallbackItems={[item]}
+        workerClients={{
+          ...workerClients,
+          workers: workers.map((worker) =>
+            worker.clientId === "stale" ? { ...worker, version: "v0.9.0" } : worker
+          ),
+        }}
+        projectKey="CORE"
+        controlPlaneVersion="v0.9.0"
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+    expect(equalHost.querySelector("[data-version-skew-banner='true']")).toBeNull();
+    expect(equalHost.querySelector("[data-version-skew='behind']")).toBeNull();
+    expect(equalHost.textContent).not.toContain("vv0.9.0");
+
+    const missingPlane = mountSolid(() => (
+      <TelemetryView
+        telemetry={telemetry}
+        fallbackItems={[item]}
+        workerClients={workerClients}
+        projectKey="CORE"
+        controlPlaneVersion={null}
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+    expect(missingPlane.querySelector("[data-version-skew-banner='true']")).toBeNull();
+    expect(missingPlane.querySelector("[data-version-skew='behind']")).toBeNull();
   });
 });
 

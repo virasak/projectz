@@ -32,6 +32,8 @@ curl -fsS "${PM_BASE_URL}/api/v1/health"
 curl -fsS "${PM_BASE_URL}/api/v1/config"
 ```
 
+`projectz-onboard check` prints that health `version` and warns on stderr when the installed CLI bundle is older than the control plane; the command still exits 0.
+
 ## Step 1. Bootstrap the first human admin actor (fresh instance only)
 
 A newly deployed production Worker leaves `DEV_BYPASS_AUTH` unset and starts with an empty `actors` table. If you already have an admin Bearer token (`PM_ADMIN_TOKEN`), export it and skip directly to Step 2.

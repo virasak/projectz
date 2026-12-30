@@ -46,9 +46,13 @@ function readRequestBody(req: http.IncomingMessage): Promise<string> {
 async function startMockControlPlane(options?: {
   devMode?: boolean;
   sseMcp?: boolean;
+  healthStatus?: number;
+  healthVersion?: string | null;
 }): Promise<MockServerHandle> {
   const devMode = options?.devMode ?? false;
   const sseMcp = options?.sseMcp ?? true;
+  const healthStatus = options?.healthStatus ?? 200;
+  const healthVersion = options?.healthVersion;
   const actorsByToken = new Map<string, MockActorRecord>();
   const actorsById = new Map<string, MockActorRecord>();
   const mcpCalls: MockServerHandle["mcpCalls"] = [];
@@ -74,8 +78,20 @@ async function startMockControlPlane(options?: {
     const actor = bearerToken ? (actorsByToken.get(bearerToken) ?? null) : null;
 
     if (method === "GET" && url === "/api/v1/health") {
+      if (healthStatus !== 200) {
+        res.writeHead(healthStatus, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: { code: "UNAVAILABLE", message: "down" } }));
+        return;
+      }
+      const healthBody: { ok: true; service: string; version?: string } = {
+        ok: true,
+        service: "agent-pm-control-plane",
+      };
+      if (typeof healthVersion === "string" && healthVersion.length > 0) {
+        healthBody.version = healthVersion;
+      }
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true, service: "agent-pm-control-plane" }));
+      res.end(JSON.stringify(healthBody));
       return;
     }
 
@@ -1430,5 +1446,39 @@ describe("onboard-helper.sh", () => {
     expect(showJson.builderRuntime).toBe("codex");
     expect(showJson.reviewerRuntime).toBe("claude");
     expect(showJson.pmRuntime).toBe("agy");
+  });
+
+  it("warns on stderr when the local CLI is behind and stays quiet otherwise", async () => {
+    const sandbox = await createSandbox();
+    const behind = await startMockControlPlane({ healthVersion: "v1.0.0" });
+    cleanups.push(() => behind.close());
+    const behindRes = await runHelper(["check", "--url", behind.baseUrl], sandbox.env);
+    expect(behindRes.stdout.trim()).toBe(
+      "health=ok service=agent-pm-control-plane devMode=false version=v1.0.0"
+    );
+    expect(behindRes.stderr).toContain(
+      "Warning: local CLI v0.9.0 is behind control plane v1.0.0. Upgrade projectz-builder, projectz-reviewer, projectz-pm, and projectz-onboard together."
+    );
+
+    const same = await startMockControlPlane({ healthVersion: "v0.9.0" });
+    cleanups.push(() => same.close());
+    const sameRes = await runHelper(["check", "--url", same.baseUrl], sandbox.env);
+    expect(sameRes.stdout.trim()).toBe(
+      "health=ok service=agent-pm-control-plane devMode=false version=v0.9.0"
+    );
+    expect(sameRes.stderr).not.toContain("Warning:");
+
+    const legacy = await startMockControlPlane();
+    cleanups.push(() => legacy.close());
+    const legacyRes = await runHelper(["check", "--url", legacy.baseUrl], sandbox.env);
+    expect(legacyRes.stdout.trim()).toBe("health=ok service=agent-pm-control-plane devMode=false");
+    expect(legacyRes.stderr).not.toContain("Warning:");
+
+    const down = await startMockControlPlane({ healthStatus: 503 });
+    cleanups.push(() => down.close());
+    const downRes = await runHelperExpectFail(["check", "--url", down.baseUrl], sandbox.env);
+    expect(downRes.stderr).toContain("HTTP 503");
+    expect(downRes.stderr).not.toContain("Warning:");
+    expect(downRes.stdout).not.toContain("version=");
   });
 });

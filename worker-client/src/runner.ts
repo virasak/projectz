@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { type ExecutableEffect, initialTransition, transition } from "xstate";
+import { compareReleaseVersions } from "../../src/domain/release-version";
 import type { UsageReportInput, UsageReportResponse } from "../../src/domain/schemas";
 import type {
   ReleaseReviewResponse,
@@ -225,6 +226,18 @@ function buildLeaseLogFields(clientId: string, state: JobRuntimeState): Record<s
   return base;
 }
 
+function readHealthVersion(body: unknown): string | null {
+  if (typeof body !== "object" || body === null || !("version" in body)) {
+    return null;
+  }
+  const version = body.version;
+  if (typeof version !== "string") {
+    return null;
+  }
+  const trimmed = version.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 export class WorkerClientRunner {
   private readonly config: WorkerClientConfig;
   private readonly api: WorkerApiClientLike;
@@ -248,6 +261,8 @@ export class WorkerClientRunner {
   private dispatchingRunnerEvent = false;
 
   private wsClient: WorkerWebSocketClient | null = null;
+  private versionSkewAbort: AbortController | null = null;
+  private versionSkewTimer: ReturnType<typeof setTimeout> | null = null;
   private fallbackPollTimer: ReturnType<typeof setInterval> | null = null;
   private stopTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly jobStates = new Map<string, JobRuntimeState>();
@@ -546,6 +561,7 @@ export class WorkerClientRunner {
           clientId: this.config.clientId,
           projectId: project.id,
         });
+        this.warnIfControlPlaneVersionSkew();
       },
       onClose: (info) => {
         this.logger.info("worker_ws_closed", {
@@ -615,7 +631,56 @@ export class WorkerClientRunner {
     }
   }
 
+  private warnIfControlPlaneVersionSkew(): void {
+    this.versionSkewAbort?.abort();
+    if (this.versionSkewTimer !== null) {
+      clearTimeout(this.versionSkewTimer);
+      this.versionSkewTimer = null;
+    }
+    const controller = new AbortController();
+    this.versionSkewAbort = controller;
+    const timeout = setTimeout(() => {
+      controller.abort();
+    }, 5_000);
+    this.versionSkewTimer = timeout;
+    const baseUrl = this.config.url.replace(/\/+$/, "");
+    void (async () => {
+      try {
+        const response = await fetch(`${baseUrl}/api/v1/health`, { signal: controller.signal });
+        if (!response.ok) {
+          return;
+        }
+        const version = readHealthVersion(await response.json());
+        if (version === null) {
+          return;
+        }
+        if (compareReleaseVersions(this.version, version) === "behind") {
+          this.logger.warn("control_plane_version_skew", {
+            clientVersion: this.version,
+            controlPlaneVersion: version,
+          });
+        }
+      } catch {
+        // Version skew is informational. A failed health request must leave the socket up.
+      } finally {
+        if (this.versionSkewTimer === timeout) {
+          clearTimeout(timeout);
+          this.versionSkewTimer = null;
+        }
+        if (this.versionSkewAbort === controller) {
+          this.versionSkewAbort = null;
+        }
+      }
+    })();
+  }
+
   private finalizeStop(reason: string): void {
+    this.versionSkewAbort?.abort();
+    this.versionSkewAbort = null;
+    if (this.versionSkewTimer !== null) {
+      clearTimeout(this.versionSkewTimer);
+      this.versionSkewTimer = null;
+    }
     this.clearStopTimer();
     this.stopFallbackPoll();
     this.logForwarder.flush();

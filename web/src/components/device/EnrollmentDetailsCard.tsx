@@ -1,19 +1,38 @@
 import { createMemo, Show } from "solid-js";
+import {
+  compareReleaseVersions,
+  formatReleaseVersion,
+} from "../../../../src/domain/release-version";
 import { type DeviceEnrollmentSummary, formatUserCode } from "../../api";
 import { formatTimestamp } from "../../lib/format";
 import { BANNER_TONE_CLASSES, formatCountdown, PILL_BASE, PILL_NEUTRAL } from "../StatusBadge";
 import { cx } from "../ui/classes";
-import { Clock, Fingerprint, Info, ShieldCheck } from "../ui/icons";
+import { AlertTriangle, Clock, Fingerprint, Info, ShieldCheck } from "../ui/icons";
 import { ENROLLMENT_STATUS_BADGE, getRequestedRolePillClass } from "./helpers";
 
 export interface EnrollmentDetailsCardProps {
   enrollment: DeviceEnrollmentSummary;
   nowMs: number;
+  controlPlaneVersion?: string | null;
 }
 
 export function EnrollmentDetailsCard(props: EnrollmentDetailsCardProps) {
   const statusMeta = () => ENROLLMENT_STATUS_BADGE[props.enrollment.status];
   const countdown = createMemo(() => formatCountdown(props.enrollment.expiresAt, props.nowMs));
+  const versionSkewWarning = createMemo(() => {
+    if (props.enrollment.status !== "pending") {
+      return null;
+    }
+    const plane = props.controlPlaneVersion?.trim() ?? "";
+    const client = props.enrollment.clientVersion;
+    if (plane.length === 0 || !client) {
+      return null;
+    }
+    if (compareReleaseVersions(client, plane) !== "behind") {
+      return null;
+    }
+    return `Client ${formatReleaseVersion(client)} is behind control plane ${formatReleaseVersion(plane)}. Upgrade projectz-builder, projectz-reviewer, projectz-pm, and projectz-onboard together.`;
+  });
 
   return (
     <section class="flex flex-col gap-4 rounded-xl border border-border-subtle bg-surface p-5">
@@ -67,6 +86,22 @@ export function EnrollmentDetailsCard(props: EnrollmentDetailsCardProps) {
           Confirm this code and key fingerprint match your worker terminal before approving.
         </span>
       </div>
+
+      <Show when={versionSkewWarning()}>
+        {(warning) => (
+          <div
+            role="status"
+            data-version-skew="behind"
+            class={cx(
+              "flex items-start gap-2 rounded-lg border px-3 py-2 text-xs font-medium",
+              BANNER_TONE_CLASSES.warning
+            )}
+          >
+            <AlertTriangle class="size-4 shrink-0" aria-hidden="true" />
+            <span>{warning()}</span>
+          </div>
+        )}
+      </Show>
 
       <dl class="m-0 grid grid-cols-1 gap-x-6 gap-y-3 border-t border-border-subtle pt-4 text-xs sm:grid-cols-2 lg:grid-cols-3">
         <div class="flex flex-col gap-0.5">

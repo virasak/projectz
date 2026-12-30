@@ -383,6 +383,42 @@ describe("DeviceApprovalView", () => {
     });
     expect(notFoundHost.textContent).toContain("Enter Code Manually");
   });
+
+  it("warns on a pending enrollment that is behind and keeps Approve and Deny available", () => {
+    const pendingHost = mountSolid(() => (
+      <DeviceApprovalView
+        code="ABCD-EFGH"
+        currentActor={makeAdminActor()}
+        projects={[makeProject()]}
+        controlPlaneVersion="v0.9.0"
+        initialEnrollment={makeEnrollment({ clientVersion: "v0.8.0", status: "pending" })}
+      />
+    ));
+    const warning = pendingHost.querySelector("[data-version-skew='behind']");
+    expect(warning?.getAttribute("role")).toBe("status");
+    expect(warning?.textContent).toContain(
+      "Client v0.8.0 is behind control plane v0.9.0. Upgrade projectz-builder, projectz-reviewer, projectz-pm, and projectz-onboard together."
+    );
+    expect(findButtonByText(pendingHost, "Approve & Register Device")).toBeDefined();
+    expect(findButtonByText(pendingHost, "Deny Request")).toBeDefined();
+
+    const approvedHost = mountSolid(() => (
+      <DeviceApprovalView
+        code="ABCD-EFGH"
+        currentActor={makeAdminActor()}
+        projects={[makeProject()]}
+        controlPlaneVersion="v0.9.0"
+        initialEnrollment={makeEnrollment({
+          clientVersion: "v0.8.0",
+          status: "approved",
+          approvedBy: "admin-1",
+          approvedAt: "2026-12-25T12:10:00.000Z",
+        })}
+      />
+    ));
+    expect(approvedHost.querySelector("[data-version-skew='behind']")).toBeNull();
+    expect(approvedHost.textContent).not.toContain("is behind control plane");
+  });
 });
 
 describe("AdminTokensView device auth integration", () => {

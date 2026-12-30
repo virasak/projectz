@@ -4,7 +4,7 @@ import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
   WORKER_LOG_MAX_BATCH_SIZE,
@@ -1723,8 +1723,22 @@ describe("worker-client API and WebSocket clients", () => {
 });
 
 describe("WorkerClientRunner", () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse({
+          ok: true,
+          service: "agent-pm-control-plane",
+          version: "v0.1.0",
+        })
+      )
+    );
+  });
+
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   function createStubApi(overrides: Partial<WorkerApiClientLike> = {}): WorkerApiClientLike {
@@ -3432,6 +3446,152 @@ describe("WorkerClientRunner", () => {
       expect(ctx.spawned[0]?.terminatedSignals).toEqual([]);
       expect(ctx.entries.some((entry) => entry.event === lostEvent)).toBe(false);
     });
+  });
+
+  it("logs control_plane_version_skew once when the daemon is behind health", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse({
+          ok: true,
+          service: "agent-pm-control-plane",
+          version: "v0.9.0",
+        })
+      )
+    );
+    const sockets: FakeWebSocket[] = [];
+    const { logger, entries } = createSilentLogger();
+    const runner = new WorkerClientRunner(makeConfig(), {
+      api: {
+        async resolveProject() {
+          return { id: "proj_1", key: "PROJ", name: "Project Z" };
+        },
+        async listReadyTasks() {
+          return [];
+        },
+        async claimTask() {
+          throw new Error("unexpected claim");
+        },
+        async renewLease() {
+          throw new Error("unexpected renew");
+        },
+      },
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      logger,
+      version: "v0.8.0",
+    });
+    const runPromise = runner.start();
+    await flushMicrotasks();
+    const socket = sockets[0];
+    expect(socket).toBeDefined();
+    socket?.emitOpen();
+    await flushMicrotasks();
+    await flushMicrotasks();
+    expect(entries.filter((entry) => entry.event === "control_plane_version_skew")).toEqual([
+      {
+        level: "warn",
+        event: "control_plane_version_skew",
+        fields: { clientVersion: "v0.8.0", controlPlaneVersion: "v0.9.0" },
+      },
+    ]);
+    expect(socket?.readyState).toBe(1);
+    await runner.stop();
+    await runPromise;
+  });
+
+  it("leaves the socket up when the health request fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        throw new Error("network down");
+      })
+    );
+    const sockets: FakeWebSocket[] = [];
+    const { logger, entries } = createSilentLogger();
+    const runner = new WorkerClientRunner(makeConfig(), {
+      api: {
+        async resolveProject() {
+          return { id: "proj_1", key: "PROJ", name: "Project Z" };
+        },
+        async listReadyTasks() {
+          return [];
+        },
+        async claimTask() {
+          throw new Error("unexpected claim");
+        },
+        async renewLease() {
+          throw new Error("unexpected renew");
+        },
+      },
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      logger,
+      version: "v0.8.0",
+    });
+    const runPromise = runner.start();
+    await flushMicrotasks();
+    const socket = sockets[0];
+    expect(socket).toBeDefined();
+    socket?.emitOpen();
+    await flushMicrotasks();
+    expect(entries.some((entry) => entry.event === "control_plane_version_skew")).toBe(false);
+    expect(socket?.readyState).toBe(1);
+    expect(socket?.closedCalls).toEqual([]);
+    await runner.stop();
+    await runPromise;
+  });
+
+  it("does not log control_plane_version_skew when the daemon is newer", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse({
+          ok: true,
+          service: "agent-pm-control-plane",
+          version: "v0.9.0",
+        })
+      )
+    );
+    const sockets: FakeWebSocket[] = [];
+    const { logger, entries } = createSilentLogger();
+    const runner = new WorkerClientRunner(makeConfig(), {
+      api: {
+        async resolveProject() {
+          return { id: "proj_1", key: "PROJ", name: "Project Z" };
+        },
+        async listReadyTasks() {
+          return [];
+        },
+        async claimTask() {
+          throw new Error("unexpected claim");
+        },
+        async renewLease() {
+          throw new Error("unexpected renew");
+        },
+      },
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      logger,
+      version: "v0.9.1",
+    });
+    const runPromise = runner.start();
+    await flushMicrotasks();
+    sockets[0]?.emitOpen();
+    await flushMicrotasks();
+    expect(entries.some((entry) => entry.event === "control_plane_version_skew")).toBe(false);
+    expect(sockets[0]?.readyState).toBe(1);
+    await runner.stop();
+    await runPromise;
   });
 });
 

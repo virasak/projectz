@@ -1,7 +1,7 @@
 import { createExecutionContext, env, SELF, waitOnExecutionContext } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { createApp } from "../src/api/routes";
+import { CONTROL_PLANE_VERSION, createApp } from "../src/api/routes";
 import { clearCfAccessJwksCache } from "../src/auth/cf-access";
 import { VcsProviderMetadataSchema } from "../src/domain/schemas";
 import { generateUlid } from "../src/domain/ulid";
@@ -42,6 +42,16 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
   it("supports healthcheck, Bearer/dev auth, project lifecycle, R2 streaming, context fencing, and WebSockets", async () => {
     const healthRes = await SELF.fetch("https://example.com/api/v1/health");
     expect(healthRes.status).toBe(200);
+    const healthBody = await parseJsonResponse(
+      healthRes,
+      z.object({
+        ok: z.literal(true),
+        service: z.literal("agent-pm-control-plane"),
+        version: z.string().min(1),
+        timestamp: z.string().min(1),
+      })
+    );
+    expect(healthBody.version).toBe(CONTROL_PLANE_VERSION);
 
     const badTokenRes = await SELF.fetch("https://example.com/api/v1/me", {
       headers: { Authorization: "Bearer nope" },
@@ -536,7 +546,10 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
       ctx
     );
     expect(prodConfigRes.status).toBe(200);
-    expect(await prodConfigRes.json()).toEqual({ devMode: false });
+    expect(await prodConfigRes.json()).toEqual({
+      devMode: false,
+      version: CONTROL_PLANE_VERSION,
+    });
 
     const prodSeedUnauthRes = await app.fetch(
       new Request("https://example.com/api/v1/dev/seed", { method: "POST" }),
@@ -994,7 +1007,7 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
   it("seeds demo project idempotently when DEV_BYPASS_AUTH is true and returns rich detail", async () => {
     const configRes = await SELF.fetch("https://example.com/api/v1/config");
     expect(configRes.status).toBe(200);
-    expect(await configRes.json()).toEqual({ devMode: true });
+    expect(await configRes.json()).toEqual({ devMode: true, version: CONTROL_PLANE_VERSION });
 
     const meRes = await SELF.fetch("https://example.com/api/v1/me");
     expect(meRes.status).toBe(200);

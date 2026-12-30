@@ -153,6 +153,7 @@ export function App() {
   });
 
   const devMode = () => snapshot.context.devMode;
+  const controlPlaneVersion = () => snapshot.context.controlPlaneVersion;
   const actor = () => snapshot.context.actor;
   const projects = () => snapshot.context.projects;
   const selectedProjectId = () => snapshot.context.selectedProjectId;
@@ -275,7 +276,12 @@ export function App() {
     });
     const handleServiceWorkerMessage = (messageEvent: MessageEvent) => {
       const data: unknown = messageEvent.data;
-      if (typeof data !== "object" || data === null || !("type" in data) || data.type !== "PUSH_RECEIVED") {
+      if (
+        typeof data !== "object" ||
+        data === null ||
+        !("type" in data) ||
+        data.type !== "PUSH_RECEIVED"
+      ) {
         return;
       }
       if (!("payload" in data)) {
@@ -831,6 +837,7 @@ export function App() {
                 selectedProject={selectedProject()}
                 activeTab={activeTab()}
                 devMode={devMode()}
+                controlPlaneVersion={controlPlaneVersion()}
                 seeding={seeding()}
                 repositories={repositories()}
                 vcsSettings={vcsSettings()}
@@ -941,6 +948,7 @@ export function App() {
                       })()}
                       currentActor={actor()}
                       projects={projects()}
+                      controlPlaneVersion={controlPlaneVersion()}
                       refreshNonce={refreshNonce()}
                       backHref={backHref()}
                       backLabel={adminBackLabel()}

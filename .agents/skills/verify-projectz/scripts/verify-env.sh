@@ -329,7 +329,7 @@ cmd_doctor() {
 
   local health_json=""
   if health_json="$(curl -fsS --max-time 3 "$BASE_URL/api/v1/health" 2>/dev/null)" &&
-     printf '%s' "$health_json" | json_check 'd.get("ok") is True and d.get("service") == "agent-pm-control-plane"' 2>/dev/null; then
+     printf '%s' "$health_json" | json_check 'd.get("ok") is True and d.get("service") == "agent-pm-control-plane" and isinstance(d.get("version"), str) and d.get("version").startswith("v")' 2>/dev/null; then
     report_check "health endpoint" 1 "$BASE_URL/api/v1/health"
   else
     report_check "health endpoint" 0 "$BASE_URL/api/v1/health"
@@ -337,7 +337,7 @@ cmd_doctor() {
 
   local config_json=""
   if config_json="$(curl -fsS --max-time 3 "$BASE_URL/api/v1/config" 2>/dev/null)" &&
-     printf '%s' "$config_json" | json_check 'd.get("devMode") is True' 2>/dev/null; then
+     printf '%s' "$config_json" | json_check 'd.get("devMode") is True and isinstance(d.get("version"), str) and d.get("version").startswith("v")' 2>/dev/null; then
     report_check "config devMode" 1 "$BASE_URL/api/v1/config"
   else
     report_check "config devMode" 0 "$BASE_URL/api/v1/config"

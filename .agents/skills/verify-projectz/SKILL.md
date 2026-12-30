@@ -39,8 +39,8 @@ Run the read-only health check before driving any feature and whenever behavior 
 
 1. The recorded `PID` is alive.
 2. `lsof` shows `PORT` listening under the run's `PGID` or `PID`.
-3. `GET $BASE_URL/api/v1/health` returns `ok: true` and `service: "agent-pm-control-plane"`.
-4. `GET $BASE_URL/api/v1/config` returns `devMode: true`.
+3. `GET $BASE_URL/api/v1/health` returns `ok: true`, `service: "agent-pm-control-plane"`, and a non-empty `version` string starting with `v`.
+4. `GET $BASE_URL/api/v1/config` returns `devMode: true` and a non-empty `version` string starting with `v`.
 5. `GET $BASE_URL/api/v1/me` returns `devBypassAuth: true` with `actor.role == "human"`.
 6. `GET $BASE_URL/` returns HTTP `200` with `Agent PM Control Plane` in the HTML body.
 7. `BUILD_REV` matches `git rev-parse --short HEAD` in the repo.
