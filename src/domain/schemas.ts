@@ -1446,6 +1446,10 @@ export const RoleMessageOutputSchema = z.object({
   updatedAt: z.string(),
 });
 
+export const RoleMessageListResponseSchema = z.object({
+  messages: z.array(RoleMessageOutputSchema),
+});
+
 export const ProjectEventOutputSchema = z.object({
   projectId: z.string(),
   seq: z.number().int(),

@@ -31,7 +31,8 @@ import type { CreateWorkItemDialogMode } from "../components/QuickWorkItemDialog
 
 export type { SocketStatus };
 
-export type ActiveTab = "get-started" | "board" | "dag" | "inbox" | "telemetry" | "settings";
+export type ActiveTab =
+  "get-started" | "board" | "dag" | "inbox" | "coordination" | "telemetry" | "settings";
 
 export interface WorkspaceBanner {
   tone: "info" | "success" | "error";
@@ -170,6 +171,7 @@ function readWorkspaceInput(input: unknown): WorkspaceMachineInput {
       input.initialTab === "board" ||
       input.initialTab === "dag" ||
       input.initialTab === "inbox" ||
+      input.initialTab === "coordination" ||
       input.initialTab === "telemetry" ||
       input.initialTab === "settings")
       ? input.initialTab

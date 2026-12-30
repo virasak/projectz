@@ -122,15 +122,12 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
       })
     );
 
-    const wsResponse = await SELF.fetch(
-      `https://example.com/ws/projects/${project.id}`,
-      {
-        headers: {
-          Upgrade: "websocket",
-          Connection: "Upgrade",
-        },
-      }
-    );
+    const wsResponse = await SELF.fetch(`https://example.com/ws/projects/${project.id}`, {
+      headers: {
+        Upgrade: "websocket",
+        Connection: "Upgrade",
+      },
+    });
     expect(wsResponse.status).toBe(101);
     const ws = wsResponse.webSocket;
     expect(ws).toBeDefined();
@@ -196,35 +193,26 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
     );
     expect(readyBody.items.map((x) => x.id)).toEqual([item1.id]);
 
-    const claimRes = await SELF.fetch(
-      `https://example.com/api/v1/work-items/${item1.id}/claim`,
-      {
-        method: "POST",
-        headers: { Authorization: `Bearer ${createdActor.token}` },
-      }
-    );
+    const claimRes = await SELF.fetch(`https://example.com/api/v1/work-items/${item1.id}/claim`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${createdActor.token}` },
+    });
     expect(claimRes.status).toBe(200);
-    const claimBody = await parseJsonResponse(
-      claimRes,
-      z.object({ fencingToken: z.number() })
-    );
+    const claimBody = await parseJsonResponse(claimRes, z.object({ fencingToken: z.number() }));
 
-    const cpRes = await SELF.fetch(
-      `https://example.com/api/v1/work-items/${item1.id}/checkpoint`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${createdActor.token}`,
-        },
-        body: JSON.stringify({
-          fencingToken: claimBody.fencingToken,
-          summary: "Saved R2 artifact",
-          nextStep: "Submit review",
-          artifactPayload: { hello: "r2", ok: true },
-        }),
-      }
-    );
+    const cpRes = await SELF.fetch(`https://example.com/api/v1/work-items/${item1.id}/checkpoint`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${createdActor.token}`,
+      },
+      body: JSON.stringify({
+        fencingToken: claimBody.fencingToken,
+        summary: "Saved R2 artifact",
+        nextStep: "Submit review",
+        artifactPayload: { hello: "r2", ok: true },
+      }),
+    });
     expect(cpRes.status).toBe(200);
     const cpBody = await parseJsonResponse(
       cpRes,
@@ -291,9 +279,7 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
     expect(submitBody.status).toBe("awaiting_human_approval");
     expect(submitBody.approvalGateId).not.toBeNull();
 
-    const inboxRes = await SELF.fetch(
-      `https://example.com/api/v1/projects/${project.id}/inbox`
-    );
+    const inboxRes = await SELF.fetch(`https://example.com/api/v1/projects/${project.id}/inbox`);
     const inboxBody = await parseJsonResponse(
       inboxRes,
       z.object({ pendingGates: z.array(z.object({ id: z.string() })) })
@@ -460,7 +446,8 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
     const kid = "test-access-kid-1";
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       if (url === "https://test-team.cloudflareaccess.com/cdn-cgi/access/certs") {
         return new Response(
           JSON.stringify({
@@ -513,11 +500,7 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
     );
     expect(me.actor.id).toBe("alice@example.com");
 
-    const unauthRes = await app.fetch(
-      new Request("https://example.com/api/v1/me"),
-      testEnv,
-      ctx
-    );
+    const unauthRes = await app.fetch(new Request("https://example.com/api/v1/me"), testEnv, ctx);
     expect(unauthRes.status).toBe(401);
 
     const expiredJwt = await signTestJwt(
@@ -813,9 +796,7 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
       ctx
     );
     expect(wsMissingOriginRes.status).toBe(403);
-    expect((await parseJsonResponse(wsMissingOriginRes, errorSchema)).error.code).toBe(
-      "FORBIDDEN"
-    );
+    expect((await parseJsonResponse(wsMissingOriginRes, errorSchema)).error.code).toBe("FORBIDDEN");
 
     const wsSameOriginRes = await app.fetch(
       new Request(`https://example.com/ws/projects/${createdProject.id}`, {
@@ -859,7 +840,8 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
     const kid = "test-access-kid-iss";
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       if (url === "https://test-team.cloudflareaccess.com/cdn-cgi/access/certs") {
         return new Response(
           JSON.stringify({
@@ -1211,10 +1193,7 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
       method: "POST",
     });
     expect(seedRes.status).toBe(200);
-    const seed = await parseJsonResponse(
-      seedRes,
-      z.object({ projectId: z.string() })
-    );
+    const seed = await parseJsonResponse(seedRes, z.object({ projectId: z.string() }));
 
     const CreatedWorkItemResponseSchema = z.object({
       workItem: z.object({
@@ -1236,7 +1215,12 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
     const seedCore2 = await parseJsonResponse(
       seedCore2Res,
       z.object({
-        workItem: z.object({ id: z.string(), itemKey: z.string(), title: z.string(), status: z.string() }),
+        workItem: z.object({
+          id: z.string(),
+          itemKey: z.string(),
+          title: z.string(),
+          status: z.string(),
+        }),
       })
     );
     const core2Id = seedCore2.workItem.id;
@@ -1913,5 +1897,94 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
       .all<{ from_role: string; subject: string }>();
     expect(rows.results).toHaveLength(nonHumanRoles.length * 2 + 2);
     expect(rows.results.some((r) => r.subject === "Spoof attempt")).toBe(false);
+  });
+
+  it("keeps boot-report and events observational when the observer flags are set", async () => {
+    const project = await seedProject({ key: "OBS", name: "Observer Flags" });
+    const createdAt = "2026-12-30T00:00:00.000Z";
+    await env.DB.prepare(
+      `INSERT INTO role_messages (
+        id, project_id, from_role, to_role, lane, work_item_id,
+        subject, body, status, created_at, updated_at
+      ) VALUES (?, ?, 'tl-backend', 'pm-product', 'product', NULL, 'Hello', 'Body', 'unread', ?, ?)`
+    )
+      .bind("obs-mail", project.id, createdAt, createdAt)
+      .run();
+    await env.DB.prepare(
+      `INSERT INTO role_messages (
+        id, project_id, from_role, to_role, lane, work_item_id,
+        subject, body, status, created_at, updated_at
+      ) VALUES (?, ?, 'tl-backend', 'pm-product', NULL, NULL, 'Handled', 'Body', 'seen', ?, ?)`
+    )
+      .bind("obs-seen", project.id, createdAt, createdAt)
+      .run();
+    await env.DB.prepare(
+      `INSERT INTO project_events (
+        project_id, seq, lane, source, work_item_id, event_type, event_line, payload_json, created_at
+      ) VALUES (?, 1, NULL, 'bus', NULL, 'role_message_created', 'handled bus line', ?, ?)`
+    )
+      .bind(project.id, JSON.stringify({ messageId: "obs-seen" }), createdAt)
+      .run();
+
+    const observeRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/boot-report?roleId=pm-product&markSeen=false`
+    );
+    expect(observeRes.status).toBe(200);
+    const observeBody = await parseJsonResponse(
+      observeRes,
+      z.object({
+        unreadMessages: z.array(z.object({ id: z.string(), status: z.string() })),
+      })
+    );
+    expect(observeBody.unreadMessages.map((message) => message.id)).toEqual(["obs-mail"]);
+    const stillUnread = await env.DB.prepare(
+      "SELECT status FROM role_messages WHERE id = 'obs-mail'"
+    ).first<{ status: string }>();
+    expect(stillUnread?.status).toBe("unread");
+
+    const consumeRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/boot-report?roleId=pm-product`
+    );
+    expect(consumeRes.status).toBe(200);
+    const consumed = await env.DB.prepare(
+      "SELECT status FROM role_messages WHERE id = 'obs-mail'"
+    ).first<{ status: string }>();
+    expect(consumed?.status).toBe("seen");
+
+    const hiddenRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/events?roleId=observer&afterSeq=0`
+    );
+    expect(hiddenRes.status).toBe(200);
+    const hiddenBody = await parseJsonResponse(
+      hiddenRes,
+      z.object({ events: z.array(z.object({ eventLine: z.string() })) })
+    );
+    expect(hiddenBody.events).toEqual([]);
+
+    const shownRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/events?roleId=observer-peek&afterSeq=0&includeHandledBus=true&advanceCursor=false`
+    );
+    expect(shownRes.status).toBe(200);
+    const shownBody = await parseJsonResponse(
+      shownRes,
+      z.object({ events: z.array(z.object({ eventLine: z.string() })) })
+    );
+    expect(shownBody.events.map((event) => event.eventLine)).toEqual(["handled bus line"]);
+    const peekCursor = await env.DB.prepare(
+      "SELECT last_seq FROM role_cursors WHERE project_id = ? AND role_id = 'observer-peek'"
+    )
+      .bind(project.id)
+      .first<{ last_seq: number }>();
+    expect(peekCursor).toBeNull();
+
+    const missingRes = await SELF.fetch(
+      "https://example.com/api/v1/projects/missing-project/boot-report?roleId=pm-product&markSeen=false"
+    );
+    expect(missingRes.status).toBe(404);
+
+    const badLimitRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/events?roleId=observer&limit=0`
+    );
+    expect(badLimitRes.status).toBe(400);
   });
 });

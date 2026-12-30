@@ -101,6 +101,9 @@ import {
   GitLabProjectConfigSchema,
   hasScope,
   MAX_VERDICT_SUMMARY_LENGTH,
+  McpAckRoleMessageOutputSchema,
+  McpGetBootReportOutputSchema,
+  McpPollLaneEventsOutputSchema,
   type ModelUsageTelemetry,
   ModelUsageTelemetrySchema,
   normalizeUserCode,
@@ -118,10 +121,10 @@ import {
   ProjectVcsSettingsViewSchema,
   type PullRequestLinkRecord,
   PullRequestLinkRecordSchema,
+  REQUIRED_SCOPES,
   type ReconcileStalePrsOutcome,
   type ReconcileStalePrsResult,
   ReconcileStalePrsResultSchema,
-  REQUIRED_SCOPES,
   type ReviewFinding,
   ReviewFindingSchema,
   type ReviewGateVerdict,
@@ -135,6 +138,7 @@ import {
   type ReviewVerdictSummary,
   ReviewVerdictSummarySchema,
   ROLE_DEFAULT_SCOPES,
+  RoleMessageListResponseSchema,
   type RoleMessageRecord,
   RoleMessageRecordSchema,
   type RoleMessageStatus,
@@ -150,14 +154,14 @@ import {
   UsageSummarySchema,
   type VcsConnectionTestResult,
   VcsConnectionTestResultSchema,
-  type VcsWebhookDelivery,
-  VcsWebhookDeliveriesResponseSchema,
   type VcsMergeMethod,
   VcsMergeMethodSchema,
   type VcsProviderId,
   VcsProviderIdSchema,
   type VcsProviderMetadata,
   VcsProviderMetadataSchema,
+  VcsWebhookDeliveriesResponseSchema,
+  type VcsWebhookDelivery,
   type VerificationPacket,
   VerificationPacketSchema,
   WILDCARD_SCOPES,
@@ -255,11 +259,11 @@ export type {
   ProjectTelemetryTotals,
   ProjectVcsSettings,
   PullRequestLinkRecord,
-  ReconcileStalePrsOutcome,
-  ReconcileStalePrsResult,
   PushNotificationPayload,
   PushSubscriptionListResponse,
   PushSubscriptionView,
+  ReconcileStalePrsOutcome,
+  ReconcileStalePrsResult,
   ReviewFinding,
   ReviewGateVerdict,
   ReviewSeverity,
@@ -278,10 +282,10 @@ export type {
   UpdatePushSubscriptionInput,
   UsageSummary,
   VcsConnectionTestResult,
-  VcsWebhookDelivery,
   VcsMergeMethod,
   VcsProviderId,
   VcsProviderMetadata,
+  VcsWebhookDelivery,
   VerificationPacket,
   WorkerActiveJob,
   WorkerAgentRuntime,
@@ -818,6 +822,98 @@ export async function fetchProjectDag(projectId: string): Promise<ProjectDag> {
 
 export async function fetchProjectInbox(projectId: string): Promise<ProjectInbox> {
   return requestJson(`/api/v1/projects/${encodeURIComponent(projectId)}/inbox`, ProjectInboxSchema);
+}
+
+export type BootReport = z.infer<typeof McpGetBootReportOutputSchema>;
+export type LaneEventsPage = z.infer<typeof McpPollLaneEventsOutputSchema>;
+
+function setOptionalLane(params: URLSearchParams, lane: string | undefined): void {
+  const trimmed = lane?.trim();
+  if (trimmed) {
+    params.set("lane", trimmed);
+  }
+}
+
+/** Observes a boot report. Always sends markSeen=false so mail stays unread. */
+export async function fetchBootReport(
+  projectId: string,
+  options: { roleId: string; lane?: string; signal?: AbortSignal }
+): Promise<BootReport> {
+  const params = new URLSearchParams();
+  params.set("roleId", options.roleId);
+  params.set("markSeen", "false");
+  setOptionalLane(params, options.lane);
+  return requestJson(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/boot-report?${params.toString()}`,
+    McpGetBootReportOutputSchema,
+    { signal: options.signal }
+  );
+}
+
+/** Observes the event tail. Does not advance the role cursor and keeps handled bus lines. */
+export async function fetchLaneEvents(
+  projectId: string,
+  options: {
+    roleId: string;
+    lane?: string;
+    afterSeq: number;
+    limit: number;
+    signal?: AbortSignal;
+  }
+): Promise<LaneEventsPage> {
+  const params = new URLSearchParams();
+  params.set("roleId", options.roleId);
+  setOptionalLane(params, options.lane);
+  params.set("afterSeq", String(options.afterSeq));
+  params.set("limit", String(options.limit));
+  params.set("advanceCursor", "false");
+  params.set("includeHandledBus", "true");
+  return requestJson(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/events?${params.toString()}`,
+    McpPollLaneEventsOutputSchema,
+    { signal: options.signal }
+  );
+}
+
+/** Lists role-bus messages for one recipient. This read does not change message status. */
+export async function fetchRoleMessages(
+  projectId: string,
+  options: {
+    toRole: string;
+    status: RoleMessageStatus;
+    lane?: string;
+    limit: number;
+    signal?: AbortSignal;
+  }
+): Promise<RoleMessageRecord[]> {
+  const params = new URLSearchParams();
+  params.set("toRole", options.toRole);
+  params.set("status", options.status);
+  params.set("limit", String(options.limit));
+  setOptionalLane(params, options.lane);
+  const res = await requestJson(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/role-messages?${params.toString()}`,
+    RoleMessageListResponseSchema,
+    { signal: options.signal }
+  );
+  return res.messages;
+}
+
+/** Marks one role message seen or archived. Requires tasks:write on the server. */
+export async function ackRoleMessage(
+  messageId: string,
+  status: "seen" | "archived"
+): Promise<RoleMessageRecord> {
+  const res = await requestJson(
+    `/api/v1/role-messages/${encodeURIComponent(messageId)}/ack`,
+    McpAckRoleMessageOutputSchema,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status }),
+    }
+  );
+  return res.message;
 }
 
 export async function fetchProjectTelemetry(projectId: string): Promise<ProjectTelemetry> {

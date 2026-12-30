@@ -99,6 +99,8 @@ export async function buildBootReport(
     projectId: string;
     roleId: string;
     lane?: string | null;
+    /** Any value other than false, including omitted, marks unread mail seen. */
+    markSeen?: boolean;
   }
 ): Promise<BootReport> {
   await getProjectById(db, options.projectId);
@@ -158,7 +160,8 @@ export async function buildBootReport(
   }
 
   const unreadMessages = unreadRes.results.map((r) => mapRoleMessageRow(r));
-  if (unreadMessages.length > 0) {
+  const shouldMarkSeen = options.markSeen !== false;
+  if (shouldMarkSeen && unreadMessages.length > 0) {
     const seenAt = new Date().toISOString();
     const statements = unreadMessages.map((msg) =>
       db
@@ -195,6 +198,8 @@ export async function pollLaneEvents(
     afterSeq?: number;
     limit?: number;
     advanceCursor?: boolean;
+    /** Only the exact value true returns seen and archived bus lines. */
+    includeHandledBus?: boolean;
   }
 ): Promise<{
   cursor: number;
@@ -259,7 +264,8 @@ export async function pollLaneEvents(
   }
 
   const messageStatusById = new Map<string, RoleMessageStatus>();
-  if (busMessageIds.size > 0) {
+  const includeHandledBus = options.includeHandledBus === true;
+  if (!includeHandledBus && busMessageIds.size > 0) {
     const msgResults = await Promise.all(
       chunkIds([...busMessageIds]).map((ids) => {
         const placeholders = ids.map(() => "?").join(", ");
@@ -277,13 +283,15 @@ export async function pollLaneEvents(
     }
   }
 
-  const events = rawEvents.filter((ev) => {
-    if (ev.source !== "bus" || typeof ev.payload.messageId !== "string") {
-      return true;
-    }
-    const status = messageStatusById.get(ev.payload.messageId);
-    return status !== "seen" && status !== "archived";
-  });
+  const events = includeHandledBus
+    ? rawEvents
+    : rawEvents.filter((ev) => {
+        if (ev.source !== "bus" || typeof ev.payload.messageId !== "string") {
+          return true;
+        }
+        const status = messageStatusById.get(ev.payload.messageId);
+        return status !== "seen" && status !== "archived";
+      });
 
   const maxFetchedSeq = rawEvents.at(-1)?.seq ?? effectiveAfterSeq;
 
