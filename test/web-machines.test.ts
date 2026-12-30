@@ -118,6 +118,7 @@ function emptyStatusCounts(
   return {
     backlog: 0,
     specifying: 0,
+    awaiting_spec_approval: 0,
     ready: 0,
     leased: 0,
     in_progress: 0,
@@ -162,6 +163,7 @@ function makeWorkItem(overrides?: Partial<WorkItemRecord>): WorkItemRecord {
     title: "Implement statechart verification",
     specMarkdown: "Add tests",
     acceptanceCriteria: ["Typecheck passes"],
+    specFeedback: null,
     status: "ready",
     priority: 1,
     targetRepoId: "repo-1",
@@ -270,6 +272,7 @@ function makeProjectData(project: ProjectRecord, items: WorkItemRecord[] = []): 
     trustBoundaryGlobs: project.trustBoundaryGlobs,
     pendingGates: [],
     quarantinedItems: [],
+    awaitingSpecApprovalItems: [],
     verdictsByWorkItemId: {},
   };
   const telemetry: ProjectTelemetry = {
@@ -3332,6 +3335,11 @@ describe("BoardView drag-and-drop transition rules", () => {
       expect(columnTargets).toHaveLength(allowed.length);
       expect(new Set(columnTargets)).toEqual(new Set(allowed));
     }
+
+    expect(KANBAN_COLUMNS.find((column) => column.id === "approval")?.statuses).toEqual([
+      "awaiting_human_approval",
+      "awaiting_spec_approval",
+    ]);
 
     const colById = new Map(KANBAN_COLUMNS.map((col) => [col.id, col]));
     const requireColumn = (id: string) => {

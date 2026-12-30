@@ -30,6 +30,7 @@ export * from "./roles";
 export const WorkItemStatusSchema = z.enum([
   "backlog",
   "specifying",
+  "awaiting_spec_approval",
   "ready",
   "leased",
   "in_progress",
@@ -275,6 +276,7 @@ export const WorkItemRecordSchema = z.object({
   title: z.string(),
   specMarkdown: z.string(),
   acceptanceCriteria: z.array(z.string()),
+  specFeedback: z.string().nullable().optional().default(null),
   status: WorkItemStatusSchema,
   priority: z.number(),
   targetRepoId: z.string().nullable(),
@@ -953,6 +955,7 @@ export const UpdateWorkItemInputSchema = z.object({
   status: WorkItemStatusSchema.optional(),
   expectedStatus: WorkItemStatusSchema.optional(),
   leaseTtlSeconds: z.number().int().min(30).max(3600).optional(),
+  specChangeReason: z.string().optional(),
 });
 
 export const McpUpdateWorkItemInputSchema = UpdateWorkItemInputSchema.extend({
@@ -1254,6 +1257,7 @@ export const McpTaskContextOutputSchema = z.object({
   externalWait: ExternalWaitInfoSchema.nullable(),
   specMarkdown: z.string(),
   acceptanceCriteria: z.array(z.string()),
+  specFeedback: z.string().nullable(),
   recentCheckpoints: z.array(
     z.object({
       id: z.string(),
@@ -1523,6 +1527,7 @@ export const McpGetBootReportOutputSchema = z.object({
     })
   ),
   quarantinedItems: z.array(WorkItemSummaryOutputSchema),
+  awaitingSpecApprovalItems: z.array(WorkItemSummaryOutputSchema),
   unreadMessages: z.array(RoleMessageOutputSchema),
 });
 
@@ -1747,6 +1752,7 @@ export const WorkItemRowSchema = z.object({
   title: z.string(),
   spec_markdown: z.string(),
   acceptance_criteria_json: z.string(),
+  spec_feedback: z.string().nullable().optional().default(null),
   status: WorkItemStatusSchema,
   priority: z.number(),
   target_repo_id: z.string().nullable(),

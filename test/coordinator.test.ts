@@ -7,6 +7,7 @@ import {
   getProjectBoard,
   getProjectTelemetry,
   getWorkItemDetail,
+  listReadyTasks,
 } from "../src/services/work-items";
 import { applyTestMigrations, seedActor, seedProject } from "./helpers";
 
@@ -3450,5 +3451,172 @@ describe("ProjectCoordinatorDO", () => {
       const prev = detail.trajectoryEvents[i - 1];
       expect(curr?.seq).toBeGreaterThan(prev?.seq ?? -1);
     }
+  });
+
+  it("requires a human to approve autonomous specs and stores one specFeedback note", async () => {
+    const project = await seedProject({ key: "SPECAPR" });
+    const pm = await seedActor({
+      id: "pm-spec-apr",
+      displayName: "PM Spec",
+      role: "triage_agent",
+      scopes: ["tasks:write"],
+    });
+    const human = await seedActor({
+      id: "human-spec-apr",
+      displayName: "Human Spec",
+      role: "human",
+      scopes: ["*"],
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Spec approval item",
+      specMarkdown: "Ship the gate",
+      acceptanceCriteria: ["Human approves"],
+      status: "backlog",
+      createdBy: pm.actor.id,
+    });
+    await stub.updateWorkItem({
+      workItemId: item.id,
+      actorId: pm.actor.id,
+      actorRole: "triage_agent",
+      status: "specifying",
+    });
+    await expectRpcReject(
+      stub.updateWorkItem({
+        workItemId: item.id,
+        actorId: pm.actor.id,
+        actorRole: "triage_agent",
+        status: "ready",
+      }),
+      /Only a human actor can move a work item from 'specifying' to 'ready'/
+    );
+    const submitted = await stub.updateWorkItem({
+      workItemId: item.id,
+      actorId: pm.actor.id,
+      actorRole: "triage_agent",
+      status: "awaiting_spec_approval",
+    });
+    expect(submitted.status).toBe("awaiting_spec_approval");
+    expect(submitted.specFeedback).toBeNull();
+    await expectRpcReject(
+      stub.updateWorkItem({
+        workItemId: item.id,
+        actorId: pm.actor.id,
+        actorRole: "triage_agent",
+        title: "Edited by PM",
+      }),
+      /Only a human actor can edit a work item while it is awaiting spec approval/
+    );
+    await expectRpcReject(
+      stub.updateWorkItem({
+        workItemId: item.id,
+        actorId: pm.actor.id,
+        actorRole: "triage_agent",
+        status: "ready",
+      }),
+      /Only a human actor can leave 'awaiting_spec_approval'/
+    );
+    const edited = await stub.updateWorkItem({
+      workItemId: item.id,
+      actorId: human.actor.id,
+      actorRole: "human",
+      title: "Spec approval item revised",
+    });
+    expect(edited.status).toBe("awaiting_spec_approval");
+    expect(edited.title).toBe("Spec approval item revised");
+
+    const blocker = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "chore",
+      title: "Unfinished blocker",
+      specMarkdown: "Still open",
+      acceptanceCriteria: ["Done later"],
+      status: "backlog",
+      createdBy: human.actor.id,
+    });
+    const dependency = await stub.addDependency(blocker.id, item.id);
+    expect(dependency.blockedStatus).toBe("awaiting_spec_approval");
+    await expectRpcReject(
+      stub.updateWorkItem({
+        workItemId: item.id,
+        actorId: human.actor.id,
+        actorRole: "human",
+        status: "ready",
+      }),
+      /Cannot approve a spec while unfinished blockers remain/
+    );
+    await expectRpcReject(
+      stub.updateWorkItem({
+        workItemId: item.id,
+        actorId: human.actor.id,
+        actorRole: "human",
+        specChangeReason: "   ",
+      }),
+      /Spec change feedback is required/
+    );
+    await expectRpcReject(
+      stub.updateWorkItem({
+        workItemId: item.id,
+        actorId: human.actor.id,
+        actorRole: "human",
+        status: "backlog",
+        specChangeReason: "Needs a clearer spec",
+      }),
+      /specChangeReason cannot be combined with a status update/
+    );
+
+    const returned = await stub.updateWorkItem({
+      workItemId: item.id,
+      actorId: human.actor.id,
+      actorRole: "human",
+      specChangeReason: "  Needs a clearer spec  ",
+    });
+    expect(returned.status).toBe("backlog");
+    expect(returned.specFeedback).toBe("Needs a clearer spec");
+    const stored = await env.DB.prepare("SELECT status, spec_feedback FROM work_items WHERE id = ?")
+      .bind(item.id)
+      .first<{ status: string; spec_feedback: string | null }>();
+    expect(stored).toEqual({ status: "backlog", spec_feedback: "Needs a clearer spec" });
+    const readyWhileReturned = await listReadyTasks(env.DB, { projectId: project.id });
+    expect(readyWhileReturned.map((entry) => entry.id)).not.toContain(item.id);
+
+    const approvedItem = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Approvable spec",
+      specMarkdown: "Complete spec",
+      acceptanceCriteria: ["Claimable after approval"],
+      status: "backlog",
+      createdBy: pm.actor.id,
+    });
+    await stub.updateWorkItem({
+      workItemId: approvedItem.id,
+      actorId: pm.actor.id,
+      actorRole: "triage_agent",
+      status: "specifying",
+    });
+    await stub.updateWorkItem({
+      workItemId: approvedItem.id,
+      actorId: pm.actor.id,
+      actorRole: "triage_agent",
+      status: "awaiting_spec_approval",
+    });
+    const waiting = await listReadyTasks(env.DB, { projectId: project.id });
+    expect(waiting.map((entry) => entry.id)).not.toContain(approvedItem.id);
+    const approved = await stub.updateWorkItem({
+      workItemId: approvedItem.id,
+      actorId: human.actor.id,
+      actorRole: "human",
+      status: "ready",
+    });
+    expect(approved.status).toBe("ready");
+    expect(approved.specFeedback).toBeNull();
+    const readyAfter = await listReadyTasks(env.DB, { projectId: project.id });
+    expect(readyAfter.map((entry) => entry.id)).toContain(approvedItem.id);
   });
 });

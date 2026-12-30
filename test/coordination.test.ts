@@ -523,6 +523,7 @@ describe("buildBootReport", () => {
     expect(report.countsByStatus).toEqual({
       backlog: 1,
       specifying: 0,
+      awaiting_spec_approval: 0,
       ready: 41,
       leased: 13,
       in_progress: 13,

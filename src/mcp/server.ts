@@ -471,6 +471,7 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
           status: args.status,
           expectedStatus: args.expectedStatus,
           leaseTtlSeconds: args.leaseTtlSeconds,
+          specChangeReason: args.specChangeReason,
         });
         return {
           workItem: toWorkItemSummary(updated, env),
@@ -655,6 +656,9 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
             createdAt: g.createdAt,
           })),
           quarantinedItems: report.quarantinedItems.map((item) => toWorkItemSummary(item, env)),
+          awaitingSpecApprovalItems: report.awaitingSpecApprovalItems.map((item) =>
+            toWorkItemSummary(item, env)
+          ),
           unreadMessages: report.unreadMessages,
         };
       })

@@ -19,7 +19,7 @@ boot (get_boot_report) -> settle with user -> search -> create work item (specif
 
 At session start, call `get_boot_report` with `projectId`, your `roleId` (such as `pm-product`), and optional `lane`.
 
-- `get_boot_report` returns status counts, `readyItems`, `activeItems`, `awaitingExternalItems`, `openPullRequests`, `pendingGates`, `quarantinedItems`, `unreadMessages`, and `latestEventSeq`.
+- `get_boot_report` returns status counts, `readyItems`, `activeItems`, `awaitingExternalItems`, `openPullRequests`, `pendingGates`, `quarantinedItems`, `awaitingSpecApprovalItems`, `unreadMessages`, and `latestEventSeq`.
 - Returned `unreadMessages` are atomically marked `seen` so subsequent `poll_lane_events` calls do not re-deliver them.
 - Call `ack_role_message` (`status: "archived"`) once you finish handling a role inbox message.
 
@@ -47,7 +47,7 @@ Always call `search_work_items` (`projectId`, `query`, `lane`, `includePrs: true
 
 - Create every new work item with `status: "specifying"` (never `ready`). The item stays out of `list_ready_tasks` and cannot be claimed while it is being specified.
 - To work an existing `backlog` item in this session, pick it from `get_boot_report` status counts or `search_work_items`, then call `update_work_item` with `status: "specifying"` before editing its spec.
-- Once `specMarkdown` and `acceptanceCriteria` are complete and settled with the user, call `update_work_item` with `status: "ready"` (or leave it `blocked` if it has open `blockerIds`). Send an unfinished item back to `backlog` instead of leaving it in `specifying`.
+- Once `specMarkdown` and `acceptanceCriteria` are complete and settled with the user, call `update_work_item` with `status: "ready"` (or leave it `blocked` if it has open `blockerIds`). Send an unfinished item back to `backlog` instead of leaving it in `specifying`. This direct `ready` move is for a human actor. An autonomous PM submits `awaiting_spec_approval` instead.
 
 When product choices or TL notes change mid-flight, call `update_work_item` (`workItemId`, `specMarkdown`, `acceptanceCriteria`, `lane`, `priority`, `labels`, `status`) before dispatching or resuming a worker.
 
@@ -67,5 +67,6 @@ When invoked by `projectz-pm` (`PROJECTZ_ROLE=pm`), there is no interactive huma
 - Do NOT wait for or ask the human to decide. Read `.agent/orchestrate.md`, relevant repo docs, and existing code to ground your choices in repository conventions and architecture invariants.
 - Pick the best recommended option and record the decision and concise rationale inside `specMarkdown`.
 - If the item was already pre-claimed (`status: "specifying"`), do not move it back to `backlog` before editing; start by calling `get_task_context`.
-- Once `specMarkdown` and non-empty `acceptanceCriteria` are complete, call `update_work_item` with `status: "ready"`.
+- Once `specMarkdown` and non-empty `acceptanceCriteria` are complete, call `update_work_item` with `status: "awaiting_spec_approval"`.
+- When `get_task_context` returns a non-null `specFeedback`, revise the spec and acceptance criteria to address that note, then submit `awaiting_spec_approval` again.
 - If a spec genuinely cannot be created (contradictory requirements, missing external asset/credentials/product decision that cannot be reasonably inferred, or missing target repo/dependency), call `update_work_item` with `status: "blocked"` and include a clear `## Blocked Reason` section in `specMarkdown` explaining what is missing and how to unblock.

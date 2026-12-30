@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { WORK_ITEM_STATUS_META } from "./state-machine";
 import { GateTypeSchema, ReviewGateVerdictSchema, WorkItemStatusSchema } from "./schemas";
 import { DECLARE_BLOCKER_EVENT_CAUSE, type BoardEvent, type WorkItemStatus } from "./types";
 import {
@@ -276,7 +277,37 @@ function formatStatusLabel(status: WorkItemStatus): string {
   return status.replace(/_/g, " ");
 }
 
-const ATTENTION_STATUSES = new Set<WorkItemStatus>(["quarantined", "awaiting_human_approval"]);
+const ATTENTION_STATUSES = new Set<WorkItemStatus>([
+  "quarantined",
+  "awaiting_human_approval",
+  "awaiting_spec_approval",
+]);
+
+const SPEC_APPROVAL_BODY = "Spec and acceptance criteria are waiting for human approval.";
+
+function attentionCopy(
+  displayKey: string,
+  status: WorkItemStatus,
+  reason: string | null | undefined
+): { title: string; body: string } {
+  if (status === "awaiting_spec_approval") {
+    return {
+      title: truncateText(
+        `${displayKey} ${WORK_ITEM_STATUS_META.awaiting_spec_approval.label}`,
+        MAX_PUSH_TITLE_CHARS
+      ),
+      body: truncateText(SPEC_APPROVAL_BODY, MAX_PUSH_BODY_CHARS),
+    };
+  }
+  const statusText = formatStatusLabel(status);
+  return {
+    title: truncateText(`${displayKey} ${statusText}`, MAX_PUSH_TITLE_CHARS),
+    body: truncateText(
+      reason ? `${displayKey} moved to ${statusText}: ${reason}` : `${displayKey} moved to ${statusText}.`,
+      MAX_PUSH_BODY_CHARS
+    ),
+  };
+}
 const STATE_CHANGE_STATUSES = new Set<WorkItemStatus>([
   "ready",
   "in_review",
@@ -341,15 +372,12 @@ export function classifyBoardEventForNotification(
         return null;
       }
       if (ATTENTION_STATUSES.has(event.toStatus)) {
-        const statusText = formatStatusLabel(event.toStatus);
+        const copy = attentionCopy(displayKey, event.toStatus, event.reason);
         return {
           category: "attention",
           urgency: "high",
-          title: truncateText(`${displayKey} ${statusText}`, MAX_PUSH_TITLE_CHARS),
-          body: truncateText(
-            event.reason ? `${displayKey} moved to ${statusText}: ${event.reason}` : `${displayKey} moved to ${statusText}.`,
-            MAX_PUSH_BODY_CHARS
-          ),
+          title: copy.title,
+          body: copy.body,
           tag: `projz:${key}:attention`,
           url: buildTicketUrl(itemKey, boardUrl),
           requireInteraction: true,
@@ -423,6 +451,18 @@ export function classifyBoardEventForNotification(
         return null;
       }
       const isUrgent = ATTENTION_STATUSES.has(event.status);
+      if (event.status === "awaiting_spec_approval") {
+        const copy = attentionCopy(displayKey, event.status, null);
+        return {
+          category: "attention",
+          urgency: "high",
+          title: copy.title,
+          body: copy.body,
+          tag: `projz:${key}:attention`,
+          url: buildTicketUrl(itemKey, boardUrl),
+          requireInteraction: true,
+        };
+      }
       const statusText = formatStatusLabel(event.status);
       return {
         category: isUrgent ? "attention" : "state_change",

@@ -40,6 +40,7 @@ afterEach(() => {
 const STATUS_COUNTS: Record<WorkItemStatus, number> = {
   backlog: 0,
   specifying: 0,
+  awaiting_spec_approval: 0,
   ready: 41,
   leased: 13,
   in_progress: 13,
@@ -143,6 +144,7 @@ function bootReport() {
         createdAt: "2026-12-30T00:00:00.000Z",
       },
     ],
+    awaitingSpecApprovalItems: [],
     quarantinedItems: [
       workItem({
         id: "item-quar",

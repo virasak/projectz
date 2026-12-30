@@ -1138,10 +1138,22 @@ describe("workItemMachine", () => {
     expect(getAllowedUpdateStatuses(hydrateStatus("specifying"), 10_000, true)).toEqual([
       "backlog",
       "specifying",
+      "awaiting_spec_approval",
       "ready",
       "blocked",
       "canceled",
     ]);
+    expect(
+      getAllowedUpdateStatuses(hydrateStatus("specifying"), 10_000, true, "triage_agent")
+    ).toEqual(["backlog", "specifying", "awaiting_spec_approval", "blocked", "canceled"]);
+    expect(getAllowedUpdateStatuses(hydrateStatus("awaiting_spec_approval"), 10_000, true)).toEqual([
+      "awaiting_spec_approval",
+      "ready",
+      "canceled",
+    ]);
+    expect(
+      getAllowedUpdateStatuses(hydrateStatus("awaiting_spec_approval"), 10_000, true, "human", 1)
+    ).toEqual(["awaiting_spec_approval", "canceled"]);
     // specifying -> ready is guarded until the spec and acceptance criteria are complete
     expect(getAllowedUpdateStatuses(hydrateStatus("specifying"), 10_000)).toEqual([
       "backlog",
@@ -2337,6 +2349,83 @@ describe("workItemMachine UPDATE_STATUS role governance", () => {
     );
     expect(getAllowedUpdateStatuses(inReviewSnap, nowMs, false, "system")).toContain("done");
   });
+
+  it("keeps autonomous spec submission on awaiting_spec_approval until a human approves", () => {
+    const specifying = hydrate("specifying");
+    const nonHumanReady: WorkItemMachineEvent = {
+      type: "UPDATE_STATUS",
+      toStatus: "ready",
+      nowMs,
+      specComplete: true,
+      actorRole: "triage_agent",
+    };
+    expect(specifying.can(nonHumanReady)).toBe(false);
+    expect(explainTransitionRejection(specifying, nonHumanReady)).toEqual({
+      code: "INVALID_TRANSITION",
+      message:
+        "Only a human actor can move a work item from 'specifying' to 'ready'. Submit status 'awaiting_spec_approval' for human spec approval.",
+    });
+    expect(
+      specifying.can({
+        type: "UPDATE_STATUS",
+        toStatus: "awaiting_spec_approval",
+        nowMs,
+        specComplete: true,
+        actorRole: "triage_agent",
+      })
+    ).toBe(true);
+    expect(
+      specifying.can({
+        type: "UPDATE_STATUS",
+        toStatus: "ready",
+        nowMs,
+        specComplete: true,
+        actorRole: "human",
+      })
+    ).toBe(true);
+
+    const awaiting = hydrate("awaiting_spec_approval");
+    const nonHumanExit: WorkItemMachineEvent = {
+      type: "UPDATE_STATUS",
+      toStatus: "ready",
+      nowMs,
+      specComplete: true,
+      actorRole: "builder_agent",
+    };
+    expect(explainTransitionRejection(awaiting, nonHumanExit).message).toBe(
+      "Only a human actor can leave 'awaiting_spec_approval'."
+    );
+    const blockedApprove: WorkItemMachineEvent = {
+      type: "UPDATE_STATUS",
+      toStatus: "ready",
+      nowMs,
+      specComplete: true,
+      actorRole: "human",
+      unfinishedBlockersCount: 2,
+    };
+    expect(explainTransitionRejection(awaiting, blockedApprove).message).toBe(
+      "Cannot approve a spec while unfinished blockers remain."
+    );
+    const blankFeedback: WorkItemMachineEvent = {
+      type: "REQUEST_SPEC_CHANGES",
+      actorRole: "human",
+      reason: "   ",
+    };
+    expect(explainTransitionRejection(awaiting, blankFeedback)).toMatchObject({
+      code: "BAD_REQUEST",
+      message: "Spec change feedback is required.",
+    });
+
+    const actor = restoreActor(workItemMachine, awaiting);
+    actor.start();
+    actor.send({
+      type: "REQUEST_SPEC_CHANGES",
+      actorRole: "human",
+      reason: "  Needs a clearer spec  ",
+    });
+    expect(getWorkItemStatus(actor.getSnapshot())).toBe("backlog");
+    expect(actor.getSnapshot().context.lastTransitionReason).toBe("Needs a clearer spec");
+  });
 });
 
 describe("resolveRoleMessageFromRole", () => {
@@ -2880,6 +2969,7 @@ describe("pm worker protocol schemas", () => {
       countsByStatus: {
         backlog: 0,
         specifying: 0,
+        awaiting_spec_approval: 0,
         ready: 0,
         leased: 0,
         in_progress: 0,

@@ -653,17 +653,31 @@ describe("Agent Skills Workflow Integration (Phases 1-3)", () => {
     );
     expect(ToolCallResultSchema.parse(rejected.body.result).isError).toBe(true);
 
-    const ready = await callMcpTool(
+    const stillRejected = await callMcp(
+      "tools/call",
+      {
+        name: "update_work_item",
+        arguments: {
+          workItemId: created.id,
+          acceptanceCriteria: ["It works"],
+          status: "ready",
+        },
+      },
+      { token: pm.token }
+    );
+    expect(ToolCallResultSchema.parse(stillRejected.body.result).isError).toBe(true);
+
+    const submitted = await callMcpTool(
       "update_work_item",
       {
         workItemId: created.id,
         acceptanceCriteria: ["It works"],
-        status: "ready",
+        status: "awaiting_spec_approval",
       },
       McpUpdateWorkItemOutputSchema,
       pm.token
     );
-    expect(ready.workItem.status).toBe("ready");
+    expect(submitted.workItem.status).toBe("awaiting_spec_approval");
   });
 
   it("uploads public visual media, rejects bad MIME and byte-identical pairs, and isolates /media/ from /api/v1/artifacts/", async () => {

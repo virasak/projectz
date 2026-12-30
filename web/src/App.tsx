@@ -571,7 +571,9 @@ export function App() {
   const pendingInboxCount = createMemo(() => {
     const currentInbox = inbox();
     return currentInbox
-      ? currentInbox.pendingGates.length + currentInbox.quarantinedItems.length
+      ? currentInbox.pendingGates.length +
+          currentInbox.quarantinedItems.length +
+          (currentInbox.awaitingSpecApprovalItems?.length ?? 0)
       : 0;
   });
 
@@ -663,6 +665,14 @@ export function App() {
   const canWriteTasks = () => {
     const currentActor = actor();
     return currentActor !== null && hasScope(currentActor, "tasks:write");
+  };
+  const canDecideSpecs = () => {
+    const currentActor = actor();
+    return (
+      currentActor !== null &&
+      currentActor.role === "human" &&
+      hasScope(currentActor, "tasks:write")
+    );
   };
   const canApproveGates = () => {
     const currentActor = actor();
@@ -861,6 +871,7 @@ export function App() {
                 canCreateProject={canCreateProject()}
                 canWriteTasks={canWriteTasks()}
                 canApproveGates={canApproveGates()}
+                canDecideSpecs={canDecideSpecs()}
                 onOpenNewProject={() => send({ type: "SET_NEW_PROJECT_DIALOG", open: true })}
                 onSeedDemo={() => send({ type: "SEED_DEMO" })}
                 onNavigateTab={(tab) => {

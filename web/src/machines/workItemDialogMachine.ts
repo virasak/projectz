@@ -41,7 +41,8 @@ export type WorkItemDialogEvent =
   | { type: "RESET_QUARANTINE" }
   | { type: "RESUME_EXTERNAL" }
   | { type: "DECLARE_BLOCKER"; reason: string }
-  | { type: "CHANGE_STATUS"; status: WorkItemStatus };
+  | { type: "CHANGE_STATUS"; status: WorkItemStatus }
+  | { type: "REQUEST_SPEC_CHANGES"; reason: string };
 
 export type WorkItemDialogEmittedEvent =
   | { type: "MUTATED"; message: string }
@@ -92,6 +93,7 @@ const workItemDialogSetup = setup({
       RESUME_EXTERNAL: types<void>(),
       DECLARE_BLOCKER: types<EventSchema<"DECLARE_BLOCKER">>(),
       CHANGE_STATUS: types<EventSchema<"CHANGE_STATUS">>(),
+      REQUEST_SPEC_CHANGES: types<EventSchema<"REQUEST_SPEC_CHANGES">>(),
     },
     emitted: {
       MUTATED: types<EmittedSchema<"MUTATED">>(),
@@ -141,6 +143,16 @@ const workItemDialogSetup = setup({
           fencingToken: input.fencingToken,
           reason: input.reason,
         }),
+    }),
+    requestSpecChanges: createAsyncLogic({
+      schemas: {
+        input: types<{ workItemId: string; reason: string }>(),
+        output: types<{ itemKey: string }>(),
+      },
+      run: async ({ input }): Promise<{ itemKey: string }> => {
+        const updated = await updateWorkItem(input.workItemId, { specChangeReason: input.reason });
+        return { itemKey: updated.itemKey };
+      },
     }),
     changeStatus: createAsyncLogic({
       schemas: {
@@ -357,6 +369,15 @@ export const workItemDialogMachine = workItemDialogSetup.createMachine({
             context: { error: null },
           };
         },
+        REQUEST_SPEC_CHANGES: ({ context }) => {
+          if (context.detail === null) {
+            return;
+          }
+          return {
+            target: "requestingSpecChanges",
+            context: { error: null },
+          };
+        },
       },
     },
     submittingGateDecision: {
@@ -478,6 +499,37 @@ export const workItemDialogMachine = workItemDialogSetup.createMachine({
           enq.emit({
             type: "NOTIFY_ERROR",
             title: "Declare blocker failed",
+            description,
+          });
+          return {
+            target: "ready",
+            context: { error: description },
+          };
+        },
+      },
+    },
+    requestingSpecChanges: {
+      invoke: {
+        src: "requestSpecChanges",
+        input: ({ context, event }) => {
+          assertEvent(event, "REQUEST_SPEC_CHANGES");
+          return {
+            workItemId: context.detail?.workItem.id ?? context.workItemId ?? "",
+            reason: event.reason,
+          };
+        },
+        onDone: ({ event }, enq) => {
+          enq.emit({
+            type: "MUTATED",
+            message: `Requested spec changes on ${event.output.itemKey}`,
+          });
+          return { target: "loading" };
+        },
+        onError: ({ event }, enq) => {
+          const description = getErrorMessage(event.error, "Failed to request spec changes");
+          enq.emit({
+            type: "NOTIFY_ERROR",
+            title: "Spec change request failed",
             description,
           });
           return {

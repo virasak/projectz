@@ -16,7 +16,7 @@
     <div class="diagram-card">
       <div class="diagram-header">
         <span class="diagram-title">Figure 1.1 · Edge Control Plane Architecture</span>
-        <span class="diagram-subtitle">Single-writer ProjectCoordinatorDO backed by 21 D1 tables (12 migrations), 10 DO tables, R2, Queues, and Workflows</span>
+        <span class="diagram-subtitle">Single-writer ProjectCoordinatorDO backed by 21 D1 tables (13 migrations), 10 DO tables, R2, Queues, and Workflows</span>
       </div>
       <div class="diagram-svg-wrap">
         <svg class="diagram-svg" viewBox="0 0 960 440" role="img" aria-label="Agent PM Control Plane system architecture diagram">
@@ -130,13 +130,13 @@
 
     <div class="diagram-card">
       <div class="diagram-header">
-        <span class="diagram-title">Figure 1.2 · Work Item Lifecycle Statechart (13 States)</span>
-        <span class="diagram-subtitle">Click or focus any of the 13 state nodes and press Enter to inspect transitions</span>
+        <span class="diagram-title">Figure 1.2 · Work Item Lifecycle Statechart (14 States)</span>
+        <span class="diagram-subtitle">Click or focus any of the 14 state nodes and press Enter to inspect transitions</span>
       </div>
 
       <div class="statechart-workbench">
         <div class="statechart-svg-panel">
-          <svg class="lifecycle-svg" viewBox="0 0 720 470" role="img" aria-label="Interactive 13-state work item lifecycle statechart">
+          <svg class="lifecycle-svg" viewBox="0 0 720 470" role="img" aria-label="Interactive 14-state work item lifecycle statechart">
             <title>Work Item Lifecycle Statechart</title>
             <defs>
               <marker id="sc-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
@@ -185,7 +185,14 @@
               <text x="230" y="45" font-size="12" font-weight="700" text-anchor="middle" fill="var(--status-muted-fg)">Specifying</text>
             </g>
 
-            <!-- 3. ready -->
+            <!-- 3. awaiting_spec_approval -->
+            <g class="sc-node" role="button" tabindex="0" data-state="awaiting_spec_approval" aria-pressed="false" aria-label="State: awaiting_spec_approval">
+              <rect class="sc-node-ring" x="167" y="66" width="146" height="40" rx="10" />
+              <rect class="sc-node-rect" x="170" y="69" width="140" height="34" rx="8" fill="var(--status-approval-bg)" stroke="var(--status-approval-fg)" stroke-width="1.6" />
+              <text x="240" y="90" font-size="11" font-weight="700" text-anchor="middle" fill="var(--status-approval-fg)">Spec Approval</text>
+            </g>
+
+            <!-- 4. ready -->
             <g class="sc-node" role="button" tabindex="0" data-state="ready" aria-pressed="false" aria-label="State: ready">
               <rect class="sc-node-ring" x="317" y="17" width="126" height="48" rx="10" />
               <rect class="sc-node-rect" x="320" y="20" width="120" height="42" rx="8" fill="var(--status-ready-bg)" stroke="var(--status-ready-fg)" stroke-width="1.8" />
@@ -262,7 +269,7 @@
               <text x="80" y="375" font-size="12" font-weight="700" text-anchor="middle" fill="var(--status-muted-fg)">Canceled (Final)</text>
             </g>
 
-            <text x="20" y="422" font-size="10.5" fill="var(--text-muted)">v0.1.0 adds specifying between backlog and ready (requires non-empty specMarkdown and acceptanceCriteria).</text>
+            <text x="20" y="422" font-size="10.5" fill="var(--text-muted)">Specifying requires a non-empty spec and acceptance criteria. Autonomous PMs stop at Awaiting Spec Approval; a human approves to Ready.</text>
             <text x="20" y="438" font-size="10.5" fill="var(--text-muted)">Orthogonal budgetHealth region tracks within_budget, warning (budgetWarning), and breached (budgetBreached).</text>
             <text x="20" y="454" font-size="10.5" fill="var(--text-muted)">MARK_MERGED and CANCEL are valid from any running state.</text>
           </svg>

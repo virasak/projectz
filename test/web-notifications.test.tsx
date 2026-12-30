@@ -65,6 +65,7 @@ function emptyStatusCounts(): Record<WorkItemStatus, number> {
   return {
     backlog: 0,
     specifying: 0,
+    awaiting_spec_approval: 0,
     ready: 0,
     leased: 0,
     in_progress: 0,
@@ -114,6 +115,7 @@ function makeProjectData(project: ProjectRecord): ProjectDataOutput {
     projectId: project.id,
     pendingGates: [],
     quarantinedItems: [],
+    awaitingSpecApprovalItems: [],
     verdictsByWorkItemId: {},
   };
   const telemetry: ProjectTelemetry = {

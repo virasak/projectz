@@ -1593,7 +1593,7 @@
                 <div class="cover-stat">
                   <span class="cover-stat-val">21</span>
                   <span class="cover-stat-label">D1 tables</span>
-                  <span class="cover-stat-sub">Across 12 migrations (<code>0001</code>-<code>0012</code>) plus 10 <code>ProjectCoordinatorDO</code> SQLite tables</span>
+                  <span class="cover-stat-sub">Across 13 migrations (<code>0001</code>-<code>0013</code>) plus 10 <code>ProjectCoordinatorDO</code> SQLite tables</span>
                 </div>
                 <div class="cover-stat">
                   <span class="cover-stat-val">10</span>
@@ -1824,7 +1824,7 @@
                   <g>
                     <rect x="646" y="158" width="218" height="102" rx="10" fill="var(--bg-slide)" stroke="var(--border-strong)" stroke-width="1.3" />
                     <text x="662" y="182" font-size="13.5" font-weight="700" fill="var(--text-primary)">Cloudflare D1 (DB)</text>
-                    <text x="662" y="201" font-size="11" fill="var(--text-secondary)">21 tables across 12 migrations</text>
+                    <text x="662" y="201" font-size="11" fill="var(--text-secondary)">21 tables across 13 migrations</text>
                     <text x="662" y="220" font-size="10" font-family="var(--font-mono)" fill="var(--text-muted)">work_items · review_verdicts</text>
                     <text x="662" y="236" font-size="10" font-family="var(--font-mono)" fill="var(--text-muted)">project_vcs_integrations · actors</text>
                     <text x="662" y="250" font-size="10" fill="var(--text-muted)">Mirrored by DO on every commit</text>
@@ -1876,7 +1876,7 @@
 
               <div class="arch-footer">
                 <div class="arch-note">
-                  <strong>Coordinated writes.</strong> <code>ProjectCoordinatorDO</code> maintains 10 SQLite tables including <code>worker_clients</code>, <code>worker_dispatch_state</code>, <code>review_leases</code>, <code>worker_logs</code>, <code>agent_usage_events</code>, <code>d1_sync_outbox</code>, and <code>approval_gates</code>, running XState v6 transitions before mirroring to 21 D1 tables across 12 migrations (<code>0001</code>-<code>0012</code>, including token/model/effort tracking).
+                  <strong>Coordinated writes.</strong> <code>ProjectCoordinatorDO</code> maintains 10 SQLite tables including <code>worker_clients</code>, <code>worker_dispatch_state</code>, <code>review_leases</code>, <code>worker_logs</code>, <code>agent_usage_events</code>, <code>d1_sync_outbox</code>, and <code>approval_gates</code>, running XState v6 transitions before mirroring to 21 D1 tables across 13 migrations (<code>0001</code>-<code>0013</code>, including token/model/effort tracking and <code>spec_feedback</code>).
                 </div>
                 <div class="arch-note">
                   <strong>Artifacts and media.</strong> Verification packets and checkpoint logs upload to R2 under <code>artifacts/&lt;workItemId&gt;/</code>, while screenshots serve publicly from <code>/media/*</code>.
@@ -2050,7 +2050,7 @@ External PR/MR comment or CI output...
                 </p>
                 <ul class="feature-list">
                   <li>
-                    <strong>7-column Kanban, List &amp; Status filter.</strong> Renders 7 columns (including <code>Specifying</code>) in one full-width desktop row with mobile scroll-snap and Column Jump Strip, plus a 9-column sortable table (<code>?view=list</code>) filtering all 13 states. Below 640px, cards and rows compact to key, priority, status, and a two-line title.
+                    <strong>7-column Kanban, List &amp; Status filter.</strong> Renders 7 columns (including <code>Specifying</code>) in one full-width desktop row with mobile scroll-snap and Column Jump Strip, plus a 9-column sortable table (<code>?view=list</code>) filtering all 14 states. Below 640px, cards and rows compact to key, priority, status, and a two-line title.
                   </li>
                   <li>
                     <strong>Capability-driven drag-and-drop.</strong> Unleased, non-terminal cards drop onto valid statuses from <code>getWorkItemCapabilities</code>, enforcing non-empty <code>specMarkdown</code> and <code>acceptanceCriteria</code> on <code>specifying -&gt; ready</code>.
@@ -2735,7 +2735,7 @@ npm run check</pre>
         </section>
 
         <!-- SLIDE 16: GLOSSARY OF TERMS -->
-        <section class="slide" data-slide="16" data-tag="Glossary" data-title="Glossary for users and coding agents" data-desc="Shared definitions for 13 states, 26 MCP tools, getWorkItemCapabilities, fencing tokens, review_leases, /admin role tokens, /device enrollment, and error codes." aria-label="Slide 16 of 16">
+        <section class="slide" data-slide="16" data-tag="Glossary" data-title="Glossary for users and coding agents" data-desc="Shared definitions for 14 states, 26 MCP tools, getWorkItemCapabilities, fencing tokens, review_leases, /admin role tokens, /device enrollment, and error codes." aria-label="Slide 16 of 16">
           <header class="slide-head">
             <div class="slide-head-left">
               <div class="eyebrow-row">
@@ -2752,7 +2752,7 @@ npm run check</pre>
                 <h3>Work items, states, and DAG</h3>
                 <ul class="receipt-list">
                   <li>
-                    <strong>13 lifecycle states.</strong> Enforced by XState v6 across <code>backlog</code>, <code>specifying</code>, <code>blocked</code>, <code>ready</code>, <code>leased</code>, <code>in_progress</code>, <code>awaiting_external</code>, <code>in_review</code>, <code>changes_requested</code>, <code>awaiting_human_approval</code>, <code>done</code>, <code>quarantined</code>, and <code>canceled</code>.
+                    <strong>14 lifecycle states.</strong> Enforced by XState v6 across <code>backlog</code>, <code>specifying</code>, <code>awaiting_spec_approval</code>, <code>blocked</code>, <code>ready</code>, <code>leased</code>, <code>in_progress</code>, <code>awaiting_external</code>, <code>in_review</code>, <code>changes_requested</code>, <code>awaiting_human_approval</code>, <code>done</code>, <code>quarantined</code>, and <code>canceled</code>.
                   </li>
                   <li>
                     <strong>Board, List &amp; capabilities.</strong> 7-column Kanban and sortable <code>?view=list</code> modes driven by <code>getWorkItemCapabilities</code> with <code>specifying -&gt; ready</code> spec guards.
@@ -2788,7 +2788,7 @@ npm run check</pre>
                     <strong><code>/admin</code> tokens &amp; <code>/device</code> auth.</strong> Manages one-time Bearer tokens (<code>tokenPrefix</code>), rotations, revocations, RFC 8628 + Ed25519 worker setup, and <code>CF_Authorization</code> cookie auth.
                   </li>
                   <li>
-                    <strong>Full reference.</strong> See <code>docs/glossary.md</code> for all 13 states, 5 actor roles, token scopes, and 10 domain error codes.
+                    <strong>Full reference.</strong> See <code>docs/glossary.md</code> for all 14 states, 5 actor roles, token scopes, and 10 domain error codes.
                   </li>
                 </ul>
               </section>

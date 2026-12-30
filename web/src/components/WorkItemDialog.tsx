@@ -63,6 +63,7 @@ import {
 } from "./ticket/helpers";
 import { declaredBlockerReason } from "./ticket/declareBlocker";
 import { TicketDeclareBlockerSection } from "./ticket/TicketDeclareBlockerSection";
+import { TicketSpecApprovalSection } from "./ticket/TicketSpecApprovalSection";
 import { TicketMediaSection } from "./ticket/TicketMediaSection";
 import { TicketPendingGatesSection } from "./ticket/TicketPendingGatesSection";
 
@@ -200,6 +201,9 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
     return getWorkItemCapabilities(machineSnapshot, {
       nowMs: nowMs(),
       specComplete: isSpecComplete(currentItem),
+      unfinishedBlockersCount: currentDetail.blockers.filter((blocker) => blocker.status !== "done")
+        .length,
+      permissions: { canWriteTasks: canWriteTasks(), actorRole: props.currentActor?.role },
     });
   });
 
@@ -490,6 +494,27 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                         </section>
                       )}
                     </Show>
+
+                    <TicketSpecApprovalSection
+                      variant="dialog"
+                      workItemId={it().id}
+                      specFeedback={it().specFeedback}
+                      showApprove={
+                        (statusCapabilities()?.statusTargets.includes("ready") ?? false) &&
+                        isActionEnabled(statusCapabilities()?.actions ?? [], "UPDATE_STATUS") &&
+                        (statusCapabilities()?.actions.some(
+                          (action) => action.eventType === "REQUEST_SPEC_CHANGES"
+                        ) ??
+                          false)
+                      }
+                      showRequestChanges={isActionEnabled(
+                        statusCapabilities()?.actions ?? [],
+                        "REQUEST_SPEC_CHANGES"
+                      )}
+                      actionBusy={actionBusy()}
+                      onApprove={() => send({ type: "CHANGE_STATUS", status: "ready" })}
+                      onRequestChanges={(reason) => send({ type: "REQUEST_SPEC_CHANGES", reason })}
+                    />
 
                     <TicketDeclareBlockerSection
                       variant="dialog"
