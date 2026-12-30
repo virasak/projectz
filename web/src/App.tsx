@@ -60,6 +60,7 @@ import {
   Inbox,
   Info,
   LayoutGrid,
+  Radio,
   Rocket,
   Settings,
 } from "./components/ui/icons";
@@ -623,6 +624,12 @@ export function App() {
       shortLabel: "Inbox",
       icon: () => <Inbox class="size-4" />,
       badgeCount: pendingInboxCount,
+    },
+    {
+      value: "coordination",
+      label: "Coordination",
+      shortLabel: "Coord",
+      icon: () => <Radio class="size-4" />,
     },
     {
       value: "telemetry",

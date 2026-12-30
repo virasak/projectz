@@ -49,8 +49,8 @@ import {
   QuickWorkItemDialog,
   type QuickWorkItemPreset,
 } from "../web/src/components/QuickWorkItemDialog";
-import { VcsSyncHealthSection } from "../web/src/components/settings/VcsSyncHealthSection";
 import { StatechartInspector } from "../web/src/components/StatechartInspector";
+import { VcsSyncHealthSection } from "../web/src/components/settings/VcsSyncHealthSection";
 import {
   type RevealedActorToken,
   TokenRevealDialog,
@@ -5507,6 +5507,7 @@ describe("App collapsible project sidebar", () => {
       "Board",
       "Dependency DAG",
       "Approval Inbox3",
+      "Coordination",
       "Telemetry",
       "Settings",
     ]);
@@ -6652,11 +6653,12 @@ describe("App mobile PWA UX", () => {
     expect(bottomNav).not.toBeNull();
 
     const navButtons = Array.from(bottomNav?.querySelectorAll("button") ?? []);
-    expect(navButtons).toHaveLength(5);
+    expect(navButtons).toHaveLength(6);
     expect(navButtons.map((btn) => btn.lastElementChild?.textContent?.trim())).toEqual([
       "Board",
       "DAG",
       "Inbox",
+      "Coord",
       "Stats",
       "Settings",
     ]);
@@ -6664,10 +6666,10 @@ describe("App mobile PWA UX", () => {
     expect(navButtons[2]?.textContent).toContain("3");
     expect(navButtons[2]?.getAttribute("aria-label")).toBe("Approval Inbox (3 pending)");
 
-    navButtons[3]?.click();
+    navButtons[4]?.click();
     flush();
     await vi.waitFor(() => {
-      expect(navButtons[3]?.getAttribute("aria-current")).toBe("page");
+      expect(navButtons[4]?.getAttribute("aria-current")).toBe("page");
       expect(navButtons[0]?.getAttribute("aria-current")).toBeNull();
       expect(window.location.search).toContain("tab=telemetry");
     });
@@ -11211,10 +11213,7 @@ describe("VCS sync health", () => {
           return options.deliveries;
         }
         if (options?.deliveryError) {
-          return jsonResponse(
-            { error: { code: "INTERNAL", message: options.deliveryError } },
-            500
-          );
+          return jsonResponse({ error: { code: "INTERNAL", message: options.deliveryError } }, 500);
         }
         return jsonResponse({ deliveries: options?.deliveries ?? [] });
       }
