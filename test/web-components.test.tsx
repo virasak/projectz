@@ -26,6 +26,7 @@ import {
   type WorkerLogEntry,
   type WorkerLogsResponse,
   type WorkItemDetail,
+  WorkItemDetailSchema,
   type WorkItemRecord,
   type WorkItemStatus,
 } from "../web/src/api";
@@ -46,6 +47,7 @@ import {
   writeStoredSidebarOpen,
 } from "../web/src/components/ProjectSidebar";
 import { StatechartInspector } from "../web/src/components/StatechartInspector";
+import { StateTrajectory } from "../web/src/components/ticket/StateTrajectory";
 import { TicketSidebar } from "../web/src/components/ticket/TicketSidebar";
 import {
   TokenRevealDialog,
@@ -8458,5 +8460,410 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
     flush();
     expect(document.body.textContent).toContain("Must be a whole number between 1 and 100.");
     expect(dialogBtn.disabled).toBe(true);
+  });
+});
+
+describe("StateTrajectory", () => {
+  function makeTrajectoryEvent(
+    seq: number,
+    eventType: string,
+    createdAt: string,
+    payload: Record<string, unknown>,
+    workItemId = "wi-traj-1"
+  ): WorkItemDetail["events"][number] {
+    return {
+      projectId: "proj-1",
+      seq,
+      lane: null,
+      source: "do",
+      workItemId,
+      eventType,
+      eventLine: `${eventType} #${seq}`,
+      payload,
+      createdAt,
+    };
+  }
+
+  it("WorkItemDetailSchema keeps trajectoryEvents undefined when omitted and parses array when present", () => {
+    const item = makeWorkItem({ id: "wi-schema-traj", itemKey: "CORE-90" });
+    const baseDetail = makeWorkItemDetail(item);
+    const { events: _events, ...withoutEvents } = baseDetail;
+
+    const omittedParsed = WorkItemDetailSchema.parse({
+      ...withoutEvents,
+      events: baseDetail.events,
+    });
+    expect(omittedParsed.trajectoryEvents).toBeUndefined();
+
+    const sampleEvent = makeTrajectoryEvent(
+      1,
+      "work_item_created",
+      "2026-06-01T10:00:00.000Z",
+      { status: "ready" },
+      item.id
+    );
+    const presentParsed = WorkItemDetailSchema.parse({
+      ...baseDetail,
+      trajectoryEvents: [sampleEvent],
+    });
+    expect(presentParsed.trajectoryEvents).toEqual([sampleEvent]);
+  });
+
+  it("renders directional flow, rework loops, grouped events, contextual details, and partial history", () => {
+    const baseMs = Date.parse("2026-06-01T10:00:00.000Z");
+    const iso = (offsetMinutes: number) => new Date(baseMs + offsetMinutes * 60_000).toISOString();
+
+    const workItem = makeWorkItem({
+      id: "wi-traj-1",
+      itemKey: "CORE-63",
+      status: "in_review",
+      createdAt: iso(0),
+      updatedAt: iso(45),
+    });
+
+    const checkpoints: WorkItemDetail["checkpoints"] = [
+      {
+        id: "cp-1",
+        workItemId: workItem.id,
+        fencingToken: 1,
+        actorId: "builder-1",
+        summary: "Implemented trajectory component",
+        decisions: ["Use token classes only"],
+        filesTouched: ["web/src/components/ticket/StateTrajectory.tsx"],
+        gitBranch: "feat/projz-63",
+        gitHeadSha: "1234567890abcdef",
+        nextStep: "Submit for review",
+        turnsUsedDelta: 4,
+        costUsdDelta: 0.25,
+        artifactR2Key: null,
+        createdAt: iso(12),
+      },
+    ];
+
+    const reviewVerdicts: WorkItemDetail["reviewVerdicts"] = [
+      {
+        id: "rv-1",
+        workItemId: workItem.id,
+        actorId: "reviewer-1",
+        focus: "code",
+        isAdvisory: false,
+        verdict: "block",
+        reviewedSha: "1234567890abcdef",
+        baseSha: null,
+        frozenDefaultSha: null,
+        provider: "openai",
+        model: "gpt-5",
+        summary: "Missing mobile overflow guard",
+        errorMessage: null,
+        createdAt: iso(25),
+      },
+    ];
+
+    const approvalGates: WorkItemDetail["approvalGates"] = [
+      {
+        id: "gate-1",
+        workItemId: workItem.id,
+        gateType: "pr_merge",
+        reason: "Approve UI layout",
+        requestedBy: "builder-1",
+        status: "approved",
+        decidedBy: "human-1",
+        decisionNote: "Looks clean",
+        createdAt: iso(42),
+        decidedAt: iso(44),
+      },
+    ];
+
+    const events: WorkItemDetail["events"] = [
+      makeTrajectoryEvent(1, "work_item_created", iso(0), { status: "ready" }),
+      makeTrajectoryEvent(2, "lease_claimed", iso(5), { actorId: "builder-1", fencingToken: 1 }),
+      makeTrajectoryEvent(3, "work_item_transitioned", iso(10), {
+        fromStatus: "leased",
+        toStatus: "in_progress",
+        actorId: "builder-1",
+      }),
+      makeTrajectoryEvent(4, "checkpoint_saved", iso(12), {
+        status: "in_progress",
+        actorId: "builder-1",
+        checkpointId: "cp-1",
+        fencingToken: 1,
+      }),
+      makeTrajectoryEvent(5, "pr_event", iso(15), {
+        prNumber: 63,
+        action: "opened",
+        headSha: "1234567890abcdef",
+        authorLogin: "virasak",
+        detail: "Opened PR #63",
+      }),
+      makeTrajectoryEvent(6, "review_submitted", iso(20), {
+        status: "in_review",
+        actorId: "builder-1",
+      }),
+      makeTrajectoryEvent(7, "review_verdict_recorded", iso(25), {
+        status: "changes_requested",
+        actorId: "reviewer-1",
+        verdictId: "rv-1",
+        focus: "code",
+        isAdvisory: false,
+        verdict: "block",
+        reviewedSha: "1234567890abcdef",
+      }),
+      makeTrajectoryEvent(8, "work_item_transitioned", iso(30), {
+        fromStatus: "changes_requested",
+        toStatus: "in_progress",
+        reason: "address review feedback",
+        actorId: "builder-1",
+      }),
+      makeTrajectoryEvent(9, "review_submitted", iso(40), {
+        status: "in_review",
+        actorId: "builder-1",
+      }),
+      makeTrajectoryEvent(10, "approval_requested", iso(42), {
+        gateId: "gate-1",
+        gateType: "pr_merge",
+        actorId: "builder-1",
+      }),
+      makeTrajectoryEvent(11, "approval_decided", iso(44), {
+        status: "in_review",
+        gateId: "gate-1",
+        decision: "approved",
+        actorId: "human-1",
+      }),
+    ];
+
+    const host = mountSolid(() => (
+      <StateTrajectory
+        workItem={workItem}
+        events={events}
+        checkpoints={checkpoints}
+        reviewVerdicts={reviewVerdicts}
+        reviewFindings={[]}
+        approvalGates={approvalGates}
+        nowMs={baseMs + 50 * 60_000}
+      />
+    ));
+
+    expect(host.textContent).toContain("State Trajectory");
+    expect(host.textContent).toContain("9 steps");
+    expect(host.textContent).toContain("Total: 50m");
+    expect(host.textContent).toContain("3 re-entries");
+    expect(host.textContent).not.toContain("Partial history");
+
+    const list = host.querySelector('ol[aria-label="State trajectory"]');
+    expect(list).not.toBeNull();
+    if (!list) {
+      throw new Error("Expected state trajectory list");
+    }
+    const steps = Array.from(list.querySelectorAll(":scope > li"));
+    expect(steps).toHaveLength(9);
+
+    // Start and Current markers + aria-current
+    expect(steps[0]?.textContent).toContain("Start");
+    expect(steps[0]?.getAttribute("aria-current")).toBeNull();
+    expect(steps[8]?.textContent).toContain("Current");
+    expect(steps[8]?.getAttribute("aria-current")).toBe("step");
+
+    // Connectors exist between steps and are aria-hidden="true"
+    const connectors = list.querySelectorAll(':scope > li > div[aria-hidden="true"]');
+    expect(connectors).toHaveLength(8);
+
+    // Grouped consecutive same-state events show count badge + contextual details
+    const firstInProgress = steps[2];
+    expect(firstInProgress?.getAttribute("data-trajectory-status")).toBe("in_progress");
+    expect(firstInProgress?.textContent).toContain("3 events");
+    expect(firstInProgress?.textContent).toContain("Implemented trajectory component");
+    expect(firstInProgress?.textContent).toContain("PR #63");
+
+    // Rework loop preserves Visit 2 markers
+    const secondInProgress = steps[5];
+    expect(secondInProgress?.getAttribute("data-trajectory-status")).toBe("in_progress");
+    expect(secondInProgress?.textContent).toContain("Visit 2");
+    expect(secondInProgress?.textContent).toContain("address review feedback");
+
+    const approvalStep = steps[7];
+    expect(approvalStep?.getAttribute("data-trajectory-status")).toBe("awaiting_human_approval");
+    expect(approvalStep?.textContent).toContain("pr_merge gate (requested)");
+
+    const thirdReview = steps[8];
+    expect(thirdReview?.getAttribute("data-trajectory-status")).toBe("in_review");
+    expect(thirdReview?.textContent).toContain("Visit 3");
+    expect(thirdReview?.textContent).toContain("Current");
+    expect(thirdReview?.getAttribute("aria-current")).toBe("step");
+    expect(thirdReview?.textContent).toContain("pr_merge gate (decided)");
+    expect(thirdReview?.textContent).toContain("Looks clean");
+
+    const changesRequestedStep = steps[4];
+    expect(changesRequestedStep?.getAttribute("data-trajectory-status")).toBe("changes_requested");
+    expect(changesRequestedStep?.textContent).toContain("Verdict: BLOCK (code)");
+    expect(changesRequestedStep?.textContent).toContain("Missing mobile overflow guard");
+
+    // Empty / missing creation event shows Partial history badge
+    cleanupAll();
+    const partialHost = mountSolid(() => (
+      <StateTrajectory
+        workItem={makeWorkItem({
+          id: "wi-traj-empty",
+          status: "ready",
+          createdAt: iso(0),
+          updatedAt: iso(10),
+        })}
+        events={[]}
+        checkpoints={[]}
+        reviewVerdicts={[]}
+        reviewFindings={[]}
+        approvalGates={[]}
+        nowMs={baseMs + 10 * 60_000}
+      />
+    ));
+    expect(partialHost.textContent).toContain("Partial history");
+    expect(partialHost.textContent).toContain("1 step");
+    expect(partialHost.querySelector('li[aria-current="step"]')).not.toBeNull();
+  });
+
+  it("TicketDetailView renders State Trajectory above Checkpoint Timeline and prefers trajectoryEvents with fallback to events", async () => {
+    const baseMs = Date.parse("2026-06-01T10:00:00.000Z");
+    const iso = (offsetMinutes: number) => new Date(baseMs + offsetMinutes * 60_000).toISOString();
+    const item = makeWorkItem({
+      id: "wi-detail-traj",
+      itemKey: "CORE-630",
+      title: "Trajectory view integration",
+      status: "in_progress",
+      createdAt: iso(0),
+      updatedAt: iso(20),
+    });
+
+    const detailWithTrajectory: WorkItemDetail = {
+      ...withServerAllowedActions(makeWorkItemDetail(item)),
+      events: [
+        makeTrajectoryEvent(
+          1,
+          "work_item_created",
+          iso(0),
+          { status: "ready" },
+          item.id
+        ),
+      ],
+      trajectoryEvents: [
+        makeTrajectoryEvent(
+          1,
+          "work_item_created",
+          iso(0),
+          { status: "ready" },
+          item.id
+        ),
+        makeTrajectoryEvent(
+          2,
+          "lease_claimed",
+          iso(5),
+          { actorId: "traj-builder", fencingToken: 2 },
+          item.id
+        ),
+        makeTrajectoryEvent(
+          3,
+          "work_item_transitioned",
+          iso(10),
+          { fromStatus: "leased", toStatus: "in_progress", actorId: "traj-builder" },
+          item.id
+        ),
+      ],
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(() =>
+        Promise.resolve(
+          new Response(JSON.stringify(detailWithTrajectory), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        )
+      )
+    );
+
+    const host = mountSolid(() => (
+      <TicketDetailView
+        idOrKey={item.itemKey}
+        canWriteTasks={true}
+        canApproveGates={true}
+        refreshNonce={0}
+        backLabel="Back to board"
+        backHref="/"
+        onNavigateWorkspace={vi.fn()}
+        onNavigateTicket={vi.fn()}
+        onTicketLoaded={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain(item.title);
+    });
+
+    const headings = Array.from(host.querySelectorAll("h2")).map((h) => h.textContent?.trim());
+    const trajIdx = headings.indexOf("State Trajectory");
+    const cpIdx = headings.findIndex((t) => t?.startsWith("Checkpoint Timeline"));
+    expect(trajIdx).toBeGreaterThanOrEqual(0);
+    expect(cpIdx).toBe(trajIdx + 1);
+
+    // Uses trajectoryEvents (3 steps including traj-builder), not single-event fallback
+    const trajList = host.querySelector('ol[aria-label="State trajectory"]');
+    expect(trajList?.querySelectorAll(":scope > li")).toHaveLength(3);
+    expect(trajList?.textContent).toContain("traj-builder");
+
+    // Fallback to detail.events when trajectoryEvents is omitted
+    cleanupAll();
+    const fallbackDetail = {
+      ...withServerAllowedActions(makeWorkItemDetail(item)),
+      events: [
+        makeTrajectoryEvent(
+          1,
+          "work_item_created",
+          iso(0),
+          { status: "ready" },
+          item.id
+        ),
+        makeTrajectoryEvent(
+          2,
+          "lease_claimed",
+          iso(5),
+          { actorId: "fallback-builder", fencingToken: 1 },
+          item.id
+        ),
+      ],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(() =>
+        Promise.resolve(
+          new Response(JSON.stringify(fallbackDetail), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        )
+      )
+    );
+
+    const fallbackHost = mountSolid(() => (
+      <TicketDetailView
+        idOrKey={item.itemKey}
+        canWriteTasks={true}
+        canApproveGates={true}
+        refreshNonce={0}
+        backLabel="Back to board"
+        backHref="/"
+        onNavigateWorkspace={vi.fn()}
+        onNavigateTicket={vi.fn()}
+        onTicketLoaded={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(fallbackHost.textContent).toContain(item.title);
+    });
+
+    const fallbackList = fallbackHost.querySelector('ol[aria-label="State trajectory"]');
+    expect(fallbackList?.textContent).toContain("fallback-builder");
+    expect(fallbackList?.textContent).not.toContain("traj-builder");
   });
 });

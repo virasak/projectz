@@ -2,6 +2,7 @@ import { z } from "zod";
 import { sha256Hex, generateApiToken } from "../auth/crypto";
 import { computeDagMetrics, type DagEdge, type DagMetrics } from "../domain/dag";
 import { formatBoardEventLine } from "../domain/event-lines";
+import { TRAJECTORY_EVENT_TYPES } from "../domain/trajectory";
 import { fenceUntrustedGitHubText, truncateToTokenBudget } from "../domain/fencing";
 import {
   ActiveVcsProviderIdSchema,
@@ -2167,12 +2168,15 @@ export interface WorkItemDetail {
   /** Machine-derived actions for the current state (actor-independent; UI applies permissions). */
   allowedActions: WorkItemAction[];
   events: ProjectEventRecord[];
+  trajectoryEvents: ProjectEventRecord[];
   roleMessages: RoleMessageRecord[];
   artifactUris: Array<{
     r2Key: string;
     uri: string;
   }>;
 }
+
+const TRAJECTORY_PLACEHOLDERS = TRAJECTORY_EVENT_TYPES.map(() => "?").join(", ");
 
 export async function getWorkItemDetail(
   db: D1Database,
@@ -2198,6 +2202,7 @@ export async function getWorkItemDetail(
     mediaRes,
     gatesRes,
     eventsRes,
+    trajectoryEventsRes,
     roleMessagesRes,
     verificationListing,
   ] = await Promise.all([
@@ -2284,6 +2289,16 @@ export async function getWorkItemDetail(
       .all(),
     db
       .prepare(
+        `SELECT * FROM project_events
+         WHERE project_id = ? AND work_item_id = ?
+           AND event_type IN (${TRAJECTORY_PLACEHOLDERS})
+         ORDER BY seq ASC
+         LIMIT 200`
+      )
+      .bind(workItem.projectId, workItem.id, ...TRAJECTORY_EVENT_TYPES)
+      .all(),
+    db
+      .prepare(
         "SELECT * FROM role_messages WHERE project_id = ? AND work_item_id = ? ORDER BY created_at DESC LIMIT 50"
       )
       .bind(workItem.projectId, workItem.id)
@@ -2308,6 +2323,7 @@ export async function getWorkItemDetail(
   const media = mediaRes.results.map((raw) => mapWorkItemMediaRow(raw, mediaUrlEnv));
   const approvalGates = gatesRes.results.map((raw) => mapApprovalGateRow(raw));
   const events = eventsRes.results.map((raw) => mapProjectEventRow(raw));
+  const trajectoryEvents = trajectoryEventsRes.results.map((raw) => mapProjectEventRow(raw));
   const roleMessages = roleMessagesRes.results.map((raw) => mapRoleMessageRow(raw));
 
   const snapshot = createSnapshotFromWorkItem({
@@ -2376,6 +2392,7 @@ export async function getWorkItemDetail(
     approvalGates,
     allowedActions,
     events,
+    trajectoryEvents,
     roleMessages,
     artifactUris,
   };

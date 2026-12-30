@@ -3266,4 +3266,189 @@ describe("ProjectCoordinatorDO", () => {
       warnSpy.mockRestore();
     }
   });
+
+  it("emits work_item_transitioned for updateWorkItem, unlocked dependents, and removeDependency", async () => {
+    const project = await seedProject({ key: "TRAJ" });
+    const human = await seedActor({
+      id: "human-traj",
+      displayName: "Human Traj",
+      role: "human",
+      scopes: ["*"],
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+
+    const blocker = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Blocker item",
+      specMarkdown: "spec",
+      acceptanceCriteria: ["done"],
+      createdBy: human.actor.id,
+      status: "ready",
+    });
+    const childA = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Unlocked via merge",
+      specMarkdown: "spec",
+      acceptanceCriteria: ["done"],
+      createdBy: human.actor.id,
+      status: "ready",
+    });
+    const childB = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Unlocked via removeDependency",
+      specMarkdown: "spec",
+      acceptanceCriteria: ["done"],
+      createdBy: human.actor.id,
+      status: "ready",
+    });
+
+    await stub.addDependency(blocker.id, childA.id);
+    await stub.addDependency(blocker.id, childB.id);
+
+    // Metadata-only update must NOT emit work_item_transitioned.
+    await stub.updateWorkItem({
+      workItemId: blocker.id,
+      actorId: human.actor.id,
+      actorRole: "human",
+      priority: 1,
+    });
+    const metaEvents = await env.DB.prepare(
+      `SELECT event_type, payload_json FROM project_events
+       WHERE project_id = ? AND work_item_id = ? AND event_type = 'work_item_transitioned'`
+    )
+      .bind(project.id, blocker.id)
+      .all<{ event_type: string; payload_json: string }>();
+    expect(metaEvents.results).toHaveLength(0);
+
+    // Removing dependency unlocks childB and emits work_item_transitioned.
+    const removed = await stub.removeDependency(blocker.id, childB.id);
+    expect(removed.unlocked).toBe(true);
+    const childBTransition = await env.DB.prepare(
+      `SELECT payload_json FROM project_events
+       WHERE project_id = ? AND work_item_id = ? AND event_type = 'work_item_transitioned'
+       ORDER BY seq DESC LIMIT 1`
+    )
+      .bind(project.id, childB.id)
+      .first<{ payload_json: string }>();
+    expect(childBTransition).not.toBeNull();
+    expect(JSON.parse(childBTransition?.payload_json ?? "{}")).toMatchObject({
+      kind: "work_item_transitioned",
+      fromStatus: "blocked",
+      toStatus: "ready",
+      reason: "dependency_removed",
+    });
+
+    // Status update emits work_item_transitioned on blocker.
+    await stub.updateWorkItem({
+      workItemId: blocker.id,
+      actorId: human.actor.id,
+      actorRole: "human",
+      status: "backlog",
+    });
+    const blockerStatusChange = await env.DB.prepare(
+      `SELECT payload_json FROM project_events
+       WHERE project_id = ? AND work_item_id = ? AND event_type = 'work_item_transitioned'
+       ORDER BY seq DESC LIMIT 1`
+    )
+      .bind(project.id, blocker.id)
+      .first<{ payload_json: string }>();
+    expect(blockerStatusChange).not.toBeNull();
+    expect(JSON.parse(blockerStatusChange?.payload_json ?? "{}")).toMatchObject({
+      kind: "work_item_transitioned",
+      fromStatus: "ready",
+      toStatus: "backlog",
+      reason: "work_item_updated",
+    });
+
+    // Merging blocker unlocks childA and emits work_item_transitioned (blocked -> ready).
+    const merged = await stub.markMergedAndUnlock({
+      workItemId: blocker.id,
+      prNumber: 901,
+      mergedAt: new Date().toISOString(),
+    });
+    expect(merged.unlockedWorkItemIds).toEqual([childA.id]);
+    const childATransition = await env.DB.prepare(
+      `SELECT payload_json FROM project_events
+       WHERE project_id = ? AND work_item_id = ? AND event_type = 'work_item_transitioned'
+       ORDER BY seq DESC LIMIT 1`
+    )
+      .bind(project.id, childA.id)
+      .first<{ payload_json: string }>();
+    expect(childATransition).not.toBeNull();
+    expect(JSON.parse(childATransition?.payload_json ?? "{}")).toMatchObject({
+      kind: "work_item_transitioned",
+      fromStatus: "blocked",
+      toStatus: "ready",
+      reason: "dependency_unlocked",
+    });
+  });
+
+  it("returns chronological lifecycle-only trajectoryEvents unaffected by >100 noisy events", async () => {
+    const project = await seedProject({ key: "NOISE" });
+    const human = await seedActor({
+      id: "human-noise",
+      displayName: "Human Noise",
+      role: "human",
+      scopes: ["*"],
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Busy item",
+      specMarkdown: "spec",
+      acceptanceCriteria: ["done"],
+      createdBy: human.actor.id,
+      status: "ready",
+    });
+
+    await stub.updateWorkItem({
+      workItemId: item.id,
+      actorId: human.actor.id,
+      actorRole: "human",
+      status: "backlog",
+    });
+
+    // Insert >100 noisy non-trajectory events so `events` (LIMIT 100 DESC) evicts work_item_created.
+    const statements = Array.from({ length: 120 }, (_, i) => {
+      const seq = 10_000 + i;
+      const eventType = i % 2 === 0 ? "worker_event" : "lease_renewed";
+      return env.DB.prepare(
+        `INSERT INTO project_events (
+          project_id, seq, lane, source, work_item_id, event_type, event_line, payload_json, created_at
+        ) VALUES (?, ?, NULL, 'worker', ?, ?, ?, '{}', ?)`
+      ).bind(
+        project.id,
+        seq,
+        item.id,
+        eventType,
+        `${eventType} ${i}`,
+        new Date(Date.now() + i * 1000).toISOString()
+      );
+    });
+    await env.DB.batch(statements);
+
+    const detail = await getWorkItemDetail(env.DB, item.id);
+    expect(detail.events).toHaveLength(100);
+    expect(detail.events.some((e) => e.eventType === "work_item_created")).toBe(false);
+
+    expect(detail.trajectoryEvents.map((e) => e.eventType)).toEqual([
+      "work_item_created",
+      "work_item_transitioned",
+      "work_item_updated",
+    ]);
+    for (let i = 1; i < detail.trajectoryEvents.length; i += 1) {
+      const curr = detail.trajectoryEvents[i];
+      const prev = detail.trajectoryEvents[i - 1];
+      expect(curr?.seq).toBeGreaterThan(prev?.seq ?? -1);
+    }
+  });
 });

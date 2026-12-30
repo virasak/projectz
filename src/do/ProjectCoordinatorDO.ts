@@ -600,6 +600,17 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     if (unlockedWorkItemIds.length === 0) {
       return;
     }
+    for (const unlockedWorkItemId of unlockedWorkItemIds) {
+      await this.emitProjectEvent({
+        kind: "work_item_transitioned",
+        projectId,
+        workItemId: unlockedWorkItemId,
+        fromStatus: "blocked",
+        toStatus: "ready",
+        reason: "dependency_unlocked",
+        timestamp: nowIso,
+      });
+    }
     await this.emitProjectEvent({
       kind: "items_unlocked",
       projectId,
@@ -1642,6 +1653,21 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       await this.rescheduleAlarm();
     }
 
+    if (txResult.fromStatus !== txResult.nextStatus) {
+      await this.emitProjectEvent(
+        {
+          kind: "work_item_transitioned",
+          projectId: txResult.projectId,
+          workItemId: input.workItemId,
+          fromStatus: txResult.fromStatus,
+          toStatus: txResult.nextStatus,
+          reason: "work_item_updated",
+          timestamp: nowIso,
+        },
+        { lane: txResult.nextLane, itemKey: txResult.itemKey }
+      );
+    }
+
     await this.emitProjectEvent(
       {
         kind: "work_item_updated",
@@ -2042,6 +2068,15 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     });
 
     if (txResult.unlocked) {
+      await this.emitProjectEvent({
+        kind: "work_item_transitioned",
+        projectId: txResult.projectId,
+        workItemId: blockedId,
+        fromStatus: txResult.fromStatus,
+        toStatus: txResult.status,
+        reason: "dependency_removed",
+        timestamp: nowIso,
+      });
       await this.emitProjectEvent({
         kind: "items_unlocked",
         projectId: txResult.projectId,
