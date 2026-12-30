@@ -399,6 +399,16 @@ describe("notifications domain", () => {
         { ...ctx, fromStatus: "in_progress" }
       )
     ).toMatchObject({ category: "attention", urgency: "high", requireInteraction: true });
+    expect(
+      classifyBoardEventForNotification(
+        { ...updateEvent, status: "awaiting_spec_approval" },
+        { ...ctx, fromStatus: "specifying" }
+      )
+    ).toMatchObject({
+      category: "attention",
+      title: "PROJ-42 Awaiting Spec Approval",
+      body: "Spec and acceptance criteria are waiting for human approval.",
+    });
 
     expect(
       classifyBoardEventForNotification(

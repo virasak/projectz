@@ -81,6 +81,7 @@ function getSvgStatusPalette(status: WorkItemStatus): {
         badgeText: "var(--accent-contrast)",
       };
     case "awaiting_human_approval":
+    case "awaiting_spec_approval":
     case "changes_requested":
       return {
         fill: "var(--status-approval-bg)",

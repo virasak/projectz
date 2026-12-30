@@ -437,6 +437,7 @@ export interface UpdateWorkItemInput {
   status?: WorkItemStatus;
   expectedStatus?: WorkItemStatus;
   leaseTtlSeconds?: number;
+  specChangeReason?: string;
 }
 
 export interface PauseForExternalInput {

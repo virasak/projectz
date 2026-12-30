@@ -153,6 +153,7 @@ function makeCountsByStatus(
   return {
     backlog: 0,
     specifying: 0,
+    awaiting_spec_approval: 0,
     ready: 0,
     leased: 0,
     in_progress: 0,
@@ -197,6 +198,7 @@ function makeWorkItem(overrides?: Partial<WorkItemRecord>): WorkItemRecord {
     title: "Implement statechart verification",
     specMarkdown: "Add tests",
     acceptanceCriteria: ["Typecheck passes"],
+    specFeedback: null,
     status: "ready",
     priority: 1,
     targetRepoId: "repo-1",
@@ -4260,6 +4262,7 @@ describe("View state management", () => {
           costUsdUsed: 4.0,
         }),
       ],
+      awaitingSpecApprovalItems: [],
       verdictsByWorkItemId: {},
     };
 
@@ -4358,6 +4361,7 @@ describe("View state management", () => {
           costUsdUsed: 4.0,
         }),
       ],
+      awaitingSpecApprovalItems: [],
       verdictsByWorkItemId: {},
     };
 
@@ -4482,6 +4486,7 @@ describe("View state management", () => {
         },
       ],
       quarantinedItems: [],
+      awaitingSpecApprovalItems: [],
       verdictsByWorkItemId: {},
     };
 
@@ -4666,6 +4671,7 @@ describe("View state management", () => {
         },
       ],
       quarantinedItems: [],
+      awaitingSpecApprovalItems: [],
       verdictsByWorkItemId: {},
     };
 
@@ -5325,6 +5331,7 @@ function stubWorkspaceApi(options?: {
       id: `wi-q-${index + 1}`,
       itemKey: `CORE-Q${index + 1}`,
     })),
+    awaitingSpecApprovalItems: [],
     verdictsByWorkItemId: {},
   };
 
@@ -7502,6 +7509,7 @@ describe("Verdict visibility in InboxView and BoardView", () => {
           status: "quarantined",
         }),
       ],
+      awaitingSpecApprovalItems: [],
       verdictsByWorkItemId: {
         "wi-1": [
           makeVerdictSummary({
@@ -7718,6 +7726,7 @@ describe("Verdict visibility in InboxView and BoardView", () => {
         },
       ],
       quarantinedItems: [],
+      awaitingSpecApprovalItems: [],
       verdictsByWorkItemId: {},
     };
 
@@ -8360,6 +8369,7 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
         },
       ],
       quarantinedItems: [quarantinedItem],
+      awaitingSpecApprovalItems: [],
       verdictsByWorkItemId: {},
     };
 
@@ -9388,6 +9398,7 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
       trustBoundaryGlobs: [],
       pendingGates: [],
       quarantinedItems: [quarantinedItem],
+      awaitingSpecApprovalItems: [],
       verdictsByWorkItemId: {},
     };
     const inboxHost = mountSolid(() => (

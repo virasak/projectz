@@ -58,6 +58,7 @@ export type WorkItemStateMeta = {
 export const ALL_WORK_ITEM_STATUSES: readonly WorkItemStatus[] = [
   "backlog",
   "specifying",
+  "awaiting_spec_approval",
   "ready",
   "leased",
   "in_progress",
@@ -81,6 +82,12 @@ export const WORK_ITEM_STATUS_META: Record<WorkItemStatus, WorkItemStateMeta> = 
     label: "Specifying",
     description: "Spec and acceptance criteria are being written before the item becomes claimable.",
     tone: "neutral",
+  },
+  awaiting_spec_approval: {
+    label: "Awaiting Spec Approval",
+    description:
+      "Spec and acceptance criteria are waiting for a human to approve them before the item can be claimed.",
+    tone: "approval",
   },
   ready: {
     label: "Ready",
@@ -377,9 +384,15 @@ export type WorkItemMachineEvent =
       nowMs: number;
       reason?: string;
       specComplete?: boolean;
+      unfinishedBlockersCount?: number;
       actorRole?: ActorRole;
       actorId?: string;
       expiresMs?: number;
+    }
+  | {
+      type: "REQUEST_SPEC_CHANGES";
+      actorRole: ActorRole;
+      reason: string;
     }
   | {
       type: "WEBHOOK_TRANSITION";
@@ -921,6 +934,8 @@ interface UpdateRouteSpec {
   requireExpiredLease?: boolean;
   requireSpecComplete?: boolean;
   requireHumanOrSystem?: boolean;
+  requireHuman?: boolean;
+  requireNoUnfinishedBlockers?: boolean;
 }
 
 const PRIVILEGED_UPDATE_MESSAGES: Partial<Record<WorkItemStatus, string>> = {
@@ -998,10 +1013,16 @@ function buildUpdateRoutes(routes: UpdateRouteSpec[]) {
       if (route.requireHumanOrSystem && !isHumanOrSystemRole(event.actorRole)) {
         return;
       }
+      if (route.requireHuman && event.actorRole !== "human") {
+        return;
+      }
       if (route.requireExpiredLease && !isLeaseExpired(context, event.nowMs)) {
         return;
       }
       if (route.requireSpecComplete && event.specComplete !== true) {
+        return;
+      }
+      if (route.requireNoUnfinishedBlockers && (event.unfinishedBlockersCount ?? 0) > 0) {
         return;
       }
       if (route.supersedeGates) {
@@ -1066,6 +1087,7 @@ export const workItemMachine = createMachine({
       RECORD_REVIEW_FINDING: types<EventPayloadSchema<"RECORD_REVIEW_FINDING">>(),
       SUBMIT_REVIEW_VERDICT: types<EventPayloadSchema<"SUBMIT_REVIEW_VERDICT">>(),
       REQUEST_HUMAN_APPROVAL: types<EventPayloadSchema<"REQUEST_HUMAN_APPROVAL">>(),
+      REQUEST_SPEC_CHANGES: types<EventPayloadSchema<"REQUEST_SPEC_CHANGES">>(),
       DECIDE_APPROVAL_GATE: types<EventPayloadSchema<"DECIDE_APPROVAL_GATE">>(),
       DECLARE_BLOCKER: types<EventPayloadSchema<"DECLARE_BLOCKER">>(),
       LEASE_EXPIRED: types<EventPayloadSchema<"LEASE_EXPIRED">>(),
@@ -1315,7 +1337,14 @@ export const workItemMachine = createMachine({
                 ]),
                 UPDATE_STATUS: {
                   meta: {
-                    targetStatuses: ["ready", "backlog", "blocked", "canceled", "specifying"],
+                    targetStatuses: [
+                      "awaiting_spec_approval",
+                      "ready",
+                      "backlog",
+                      "blocked",
+                      "canceled",
+                      "specifying",
+                    ],
                   } satisfies WorkItemTransitionMeta,
                   to: ({ context, event }, enq) => {
                     if (event.toStatus === "specifying") {
@@ -1344,10 +1373,16 @@ export const workItemMachine = createMachine({
                     }
                     return buildUpdateRoutes([
                       {
+                        status: "awaiting_spec_approval",
+                        target: "awaiting_spec_approval",
+                        requireSpecComplete: true,
+                      },
+                      {
                         status: "ready",
                         target: "ready",
                         emitReady: true,
                         requireSpecComplete: true,
+                        requireHuman: true,
                       },
                       { status: "backlog", target: "backlog" },
                       { status: "blocked", target: "blocked" },
@@ -1388,6 +1423,44 @@ export const workItemMachine = createMachine({
                     },
                   },
                 },
+              },
+            },
+            awaiting_spec_approval: {
+              tags: ["needsHumanAttention"],
+              meta: WORK_ITEM_STATUS_META.awaiting_spec_approval,
+              on: {
+                REQUEST_SPEC_CHANGES: {
+                  meta: { targetStatuses: ["backlog"] },
+                  to: ({ event }) => {
+                    if (event.actorRole !== "human") {
+                      return;
+                    }
+                    const reason = event.reason.trim();
+                    if (reason.length === 0) {
+                      return;
+                    }
+                    return {
+                      target: "backlog",
+                      context: { lastTransitionReason: reason },
+                    };
+                  },
+                },
+                UPDATE_STATUS: buildUpdateRoutes([
+                  {
+                    status: "ready",
+                    target: "ready",
+                    emitReady: true,
+                    requireSpecComplete: true,
+                    requireHuman: true,
+                    requireNoUnfinishedBlockers: true,
+                  },
+                  {
+                    status: "canceled",
+                    target: "#workItem.canceled",
+                    requireHuman: true,
+                  },
+                  { status: "awaiting_spec_approval" },
+                ]),
               },
             },
             ready: {
@@ -2286,12 +2359,15 @@ export const workItemMachine = createMachine({
 
 export type WorkItemSnapshot = SnapshotFrom<typeof workItemMachine>;
 
-/** Projects the 12-value work item domain status from a machine snapshot. */
+/** Projects the work item domain status from a machine snapshot. */
 export function getWorkItemStatus(snapshot: WorkItemSnapshot): WorkItemStatus {
   if (snapshot.matches("done")) return "done";
   if (snapshot.matches("canceled")) return "canceled";
   if (snapshot.matches({ running: { lifecycle: "backlog" } })) return "backlog";
   if (snapshot.matches({ running: { lifecycle: "specifying" } })) return "specifying";
+  if (snapshot.matches({ running: { lifecycle: "awaiting_spec_approval" } })) {
+    return "awaiting_spec_approval";
+  }
   if (snapshot.matches({ running: { lifecycle: "ready" } })) return "ready";
   if (snapshot.matches({ running: { lifecycle: { active: "leased" } } })) return "leased";
   if (snapshot.matches({ running: { lifecycle: { active: "in_progress" } } })) {
@@ -2394,6 +2470,8 @@ export function statusToStateValue(
           budgetHealth,
         },
       };
+    case "awaiting_spec_approval":
+      return { running: { lifecycle: "awaiting_spec_approval", budgetHealth } };
     case "leased":
       return { running: { lifecycle: { active: "leased" }, budgetHealth } };
     case "in_progress":
@@ -2970,7 +3048,63 @@ export function explainTransitionRejection(
         message: `Cannot cancel work item when status is '${status}'`,
       };
 
+    case "REQUEST_SPEC_CHANGES": {
+      if (event.actorRole !== "human") {
+        return {
+          code: "INVALID_TRANSITION",
+          message: "Only a human actor can leave 'awaiting_spec_approval'.",
+        };
+      }
+      if (event.reason.trim().length === 0) {
+        return {
+          code: "BAD_REQUEST",
+          message: "Spec change feedback is required.",
+        };
+      }
+      if (status !== "awaiting_spec_approval") {
+        return {
+          code: "INVALID_TRANSITION",
+          message: `Cannot request spec changes when work item is '${status}'`,
+        };
+      }
+      return {
+        code: "INVALID_TRANSITION",
+        message: `Cannot request spec changes when work item is '${status}'`,
+      };
+    }
+
     case "UPDATE_STATUS": {
+      if (
+        status === "specifying" &&
+        event.toStatus === "ready" &&
+        event.actorRole !== "human"
+      ) {
+        return {
+          code: "INVALID_TRANSITION",
+          message:
+            "Only a human actor can move a work item from 'specifying' to 'ready'. Submit status 'awaiting_spec_approval' for human spec approval.",
+        };
+      }
+      if (
+        status === "awaiting_spec_approval" &&
+        event.toStatus !== "awaiting_spec_approval" &&
+        event.actorRole !== "human"
+      ) {
+        return {
+          code: "INVALID_TRANSITION",
+          message: "Only a human actor can leave 'awaiting_spec_approval'.",
+        };
+      }
+      if (
+        status === "awaiting_spec_approval" &&
+        event.toStatus === "ready" &&
+        (event.unfinishedBlockersCount ?? 0) > 0
+      ) {
+        return {
+          code: "INVALID_TRANSITION",
+          message: "Cannot approve a spec while unfinished blockers remain.",
+        };
+      }
       const privilegedMessage = !isHumanOrSystemRole(event.actorRole)
         ? getPrivilegedUpdateRejectionMessage(status, event.toStatus)
         : null;
@@ -3039,6 +3173,7 @@ const EVENT_LABELS: Record<WorkItemMachineEvent["type"], string> = {
   RECORD_REVIEW_FINDING: "Record Review Finding",
   SUBMIT_REVIEW_VERDICT: "Submit Review Verdict",
   REQUEST_HUMAN_APPROVAL: "Request Human Approval",
+  REQUEST_SPEC_CHANGES: "Request Spec Changes",
   DECIDE_APPROVAL_GATE: "Decide Approval Gate",
   DECLARE_BLOCKER: "Declare Blocker",
   LEASE_EXPIRED: "Expire Lease",
@@ -3053,6 +3188,7 @@ function targetKeyToStatus(key: string): WorkItemStatus | null {
   switch (key) {
     case "backlog":
     case "specifying":
+    case "awaiting_spec_approval":
     case "ready":
     case "leased":
     case "in_progress":
@@ -3232,6 +3368,12 @@ function buildSampleWorkItemEvent(
         fencingToken: ctx.activeFencingToken,
         nowMs,
       };
+    case "REQUEST_SPEC_CHANGES":
+      return {
+        type: "REQUEST_SPEC_CHANGES",
+        actorRole: "human",
+        reason: "Needs a clearer spec",
+      };
     case "DECIDE_APPROVAL_GATE":
       return {
         type: "DECIDE_APPROVAL_GATE",
@@ -3350,10 +3492,18 @@ export function getAllowedUpdateStatuses(
   snapshot: WorkItemSnapshot,
   nowMs: number = Date.now(),
   specComplete = false,
-  actorRole: ActorRole = "human"
+  actorRole: ActorRole = "human",
+  unfinishedBlockersCount = 0
 ): WorkItemStatus[] {
   return ALL_WORK_ITEM_STATUSES.filter((status) =>
-    snapshot.can({ type: "UPDATE_STATUS", toStatus: status, nowMs, specComplete, actorRole })
+    snapshot.can({
+      type: "UPDATE_STATUS",
+      toStatus: status,
+      nowMs,
+      specComplete,
+      actorRole,
+      unfinishedBlockersCount,
+    })
   );
 }
 
@@ -3371,6 +3521,7 @@ export function isTerminalWorkItemStatus(status: WorkItemStatus): status is "don
 const HUMAN_ONLY_EVENTS: ReadonlySet<WorkItemMachineEvent["type"]> = new Set([
   "DECIDE_APPROVAL_GATE",
   "RESET_QUARANTINE",
+  "REQUEST_SPEC_CHANGES",
 ]);
 
 /** Events that require the `tasks:write` scope when initiated from the UI. */
@@ -3379,6 +3530,7 @@ const TASKS_WRITE_EVENTS: ReadonlySet<WorkItemMachineEvent["type"]> = new Set([
   "CANCEL",
   "DECLARE_BLOCKER",
   "RESUME_FROM_EXTERNAL",
+  "REQUEST_SPEC_CHANGES",
 ]);
 
 export interface WorkItemActionPermissions {
@@ -3447,7 +3599,8 @@ export function getWorkItemCapabilities(
           snapshot,
           nowMs,
           hints.specComplete ?? false,
-          permissions.actorRole ?? "human"
+          permissions.actorRole ?? "human",
+          hints.unfinishedBlockersCount ?? 0
         ).filter((status) => status !== getWorkItemStatus(snapshot));
 
   const status = getWorkItemStatus(snapshot);

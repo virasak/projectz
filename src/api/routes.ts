@@ -697,6 +697,7 @@ export function createApp(): Hono<AppBindings> {
       awaitingExternalItems: report.awaitingExternalItems.map(withPermalink),
       pendingGates: report.pendingGates.map(withPermalink),
       quarantinedItems: report.quarantinedItems.map(withPermalink),
+      awaitingSpecApprovalItems: report.awaitingSpecApprovalItems.map(withPermalink),
     });
   });
 
@@ -896,6 +897,7 @@ export function createApp(): Hono<AppBindings> {
       status: input.status,
       expectedStatus: input.expectedStatus,
       leaseTtlSeconds: input.leaseTtlSeconds,
+      specChangeReason: input.specChangeReason,
     });
     return c.json({
       workItem,

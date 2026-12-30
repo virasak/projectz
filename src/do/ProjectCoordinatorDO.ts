@@ -1302,6 +1302,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       activeFencingToken: 0,
       leaseExpiresAt: null,
       reviewLeases: [],
+      specFeedback: null,
       createdBy: input.createdBy,
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -1313,7 +1314,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     const nowIso = new Date(nowMs).toISOString();
 
     let specComplete = false;
-    if (input.status === "ready") {
+    if (input.status === "ready" || input.status === "awaiting_spec_approval") {
       const stored = await this.enqueueD1Sync(() =>
         this.env.DB.prepare(
           "SELECT spec_markdown, acceptance_criteria_json FROM work_items WHERE id = ? LIMIT 1"
@@ -1344,10 +1345,34 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           `Work item '${row.item_key}' is in status '${row.status}', expected '${input.expectedStatus}'`
         );
       }
-      if (row.status === "specifying" && input.status === "ready" && !specComplete) {
+      const editsContent =
+        input.title !== undefined ||
+        input.specMarkdown !== undefined ||
+        input.acceptanceCriteria !== undefined ||
+        input.priority !== undefined ||
+        input.lane !== undefined ||
+        input.labels !== undefined ||
+        input.isBrief !== undefined;
+      if (
+        row.status === "awaiting_spec_approval" &&
+        input.actorRole !== "human" &&
+        editsContent
+      ) {
+        throw new DomainError(
+          "FORBIDDEN",
+          "Only a human actor can edit a work item while it is awaiting spec approval."
+        );
+      }
+      if (
+        input.specChangeReason === undefined &&
+        ((row.status === "specifying" &&
+          (input.status === "ready" || input.status === "awaiting_spec_approval")) ||
+          (row.status === "awaiting_spec_approval" && input.status === "ready")) &&
+        !specComplete
+      ) {
         throw new DomainError(
           "BAD_REQUEST",
-          "Work item needs a non-empty spec and at least one acceptance criterion before moving from specifying to ready"
+          `Work item needs a non-empty spec and at least one acceptance criterion before moving from '${row.status}' to '${input.status}'`
         );
       }
       const nextPriority = input.priority ?? row.priority;
@@ -1360,23 +1385,70 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       let clearedReviewLeases = false;
       let supersedeReason: string | null = null;
       let unlockedWorkItemIds: string[] = [];
+      let transitionReason: string | null = null;
+      let specFeedback: string | null | undefined;
 
-      if (input.status !== undefined && input.status !== row.status) {
+      if (input.specChangeReason !== undefined) {
+        if (input.status !== undefined) {
+          throw new DomainError(
+            "BAD_REQUEST",
+            "specChangeReason cannot be combined with a status update"
+          );
+        }
+        const reason = input.specChangeReason.trim();
+        if (reason.length === 0) {
+          throw new DomainError("BAD_REQUEST", "Spec change feedback is required.");
+        }
+        const { actor } = this.hydrateActorFromRow(row);
+        const nextSnap = this.sendEventOrThrow(actor, {
+          type: "REQUEST_SPEC_CHANGES",
+          actorRole: input.actorRole,
+          reason,
+        });
+        nextStatus = getWorkItemStatus(nextSnap);
+        this.persistActorRowSync(input.workItemId, actor, nowIso, {
+          priority: nextPriority,
+          lane: nextLane,
+          isBrief: nextIsBrief,
+        });
+        specFeedback = reason;
+        transitionReason = reason;
+      } else if (input.status !== undefined && input.status !== row.status) {
         const { actor, emitted } = this.hydrateActorFromRow(row);
         const expiresMs =
           input.status === "specifying"
             ? nowMs + (input.leaseTtlSeconds ?? DEFAULT_SPECIFYING_LEASE_TTL_SECONDS) * 1000
             : undefined;
+        let unfinishedBlockersCount = 0;
+        if (row.status === "awaiting_spec_approval" && input.status === "ready") {
+          const unfinishedRow = this.ctx.storage.sql
+            .exec(
+              `SELECT COUNT(*) AS cnt
+               FROM dag_edges d
+               JOIN work_item_state w ON w.work_item_id = d.blocker_id
+               WHERE d.blocked_id = ? AND w.status != 'done'`,
+              input.workItemId
+            )
+            .one();
+          unfinishedBlockersCount = CountRowSchema.parse(unfinishedRow).cnt;
+        }
         const nextSnap = this.sendEventOrThrow(actor, {
           type: "UPDATE_STATUS",
           toStatus: input.status,
           nowMs,
           specComplete,
+          unfinishedBlockersCount,
           actorRole: input.actorRole,
           actorId: input.actorId,
           ...(expiresMs !== undefined ? { expiresMs } : {}),
         });
         nextStatus = getWorkItemStatus(nextSnap);
+        if (
+          nextStatus !== row.status &&
+          (nextStatus === "ready" || nextStatus === "awaiting_spec_approval")
+        ) {
+          specFeedback = null;
+        }
         if (row.status === "in_review" && nextStatus !== "in_review") {
           this.ctx.storage.sql.exec(
             "DELETE FROM review_leases WHERE work_item_id = ?",
@@ -1478,6 +1550,8 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         unlockedWorkItemIds,
         reviewLeases,
         doRow,
+        transitionReason,
+        specFeedback,
       };
     });
 
@@ -1511,6 +1585,10 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     if (input.labels !== undefined) {
       sets.push("labels_json = ?");
       params.push(JSON.stringify(input.labels));
+    }
+    if (txResult.specFeedback !== undefined) {
+      sets.push("spec_feedback = ?");
+      params.push(txResult.specFeedback);
     }
     if (txResult.specifyingLeaseUpdated) {
       sets.push("active_lease_actor_id = ?");
@@ -1611,6 +1689,9 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
                   ...(input.labels !== undefined
                     ? { labels_json: JSON.stringify(input.labels) }
                     : {}),
+                  ...(txResult.specFeedback !== undefined
+                    ? { spec_feedback: txResult.specFeedback }
+                    : {}),
                 }
           ),
           reviewLeases: txResult.reviewLeases,
@@ -1646,6 +1727,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
               ? new Date(txResult.doRow.lease_expires_at).toISOString()
               : null,
           reviewLeases: txResult.reviewLeases,
+          specFeedback: txResult.specFeedback ?? null,
           createdBy: "",
           createdAt: txResult.doRow.created_at,
           updatedAt: nowIso,
@@ -1663,7 +1745,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           workItemId: input.workItemId,
           fromStatus: txResult.fromStatus,
           toStatus: txResult.nextStatus,
-          reason: "work_item_updated",
+          reason: txResult.transitionReason ?? "work_item_updated",
           suppressNotification: true,
           timestamp: nowIso,
         },

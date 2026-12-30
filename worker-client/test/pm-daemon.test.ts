@@ -330,7 +330,8 @@ describe("buildPmAgentPrompt", () => {
     expect(prompt).toContain("Autonomous mode (no human wait)");
     expect(prompt).toContain("Do NOT wait for or ask the human to decide");
     expect(prompt).toContain("choose the best/recommended option");
-    expect(prompt).toContain('status "ready"');
+    expect(prompt).toContain('status "awaiting_spec_approval"');
+    expect(prompt).toContain("specFeedback");
     expect(prompt).toContain('status "blocked"');
     expect(prompt).toContain("## Blocked Reason");
   });

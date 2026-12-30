@@ -43,6 +43,7 @@ import {
 import { StateTrajectory } from "../components/ticket/StateTrajectory";
 import { declaredBlockerReason } from "../components/ticket/declareBlocker";
 import { TicketDeclareBlockerSection } from "../components/ticket/TicketDeclareBlockerSection";
+import { TicketSpecApprovalSection } from "../components/ticket/TicketSpecApprovalSection";
 import { TicketExternalWaitSection } from "../components/ticket/TicketExternalWaitSection";
 import { TicketHistoryAndGates } from "../components/ticket/TicketHistoryAndGates";
 import { TicketMediaSection } from "../components/ticket/TicketMediaSection";
@@ -272,10 +273,14 @@ export function TicketDetailView(props: TicketDetailViewProps) {
       trustBoundaryGlobs: currentDetail.project.trustBoundaryGlobs,
     });
 
+    const unfinishedBlockersCount = currentDetail.blockers.filter(
+      (blocker) => blocker.status !== "done"
+    ).length;
     const caps = getWorkItemCapabilities(machineSnap, {
       nowMs: nowMs(),
       specComplete: isSpecComplete(item),
-      permissions: { canWriteTasks: canWriteTasks() },
+      unfinishedBlockersCount,
+      permissions: { canWriteTasks: canWriteTasks(), actorRole: props.currentActor?.role },
     });
     const declareBlockerEnabled = isActionEnabled(
       getWorkItemCapabilities(machineSnap, {
@@ -321,6 +326,9 @@ export function TicketDetailView(props: TicketDetailViewProps) {
       actions: caps.actions,
       otherAllowedTargets,
       statusSelectDisabled,
+      showApproveSpec:
+        otherAllowedTargets.includes("ready") && hasAction(caps.actions, "REQUEST_SPEC_CHANGES"),
+      showRequestSpecChanges: isActionEnabled(caps.actions, "REQUEST_SPEC_CHANGES"),
     };
   });
 
@@ -676,6 +684,21 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                           />
                         )}
                       </Show>
+
+                      <TicketSpecApprovalSection
+                        variant="page"
+                        workItemId={item().id}
+                        specFeedback={item().specFeedback}
+                        showApprove={d().showApproveSpec}
+                        showRequestChanges={d().showRequestSpecChanges}
+                        actionBusy={actionBusy()}
+                        onApprove={() =>
+                          send({ type: "SAVE_METADATA", patch: { status: "ready" } })
+                        }
+                        onRequestChanges={(reason) =>
+                          send({ type: "SAVE_METADATA", patch: { specChangeReason: reason } })
+                        }
+                      />
 
                       <TicketDeclareBlockerSection
                         variant="page"

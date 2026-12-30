@@ -3416,14 +3416,14 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
       expect(renewed.activeLeaseActorId).toBe(pmActor.actor.id);
       expect(Date.parse(renewed.leaseExpiresAt ?? "")).toBeGreaterThan(initialExpiryMs);
 
-      // 4. Transitioning specifying -> ready clears activeLeaseActorId and leaseExpiresAt
+      // 4. A human moving specifying -> ready clears activeLeaseActorId and leaseExpiresAt
       const readyRes = await SELF.fetch(
         `https://example.com/api/v1/work-items/${itemToClear.id}`,
         {
           method: "PATCH",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${pmActor.token}`,
+            Authorization: `Bearer ${humanActor.token}`,
           },
           body: JSON.stringify({
             status: "ready",

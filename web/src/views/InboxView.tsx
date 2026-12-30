@@ -13,6 +13,7 @@ import {
   fetchWorkItemDetail,
   formatPrLabel,
   getTrustBoundaryMatches,
+  updateWorkItem,
   type ProjectInbox,
   type ProjectRepositoryRecord,
   resetQuarantine,
@@ -20,7 +21,9 @@ import {
   type WorkItemDetail,
   type WorkItemRecord,
 } from "../api";
+import { isSpecComplete } from "../../../src/domain/state-machine";
 import { QuarantineBudgetFields } from "../components/QuarantineBudgetFields";
+import { TicketSpecApprovalSection } from "../components/ticket/TicketSpecApprovalSection";
 import { formatCiStatusPill } from "../components/ticket/helpers";
 import {
   BANNER_TONE_CLASSES,
@@ -49,6 +52,7 @@ interface InboxViewProps {
   inbox: ProjectInbox;
   repositories?: readonly ProjectRepositoryRecord[];
   canApproveGates?: boolean;
+  canDecideSpecs?: boolean;
   refreshNonce: number;
   onSelectWorkItem: (id: string) => void;
   onMutated: (message: string) => Promise<void> | void;
@@ -83,6 +87,8 @@ interface InboxDraftState {
 
 export function InboxView(props: InboxViewProps) {
   const canApproveGates = () => props.canApproveGates !== false;
+  const canDecideSpecs = () => props.canDecideSpecs === true;
+  const specApprovalItems = () => props.inbox.awaitingSpecApprovalItems ?? [];
   const headingId = createUniqueId();
   const [inboxData, setInboxData] = createStore<InboxDataState>({
     detailsById: {},
@@ -103,6 +109,9 @@ export function InboxView(props: InboxViewProps) {
       ids.add(gate.workItemId);
     }
     for (const item of props.inbox.quarantinedItems) {
+      ids.add(item.id);
+    }
+    for (const item of props.inbox.awaitingSpecApprovalItems ?? []) {
       ids.add(item.id);
     }
     return Array.from(ids);
@@ -277,7 +286,59 @@ export function InboxView(props: InboxViewProps) {
     }
   };
 
-  const totalCount = () => props.inbox.pendingGates.length + props.inbox.quarantinedItems.length;
+  const requestSpecChanges = async (workItemId: string, itemKey: string, reason: string) => {
+    const note = reason.trim();
+    if (note.length === 0) {
+      setInboxData((draft) => {
+        draft.actionError = "Spec change feedback is required.";
+      });
+      return;
+    }
+    setInboxData((draft) => {
+      draft.busyId = workItemId;
+      draft.actionError = null;
+    });
+    try {
+      await updateWorkItem(workItemId, { specChangeReason: note });
+      await props.onMutated(`Requested spec changes on ${itemKey}`);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Failed to request spec changes";
+      setInboxData((draft) => {
+        draft.actionError = message;
+      });
+      toast.error("Failed to request spec changes", { description: message });
+    } finally {
+      setInboxData((draft) => {
+        draft.busyId = null;
+      });
+    }
+  };
+
+  const approveSpec = async (workItemId: string, itemKey: string) => {
+    setInboxData((draft) => {
+      draft.busyId = workItemId;
+      draft.actionError = null;
+    });
+    try {
+      await updateWorkItem(workItemId, { status: "ready" });
+      await props.onMutated(`Approved spec for ${itemKey}`);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Failed to approve spec";
+      setInboxData((draft) => {
+        draft.actionError = message;
+      });
+      toast.error("Failed to approve spec", { description: message });
+    } finally {
+      setInboxData((draft) => {
+        draft.busyId = null;
+      });
+    }
+  };
+
+  const totalCount = () =>
+    props.inbox.pendingGates.length +
+    props.inbox.quarantinedItems.length +
+    specApprovalItems().length;
 
   return (
     <section aria-labelledby={headingId} class="flex flex-col gap-4">
@@ -288,7 +349,8 @@ export function InboxView(props: InboxViewProps) {
           </h1>
           <p class="mt-0.5 mb-0 text-xs text-text-secondary">
             <span class="tabular-nums">{props.inbox.pendingGates.length}</span> pending approval
-            gate(s) · <span class="tabular-nums">{props.inbox.quarantinedItems.length}</span>{" "}
+            gate(s) · <span class="tabular-nums">{specApprovalItems().length}</span> spec
+            approval(s) · <span class="tabular-nums">{props.inbox.quarantinedItems.length}</span>{" "}
             quarantined item(s)
           </p>
         </div>
@@ -334,7 +396,8 @@ export function InboxView(props: InboxViewProps) {
           </div>
           <h2 class="m-0 text-base font-semibold text-text-primary">Inbox Clear</h2>
           <p class="m-0 text-sm text-text-secondary">
-            No work items are currently awaiting human approval or quarantined for budget breaches.
+            No work items are currently awaiting human approval, waiting on spec approval, or
+            quarantined for budget breaches.
           </p>
         </div>
       </Show>
@@ -759,6 +822,51 @@ export function InboxView(props: InboxViewProps) {
                     </div>
                   </div>
                 </Show>
+              </article>
+            );
+          }}
+        </For>
+
+        <For each={specApprovalItems()}>
+          {(item) => {
+            const detail = () => inboxData.detailsById[item.id];
+            const unfinishedBlockers = () =>
+              detail()?.blockers.filter((blocker) => blocker.status !== "done").length;
+            const showApprove = () =>
+              canDecideSpecs() &&
+              isSpecComplete(item) &&
+              unfinishedBlockers() === 0;
+            return (
+              <article
+                class="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface p-4"
+                data-kind="spec-approval"
+              >
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class={cx(PILL_NEUTRAL, "font-mono")}>{item.itemKey}</span>
+                  <StatusBadge status={item.status} />
+                  <h2 class="m-0 text-base font-semibold text-text-primary">{item.title}</h2>
+                </div>
+                <p class="m-0 whitespace-pre-wrap text-sm text-text-secondary">{item.specMarkdown}</p>
+                <ul class="m-0 flex list-disc flex-col gap-1 pl-5 text-sm text-text-primary">
+                  <For each={item.acceptanceCriteria}>{(criterion) => <li>{criterion}</li>}</For>
+                </ul>
+                <TicketSpecApprovalSection
+                  variant="inbox"
+                  workItemId={item.id}
+                  specFeedback={item.specFeedback ?? detail()?.workItem.specFeedback ?? null}
+                  showApprove={showApprove()}
+                  showRequestChanges={canDecideSpecs()}
+                  actionBusy={inboxData.busyId === item.id}
+                  onApprove={() => void approveSpec(item.id, item.itemKey)}
+                  onRequestChanges={(reason) =>
+                    void requestSpecChanges(item.id, item.itemKey, reason)
+                  }
+                />
+                <div>
+                  <Button type="button" size="sm" onClick={() => props.onSelectWorkItem(item.id)}>
+                    Open ticket
+                  </Button>
+                </div>
               </article>
             );
           }}

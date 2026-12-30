@@ -7,7 +7,7 @@
     : null;
 
   /**
-   * Complete 13-state metadata aligned with src/domain/state-machine.ts.
+   * Complete 14-state metadata aligned with src/domain/state-machine.ts.
    */
   var STATECHART_DATA = {
     backlog: {
@@ -62,13 +62,40 @@
         },
         {
           event: "UPDATE_STATUS",
-          targets: ["ready"],
-          guard: "requireSpecComplete (non-empty specMarkdown and acceptanceCriteria)",
+          targets: ["awaiting_spec_approval", "ready"],
+          guard: "requireSpecComplete; ready also requireHuman (actorRole === \"human\")",
         },
         {
           event: "UPDATE_STATUS / WEBHOOK_TRANSITION",
           targets: ["backlog", "blocked", "canceled"],
           guard: "isUpdateTarget / isWebhookTarget",
+        },
+        {
+          event: "MARK_MERGED / CANCEL",
+          targets: ["done", "canceled"],
+          guard: "Allowed from any running state",
+        },
+      ],
+    },
+    awaiting_spec_approval: {
+      key: "awaiting_spec_approval",
+      label: "Awaiting Spec Approval",
+      tone: "approval",
+      description:
+        "Spec and acceptance criteria are waiting for a human to approve them before the item can be claimed.",
+      xstatePath: "running.lifecycle.awaiting_spec_approval",
+      tags: ["needsHumanAttention"],
+      actors: ["human"],
+      transitions: [
+        {
+          event: "UPDATE_STATUS",
+          targets: ["ready", "canceled"],
+          guard: "requireHuman; ready also requireSpecComplete and requireNoUnfinishedBlockers",
+        },
+        {
+          event: "REQUEST_SPEC_CHANGES",
+          targets: ["backlog"],
+          guard: "requireHuman and a non-empty trimmed reason stored as specFeedback",
         },
         {
           event: "MARK_MERGED / CANCEL",

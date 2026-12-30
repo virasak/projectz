@@ -41,7 +41,7 @@ export const KANBAN_COLUMNS: readonly KanbanColumnDef[] = [
   {
     id: "approval",
     title: "Awaiting Approval",
-    statuses: ["awaiting_human_approval"],
+    statuses: ["awaiting_human_approval", "awaiting_spec_approval"],
   },
   {
     id: "terminal",

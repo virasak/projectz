@@ -410,6 +410,12 @@ export function CoordinationView(props: CoordinationViewProps) {
                 onSelectWorkItem={props.onSelectWorkItem}
               />
               <WorkItemBucket
+                title="Spec approvals"
+                items={data().report.awaitingSpecApprovalItems}
+                onSelectWorkItem={props.onSelectWorkItem}
+                rowNote="Approve or request changes from the Approval Inbox."
+              />
+              <WorkItemBucket
                 title="Quarantine"
                 items={data().report.quarantinedItems}
                 onSelectWorkItem={props.onSelectWorkItem}

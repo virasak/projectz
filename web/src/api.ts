@@ -510,6 +510,7 @@ export const ProjectInboxSchema = z.object({
   trustBoundaryGlobs: z.array(z.string()).optional(),
   pendingGates: z.array(PendingGateInboxItemSchema),
   quarantinedItems: z.array(WorkItemRecordSchema),
+  awaitingSpecApprovalItems: z.array(WorkItemRecordSchema).optional().default([]),
   verdictsByWorkItemId: z
     .record(z.string(), z.array(ReviewVerdictSummarySchema))
     .optional()

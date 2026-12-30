@@ -95,6 +95,7 @@ function isExternalVcsActorId(actorId: string): boolean {
 export const ALL_STATUSES: readonly WorkItemStatus[] = [
   "backlog",
   "specifying",
+  "awaiting_spec_approval",
   "ready",
   "leased",
   "in_progress",
@@ -112,6 +113,7 @@ export function createEmptyStatusCounts(): Record<WorkItemStatus, number> {
   return {
     backlog: 0,
     specifying: 0,
+    awaiting_spec_approval: 0,
     ready: 0,
     leased: 0,
     in_progress: 0,
@@ -187,6 +189,7 @@ function mapWorkItemRowFields(
       StringArraySchema,
       "work_items.acceptance_criteria_json"
     ),
+    specFeedback: row.spec_feedback ?? null,
     status: row.status,
     priority: row.priority,
     targetRepoId: row.target_repo_id,
@@ -1539,6 +1542,7 @@ export interface TaskContext {
   externalWait: WorkItemRecord["externalWait"];
   specMarkdown: string;
   acceptanceCriteria: string[];
+  specFeedback: string | null;
   recentCheckpoints: Array<{
     id: string;
     fencingToken: number;
@@ -1791,6 +1795,7 @@ export async function buildTaskContext(
     externalWait: item.externalWait,
     specMarkdown,
     acceptanceCriteria: item.acceptanceCriteria,
+    specFeedback: item.specFeedback,
     recentCheckpoints,
     blockers,
     blockedItems,
@@ -2084,6 +2089,7 @@ export async function getProjectBoard(
   const columns: Record<WorkItemStatus, WorkItemRecord[]> = {
     backlog: [],
     specifying: [],
+    awaiting_spec_approval: [],
     ready: [],
     leased: [],
     in_progress: [],
@@ -2472,6 +2478,7 @@ export async function getApprovalInbox(
   trustBoundaryGlobs: string[];
   pendingGates: Array<ApprovalGateRecord & { itemKey: string; workItemTitle: string }>;
   quarantinedItems: WorkItemRecord[];
+  awaitingSpecApprovalItems: WorkItemRecord[];
   verdictsByWorkItemId: Record<string, ReviewVerdictSummary[]>;
 }> {
   const project = await getProjectById(db, projectId);
@@ -2481,7 +2488,7 @@ export async function getApprovalInbox(
     work_item_title: z.string(),
   });
 
-  const [gatesRes, quarantinedRes] = await Promise.all([
+  const [gatesRes, quarantinedRes, specApprovalRes] = await Promise.all([
     db
       .prepare(
         `SELECT g.*, w.item_key, w.title AS work_item_title
@@ -2495,6 +2502,12 @@ export async function getApprovalInbox(
     db
       .prepare(
         "SELECT * FROM work_items WHERE project_id = ? AND status = 'quarantined' ORDER BY updated_at DESC"
+      )
+      .bind(projectId)
+      .all(),
+    db
+      .prepare(
+        "SELECT * FROM work_items WHERE project_id = ? AND status = 'awaiting_spec_approval' ORDER BY updated_at DESC"
       )
       .bind(projectId)
       .all(),
@@ -2513,10 +2526,15 @@ export async function getApprovalInbox(
     db,
     quarantinedRes.results.map((raw) => mapWorkItemRow(raw))
   );
+  const awaitingSpecApprovalItems = await attachActiveReviewLeases(
+    db,
+    specApprovalRes.results.map((raw) => mapWorkItemRow(raw))
+  );
   const inboxItemIds = Array.from(
     new Set([
       ...pendingGates.map((gate) => gate.workItemId),
       ...quarantinedItems.map((item) => item.id),
+      ...awaitingSpecApprovalItems.map((item) => item.id),
     ])
   );
   const verdictsByWorkItemId = await getLatestVerdictsByProject(
@@ -2530,6 +2548,7 @@ export async function getApprovalInbox(
     trustBoundaryGlobs: project.trustBoundaryGlobs,
     pendingGates,
     quarantinedItems,
+    awaitingSpecApprovalItems,
     verdictsByWorkItemId,
   };
 }

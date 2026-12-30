@@ -2,6 +2,12 @@
 
 All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-builder`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and portable skills).
 
+## Unreleased
+
+### Added
+
+- **Human spec approval (`PROJZ-83`).** Adds lifecycle status `awaiting_spec_approval` between `specifying` and `ready`. A non-human PM submits a finished spec for human approval. A human with `tasks:write` approves it to `ready` or requests changes back to `backlog` with one `specFeedback` note (`migrations/0013_spec_feedback.sql`). The status shares the existing Awaiting Approval column and Approval Inbox. MCP tool count stays 26. D1 table count stays 21.
+
 ## v0.11.0 (2026-12-31)
 
 Minor release adding the Agent Client Protocol (`acp`) coding agent runtime, standardizing `spawnProcess` across all agent adapters, extracting prompt builders into `worker-client/src/prompts.ts`, passing the resolved CLI version to `WorkerClientRunner`, and syncing the `verify-projectz` skill (846/846 tests across 52 suites, 12 D1 migrations, 21 D1 tables, 10 DO SQLite tables, 83 REST routes, 26 MCP tools).

@@ -185,6 +185,7 @@ export async function buildBootReport(
     openPullRequests: openPrsRes.results.map((r) => mapPullRequestRow(r)),
     pendingGates: inbox.pendingGates,
     quarantinedItems: prioritizeByLane(inbox.quarantinedItems, lane),
+    awaitingSpecApprovalItems: prioritizeByLane(inbox.awaitingSpecApprovalItems, lane),
     unreadMessages,
   };
 }

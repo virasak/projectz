@@ -63,6 +63,7 @@ export interface AppWorkspacePanelsProps {
   canCreateProject: boolean;
   canWriteTasks: boolean;
   canApproveGates: boolean;
+  canDecideSpecs: boolean;
   onOpenNewProject: () => void;
   onSeedDemo: () => void;
   onNavigateTab: (tab: ActiveTab) => void;
@@ -220,6 +221,7 @@ export function AppWorkspacePanels(props: AppWorkspacePanelsProps) {
                     inbox={i()}
                     repositories={props.repositories}
                     canApproveGates={props.canApproveGates}
+                    canDecideSpecs={props.canDecideSpecs}
                     refreshNonce={props.refreshNonce}
                     onSelectWorkItem={props.onSelectWorkItem}
                     onMutated={props.onMutated}

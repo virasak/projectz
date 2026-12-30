@@ -204,7 +204,8 @@ export function buildPmAgentPrompt(input: BuildPmAgentPromptInput): string {
     `- Call projectz tools using the "${mcpServer}" MCP server (never use projectz-builder or projectz-reviewer).`,
     claimInstruction,
     "- **Autonomous mode (no human wait)**: Do NOT wait for or ask the human to decide. Read .agent/orchestrate.md, relevant repo docs, and existing code, choose the best/recommended option grounded in repository conventions and architecture invariants, and record the chosen approach and concise rationale inside specMarkdown.",
-    `- Produce complete, actionable specMarkdown and non-empty acceptanceCriteria, then call update_work_item with workItemId "${input.ticket.workItemId}" and status "ready".`,
+    `- Produce complete, actionable specMarkdown and non-empty acceptanceCriteria, then call update_work_item with workItemId "${input.ticket.workItemId}" and status "awaiting_spec_approval".`,
+    `- If get_task_context returns a non-null specFeedback, revise specMarkdown and acceptanceCriteria to address that note, then submit status "awaiting_spec_approval" again.`,
     `- If a spec genuinely cannot be created (e.g., contradictory requirements, missing external asset/credentials/product decision that cannot be reasonably inferred, or missing target repo/dependency), call update_work_item with workItemId "${input.ticket.workItemId}" and status "blocked", and write a clear "## Blocked Reason" section in specMarkdown detailing what is missing and how to unblock.`
   );
 
