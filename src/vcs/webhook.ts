@@ -1,8 +1,48 @@
+import { z } from "zod";
+import {
+  type VcsWebhookDelivery,
+  VcsWebhookDeliverySchema,
+} from "../domain/schemas";
 import { parseDomainError } from "../lib/errors";
 import { logError, logInfo } from "../lib/logger";
 import { getVcsProviderAdapter, verifyVcsWebhook } from "./registry";
 import { getResolvedProjectVcsConfig } from "./settings";
 import type { ResolvedProjectVcsConfig } from "./types";
+
+const WebhookDeliveryRowSchema = z.object({
+  provider: z.string().min(1),
+  delivery_id: z.string().min(1),
+  event_type: z.string().min(1),
+  received_at: z.string().min(1),
+});
+
+/** Lists accepted webhook dedupe rows for one project, newest first. */
+export async function listProjectWebhookDeliveries(
+  db: D1Database,
+  projectId: string,
+  limit: number
+): Promise<VcsWebhookDelivery[]> {
+  const result = await db
+    .prepare(
+      `SELECT provider, delivery_id, event_type, received_at
+       FROM vcs_webhook_deliveries
+       WHERE project_id = ?
+       ORDER BY received_at DESC, delivery_id ASC
+       LIMIT ?`
+    )
+    .bind(projectId, limit)
+    .all();
+
+  return result.results.map((raw) => {
+    const row = WebhookDeliveryRowSchema.parse(raw);
+    return VcsWebhookDeliverySchema.parse({
+      provider: row.provider,
+      deliveryId: row.delivery_id,
+      eventType: row.event_type,
+      receivedAt: row.received_at,
+    });
+  });
+}
 
 function jsonResponse(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {

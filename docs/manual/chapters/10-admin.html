@@ -65,7 +65,7 @@
   <div id="sec-device-auth" data-toc-section data-keywords="device auth /device /setup/worker rfc 8628 ed25519 qr fingerprint approval">
     <h3>Device Authorization Approval (<code>/device</code>)</h3>
     <p>
-      Running <code>projectz-builder setup</code> or <code>projectz-reviewer setup</code> starts an RFC 8628-style device enrollment paired with an Ed25519 proof-of-possession keypair. Admins scan the terminal QR code or open <code>/device?code=XXXX-XXXX</code> (also accessible via <code>/setup/worker</code>) to verify the user code and key fingerprint before approving a scoped actor token.
+      Running <code>projectz-builder setup</code>, <code>projectz-reviewer setup</code>, or <code>projectz-pm setup</code> starts an RFC 8628-style device enrollment paired with an Ed25519 proof-of-possession keypair. Admins scan the terminal QR code or open <code>/device?code=XXXX-XXXX</code> (also accessible via <code>/setup/worker</code>) to verify the user code and key fingerprint before approving a scoped actor token. Device enrollment does not prove harness MCP. <code>projectz-onboard configure-mcp --harness all</code> and <code>projectz-onboard smoke-mcp --harness all</code> still have to exit 0 on the machine that runs the agent. The Get Started checklist stays a five-step <code>0/5</code>–<code>5/5</code> badge.
     </p>
     <figure class="annotated-figure" data-figure="fig-10-2">
       <div class="figure-toolbar">

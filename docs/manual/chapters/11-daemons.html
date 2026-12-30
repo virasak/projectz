@@ -18,12 +18,18 @@
       <p>No alias is kept, and default builder <code>clientId</code> values now start with <code>bld-</code>. Manually remove stale <code>projectz-worker</code> binary and skill symlinks, then re-run the installer. In <code>~/.config/projectz/config.json</code>, any <code>--config</code> file, and repository <code>.projectz.json</code> / <code>.agent/projectz.json</code> files, rename the <code>worker</code> section to <code>builder</code> and set <code>skill</code> to <code>projectz-builder</code>. A leftover <code>worker</code> key is rejected as unrecognized.</p>
     </div>
 
-    <pre class="code-block"><code># Install prebuilt CLIs (projectz-builder, projectz-reviewer, projectz-onboard) + 5 skills
+    <pre class="code-block"><code># Install prebuilt CLIs (projectz-builder, projectz-reviewer, projectz-pm, projectz-onboard) + 5 skills
 curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash
 projectz-builder --version
 
 # Enroll a worker with RFC 8628 + Ed25519 device auth and approve the QR link at /device
 projectz-builder setup --url https://projectz.virasak.com --project CORE --connect
+projectz-reviewer setup --url https://projectz.virasak.com --project CORE
+projectz-pm setup --url https://projectz.virasak.com --project CORE
+
+# Prove harness MCP, including projectz-triage. A connected daemon does not.
+projectz-onboard configure-mcp --harness all
+projectz-onboard smoke-mcp --harness all
 
 # Start a builder daemon on the ui lane using agy and per-ticket worktrees
 projectz-builder --url https://projectz.virasak.com --project CORE --token &lt;BUILDER_TOKEN&gt; --lane ui --worktree-dir ../worktrees

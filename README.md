@@ -100,13 +100,13 @@ This repository ships five portable skills under `skills/` plus a target reposit
 
 ### Quick install (GitHub Releases)
 
-Install `projectz-builder`, `projectz-reviewer`, `projectz-onboard`, and all five portable `projectz-*` skills without cloning this repository (requires Node.js 22+, `curl`, `tar`, and `sha256sum` or `shasum`):
+Install `projectz-builder`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and all five portable `projectz-*` skills without cloning this repository (requires Node.js 22+, `curl`, `tar`, and `sha256sum` or `shasum`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash
 ```
 
-The installer verifies `SHA256SUMS.txt`, extracts atomically into `~/.local/share/projectz`, symlinks `projectz-builder`, `projectz-reviewer`, and `projectz-onboard` into `~/.local/bin`, and links all five skills into Antigravity, Claude Code, Codex, and Grok (`~/.grok/skills/`). Pass flags after `bash -s --` to customize (`--version <vX.Y.Z>`, `--harness <antigravity|claude|codex|grok|all|none>`, `--bin-dir <dir>`, `--install-dir <dir>`, or `--uninstall`). `projectz-onboard check` and the daemons warn when that installed bundle is an older release than the control plane; the check command still exits 0.
+The installer verifies `SHA256SUMS.txt`, extracts atomically into `~/.local/share/projectz`, symlinks `projectz-builder`, `projectz-reviewer`, `projectz-pm`, and `projectz-onboard` into `~/.local/bin`, and links all five skills into Antigravity, Claude Code, Codex, and Grok (`~/.grok/skills/`). Pass flags after `bash -s --` to customize (`--version <vX.Y.Z>`, `--harness <antigravity|claude|codex|grok|all|none>`, `--bin-dir <dir>`, `--install-dir <dir>`, or `--uninstall`). `projectz-onboard check` and the daemons warn when that installed bundle is an older release than the control plane; the check command still exits 0.
 
 > **Breaking change in `v0.7.2` (existing installs):** `projectz-worker` was renamed to `projectz-builder` with no alias, and the default builder `clientId` prefix changed from `wrk-` to `bld-`. Manually remove stale `projectz-worker` binary and skill symlinks (for example `~/.local/bin/projectz-worker` and `~/.claude/skills/projectz-worker`), then re-run the installer. In `~/.config/projectz/config.json` (including `projects` entries), any `--config` file, and repository `.projectz.json` / `.agent/projectz.json` files, rename the `"worker"` section to `"builder"` and change `"skill": "projectz-worker"` to `"projectz-builder"`. All three daemons and `projectz-onboard` reject a leftover `"worker"` key as unrecognized.
 
@@ -131,6 +131,10 @@ projectz-onboard --version
 # Pair a worker using Ed25519 device authorization + admin approval link/QR
 projectz-builder setup --url https://projectz.virasak.com --project CORE
 projectz-reviewer setup --url https://projectz.virasak.com --project CORE
+projectz-pm setup --url https://projectz.virasak.com --project CORE
+# Configure harness MCP, then require smoke to exit 0 before projectz-triage is ready
+projectz-onboard configure-mcp --harness all
+projectz-onboard smoke-mcp --harness all
 # Optional flags: --no-qr, --no-wait (resume later with --resume), --connect, --new-key
 
 # Inside an onboarded repository (auto-resolves URL, project, and role token)
@@ -299,7 +303,7 @@ Running `projectz-reviewer` (or `projectz-builder --role reviewer`) runs the dae
 ## REST API and WebSockets
 
 - **Health and auth.** `GET /api/v1/health` and `GET /api/v1/config` include `version`, the deployed release. `GET /api/v1/health`, `GET /api/v1/config`, `GET /api/v1/me`, `GET/POST /api/v1/actors`, `PATCH /api/v1/actors/:actorId`, `POST /api/v1/actors/:actorId/rotate-token`, `POST /api/v1/actors/:actorId/revoke-token`, device authorization (`POST /api/v1/device-auth/start`, `POST /api/v1/device-auth/token`, `GET /api/v1/device-auth/requests`, `GET /api/v1/device-auth/requests/:code`, `POST /api/v1/device-auth/requests/:code/approve`, `POST /api/v1/device-auth/requests/:code/deny`), and dev-only `POST /api/v1/dev/seed` (returns `404` unless `DEV_BYPASS_AUTH=true`).
-- **Projects, VCS settings, and repositories.** `GET/POST /api/v1/projects`, `GET /api/v1/vcs/providers`, `GET/PUT /api/v1/projects/:projectId/vcs`, `POST /api/v1/projects/:projectId/vcs/test`, `POST /api/v1/projects/:projectId/vcs/reconcile-prs`, `GET/POST /api/v1/projects/:projectId/repositories`, `PATCH/DELETE /api/v1/projects/:projectId/repositories/:repoId`, and project-scoped webhook ingress `POST /webhooks/projects/:projectId/:provider`.
+- **Projects, VCS settings, and repositories.** `GET/POST /api/v1/projects`, `GET /api/v1/vcs/providers`, `GET/PUT /api/v1/projects/:projectId/vcs`, `POST /api/v1/projects/:projectId/vcs/test`, `POST /api/v1/projects/:projectId/vcs/reconcile-prs`, `GET /api/v1/projects/:projectId/vcs/webhook-deliveries`, `GET/POST /api/v1/projects/:projectId/repositories`, `PATCH/DELETE /api/v1/projects/:projectId/repositories/:repoId`, and project-scoped webhook ingress `POST /webhooks/projects/:projectId/:provider`.
 - **Boards, DAG, inbox, and telemetry.** `GET /api/v1/projects/:projectId/board`, `ready-tasks`, `review-tasks`, `dag`, `inbox`, `telemetry`, `workers`, `POST /api/v1/projects/:projectId/workers/pause`, `POST /api/v1/projects/:projectId/workers/resume`, `GET /api/v1/projects/:projectId/worker-logs`, and `GET/POST /api/v1/projects/:projectId/work-items`.
 - **Work item lifecycle.** `GET /api/v1/work-items/:id`, `PATCH /api/v1/work-items/:id`, `GET /api/v1/work-items/:id/context`, `POST/DELETE /api/v1/work-items/:id/dependencies`, and `POST` actions for `claim`, `renew`, `checkpoint`, `pause-external`, `resume-external`, `submit-review`, `claim-review`, `renew-review`, `release-review`, `review-findings`, `review-verdicts`, `media`, `request-approval`, `block`, and `reset-quarantine`.
 - **Search, coordination, artifacts, and live updates.** `GET /api/v1/projects/:projectId/search`, `boot-report`, `events`, `GET/POST /api/v1/projects/:projectId/role-messages`, `POST /api/v1/role-messages/:id/ack`, `POST /api/v1/approval-gates/:gateId/decide`, authenticated `GET /api/v1/artifacts/*`, public screenshot serving on `GET /media/*`, and WebSocket upgrades on `GET /ws/projects/:projectId?afterSeq=<n>&lane=<lane>` (board stream) and `GET /ws/projects/:projectId/worker` (worker daemon stream).
@@ -317,7 +321,7 @@ Provider adapters live under `src/vcs/providers/` (`github`, `gitlab`, `gitea`, 
 
 Point each provider's webhook URL at the project-scoped ingress route `/webhooks/projects/<PROJECT_ID>/<provider>` (copied from the **Settings** tab or returned as `webhookUrl` from `GET/PUT /api/v1/projects/:projectId/vcs`). PRs (`PR #N`) and MRs (`MR !N`) link to work items via `Work-Item: <KEY>` in the description or a branch named `work/<KEY>-*`. When a linked PR or MR merges, `PrReconciliationWorkflow` marks the work item `done` and unlocks downstream tasks in `ProjectCoordinatorDO`.
 
-To catch missed or delayed webhooks, an hourly Cron Trigger (`0 * * * *`) reconciles stale `open` PR/MR links against each configured VCS provider. You can also trigger reconciliation on demand via `POST /api/v1/projects/:projectId/vcs/reconcile-prs` (requires `projects:write`; optional JSON body `{ minAgeSeconds, limit, dryRun }`). For a post-deploy backfill of existing open links:
+To catch missed or delayed webhooks, an hourly Cron Trigger (`0 * * * *`) reconciles stale `open` PR/MR links against each configured VCS provider. You can also trigger reconciliation on demand via `POST /api/v1/projects/:projectId/vcs/reconcile-prs` (requires `projects:write`; optional JSON body `{ minAgeSeconds, limit, dryRun }`). Project Settings can dry-run or run that reconcile for the current project (`minAgeSeconds: 0`, `limit: 50`) and lists recent accepted deliveries from `GET /api/v1/projects/:projectId/vcs/webhook-deliveries` (`projects:read`). For a post-deploy backfill of existing open links:
 
 ```bash
 curl -X POST "https://<HOST>/api/v1/projects/<PROJECT_ID>/vcs/reconcile-prs" \

@@ -118,6 +118,9 @@ import {
   ProjectVcsSettingsViewSchema,
   type PullRequestLinkRecord,
   PullRequestLinkRecordSchema,
+  type ReconcileStalePrsOutcome,
+  type ReconcileStalePrsResult,
+  ReconcileStalePrsResultSchema,
   REQUIRED_SCOPES,
   type ReviewFinding,
   ReviewFindingSchema,
@@ -147,6 +150,8 @@ import {
   UsageSummarySchema,
   type VcsConnectionTestResult,
   VcsConnectionTestResultSchema,
+  type VcsWebhookDelivery,
+  VcsWebhookDeliveriesResponseSchema,
   type VcsMergeMethod,
   VcsMergeMethodSchema,
   type VcsProviderId,
@@ -251,6 +256,8 @@ export type {
   ProjectTelemetryTotals,
   ProjectVcsSettings,
   PullRequestLinkRecord,
+  ReconcileStalePrsOutcome,
+  ReconcileStalePrsResult,
   PushNotificationPayload,
   PushSubscriptionListResponse,
   PushSubscriptionView,
@@ -272,6 +279,7 @@ export type {
   UpdatePushSubscriptionInput,
   UsageSummary,
   VcsConnectionTestResult,
+  VcsWebhookDelivery,
   VcsMergeMethod,
   VcsProviderId,
   VcsProviderMetadata,
@@ -691,6 +699,40 @@ export async function updateProjectVcsSettings(
       body: JSON.stringify(payload),
     }
   );
+}
+
+/** Dry-runs or runs stale open PR/MR reconciliation for one project. */
+export async function reconcileProjectPullRequests(
+  projectId: string,
+  body: { dryRun: boolean; minAgeSeconds: number; limit: number }
+): Promise<ReconcileStalePrsResult> {
+  return requestJson(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/vcs/reconcile-prs`,
+    ReconcileStalePrsResultSchema,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }
+  );
+}
+
+/** Lists accepted webhook deliveries recorded for one project. */
+export async function fetchProjectWebhookDeliveries(
+  projectId: string,
+  options?: { limit?: number; signal?: AbortSignal }
+): Promise<VcsWebhookDelivery[]> {
+  const params = new URLSearchParams();
+  if (options?.limit !== undefined) {
+    params.set("limit", String(options.limit));
+  }
+  const query = params.size > 0 ? `?${params.toString()}` : "";
+  const res = await requestJson(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/vcs/webhook-deliveries${query}`,
+    VcsWebhookDeliveriesResponseSchema,
+    { signal: options?.signal }
+  );
+  return res.deliveries;
 }
 
 /** Tests the currently saved VCS provider credentials and API connectivity for a project. */

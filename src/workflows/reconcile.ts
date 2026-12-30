@@ -46,6 +46,7 @@ const StaleOpenPrLinkRowSchema = PullRequestLinkRowSchema.extend({
   repo_default_branch: z.string(),
   repo_installation_id: z.number(),
   repo_auto_merge_enabled: z.number(),
+  item_key: z.string().nullish(),
 });
 
 function sanitizeErrorMessage(error: unknown): string {
@@ -1096,6 +1097,11 @@ export async function reconcileVcsEvent(
   }
 }
 
+/** Null when the left join misses the work item or the stored key is blank. */
+export function reconcileJoinedItemKey(itemKey: string | null | undefined): string | null {
+  return itemKey && itemKey.length > 0 ? itemKey : null;
+}
+
 /** Polls VCS providers for stale `open` PR/MR links and reconciles merged or closed states. */
 export async function reconcileStaleOpenPrLinks(
   env: Env,
@@ -1134,9 +1140,11 @@ export async function reconcileStaleOpenPrLinks(
       r.github_repo AS repo_name,
       r.default_branch AS repo_default_branch,
       r.installation_id AS repo_installation_id,
-      r.auto_merge_enabled AS repo_auto_merge_enabled
+      r.auto_merge_enabled AS repo_auto_merge_enabled,
+      w.item_key AS item_key
     FROM pull_request_links p
     INNER JOIN project_repositories r ON r.id = p.repo_id
+    LEFT JOIN work_items w ON w.id = p.work_item_id
     WHERE p.pr_state = 'open'
       AND p.last_synced_at <= ?${whereProject}
     ORDER BY p.last_synced_at ASC, p.id ASC
@@ -1206,6 +1214,7 @@ export async function reconcileStaleOpenPrLinks(
       repo: repo.repo,
       prNumber: row.pr_number,
       workItemId: row.work_item_id,
+      itemKey: reconcileJoinedItemKey(row.item_key),
     };
 
     let cachedIntegration = integrationCache.get(repo.projectId);

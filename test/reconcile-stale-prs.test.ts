@@ -10,6 +10,7 @@ import { z } from "zod";
 import {
   PullRequestLinkRowSchema,
   ReconcileStalePrsResultSchema,
+  VcsWebhookDeliveriesResponseSchema,
 } from "../src/domain/schemas";
 import { generateUlid } from "../src/domain/ulid";
 import worker from "../src/index";
@@ -19,7 +20,7 @@ import { GitHubClient } from "../src/vcs/providers/github/client";
 import { GitLabClient } from "../src/vcs/providers/gitlab/client";
 import { upsertProjectVcsSettings } from "../src/vcs/settings";
 import type { VcsClient, VcsPullRequestSnapshot } from "../src/vcs/types";
-import { reconcileStaleOpenPrLinks } from "../src/workflows/reconcile";
+import { reconcileJoinedItemKey, reconcileStaleOpenPrLinks } from "../src/workflows/reconcile";
 import { applyTestMigrations, seedActor, seedProject } from "./helpers";
 
 function makeJsonResponse(body: unknown, status = 200): Response {
@@ -752,6 +753,8 @@ describe("reconcileStaleOpenPrLinks", () => {
     expect(limited.scanned).toBe(1);
     expect(limited.merged).toBe(1);
     expect(limited.items[0]?.reason).toBe("dry_run");
+    expect(limited.items[0]?.itemKey).toBe(oldest.itemKey);
+    expect(limited.items[0]?.workItemId).toBe(oldest.id);
 
     const dryRunAll = await reconcileStaleOpenPrLinks(env, {
       projectId: project.id,
@@ -798,6 +801,44 @@ describe("reconcileStaleOpenPrLinks", () => {
     expect(skipped.scanned).toBe(2);
     expect(skipped.skipped).toBe(2);
     expect(skipped.items.every((i) => i.reason === "vcs_provider_disabled")).toBe(true);
+  });
+});
+
+describe("reconcile itemKey", () => {
+  it("accepts a null itemKey when the joined work item row is gone", () => {
+    const parsed = ReconcileStalePrsResultSchema.parse({
+      dryRun: true,
+      scanned: 1,
+      merged: 0,
+      closed: 0,
+      stillOpen: 0,
+      skipped: 1,
+      errors: 0,
+      items: [
+        {
+          projectId: "project-1",
+          repoId: "repo-1",
+          provider: "github",
+          owner: "acme",
+          repo: "demo",
+          prNumber: 9,
+          workItemId: "missing-work-item",
+          itemKey: null,
+          prState: null,
+          outcome: "skipped",
+          reason: "vcs_provider_disabled",
+        },
+      ],
+    });
+    expect(parsed.items[0]?.itemKey).toBeNull();
+    expect(parsed.items[0]?.workItemId).toBe("missing-work-item");
+  });
+
+  it("maps a missing or blank joined work item key to null", () => {
+    expect(reconcileJoinedItemKey(null)).toBeNull();
+    expect(reconcileJoinedItemKey(undefined)).toBeNull();
+    expect(reconcileJoinedItemKey("")).toBeNull();
+    expect(reconcileJoinedItemKey("CORE-9")).toBe("CORE-9");
   });
 });
 
@@ -935,6 +976,22 @@ describe("reconcile-prs REST endpoint and scheduled handler", () => {
       prNumber: 401,
       lastSyncedAt: "2020-01-01T00:00:00.000Z",
     });
+    const freshItem = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "chore",
+      title: "Fresh cron link",
+      specMarkdown: "spec",
+      acceptanceCriteria: ["fresh"],
+      targetRepoId: repo.id,
+      createdBy: "seed",
+    });
+    await seedPrLink({
+      workItemId: freshItem.id,
+      repoId: repo.id,
+      prNumber: 402,
+      lastSyncedAt: new Date(Date.now() - 30 * 60 * 1000).toISOString(),
+    });
 
     const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
     const controller = createScheduledController({
@@ -961,5 +1018,159 @@ describe("reconcile-prs REST endpoint and scheduled handler", () => {
       .parse(JSON.parse(completionLine ?? "{}"));
     expect(parsed.scanned).toBe(1);
     expect(parsed.skipped).toBe(1);
+  });
+});
+
+describe("GET /vcs/webhook-deliveries", () => {
+  beforeEach(async () => {
+    await applyTestMigrations();
+  });
+
+  async function insertDelivery(input: {
+    projectId: string;
+    provider: string;
+    deliveryId: string;
+    eventType: string;
+    receivedAt: string;
+  }) {
+    await env.DB.prepare(
+      `INSERT INTO vcs_webhook_deliveries (project_id, provider, delivery_id, event_type, received_at)
+       VALUES (?, ?, ?, ?, ?)`
+    )
+      .bind(input.projectId, input.provider, input.deliveryId, input.eventType, input.receivedAt)
+      .run();
+  }
+
+  it("requires projects:read, rejects a bad limit, and returns one project's deliveries newest-first", async () => {
+    const project = await seedProject({ key: "HOOKS" });
+    const other = await seedProject({ key: "OTHER" });
+    const reader = await seedActor({
+      displayName: "Reader",
+      role: "builder_agent",
+      scopes: ["projects:read"],
+    });
+    const writer = await seedActor({
+      displayName: "Writer",
+      role: "human",
+      scopes: ["projects:write"],
+    });
+
+    const forbidden = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/vcs/webhook-deliveries`,
+      { headers: { Authorization: `Bearer ${writer.token}` } }
+    );
+    expect(forbidden.status).toBe(403);
+
+    const missing = await SELF.fetch(
+      "https://example.com/api/v1/projects/missing-project/vcs/webhook-deliveries",
+      { headers: { Authorization: `Bearer ${reader.token}` } }
+    );
+    expect(missing.status).toBe(404);
+
+    for (const limit of ["0", "51", "nope"]) {
+      const bad = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/vcs/webhook-deliveries?limit=${limit}`,
+        { headers: { Authorization: `Bearer ${reader.token}` } }
+      );
+      expect(bad.status).toBe(400);
+    }
+
+    const empty = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/vcs/webhook-deliveries`,
+      { headers: { Authorization: `Bearer ${reader.token}` } }
+    );
+    expect(empty.status).toBe(200);
+    expect(VcsWebhookDeliveriesResponseSchema.parse(await empty.json())).toEqual({
+      deliveries: [],
+    });
+
+    await insertDelivery({
+      projectId: project.id,
+      provider: "github",
+      deliveryId: "drop-me",
+      eventType: "push",
+      receivedAt: "2026-01-01T00:00:00.000Z",
+    });
+    for (let index = 0; index < 17; index += 1) {
+      await insertDelivery({
+        projectId: project.id,
+        provider: "gitlab",
+        deliveryId: `mid-${String(index).padStart(2, "0")}`,
+        eventType: "merge_request",
+        receivedAt: `2026-01-02T00:${String(index).padStart(2, "0")}:00.000Z`,
+      });
+    }
+    await insertDelivery({
+      projectId: project.id,
+      provider: "gitea",
+      deliveryId: "m-b",
+      eventType: "pull_request",
+      receivedAt: "2026-02-01T00:00:00.000Z",
+    });
+    await insertDelivery({
+      projectId: project.id,
+      provider: "gitea",
+      deliveryId: "m-a",
+      eventType: "pull_request",
+      receivedAt: "2026-02-01T00:00:00.000Z",
+    });
+    await insertDelivery({
+      projectId: project.id,
+      provider: "forgejo",
+      deliveryId: "newest",
+      eventType: "status",
+      receivedAt: "2026-03-01T00:00:00.000Z",
+    });
+    await insertDelivery({
+      projectId: other.id,
+      provider: "github",
+      deliveryId: "other-new",
+      eventType: "push",
+      receivedAt: "2026-04-01T00:00:00.000Z",
+    });
+
+    const listed = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/vcs/webhook-deliveries`,
+      { headers: { Authorization: `Bearer ${reader.token}` } }
+    );
+    expect(listed.status).toBe(200);
+    const body = VcsWebhookDeliveriesResponseSchema.parse(await listed.json());
+    expect(body.deliveries).toHaveLength(20);
+    expect(body.deliveries.map((row) => row.deliveryId)).toEqual([
+      "newest",
+      "m-a",
+      "m-b",
+      ...Array.from({ length: 17 }, (_, index) => `mid-${String(16 - index).padStart(2, "0")}`),
+    ]);
+    expect(body.deliveries[0]).toEqual({
+      provider: "forgejo",
+      deliveryId: "newest",
+      eventType: "status",
+      receivedAt: "2026-03-01T00:00:00.000Z",
+    });
+    for (const row of body.deliveries) {
+      expect(Object.keys(row).sort()).toEqual([
+        "deliveryId",
+        "eventType",
+        "provider",
+        "receivedAt",
+      ]);
+      expect(JSON.stringify(row)).not.toContain("other-new");
+      expect(JSON.stringify(row)).not.toContain("workItem");
+    }
+    expect(body.deliveries.some((row) => row.deliveryId === "drop-me")).toBe(false);
+
+    const limited = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/vcs/webhook-deliveries?limit=1`,
+      { headers: { Authorization: `Bearer ${reader.token}` } }
+    );
+    expect(VcsWebhookDeliveriesResponseSchema.parse(await limited.json()).deliveries).toEqual([
+      {
+        provider: "forgejo",
+        deliveryId: "newest",
+        eventType: "status",
+        receivedAt: "2026-03-01T00:00:00.000Z",
+      },
+    ]);
   });
 });
