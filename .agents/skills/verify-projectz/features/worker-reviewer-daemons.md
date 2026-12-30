@@ -11,7 +11,7 @@ The worker and reviewer daemon subsystem (`worker-client/`, `/ws/projects/:proje
 
 ## How to get to it (user POV)
 
-- Run installed `projectz-worker -- ...` / `projectz-reviewer -- ...` (or local `npm run worker -- ...` / `npm run reviewer -- ...`) against `$BASE_URL`.
+- Run installed `projectz-builder -- ...` / `projectz-reviewer -- ...` (or local `npm run builder -- ...` / `npm run reviewer -- ...`) against `$BASE_URL`.
 - Observe the live connected-worker badge (`<N> Workers`) in the sidebar footer and click it to jump to `Telemetry` -> `Connected Worker Clients`.
 
 ## Driving it with curl, WebSocket, and browser_subagent
@@ -24,8 +24,8 @@ Preconditions:
 - **Preview CLI `--version` and `--dry-run` for builder and reviewer.**
   ```bash
   PROJECT_ID=$(curl -fsS "$BASE_URL/api/v1/projects" | jq -r '.projects[0].id')
-  npm run worker -- --version | tee "$EVIDENCE_DIR/worker-version.txt"
-  npm run worker -- --url "$BASE_URL" --project CORE --dev-actor-id builder-alpha --dry-run | tee "$EVIDENCE_DIR/worker-dry-run.txt"
+  npm run builder -- --version | tee "$EVIDENCE_DIR/worker-version.txt"
+  npm run builder -- --url "$BASE_URL" --project CORE --dev-actor-id builder-alpha --dry-run | tee "$EVIDENCE_DIR/worker-dry-run.txt"
   npm run reviewer -- --url "$BASE_URL" --project CORE --dev-actor-id reviewer-omega --focus code --dry-run | tee "$EVIDENCE_DIR/reviewer-dry-run.txt"
   ```
   Confirm `--dry-run` resolves `--mcp-server` (`projectz-builder` for builders, `projectz-reviewer` for reviewers, overridable via `--mcp-server` or `PROJECTZ_MCP_SERVER`).

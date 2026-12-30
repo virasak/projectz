@@ -421,7 +421,7 @@ export function DeviceApprovalView(props: DeviceApprovalViewProps) {
           </div>
           <p class="mt-0.5 mb-0 text-xs text-text-secondary">
             Verify the enrollment code and public key fingerprint printed by{" "}
-            <span class="font-mono">projectz-worker setup</span> before issuing scoped credentials.
+            <span class="font-mono">projectz-builder setup</span> before issuing scoped credentials.
           </p>
         </div>
 

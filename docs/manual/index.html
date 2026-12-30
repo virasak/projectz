@@ -1370,30 +1370,30 @@
         </section>
 
         <!-- Chapter 11 -->
-        <section id="ch-daemons" class="manual-chapter" data-toc-section data-keywords="worker client daemon projectz-worker projectz-reviewer projectz-onboard install.sh github releases websocket /ws/projects/ review_leases actor_separation_violation agy claude codex custom claim-mode focus advisory base-branch worktree-dir mcp-server version">
+        <section id="ch-daemons" class="manual-chapter" data-toc-section data-keywords="worker client daemon projectz-builder projectz-reviewer projectz-onboard install.sh github releases websocket /ws/projects/ review_leases actor_separation_violation agy claude codex custom claim-mode focus advisory base-branch worktree-dir mcp-server version">
           <header class="chapter-header">
             <span class="chapter-badge">Chapter 11</span>
             <h2>Worker, Reviewer &amp; Onboarding CLIs</h2>
           </header>
           <p>
-            The standalone Node CLI package (<code>worker-client/</code>) ships <code>projectz-worker</code>, <code>projectz-reviewer</code>, <code>projectz-pm</code>, and <code>projectz-onboard</code> via GitHub Releases (<code>scripts/install.sh</code>) or local builds. Builder, reviewer, and PM backlog daemons support RFC 8628 + Ed25519 device authorization via <code>setup</code> (with <code>--new-key</code>, <code>--no-qr</code>, <code>--no-wait</code>, <code>--resume</code>, <code>--connect</code>, and <code>--expires-in 60..1800</code>), displaying a terminal QR code for approval at <code>/device</code> (or <code>/setup/worker</code>) through <code>/api/v1/device-auth/*</code> and <code>DeviceApprovalView</code>. Once connected over <code>GET /ws/projects/:projectId/worker</code>, daemons register presence in <code>ProjectCoordinatorDO</code>, receive instant push notifications, stream batched <code>worker_logs</code> frames to Telemetry, manage task or review leases, and spawn headless coding agents inside isolated git worktrees.
+            The standalone Node CLI package (<code>worker-client/</code>) ships <code>projectz-builder</code>, <code>projectz-reviewer</code>, <code>projectz-pm</code>, and <code>projectz-onboard</code> via GitHub Releases (<code>scripts/install.sh</code>) or local builds. Builder, reviewer, and PM backlog daemons support RFC 8628 + Ed25519 device authorization via <code>setup</code> (with <code>--new-key</code>, <code>--no-qr</code>, <code>--no-wait</code>, <code>--resume</code>, <code>--connect</code>, and <code>--expires-in 60..1800</code>), displaying a terminal QR code for approval at <code>/device</code> (or <code>/setup/worker</code>) through <code>/api/v1/device-auth/*</code> and <code>DeviceApprovalView</code>. Once connected over <code>GET /ws/projects/:projectId/worker</code>, daemons register presence in <code>ProjectCoordinatorDO</code>, receive instant push notifications, stream batched <code>worker_logs</code> frames to Telemetry, manage task or review leases, and spawn headless coding agents inside isolated git worktrees.
           </p>
 
-          <div id="sec-daemon-cli" data-toc-section data-keywords="install.sh projectz-worker projectz-reviewer projectz-onboard npm run build:worker agy claude codex custom claim-mode lane concurrency worktree-dir mcp-server version env">
+          <div id="sec-daemon-cli" data-toc-section data-keywords="install.sh projectz-builder projectz-reviewer projectz-onboard npm run build:worker agy claude codex custom claim-mode lane concurrency worktree-dir mcp-server version env">
             <h3>Release Installer, CLI Modes &amp; Agent Runtimes</h3>
             <p>
               Install prebuilt binaries and all five portable skills in one command (Node.js 22+, <code>curl</code>, <code>tar</code>, and <code>sha256sum</code>/<code>shasum</code>), or build locally with <code>npm run build:worker</code>. Every connection option can also be passed through <code>PROJECTZ_*</code> environment variables.
             </p>
 
-            <pre class="code-block"><code># Install prebuilt CLIs (projectz-worker, projectz-reviewer, projectz-onboard) + 5 skills
+            <pre class="code-block"><code># Install prebuilt CLIs (projectz-builder, projectz-reviewer, projectz-onboard) + 5 skills
 curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash
-projectz-worker --version
+projectz-builder --version
 
 # Enroll a worker with RFC 8628 + Ed25519 device auth and approve the QR link at /device
-projectz-worker setup --url https://projectz.virasak.com --project CORE --connect
+projectz-builder setup --url https://projectz.virasak.com --project CORE --connect
 
 # Start a builder daemon on the ui lane using agy and per-ticket worktrees
-projectz-worker --url https://projectz.virasak.com --project CORE --token &lt;BUILDER_TOKEN&gt; --lane ui --worktree-dir ../worktrees
+projectz-builder --url https://projectz.virasak.com --project CORE --token &lt;BUILDER_TOKEN&gt; --lane ui --worktree-dir ../worktrees
 
 # Start a post-submit reviewer daemon watching the code focus
 projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;REVIEWER_TOKEN&gt; --focus code</code></pre>
@@ -1421,7 +1421,7 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
                   <tr>
                     <th scope="row"><code>--role &lt;builder|reviewer&gt;</code></th>
                     <td><code>PROJECTZ_ROLE</code></td>
-                    <td>Defaults to <code>builder</code> for <code>projectz-worker</code>, <code>reviewer</code> for <code>projectz-reviewer</code>, and <code>pm</code> for <code>projectz-pm</code>.</td>
+                    <td>Defaults to <code>builder</code> for <code>projectz-builder</code>, <code>reviewer</code> for <code>projectz-reviewer</code>, and <code>pm</code> for <code>projectz-pm</code>.</td>
                   </tr>
                   <tr>
                     <th scope="row"><code>--focus &lt;name&gt;</code></th>
@@ -1471,7 +1471,7 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
                   <tr>
                     <th scope="row"><code>config [--json]</code></th>
                     <td>—</td>
-                    <td>Subcommand for <code>projectz-worker</code>, <code>projectz-reviewer</code>, and <code>projectz-pm</code> that prints effective config with secrets redacted (<code>hasToken</code>), <code>sources</code>, and runtime warnings (including <code>getEffortWarning</code>).</td>
+                    <td>Subcommand for <code>projectz-builder</code>, <code>projectz-reviewer</code>, and <code>projectz-pm</code> that prints effective config with secrets redacted (<code>hasToken</code>), <code>sources</code>, and runtime warnings (including <code>getEffortWarning</code>).</td>
                   </tr>
                   <tr>
                     <th scope="row"><code>--once</code>, <code>--dry-run</code>, <code>--version</code></th>
@@ -1483,15 +1483,15 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
             </div>
 
             <div class="info-card">
-              <h4>Role Sections (<code>worker</code>, <code>reviewer</code>, <code>pm</code>) &amp; Security Rule</h4>
-              <p>Repository configs (<code>.projectz.json</code> or <code>.agent/projectz.json</code>) accept <code>worker</code>, <code>reviewer</code>, and <code>pm</code> option blocks, but reject plaintext <code>token</code>, <code>worker.token</code>, <code>reviewer.token</code>, and <code>pm.token</code>. Store tokens in <code>~/.config/projectz/&lt;slug&gt;-tokens.json</code> or <code>~/.config/projectz/config.json</code>.</p>
+              <h4>Role Sections (<code>builder</code>, <code>reviewer</code>, <code>pm</code>) &amp; Security Rule</h4>
+              <p>Repository configs (<code>.projectz.json</code> or <code>.agent/projectz.json</code>) accept <code>builder</code>, <code>reviewer</code>, and <code>pm</code> option blocks, but reject plaintext <code>token</code>, <code>builder.token</code>, <code>reviewer.token</code>, and <code>pm.token</code>. Store tokens in <code>~/.config/projectz/&lt;slug&gt;-tokens.json</code> or <code>~/.config/projectz/config.json</code>.</p>
             </div>
 
             <pre class="code-block"><code>{
   "url": "https://projectz.virasak.com",
   "projectKey": "CORE",
   "slug": "core",
-  "worker": { "runtime": "agy", "model": "gemini-2.5-pro", "effort": "high", "lane": "backend", "actor": "core-builder" },
+  "builder": { "runtime": "agy", "model": "gemini-2.5-pro", "effort": "high", "lane": "backend", "actor": "core-builder" },
   "reviewer": { "runtime": "claude", "model": "claude-sonnet-4-6", "reviewFocus": "code", "isAdvisory": false, "actor": "core-reviewer" },
   "pm": { "runtime": "custom", "model": "gpt-5", "customCmd": "my-agent --model {model} --prompt {prompt}", "lane": "triage", "actor": "core-triage" }
 }</code></pre>
@@ -1525,7 +1525,7 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
         </section>
 
         <!-- Chapter 12 -->
-        <section id="ch-lifecycle" class="manual-chapter" data-toc-section data-keywords="end-to-end lifecycle skills projectz-onboard projectz-pm projectz-worker projectz-review-gate projectz-upload-screenshot 24 mcp tools list_connected_workers list_worker_logs list_review_tasks troubleshooting error recovery cf_authorization">
+        <section id="ch-lifecycle" class="manual-chapter" data-toc-section data-keywords="end-to-end lifecycle skills projectz-onboard projectz-pm projectz-builder projectz-review-gate projectz-upload-screenshot 24 mcp tools list_connected_workers list_worker_logs list_review_tasks troubleshooting error recovery cf_authorization">
           <header class="chapter-header">
             <span class="chapter-badge">Chapter 12</span>
             <h2>End-to-End Agent Lifecycle &amp; Quick Troubleshooting Matrix</h2>
@@ -1563,7 +1563,7 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
                   <!-- Step 2 -->
                   <rect x="172" y="22" width="146" height="176" rx="10" fill="var(--status-active-bg)" stroke="var(--status-active-fg)" stroke-width="1.5" />
                   <text x="184" y="46" font-size="11.5" font-weight="700" fill="var(--status-active-fg)">2. Builder Daemon</text>
-                  <text x="184" y="64" font-size="10" font-family="var(--font-mono)" fill="var(--text-primary)">projectz-worker</text>
+                  <text x="184" y="64" font-size="10" font-family="var(--font-mono)" fill="var(--text-primary)">projectz-builder</text>
                   <text x="184" y="90" font-size="10" fill="var(--text-secondary)">• claim_task (token)</text>
                   <text x="184" y="108" font-size="10" fill="var(--text-secondary)">• save_checkpoint</text>
                   <text x="184" y="126" font-size="10" fill="var(--text-secondary)">• pause_for_external</text>
@@ -1645,7 +1645,7 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
                     <td>Boots with <code>get_boot_report</code>, searches work items with <code>search_work_items</code>, creates and updates tasks, sends role messages, and monitors <code>poll_lane_events</code>.</td>
                   </tr>
                   <tr>
-                    <th scope="row"><code>projectz-worker</code></th>
+                    <th scope="row"><code>projectz-builder</code></th>
                     <td><code>builder_agent</code> (<code>projectz-builder</code>)</td>
                     <td>Claims ready items (or reads <code>PROJECTZ_FENCING_TOKEN</code> in daemon <code>client</code> claim mode), builds in an isolated git worktree, saves checkpoints, pauses on external waits, and calls <code>submit_for_review</code>.</td>
                   </tr>

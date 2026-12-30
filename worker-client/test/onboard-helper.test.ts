@@ -419,7 +419,7 @@ describe("onboard-helper.sh", () => {
       for (const skillName of [
         "projectz-onboard",
         "projectz-pm",
-        "projectz-worker",
+        "projectz-builder",
         "projectz-review-gate",
         "projectz-upload-screenshot",
       ]) {

@@ -179,9 +179,9 @@ resolve_from_project_and_global_config() {
       function assertNoRepoPlaintextToken(raw, filePath) {
         if (!isPlainObject(raw)) return;
         const hasTop = "token" in raw;
-        const hasWorker = isPlainObject(raw.worker) && "token" in raw.worker;
+        const hasBuilder = isPlainObject(raw.builder) && "token" in raw.builder;
         const hasReviewer = isPlainObject(raw.reviewer) && "token" in raw.reviewer;
-        if (hasTop || hasWorker || hasReviewer) {
+        if (hasTop || hasBuilder || hasReviewer) {
           fail(`Plaintext "token" is not allowed in repository config (${filePath}). Store tokens in ~/.config/projectz/<slug>-tokens.json or ~/.config/projectz/config.json instead.`);
         }
       }
@@ -507,13 +507,13 @@ resolve_from_project_and_global_config() {
       const preferredActor = pickFirst(
         nonEmpty(env.PROJECTZ_ACTOR),
         globalProject && isPlainObject(globalProject.actors) ? nonEmpty(globalProject.actors.builder) : undefined,
-        globalProject && isPlainObject(globalProject.worker) ? nonEmpty(globalProject.worker.actor) : undefined,
+        globalProject && isPlainObject(globalProject.builder) ? nonEmpty(globalProject.builder.actor) : undefined,
         globalProject && nonEmpty(globalProject.actor),
         projectConfig && isPlainObject(projectConfig.actors) ? nonEmpty(projectConfig.actors.builder) : undefined,
-        projectConfig && isPlainObject(projectConfig.worker) ? nonEmpty(projectConfig.worker.actor) : undefined,
+        projectConfig && isPlainObject(projectConfig.builder) ? nonEmpty(projectConfig.builder.actor) : undefined,
         projectConfig && nonEmpty(projectConfig.actor),
         globalConfig && isPlainObject(globalConfig.actors) ? nonEmpty(globalConfig.actors.builder) : undefined,
-        globalConfig && isPlainObject(globalConfig.worker) ? nonEmpty(globalConfig.worker.actor) : undefined,
+        globalConfig && isPlainObject(globalConfig.builder) ? nonEmpty(globalConfig.builder.actor) : undefined,
         globalConfig && nonEmpty(globalConfig.actor)
       );
 
@@ -526,7 +526,7 @@ resolve_from_project_and_global_config() {
           const gpUrl = normalizeUrl(globalProject.url);
           if (gpUrl === undefined || resolvedUrl === undefined || gpUrl === resolvedUrl) {
             resolvedToken = pickFirst(
-              isPlainObject(globalProject.worker) ? nonEmpty(globalProject.worker.token) : undefined,
+              isPlainObject(globalProject.builder) ? nonEmpty(globalProject.builder.token) : undefined,
               nonEmpty(globalProject.token)
             );
           }
@@ -535,7 +535,7 @@ resolve_from_project_and_global_config() {
           const gcUrl = normalizeUrl(globalConfig.url);
           if (gcUrl === undefined || resolvedUrl === undefined || gcUrl === resolvedUrl) {
             resolvedToken = pickFirst(
-              isPlainObject(globalConfig.worker) ? nonEmpty(globalConfig.worker.token) : undefined,
+              isPlainObject(globalConfig.builder) ? nonEmpty(globalConfig.builder.token) : undefined,
               nonEmpty(globalConfig.token)
             );
           }

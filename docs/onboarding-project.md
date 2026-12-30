@@ -2,7 +2,7 @@
 
 This runbook shows how to register a repository (GitHub, GitLab, Gitea, or Forgejo) on a live Agent PM Control Plane deployment (for example `https://projectz.virasak.com`), provision isolated actor tokens for coding and review agents, seed initial work items through `ProjectCoordinatorDO`, and verify both REST API and Remote MCP (`/mcp`) access.
 
-> **Quick install & automated onboarding skill:** Install `projectz-onboard`, `projectz-worker`, `projectz-reviewer`, and all five portable `projectz-*` skills without cloning this repo:
+> **Quick install & automated onboarding skill:** Install `projectz-onboard`, `projectz-builder`, `projectz-reviewer`, and all five portable `projectz-*` skills without cloning this repo:
 >
 > ```bash
 > curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash
@@ -67,7 +67,7 @@ curl -fsS -H "Authorization: Bearer ${PM_ADMIN_TOKEN}" "${PM_BASE_URL}/api/v1/me
 
 ## Step 2. Create the project
 
-Admins with `projects:write` scope can click **+ New Project** in the Web UI header (`Create Project` dialog) or call `POST /api/v1/projects`. Creating a project in the Web UI automatically opens its guided **Get Started** checklist (`/?project=<KEY>&tab=get-started`), which tracks all 5 setup steps live (`0/5`–`5/5`) and provides copyable webhook URLs, `projectz-worker setup` / `projectz-reviewer setup` commands, `/projectz-onboard`, and a collapsible Remote MCP config snippet with placeholder tokens. Choose a short uppercase `key` matching `^[A-Z][A-Z0-9_]*$` (`2` to `16` characters, such as `PAYMENTS` or `WEBAPP`), define `trustBoundaryGlobs` for sensitive files that must trigger a `trust_boundary` approval gate before review passes, and set default execution budgets.
+Admins with `projects:write` scope can click **+ New Project** in the Web UI header (`Create Project` dialog) or call `POST /api/v1/projects`. Creating a project in the Web UI automatically opens its guided **Get Started** checklist (`/?project=<KEY>&tab=get-started`), which tracks all 5 setup steps live (`0/5`–`5/5`) and provides copyable webhook URLs, `projectz-builder setup` / `projectz-reviewer setup` commands, `/projectz-onboard`, and a collapsible Remote MCP config snippet with placeholder tokens. Choose a short uppercase `key` matching `^[A-Z][A-Z0-9_]*$` (`2` to `16` characters, such as `PAYMENTS` or `WEBAPP`), define `trustBoundaryGlobs` for sensitive files that must trigger a `trust_boundary` approval gate before review passes, and set default execution budgets.
 
 ```bash
 PROJECT_JSON=$(curl -fsS -X POST "${PM_BASE_URL}/api/v1/projects" \
@@ -322,23 +322,25 @@ projectz-onboard configure-mcp --harness all --slug "${PROJECT_SLUG}"
 
 When opening pull requests or merge requests against the onboarded repository, agents should use the `recommendedBranch` returned by `claim_task` (`feat/<item-key>` or `fix/<item-key>`, or a branch matching `work/<ITEM_KEY>-*`) and include `Work-Item: <ITEM_KEY>` in the PR/MR description so webhook events reconcile back to the work item.
 
-To run automated builder and reviewer daemons instead of manual MCP sessions, pair the machine with Ed25519 device authorization (`setup`) or reuse the token file resolved inside an onboarded repository, then run `projectz-worker` and `projectz-reviewer` over `/ws/projects/:projectId/worker`:
+To run automated builder and reviewer daemons instead of manual MCP sessions, pair the machine with Ed25519 device authorization (`setup`) or reuse the token file resolved inside an onboarded repository, then run `projectz-builder` and `projectz-reviewer` over `/ws/projects/:projectId/worker`:
 
 ```bash
 # Option A: Pair with Ed25519 device key + QR approval at /device
-projectz-worker setup --url "${PM_BASE_URL}" --project "${PROJECT_ID}"
+projectz-builder setup --url "${PM_BASE_URL}" --project "${PROJECT_ID}"
 projectz-reviewer setup --url "${PM_BASE_URL}" --project "${PROJECT_ID}"
 
 # Option B: Zero-argument inside an onboarded repository (auto-resolves URL, project, and role token)
-projectz-worker
+projectz-builder
 projectz-reviewer
 
 # Or pass explicit flags to override config
-projectz-worker --url "${PM_BASE_URL}" --project "${PROJECT_ID}" --token "${BUILDER_TOKEN}" --worktree-dir ../worktrees
+projectz-builder --url "${PM_BASE_URL}" --project "${PROJECT_ID}" --token "${BUILDER_TOKEN}" --worktree-dir ../worktrees
 projectz-reviewer --url "${PM_BASE_URL}" --project "${PROJECT_ID}" --token "${REVIEWER_TOKEN}" --focus code
 ```
 
-From a local `projectz` repository checkout, build first with `npm run build:worker` and run `npx projectz-worker` / `npx projectz-reviewer` (or `npm run worker` / `npm run reviewer`).
+From a local `projectz` repository checkout, build first with `npm run build:worker` and run `npx projectz-builder` / `npx projectz-reviewer` (or `npm run builder` / `npm run reviewer`).
+
+> **Breaking change (existing installs):** `projectz-worker` was renamed to `projectz-builder` with no alias. Remove stale `projectz-worker` bin and skill symlinks, reinstall, and update `"worker"` / `"skill": "projectz-worker"` entries in `~/.config/projectz/*.json` to `"builder"` / `"projectz-builder"`.
 
 ## Step 7. Verify board, DAG, and live Remote MCP
 
@@ -414,6 +416,6 @@ curl -fsS -X POST "${PM_BASE_URL}/mcp" \
 
 ## Step 8. Post-onboarding checklist
 
-- **Human Web UI access.** Protect `/` (Web UI) with Cloudflare Access on your Worker hostname and upload `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` via `wrangler secret put` so engineers sign in to the board without Bearer tokens. Add Cloudflare Access **Bypass** policies for `/api/v1/*`, `/ws/*`, `/mcp`, `/webhooks/*`, and `/media/*` so Bearer-token daemons (`projectz-worker`, `projectz-reviewer`), CLI scripts (`upload-screenshot.sh`, `curl`), Remote MCP clients, VCS webhooks, and public `/media/*` assets reach the Worker directly while browser Web UI sessions authenticate on `/api/v1/*` and `/ws/*` via the verified `CF_Authorization` cookie.
+- **Human Web UI access.** Protect `/` (Web UI) with Cloudflare Access on your Worker hostname and upload `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` via `wrangler secret put` so engineers sign in to the board without Bearer tokens. Add Cloudflare Access **Bypass** policies for `/api/v1/*`, `/ws/*`, `/mcp`, `/webhooks/*`, and `/media/*` so Bearer-token daemons (`projectz-builder`, `projectz-reviewer`), CLI scripts (`upload-screenshot.sh`, `curl`), Remote MCP clients, VCS webhooks, and public `/media/*` assets reach the Worker directly while browser Web UI sessions authenticate on `/api/v1/*` and `/ws/*` via the verified `CF_Authorization` cookie.
 - **Per-project VCS & webhooks.** Ensure `SETTINGS_ENCRYPTION_KEY` is uploaded via `wrangler secret put SETTINGS_ENCRYPTION_KEY`. Select `github`, `gitlab`, `gitea`, or `forgejo` in the **Settings** tab (or `PUT /api/v1/projects/${PROJECT_ID}/vcs`), point the provider webhook at `${PM_BASE_URL}/webhooks/projects/${PROJECT_ID}/<provider>`, and click **Test Connection** (or call `POST /api/v1/projects/${PROJECT_ID}/vcs/test`) to verify outbound API access. For a GitHub App (`Contents` read, `Pull requests` read/write, `Checks` and `Commit statuses` read, `Metadata` read, zero access to GitHub Issues/Projects), update placeholder `installationId: 0` via `PATCH /api/v1/projects/${PROJECT_ID}/repositories/${REPO_ID}` (or the **Settings** tab).
 - **Safe auto-merge.** Enable `autoMergeEnabled` on the repository only after verifying branch protection rules and pending `approval_gates` behavior in a test PR/MR.

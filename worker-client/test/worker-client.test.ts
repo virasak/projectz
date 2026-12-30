@@ -170,7 +170,7 @@ function makeReviewTicket(overrides: Partial<WorkerReviewTicket> = {}): WorkerRe
   };
 }
 
-const isolatedTestCwd = mkdtempSync(path.join(os.tmpdir(), "projectz-worker-test-cwd-"));
+const isolatedTestCwd = mkdtempSync(path.join(os.tmpdir(), "projectz-builder-test-cwd-"));
 mkdirSync(path.join(isolatedTestCwd, ".git"));
 afterAll(() => {
   rmSync(isolatedTestCwd, { recursive: true, force: true });
@@ -321,7 +321,7 @@ describe("worker-client config", () => {
     }
   });
 
-  it("auto-detects skills/projectz-worker/SKILL.md when repoDir is the repository root", () => {
+  it("auto-detects skills/projectz-builder/SKILL.md when repoDir is the repository root", () => {
     const repoRoot = path.resolve(import.meta.dirname, "../..");
     const result = parseWorkerCliArgs(
       ["--url", "http://127.0.0.1:8787", "--project", "PROJ", "--repo-dir", repoRoot],
@@ -329,7 +329,7 @@ describe("worker-client config", () => {
     );
     expect(result.help).toBe(false);
     if (!result.help) {
-      expect(result.config.skillPath).toBe(path.join(repoRoot, "skills/projectz-worker/SKILL.md"));
+      expect(result.config.skillPath).toBe(path.join(repoRoot, "skills/projectz-builder/SKILL.md"));
     }
   });
 
@@ -442,8 +442,8 @@ describe("worker-client config", () => {
     expect(overriddenByCli.help).toBe(false);
     if (!overriddenByCli.help) {
       expect(overriddenByCli.config.role).toBe("builder");
-      expect(overriddenByCli.config.skill).toBe("projectz-worker");
-      expect(overriddenByCli.config.clientId).toMatch(/^wrk-/);
+      expect(overriddenByCli.config.skill).toBe("projectz-builder");
+      expect(overriddenByCli.config.clientId).toMatch(/^bld-/);
     }
 
     const fromCliFlags = parseWorkerCliArgs(
@@ -494,7 +494,7 @@ describe("worker-client config", () => {
 });
 
 describe("worker-client prompt and command builders", () => {
-  it("builds pre-claimed and agent-claimed prompts with /projectz-worker instructions", () => {
+  it("builds pre-claimed and agent-claimed prompts with /projectz-builder instructions", () => {
     const ticket = makeTicket({
       workItemId: "wi_abc",
       itemKey: "PROJ-42",
@@ -503,8 +503,8 @@ describe("worker-client prompt and command builders", () => {
     });
 
     const preClaimed = buildWorkerAgentPrompt({
-      skill: "projectz-worker",
-      skillPath: "/repo/skills/projectz-worker/SKILL.md",
+      skill: "projectz-builder",
+      skillPath: "/repo/skills/projectz-builder/SKILL.md",
       url: "https://projectz.example.com",
       mcpUrl: "https://projectz.example.com/mcp",
       projectId: "proj_1",
@@ -518,7 +518,7 @@ describe("worker-client prompt and command builders", () => {
       },
     });
 
-    expect(preClaimed).toContain("/projectz-worker");
+    expect(preClaimed).toContain("/projectz-builder");
     expect(preClaimed).toContain("MCP server: projectz-builder");
     expect(preClaimed).toContain('using the "projectz-builder" MCP server');
     expect(preClaimed).toContain("fencingToken: 7");
@@ -529,7 +529,7 @@ describe("worker-client prompt and command builders", () => {
     expect(preClaimed).toContain("submit_for_review");
 
     const agentClaimed = buildWorkerAgentPrompt({
-      skill: "projectz-worker",
+      skill: "projectz-builder",
       url: "https://projectz.example.com",
       mcpUrl: "https://projectz.example.com/mcp",
       projectId: "proj_1",
@@ -539,7 +539,7 @@ describe("worker-client prompt and command builders", () => {
       claimResult: null,
     });
 
-    expect(agentClaimed).toContain("/projectz-worker");
+    expect(agentClaimed).toContain("/projectz-builder");
     expect(agentClaimed).toContain('Claim mode is "agent"');
     expect(agentClaimed).toContain("Call get_task_context");
     expect(agentClaimed).toContain("Call claim_task");
@@ -548,7 +548,7 @@ describe("worker-client prompt and command builders", () => {
 
   it("builds spawn commands for agy, claude, codex, and custom runtimes without shell interpolation", () => {
     const context = {
-      prompt: "Execute /projectz-worker {branch}",
+      prompt: "Execute /projectz-builder {branch}",
       workItemId: "wi_1",
       itemKey: "PROJ-1",
       projectId: "proj_1",
@@ -666,7 +666,7 @@ describe("worker-client prompt and command builders", () => {
 
   it("defaults codex to --full-auto unless overridden by explicit sandbox/approval flags", () => {
     const context = {
-      prompt: "Execute /projectz-worker",
+      prompt: "Execute /projectz-builder",
       workItemId: "wi_1",
       itemKey: "PROJ-1",
       projectId: "proj_1",
@@ -2015,7 +2015,7 @@ describe("WorkerClientRunner", () => {
       effort: null,
       agentBin: null,
       agentArgsCount: 0,
-      skill: "projectz-worker",
+      skill: "projectz-builder",
       mcpServer: "projectz-builder",
     });
 
@@ -3427,7 +3427,7 @@ describe("real child process spawn and git worktree preparation", () => {
       expect(envPayload.itemKey).toBe("PROJ-99");
       expect(envPayload.fencingToken).toBe("42");
       expect(envPayload.branch).toBe("feat/proj-99");
-      expect(envPayload.skill).toBe("projectz-worker");
+      expect(envPayload.skill).toBe("projectz-builder");
       expect(envPayload.prompt).toBe(prompt);
     }
   });

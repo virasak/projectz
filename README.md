@@ -93,19 +93,21 @@ This repository ships five portable skills under `skills/` plus a target reposit
 
 - `skills/projectz-onboard` (guided repository onboarding, secret-safe actor/token wiring, per-role MCP server configuration via `projectz-onboard configure-mcp` / `onboard-helper.sh`, `.agent/` rule generation, harness linking, and multi-role `/mcp` smoke testing via `smoke-mcp`)
 - `skills/projectz-pm` (`get_boot_report`, `search_work_items`, `create_work_item`, `update_work_item`, `poll_lane_events`, `send_role_message`)
-- `skills/projectz-worker` (`claim_task`, `get_task_context`, `save_checkpoint`, `pause_for_external`, `submit_for_review`)
+- `skills/projectz-builder` (`claim_task`, `get_task_context`, `save_checkpoint`, `pause_for_external`, `submit_for_review`)
 - `skills/projectz-review-gate` (`list_review_tasks`, `get_task_context`, SHA-bound delta review, `submit_review_verdict`)
 - `skills/projectz-upload-screenshot` (uploads synthetic single or before/after UI images to `POST /api/v1/work-items/:id/media`, served publicly under `/media/*` with permanent retention)
 
 ### Quick install (GitHub Releases)
 
-Install `projectz-worker`, `projectz-reviewer`, `projectz-onboard`, and all five portable `projectz-*` skills without cloning this repository (requires Node.js 22+, `curl`, `tar`, and `sha256sum` or `shasum`):
+Install `projectz-builder`, `projectz-reviewer`, `projectz-onboard`, and all five portable `projectz-*` skills without cloning this repository (requires Node.js 22+, `curl`, `tar`, and `sha256sum` or `shasum`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash
 ```
 
-The installer verifies `SHA256SUMS.txt`, extracts atomically into `~/.local/share/projectz`, symlinks `projectz-worker`, `projectz-reviewer`, and `projectz-onboard` into `~/.local/bin`, and links all five skills into Antigravity, Claude Code, and Codex. Pass flags after `bash -s --` to customize (`--version <vX.Y.Z>`, `--harness <antigravity|claude|codex|all|none>`, `--bin-dir <dir>`, `--install-dir <dir>`, or `--uninstall`).
+The installer verifies `SHA256SUMS.txt`, extracts atomically into `~/.local/share/projectz`, symlinks `projectz-builder`, `projectz-reviewer`, and `projectz-onboard` into `~/.local/bin`, and links all five skills into Antigravity, Claude Code, and Codex. Pass flags after `bash -s --` to customize (`--version <vX.Y.Z>`, `--harness <antigravity|claude|codex|all|none>`, `--bin-dir <dir>`, `--install-dir <dir>`, or `--uninstall`).
+
+> **Breaking change (existing installs):** `projectz-worker` was renamed to `projectz-builder` with no legacy alias. Uninstall or remove stale `projectz-worker` binary and skill symlinks, re-run the installer above, and rename `"worker"` / `"skill": "projectz-worker"` entries in local `~/.config/projectz/*.json` files to `"builder"` / `"projectz-builder"`.
 
 For local-repo contributors, you can instead link directly from a checkout: `bash skills/projectz-onboard/onboard-helper.sh link-skills --harness all`.
 
@@ -121,21 +123,21 @@ Install the prebuilt CLI daemons and skills from GitHub Releases:
 curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash
 
 # Verify installed CLI versions
-projectz-worker --version
+projectz-builder --version
 projectz-reviewer --version
 projectz-onboard --version
 
 # Pair a worker using Ed25519 device authorization + admin approval link/QR
-projectz-worker setup --url https://projectz.virasak.com --project CORE
+projectz-builder setup --url https://projectz.virasak.com --project CORE
 projectz-reviewer setup --url https://projectz.virasak.com --project CORE
 # Optional flags: --no-qr, --no-wait (resume later with --resume), --connect, --new-key
 
 # Inside an onboarded repository (auto-resolves URL, project, and role token)
-projectz-worker
+projectz-builder
 projectz-reviewer
 
 # Or pass explicit connection overrides
-projectz-worker --url https://projectz.virasak.com --project CORE --token <BUILDER_TOKEN>
+projectz-builder --url https://projectz.virasak.com --project CORE --token <BUILDER_TOKEN>
 projectz-reviewer --url https://projectz.virasak.com --project CORE --token <REVIEWER_TOKEN> --focus code
 ```
 
@@ -155,7 +157,7 @@ npm run build:worker
 npm run package:cli
 
 # Run directly from a local checkout (zero-arg inside an onboarded repo, or with flags)
-npm run worker -- --url https://projectz.virasak.com --project CORE --token <BUILDER_TOKEN>
+npm run builder -- --url https://projectz.virasak.com --project CORE --token <BUILDER_TOKEN>
 npm run reviewer -- --url https://projectz.virasak.com --project CORE --token <REVIEWER_TOKEN> --focus code
 ```
 
@@ -163,7 +165,7 @@ For local `DEV_BYPASS_AUTH=true` development, pass `--dev-actor-id <actorId>` in
 
 ### Automatic configuration resolution
 
-When `--url`, `--project`, `--token`, or daemon flags are omitted, `projectz-worker` and `projectz-reviewer` walk upward from `--repo-dir` (or the current working directory) to the git root and resolve settings in this order:
+When `--url`, `--project`, `--token`, or daemon flags are omitted, `projectz-builder` and `projectz-reviewer` walk upward from `--repo-dir` (or the current working directory) to the git root and resolve settings in this order:
 
 1. CLI flags
 2. `PROJECTZ_*` environment variables
@@ -176,9 +178,9 @@ When `--url`, `--project`, `--token`, or daemon flags are omitted, `projectz-wor
 
 Passing `--config <path>` (or `PROJECTZ_CONFIG_FILE`) overrides `<configDir>/config.json` directly without falling back to the default file, and resolves relative paths inside that config file against `path.dirname(configPath)`.
 
-Role-scoped actor tokens are selected from the resolved `<slug>-tokens.json` file by daemon role. `projectz-worker` (`builder` role) selects a `builder_agent` actor (checking `--actor` or `PROJECTZ_ACTOR`, then `<slug>-builder`, then a single `builder_agent` entry), and `projectz-reviewer` (`reviewer` role) selects a `reviewer_agent` actor (checking `--actor` or `PROJECTZ_ACTOR`, then `<slug>-reviewer`, then a single `reviewer_agent` entry).
+Role-scoped actor tokens are selected from the resolved `<slug>-tokens.json` file by daemon role. `projectz-builder` (`builder` role) selects a `builder_agent` actor (checking `--actor` or `PROJECTZ_ACTOR`, then `<slug>-builder`, then a single `builder_agent` entry), and `projectz-reviewer` (`reviewer` role) selects a `reviewer_agent` actor (checking `--actor` or `PROJECTZ_ACTOR`, then `<slug>-reviewer`, then a single `reviewer_agent` entry).
 
-**Security rule:** Never place credentials in repository config files. Plaintext `token` keys in `.projectz.json` or `.agent/projectz.json` (top-level, `worker.token`, `reviewer.token`, or `pm.token`) are rejected with an error. Store tokens in `~/.config/projectz/<slug>-tokens.json` or `~/.config/projectz/config.json`.
+**Security rule:** Never place credentials in repository config files. Plaintext `token` keys in `.projectz.json` or `.agent/projectz.json` (top-level, `builder.token`, `reviewer.token`, or `pm.token`) are rejected with an error. Store tokens in `~/.config/projectz/<slug>-tokens.json` or `~/.config/projectz/config.json`.
 
 Repository `.projectz.json` (no tokens):
 
@@ -188,13 +190,13 @@ Repository `.projectz.json` (no tokens):
   "projectKey": "CORE",
   "slug": "core",
   "baseBranch": "main",
-  "worker": {
+  "builder": {
     "runtime": "agy",
     "model": "gemini-2.5-pro",
     "effort": "high",
     "lane": "backend",
     "maxConcurrency": 2,
-    "skill": "projectz-worker",
+    "skill": "projectz-builder",
     "mcpServer": "projectz-builder",
     "actor": "core-builder"
   },
@@ -240,7 +242,7 @@ Standalone `--config ./pm.json` or `~/.config/projectz/config.json` (may hold `t
 
 ### Device authorization (`setup`)
 
-`projectz-worker setup` and `projectz-reviewer setup` implement RFC 8628-style device authorization paired with an Ed25519 proof-of-possession keypair (`worker-client/src/device-auth.ts`, `src/auth/device-auth.ts`, `src/services/device-auth.ts`). The CLI generates or reuses a local Ed25519 device keypair, prints a verification URL (`/device?code=XXXX-XXXX`) and terminal QR code (`worker-client/src/qrcode.ts`), and polls `POST /api/v1/device-auth/token` until a human admin approves or denies the request in the `/device` Web UI (or `/admin` pending device requests badge).
+`projectz-builder setup` and `projectz-reviewer setup` implement RFC 8628-style device authorization paired with an Ed25519 proof-of-possession keypair (`worker-client/src/device-auth.ts`, `src/auth/device-auth.ts`, `src/services/device-auth.ts`). The CLI generates or reuses a local Ed25519 device keypair, prints a verification URL (`/device?code=XXXX-XXXX`) and terminal QR code (`worker-client/src/qrcode.ts`), and polls `POST /api/v1/device-auth/token` until a human admin approves or denies the request in the `/device` Web UI (or `/admin` pending device requests badge).
 
 - **`--new-key`**: Generates a new Ed25519 device keypair instead of reusing the stored key.
 - **`--no-qr`**: Suppresses terminal QR code rendering.
@@ -255,7 +257,7 @@ Standalone `--config ./pm.json` or `~/.config/projectz/config.json` (may hold `t
 - **`--token-file <path>`**: Uses an explicit `*-tokens.json` file path (env: `PROJECTZ_TOKEN_FILE`).
 - **`--config-dir <dir>`**: Overrides the global config directory (default: `~/.config/projectz`, env: `PROJECTZ_CONFIG_DIR`).
 - **`--config <path>`**: Loads an explicit config JSON file instead of `<configDir>/config.json` without falling back (env: `PROJECTZ_CONFIG_FILE`). Relative paths inside that file resolve against `path.dirname(configPath)`.
-- **`config [--json]`**: Inspection subcommand (`projectz-worker config [--json]`, `projectz-reviewer config [--json]`, `projectz-pm config [--json]`) that prints the resolved effective configuration with secrets redacted (`hasToken`), resolved `sources`, and runtime warnings (including `getEffortWarning`).
+- **`config [--json]`**: Inspection subcommand (`projectz-builder config [--json]`, `projectz-reviewer config [--json]`, `projectz-pm config [--json]`) that prints the resolved effective configuration with secrets redacted (`hasToken`), resolved `sources`, and runtime warnings (including `getEffortWarning`).
 - **`--actor <id>`**: Selects a specific actor ID from the resolved token file (env: `PROJECTZ_ACTOR`).
 - **`--role <builder|reviewer|pm>`**: Selects daemon mode: `builder` (default, executes `ready`/`changes_requested` tickets), `reviewer` (evaluates `in_review` work items), or `pm` (runs triage/PM automation). `projectz-reviewer` / `npm run reviewer` defaults `--role` to `reviewer` and `projectz-pm` defaults `--role` to `pm` (`PROJECTZ_ROLE`).
 - **`--focus <name>`**: Review focus filter in reviewer mode (default: `code`, env: `PROJECTZ_REVIEW_FOCUS`).
@@ -265,19 +267,19 @@ Standalone `--config ./pm.json` or `~/.config/projectz/config.json` (may hold `t
 - **`--lane <lane>`**: Restricts pushed and polled tasks to a single execution lane.
 - **`--concurrency <1..16>`**: Runs up to `N` work items in parallel (default: `1`).
 - **`--claim-mode <client|agent>`**: `client` (default) pre-claims the work item (or review lease) atomically and renews it in the background; `agent` defers claiming to the spawned agent.
-- **`--skill <name>`**: Overrides the skill slash command (defaults to `projectz-worker` for builders and `projectz-review-gate` for reviewers).
+- **`--skill <name>`**: Overrides the skill slash command (defaults to `projectz-builder` for builders and `projectz-review-gate` for reviewers).
 - **`--mcp-server <name>`**: Overrides the role MCP server name passed to the spawned agent (defaults to `projectz-builder` for builders and `projectz-reviewer` for reviewers, env: `PROJECTZ_MCP_SERVER`).
 - **`--worktree-dir <path>`**: Creates and reuses per-ticket git worktrees under `<path>` rather than running directly inside `--repo-dir`.
 - **`--once`**: Claims and executes at most one ready ticket or review task (or exits immediately if none are eligible), then shuts down cleanly.
 - **`--dry-run`**: Lists ready tickets or review tasks and prints the resolved spawn commands without claiming tasks or launching agent processes.
 
-### `projectz-worker` skill handoff
+### `projectz-builder` skill handoff
 
-In the default `client` claim mode, the worker daemon pre-claims each ticket via `POST /api/v1/work-items/:id/claim`, passes the lease token in `PROJECTZ_FENCING_TOKEN` and the initial prompt, and renews the lease automatically on a timer. When `skills/projectz-worker/SKILL.md` sees `PROJECTZ_FENCING_TOKEN` (or pre-claimed prompt metadata), it skips `claim_task`, calls `get_task_context`, and passes the provided `fencingToken` to `save_checkpoint`, `renew_lease`, `pause_for_external`, and `submit_for_review`. With `--claim-mode agent`, `PROJECTZ_FENCING_TOKEN` is omitted and the spawned agent calls `claim_task` itself.
+In the default `client` claim mode, the worker daemon pre-claims each ticket via `POST /api/v1/work-items/:id/claim`, passes the lease token in `PROJECTZ_FENCING_TOKEN` and the initial prompt, and renews the lease automatically on a timer. When `skills/projectz-builder/SKILL.md` sees `PROJECTZ_FENCING_TOKEN` (or pre-claimed prompt metadata), it skips `claim_task`, calls `get_task_context`, and passes the provided `fencingToken` to `save_checkpoint`, `renew_lease`, `pause_for_external`, and `submit_for_review`. With `--claim-mode agent`, `PROJECTZ_FENCING_TOKEN` is omitted and the spawned agent calls `claim_task` itself.
 
 ### Review agent mode
 
-Running `projectz-reviewer` (or `projectz-worker --role reviewer`) runs the daemon as an automated post-submit reviewer listening for `review_ready` / `review_snapshot` WebSocket pushes and polling `GET /api/v1/projects/:projectId/review-tasks`:
+Running `projectz-reviewer` (or `projectz-builder --role reviewer`) runs the daemon as an automated post-submit reviewer listening for `review_ready` / `review_snapshot` WebSocket pushes and polling `GET /api/v1/projects/:projectId/review-tasks`:
 
 - **Isolated detached-HEAD worktrees:** For each review task, the daemon ensures the PR `headSha` is present locally (fetching `origin`, the PR branch, or `refs/pull/<prNumber>/head` if needed), resolves `baseSha` and `frozenDefaultSha` against `--base-branch` (or `origin`'s default branch), and checks out a clean detached-HEAD worktree (`git worktree add --detach`) before launching the reviewer agent.
 - **`review_leases` deduplication:** In default `--claim-mode client`, the daemon claims an exclusive lease in `ProjectCoordinatorDO`'s `review_leases` table (mirrored to D1 via `migrations/0010_review_leases.sql` with `review_lease_{claimed,renewed,released,expired}` board events) via `POST /api/v1/work-items/:id/claim-review` keyed by `(workItemId, focus, reviewedSha)`, renews it via `POST /api/v1/work-items/:id/renew-review`, and releases it via `POST /api/v1/work-items/:id/release-review` on shutdown or failure (`submit_review_verdict` consumes the lease on completion).
@@ -497,7 +499,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 | `npm run build:web` | Builds the Solid 2 SPA into `web/dist` |
 | `npm run build:worker` | Builds all three CLI bundles (`worker-client/dist/cli.js`, `reviewer-cli.js`, and `pm-cli.js`) |
 | `npm run package:cli` | Packages `dist/projectz-cli-<version>.tar.gz` and `dist/SHA256SUMS.txt` |
-| `npm run worker` | Runs the compiled `projectz-worker` CLI (`npm run worker -- ...`) |
+| `npm run builder` | Runs the compiled `projectz-builder` CLI (`npm run builder -- ...`) |
 | `npm run reviewer` | Runs the compiled `projectz-reviewer` CLI (`npm run reviewer -- ...`) |
 | `npm run pm` | Runs the compiled `projectz-pm` backlog worker CLI (`npm run pm -- ...`) |
 | `npm run cf-typegen` | Regenerates `worker-configuration.d.ts` from `wrangler.jsonc` |
@@ -543,11 +545,11 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── install.sh              GitHub Release installer and uninstaller for CLI daemons and skills
 │   └── package-cli.sh          Builds release tarball and SHA256SUMS.txt
 ├── skills/
+│   ├── projectz-builder/
 │   ├── projectz-onboard/
 │   ├── projectz-pm/
 │   ├── projectz-review-gate/
-│   ├── projectz-upload-screenshot/
-│   └── projectz-worker/
+│   └── projectz-upload-screenshot/
 ├── skills-lock.json            Pinned versions for npm-managed Cloudflare and dependency skills
 ├── templates/
 │   └── orchestrate.md
@@ -565,7 +567,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 ├── vitest.web.config.ts
 ├── vitest.worker.config.ts
 ├── web/                Solid 2 + Vite human oversight SPA (PWA manifest/sw, Tailwind CSS v4 + XState v6 + Lucide icons)
-├── worker-client/      Standalone Node CLI builder, reviewer, and PM daemons (`projectz-worker`, `projectz-reviewer`, `projectz-pm`, XState v6 machines, `CodingAgentAdapter` registry, Ed25519 setup + QR)
+├── worker-client/      Standalone Node CLI builder, reviewer, and PM daemons (`projectz-builder`, `projectz-reviewer`, `projectz-pm`, XState v6 machines, `CodingAgentAdapter` registry, Ed25519 setup + QR)
 └── wrangler.jsonc
 ```
 

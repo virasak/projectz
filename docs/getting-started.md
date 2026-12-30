@@ -53,7 +53,7 @@ For shared vocabulary and state-machine rules, see the [Glossary of terms](gloss
 Open `http://localhost:8787` in your browser to create projects with **+ New Project**, navigate through the collapsible left project sidebar (or mobile bottom nav on portrait screens), switch across the workspace tabs (including the guided **Get Started** checklist), open full-page ticket permalinks, manage role tokens on `/admin`, and approve worker devices on `/device`.
 
 - **Installable PWA & Responsive Shell.** Ships a web app manifest (`web/public/manifest.webmanifest` with shortcuts for Board, Approval Inbox, and Telemetry), icons, and service worker (`web/public/sw.js`, cache `agent-pm-shell-v5` with offline 503 fallback, `SKIP_WAITING` support, and Web Push / `notificationclick` handlers). Desktop uses a collapsible left `ProjectSidebar` whose footer houses account identity, connected-worker badge, **Notifications** dialog, **Admin**, **Manual** (opens `/manual/` in a new tab), and theme controls; mobile viewports add `MobileBottomNav` (5 core tabs: Board, DAG, Inbox, Stats, Settings), swipe-to-dismiss sidebar drawer, an offline banner, bottom-sheet dialogs, and foreground `RESUME_SYNC` reconnect recovery.
-- **Get Started (`/?project=<KEY>&tab=get-started`).** Persistent sidebar onboarding checklist with a live completion badge (`0/5`–`5/5`) computed from workspace state with zero extra API calls. Auto-opens after creating a project with **+ New Project**, shows copyable project ID, webhook URL, `install.sh`, `/projectz-onboard`, `projectz-worker setup`, and `projectz-reviewer setup` commands, a collapsible Remote MCP & manual tokens snippet (placeholder tokens only), links to `/admin` and `/device`, and deep links to **Settings** and **+ New Work Item**. On mobile, open **Get Started** from the sidebar drawer.
+- **Get Started (`/?project=<KEY>&tab=get-started`).** Persistent sidebar onboarding checklist with a live completion badge (`0/5`–`5/5`) computed from workspace state with zero extra API calls. Auto-opens after creating a project with **+ New Project**, shows copyable project ID, webhook URL, `install.sh`, `/projectz-onboard`, `projectz-builder setup`, and `projectz-reviewer setup` commands, a collapsible Remote MCP & manual tokens snippet (placeholder tokens only), links to `/admin` and `/device`, and deep links to **Settings** and **+ New Work Item**. On mobile, open **Get Started** from the sidebar drawer.
 - **Execution Board.** Supports both **Board** (seven Kanban columns in a single full-width row on desktop, scroll-snap with a Column Jump Strip on mobile, synchronized over `/ws/projects/:projectId`) and **List** (`/?project=<KEY>&tab=board&view=list`, sortable 8-column table for Key, Title, Status, Priority, Lane, Type, Lease / Agent, and Budget) display modes. Includes live search (`Filter by key, title, agent, lane, or label…`), lane filter, **Status filter** (`All statuses`, `Open only`, and all 13 lifecycle statuses including `specifying` with live counts), transition-driven card drag-and-drop backed by `getWorkItemCapabilities` and `getAllowedUpdateStatuses` (guarding `specifying -> ready` on non-empty `specMarkdown` and `acceptanceCriteria`, ignoring touch pointers during pointer drag, active-lease locking, and confirmation for terminal moves), work-item inspection drawers with a state-machine-driven **Move Status** control, checkpoints, and verification packets, **Open full page** links to `/tickets/:itemKey`, and the **+ New Work Item** dialog.
 - **Dependency DAG.** Visualizes upstream and downstream blocking edges with Fit/100% zoom controls, highlights the critical path, displays `Unlocks N` impact badges, and lets operators add or remove edges.
 - **Approval Inbox.** Lists pending `trust_boundary`, `budget_override`, `production_action`, and `pr_merge` gates alongside `quarantined` items waiting for a human budget reset.
@@ -256,9 +256,9 @@ A standard agent execution loop uses these MCP tools in order.
 
 ## Run worker and reviewer daemons
 
-Instead of polling `/mcp` manually, you can run the standalone builder, reviewer, and PM backlog daemons (`projectz-worker`, `projectz-reviewer`, `projectz-pm`) against a project WebSocket stream (`/ws/projects/:projectId/worker`).
+Instead of polling `/mcp` manually, you can run the standalone builder, reviewer, and PM backlog daemons (`projectz-builder`, `projectz-reviewer`, `projectz-pm`) against a project WebSocket stream (`/ws/projects/:projectId/worker`).
 
-1. Install the prebuilt CLI daemons (`projectz-worker`, `projectz-reviewer`, `projectz-onboard`) and all five portable skills from GitHub Releases (requires Node.js 22+, `curl`, `tar`, and `sha256sum` or `shasum`):
+1. Install the prebuilt CLI daemons (`projectz-builder`, `projectz-reviewer`, `projectz-onboard`) and all five portable skills from GitHub Releases (requires Node.js 22+, `curl`, `tar`, and `sha256sum` or `shasum`):
 
    ```bash
    curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash
@@ -266,10 +266,12 @@ Instead of polling `/mcp` manually, you can run the standalone builder, reviewer
 
    Pass `--version <vX.Y.Z>`, `--harness <antigravity|claude|codex|all|none>`, `--bin-dir <dir>`, `--install-dir <dir>`, or `--uninstall` after `bash -s --` to customize installation.
 
+   > **Breaking change (existing installs):** `projectz-worker` was renamed to `projectz-builder` with no alias. Remove stale `projectz-worker` bin and skill symlinks, reinstall, and rename `"worker"` / `"skill": "projectz-worker"` entries in `~/.config/projectz/*.json` to `"builder"` / `"projectz-builder"`.
+
 2. Pair the machine with an Ed25519 device keypair and approve it in `/device` (or skip directly to step 3 if you already have tokens configured by `projectz-onboard`):
 
    ```bash
-   projectz-worker setup --url https://projectz.virasak.com --project CORE
+   projectz-builder setup --url https://projectz.virasak.com --project CORE
    projectz-reviewer setup --url https://projectz.virasak.com --project CORE
    ```
 
@@ -279,7 +281,7 @@ Instead of polling `/mcp` manually, you can run the standalone builder, reviewer
 
    ```bash
    # Auto-resolves URL, project, and builder_agent / reviewer_agent tokens
-   projectz-worker
+   projectz-builder
    projectz-reviewer
    ```
 
@@ -287,7 +289,7 @@ Instead of polling `/mcp` manually, you can run the standalone builder, reviewer
 
    ```bash
    # Builder daemon using isolated per-ticket git worktrees
-   projectz-worker \
+   projectz-builder \
      --url http://localhost:8787 \
      --project CORE \
      --dev-actor-id builder-alpha \
@@ -301,26 +303,26 @@ Instead of polling `/mcp` manually, you can run the standalone builder, reviewer
      --focus code
    ```
 
-   > **Contributor fallback (local repo checkout):** Run `npm run build:worker`, then launch via `npm run worker` and `npm run reviewer` (with zero arguments inside an onboarded repo, or `-- ...` to pass flags).
+   > **Contributor fallback (local repo checkout):** Run `npm run build:worker`, then launch via `npm run builder` and `npm run reviewer` (with zero arguments inside an onboarded repo, or `-- ...` to pass flags).
 
 4. Use `--config <path>` (or `PROJECTZ_CONFIG_FILE`) to load an explicit config JSON file instead of `~/.config/projectz/config.json` without falling back (relative paths inside it resolve against the file's directory). Inspect resolved settings, sources, redacted secret flags (`hasToken`), and runtime warnings with:
 
    ```bash
-   projectz-worker config --json
+   projectz-builder config --json
    projectz-reviewer config --json
    projectz-pm config --json
    ```
 
    For `--runtime custom`, `--custom-cmd` supports the `{model}` placeholder alongside `{prompt}`, `{workItemId}`, `{itemKey}`, `{projectId}`, `{projectKey}`, `{branch}`, `{repoDir}`, and `{fencingToken}`.
 
-   A repository `.projectz.json` can configure `worker`, `reviewer`, and `pm` sections (never put `token`, `worker.token`, `reviewer.token`, or `pm.token` in repo configs; store credentials in `~/.config/projectz/<slug>-tokens.json` or `~/.config/projectz/config.json`):
+   A repository `.projectz.json` can configure `builder`, `reviewer`, and `pm` sections (never put `token`, `builder.token`, `reviewer.token`, or `pm.token` in repo configs; store credentials in `~/.config/projectz/<slug>-tokens.json` or `~/.config/projectz/config.json`):
 
    ```json
    {
      "url": "https://projectz.virasak.com",
      "projectKey": "CORE",
      "slug": "core",
-     "worker": {
+     "builder": {
        "runtime": "agy",
        "model": "gemini-2.5-pro",
        "effort": "high",
@@ -349,7 +351,7 @@ Instead of polling `/mcp` manually, you can run the standalone builder, reviewer
 
 ## Install portable skills
 
-The one-line GitHub Release installer above extracts all five `projectz` workflow skills (`projectz-onboard`, `projectz-pm`, `projectz-worker`, `projectz-review-gate`, and `projectz-upload-screenshot`) into `~/.local/share/projectz/skills/` and links them into Antigravity, Claude Code, and Codex automatically. You can re-link skills anytime with `projectz-onboard link-skills --harness all` (or, from a local `projectz` repo checkout, `bash skills/projectz-onboard/onboard-helper.sh link-skills --harness all`), then run `/projectz-onboard` (or copy [templates/orchestrate.md](../templates/orchestrate.md) to `.agent/orchestrate.md`) in your target repository.
+The one-line GitHub Release installer above extracts all five `projectz` workflow skills (`projectz-onboard`, `projectz-pm`, `projectz-builder`, `projectz-review-gate`, and `projectz-upload-screenshot`) into `~/.local/share/projectz/skills/` and links them into Antigravity, Claude Code, and Codex automatically. You can re-link skills anytime with `projectz-onboard link-skills --harness all` (or, from a local `projectz` repo checkout, `bash skills/projectz-onboard/onboard-helper.sh link-skills --harness all`), then run `/projectz-onboard` (or copy [templates/orchestrate.md](../templates/orchestrate.md) to `.agent/orchestrate.md`) in your target repository.
 
 ## Connect a VCS provider and deploy to Cloudflare Workers
 
@@ -380,7 +382,7 @@ The one-line GitHub Release installer above extracts all five `projectz` workflo
 
    Configure Cloudflare Access with a path split on your Worker hostname:
    - **Protect `/` (Web UI)** with your Cloudflare Access policy so human operators sign in through Access and receive the `CF_Authorization` session cookie.
-   - **Add Bypass policies for `/api/v1/*`, `/ws/*`, `/mcp`, `/webhooks/*`, and `/media/*`** so Bearer-token daemons (`projectz-worker`, `projectz-reviewer`), CLI tools (`upload-screenshot.sh`, `curl`), Remote MCP clients, VCS webhooks, and public `/media/*` assets reach the Worker directly without `302` Access login redirects. Browser Web UI sessions automatically send the `CF_Authorization` cookie on same-origin `/api/v1/*` and `/ws/*` calls, and the Worker verifies its RS256 JWKS signature and enforces same-origin `Origin` checks on mutating HTTP methods and WebSocket upgrades.
+   - **Add Bypass policies for `/api/v1/*`, `/ws/*`, `/mcp`, `/webhooks/*`, and `/media/*`** so Bearer-token daemons (`projectz-builder`, `projectz-reviewer`), CLI tools (`upload-screenshot.sh`, `curl`), Remote MCP clients, VCS webhooks, and public `/media/*` assets reach the Worker directly without `302` Access login redirects. Browser Web UI sessions automatically send the `CF_Authorization` cookie on same-origin `/api/v1/*` and `/ws/*` calls, and the Worker verifies its RS256 JWKS signature and enforces same-origin `Origin` checks on mutating HTTP methods and WebSocket upgrades.
 
    Then configure each project's VCS provider (`github`, `gitlab`, `gitea`, or `forgejo`), credentials, and webhook secret in the Web UI **Settings** tab or via `PUT /api/v1/projects/<PROJECT_ID>/vcs`, and click **Test Connection** (or call `POST /api/v1/projects/<PROJECT_ID>/vcs/test`) to verify outbound API access.
 

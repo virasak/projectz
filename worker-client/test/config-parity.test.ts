@@ -614,4 +614,68 @@ describe("config resolver parity across worker-client, onboard-helper.sh, and up
       /unrecognized key "unknownKey"/i
     );
   });
+
+  it("maintains builder section parity and rejects builder.token and legacy worker section", async () => {
+    const sandbox = await makeSandbox();
+    await writeJson(path.join(sandbox.defaultConfigDir, "bld-tokens.json"), {
+      baseUrl: "https://bld.example.com",
+      projectId: "proj_bld",
+      actors: {
+        "top-builder": { role: "builder_agent", token: "tok_top_bld" },
+        "section-builder": { role: "builder_agent", token: "tok_section_bld" },
+      },
+    });
+    await writeJson(path.join(sandbox.repoDir, ".projectz.json"), {
+      url: "https://bld.example.com",
+      projectId: "proj_bld",
+      slug: "bld",
+      actor: "top-builder",
+      builder: { actor: "section-builder", baseBranch: "develop" },
+    });
+
+    const resolved = await resolveAllThree(sandbox.nestedDir, sandbox.homeDir);
+    expectThreeWayParity(resolved);
+    expect(resolved.ts.actorId).toBe("section-builder");
+    expect(resolved.onboard.builderActor).toBe("section-builder");
+    expect(resolved.ts.baseBranch).toBe("develop");
+    expect(resolved.ts.token).toBe("tok_section_bld");
+    expect(resolved.upload.token).toBe("tok_section_bld");
+
+    const tokenSandbox = await makeSandbox();
+    await writeJson(path.join(tokenSandbox.repoDir, ".projectz.json"), {
+      url: "https://insecure-bld.example.com",
+      builder: { token: "should_be_rejected" },
+    });
+    const tokenEnv = buildIsolatedEnv(tokenSandbox.homeDir);
+    expect(() =>
+      resolveProjectzConfig({
+        env: tokenEnv as Record<string, string | undefined>,
+        cwd: tokenSandbox.nestedDir,
+        useHostHomeFallback: false,
+      })
+    ).toThrow(/Plaintext "token" is not allowed/i);
+    await expect(runOnboardShowConfig(tokenSandbox.nestedDir, tokenEnv)).rejects.toThrow(
+      /Plaintext "token" is not allowed/i
+    );
+    await expect(runUploadResolver(tokenSandbox.nestedDir, tokenEnv)).rejects.toThrow(
+      /Plaintext "token" is not allowed/i
+    );
+
+    const legacySandbox = await makeSandbox();
+    await writeJson(path.join(legacySandbox.repoDir, ".projectz.json"), {
+      url: "https://legacy.example.com",
+      worker: { model: "legacy" },
+    });
+    const legacyEnv = buildIsolatedEnv(legacySandbox.homeDir);
+    expect(() =>
+      resolveProjectzConfig({
+        env: legacyEnv as Record<string, string | undefined>,
+        cwd: legacySandbox.nestedDir,
+        useHostHomeFallback: false,
+      })
+    ).toThrow(/Unrecognized key.*"worker"/i);
+    await expect(runOnboardShowConfig(legacySandbox.nestedDir, legacyEnv)).rejects.toThrow(
+      /unrecognized key "worker"/i
+    );
+  });
 });

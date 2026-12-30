@@ -41,7 +41,7 @@ function buildQuickstartSnippet(
 ): string {
   const resolvedKey = projectKey?.trim() || "<PROJECT_KEY>";
   if (actor.role === "builder_agent") {
-    return `npm run worker -- --url ${origin} --project ${resolvedKey} --token ${token}`;
+    return `npm run builder -- --url ${origin} --project ${resolvedKey} --token ${token}`;
   }
   if (actor.role === "reviewer_agent") {
     return `npm run reviewer -- --url ${origin} --project ${resolvedKey} --token ${token} --focus code`;

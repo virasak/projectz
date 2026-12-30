@@ -141,11 +141,11 @@ main() {
   chmod 0755 "${STAGE_DIR}/bin/cli.js" "${STAGE_DIR}/bin/reviewer-cli.js" "${STAGE_DIR}/bin/pm-cli.js"
 
   local -a expected_skills=(
+    "projectz-builder"
     "projectz-onboard"
     "projectz-pm"
     "projectz-review-gate"
     "projectz-upload-screenshot"
-    "projectz-worker"
   )
 
   local skill

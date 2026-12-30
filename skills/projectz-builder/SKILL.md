@@ -1,13 +1,13 @@
 ---
-name: projectz-worker
+name: projectz-builder
 description: >
   Worker execution procedure backed by projectz: claim a leased work item, read
   context, build in an isolated git worktree, save checkpoints, pause cleanly on
   external waits, push a PR, and submit for post-submit review. Trigger:
-  "/projectz-worker".
+  "/projectz-builder".
 ---
 
-# Projectz Worker
+# Projectz Builder
 
 You own one `projectz` work item from claim through checks, push, PR submission, and post-submit review handoff. Run inside an isolated git worktree and call tools on the `projectz-builder` MCP server (or the builder MCP server named in `.agent/orchestrate.md` / `PROJECTZ_MCP_SERVER`, authenticated with a `builder_agent` token). Never use `projectz-triage` or `projectz-reviewer` during implementation.
 
@@ -23,7 +23,7 @@ You own one `projectz` work item from claim through checks, push, PR submission,
 - Work on a dedicated branch (`feat/<slug>`, `fix/<slug>`, `chore/<slug>`, or `recommendedBranch` from `claim_task`).
 - Work only in your assigned worktree and the paths required by `specMarkdown` and `acceptanceCriteria`.
 - If `openBlockers` exist from a prior `BLOCK` verdict, address each listed defect directly.
-- Call `save_checkpoint` regularly with `workItemId`, `fencingToken`, `summary`, `filesTouched`, `gitBranch`, `gitHeadSha`, and `nextStep`. The `projectz-worker` daemon captures turns, tokens, and USD cost automatically on run exit (via `POST /api/v1/work-items/:id/usage` for `agy`, `claude`, and `codex`); `turnsUsedDelta` and `costUsdDelta` remain optional for manual MCP sessions.
+- Call `save_checkpoint` regularly with `workItemId`, `fencingToken`, `summary`, `filesTouched`, `gitBranch`, `gitHeadSha`, and `nextStep`. The `projectz-builder` daemon captures turns, tokens, and USD cost automatically on run exit (via `POST /api/v1/work-items/:id/usage` for `agy`, `claude`, and `codex`); `turnsUsedDelta` and `costUsdDelta` remain optional for manual MCP sessions.
 - Before `expiresAt`, call `renew_lease` with the same `fencingToken` so another worker cannot steal the item.
 
 ## External waits (`awaiting_external`)

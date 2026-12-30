@@ -363,7 +363,7 @@ describe("DeviceApprovalView", () => {
       />
     ));
     expect(expiredHost.textContent).toContain("Request Expired");
-    expect(expiredHost.textContent).toContain("projectz-worker setup");
+    expect(expiredHost.textContent).toContain("projectz-builder setup");
 
     const fetch404 = vi.fn(() =>
       Promise.resolve(

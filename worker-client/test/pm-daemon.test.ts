@@ -120,7 +120,7 @@ describe("projectz-pm config and helpers", () => {
   it("uses pm prefix in buildDefaultClientId", () => {
     expect(buildDefaultClientId("my-host", 4242, "pm")).toBe("pm-my-host-4242");
     expect(buildDefaultClientId("my-host", 4242, "reviewer")).toBe("rev-my-host-4242");
-    expect(buildDefaultClientId("my-host", 4242, "builder")).toBe("wrk-my-host-4242");
+    expect(buildDefaultClientId("my-host", 4242, "builder")).toBe("bld-my-host-4242");
   });
 
   it("applies pm defaults for skill, mcpServer, role, and PROJECTZ_DEFAULT_ROLE", async () => {

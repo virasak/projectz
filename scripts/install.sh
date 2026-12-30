@@ -305,7 +305,7 @@ run_uninstall() {
 
   local removed_bins=0
   local bin_name
-  for bin_name in projectz-worker projectz-reviewer projectz-pm projectz-onboard; do
+  for bin_name in projectz-builder projectz-reviewer projectz-pm projectz-onboard; do
     local link_path="${norm_bin}/${bin_name}"
     if [[ -L "$link_path" ]]; then
       local target
@@ -525,7 +525,7 @@ main() {
   local norm_bin
   norm_bin="$(normalize_path "$bin_dir")"
   mkdir -p "$norm_bin"
-  ln -sfn "${norm_install}/bin/cli.js" "${norm_bin}/projectz-worker"
+  ln -sfn "${norm_install}/bin/cli.js" "${norm_bin}/projectz-builder"
   ln -sfn "${norm_install}/bin/reviewer-cli.js" "${norm_bin}/projectz-reviewer"
   ln -sfn "${norm_install}/bin/pm-cli.js" "${norm_bin}/projectz-pm"
   ln -sfn "${norm_install}/skills/projectz-onboard/onboard-helper.sh" "${norm_bin}/projectz-onboard"
@@ -544,7 +544,7 @@ main() {
   echo "Installed projectz CLI ${installed_version}:"
   echo "  install dir: ${norm_install}"
   echo "  binaries:"
-  echo "    ${norm_bin}/projectz-worker"
+  echo "    ${norm_bin}/projectz-builder"
   echo "    ${norm_bin}/projectz-reviewer"
   echo "    ${norm_bin}/projectz-pm"
   echo "    ${norm_bin}/projectz-onboard"

@@ -14,7 +14,7 @@ Onboard any target git repository onto a live or local `projectz` control plane 
 
 ### Install CLI and skills (if not already installed)
 
-Install `projectz-worker`, `projectz-reviewer`, `projectz-onboard`, and all five portable `projectz-*` skills from GitHub Releases without cloning `projectz`:
+Install `projectz-builder`, `projectz-reviewer`, `projectz-onboard`, and all five portable `projectz-*` skills from GitHub Releases without cloning `projectz`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash
@@ -37,7 +37,7 @@ projectz-onboard show-config
 projectz-onboard show-config --json
 ```
 
-**Security rule:** Never put plaintext `token` keys in repository `.projectz.json` or `.agent/projectz.json` files (top-level or under `worker` / `reviewer`). Helper commands and worker daemons reject repo configs that contain plaintext tokens. Keep all tokens under `~/.config/projectz/<slug>-tokens.json` or `~/.config/projectz/config.json`.
+**Security rule:** Never put plaintext `token` keys in repository `.projectz.json` or `.agent/projectz.json` files (top-level or under `builder` / `reviewer`). Helper commands and worker daemons reject repo configs that contain plaintext tokens. Keep all tokens under `~/.config/projectz/<slug>-tokens.json` or `~/.config/projectz/config.json`.
 
 ## Phase 1: Inspect the target repository
 
@@ -131,14 +131,14 @@ Create or update both files in the target repository based on the confirmed Phas
    - Confirmed lanes, directory mappings, and labels.
    - Worktree isolation rules, branch naming (`feat/<slug>`, `fix/<slug>`, `chore/<slug>`), and PR/MR body linking (`Work-Item: <ITEM_KEY>`).
    - Ordered `Read before work` docs from `origin/<default>`.
-   - Actor separation summary (`triage_agent` with `projectz-pm` on MCP server `<prefix>-triage`, `builder_agent` with `projectz-worker` on `<prefix>-builder`, `reviewer_agent` with `projectz-review-gate` on `<prefix>-reviewer`, defaulting to `projectz-triage`, `projectz-builder`, `projectz-reviewer`), default PM `roleId` (e.g. `pm-product`), and max concurrent workers per lane.
+   - Actor separation summary (`triage_agent` with `projectz-pm` on MCP server `<prefix>-triage`, `builder_agent` with `projectz-builder` on `<prefix>-builder`, `reviewer_agent` with `projectz-review-gate` on `<prefix>-reviewer`, defaulting to `projectz-triage`, `projectz-builder`, `projectz-reviewer`), default PM `roleId` (e.g. `pm-product`), and max concurrent workers per lane.
    - Exact verification commands for the target repo (`lint`, `typecheck`, `test`, `build`, etc.).
    - Review config pointing to `.agent/review-checklist.md`, required/advisory focuses, and `projectz-upload-screenshot` instructions for UI work.
 
 2. **`.agent/review-checklist.md`:** Tailor sections to the target repository covering architecture invariants, boundary validation and secret handling, actor separation, exact verification commands, documentation/skill sync rules, and UI screenshot requirements.
 
 3. **Optional `.projectz.json` or `.agent/projectz.json` and `~/.config/projectz/config.json`:**
-   - Optionally commit `.projectz.json` or `.agent/projectz.json` with non-secret project settings (`url`, `projectId`, `projectKey`, `repoId`, `slug`, `harness`, `serverPrefix`, `roles`, `actors`, and `worker` / `reviewer` daemon options such as `runtime`, `lane`, `baseBranch`, `worktreeDir`, `maxConcurrency`, `reviewFocus`, and `isAdvisory`). Never place plaintext `token` keys in `.projectz.json` or `.agent/projectz.json`.
+   - Optionally commit `.projectz.json` or `.agent/projectz.json` with non-secret project settings (`url`, `projectId`, `projectKey`, `repoId`, `slug`, `harness`, `serverPrefix`, `roles`, `actors`, and `builder` / `reviewer` daemon options such as `runtime`, `lane`, `baseBranch`, `worktreeDir`, `maxConcurrency`, `reviewFocus`, and `isAdvisory`). Never place plaintext `token` keys in `.projectz.json` or `.agent/projectz.json`.
    - Optionally use `~/.config/projectz/config.json` for user-wide defaults (`url`, `runtime`, `harness`, `worktreeDir`) and per-repo overrides under `projects`.
 
 ## Phase 5: Configure agent harness and verify live `/mcp`
@@ -226,4 +226,4 @@ Create or update both files in the target repository based on the confirmed Phas
 
    Omit `--harness` to verify the tokens in `~/.config/projectz/<slug>-tokens.json` directly, or pass `--harness antigravity|claude|codex` for a single harness. For local `DEV_BYPASS_AUTH=true` instances without token files, pass `--url "$PM_BASE_URL" --project-id "$PROJECT_ID" --dev-bypass`.
 
-   Once `/mcp` is connected in the harness session, verify `list_ready_tasks` (via `projectz-builder` or `projectz-triage`), `get_boot_report` (via `projectz-triage` for PM sessions), and `list_review_tasks` (via `projectz-reviewer` for review sessions) respond cleanly before handing off to `projectz-pm`, `projectz-worker`, or `projectz-review-gate`.
+   Once `/mcp` is connected in the harness session, verify `list_ready_tasks` (via `projectz-builder` or `projectz-triage`), `get_boot_report` (via `projectz-triage` for PM sessions), and `list_review_tasks` (via `projectz-reviewer` for review sessions) respond cleanly before handing off to `projectz-pm`, `projectz-builder`, or `projectz-review-gate`.

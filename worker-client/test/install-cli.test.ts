@@ -32,7 +32,7 @@ const EXPECTED_SKILLS = [
   "projectz-pm",
   "projectz-review-gate",
   "projectz-upload-screenshot",
-  "projectz-worker",
+  "projectz-builder",
 ] as const;
 
 interface StaticServerHandle {
@@ -484,7 +484,7 @@ describe("projectz CLI packaging and GitHub Release installer", () => {
     expect(installV1.stdout).toContain("not on your PATH");
 
     // Verify executable symlinks exist and point into installDir
-    for (const binName of ["projectz-worker", "projectz-reviewer", "projectz-onboard"]) {
+    for (const binName of ["projectz-builder", "projectz-reviewer", "projectz-onboard"]) {
       const linkPath = path.join(binDir, binName);
       expect((await lstat(linkPath)).isSymbolicLink()).toBe(true);
       expect(await readlink(linkPath)).toContain(installDir);
@@ -505,20 +505,20 @@ describe("projectz CLI packaging and GitHub Release installer", () => {
     }
 
     // 2. Run installed binaries outside the repo (--help and --version / -v)
-    const workerHelp = await execFileAsync(path.join(binDir, "projectz-worker"), ["--help"], {
+    const workerHelp = await execFileAsync(path.join(binDir, "projectz-builder"), ["--help"], {
       cwd: outsideCwd,
       env: baseEnv,
     });
-    expect(workerHelp.stdout).toContain("Usage: projectz-worker");
+    expect(workerHelp.stdout).toContain("Usage: projectz-builder");
     expect(workerHelp.stdout).toContain("-v, --version");
 
-    const workerVersion = await execFileAsync(path.join(binDir, "projectz-worker"), ["--version"], {
+    const workerVersion = await execFileAsync(path.join(binDir, "projectz-builder"), ["--version"], {
       cwd: outsideCwd,
       env: baseEnv,
     });
     expect(workerVersion.stdout.trim()).toBe("v0.1.0-test.1");
 
-    const workerShortVersion = await execFileAsync(path.join(binDir, "projectz-worker"), ["-v"], {
+    const workerShortVersion = await execFileAsync(path.join(binDir, "projectz-builder"), ["-v"], {
       cwd: outsideCwd,
       env: baseEnv,
     });
@@ -608,7 +608,7 @@ describe("projectz CLI packaging and GitHub Release installer", () => {
     );
     expect(upgradeV2.stdout).toContain("v0.1.0-test.2");
 
-    const workerV2 = await execFileAsync(path.join(binDir, "projectz-worker"), ["--version"], {
+    const workerV2 = await execFileAsync(path.join(binDir, "projectz-builder"), ["--version"], {
       cwd: outsideCwd,
       env: baseEnv,
     });
@@ -650,7 +650,7 @@ describe("projectz CLI packaging and GitHub Release installer", () => {
     expect(uninstallRes.stdout).toContain("install dir removed: yes");
 
     expect(existsSync(installDir)).toBe(false);
-    expect(existsSync(path.join(binDir, "projectz-worker"))).toBe(false);
+    expect(existsSync(path.join(binDir, "projectz-builder"))).toBe(false);
     expect(existsSync(path.join(binDir, "projectz-reviewer"))).toBe(false);
     expect(existsSync(path.join(binDir, "projectz-pm"))).toBe(false);
     expect(existsSync(path.join(binDir, "projectz-onboard"))).toBe(false);
@@ -709,7 +709,7 @@ describe("projectz CLI packaging and GitHub Release installer", () => {
     expect(mismatch.code).not.toBe(0);
     expect(mismatch.stderr).toContain("SHA-256 checksum mismatch");
     expect(existsSync(installDir)).toBe(false);
-    expect(existsSync(path.join(binDir, "projectz-worker"))).toBe(false);
+    expect(existsSync(path.join(binDir, "projectz-builder"))).toBe(false);
 
     // Replace SHA256SUMS.txt with unrelated filename
     await writeFile(path.join(tamperedDir, tarballName), validTarball);
@@ -816,31 +816,31 @@ describe("projectz CLI packaging and GitHub Release installer", () => {
     const fakeHome = path.join(sandbox, "home");
     await mkdir(emptyRepo, { recursive: true });
     await mkdir(path.join(fakeInstall, "bin"), { recursive: true });
-    await mkdir(path.join(fakeInstall, "skills/projectz-worker"), { recursive: true });
+    await mkdir(path.join(fakeInstall, "skills/projectz-builder"), { recursive: true });
     await mkdir(path.join(fakeInstall, "skills/projectz-review-gate"), { recursive: true });
     await mkdir(fakeBinDir, { recursive: true });
-    await mkdir(path.join(fakeHome, ".local/share/projectz/skills/projectz-worker"), {
+    await mkdir(path.join(fakeHome, ".local/share/projectz/skills/projectz-builder"), {
       recursive: true,
     });
 
     const realEntry = path.join(fakeInstall, "bin/cli.js");
     await writeFile(realEntry, "// cli\n", "utf8");
-    const symlinkedEntry = path.join(fakeBinDir, "projectz-worker");
+    const symlinkedEntry = path.join(fakeBinDir, "projectz-builder");
     await symlink(realEntry, symlinkedEntry);
 
-    const siblingSkillFile = path.join(fakeInstall, "skills/projectz-worker/SKILL.md");
+    const siblingSkillFile = path.join(fakeInstall, "skills/projectz-builder/SKILL.md");
     await writeFile(siblingSkillFile, "# Worker skill\n", "utf8");
     const siblingReviewFile = path.join(fakeInstall, "skills/projectz-review-gate/SKILL.md");
     await writeFile(siblingReviewFile, "# Review skill\n", "utf8");
     const homeSkillFile = path.join(
       fakeHome,
-      ".local/share/projectz/skills/projectz-worker/SKILL.md"
+      ".local/share/projectz/skills/projectz-builder/SKILL.md"
     );
     await writeFile(homeSkillFile, "# Home worker skill\n", "utf8");
 
     // 1. Sibling skills resolved via symlinked CLI bundle realpath
     expect(
-      detectSkillPath(emptyRepo, "projectz-worker", {
+      detectSkillPath(emptyRepo, "projectz-builder", {
         entryPath: symlinkedEntry,
         env: {},
       })
@@ -858,7 +858,7 @@ describe("projectz CLI packaging and GitHub Release installer", () => {
     await writeFile(orphanEntry, "// orphan\n", "utf8");
 
     expect(
-      detectSkillPath(emptyRepo, "projectz-worker", {
+      detectSkillPath(emptyRepo, "projectz-builder", {
         entryPath: orphanEntry,
         env: { PROJECTZ_INSTALL_DIR: fakeInstall },
       })
@@ -866,7 +866,7 @@ describe("projectz CLI packaging and GitHub Release installer", () => {
 
     // 3. Fallback to ${HOME}/.local/share/projectz when PROJECTZ_INSTALL_DIR is unset
     expect(
-      detectSkillPath(emptyRepo, "projectz-worker", {
+      detectSkillPath(emptyRepo, "projectz-builder", {
         entryPath: orphanEntry,
         env: { HOME: fakeHome },
       })
@@ -926,7 +926,7 @@ describe("projectz CLI packaging and GitHub Release installer", () => {
     expect((errWithOutput.stdout ?? "").trim()).not.toBe(`v${pkg.version}`);
   });
 
-  it("runs installed projectz-onboard, projectz-worker, and projectz-reviewer with zero config args from a nested repo subdir", async () => {
+  it("runs installed projectz-onboard, projectz-builder, and projectz-reviewer with zero config args from a nested repo subdir", async () => {
     const sandbox = await mkdtemp(path.join(os.tmpdir(), "projectz-zero-arg-e2e-"));
     cleanupDirs.push(sandbox);
 
@@ -1038,7 +1038,7 @@ describe("projectz CLI packaging and GitHub Release installer", () => {
     expect(checkRes.stdout.trim()).toBe("health=ok service=agent-pm-control-plane devMode=false");
 
     const workerRes = await execFileAsync(
-      path.join(binDir, "projectz-worker"),
+      path.join(binDir, "projectz-builder"),
       ["--dry-run", "--once", "--poll-fallback-ms", "0"],
       { cwd: nestedSubDir, env: cliEnv }
     );
@@ -1140,7 +1140,7 @@ describe("projectz CLI packaging and GitHub Release installer", () => {
     expect(tarballCall).toContain("--connect-timeout 15 --max-time 300");
     expect(sumsCall).toContain("--connect-timeout 15 --max-time 60");
 
-    expect(res.stdout).toContain("harness=antigravity skill=projectz-worker");
+    expect(res.stdout).toContain("harness=antigravity skill=projectz-builder");
     expect(res.stdout).toContain("status=created");
     expect(res.stdout).toContain("skills:      linked (antigravity)");
   });

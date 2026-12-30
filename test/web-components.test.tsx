@@ -375,7 +375,7 @@ describe("TelemetryView", () => {
       "0 connected (0 idle · 0 busy · 0 draining) · 0 builder · 0 reviewer · 0 pm"
     );
     expect(emptyText).toContain(
-      "npm run worker -- --url <origin> --project CORE --token <BUILDER_TOKEN>"
+      "npm run builder -- --url <origin> --project CORE --token <BUILDER_TOKEN>"
     );
     expect(emptyText).toContain(
       "npm run reviewer -- --url <origin> --project CORE --token <REVIEWER_TOKEN> --focus code"
@@ -5969,7 +5969,7 @@ describe("GetStartedView", () => {
     expect(workerBreakdown?.textContent).toContain("2 idle");
     expect(workerBreakdown?.textContent).toContain("1 busy");
     expect(host.textContent).toContain(
-      "projectz-worker setup --url https://pm.example.com --project GSAPP"
+      "projectz-builder setup --url https://pm.example.com --project GSAPP"
     );
     expect(host.textContent).toContain(
       "projectz-reviewer setup --url https://pm.example.com --project GSAPP"

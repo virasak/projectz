@@ -110,7 +110,7 @@ export function EnrollmentOutcomePanels(props: EnrollmentOutcomePanelsProps) {
           </div>
           <p class="m-0 text-sm">
             This enrollment request has expired. Re-run{" "}
-            <span class="font-mono font-semibold">projectz-worker setup</span> on the worker machine
+            <span class="font-mono font-semibold">projectz-builder setup</span> on the worker machine
             to generate a fresh code.
           </p>
         </section>

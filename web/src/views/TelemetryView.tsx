@@ -238,7 +238,7 @@ export function TelemetryView(props: TelemetryViewProps) {
       builderCount: roleCounts.builder,
       reviewerCount: roleCounts.reviewer,
       pmCount: roleCounts.pm,
-      connectCommand: `npm run worker -- --url <origin> --project ${resolvedProjectKey} --token <BUILDER_TOKEN>`,
+      connectCommand: `npm run builder -- --url <origin> --project ${resolvedProjectKey} --token <BUILDER_TOKEN>`,
       reviewerConnectCommand: `npm run reviewer -- --url <origin> --project ${resolvedProjectKey} --token <REVIEWER_TOKEN> --focus code`,
       pmConnectCommand: `npm run pm -- --url <origin> --project ${resolvedProjectKey} --token <TRIAGE_TOKEN>`,
     };

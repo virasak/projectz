@@ -745,7 +745,7 @@ describe("WorkerClientRunner dry-run preview with adapter placeholder", () => {
       isAdvisory: false,
       runtime: "custom",
       agentArgs: [],
-      skill: "projectz-worker",
+      skill: "projectz-builder",
       skillPath: undefined,
       mcpServer: "projectz-builder",
       repoDir: "/repo",

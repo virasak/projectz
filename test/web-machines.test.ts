@@ -3843,7 +3843,7 @@ describe("onboardingProgress", () => {
     expect(commands.onboardSkill).toBe("/projectz-onboard");
     expect(commands.onboardShowConfig).toBe("projectz-onboard show-config");
     expect(commands.workerSetup).toBe(
-      "projectz-worker setup --url https://pm.example.com --project PROJZ"
+      "projectz-builder setup --url https://pm.example.com --project PROJZ"
     );
     expect(commands.reviewerSetup).toBe(
       "projectz-reviewer setup --url https://pm.example.com --project PROJZ"
