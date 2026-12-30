@@ -155,7 +155,10 @@ export async function runWorkerSetupCli(argv: readonly string[]): Promise<number
   );
 
   const logger = createConsoleWorkerLogger();
-  const runner = new WorkerClientRunner(runnerConfig, { logger });
+  const runner = new WorkerClientRunner(runnerConfig, {
+    logger,
+    version: resolveCliVersion(),
+  });
 
   let shuttingDown = false;
   const handleRunnerSignal = (signal: NodeJS.Signals): void => {
@@ -226,7 +229,10 @@ export async function runWorkerCli(argv: readonly string[]): Promise<number> {
   }
 
   const logger = createConsoleWorkerLogger();
-  const runner = new WorkerClientRunner(parsed.config, { logger });
+  const runner = new WorkerClientRunner(parsed.config, {
+    logger,
+    version: resolveCliVersion(),
+  });
 
   let shuttingDown = false;
   const handleSignal = (signal: NodeJS.Signals): void => {
