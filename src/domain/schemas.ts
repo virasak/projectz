@@ -327,6 +327,7 @@ export const UsageReportInputSchema = z
     runId: z.string().trim().min(1).max(160),
     runtime: z.string().trim().min(1).max(60),
     model: z.string().trim().min(1).max(120).nullable().optional(),
+    effort: z.string().trim().min(1).max(60).nullable().optional(),
     turnsDelta: z.number().int().min(0).max(1_000_000).default(0),
     inputTokens: z.number().int().min(0).max(1_000_000_000).default(0),
     outputTokens: z.number().int().min(0).max(1_000_000_000).default(0),
@@ -363,6 +364,7 @@ export const AgentUsageEventRowSchema = z.object({
   role: ActorRoleSchema,
   runtime: z.string(),
   model: z.string().nullable(),
+  effort: z.string().nullable(),
   review_focus: z.string().nullable(),
   turns_delta: z.number(),
   input_tokens: z.number(),
@@ -373,6 +375,50 @@ export const AgentUsageEventRowSchema = z.object({
   source: UsageEventSourceSchema,
   created_at: z.string(),
 });
+
+export const AgentUsageEventRecordSchema = z.object({
+  id: z.string(),
+  workItemId: z.string(),
+  runId: z.string(),
+  actorId: z.string(),
+  role: ActorRoleSchema,
+  runtime: z.string(),
+  model: z.string().nullable(),
+  effort: z.string().nullable(),
+  reviewFocus: z.string().nullable(),
+  turnsDelta: z.number().int().min(0),
+  inputTokens: z.number().int().min(0),
+  outputTokens: z.number().int().min(0),
+  cachedTokens: z.number().int().min(0),
+  costUsdDelta: z.number().min(0),
+  costSource: CostSourceSchema,
+  source: UsageEventSourceSchema,
+  createdAt: z.string(),
+});
+export type AgentUsageEventRecord = z.infer<typeof AgentUsageEventRecordSchema>;
+
+export const ModelUsageTelemetrySchema = z.object({
+  runtime: z.string(),
+  model: z.string().nullable(),
+  effort: z.string().nullable(),
+  runCount: z.number().int().min(0),
+  turnsUsed: z.number().int().min(0),
+  inputTokens: z.number().int().min(0),
+  outputTokens: z.number().int().min(0),
+  cachedTokens: z.number().int().min(0),
+  costUsdUsed: z.number().min(0),
+  unpricedRunCount: z.number().int().min(0),
+  costSources: CostSourceBreakdownSchema,
+});
+export type ModelUsageTelemetry = z.infer<typeof ModelUsageTelemetrySchema>;
+
+export const WorkItemModelUsageTagSchema = z.object({
+  runtime: z.string(),
+  model: z.string().nullable(),
+  effort: z.string().nullable(),
+  runCount: z.number().int().min(0),
+});
+export type WorkItemModelUsageTag = z.infer<typeof WorkItemModelUsageTagSchema>;
 
 export const ActorRoleTelemetrySchema = z.object({
   role: ActorRoleSchema,
@@ -423,6 +469,8 @@ export const ProjectTelemetrySchema = z.object({
   openPullRequests: z.number(),
   totals: ProjectTelemetryTotalsSchema,
   actorRoleBreakdown: z.array(ActorRoleTelemetrySchema).optional(),
+  modelUsageBreakdown: z.array(ModelUsageTelemetrySchema).optional().default([]),
+  modelsByWorkItemId: z.record(z.string(), z.array(WorkItemModelUsageTagSchema)).optional().default({}),
   usageByWorkItemId: z.record(z.string(), UsageSummarySchema).optional().default({}),
   items: z.array(WorkItemRecordSchema).optional(),
 });

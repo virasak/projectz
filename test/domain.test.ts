@@ -9,6 +9,7 @@ import { matchGlob, matchesTrustBoundary } from "../src/domain/glob";
 import { resolveRoleMessageFromRole } from "../src/domain/roles";
 import { WorkerBacklogTicketSchema } from "../src/domain/worker-protocol";
 import {
+  AgentUsageEventRecordSchema,
   AuthenticatedActorSchema,
   BOARD_EVENT_KINDS,
   BoardEventKindSchema,
@@ -17,11 +18,15 @@ import {
   DEFAULT_REVIEW_FOCUS,
   DEFAULT_REVIEW_LEASE_TTL_SECONDS,
   DEFAULT_REVIEW_MAX_ERROR_RETRIES,
+  ModelUsageTelemetrySchema,
+  ProjectTelemetrySchema,
   ReleaseReviewInputSchema,
   ReleaseReviewResponseSchema,
   RenewReviewInputSchema,
   RenewReviewResponseSchema,
   ReviewTasksResponseSchema,
+  UsageReportInputSchema,
+  UsageSummarySchema,
   WorkerActiveJobSchema,
   WorkerClientRecordSchema,
   WorkerClientRoleSchema,
@@ -30,6 +35,7 @@ import {
   WorkerLogsQuerySchema,
   WorkerReviewTicketSchema,
   WorkerServerToClientMessageSchema,
+  WorkItemModelUsageTagSchema,
   WorkItemRecordSchema,
 } from "../src/domain/schemas";
 import {
@@ -2781,5 +2787,207 @@ describe("pm worker protocol schemas", () => {
         ...base,
       }).eventLine
     ).toBe("reviewer:CORE-42 lease-expired rev-1 focus=code sha=abcdef123");
+  });
+
+  it("validates usage effort schemas, worker model/effort handshake, and usage_recorded event lines", () => {
+    expect(Object.keys(UsageSummarySchema.shape).sort()).toEqual([
+      "cachedTokens",
+      "costSources",
+      "costUsdUsed",
+      "inputTokens",
+      "outputTokens",
+      "runCount",
+      "turnsUsed",
+      "unpricedRunCount",
+    ]);
+
+    const parsedInput = UsageReportInputSchema.parse({
+      runId: "run-eff-1",
+      runtime: "agy",
+      model: " gemini-2.5-pro ",
+      effort: " high ",
+      costSource: "reported",
+    });
+    expect(parsedInput.model).toBe("gemini-2.5-pro");
+    expect(parsedInput.effort).toBe("high");
+    expect(
+      UsageReportInputSchema.safeParse({
+        runId: "run-eff-bad",
+        runtime: "agy",
+        effort: "   ",
+        costSource: "unpriced",
+      }).success
+    ).toBe(false);
+    expect(
+      UsageReportInputSchema.safeParse({
+        runId: "run-eff-long",
+        runtime: "agy",
+        effort: "x".repeat(61),
+        costSource: "unpriced",
+      }).success
+    ).toBe(false);
+
+    expect(
+      AgentUsageEventRecordSchema.parse({
+        id: "ue-1",
+        workItemId: "wi-1",
+        runId: "run-1",
+        actorId: "builder-1",
+        role: "builder_agent",
+        runtime: "agy",
+        model: "gemini-2.5-pro",
+        effort: "high",
+        reviewFocus: null,
+        turnsDelta: 3,
+        inputTokens: 100,
+        outputTokens: 50,
+        cachedTokens: 20,
+        costUsdDelta: 0.01,
+        costSource: "reported",
+        source: "daemon",
+        createdAt: "2026-12-30T00:00:00.000Z",
+      }).effort
+    ).toBe("high");
+
+    expect(
+      ModelUsageTelemetrySchema.parse({
+        runtime: "codex",
+        model: "gpt-5",
+        effort: "medium",
+        runCount: 2,
+        turnsUsed: 5,
+        inputTokens: 1000,
+        outputTokens: 300,
+        cachedTokens: 100,
+        costUsdUsed: 0.25,
+        unpricedRunCount: 0,
+        costSources: { reported: 2, estimated: 0, unpriced: 0 },
+      }).model
+    ).toBe("gpt-5");
+
+    expect(
+      WorkItemModelUsageTagSchema.parse({
+        runtime: "claude",
+        model: null,
+        effort: null,
+        runCount: 1,
+      }).runCount
+    ).toBe(1);
+
+    const parsedTel = ProjectTelemetrySchema.parse({
+      projectId: "proj-1",
+      totalWorkItems: 0,
+      countsByStatus: {
+        backlog: 0,
+        specifying: 0,
+        ready: 0,
+        leased: 0,
+        in_progress: 0,
+        awaiting_external: 0,
+        in_review: 0,
+        changes_requested: 0,
+        awaiting_human_approval: 0,
+        blocked: 0,
+        done: 0,
+        quarantined: 0,
+        canceled: 0,
+      },
+      activeLeases: 0,
+      pendingApprovals: 0,
+      openPullRequests: 0,
+      totals: {
+        attemptsUsed: 0,
+        fixRoundsUsed: 0,
+        turnsUsed: 0,
+        costUsdUsed: 0,
+      },
+    });
+    expect(parsedTel.modelUsageBreakdown).toEqual([]);
+    expect(parsedTel.modelsByWorkItemId).toEqual({});
+
+    const hs = WorkerHandshakeParamsSchema.parse({
+      runtime: "agy",
+      model: " gemini-2.5-pro ",
+      effort: " high ",
+    });
+    expect(hs.model).toBe("gemini-2.5-pro");
+    expect(hs.effort).toBe("high");
+    expect(WorkerHandshakeParamsSchema.safeParse({ model: "" }).success).toBe(false);
+    expect(WorkerHandshakeParamsSchema.safeParse({ effort: "x".repeat(61) }).success).toBe(false);
+
+    const defaultClient = WorkerClientRecordSchema.parse({
+      clientId: "wrk-1",
+      projectId: "proj-1",
+      actorId: "actor-1",
+      actorDisplayName: "Builder",
+      clientName: "B-1",
+      hostname: "host",
+      lane: null,
+      runtime: "agy",
+      maxConcurrency: 1,
+      status: "idle",
+      connected: true,
+      activeJobs: [],
+      completedCount: 0,
+      failedCount: 0,
+      version: null,
+      connectedAt: "2026-12-30T00:00:00.000Z",
+      lastHeartbeatAt: "2026-12-30T00:00:00.000Z",
+      disconnectedAt: null,
+    });
+    expect(defaultClient.model).toBeNull();
+    expect(defaultClient.effort).toBeNull();
+
+    const legacyLine = formatBoardEventLine(
+      {
+        kind: "usage_recorded",
+        projectId: "proj-1",
+        workItemId: "wi-1",
+        usageEventId: "ue-1",
+        runId: "run-1",
+        actorId: "builder-1",
+        actorRole: "builder_agent",
+        runtime: "codex",
+        turnsUsed: 3,
+        costUsdUsed: 0.1,
+        costSource: "reported",
+        status: "in_progress",
+        timestamp: "2026-12-30T00:00:00.000Z",
+      },
+      { itemKey: "PROJZ-68" }
+    );
+    expect(legacyLine.eventLine).toBe("usage:PROJZ-68 codex reported in_progress");
+
+    const richLine = formatBoardEventLine(
+      {
+        kind: "usage_recorded",
+        projectId: "proj-1",
+        workItemId: "wi-1",
+        usageEventId: "ue-2",
+        runId: "run-2",
+        actorId: "reviewer-1",
+        actorRole: "reviewer_agent",
+        runtime: "agy",
+        model: "gemini-2.5-pro",
+        effort: "high",
+        inputTokens: 1200,
+        outputTokens: 300,
+        cachedTokens: 50,
+        turnsUsed: 5,
+        costUsdUsed: 0,
+        costSource: "unpriced",
+        status: "in_review",
+        timestamp: "2026-12-30T00:00:00.000Z",
+      },
+      { itemKey: "PROJZ-68" }
+    );
+    expect(richLine).toEqual({
+      source: "reviewer",
+      lane: null,
+      workItemId: "wi-1",
+      eventType: "usage_recorded",
+      eventLine:
+        "usage:PROJZ-68 agy model=gemini-2.5-pro effort=high tokens=1200/300/50 unpriced in_review",
+    });
   });
 });

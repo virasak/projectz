@@ -245,7 +245,13 @@ function makeProjectData(project: ProjectRecord, items: WorkItemRecord[] = []): 
     updatedAt: null,
   };
   const countsByStatus = emptyStatusCounts({ ready: items.length });
-  const board: ProjectBoard = { project, items, countsByStatus, verdictsByWorkItemId: {} };
+  const board: ProjectBoard = {
+    project,
+    items,
+    countsByStatus,
+    verdictsByWorkItemId: {},
+    usageByWorkItemId: {},
+  };
   const dag: ProjectDag = {
     projectId: project.id,
     nodes: items.map((item) => ({
@@ -285,6 +291,8 @@ function makeProjectData(project: ProjectRecord, items: WorkItemRecord[] = []): 
       unpricedRunCount: 0,
       costSources: { reported: 0, estimated: 0, unpriced: 0 },
     },
+    modelUsageBreakdown: [],
+    modelsByWorkItemId: {},
     usageByWorkItemId: {},
   };
   const workerClients: WorkerClientsResponse = {
@@ -333,6 +341,7 @@ function makeWorkItemDetail(overrides?: Partial<WorkItemDetail>): WorkItemDetail
     allowedActions: [],
     events: [],
     roleMessages: [],
+    usageEvents: [],
     artifactUris: [],
     ...overrides,
   };
@@ -2360,6 +2369,8 @@ describe("api extensions", () => {
           hostname: "mac-studio.local",
           lane: "frontend",
           runtime: "agy",
+          model: null,
+          effort: null,
           maxConcurrency: 2,
           role: "builder",
           reviewFocus: null,
@@ -2694,7 +2705,9 @@ describe("ProjectSettingsView helpers", () => {
     expect(toArtifactHref("artifacts/wi-1/report.json")).toBe("/api/v1/artifacts/wi-1/report.json");
     expect(toArtifactHref("wi-1/report.json")).toBe("/api/v1/artifacts/wi-1/report.json");
     expect(toArtifactHref("///wi-1/report.json")).toBe("/api/v1/artifacts/wi-1/report.json");
-    expect(toArtifactHref("artifacts//wi-1/report.json")).toBe("/api/v1/artifacts/wi-1/report.json");
+    expect(toArtifactHref("artifacts//wi-1/report.json")).toBe(
+      "/api/v1/artifacts/wi-1/report.json"
+    );
     const encodedHref = toArtifactHref("artifacts/wi-1/report #1?.json");
     expect(encodedHref).toBe("/api/v1/artifacts/wi-1/report%20%231%3F.json");
     expect(encodedHref).not.toContain("%2F");
@@ -3595,6 +3608,8 @@ describe("onboardingProgress", () => {
       hostname: "host-a",
       lane: null,
       runtime: "agy" as const,
+      model: null,
+      effort: null,
       maxConcurrency: 1,
       activeJobs: [],
       completedCount: 0,
@@ -3636,6 +3651,8 @@ describe("onboardingProgress", () => {
           isAdvisory: false,
           hostname: "host-b",
           runtime: "claude",
+          model: null,
+          effort: null,
           status: "busy",
           connected: true,
         },
@@ -3649,6 +3666,8 @@ describe("onboardingProgress", () => {
           isAdvisory: false,
           hostname: "host-c",
           runtime: "codex",
+          model: null,
+          effort: null,
           status: "idle",
           connected: true,
         },
@@ -3718,6 +3737,7 @@ describe("onboardingProgress", () => {
         items: [],
         countsByStatus: emptyStatusCounts(),
         verdictsByWorkItemId: {},
+        usageByWorkItemId: {},
       },
     });
     expect(four.completedCount).toBe(4);
@@ -3763,6 +3783,8 @@ describe("onboardingProgress", () => {
           isAdvisory: false,
           hostname: "host-c",
           runtime: "codex",
+          model: null,
+          effort: null,
           status: "idle",
           connected: true,
         },
@@ -3776,6 +3798,8 @@ describe("onboardingProgress", () => {
           isAdvisory: false,
           hostname: "host-pm",
           runtime: "codex",
+          model: null,
+          effort: null,
           status: "busy",
           connected: true,
         },
@@ -3804,6 +3828,7 @@ describe("onboardingProgress", () => {
         items: [],
         countsByStatus: emptyStatusCounts(),
         verdictsByWorkItemId: {},
+        usageByWorkItemId: {},
       },
     });
     expect(mixed.workerStats).toEqual({
@@ -3826,6 +3851,7 @@ describe("onboardingProgress", () => {
         items: [makeWorkItem()],
         countsByStatus: emptyStatusCounts({ ready: 1 }),
         verdictsByWorkItemId: {},
+        usageByWorkItemId: {},
       },
     });
     expect(five.completedCount).toBe(5);

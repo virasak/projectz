@@ -48,6 +48,8 @@ export function initializeProjectCoordinatorSchema(sql: SqlStorage): void {
       hostname TEXT NOT NULL,
       lane TEXT,
       runtime TEXT NOT NULL,
+      model TEXT,
+      effort TEXT,
       max_concurrency INTEGER NOT NULL DEFAULT 1,
       status TEXT NOT NULL,
       active_jobs_json TEXT NOT NULL DEFAULT '[]',
@@ -132,6 +134,7 @@ export function initializeProjectCoordinatorSchema(sql: SqlStorage): void {
       role TEXT NOT NULL,
       runtime TEXT NOT NULL,
       model TEXT,
+      effort TEXT,
       review_focus TEXT,
       turns_delta INTEGER NOT NULL DEFAULT 0,
       input_tokens INTEGER NOT NULL DEFAULT 0,
@@ -214,10 +217,22 @@ export function initializeProjectCoordinatorSchema(sql: SqlStorage): void {
     ["last_event_level", "ALTER TABLE worker_clients ADD COLUMN last_event_level TEXT"],
     ["last_event_message", "ALTER TABLE worker_clients ADD COLUMN last_event_message TEXT"],
     ["last_event_at", "ALTER TABLE worker_clients ADD COLUMN last_event_at TEXT"],
+    ["model", "ALTER TABLE worker_clients ADD COLUMN model TEXT"],
+    ["effort", "ALTER TABLE worker_clients ADD COLUMN effort TEXT"],
   ];
   for (const [colName, ddl] of workerMigrations) {
     if (!workerCols.has(colName)) {
       sql.exec(ddl);
     }
+  }
+
+  const usageCols = new Set(
+    sql
+      .exec("PRAGMA table_info(agent_usage_events)")
+      .toArray()
+      .map((col) => PragmaColumnRowSchema.parse(col).name)
+  );
+  if (!usageCols.has("effort")) {
+    sql.exec("ALTER TABLE agent_usage_events ADD COLUMN effort TEXT");
   }
 }

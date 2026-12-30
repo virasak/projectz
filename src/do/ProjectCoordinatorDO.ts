@@ -2400,9 +2400,9 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           this.ctx.storage.sql.exec(
             `INSERT OR IGNORE INTO agent_usage_events (
               id, project_id, work_item_id, run_id, actor_id, role, runtime,
-              model, review_focus, turns_delta, input_tokens, output_tokens,
+              model, effort, review_focus, turns_delta, input_tokens, output_tokens,
               cached_tokens, cost_usd_delta, cost_source, source, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, 'mcp', NULL, NULL, ?, 0, 0, 0, ?, ?, 'checkpoint', ?)`,
+            ) VALUES (?, ?, ?, ?, ?, ?, 'mcp', NULL, NULL, NULL, ?, 0, 0, 0, ?, ?, 'checkpoint', ?)`,
             usageEventId,
             row.project_id,
             input.workItemId,
@@ -2493,9 +2493,9 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       d1Statements.push({
         sql: `INSERT OR IGNORE INTO agent_usage_events (
             id, project_id, work_item_id, run_id, actor_id, role, runtime,
-            model, review_focus, turns_delta, input_tokens, output_tokens,
+            model, effort, review_focus, turns_delta, input_tokens, output_tokens,
             cached_tokens, cost_usd_delta, cost_source, source, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, 'mcp', NULL, NULL, ?, 0, 0, 0, ?, ?, 'checkpoint', ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, 'mcp', NULL, NULL, NULL, ?, 0, 0, 0, ?, ?, 'checkpoint', ?)`,
         params: [
           usageEventId,
           txResult.projectId,
@@ -2583,6 +2583,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       runId: input.runId,
       runtime: input.runtime,
       model: input.model ?? null,
+      effort: input.effort ?? null,
       turnsDelta: input.turnsDelta,
       inputTokens: input.inputTokens,
       outputTokens: input.outputTokens,
@@ -2604,6 +2605,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     const validated = parsedInput.data;
     const source = parsedSource.data;
     const model = validated.model ?? null;
+    const effort = validated.effort ?? null;
     const reviewFocus = validated.reviewFocus ?? null;
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
@@ -2642,9 +2644,9 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       this.ctx.storage.sql.exec(
         `INSERT INTO agent_usage_events (
           id, project_id, work_item_id, run_id, actor_id, role, runtime,
-          model, review_focus, turns_delta, input_tokens, output_tokens,
+          model, effort, review_focus, turns_delta, input_tokens, output_tokens,
           cached_tokens, cost_usd_delta, cost_source, source, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         usageEventId,
         row.project_id,
         input.workItemId,
@@ -2653,6 +2655,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         input.actorRole,
         validated.runtime,
         model,
+        effort,
         reviewFocus,
         validated.turnsDelta,
         validated.inputTokens,
@@ -2748,9 +2751,9 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         {
           sql: `INSERT OR IGNORE INTO agent_usage_events (
             id, project_id, work_item_id, run_id, actor_id, role, runtime,
-            model, review_focus, turns_delta, input_tokens, output_tokens,
+            model, effort, review_focus, turns_delta, input_tokens, output_tokens,
             cached_tokens, cost_usd_delta, cost_source, source, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           params: [
             txResult.id,
             txResult.projectId,
@@ -2760,6 +2763,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
             input.actorRole,
             validated.runtime,
             model,
+            effort,
             reviewFocus,
             validated.turnsDelta,
             validated.inputTokens,
@@ -2856,6 +2860,11 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           actorId: input.actorId,
           actorRole: input.actorRole,
           runtime: validated.runtime,
+          model,
+          effort,
+          inputTokens: validated.inputTokens,
+          outputTokens: validated.outputTokens,
+          cachedTokens: validated.cachedTokens,
           turnsUsed: txResult.nextTurnsUsed,
           costUsdUsed: txResult.nextCostUsdUsed,
           costSource: validated.costSource,

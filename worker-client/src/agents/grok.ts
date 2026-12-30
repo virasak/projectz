@@ -3,6 +3,7 @@ import {
   extractErrorMessage,
   hasFlag,
   isRecord,
+  readEffortValue,
   truncateLogLine,
 } from "./helpers";
 import type { CodingAgentAdapter } from "./types";
@@ -46,6 +47,11 @@ export const grokAdapter: CodingAgentAdapter<"grok"> = {
       case "system": {
         if (event.subtype === "init") {
           sink.captureModel(event.model);
+          sink.captureEffort(readEffortValue(event));
+          if (isRecord(event.init)) {
+            sink.captureModel(event.init.model);
+            sink.captureEffort(readEffortValue(event.init));
+          }
         }
         return { logLine: null };
       }
@@ -56,9 +62,11 @@ export const grokAdapter: CodingAgentAdapter<"grok"> = {
       }
       case "assistant": {
         sink.captureModel(event.model);
+        sink.captureEffort(readEffortValue(event));
         sink.incrementTurns();
         if (isRecord(event.message)) {
           sink.captureModel(event.message.model);
+          sink.captureEffort(readEffortValue(event.message));
           if (isRecord(event.message.usage)) {
             sink.applyTurnUsage(event.message.usage);
           }
@@ -84,6 +92,7 @@ export const grokAdapter: CodingAgentAdapter<"grok"> = {
       }
       default: {
         sink.captureModel(event.model);
+        sink.captureEffort(readEffortValue(event));
         return { logLine: null };
       }
     }

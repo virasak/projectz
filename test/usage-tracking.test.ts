@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { ProjectTelemetrySchema, UsageReportResponseSchema } from "../src/domain/schemas";
 import { generateUlid } from "../src/domain/ulid";
+import { getProjectBoard, getWorkItemDetail } from "../src/services/work-items";
 import { applyTestMigrations, parseJsonResponse, seedActor, seedProject } from "./helpers";
 
 async function createReadyItem(
@@ -579,5 +580,275 @@ describe("PROJZ-7 usage tracking, authorization, idempotency, and telemetry", ()
       z.object({ error: z.object({ code: z.string() }) })
     );
     expect(body.error.code).toBe("BAD_REQUEST");
+  });
+
+  it("persists effort end-to-end, emits enriched usage_recorded events, and exposes board/detail/model telemetry", async () => {
+    const project = await seedProject({ key: "EFF" });
+    const builder = await seedActor({
+      displayName: "Builder",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "tasks:write"],
+    });
+    const reviewer = await seedActor({
+      displayName: "Reviewer",
+      role: "reviewer_agent",
+      scopes: ["tasks:read", "reviews:write"],
+    });
+
+    const itemA = await createReadyItem(project, {
+      maxAgentTurns: 500,
+      maxCostUsd: 100,
+    });
+    const itemB = await createReadyItem(project, {
+      maxAgentTurns: 500,
+      maxCostUsd: 100,
+    });
+
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const leaseA = await stub.claimTask({ workItemId: itemA.id, actorId: builder.actor.id });
+    await stub.saveCheckpoint({
+      workItemId: itemA.id,
+      actorId: builder.actor.id,
+      actorRole: builder.actor.role,
+      fencingToken: leaseA.fencingToken,
+      summary: "Checkpoint with null effort",
+      nextStep: "Finish",
+      turnsUsedDelta: 1,
+      costUsdDelta: 0.05,
+    });
+
+    const postRes = await SELF.fetch(
+      `https://example.com/api/v1/work-items/${itemA.id}/usage`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${builder.token}`,
+        },
+        body: JSON.stringify({
+          runId: "eff-run-a-1",
+          runtime: "agy",
+          model: "gemini-2.5-pro",
+          effort: "high",
+          turnsDelta: 4,
+          inputTokens: 1000,
+          outputTokens: 400,
+          cachedTokens: 200,
+          costUsdDelta: 0,
+          costSource: "unpriced",
+        }),
+      }
+    );
+    expect(postRes.status).toBe(200);
+
+    const cpEvent = await env.DB.prepare(
+      "SELECT effort FROM agent_usage_events WHERE work_item_id = ? AND source = 'checkpoint' LIMIT 1"
+    )
+      .bind(itemA.id)
+      .first<{ effort: string | null }>();
+    expect(cpEvent?.effort).toBeNull();
+
+    const daemonEvent = await env.DB.prepare(
+      "SELECT model, effort, input_tokens, output_tokens, cached_tokens FROM agent_usage_events WHERE work_item_id = ? AND run_id = 'eff-run-a-1' LIMIT 1"
+    )
+      .bind(itemA.id)
+      .first<{
+        model: string | null;
+        effort: string | null;
+        input_tokens: number;
+        output_tokens: number;
+        cached_tokens: number;
+      }>();
+    expect(daemonEvent).toEqual({
+      model: "gemini-2.5-pro",
+      effort: "high",
+      input_tokens: 1000,
+      output_tokens: 400,
+      cached_tokens: 200,
+    });
+
+    const recordedProjectEvent = await env.DB.prepare(
+      "SELECT event_line, payload_json FROM project_events WHERE project_id = ? AND work_item_id = ? AND event_type = 'usage_recorded' ORDER BY seq DESC LIMIT 1"
+    )
+      .bind(project.id, itemA.id)
+      .first<{ event_line: string; payload_json: string }>();
+    expect(recordedProjectEvent?.event_line).toContain("model=gemini-2.5-pro");
+    expect(recordedProjectEvent?.event_line).toContain("effort=high");
+    expect(recordedProjectEvent?.event_line).toContain("tokens=1000/400/200");
+    const parsedPayload = z
+      .object({
+        model: z.string().nullable(),
+        effort: z.string().nullable(),
+        inputTokens: z.number(),
+        outputTokens: z.number(),
+        cachedTokens: z.number(),
+      })
+      .parse(JSON.parse(recordedProjectEvent?.payload_json ?? "{}"));
+    expect(parsedPayload).toEqual({
+      model: "gemini-2.5-pro",
+      effort: "high",
+      inputTokens: 1000,
+      outputTokens: 400,
+      cachedTokens: 200,
+    });
+
+    await stub.recordUsage({
+      workItemId: itemA.id,
+      actorId: reviewer.actor.id,
+      actorRole: reviewer.actor.role,
+      runId: "eff-run-a-2",
+      runtime: "claude",
+      model: "claude-sonnet-4",
+      effort: "medium",
+      turnsDelta: 2,
+      inputTokens: 500,
+      outputTokens: 100,
+      cachedTokens: 50,
+      costUsdDelta: 0.2,
+      costSource: "reported",
+    });
+
+    await stub.recordUsage({
+      workItemId: itemA.id,
+      actorId: reviewer.actor.id,
+      actorRole: reviewer.actor.role,
+      runId: "eff-run-a-3",
+      runtime: "claude",
+      model: "claude-sonnet-4",
+      effort: "medium",
+      turnsDelta: 1,
+      inputTokens: 200,
+      outputTokens: 50,
+      cachedTokens: 0,
+      costUsdDelta: 0.1,
+      costSource: "estimated",
+    });
+
+    // Seed 50 more runs directly on itemB so total is 52 (>50) to verify exact summary vs 50-row cap.
+    const statements = [];
+    for (let i = 1; i <= 52; i += 1) {
+      const ts = new Date(Date.UTC(2026, 11, 1, 0, i, 0)).toISOString();
+      const costSource = i % 2 === 0 ? "reported" : "unpriced";
+      const costDelta = costSource === "reported" ? 0.01 : 0;
+      statements.push(
+        env.DB.prepare(
+          `INSERT INTO agent_usage_events (
+            id, project_id, work_item_id, run_id, actor_id, role, runtime,
+            model, effort, review_focus, turns_delta, input_tokens, output_tokens,
+            cached_tokens, cost_usd_delta, cost_source, source, created_at
+          ) VALUES (?, ?, ?, ?, ?, 'builder_agent', 'codex', 'gpt-5', 'low', NULL, 1, 100, 20, 10, ?, ?, 'daemon', ?)`
+        ).bind(
+          `evt_${String(i).padStart(3, "0")}`,
+          project.id,
+          itemB.id,
+          `bulk-run-${i}`,
+          builder.actor.id,
+          costDelta,
+          costSource,
+          ts
+        )
+      );
+    }
+    await env.DB.batch(statements);
+
+    const detailB = await getWorkItemDetail(env.DB, itemB.id);
+    expect(detailB.usageEvents).toHaveLength(50);
+    expect(detailB.usageEvents[0]?.runId).toBe("bulk-run-52");
+    expect(detailB.usageEvents[49]?.runId).toBe("bulk-run-3");
+    expect(detailB.usageSummary).toEqual({
+      runCount: 52,
+      turnsUsed: 52,
+      inputTokens: 5200,
+      outputTokens: 1040,
+      cachedTokens: 520,
+      costUsdUsed: 0.26,
+      unpricedRunCount: 26,
+      costSources: { reported: 26, estimated: 0, unpriced: 26 },
+    });
+
+    const board = await getProjectBoard(env.DB, project.id);
+    expect(board.usageByWorkItemId[itemA.id]).toEqual({
+      runCount: 4,
+      turnsUsed: 8,
+      inputTokens: 1700,
+      outputTokens: 550,
+      cachedTokens: 250,
+      costUsdUsed: 0.35,
+      unpricedRunCount: 1,
+      costSources: { reported: 2, estimated: 1, unpriced: 1 },
+    });
+    expect(board.usageByWorkItemId[itemB.id]).toEqual(detailB.usageSummary);
+
+    const telRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/telemetry`,
+      {
+        headers: { Authorization: `Bearer ${builder.token}` },
+      }
+    );
+    expect(telRes.status).toBe(200);
+    const telemetry = await parseJsonResponse(telRes, ProjectTelemetrySchema);
+    expect(telemetry.modelUsageBreakdown).toEqual([
+      {
+        runtime: "codex",
+        model: "gpt-5",
+        effort: "low",
+        runCount: 52,
+        turnsUsed: 52,
+        inputTokens: 5200,
+        outputTokens: 1040,
+        cachedTokens: 520,
+        costUsdUsed: 0.26,
+        unpricedRunCount: 26,
+        costSources: { reported: 26, estimated: 0, unpriced: 26 },
+      },
+      {
+        runtime: "agy",
+        model: "gemini-2.5-pro",
+        effort: "high",
+        runCount: 1,
+        turnsUsed: 4,
+        inputTokens: 1000,
+        outputTokens: 400,
+        cachedTokens: 200,
+        costUsdUsed: 0,
+        unpricedRunCount: 1,
+        costSources: { reported: 0, estimated: 0, unpriced: 1 },
+      },
+      {
+        runtime: "claude",
+        model: "claude-sonnet-4",
+        effort: "medium",
+        runCount: 2,
+        turnsUsed: 3,
+        inputTokens: 700,
+        outputTokens: 150,
+        cachedTokens: 50,
+        costUsdUsed: 0.3,
+        unpricedRunCount: 0,
+        costSources: { reported: 1, estimated: 1, unpriced: 0 },
+      },
+      {
+        runtime: "mcp",
+        model: null,
+        effort: null,
+        runCount: 1,
+        turnsUsed: 1,
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedTokens: 0,
+        costUsdUsed: 0.05,
+        unpricedRunCount: 0,
+        costSources: { reported: 1, estimated: 0, unpriced: 0 },
+      },
+    ]);
+
+    expect(telemetry.modelsByWorkItemId[itemA.id]).toEqual([
+      { runtime: "claude", model: "claude-sonnet-4", effort: "medium", runCount: 2 },
+      { runtime: "agy", model: "gemini-2.5-pro", effort: "high", runCount: 1 },
+      { runtime: "mcp", model: null, effort: null, runCount: 1 },
+    ]);
+    expect(telemetry.modelsByWorkItemId[itemB.id]).toEqual([
+      { runtime: "codex", model: "gpt-5", effort: "low", runCount: 52 },
+    ]);
   });
 });

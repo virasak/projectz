@@ -1,12 +1,19 @@
 import { type UsageReportInput, UsageReportInputSchema } from "../../src/domain/schemas";
 import type { WorkerAgentRuntime } from "../../src/domain/worker-protocol";
-import { firstNonNegativeInt, isRecord, readCostUsd, readUsageTokens } from "./agents/helpers";
+import {
+  firstNonNegativeInt,
+  isRecord,
+  readCostUsd,
+  readEffortValue,
+  readUsageTokens,
+} from "./agents/helpers";
 import { getCodingAgentAdapter } from "./agents/registry";
 import type { ParsedLineResult, UsageEventSink } from "./agents/types";
 
 export type { ParsedLineResult };
 
 const MAX_MODEL_LENGTH = 120;
+const MAX_EFFORT_LENGTH = 60;
 const MAX_REVIEW_FOCUS_LENGTH = 60;
 const MAX_TURNS = 1_000_000;
 const MAX_TOKENS = 1_000_000_000;
@@ -66,6 +73,17 @@ function normalizeModel(value: unknown): string | null {
   return trimmed.slice(0, MAX_MODEL_LENGTH);
 }
 
+function normalizeEffort(value: unknown): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  return trimmed.slice(0, MAX_EFFORT_LENGTH);
+}
+
 function normalizeReviewFocus(value: string | null | undefined): string | null {
   if (typeof value !== "string") {
     return null;
@@ -94,10 +112,12 @@ export function createUsageStreamParser(options: {
   runId: string;
   runtime: WorkerAgentRuntime;
   model?: string | null;
+  effort?: string | null;
   reviewFocus?: string | null;
 }): UsageStreamParser {
   const adapter = getCodingAgentAdapter(options.runtime);
   let model = normalizeModel(options.model);
+  let effort = normalizeEffort(options.effort);
   const reviewFocus = normalizeReviewFocus(options.reviewFocus);
 
   const turnTotals: UsageCounters = {
@@ -127,6 +147,16 @@ export function createUsageStreamParser(options: {
     const normalized = normalizeModel(value);
     if (normalized !== null) {
       model = normalized;
+    }
+  }
+
+  function captureEffort(value: unknown, onlyIfUnset = false): void {
+    if (onlyIfUnset && effort !== null) {
+      return;
+    }
+    const normalized = normalizeEffort(value);
+    if (normalized !== null) {
+      effort = normalized;
     }
   }
 
@@ -160,9 +190,11 @@ export function createUsageStreamParser(options: {
       finalSummary.costUsd = cost;
     }
 
+    let appliedEventUsage = false;
     if (isRecord(event.usage)) {
       const tokens = readUsageTokens(event.usage);
       if (tokens.hasAny) {
+        appliedEventUsage = true;
         finalSummary.hasUsage = true;
         finalSummary.inputTokens = tokens.inputTokens;
         finalSummary.outputTokens = tokens.outputTokens;
@@ -170,9 +202,44 @@ export function createUsageStreamParser(options: {
       }
     }
 
+    if (!appliedEventUsage && isRecord(event.modelUsage)) {
+      let hasAny = false;
+      let inputTokens = 0;
+      let outputTokens = 0;
+      let cachedTokens = 0;
+      for (const entry of Object.values(event.modelUsage)) {
+        if (!isRecord(entry)) {
+          continue;
+        }
+        const tokens = readUsageTokens(entry);
+        if (tokens.hasAny) {
+          hasAny = true;
+          inputTokens += tokens.inputTokens;
+          outputTokens += tokens.outputTokens;
+          cachedTokens += tokens.cachedTokens;
+        }
+      }
+      if (hasAny) {
+        finalSummary.hasUsage = true;
+        finalSummary.inputTokens = inputTokens;
+        finalSummary.outputTokens = outputTokens;
+        finalSummary.cachedTokens = cachedTokens;
+      }
+    }
+
     captureModel(event.model);
+    captureEffort(readEffortValue(event));
+    if (isRecord(event.init)) {
+      captureModel(event.init.model);
+      captureEffort(readEffortValue(event.init));
+    }
     if (isRecord(event.message)) {
       captureModel(event.message.model);
+      captureEffort(readEffortValue(event.message));
+    }
+    if (isRecord(event.result)) {
+      captureModel(event.result.model);
+      captureEffort(readEffortValue(event.result));
     }
     if (model === null) {
       const fallbackModel = firstRecordKey(event.modelUsage);
@@ -184,6 +251,7 @@ export function createUsageStreamParser(options: {
 
   const sink: UsageEventSink = {
     captureModel,
+    captureEffort,
     incrementTurns(delta = 1): void {
       turnTotals.turns += delta;
     },
@@ -239,6 +307,7 @@ export function createUsageStreamParser(options: {
         runId: options.runId,
         runtime: options.runtime,
         model,
+        effort,
         turnsDelta,
         inputTokens,
         outputTokens,

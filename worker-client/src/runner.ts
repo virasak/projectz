@@ -10,6 +10,7 @@ import type {
   WorkerReviewTicket,
   WorkerServerToClientMessage,
 } from "../../src/domain/worker-protocol";
+import { resolveEffectiveModelAndEffort } from "./agents/helpers";
 import { getCodingAgentAdapter } from "./agents/registry";
 import {
   type ClaimBacklogTaskOutcome,
@@ -502,6 +503,8 @@ export class WorkerClientRunner {
   }
 
   private connectWebSocket(project: ResolvedProject): void {
+    const adapter = getCodingAgentAdapter(this.config.runtime);
+    const { model, effort } = resolveEffectiveModelAndEffort(this.config, adapter);
     const wsClient = new WorkerWebSocketClient({
       baseUrl: this.config.url,
       projectId: project.id,
@@ -513,6 +516,8 @@ export class WorkerClientRunner {
       reviewFocus: this.config.reviewFocus,
       isAdvisory: this.config.isAdvisory,
       runtime: this.config.runtime,
+      model: model ?? undefined,
+      effort: effort ?? undefined,
       maxConcurrency: this.config.maxConcurrency,
       version: this.version,
       token: this.config.token,
@@ -1741,7 +1746,10 @@ export class WorkerClientRunner {
     }
   }
 
-  private async waitForAgentExit(state: JobRuntimeState, handle: SpawnedAgentHandle): Promise<void> {
+  private async waitForAgentExit(
+    state: JobRuntimeState,
+    handle: SpawnedAgentHandle
+  ): Promise<void> {
     try {
       const exit = await handle.completion;
       // Report usage before AGENT_EXITED so worker_usage_reported always precedes worker_*_agent_exited.
@@ -1750,7 +1758,8 @@ export class WorkerClientRunner {
         state.entry.ticket.workItemId,
         state.entry.ticket.itemKey,
         exit.usage,
-        reviewFocus
+        reviewFocus,
+        exit.error
       );
       this.dispatchJobEvent(state, {
         type: "AGENT_EXITED",
@@ -1837,9 +1846,19 @@ export class WorkerClientRunner {
     workItemId: string,
     itemKey: string,
     usage: UsageReportInput | undefined,
-    reviewFocus: string | null
+    reviewFocus: string | null,
+    exitError?: Error
   ): Promise<void> {
     if (!usage || !this.api.reportUsage) {
+      return;
+    }
+    const isEmptyUsage =
+      usage.turnsDelta === 0 &&
+      usage.inputTokens === 0 &&
+      usage.outputTokens === 0 &&
+      usage.cachedTokens === 0 &&
+      usage.costUsdDelta === 0;
+    if (exitError && isEmptyUsage) {
       return;
     }
     const payload: UsageReportInput = {
@@ -1854,6 +1873,8 @@ export class WorkerClientRunner {
         workItemId,
         itemKey,
         runtime: payload.runtime,
+        model: payload.model ?? null,
+        effort: payload.effort ?? null,
         costSource: payload.costSource,
         costUsdDelta: payload.costUsdDelta,
         turnsDelta: payload.turnsDelta,
@@ -1871,6 +1892,8 @@ export class WorkerClientRunner {
         workItemId,
         itemKey,
         runtime: payload.runtime,
+        model: payload.model ?? null,
+        effort: payload.effort ?? null,
         error,
       });
     }

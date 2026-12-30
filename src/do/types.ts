@@ -144,6 +144,8 @@ export const DoWorkerClientRowSchema = z.object({
   hostname: z.string(),
   lane: z.string().nullable(),
   runtime: WorkerAgentRuntimeSchema,
+  model: z.string().nullable().optional(),
+  effort: z.string().nullable().optional(),
   max_concurrency: z.number().int(),
   role: WorkerClientRoleSchema.default("builder"),
   review_focus: z.string().nullable().default(null),
@@ -237,6 +239,8 @@ export const WsAttachmentSchema = z.discriminatedUnion("kind", [
     hostname: z.string(),
     lane: z.string().nullable(),
     runtime: WorkerAgentRuntimeSchema,
+    model: z.string().nullable().optional(),
+    effort: z.string().nullable().optional(),
     maxConcurrency: z.number().int(),
     version: z.string().nullable(),
     role: WorkerClientRoleSchema.default("builder"),
@@ -533,6 +537,7 @@ export interface RecordUsageInput {
   runId: string;
   runtime: string;
   model?: string | null;
+  effort?: string | null;
   turnsDelta: number;
   inputTokens: number;
   outputTokens: number;

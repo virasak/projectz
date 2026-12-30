@@ -9,6 +9,7 @@ import {
   getWorkItemCapabilities,
   isSpecComplete,
 } from "../src/domain/state-machine";
+import { App } from "../web/src/App";
 import {
   ACTOR_ROLE_METADATA,
   type ActorRecord,
@@ -30,38 +31,33 @@ import {
   type WorkItemRecord,
   type WorkItemStatus,
 } from "../web/src/api";
-import { App } from "../web/src/App";
 import { ActorTokenDialog } from "../web/src/components/ActorTokenDialog";
 import { MarkdownView } from "../web/src/components/MarkdownView";
 import { NewProjectDialog } from "../web/src/components/NewProjectDialog";
 import { NewWorkItemDialog } from "../web/src/components/NewWorkItemDialog";
 import { NewWorkItemMenu } from "../web/src/components/NewWorkItemMenu";
 import {
-  QUICK_WORK_ITEM_PRESETS,
-  QuickWorkItemDialog,
-  type QuickWorkItemPreset,
-} from "../web/src/components/QuickWorkItemDialog";
-import {
   readStoredSidebarOpen,
   SIDEBAR_OPEN_STORAGE_KEY,
   writeStoredSidebarOpen,
 } from "../web/src/components/ProjectSidebar";
+import {
+  QUICK_WORK_ITEM_PRESETS,
+  QuickWorkItemDialog,
+  type QuickWorkItemPreset,
+} from "../web/src/components/QuickWorkItemDialog";
 import { StatechartInspector } from "../web/src/components/StatechartInspector";
+import {
+  type RevealedActorToken,
+  TokenRevealDialog,
+} from "../web/src/components/TokenRevealDialog";
 import { StateTrajectory } from "../web/src/components/ticket/StateTrajectory";
 import { TicketSidebar } from "../web/src/components/ticket/TicketSidebar";
-import {
-  TokenRevealDialog,
-  type RevealedActorToken,
-} from "../web/src/components/TokenRevealDialog";
 import { VerdictSummaryPills } from "../web/src/components/VerdictSummaryPills";
 import { WorkerLogsPanel } from "../web/src/components/WorkerLogsPanel";
 import { WorkItemDialog } from "../web/src/components/WorkItemDialog";
 import { KANBAN_COLUMNS } from "../web/src/lib/boardDnd";
-import {
-  ALL_LANES_VALUE,
-  ALL_STATUSES_VALUE,
-  filterBoardItems,
-} from "../web/src/lib/boardItems";
+import { ALL_LANES_VALUE, ALL_STATUSES_VALUE, filterBoardItems } from "../web/src/lib/boardItems";
 import { createNowClock } from "../web/src/lib/clock";
 import { createKeyedStore } from "../web/src/lib/stores";
 import { buildManualPath } from "../web/src/router";
@@ -236,15 +232,14 @@ function makeWorkItemDetail(workItem: WorkItemRecord, project = makeProject()): 
     artifactUris: [],
     events: [],
     roleMessages: [],
+    usageEvents: [],
     lastReviewedSha: null,
     openBlockers: [],
     permalink: `http://localhost/tickets/${workItem.itemKey}`,
   };
 }
 
-function makeVerdictSummary(
-  overrides?: Partial<ReviewVerdictSummary>
-): ReviewVerdictSummary {
+function makeVerdictSummary(overrides?: Partial<ReviewVerdictSummary>): ReviewVerdictSummary {
   return {
     id: "rv-1",
     workItemId: "wi-1",
@@ -342,6 +337,8 @@ describe("TelemetryView", () => {
       pendingApprovals: 0,
       openPullRequests: 0,
       actorRoleBreakdown: [],
+      modelUsageBreakdown: [],
+      modelsByWorkItemId: {},
       usageByWorkItemId: {},
       items: [item],
     };
@@ -405,6 +402,8 @@ describe("TelemetryView", () => {
           reviewFocus: null,
           isAdvisory: false,
           runtime: "claude",
+          model: null,
+          effort: null,
           lane: null,
           status: "busy",
           connected: true,
@@ -438,6 +437,8 @@ describe("TelemetryView", () => {
           reviewFocus: "security",
           isAdvisory: true,
           runtime: "codex",
+          model: null,
+          effort: null,
           lane: "security",
           status: "idle",
           connected: true,
@@ -472,6 +473,8 @@ describe("TelemetryView", () => {
           reviewFocus: null,
           isAdvisory: false,
           runtime: "custom",
+          model: null,
+          effort: null,
           lane: "frontend",
           status: "draining",
           connected: true,
@@ -495,6 +498,8 @@ describe("TelemetryView", () => {
           reviewFocus: null,
           isAdvisory: false,
           runtime: "codex",
+          model: null,
+          effort: null,
           lane: null,
           status: "idle",
           connected: true,
@@ -518,6 +523,8 @@ describe("TelemetryView", () => {
           reviewFocus: null,
           isAdvisory: false,
           runtime: "claude",
+          model: null,
+          effort: null,
           lane: null,
           status: "disconnected",
           connected: false,
@@ -541,6 +548,8 @@ describe("TelemetryView", () => {
           reviewFocus: null,
           isAdvisory: false,
           runtime: "custom",
+          model: null,
+          effort: null,
           lane: null,
           status: "disconnected",
           connected: false,
@@ -564,6 +573,8 @@ describe("TelemetryView", () => {
           reviewFocus: "code",
           isAdvisory: false,
           runtime: "claude",
+          model: null,
+          effort: null,
           lane: null,
           status: "disconnected",
           connected: false,
@@ -643,6 +654,8 @@ describe("TelemetryView", () => {
       pendingApprovals: 0,
       openPullRequests: 0,
       actorRoleBreakdown: [],
+      modelUsageBreakdown: [],
+      modelsByWorkItemId: {},
       usageByWorkItemId: {},
       items: [item],
     };
@@ -667,6 +680,8 @@ describe("TelemetryView", () => {
           reviewFocus: null,
           isAdvisory: false,
           runtime: "claude",
+          model: null,
+          effort: null,
           lane: null,
           status: "busy",
           connected: true,
@@ -740,7 +755,12 @@ describe("TelemetryView", () => {
 
   it("displays sub-cent spend and formatted tokens globally, per role, and per item", () => {
     const project = makeProject();
-    const item = makeWorkItem({ id: "wi-spend", itemKey: "CORE-9", turnsUsed: 12, costUsdUsed: 0.0042 });
+    const item = makeWorkItem({
+      id: "wi-spend",
+      itemKey: "CORE-9",
+      turnsUsed: 12,
+      costUsdUsed: 0.0042,
+    });
     const telemetry: ProjectTelemetry = {
       projectId: project.id,
       totalWorkItems: 1,
@@ -778,6 +798,8 @@ describe("TelemetryView", () => {
           costSources: { reported: 2, estimated: 0, unpriced: 0 },
         },
       ],
+      modelUsageBreakdown: [],
+      modelsByWorkItemId: {},
       usageByWorkItemId: {
         "wi-spend": {
           runCount: 2,
@@ -812,7 +834,12 @@ describe("TelemetryView", () => {
 
   it("displays explicit Unpriced badges instead of $0.00 when all runs are unpriced", () => {
     const project = makeProject();
-    const item = makeWorkItem({ id: "wi-unpriced", itemKey: "CORE-10", turnsUsed: 4, costUsdUsed: 0 });
+    const item = makeWorkItem({
+      id: "wi-unpriced",
+      itemKey: "CORE-10",
+      turnsUsed: 4,
+      costUsdUsed: 0,
+    });
     const telemetry: ProjectTelemetry = {
       projectId: project.id,
       totalWorkItems: 1,
@@ -850,6 +877,8 @@ describe("TelemetryView", () => {
           costSources: { reported: 0, estimated: 0, unpriced: 2 },
         },
       ],
+      modelUsageBreakdown: [],
+      modelsByWorkItemId: {},
       usageByWorkItemId: {
         "wi-unpriced": {
           runCount: 2,
@@ -883,7 +912,12 @@ describe("TelemetryView", () => {
 
   it("displays mixed priced spend with +N unpriced badge", () => {
     const project = makeProject();
-    const item = makeWorkItem({ id: "wi-mixed", itemKey: "CORE-11", turnsUsed: 18, costUsdUsed: 1.25 });
+    const item = makeWorkItem({
+      id: "wi-mixed",
+      itemKey: "CORE-11",
+      turnsUsed: 18,
+      costUsdUsed: 1.25,
+    });
     const telemetry: ProjectTelemetry = {
       projectId: project.id,
       totalWorkItems: 1,
@@ -921,6 +955,8 @@ describe("TelemetryView", () => {
           costSources: { reported: 2, estimated: 0, unpriced: 2 },
         },
       ],
+      modelUsageBreakdown: [],
+      modelsByWorkItemId: {},
       usageByWorkItemId: {
         "wi-mixed": {
           runCount: 4,
@@ -975,6 +1011,8 @@ describe("TelemetryView", () => {
       pendingApprovals: 0,
       openPullRequests: 0,
       actorRoleBreakdown: [],
+      modelUsageBreakdown: [],
+      modelsByWorkItemId: {},
       usageByWorkItemId: {},
       items: [item],
     };
@@ -1046,6 +1084,8 @@ describe("TelemetryView", () => {
       pendingApprovals: 0,
       openPullRequests: 0,
       actorRoleBreakdown: [],
+      modelUsageBreakdown: [],
+      modelsByWorkItemId: {},
       usageByWorkItemId: {},
       items: [item],
     };
@@ -1135,6 +1175,8 @@ describe("TelemetryView", () => {
       pendingApprovals: 0,
       openPullRequests: 0,
       actorRoleBreakdown: [],
+      modelUsageBreakdown: [],
+      modelsByWorkItemId: {},
       usageByWorkItemId: {},
       items: [item],
     };
@@ -1232,7 +1274,9 @@ describe("TelemetryView", () => {
       expect(onMutated).toHaveBeenCalledWith("Worker dispatch resumed.");
     });
 
-    const resumeCall = fetchMock.mock.calls.find(([url]) => String(url).endsWith("/workers/resume"));
+    const resumeCall = fetchMock.mock.calls.find(([url]) =>
+      String(url).endsWith("/workers/resume")
+    );
     expect(resumeCall).toBeDefined();
     expect(String(resumeCall?.[0])).toBe(`/api/v1/projects/${project.id}/workers/resume`);
     expect(resumeCall?.[1]?.method).toBe("POST");
@@ -1272,6 +1316,8 @@ describe("WorkerLogsPanel", () => {
         reviewFocus: null,
         isAdvisory: false,
         runtime: "claude" as const,
+        model: null,
+        effort: null,
         lane: null,
         status: "busy" as const,
         connected: true,
@@ -1516,10 +1562,10 @@ describe("WorkerLogsPanel", () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({ error: { code: "INTERNAL", message: "Logs unavailable" } }),
-          { status: 500, headers: { "Content-Type": "application/json" } }
-        )
+        new Response(JSON.stringify({ error: { code: "INTERNAL", message: "Logs unavailable" } }), {
+          status: 500,
+          headers: { "Content-Type": "application/json" },
+        })
       )
       .mockResolvedValueOnce(
         new Response(
@@ -1655,7 +1701,12 @@ describe("WorkerLogsPanel", () => {
           projectId: "proj-1",
           entries: [
             makeLogEntry({ id: 201, level: "error", stream: "daemon", message: "Error 201" }),
-            makeLogEntry({ id: 202, level: "error", stream: "daemon", message: "Shared id 202 err" }),
+            makeLogEntry({
+              id: 202,
+              level: "error",
+              stream: "daemon",
+              message: "Shared id 202 err",
+            }),
           ],
           latestId: 202,
           hasMore: true,
@@ -1708,7 +1759,9 @@ describe("WorkerLogsPanel", () => {
     expect(calls[0]?.signal).toBeDefined();
     expect(calls[0]?.signal).toBe(calls[1]?.signal);
 
-    const renderedMessages = Array.from(host.querySelectorAll("ol li")).map((li) => li.textContent ?? "");
+    const renderedMessages = Array.from(host.querySelectorAll("ol li")).map(
+      (li) => li.textContent ?? ""
+    );
     expect(renderedMessages[0]).toContain("Warn 200");
     expect(renderedMessages[1]).toContain("Error 201");
     expect(renderedMessages[2]).toContain("Shared id 202");
@@ -2222,6 +2275,7 @@ describe("BoardView", () => {
       countsByStatus: makeCountsByStatus({ ready: 1, leased: 1, done: 1 }),
       items,
       verdictsByWorkItemId: {},
+      usageByWorkItemId: {},
     };
 
     const writableHost = mountSolid(() => (
@@ -2292,6 +2346,7 @@ describe("BoardView", () => {
       countsByStatus: makeCountsByStatus({ ready: 1, in_review: 1, done: 1 }),
       items,
       verdictsByWorkItemId: {},
+      usageByWorkItemId: {},
     };
 
     const boardHost = mountSolid(() => (
@@ -2950,6 +3005,7 @@ describe("View state management", () => {
         makeWorkItem({ id: "wi-2", itemKey: "CORE-2", title: "Beta metrics view", priority: 1 }),
       ],
       verdictsByWorkItemId: {},
+      usageByWorkItemId: {},
     };
 
     const host = mountSolid(() => (
@@ -3714,12 +3770,7 @@ describe("View state management", () => {
 
     const onMutated = vi.fn();
     const host = mountSolid(() => (
-      <InboxView
-        inbox={inbox}
-        refreshNonce={-1}
-        onSelectWorkItem={vi.fn()}
-        onMutated={onMutated}
-      />
+      <InboxView inbox={inbox} refreshNonce={-1} onSelectWorkItem={vi.fn()} onMutated={onMutated} />
     ));
 
     const noteInputs = host.querySelectorAll(
@@ -3783,6 +3834,7 @@ describe("View state management", () => {
       artifactUris: [],
       events: [],
       roleMessages: [],
+      usageEvents: [],
       lastReviewedSha: null,
       openBlockers: [],
       permalink: "http://localhost/tickets/CORE-1",
@@ -4046,9 +4098,7 @@ describe("View state management", () => {
     });
 
     expect(document.body.textContent).toContain("No specification markdown provided.");
-    expect(
-      document.body.querySelector('[aria-label="Specification view mode"]')
-    ).toBeNull();
+    expect(document.body.querySelector('[aria-label="Specification view mode"]')).toBeNull();
   });
 
   it("WorkItemDialog exposes state-machine status selector, confirms terminal transitions before PATCH, and hides when read-only", async () => {
@@ -4101,9 +4151,7 @@ describe("View state management", () => {
     ));
 
     await vi.waitFor(() => {
-      expect(
-        document.body.querySelector('[aria-label="Change work item status"]')
-      ).not.toBeNull();
+      expect(document.body.querySelector('[aria-label="Change work item status"]')).not.toBeNull();
     });
 
     const moveSection = document.body.querySelector('section[aria-label="Move status"]');
@@ -4149,7 +4197,9 @@ describe("View state management", () => {
           ((init as RequestInit | undefined)?.method ?? "GET").toUpperCase() === "PATCH"
       );
       expect(patchCalls).toHaveLength(1);
-      const body = JSON.parse(String((patchCalls[0]?.[1] as RequestInit | undefined)?.body ?? "{}"));
+      const body = JSON.parse(
+        String((patchCalls[0]?.[1] as RequestInit | undefined)?.body ?? "{}")
+      );
       expect(body).toEqual({ status: "canceled" });
     });
 
@@ -4305,6 +4355,7 @@ function stubWorkspaceApi(options?: {
     items: [item],
     countsByStatus: makeCountsByStatus({ ready: 1 }),
     verdictsByWorkItemId: {},
+    usageByWorkItemId: {},
   };
 
   const dag: ProjectDag = {
@@ -4373,6 +4424,8 @@ function stubWorkspaceApi(options?: {
     pendingApprovals: pendingGateCount,
     openPullRequests: 0,
     actorRoleBreakdown: [],
+    modelUsageBreakdown: [],
+    modelsByWorkItemId: {},
     usageByWorkItemId: {},
     items: [item],
   };
@@ -4611,6 +4664,8 @@ describe("App collapsible project sidebar", () => {
             reviewFocus: null,
             isAdvisory: false,
             runtime: "claude",
+            model: null,
+            effort: null,
             lane: null,
             status: "busy",
             connected: true,
@@ -4634,6 +4689,8 @@ describe("App collapsible project sidebar", () => {
             reviewFocus: "code",
             isAdvisory: false,
             runtime: "codex",
+            model: null,
+            effort: null,
             lane: null,
             status: "idle",
             connected: true,
@@ -4715,7 +4772,9 @@ describe("App collapsible project sidebar", () => {
     expect(themeControl.className).toContain("flex");
     expect(themeControl.className).toContain("w-full");
     expect(themeControl.className).not.toContain("inline-flex");
-    const themeRadios = Array.from(themeControl.querySelectorAll('[role="radio"]')) as HTMLElement[];
+    const themeRadios = Array.from(
+      themeControl.querySelectorAll('[role="radio"]')
+    ) as HTMLElement[];
     expect(themeRadios.map((el) => el.textContent?.trim())).toEqual(["System", "Light", "Dark"]);
     for (const radio of themeRadios) {
       expect(radio.className).toContain("flex-1");
@@ -4793,6 +4852,8 @@ describe("App collapsible project sidebar", () => {
             reviewFocus: null,
             isAdvisory: false,
             runtime: "claude",
+            model: null,
+            effort: null,
             lane: null,
             status: "busy",
             connected: true,
@@ -4816,6 +4877,8 @@ describe("App collapsible project sidebar", () => {
             reviewFocus: "code",
             isAdvisory: false,
             runtime: "codex",
+            model: null,
+            effort: null,
             lane: null,
             status: "idle",
             connected: true,
@@ -4839,6 +4902,8 @@ describe("App collapsible project sidebar", () => {
             reviewFocus: null,
             isAdvisory: false,
             runtime: "codex",
+            model: null,
+            effort: null,
             lane: null,
             status: "idle",
             connected: true,
@@ -4862,6 +4927,8 @@ describe("App collapsible project sidebar", () => {
             reviewFocus: null,
             isAdvisory: false,
             runtime: "claude",
+            model: null,
+            effort: null,
             lane: null,
             status: "disconnected",
             connected: false,
@@ -4915,6 +4982,8 @@ describe("App collapsible project sidebar", () => {
             reviewFocus: null,
             isAdvisory: false,
             runtime: "claude",
+            model: null,
+            effort: null,
             lane: null,
             status: "idle",
             connected: true,
@@ -4938,6 +5007,8 @@ describe("App collapsible project sidebar", () => {
             reviewFocus: null,
             isAdvisory: false,
             runtime: "codex",
+            model: null,
+            effort: null,
             lane: null,
             status: "idle",
             connected: true,
@@ -4998,6 +5069,8 @@ describe("App collapsible project sidebar", () => {
             reviewFocus: null,
             isAdvisory: false,
             runtime: "claude",
+            model: null,
+            effort: null,
             lane: null,
             status: "busy",
             connected: true,
@@ -5021,6 +5094,8 @@ describe("App collapsible project sidebar", () => {
             reviewFocus: "code",
             isAdvisory: false,
             runtime: "codex",
+            model: null,
+            effort: null,
             lane: null,
             status: "idle",
             connected: true,
@@ -5451,7 +5526,9 @@ describe("App collapsible project sidebar", () => {
     });
 
     expect(host.querySelector("aside")).not.toBeNull();
-    expect(host.querySelector('header button[aria-label="Hide navigation sidebar"]')).not.toBeNull();
+    expect(
+      host.querySelector('header button[aria-label="Hide navigation sidebar"]')
+    ).not.toBeNull();
 
     const dagTab = Array.from(host.querySelectorAll('aside [role="tab"]')).find((el) =>
       (el.textContent ?? "").includes("Dependency DAG")
@@ -5714,7 +5791,9 @@ describe("App mobile PWA UX", () => {
       'aside [data-sidebar-footer="true"] [aria-label="Color theme"]'
     ) as HTMLElement | null;
     expect(themeControl).not.toBeNull();
-    const radios = Array.from(themeControl?.querySelectorAll('[role="radio"]') ?? []) as HTMLElement[];
+    const radios = Array.from(
+      themeControl?.querySelectorAll('[role="radio"]') ?? []
+    ) as HTMLElement[];
     expect(radios.map((el) => el.textContent?.trim())).toEqual(["System", "Light", "Dark"]);
 
     radios[2]?.click();
@@ -5845,6 +5924,8 @@ describe("GetStartedView", () => {
           hostname: "dev-1",
           lane: null,
           runtime: "agy",
+          model: null,
+          effort: null,
           maxConcurrency: 1,
           activeJobs: [],
           completedCount: 0,
@@ -5868,6 +5949,8 @@ describe("GetStartedView", () => {
           hostname: "dev-2",
           lane: null,
           runtime: "codex",
+          model: null,
+          effort: null,
           maxConcurrency: 1,
           activeJobs: [],
           completedCount: 0,
@@ -5891,6 +5974,8 @@ describe("GetStartedView", () => {
           hostname: "dev-3",
           lane: null,
           runtime: "codex",
+          model: null,
+          effort: null,
           maxConcurrency: 1,
           activeJobs: [],
           completedCount: 0,
@@ -5914,6 +5999,8 @@ describe("GetStartedView", () => {
           hostname: "dev-4",
           lane: null,
           runtime: "claude",
+          model: null,
+          effort: null,
           maxConcurrency: 1,
           activeJobs: [],
           completedCount: 0,
@@ -5939,7 +6026,13 @@ describe("GetStartedView", () => {
         repositories={[repo]}
         vcsSettings={vcsSettings}
         workerClients={workers}
-        board={{ project, items: [], countsByStatus: makeCountsByStatus(), verdictsByWorkItemId: {} }}
+        board={{
+          project,
+          items: [],
+          countsByStatus: makeCountsByStatus(),
+          verdictsByWorkItemId: {},
+          usageByWorkItemId: {},
+        }}
         canWriteProjects={false}
         canWriteTasks={false}
         origin="https://pm.example.com"
@@ -5960,7 +6053,9 @@ describe("GetStartedView", () => {
     expect(host.textContent).toContain("src/auth/**");
     expect(host.textContent).toContain("acme/gs-app");
     expect(host.textContent).toContain("https://pm.example.com/webhooks/projects/proj-gs/github");
-    const workerBreakdown = host.querySelector('[data-worker-breakdown="true"]') as HTMLElement | null;
+    const workerBreakdown = host.querySelector(
+      '[data-worker-breakdown="true"]'
+    ) as HTMLElement | null;
     expect(workerBreakdown).not.toBeNull();
     expect(workerBreakdown?.textContent).toContain("3 connected");
     expect(workerBreakdown?.textContent).toContain("1 builder");
@@ -6017,7 +6112,13 @@ describe("GetStartedView", () => {
         repositories={[repo]}
         vcsSettings={vcsSettings}
         workerClients={workers}
-        board={{ project, items: [], countsByStatus: makeCountsByStatus(), verdictsByWorkItemId: {} }}
+        board={{
+          project,
+          items: [],
+          countsByStatus: makeCountsByStatus(),
+          verdictsByWorkItemId: {},
+          usageByWorkItemId: {},
+        }}
         canWriteProjects={true}
         canWriteTasks={true}
         origin="https://pm.example.com"
@@ -6070,15 +6171,13 @@ describe("NewWorkItemMenu", () => {
       const popup = document.body.querySelector('[role="menu"]');
       expect(popup).not.toBeNull();
       const children = Array.from(popup?.children ?? []);
-      expect(children.map((el) => el.getAttribute("data-create-mode") ?? el.getAttribute("role"))).toEqual([
-        "bug",
-        "feature",
-        "improvement",
-        "separator",
-        "full",
-      ]);
+      expect(
+        children.map((el) => el.getAttribute("data-create-mode") ?? el.getAttribute("role"))
+      ).toEqual(["bug", "feature", "improvement", "separator", "full"]);
 
-      const item = document.body.querySelector(`[data-create-mode="${mode}"]`) as HTMLElement | null;
+      const item = document.body.querySelector(
+        `[data-create-mode="${mode}"]`
+      ) as HTMLElement | null;
       expect(item).not.toBeNull();
       item?.click();
       flush();
@@ -6131,12 +6230,7 @@ describe("QuickWorkItemDialog", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     mountSolid(() => (
-      <QuickWorkItemDialog
-        preset="bug"
-        projectId="proj-1"
-        onClose={vi.fn()}
-        onCreated={vi.fn()}
-      />
+      <QuickWorkItemDialog preset="bug" projectId="proj-1" onClose={vi.fn()} onCreated={vi.fn()} />
     ));
     flush();
 
@@ -6572,6 +6666,7 @@ describe("Verdict visibility in InboxView and BoardView", () => {
           }),
         ],
       },
+      usageByWorkItemId: {},
     };
 
     const kanbanHost = mountSolid(() => (
@@ -6629,7 +6724,13 @@ describe("Verdict visibility in InboxView and BoardView", () => {
     cleanupAll();
     const emptyListHost = mountSolid(() => (
       <BoardView
-        board={{ project, items: [], countsByStatus: makeCountsByStatus(), verdictsByWorkItemId: {} }}
+        board={{
+          project,
+          items: [],
+          countsByStatus: makeCountsByStatus(),
+          verdictsByWorkItemId: {},
+          usageByWorkItemId: {},
+        }}
         viewMode="list"
         onViewModeChange={vi.fn()}
         canWriteTasks={true}
@@ -7100,9 +7201,7 @@ describe("App history and routing consolidation", () => {
       (el) => (el.textContent ?? "").trim() === "Project"
     );
     const projectTriggerId = projectLabel?.getAttribute("for");
-    const projectTrigger = projectTriggerId
-      ? document.getElementById(projectTriggerId)
-      : null;
+    const projectTrigger = projectTriggerId ? document.getElementById(projectTriggerId) : null;
     expect(projectTrigger).not.toBeNull();
     projectTrigger?.click();
     flush();
@@ -7238,12 +7337,7 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
     };
 
     const readOnlyHost = mountSolid(() => (
-      <DagView
-        dag={dag}
-        canWriteTasks={false}
-        onSelectWorkItem={vi.fn()}
-        onMutated={vi.fn()}
-      />
+      <DagView dag={dag} canWriteTasks={false} onSelectWorkItem={vi.fn()} onMutated={vi.fn()} />
     ));
 
     expect(readOnlyHost.querySelector('[data-scope-note="tasks:write"]')?.textContent).toContain(
@@ -7279,7 +7373,10 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue(
-        new Response(JSON.stringify({}), { status: 404, headers: { "Content-Type": "application/json" } })
+        new Response(JSON.stringify({}), {
+          status: 404,
+          headers: { "Content-Type": "application/json" },
+        })
       )
     );
 
@@ -7335,12 +7432,7 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
 
     cleanupAll();
     const authorizedHost = mountSolid(() => (
-      <InboxView
-        inbox={inbox}
-        refreshNonce={0}
-        onSelectWorkItem={vi.fn()}
-        onMutated={vi.fn()}
-      />
+      <InboxView inbox={inbox} refreshNonce={0} onSelectWorkItem={vi.fn()} onMutated={vi.fn()} />
     ));
 
     expect(authorizedHost.querySelector('[data-scope-note="approvals:decide"]')).toBeNull();
@@ -7393,9 +7485,9 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
       />
     ));
 
-    expect(
-      readOnlyHost.querySelector('[data-scope-note="projects:write"]')?.textContent
-    ).toContain("projects:write");
+    expect(readOnlyHost.querySelector('[data-scope-note="projects:write"]')?.textContent).toContain(
+      "projects:write"
+    );
     expect(findButtonByText(readOnlyHost, "Copy Webhook URL")?.disabled).toBe(false);
     expect(findButtonByText(readOnlyHost, "Generate")?.disabled).toBe(true);
     expect(findButtonByText(readOnlyHost, "Save VCS Settings")?.disabled).toBe(true);
@@ -7505,7 +7597,9 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
     expect(findButtonByText(readOnlyHost, "Resume to Ready")).toBeUndefined();
     expect(findButtonByText(readOnlyHost, "Approve Gate")).toBeUndefined();
     expect(findButtonByText(readOnlyHost, "Request Changes")).toBeUndefined();
-    expect(readOnlyHost.querySelectorAll('[data-scope-note="tasks:write"]').length).toBeGreaterThanOrEqual(2);
+    expect(
+      readOnlyHost.querySelectorAll('[data-scope-note="tasks:write"]').length
+    ).toBeGreaterThanOrEqual(2);
     expect(readOnlyHost.querySelector('[data-scope-note="approvals:decide"]')).not.toBeNull();
     expect(findButtonByText(readOnlyHost, "Apply lane")?.disabled).toBe(true);
     expect(findButtonByText(readOnlyHost, "Apply labels")?.disabled).toBe(true);
@@ -7885,6 +7979,7 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
       items: [reviewItem, specItem],
       countsByStatus: makeCountsByStatus({ in_review: 1, specifying: 1 }),
       verdictsByWorkItemId: {},
+      usageByWorkItemId: {},
     };
 
     const boardHost = mountSolid(() => (
@@ -7991,7 +8086,15 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
             },
           ],
         }),
-        expectTexts: ["Active Lease", "reviewer-1", "code", "1122334", "reviewer-2", "security", "aabbccd"],
+        expectTexts: [
+          "Active Lease",
+          "reviewer-1",
+          "code",
+          "1122334",
+          "reviewer-2",
+          "security",
+          "aabbccd",
+        ],
         forbidTexts: ["Fencing token #0"],
         expectedCountdownCount: 2,
       },
@@ -8169,9 +8272,7 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
     ];
 
     for (const tc of cases) {
-      const host = mountSolid(() => (
-        <StatechartInspector detail={makeWorkItemDetail(tc.item)} />
-      ));
+      const host = mountSolid(() => <StatechartInspector detail={makeWorkItemDetail(tc.item)} />);
       expect(host.textContent, tc.label).toContain(tc.expectedPath);
       if (tc.expectHasActiveLease) {
         expect(host.textContent, tc.label).toContain("hasActiveLease");
@@ -8204,9 +8305,7 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
 
     const [nowMs, setNowMs] = createSignal(baseMs);
 
-    const inspectorHost = mountSolid(() => (
-      <StatechartInspector detail={detail} nowMs={nowMs()} />
-    ));
+    const inspectorHost = mountSolid(() => <StatechartInspector detail={detail} nowMs={nowMs()} />);
     const sidebarHost = mountSolid(() => (
       <TicketSidebar
         detail={detail}
@@ -8734,23 +8833,9 @@ describe("StateTrajectory", () => {
 
     const detailWithTrajectory: WorkItemDetail = {
       ...withServerAllowedActions(makeWorkItemDetail(item)),
-      events: [
-        makeTrajectoryEvent(
-          1,
-          "work_item_created",
-          iso(0),
-          { status: "ready" },
-          item.id
-        ),
-      ],
+      events: [makeTrajectoryEvent(1, "work_item_created", iso(0), { status: "ready" }, item.id)],
       trajectoryEvents: [
-        makeTrajectoryEvent(
-          1,
-          "work_item_created",
-          iso(0),
-          { status: "ready" },
-          item.id
-        ),
+        makeTrajectoryEvent(1, "work_item_created", iso(0), { status: "ready" }, item.id),
         makeTrajectoryEvent(
           2,
           "lease_claimed",
@@ -8815,13 +8900,7 @@ describe("StateTrajectory", () => {
     const fallbackDetail = {
       ...withServerAllowedActions(makeWorkItemDetail(item)),
       events: [
-        makeTrajectoryEvent(
-          1,
-          "work_item_created",
-          iso(0),
-          { status: "ready" },
-          item.id
-        ),
+        makeTrajectoryEvent(1, "work_item_created", iso(0), { status: "ready" }, item.id),
         makeTrajectoryEvent(
           2,
           "lease_claimed",
@@ -8865,5 +8944,511 @@ describe("StateTrajectory", () => {
     const fallbackList = fallbackHost.querySelector('ol[aria-label="State trajectory"]');
     expect(fallbackList?.textContent).toContain("fallback-builder");
     expect(fallbackList?.textContent).not.toContain("traj-builder");
+  });
+});
+
+describe("PROJZ-68 token, model, and effort visibility", () => {
+  it("TelemetryView renders model/effort worker pills, Model & Effort Breakdown rows and empty state, and per-item model tags", () => {
+    const project = makeProject();
+    const item = makeWorkItem({ id: "wi-m1", itemKey: "CORE-68", title: "Usage visibility" });
+    const baseTelemetry: ProjectTelemetry = {
+      projectId: project.id,
+      totalWorkItems: 1,
+      countsByStatus: makeCountsByStatus({ in_progress: 1 }),
+      activeLeases: 1,
+      pendingApprovals: 0,
+      openPullRequests: 0,
+      totals: {
+        attemptsUsed: 1,
+        fixRoundsUsed: 0,
+        turnsUsed: 10,
+        costUsdUsed: 0.45,
+        runCount: 3,
+        inputTokens: 12500,
+        outputTokens: 3200,
+        cachedTokens: 8000,
+        unpricedRunCount: 1,
+        costSources: { reported: 2, estimated: 0, unpriced: 1 },
+      },
+      actorRoleBreakdown: [],
+      modelUsageBreakdown: [],
+      modelsByWorkItemId: {},
+      usageByWorkItemId: {},
+      items: [item],
+    };
+
+    const emptyHost = mountSolid(() => (
+      <TelemetryView
+        telemetry={baseTelemetry}
+        fallbackItems={[item]}
+        projectKey="CORE"
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+    expect(emptyHost.textContent).toContain("Model & Effort Breakdown (0)");
+    expect(emptyHost.textContent).toContain("No model usage recorded yet.");
+
+    const richTelemetry: ProjectTelemetry = {
+      ...baseTelemetry,
+      modelUsageBreakdown: [
+        {
+          runtime: "agy",
+          model: "gemini-2.5-pro",
+          effort: "high",
+          runCount: 2,
+          turnsUsed: 8,
+          inputTokens: 10000,
+          outputTokens: 2400,
+          cachedTokens: 6000,
+          costUsdUsed: 0.45,
+          unpricedRunCount: 1,
+          costSources: { reported: 1, estimated: 0, unpriced: 1 },
+        },
+        {
+          runtime: "claude",
+          model: "claude-sonnet-4",
+          effort: null,
+          runCount: 1,
+          turnsUsed: 2,
+          inputTokens: 2500,
+          outputTokens: 800,
+          cachedTokens: 2000,
+          costUsdUsed: 0,
+          unpricedRunCount: 1,
+          costSources: { reported: 0, estimated: 0, unpriced: 1 },
+        },
+      ],
+      modelsByWorkItemId: {
+        "wi-m1": [
+          { runtime: "agy", model: "gemini-2.5-pro", effort: "high", runCount: 2 },
+          { runtime: "claude", model: "claude-sonnet-4", effort: null, runCount: 1 },
+        ],
+      },
+      usageByWorkItemId: {
+        "wi-m1": {
+          runCount: 3,
+          turnsUsed: 10,
+          inputTokens: 12500,
+          outputTokens: 3200,
+          cachedTokens: 8000,
+          costUsdUsed: 0.45,
+          unpricedRunCount: 1,
+          costSources: { reported: 2, estimated: 0, unpriced: 1 },
+        },
+      },
+    };
+
+    const workers: WorkerClientsResponse = {
+      projectId: project.id,
+      connectedCount: 2,
+      idleCount: 1,
+      busyCount: 1,
+      drainingCount: 0,
+      dispatchPaused: false,
+      dispatchPausedAt: null,
+      dispatchPausedBy: null,
+      dispatchPausedReason: null,
+      workers: [
+        {
+          clientId: "wc-agy",
+          projectId: project.id,
+          clientName: "AGY Builder",
+          actorId: "builder-1",
+          actorDisplayName: "Builder 1",
+          role: "builder",
+          reviewFocus: null,
+          isAdvisory: false,
+          runtime: "agy",
+          model: "gemini-2.5-pro",
+          effort: "high",
+          lane: "ui",
+          status: "busy",
+          connected: true,
+          maxConcurrency: 1,
+          activeJobs: [],
+          completedCount: 4,
+          failedCount: 0,
+          lastHeartbeatAt: "2026-01-01T00:05:00.000Z",
+          connectedAt: "2026-01-01T00:00:00.000Z",
+          disconnectedAt: null,
+          hostname: "host-a",
+          version: "0.8.0",
+        },
+        {
+          clientId: "wc-codex",
+          projectId: project.id,
+          clientName: "Codex Reviewer",
+          actorId: "reviewer-1",
+          actorDisplayName: "Reviewer 1",
+          role: "reviewer",
+          reviewFocus: "code",
+          isAdvisory: false,
+          runtime: "codex",
+          model: null,
+          effort: null,
+          lane: null,
+          status: "idle",
+          connected: true,
+          maxConcurrency: 1,
+          activeJobs: [],
+          completedCount: 1,
+          failedCount: 0,
+          lastHeartbeatAt: "2026-01-01T00:05:00.000Z",
+          connectedAt: "2026-01-01T00:00:00.000Z",
+          disconnectedAt: null,
+          hostname: "host-b",
+          version: "0.8.0",
+        },
+      ],
+    };
+
+    const host = mountSolid(() => (
+      <TelemetryView
+        telemetry={richTelemetry}
+        fallbackItems={[item]}
+        workerClients={workers}
+        projectKey="CORE"
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+
+    // Connected worker pills
+    expect(host.querySelector('[data-worker-model="gemini-2.5-pro"]')?.textContent).toBe(
+      "gemini-2.5-pro"
+    );
+    expect(host.querySelector('[data-worker-effort="high"]')?.textContent).toBe("high");
+    expect(host.querySelectorAll("[data-worker-model]").length).toBe(1);
+    expect(host.querySelectorAll("[data-worker-effort]").length).toBe(1);
+
+    // Model & Effort Breakdown table
+    const text = host.textContent ?? "";
+    expect(text).toContain("Model & Effort Breakdown (2)");
+    expect(text).toContain("10k / 2.4k / 6k");
+    expect(text).toContain("2.5k / 800 / 2k");
+    expect(text).toContain("+1 unpriced");
+    expect(text).toContain("Unpriced");
+
+    // Per-item model tags
+    expect(host.querySelector('[data-model-tag="agy · gemini-2.5-pro (high)"]')).not.toBeNull();
+    expect(host.querySelector('[data-model-tag="claude · claude-sonnet-4"]')).not.toBeNull();
+  });
+
+  it("TicketDetailView shows Tokens Used summary, model/effort pills, and per-run usage table including Unpriced and reviewFocus", async () => {
+    const item = makeWorkItem({ id: "wi-detail-usage", itemKey: "CORE-70", title: "Usage ticket" });
+    const detail: WorkItemDetail = {
+      ...withServerAllowedActions(makeWorkItemDetail(item)),
+      usageSummary: {
+        runCount: 2,
+        turnsUsed: 7,
+        inputTokens: 15000,
+        outputTokens: 3500,
+        cachedTokens: 4000,
+        costUsdUsed: 0.25,
+        unpricedRunCount: 1,
+        costSources: { reported: 1, estimated: 0, unpriced: 1 },
+      },
+      usageEvents: [
+        {
+          id: "ue-1",
+          workItemId: item.id,
+          runId: "run-1",
+          actorId: "builder-1",
+          role: "builder_agent",
+          runtime: "agy",
+          model: "gemini-2.5-pro",
+          effort: "high",
+          reviewFocus: null,
+          turnsDelta: 5,
+          inputTokens: 12000,
+          outputTokens: 2500,
+          cachedTokens: 4000,
+          costUsdDelta: 0.25,
+          costSource: "reported",
+          source: "daemon",
+          createdAt: "2026-04-01T10:00:00.000Z",
+        },
+        {
+          id: "ue-2",
+          workItemId: item.id,
+          runId: "run-2",
+          actorId: "reviewer-sec",
+          role: "reviewer_agent",
+          runtime: "claude",
+          model: "claude-sonnet-4",
+          effort: "medium",
+          reviewFocus: "security",
+          turnsDelta: 2,
+          inputTokens: 3000,
+          outputTokens: 1000,
+          cachedTokens: 0,
+          costUsdDelta: 0,
+          costSource: "unpriced",
+          source: "daemon",
+          createdAt: "2026-04-01T10:15:00.000Z",
+        },
+      ],
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(() =>
+        Promise.resolve(
+          new Response(JSON.stringify(detail), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        )
+      )
+    );
+
+    const host = mountSolid(() => (
+      <TicketDetailView
+        idOrKey={item.itemKey}
+        canWriteTasks={true}
+        canApproveGates={true}
+        refreshNonce={0}
+        backLabel="Back to board"
+        backHref="/"
+        onNavigateWorkspace={vi.fn()}
+        onNavigateTicket={vi.fn()}
+        onTicketLoaded={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("Agent Usage & Runs (2)");
+    });
+
+    const sidebarTokens = host.querySelector('[data-tokens-used="true"]');
+    expect(sidebarTokens).not.toBeNull();
+    expect(sidebarTokens?.textContent).toContain("Tokens Used");
+    expect(sidebarTokens?.textContent).toContain("15k in / 3.5k out / 4k cached");
+    expect(sidebarTokens?.textContent).toContain("2 run(s)");
+    expect(sidebarTokens?.textContent).toContain("1 unpriced run(s)");
+    expect(
+      sidebarTokens?.querySelector('[data-model-tag="agy · gemini-2.5-pro (high)"]')
+    ).not.toBeNull();
+    expect(
+      sidebarTokens?.querySelector('[data-model-tag="claude · claude-sonnet-4 (medium)"]')
+    ).not.toBeNull();
+
+    const usageTable = host.querySelector('table[data-responsive-table="true"]');
+    expect(usageTable).not.toBeNull();
+    expect(usageTable?.textContent).toContain("builder-1");
+    expect(usageTable?.textContent).toContain("reviewer-sec");
+    expect(usageTable?.textContent).toContain("12k / 2.5k / 4k");
+    expect(usageTable?.textContent).toContain("$0.25");
+    expect(usageTable?.textContent).toContain("Unpriced");
+    expect(usageTable?.querySelector('[data-review-focus="security"]')?.textContent).toBe(
+      "security"
+    );
+    expect(usageTable?.querySelector('[data-actor-role="reviewer_agent"]')).not.toBeNull();
+
+    // Empty state when usageSummary omitted and usageEvents empty
+    cleanupAll();
+    const emptyDetail = withServerAllowedActions(makeWorkItemDetail(item));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(() =>
+        Promise.resolve(
+          new Response(JSON.stringify(emptyDetail), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        )
+      )
+    );
+    const emptyHost = mountSolid(() => (
+      <TicketDetailView
+        idOrKey={item.itemKey}
+        canWriteTasks={true}
+        canApproveGates={true}
+        refreshNonce={0}
+        backLabel="Back to board"
+        backHref="/"
+        onNavigateWorkspace={vi.fn()}
+        onNavigateTicket={vi.fn()}
+        onTicketLoaded={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+    await vi.waitFor(() => {
+      expect(emptyHost.textContent).toContain("Agent Usage & Runs (0)");
+    });
+    expect(emptyHost.textContent).toContain("No agent usage runs recorded yet.");
+    expect(emptyHost.querySelector('[data-tokens-used="true"]')).toBeNull();
+  });
+
+  it("WorkItemDialog renders compact Tokens Used summary and distinct model/effort pills", async () => {
+    const item = makeWorkItem({ id: "wi-dialog-usage", itemKey: "CORE-71", title: "Dialog usage" });
+    const detail: WorkItemDetail = {
+      ...withServerAllowedActions(makeWorkItemDetail(item)),
+      usageSummary: {
+        runCount: 2,
+        turnsUsed: 6,
+        inputTokens: 8200,
+        outputTokens: 1100,
+        cachedTokens: 2000,
+        costUsdUsed: 0.12,
+        unpricedRunCount: 0,
+        costSources: { reported: 2, estimated: 0, unpriced: 0 },
+      },
+      usageEvents: [
+        {
+          id: "ue-d1",
+          workItemId: item.id,
+          runId: "run-d1",
+          actorId: "builder-1",
+          role: "builder_agent",
+          runtime: "agy",
+          model: "gemini-2.5-pro",
+          effort: "high",
+          reviewFocus: null,
+          turnsDelta: 3,
+          inputTokens: 4100,
+          outputTokens: 550,
+          cachedTokens: 1000,
+          costUsdDelta: 0.06,
+          costSource: "reported",
+          source: "daemon",
+          createdAt: "2026-04-01T10:00:00.000Z",
+        },
+        {
+          id: "ue-d2",
+          workItemId: item.id,
+          runId: "run-d2",
+          actorId: "builder-1",
+          role: "builder_agent",
+          runtime: "agy",
+          model: "gemini-2.5-pro",
+          effort: "high",
+          reviewFocus: null,
+          turnsDelta: 3,
+          inputTokens: 4100,
+          outputTokens: 550,
+          cachedTokens: 1000,
+          costUsdDelta: 0.06,
+          costSource: "reported",
+          source: "daemon",
+          createdAt: "2026-04-01T10:10:00.000Z",
+        },
+      ],
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(() =>
+        Promise.resolve(
+          new Response(JSON.stringify(detail), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        )
+      )
+    );
+
+    const host = mountSolid(() => (
+      <WorkItemDialog
+        workItemId={item.id}
+        canWriteTasks={true}
+        canApproveGates={true}
+        refreshNonce={0}
+        onClose={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(host.ownerDocument.body.querySelector('[data-tokens-used="true"]')).not.toBeNull();
+    });
+
+    const tokensBlock = host.ownerDocument.body.querySelector('[data-tokens-used="true"]');
+    expect(tokensBlock?.textContent).toContain("Tokens Used");
+    expect(tokensBlock?.textContent).toContain("8.2k in / 1.1k out / 2k cached");
+    expect(tokensBlock?.textContent).toContain("2 run(s)");
+    // Deduplicated to a single pill
+    expect(tokensBlock?.querySelectorAll("[data-model-tag]").length).toBe(1);
+    expect(
+      tokensBlock?.querySelector('[data-model-tag="agy · gemini-2.5-pro (high)"]')
+    ).not.toBeNull();
+  });
+
+  it("BoardView shows compact token summary only for items with non-zero tokens in Kanban and List views", () => {
+    const project = makeProject();
+    const withTokens = makeWorkItem({
+      id: "wi-tok",
+      itemKey: "CORE-80",
+      title: "Has tokens",
+      status: "in_progress",
+    });
+    const zeroTokens = makeWorkItem({
+      id: "wi-zero",
+      itemKey: "CORE-81",
+      title: "No tokens",
+      status: "ready",
+    });
+    const board: ProjectBoard = {
+      project,
+      items: [withTokens, zeroTokens],
+      countsByStatus: makeCountsByStatus({ in_progress: 1, ready: 1 }),
+      verdictsByWorkItemId: {},
+      usageByWorkItemId: {
+        "wi-tok": {
+          runCount: 2,
+          turnsUsed: 6,
+          inputTokens: 12500,
+          outputTokens: 3200,
+          cachedTokens: 5000,
+          costUsdUsed: 0.4,
+          unpricedRunCount: 0,
+          costSources: { reported: 2, estimated: 0, unpriced: 0 },
+        },
+        "wi-zero": {
+          runCount: 1,
+          turnsUsed: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          cachedTokens: 0,
+          costUsdUsed: 0,
+          unpricedRunCount: 1,
+          costSources: { reported: 0, estimated: 0, unpriced: 1 },
+        },
+      },
+    };
+
+    const kanbanHost = mountSolid(() => (
+      <BoardView
+        board={board}
+        viewMode="board"
+        onViewModeChange={vi.fn()}
+        canWriteTasks={true}
+        onSelectWorkItem={vi.fn()}
+        onOpenNewItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+    const kanbanSummaries = kanbanHost.querySelectorAll('[data-token-summary="true"]');
+    expect(kanbanSummaries.length).toBe(1);
+    expect(kanbanSummaries[0]?.textContent).toContain("12.5k in · 3.2k out · 5k cached");
+    expect(kanbanSummaries[0]?.getAttribute("title")).toContain("12,500 in");
+
+    const listHost = mountSolid(() => (
+      <BoardView
+        board={board}
+        viewMode="list"
+        onViewModeChange={vi.fn()}
+        canWriteTasks={true}
+        onSelectWorkItem={vi.fn()}
+        onOpenNewItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+    const listSummaries = listHost.querySelectorAll('[data-token-summary="true"]');
+    expect(listSummaries.length).toBe(1);
+    expect(listSummaries[0]?.textContent).toContain("12.5k in · 3.2k out · 5k cached");
+    // List view keeps exact 9-column header count
+    expect(listHost.querySelectorAll("table thead th").length).toBe(9);
   });
 });

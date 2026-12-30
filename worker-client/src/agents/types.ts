@@ -40,6 +40,7 @@ export interface CodingAgentConfigInput {
 
 export interface UsageEventSink {
   captureModel(value: unknown, onlyIfUnset?: boolean): void;
+  captureEffort(value: unknown, onlyIfUnset?: boolean): void;
   incrementTurns(delta?: number): void;
   applyTurnUsage(usageObj: Record<string, unknown>): boolean;
   applyTurnCost(cost: number | null): void;

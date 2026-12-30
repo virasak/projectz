@@ -987,6 +987,7 @@ export function createApp(): Hono<AppBindings> {
       runId: input.runId,
       runtime: input.runtime,
       model: input.model ?? null,
+      effort: input.effort ?? null,
       turnsDelta: input.turnsDelta,
       inputTokens: input.inputTokens,
       outputTokens: input.outputTokens,

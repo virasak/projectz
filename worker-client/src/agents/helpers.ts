@@ -1,4 +1,7 @@
+import type { CodingAgentAdapter, CodingAgentCommandConfig } from "./types";
+
 const MAX_LOG_LINE_LENGTH = 2_000;
+const EFFORT_KEYS = ["effort", "reasoning_effort", "reasoningEffort", "thinking_effort"] as const;
 
 export interface ExtractedTokens {
   hasAny: boolean;
@@ -10,6 +13,69 @@ export interface ExtractedTokens {
 export function hasFlag(args: readonly string[], flag: string): boolean {
   const prefix = `${flag}=`;
   return args.some((arg) => arg === flag || arg.startsWith(prefix));
+}
+
+function normalizeOptionalString(value: unknown): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+export function extractFlagValue(args: readonly string[], flags: readonly string[]): string | null {
+  const flagSet = new Set(flags);
+  let lastValue: string | null = null;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === undefined) {
+      continue;
+    }
+    if (flagSet.has(arg)) {
+      const next = args[i + 1];
+      if (typeof next === "string") {
+        const trimmed = next.trim();
+        if (trimmed.length > 0) {
+          lastValue = trimmed;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    const eqIndex = arg.indexOf("=");
+    if (eqIndex > 0) {
+      const name = arg.slice(0, eqIndex);
+      if (flagSet.has(name)) {
+        const trimmed = arg.slice(eqIndex + 1).trim();
+        if (trimmed.length > 0) {
+          lastValue = trimmed;
+        }
+      }
+    }
+  }
+  return lastValue;
+}
+
+export function resolveEffectiveModelAndEffort(
+  config: Pick<CodingAgentCommandConfig, "agentArgs" | "model" | "effort">,
+  adapter: Pick<CodingAgentAdapter, "supportsEffort">
+): { model: string | null; effort: string | null } {
+  const model =
+    extractFlagValue(config.agentArgs, ["--model", "-m"]) ?? normalizeOptionalString(config.model);
+  const effort =
+    extractFlagValue(config.agentArgs, ["--effort", "--reasoning-effort"]) ??
+    (adapter.supportsEffort ? normalizeOptionalString(config.effort) : null);
+  return { model, effort };
+}
+
+export function readEffortValue(obj: Record<string, unknown>): string | null {
+  for (const key of EFFORT_KEYS) {
+    const normalized = normalizeOptionalString(obj[key]);
+    if (normalized !== null) {
+      return normalized;
+    }
+  }
+  return null;
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -74,6 +140,7 @@ export function readUsageTokens(obj: Record<string, unknown>): ExtractedTokens {
     "cachedTokens",
     "cached_input_tokens",
     "cache_read_input_tokens",
+    "cacheReadInputTokens",
     "cache_read_tokens",
     "cacheReadTokens",
     "cachedContentTokenCount",
