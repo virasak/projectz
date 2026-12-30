@@ -71,6 +71,7 @@ Coding agents connect over Streamable HTTP at `/mcp` with an `Authorization: Bea
 | `renew_lease` | `tasks:claim` | Extends an active lease (capped at 3600 seconds) after checking the fencing token |
 | `save_checkpoint` | `tasks:write` | Persists decisions, touched files, Git branch/SHA, and `nextStep`; quarantines the task if turn or USD budgets are breached |
 | `pause_for_external` | `tasks:write` | Pauses a leased item into `awaiting_external` (releasing the lease without consuming `attempts_used`) until CI or a manager resumes it |
+| `declare_blocker` | `tasks:write` | Declares a runtime blocker on a `leased` or `in_progress` item held by the caller. Requires a reason. Releases the lease and leaves `attempts_used` unchanged. A human resumes to `ready`, `backlog`, or `canceled` |
 | `submit_for_review` | `tasks:write` | Writes a `VerificationPacket` to R2, links PR metadata, checks `trust_boundary_globs_json`, and routes to `awaiting_human_approval` or `in_review` |
 | `record_review_finding` | `reviews:write` | Records `path:line` review findings (requires active `reviewLeaseId` for non-human actors on `in_review`) and rejects self-reviews (`403 ACTOR_SEPARATION_VIOLATION`) |
 | `submit_review_verdict` | `reviews:write` | Records a SHA-bound review gate verdict (`pass`, `block`, `error`) with focus, optional provider/model, batch findings, and SHA-deduped fix rounds (requires active `reviewLeaseId` matching `focus` and `reviewedSha` for non-human actors on `in_review`, consuming it on completion) |
@@ -93,7 +94,7 @@ This repository ships five portable skills under `skills/` plus a target reposit
 
 - `skills/projectz-onboard` (guided repository onboarding, secret-safe actor/token wiring, per-role MCP server configuration via `projectz-onboard configure-mcp` / `onboard-helper.sh`, `.agent/` rule generation, harness linking, and multi-role `/mcp` smoke testing via `smoke-mcp`)
 - `skills/projectz-pm` (`get_boot_report`, `search_work_items`, `create_work_item`, `update_work_item`, `poll_lane_events`, `send_role_message`)
-- `skills/projectz-builder` (`claim_task`, `get_task_context`, `save_checkpoint`, `pause_for_external`, `submit_for_review`)
+- `skills/projectz-builder` (`claim_task`, `get_task_context`, `save_checkpoint`, `pause_for_external`, `declare_blocker`, `submit_for_review`)
 - `skills/projectz-review-gate` (`list_review_tasks`, `get_task_context`, SHA-bound delta review, `submit_review_verdict`)
 - `skills/projectz-upload-screenshot` (uploads synthetic single or before/after UI images to `POST /api/v1/work-items/:id/media`, served publicly under `/media/*` with permanent retention)
 
@@ -277,7 +278,7 @@ Standalone `--config ./pm.json` or `~/.config/projectz/config.json` (may hold `t
 
 ### `projectz-builder` skill handoff
 
-In the default `client` claim mode, the worker daemon pre-claims each ticket via `POST /api/v1/work-items/:id/claim`, passes the lease token in `PROJECTZ_FENCING_TOKEN` and the initial prompt, and renews the lease automatically on a timer. When `skills/projectz-builder/SKILL.md` sees `PROJECTZ_FENCING_TOKEN` (or pre-claimed prompt metadata), it skips `claim_task`, calls `get_task_context`, and passes the provided `fencingToken` to `save_checkpoint`, `renew_lease`, `pause_for_external`, and `submit_for_review`. With `--claim-mode agent`, `PROJECTZ_FENCING_TOKEN` is omitted and the spawned agent calls `claim_task` itself.
+In the default `client` claim mode, the worker daemon pre-claims each ticket via `POST /api/v1/work-items/:id/claim`, passes the lease token in `PROJECTZ_FENCING_TOKEN` and the initial prompt, and renews the lease automatically on a timer. When `skills/projectz-builder/SKILL.md` sees `PROJECTZ_FENCING_TOKEN` (or pre-claimed prompt metadata), it skips `claim_task`, calls `get_task_context`, and passes the provided `fencingToken` to `save_checkpoint`, `renew_lease`, `pause_for_external`, `declare_blocker`, and `submit_for_review`. With `--claim-mode agent`, `PROJECTZ_FENCING_TOKEN` is omitted and the spawned agent calls `claim_task` itself.
 
 ### Review agent mode
 
@@ -566,7 +567,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── do/             ProjectCoordinatorDO (leases, fencing, DAG, alarms, workers, worker_logs, review leases, WS)
 │   ├── domain/         Types, Zod schemas, roles, state machine, worker protocol, device auth, event lines, notifications, trajectory, DAG, glob, fencing, ULID
 │   ├── lib/            AES-256-GCM secret box, parseJsonWithSchema, structured logger, URL and DomainError helpers
-│   ├── mcp/            Remote Streamable HTTP MCP server (24 tools)
+│   ├── mcp/            Remote Streamable HTTP MCP server (25 tools)
 │   ├── services/       D1 queries, coordination/boot/events, device auth, web-push, push-subscriptions, R2 artifacts & media, webhooks, dev seed
 │   ├── vcs/            VCS provider registry, encrypted per-project settings, webhook ingress, and providers/ (github, gitlab, gitea)
 │   └── workflows/      PrReconciliationWorkflow and event reconciliation

@@ -2,6 +2,7 @@ import { assertEvent, createAsyncLogic, type SnapshotFrom, setup, types } from "
 import { WORK_ITEM_STATUS_META } from "../../../src/domain/state-machine";
 import {
   decideApprovalGate,
+  declareBlocker,
   fetchWorkItemDetail,
   resetQuarantine,
   resumeFromExternal,
@@ -39,6 +40,7 @@ export type WorkItemDialogEvent =
   | { type: "DECIDE_GATE"; gateId: string; decision: "approved" | "rejected" }
   | { type: "RESET_QUARANTINE" }
   | { type: "RESUME_EXTERNAL" }
+  | { type: "DECLARE_BLOCKER"; reason: string }
   | { type: "CHANGE_STATUS"; status: WorkItemStatus };
 
 export type WorkItemDialogEmittedEvent =
@@ -88,6 +90,7 @@ const workItemDialogSetup = setup({
       DECIDE_GATE: types<EventSchema<"DECIDE_GATE">>(),
       RESET_QUARANTINE: types<void>(),
       RESUME_EXTERNAL: types<void>(),
+      DECLARE_BLOCKER: types<EventSchema<"DECLARE_BLOCKER">>(),
       CHANGE_STATUS: types<EventSchema<"CHANGE_STATUS">>(),
     },
     emitted: {
@@ -127,6 +130,17 @@ const workItemDialogSetup = setup({
         output: types<unknown>(),
       },
       run: async ({ input }): Promise<unknown> => resumeFromExternal(input.workItemId),
+    }),
+    declareBlocker: createAsyncLogic({
+      schemas: {
+        input: types<{ workItemId: string; fencingToken: number; reason: string }>(),
+        output: types<{ status: WorkItemStatus }>(),
+      },
+      run: async ({ input }): Promise<{ status: WorkItemStatus }> =>
+        declareBlocker(input.workItemId, {
+          fencingToken: input.fencingToken,
+          reason: input.reason,
+        }),
     }),
     changeStatus: createAsyncLogic({
       schemas: {
@@ -325,6 +339,15 @@ export const workItemDialogMachine = workItemDialogSetup.createMachine({
             context: { error: null },
           };
         },
+        DECLARE_BLOCKER: ({ context }) => {
+          if (context.detail === null) {
+            return;
+          }
+          return {
+            target: "declaringBlocker",
+            context: { error: null },
+          };
+        },
         CHANGE_STATUS: ({ context }) => {
           if (context.detail === null) {
             return;
@@ -423,6 +446,38 @@ export const workItemDialogMachine = workItemDialogSetup.createMachine({
           enq.emit({
             type: "NOTIFY_ERROR",
             title: "Resume failed",
+            description,
+          });
+          return {
+            target: "ready",
+            context: { error: description },
+          };
+        },
+      },
+    },
+    declaringBlocker: {
+      invoke: {
+        src: "declareBlocker",
+        input: ({ context, event }) => {
+          assertEvent(event, "DECLARE_BLOCKER");
+          return {
+            workItemId: context.detail?.workItem.id ?? context.workItemId ?? "",
+            fencingToken: context.detail?.workItem.activeFencingToken ?? 0,
+            reason: event.reason,
+          };
+        },
+        onDone: ({ context }, enq) => {
+          enq.emit({
+            type: "MUTATED",
+            message: `Declared blocker on ${context.detail?.workItem.itemKey ?? "work item"}`,
+          });
+          return { target: "loading" };
+        },
+        onError: ({ event }, enq) => {
+          const description = getErrorMessage(event.error, "Failed to declare blocker");
+          enq.emit({
+            type: "NOTIFY_ERROR",
+            title: "Declare blocker failed",
             description,
           });
           return {
