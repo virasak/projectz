@@ -1,5 +1,11 @@
 import { ALL_WORK_ITEM_STATUSES } from "../../../../src/domain/state-machine";
-import type { ApprovalGateRecord, ReviewFinding, WorkItemDetail, WorkItemStatus } from "../../api";
+import type {
+  ApprovalGateRecord,
+  PullRequestLinkRecord,
+  ReviewFinding,
+  WorkItemDetail,
+  WorkItemStatus,
+} from "../../api";
 import type { SegmentedOption } from "../ui/SegmentedControl";
 import type { SelectOption } from "../ui/Select";
 import type { TabNavItem } from "../ui/Tabs";
@@ -52,6 +58,22 @@ export const GATE_STATUS_STYLE: Record<ApprovalGateRecord["status"], WorkItemSta
 
 export function isWorkItemStatus(value: string): value is WorkItemStatus {
   return ALL_WORK_ITEM_STATUSES.some((status) => status === value);
+}
+
+export type CiStatusPillKey = "done" | "quarantined" | "in_progress";
+
+/** Maps stored `ciStatus` to the shared CI pill. `pending` means a check is not concluded. */
+export function formatCiStatusPill(ciStatus: PullRequestLinkRecord["ciStatus"]): {
+  label: string;
+  statusKey: CiStatusPillKey;
+} {
+  if (ciStatus === "success") {
+    return { label: "CI: success", statusKey: "done" };
+  }
+  if (ciStatus === "failure") {
+    return { label: "CI: failure", statusKey: "quarantined" };
+  }
+  return { label: "CI: Checking", statusKey: "in_progress" };
 }
 
 export function groupReviewFindings(detail: WorkItemDetail): {

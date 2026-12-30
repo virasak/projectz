@@ -287,6 +287,42 @@ function buildTrackingCommentBody(params: {
   return lines.join("\n");
 }
 
+function isCompletedCheckEvent(message: { status: string; action?: string }): boolean {
+  return message.status === "completed" && (!message.action || message.action === "completed");
+}
+
+async function upsertTrackingComment(params: {
+  env: Env;
+  client: VcsClient | null;
+  owner: string;
+  repo: string;
+  installationId: number;
+  workItem: WorkItemRecord;
+  prNumber: number;
+  headSha: string;
+  ciStatus: string;
+  verificationR2Key: string | null;
+}): Promise<void> {
+  if (!params.client) {
+    return;
+  }
+
+  const body = buildTrackingCommentBody({
+    env: params.env,
+    workItem: params.workItem,
+    headSha: params.headSha,
+    ciStatus: params.ciStatus,
+    verificationR2Key: params.verificationR2Key,
+  });
+  await params.client.upsertPrComment({
+    owner: params.owner,
+    repo: params.repo,
+    prNumber: params.prNumber,
+    body,
+    installationId: params.installationId,
+  });
+}
+
 async function reconcilePullRequestEvent(
   env: Env,
   repo: ProjectRepositoryRecord,
@@ -477,19 +513,17 @@ async function reconcilePullRequestEvent(
 
     if (client) {
       const syncedLink = await findPrLinkByNumber(env.DB, repo.id, message.prNumber);
-      const body = buildTrackingCommentBody({
+      await upsertTrackingComment({
         env,
+        client,
+        owner: message.owner,
+        repo: message.repo,
+        installationId,
         workItem,
+        prNumber: message.prNumber,
         headSha: message.headSha,
         ciStatus: syncedLink?.ci_status ?? "pending",
         verificationR2Key: syncedLink?.verification_r2_key ?? null,
-      });
-      await client.upsertPrComment({
-        owner: message.owner,
-        repo: message.repo,
-        prNumber: message.prNumber,
-        body,
-        installationId,
       });
     }
 
@@ -517,13 +551,6 @@ async function reconcileCheckEvent(
   installationId: number,
   client: VcsClient | null
 ): Promise<ReconcileResult> {
-  if (message.status !== "completed" || (message.action && message.action !== "completed")) {
-    return {
-      handled: false,
-      reason: "check_not_completed",
-    };
-  }
-
   const links = await findPrLinksForCheck(env.DB, repo.id, message.headSha, message.prNumbers);
   if (links.length === 0) {
     return {
@@ -533,7 +560,6 @@ async function reconcileCheckEvent(
   }
 
   const providerLabel = getProviderDisplayName(message.provider);
-  const ciStatus = mapCheckConclusion(message.conclusion);
   const nowIso = new Date().toISOString();
   let lastResult: ReconcileResult = {
     handled: true,
@@ -575,6 +601,61 @@ async function reconcileCheckEvent(
     };
   }
 
+  if (!isCompletedCheckEvent(message)) {
+    let handledAny = false;
+    for (const { link, workItem } of matchingLinks) {
+      const updateRes = await env.DB.prepare(
+        "UPDATE pull_request_links SET ci_status = ?, last_synced_at = ? WHERE id = ? AND (head_sha = ? OR TRIM(head_sha) = '' OR ? = '')"
+      )
+        .bind("pending", nowIso, link.id, message.headSha, trimmedMessageSha)
+        .run();
+
+      if (updateRes.meta?.changes === 0) {
+        logInfo("vcs_reconcile_stale_check_sha", {
+          projectId: repo.projectId,
+          repoId: repo.id,
+          prNumber: link.pr_number,
+          workItemId: link.work_item_id,
+          deliveryId: message.deliveryId,
+          checkHeadSha: message.headSha,
+          linkHeadSha: link.head_sha,
+        });
+        continue;
+      }
+
+      handledAny = true;
+      await upsertTrackingComment({
+        env,
+        client,
+        owner: message.owner,
+        repo: message.repo,
+        installationId,
+        workItem,
+        prNumber: link.pr_number,
+        headSha: message.headSha,
+        ciStatus: "pending",
+        verificationR2Key: link.verification_r2_key,
+      });
+      lastResult = {
+        handled: true,
+        workItemId: workItem.id,
+        prNumber: link.pr_number,
+        status: workItem.status,
+        autoMergeEnabled: false,
+      };
+    }
+
+    if (!handledAny) {
+      return {
+        handled: false,
+        reason: "stale_head_sha",
+      };
+    }
+
+    return lastResult;
+  }
+
+  const ciStatus = mapCheckConclusion(message.conclusion);
   let handledAny = false;
   for (const { link, workItem } of matchingLinks) {
     const updateRes = await env.DB.prepare(
@@ -604,6 +685,15 @@ async function reconcileCheckEvent(
       last_synced_at: nowIso,
     };
     const stub = env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+    let commentStatus: WorkItemStatus = workItem.status;
+    let iterationResult: ReconcileResult = {
+      handled: true,
+      workItemId: workItem.id,
+      prNumber: link.pr_number,
+      status: workItem.status,
+      autoMergeEnabled: false,
+    };
+    let settled = false;
 
     if (ciStatus === "success" || ciStatus === "failure") {
       await stub.recordProjectEvent({
@@ -628,18 +718,19 @@ async function reconcileCheckEvent(
           outcome: ciStatus,
           reason: `${providerLabel} check concluded with '${ciStatus}' at ${message.headSha}`,
         });
-        lastResult = {
+        commentStatus = resumed.status;
+        iterationResult = {
           handled: true,
           workItemId: workItem.id,
           prNumber: link.pr_number,
           status: resumed.status,
           autoMergeEnabled: false,
         };
-        continue;
+        settled = true;
       }
     }
 
-    if (ciStatus === "failure" && workItem.status === "in_review") {
+    if (!settled && ciStatus === "failure" && workItem.status === "in_review") {
       const checkLabel =
         message.kind === "check_run_event"
           ? (message.checkName ?? "check_run")
@@ -667,17 +758,18 @@ async function reconcileCheckEvent(
         incrementFixRound: true,
       });
 
-      lastResult = {
+      commentStatus = transitioned.status;
+      iterationResult = {
         handled: true,
         workItemId: workItem.id,
         prNumber: link.pr_number,
         status: transitioned.status,
         autoMergeEnabled: false,
       };
-      continue;
+      settled = true;
     }
 
-    if (ciStatus === "success") {
+    if (!settled && ciStatus === "success") {
       const autoMergeEnabled = await maybeEnableAutoMerge({
         env,
         repo,
@@ -686,23 +778,28 @@ async function reconcileCheckEvent(
         installationId,
         client,
       });
-      lastResult = {
+      iterationResult = {
         handled: true,
         workItemId: workItem.id,
         prNumber: link.pr_number,
         status: workItem.status,
         autoMergeEnabled,
       };
-      continue;
     }
 
-    lastResult = {
-      handled: true,
-      workItemId: workItem.id,
+    await upsertTrackingComment({
+      env,
+      client,
+      owner: message.owner,
+      repo: message.repo,
+      installationId,
+      workItem: { ...workItem, status: commentStatus },
       prNumber: link.pr_number,
-      status: workItem.status,
-      autoMergeEnabled: false,
-    };
+      headSha: message.headSha,
+      ciStatus,
+      verificationR2Key: link.verification_r2_key,
+    });
+    lastResult = iterationResult;
   }
 
   if (!handledAny) {

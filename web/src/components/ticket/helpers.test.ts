@@ -8,6 +8,7 @@ import type {
 } from "../../api";
 import {
   buildDetailTabItems,
+  formatCiStatusPill,
   getDetailTabBadgeCounts,
   groupReviewFindings,
   isWorkItemStatus,
@@ -73,6 +74,26 @@ describe("isWorkItemStatus", () => {
     expect(isWorkItemStatus("DONE")).toBe(false);
     expect(isWorkItemStatus("ready ")).toBe(false);
     expect(isWorkItemStatus("archived")).toBe(false);
+  });
+});
+
+describe("formatCiStatusPill", () => {
+  it("labels pending as CI: Checking with the in-progress tone", () => {
+    expect(formatCiStatusPill("pending")).toEqual({
+      label: "CI: Checking",
+      statusKey: "in_progress",
+    });
+  });
+
+  it("keeps success and failure labels and tones", () => {
+    expect(formatCiStatusPill("success")).toEqual({
+      label: "CI: success",
+      statusKey: "done",
+    });
+    expect(formatCiStatusPill("failure")).toEqual({
+      label: "CI: failure",
+      statusKey: "quarantined",
+    });
   });
 });
 

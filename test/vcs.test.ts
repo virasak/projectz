@@ -51,6 +51,7 @@ import {
   testProjectVcsConnection,
   upsertProjectVcsSettings,
 } from "../src/vcs/settings";
+import type { VcsClient } from "../src/vcs/types";
 import { reconcileVcsEvent } from "../src/workflows/reconcile";
 import { applyTestMigrations, parseJsonResponse, seedProject } from "./helpers";
 
@@ -3775,10 +3776,25 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
       repository: { name: "svc", owner: { login: "acme" } },
     });
     if (!gtStatusPending.ok || !gtStatusPending.message) throw new Error("Expected pending status");
-    expect(await reconcileVcsEvent(env, gtStatusPending.message)).toEqual({
-      handled: false,
-      reason: "check_not_completed",
+    const pendingRes = await reconcileVcsEvent(env, gtStatusPending.message, {
+      fetchImpl: mockGiteaFetch,
     });
+    expect(pendingRes).toMatchObject({
+      handled: true,
+      workItemId: itemA.id,
+      prNumber: 3,
+      status: "in_review",
+    });
+    expect(giteaComments[0]?.body).toContain("**CI Status:** `pending`");
+    const linkAfterPending = PullRequestLinkRowSchema.parse(
+      await env.DB.prepare("SELECT * FROM pull_request_links WHERE repo_id = ? AND pr_number = 3")
+        .bind(giteaRepo.id)
+        .first()
+    );
+    expect(linkAfterPending.ci_status).toBe("pending");
+    const itemAfterPending = await getWorkItemById(env.DB, itemA.id);
+    expect(itemAfterPending.status).toBe("in_review");
+    expect(itemAfterPending.fixRoundsUsed).toBe(0);
 
     const gtStatusFail = await parseGiteaEvent("status", "gt-6", {
       sha: "sha-gt-2",
@@ -3792,6 +3808,7 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
       fetchImpl: mockGiteaFetch,
     });
     expect(failRes.status).toBe("changes_requested");
+    expect(giteaComments[0]?.body).toContain("**CI Status:** `failure`");
 
     const lease2 = await giteaStub.claimTask({ workItemId: itemA.id, actorId: "builder-gt" });
     await giteaStub.submitForReview({
@@ -4799,6 +4816,239 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
     expect(findings[0]?.verdict).toBe("approved");
     expect(findings[1]?.verdict).toBe("approved");
     expect(findings[2]?.verdict).toBe("comment");
+  });
+
+  it("resets ci_status to pending while a same-SHA check is running, then applies the completed failure", async () => {
+    const project = await seedProject({ key: "CHKRUN" });
+    const repo = await addProjectRepository(env.DB, project.id, {
+      owner: "acme",
+      repo: "check-run-repo",
+      installationId: 909,
+      autoMergeEnabled: true,
+    });
+    await upsertProjectVcsSettings(env, project.id, {
+      provider: "github",
+      enabled: true,
+    });
+
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "chore",
+      title: "Show checking status",
+      specMarkdown: "CI pill while a check runs",
+      acceptanceCriteria: ["Pending while the current SHA is checking"],
+      targetRepoId: repo.id,
+      createdBy: "dev-human",
+    });
+    const lease = await stub.claimTask({ workItemId: item.id, actorId: "builder-1" });
+    await stub.submitForReview({
+      workItemId: item.id,
+      actorId: "builder-1",
+      fencingToken: lease.fencingToken,
+      summary: "Ready for re-run",
+      filesChanged: ["src/workflows/reconcile.ts"],
+      pullRequest: {
+        repoId: repo.id,
+        prNumber: 75,
+        prUrl: "https://github.com/acme/check-run-repo/pull/75",
+        branchName: "feat/projz-75",
+        headSha: "sha-current-75",
+        ciStatus: "success",
+      },
+    });
+    await env.DB.prepare(
+      "UPDATE pull_request_links SET last_synced_at = ? WHERE repo_id = ? AND pr_number = 75"
+    )
+      .bind("2020-01-01T00:00:00.000Z", repo.id)
+      .run();
+
+    const countCheckEvents = async () => {
+      const row = z.object({ cnt: z.number() }).parse(
+        await env.DB.prepare(
+          `SELECT COUNT(*) AS cnt FROM project_events
+           WHERE work_item_id = ?
+             AND event_type = 'pr_event'
+             AND (payload_json LIKE '%checks_success%' OR payload_json LIKE '%checks_failed%')`
+        )
+          .bind(item.id)
+          .first()
+      );
+      return row.cnt;
+    };
+
+    const staleRunning = await reconcileVcsEvent(env, {
+      kind: "check_run_event",
+      projectId: project.id,
+      provider: "github",
+      deliveryId: "d-stale-running",
+      installationId: 909,
+      owner: "acme",
+      repo: "check-run-repo",
+      action: "rerequested",
+      status: "queued",
+      conclusion: null,
+      headSha: "sha-old-75",
+      prNumbers: [75],
+      checkName: "ci",
+    });
+    expect(staleRunning).toEqual({ handled: false, reason: "stale_head_sha" });
+
+    const linkAfterStale = PullRequestLinkRowSchema.parse(
+      await env.DB.prepare("SELECT * FROM pull_request_links WHERE repo_id = ? AND pr_number = 75")
+        .bind(repo.id)
+        .first()
+    );
+    expect(linkAfterStale.ci_status).toBe("success");
+    expect(linkAfterStale.last_synced_at).toBe("2020-01-01T00:00:00.000Z");
+    expect((await getWorkItemById(env.DB, item.id)).status).toBe("in_review");
+    expect((await getWorkItemById(env.DB, item.id)).fixRoundsUsed).toBe(0);
+    expect(await countCheckEvents()).toBe(0);
+    const findingsAfterStale = z.object({ cnt: z.number() }).parse(
+      await env.DB.prepare("SELECT COUNT(*) AS cnt FROM review_findings WHERE work_item_id = ?")
+        .bind(item.id)
+        .first()
+    );
+    expect(findingsAfterStale.cnt).toBe(0);
+
+    const runningWithoutClient = await reconcileVcsEvent(env, {
+      kind: "check_run_event",
+      projectId: project.id,
+      provider: "github",
+      deliveryId: "d-running-no-client",
+      installationId: 909,
+      owner: "acme",
+      repo: "check-run-repo",
+      action: "rerequested",
+      status: "in_progress",
+      conclusion: null,
+      headSha: "sha-current-75",
+      prNumbers: [75],
+      checkName: "ci",
+    });
+    expect(runningWithoutClient).toMatchObject({
+      handled: true,
+      workItemId: item.id,
+      prNumber: 75,
+      status: "in_review",
+      autoMergeEnabled: false,
+    });
+
+    const linkAfterRunning = PullRequestLinkRowSchema.parse(
+      await env.DB.prepare("SELECT * FROM pull_request_links WHERE repo_id = ? AND pr_number = 75")
+        .bind(repo.id)
+        .first()
+    );
+    expect(linkAfterRunning.ci_status).toBe("pending");
+    expect(linkAfterRunning.last_synced_at).not.toBe("2020-01-01T00:00:00.000Z");
+    const itemAfterRunning = await getWorkItemById(env.DB, item.id);
+    expect(itemAfterRunning.status).toBe("in_review");
+    expect(itemAfterRunning.fixRoundsUsed).toBe(0);
+    const findingsAfterRunning = z.object({ cnt: z.number() }).parse(
+      await env.DB.prepare("SELECT COUNT(*) AS cnt FROM review_findings WHERE work_item_id = ?")
+        .bind(item.id)
+        .first()
+    );
+    expect(findingsAfterRunning.cnt).toBe(0);
+    expect(await countCheckEvents()).toBe(0);
+
+    const comments: string[] = [];
+    const vcsClient: VcsClient = {
+      getPullRequest: async () => {
+        throw new Error("getPullRequest should not run");
+      },
+      upsertPrComment: async (opts) => {
+        comments.push(opts.body);
+        return {
+          id: comments.length,
+          htmlUrl: "https://github.com/acme/check-run-repo/pull/75#issuecomment-1",
+          updated: comments.length > 1,
+        };
+      },
+      enablePullRequestAutoMerge: async () => {
+        throw new Error("auto-merge should not run for an in-progress or failed check");
+      },
+      testConnection: async () => {
+        throw new Error("testConnection should not run");
+      },
+    };
+
+    const runningWithClient = await reconcileVcsEvent(
+      env,
+      {
+        kind: "check_suite_event",
+        projectId: project.id,
+        provider: "github",
+        deliveryId: "d-running-client",
+        installationId: 909,
+        owner: "acme",
+        repo: "check-run-repo",
+        action: "rerequested",
+        status: "queued",
+        conclusion: null,
+        headSha: "sha-current-75",
+        prNumbers: [75],
+        appName: "GitHub Actions",
+      },
+      { vcsClient }
+    );
+    expect(runningWithClient).toMatchObject({
+      handled: true,
+      workItemId: item.id,
+      prNumber: 75,
+      status: "in_review",
+    });
+    expect(comments).toHaveLength(1);
+    expect(comments[0]).toContain("**CI Status:** `pending`");
+    expect(await countCheckEvents()).toBe(0);
+
+    const failed = await reconcileVcsEvent(
+      env,
+      {
+        kind: "check_run_event",
+        projectId: project.id,
+        provider: "github",
+        deliveryId: "d-failed-after-running",
+        installationId: 909,
+        owner: "acme",
+        repo: "check-run-repo",
+        action: "completed",
+        status: "completed",
+        conclusion: "failure",
+        headSha: "sha-current-75",
+        prNumbers: [75],
+        checkName: "ci",
+        detailsUrl: "https://ci.example.com/75",
+      },
+      { vcsClient }
+    );
+    expect(failed).toMatchObject({
+      handled: true,
+      workItemId: item.id,
+      prNumber: 75,
+      status: "changes_requested",
+      autoMergeEnabled: false,
+    });
+    const linkAfterFail = PullRequestLinkRowSchema.parse(
+      await env.DB.prepare("SELECT * FROM pull_request_links WHERE repo_id = ? AND pr_number = 75")
+        .bind(repo.id)
+        .first()
+    );
+    expect(linkAfterFail.ci_status).toBe("failure");
+    const itemAfterFail = await getWorkItemById(env.DB, item.id);
+    expect(itemAfterFail.status).toBe("changes_requested");
+    expect(itemAfterFail.fixRoundsUsed).toBe(1);
+    expect(comments).toHaveLength(2);
+    expect(comments[1]).toContain("**CI Status:** `failure`");
+    expect(comments[1]).toContain("**Status:** `changes_requested`");
+    expect(await countCheckEvents()).toBe(1);
+    const findingsAfterFail = z.object({ cnt: z.number() }).parse(
+      await env.DB.prepare("SELECT COUNT(*) AS cnt FROM review_findings WHERE work_item_id = ?")
+        .bind(item.id)
+        .first()
+    );
+    expect(findingsAfterFail.cnt).toBe(1);
   });
 
   it("acks invalid VCS queue messages without retrying and logs vcs_queue_invalid_message", async () => {
