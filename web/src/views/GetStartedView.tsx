@@ -538,8 +538,8 @@ export function GetStartedView(props: GetStartedViewProps) {
                   Agent daemon connected
                 </h2>
                 <p class="mt-0.5 mb-0 text-xs text-text-secondary">
-                  Install the <code class="font-mono">projectz</code> CLIs and pair independent
-                  builder and reviewer agents.
+                  Install the <code class="font-mono">projectz</code> CLIs, pair builder, reviewer,
+                  and PM daemons, and run harness MCP smoke.
                 </p>
               </div>
             </div>
@@ -567,6 +567,13 @@ export function GetStartedView(props: GetStartedViewProps) {
             <span class={PILL_NEUTRAL}>{progress().workerStats.busyCount} busy</span>
           </div>
 
+          <p class="m-0 text-xs leading-relaxed text-text-secondary" data-agent-badge-note="true">
+            This badge turns complete when any builder, reviewer, or PM daemon is connected. Harness
+            MCP is checked on the machine that runs the agent.{" "}
+            <code class="font-mono">projectz-onboard smoke-mcp --harness all</code> must exit 0
+            before <code class="font-mono">projectz-triage</code> is ready.
+          </p>
+
           <div class="flex min-w-0 flex-col gap-3">
             <CopyableCodeBlock
               label="1. Install CLIs & portable skills (GitHub Releases)"
@@ -577,30 +584,51 @@ export function GetStartedView(props: GetStartedViewProps) {
 
             <div class="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-2">
               <CopyableCodeBlock
-                label="2. Pair builder daemon (Ed25519 device approval)"
-                value={commands().workerSetup}
-                copyAriaLabel="Copy worker setup command"
+                label="2. Guided repository onboarding skill"
+                value={commands().onboardSkill}
+                copyAriaLabel="Copy /projectz-onboard command"
                 resetKey={props.project.id}
               />
               <CopyableCodeBlock
-                label="3. Pair reviewer daemon (separate actor identity)"
-                value={commands().reviewerSetup}
-                copyAriaLabel="Copy reviewer setup command"
+                label="3. Verify auto-resolved repo config"
+                value={commands().onboardShowConfig}
+                copyAriaLabel="Copy projectz-onboard show-config command"
                 resetKey={props.project.id}
               />
             </div>
 
             <div class="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-2">
               <CopyableCodeBlock
-                label="4. Guided repository onboarding skill"
-                value={commands().onboardSkill}
-                copyAriaLabel="Copy /projectz-onboard command"
+                label="4. Configure per-role harness MCP"
+                value={commands().configureMcp}
+                copyAriaLabel="Copy configure-mcp command"
                 resetKey={props.project.id}
               />
               <CopyableCodeBlock
-                label="Verify auto-resolved repo config"
-                value={commands().onboardShowConfig}
-                copyAriaLabel="Copy projectz-onboard show-config command"
+                label="5. Smoke per-role harness MCP"
+                value={commands().smokeMcp}
+                copyAriaLabel="Copy smoke-mcp command"
+                resetKey={props.project.id}
+              />
+            </div>
+
+            <div class="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-2">
+              <CopyableCodeBlock
+                label="6. Pair builder daemon (Ed25519 device approval)"
+                value={commands().workerSetup}
+                copyAriaLabel="Copy worker setup command"
+                resetKey={props.project.id}
+              />
+              <CopyableCodeBlock
+                label="7. Pair reviewer daemon (separate actor identity)"
+                value={commands().reviewerSetup}
+                copyAriaLabel="Copy reviewer setup command"
+                resetKey={props.project.id}
+              />
+              <CopyableCodeBlock
+                label="8. Pair PM daemon (Ed25519 device approval)"
+                value={commands().pmSetup}
+                copyAriaLabel="Copy PM setup command"
                 resetKey={props.project.id}
               />
             </div>

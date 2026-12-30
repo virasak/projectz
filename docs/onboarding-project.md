@@ -69,7 +69,7 @@ curl -fsS -H "Authorization: Bearer ${PM_ADMIN_TOKEN}" "${PM_BASE_URL}/api/v1/me
 
 ## Step 2. Create the project
 
-Admins with `projects:write` scope can click **+ New Project** in the Web UI header (`Create Project` dialog) or call `POST /api/v1/projects`. Creating a project in the Web UI automatically opens its guided **Get Started** checklist (`/?project=<KEY>&tab=get-started`), which tracks all 5 setup steps live (`0/5`–`5/5`) and provides copyable webhook URLs, `projectz-builder setup` / `projectz-reviewer setup` commands, `/projectz-onboard`, and a collapsible Remote MCP config snippet with placeholder tokens. Choose a short uppercase `key` matching `^[A-Z][A-Z0-9_]*$` (`2` to `16` characters, such as `PAYMENTS` or `WEBAPP`), define `trustBoundaryGlobs` for sensitive files that must trigger a `trust_boundary` approval gate before review passes, and set default execution budgets.
+Admins with `projects:write` scope can click **+ New Project** in the Web UI header (`Create Project` dialog) or call `POST /api/v1/projects`. Creating a project in the Web UI automatically opens its guided **Get Started** checklist (`/?project=<KEY>&tab=get-started`), which tracks all 5 setup steps live (`0/5`–`5/5`) and provides copyable webhook URLs, `projectz-builder setup` / `projectz-reviewer setup` / `projectz-pm setup` commands, `/projectz-onboard`, `projectz-onboard configure-mcp --harness all`, `projectz-onboard smoke-mcp --harness all`, and a collapsible Remote MCP config snippet with placeholder tokens. The checklist stays `0/5`–`5/5`. Only the agent-connected step completes when `connectedCount > 0`, including when no PM daemon is connected. Harness MCP stays unfinished until `projectz-onboard smoke-mcp --harness all` exits 0. Choose a short uppercase `key` matching `^[A-Z][A-Z0-9_]*$` (`2` to `16` characters, such as `PAYMENTS` or `WEBAPP`), define `trustBoundaryGlobs` for sensitive files that must trigger a `trust_boundary` approval gate before review passes, and set default execution budgets.
 
 ```bash
 PROJECT_JSON=$(curl -fsS -X POST "${PM_BASE_URL}/api/v1/projects" \
@@ -330,6 +330,7 @@ To run automated builder and reviewer daemons instead of manual MCP sessions, pa
 # Option A: Pair with Ed25519 device key + QR approval at /device
 projectz-builder setup --url "${PM_BASE_URL}" --project "${PROJECT_ID}"
 projectz-reviewer setup --url "${PM_BASE_URL}" --project "${PROJECT_ID}"
+projectz-pm setup --url "${PM_BASE_URL}" --project "${PROJECT_ID}"
 
 # Option B: Zero-argument inside an onboarded repository (auto-resolves URL, project, and role token)
 projectz-builder
@@ -346,7 +347,7 @@ From a local `projectz` repository checkout, build first with `npm run build:wor
 
 ## Step 7. Verify board, DAG, and live Remote MCP
 
-Confirm the REST board columns, DAG edges, Remote MCP per-role connections (`projectz-triage`, `projectz-builder`, `projectz-reviewer`), and worker/review endpoints return matching state (with blocked items excluded from the ready queue). Run the automated multi-role `/mcp` smoke test (from an onboarded repo, `projectz-onboard smoke-mcp` resolves `--slug` and `--project-id` automatically):
+Confirm the REST board columns, DAG edges, Remote MCP per-role connections (`projectz-triage`, `projectz-builder`, `projectz-reviewer`), and worker/review endpoints return matching state (with blocked items excluded from the ready queue). Run the automated multi-role `/mcp` smoke test (from an onboarded repo, `projectz-onboard smoke-mcp` resolves `--slug` and `--project-id` automatically). An already-linked repository still requires this smoke before onboarding is finished:
 
 ```bash
 # Auto-resolved inside an onboarded repository (tests token file directly, or pass --harness all)

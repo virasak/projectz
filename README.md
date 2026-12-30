@@ -99,13 +99,13 @@ This repository ships five portable skills under `skills/` plus a target reposit
 
 ### Quick install (GitHub Releases)
 
-Install `projectz-builder`, `projectz-reviewer`, `projectz-onboard`, and all five portable `projectz-*` skills without cloning this repository (requires Node.js 22+, `curl`, `tar`, and `sha256sum` or `shasum`):
+Install `projectz-builder`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and all five portable `projectz-*` skills without cloning this repository (requires Node.js 22+, `curl`, `tar`, and `sha256sum` or `shasum`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash
 ```
 
-The installer verifies `SHA256SUMS.txt`, extracts atomically into `~/.local/share/projectz`, symlinks `projectz-builder`, `projectz-reviewer`, and `projectz-onboard` into `~/.local/bin`, and links all five skills into Antigravity, Claude Code, Codex, and Grok (`~/.grok/skills/`). Pass flags after `bash -s --` to customize (`--version <vX.Y.Z>`, `--harness <antigravity|claude|codex|grok|all|none>`, `--bin-dir <dir>`, `--install-dir <dir>`, or `--uninstall`). `projectz-onboard check` and the daemons warn when that installed bundle is an older release than the control plane; the check command still exits 0.
+The installer verifies `SHA256SUMS.txt`, extracts atomically into `~/.local/share/projectz`, symlinks `projectz-builder`, `projectz-reviewer`, `projectz-pm`, and `projectz-onboard` into `~/.local/bin`, and links all five skills into Antigravity, Claude Code, Codex, and Grok (`~/.grok/skills/`). Pass flags after `bash -s --` to customize (`--version <vX.Y.Z>`, `--harness <antigravity|claude|codex|grok|all|none>`, `--bin-dir <dir>`, `--install-dir <dir>`, or `--uninstall`). `projectz-onboard check` and the daemons warn when that installed bundle is an older release than the control plane; the check command still exits 0.
 
 > **Breaking change in `v0.7.2` (existing installs):** `projectz-worker` was renamed to `projectz-builder` with no alias, and the default builder `clientId` prefix changed from `wrk-` to `bld-`. Manually remove stale `projectz-worker` binary and skill symlinks (for example `~/.local/bin/projectz-worker` and `~/.claude/skills/projectz-worker`), then re-run the installer. In `~/.config/projectz/config.json` (including `projects` entries), any `--config` file, and repository `.projectz.json` / `.agent/projectz.json` files, rename the `"worker"` section to `"builder"` and change `"skill": "projectz-worker"` to `"projectz-builder"`. All three daemons and `projectz-onboard` reject a leftover `"worker"` key as unrecognized.
 
@@ -130,6 +130,10 @@ projectz-onboard --version
 # Pair a worker using Ed25519 device authorization + admin approval link/QR
 projectz-builder setup --url https://projectz.virasak.com --project CORE
 projectz-reviewer setup --url https://projectz.virasak.com --project CORE
+projectz-pm setup --url https://projectz.virasak.com --project CORE
+# Configure harness MCP, then require smoke to exit 0 before projectz-triage is ready
+projectz-onboard configure-mcp --harness all
+projectz-onboard smoke-mcp --harness all
 # Optional flags: --no-qr, --no-wait (resume later with --resume), --connect, --new-key
 
 # Inside an onboarded repository (auto-resolves URL, project, and role token)

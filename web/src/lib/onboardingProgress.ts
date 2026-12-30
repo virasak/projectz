@@ -58,8 +58,11 @@ export interface OnboardingCommands {
   readonly installCli: string;
   readonly onboardSkill: string;
   readonly onboardShowConfig: string;
+  readonly configureMcp: string;
+  readonly smokeMcp: string;
   readonly workerSetup: string;
   readonly reviewerSetup: string;
+  readonly pmSetup: string;
 }
 
 export function resolveOrigin(explicitOrigin?: string): string {
@@ -84,8 +87,11 @@ export function buildOnboardingCommands(origin: string, projectKey: string): Onb
     installCli: CLI_INSTALL_COMMAND,
     onboardSkill: "/projectz-onboard",
     onboardShowConfig: "projectz-onboard show-config",
+    configureMcp: "projectz-onboard configure-mcp --harness all",
+    smokeMcp: "projectz-onboard smoke-mcp --harness all",
     workerSetup: `projectz-builder setup --url ${safeOrigin} --project ${safeKey}`,
     reviewerSetup: `projectz-reviewer setup --url ${safeOrigin} --project ${safeKey}`,
+    pmSetup: `projectz-pm setup --url ${safeOrigin} --project ${safeKey}`,
   };
 }
 
