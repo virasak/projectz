@@ -13,7 +13,6 @@ import type {
   AgentCheckpoint,
   ApprovalGateRecord,
   ProjectEventRecord,
-  PullRequestLinkRecord,
   ReviewFinding,
   ReviewVerdictRecord,
   WorkItemRecord,
@@ -108,7 +107,6 @@ export interface BuildWorkItemTrajectoryInput {
   reviewVerdicts?: readonly ReviewVerdictRecord[];
   reviewFindings?: readonly ReviewFinding[];
   approvalGates?: readonly ApprovalGateRecord[];
-  pullRequests?: readonly PullRequestLinkRecord[];
   nowMs?: number;
 }
 
@@ -775,7 +773,7 @@ function parseTrajectoryEvent(
           };
       return {
         fromStatus: null,
-        targetStatus: null,
+        targetStatus: "awaiting_human_approval",
         actorId: actorId ?? nonEmpty(matched?.requestedBy),
         reason: null,
         detail,

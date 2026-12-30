@@ -3442,8 +3442,8 @@ describe("ProjectCoordinatorDO", () => {
 
     expect(detail.trajectoryEvents.map((e) => e.eventType)).toEqual([
       "work_item_created",
-      "work_item_updated",
       "work_item_transitioned",
+      "work_item_updated",
     ]);
     for (let i = 1; i < detail.trajectoryEvents.length; i += 1) {
       const curr = detail.trajectoryEvents[i];

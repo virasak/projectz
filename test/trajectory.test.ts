@@ -335,6 +335,7 @@ describe("buildWorkItemTrajectory", () => {
       "quarantined",
       "ready",
       "in_review",
+      "awaiting_human_approval",
       "done",
     ]);
 
@@ -364,12 +365,16 @@ describe("buildWorkItemTrajectory", () => {
       "review_verdict:rv-1",
       "review_finding:rf-1",
       "pr_event:11",
-      "approval_gate:gate-1:requested",
     ]);
     expect(inReview?.details[0]?.meta).toEqual(["abcdef123", "anthropic/claude-sonnet"]);
     expect(inReview?.details[1]?.meta).toEqual(["src/domain/trajectory.ts:42", "no-any"]);
 
-    const done = result.visits[8];
+    const awaitingHumanApproval = result.visits[8];
+    expect(awaitingHumanApproval?.details.map((d) => `${d.kind}:${d.id}`)).toEqual([
+      "approval_gate:gate-1:requested",
+    ]);
+
+    const done = result.visits[9];
     expect(done?.details.map((d) => `${d.kind}:${d.id}`)).toEqual([
       "approval_gate:gate-1:decided",
     ]);
@@ -963,5 +968,58 @@ describe("buildWorkItemTrajectory", () => {
       nowMs: Date.parse("2026-01-01T01:00:00.000Z"),
     });
     expect(existingActorNotOverwritten.visits[0]?.actors).toEqual(["original-builder"]);
+  });
+
+  it("records a single clean transition when work_item_transitioned precedes work_item_updated", () => {
+    const result = buildWorkItemTrajectory({
+      workItem: makeWorkItem({
+        status: "backlog",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:05:00.000Z",
+      }),
+      events: [
+        makeEvent(1, "work_item_created", "2026-01-01T00:00:00.000Z", { status: "ready" }),
+        makeEvent(2, "work_item_transitioned", "2026-01-01T00:05:00.000Z", {
+          fromStatus: "ready",
+          toStatus: "backlog",
+          reason: "work_item_updated",
+        }),
+        makeEvent(3, "work_item_updated", "2026-01-01T00:05:00.000Z", { status: "backlog" }),
+      ],
+      nowMs: Date.parse("2026-01-01T00:10:00.000Z"),
+    });
+
+    expect(result.isPartialHistory).toBe(false);
+    expect(result.visits.map((v) => v.status)).toEqual(["ready", "backlog"]);
+    expect(result.visits[1]?.triggerLabel).toBe("Transitioned");
+    expect(result.visits[1]?.reason).toBe("work_item_updated");
+    expect(result.visits[1]?.eventCount).toBe(2);
+  });
+
+  it("groups approval_requested with a preceding awaiting_human_approval review_submitted", () => {
+    const result = buildWorkItemTrajectory({
+      workItem: makeWorkItem({
+        status: "awaiting_human_approval",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:10:00.000Z",
+      }),
+      events: [
+        makeEvent(1, "work_item_created", "2026-01-01T00:00:00.000Z", { status: "in_progress" }),
+        makeEvent(2, "review_submitted", "2026-01-01T00:05:00.000Z", {
+          status: "awaiting_human_approval",
+          actorId: "builder-1",
+        }),
+        makeEvent(3, "approval_requested", "2026-01-01T00:05:00.000Z", {
+          gateId: "gate-1",
+          gateType: "trust_boundary",
+          actorId: "builder-1",
+        }),
+      ],
+      nowMs: Date.parse("2026-01-01T00:10:00.000Z"),
+    });
+
+    expect(result.visits.map((v) => v.status)).toEqual(["in_progress", "awaiting_human_approval"]);
+    expect(result.visits[1]?.eventCount).toBe(2);
+    expect(result.visits[1]?.details.map((d) => d.id)).toEqual(["gate-1:requested"]);
   });
 });

@@ -19,7 +19,6 @@ export interface StateTrajectoryProps {
   reviewVerdicts: WorkItemDetail["reviewVerdicts"];
   reviewFindings: WorkItemDetail["reviewFindings"];
   approvalGates: WorkItemDetail["approvalGates"];
-  pullRequests: WorkItemDetail["pullRequests"];
   nowMs: number;
 }
 
@@ -93,7 +92,6 @@ export function StateTrajectory(props: StateTrajectoryProps) {
       reviewVerdicts: props.reviewVerdicts,
       reviewFindings: props.reviewFindings,
       approvalGates: props.approvalGates,
-      pullRequests: props.pullRequests,
       nowMs: props.nowMs,
     })
   );

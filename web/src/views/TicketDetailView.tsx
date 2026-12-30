@@ -717,7 +717,6 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                     reviewVerdicts={d().detail.reviewVerdicts}
                     reviewFindings={d().detail.reviewFindings}
                     approvalGates={d().detail.approvalGates}
-                    pullRequests={d().detail.pullRequests}
                     nowMs={nowMs()}
                   />
 

@@ -1544,19 +1544,6 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       await this.rescheduleAlarm();
     }
 
-    await this.emitProjectEvent(
-      {
-        kind: "work_item_updated",
-        projectId: txResult.projectId,
-        workItemId: input.workItemId,
-        itemKey: txResult.itemKey,
-        status: txResult.nextStatus,
-        lane: txResult.nextLane,
-        timestamp: nowIso,
-      },
-      { lane: txResult.nextLane, itemKey: txResult.itemKey }
-    );
-
     if (txResult.fromStatus !== txResult.nextStatus) {
       await this.emitProjectEvent(
         {
@@ -1571,6 +1558,19 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         { lane: txResult.nextLane, itemKey: txResult.itemKey }
       );
     }
+
+    await this.emitProjectEvent(
+      {
+        kind: "work_item_updated",
+        projectId: txResult.projectId,
+        workItemId: input.workItemId,
+        itemKey: txResult.itemKey,
+        status: txResult.nextStatus,
+        lane: txResult.nextLane,
+        timestamp: nowIso,
+      },
+      { lane: txResult.nextLane, itemKey: txResult.itemKey }
+    );
 
     if (txResult.fromStatus !== "ready" && txResult.nextStatus === "ready") {
       this.scheduleReadyWebhook({

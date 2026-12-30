@@ -8635,15 +8635,14 @@ describe("StateTrajectory", () => {
         reviewVerdicts={reviewVerdicts}
         reviewFindings={[]}
         approvalGates={approvalGates}
-        pullRequests={[]}
         nowMs={baseMs + 50 * 60_000}
       />
     ));
 
     expect(host.textContent).toContain("State Trajectory");
-    expect(host.textContent).toContain("7 steps");
+    expect(host.textContent).toContain("9 steps");
     expect(host.textContent).toContain("Total: 50m");
-    expect(host.textContent).toContain("2 re-entries");
+    expect(host.textContent).toContain("3 re-entries");
     expect(host.textContent).not.toContain("Partial history");
 
     const list = host.querySelector('ol[aria-label="State trajectory"]');
@@ -8652,17 +8651,17 @@ describe("StateTrajectory", () => {
       throw new Error("Expected state trajectory list");
     }
     const steps = Array.from(list.querySelectorAll(":scope > li"));
-    expect(steps).toHaveLength(7);
+    expect(steps).toHaveLength(9);
 
     // Start and Current markers + aria-current
     expect(steps[0]?.textContent).toContain("Start");
     expect(steps[0]?.getAttribute("aria-current")).toBeNull();
-    expect(steps[6]?.textContent).toContain("Current");
-    expect(steps[6]?.getAttribute("aria-current")).toBe("step");
+    expect(steps[8]?.textContent).toContain("Current");
+    expect(steps[8]?.getAttribute("aria-current")).toBe("step");
 
     // Connectors exist between steps and are aria-hidden="true"
     const connectors = list.querySelectorAll(':scope > li > div[aria-hidden="true"]');
-    expect(connectors).toHaveLength(6);
+    expect(connectors).toHaveLength(8);
 
     // Grouped consecutive same-state events show count badge + contextual details
     const firstInProgress = steps[2];
@@ -8677,12 +8676,17 @@ describe("StateTrajectory", () => {
     expect(secondInProgress?.textContent).toContain("Visit 2");
     expect(secondInProgress?.textContent).toContain("address review feedback");
 
-    const secondReview = steps[6];
-    expect(secondReview?.getAttribute("data-trajectory-status")).toBe("in_review");
-    expect(secondReview?.textContent).toContain("Visit 2");
-    expect(secondReview?.textContent).toContain("pr_merge gate (requested)");
-    expect(secondReview?.textContent).toContain("pr_merge gate (decided)");
-    expect(secondReview?.textContent).toContain("Looks clean");
+    const approvalStep = steps[7];
+    expect(approvalStep?.getAttribute("data-trajectory-status")).toBe("awaiting_human_approval");
+    expect(approvalStep?.textContent).toContain("pr_merge gate (requested)");
+
+    const thirdReview = steps[8];
+    expect(thirdReview?.getAttribute("data-trajectory-status")).toBe("in_review");
+    expect(thirdReview?.textContent).toContain("Visit 3");
+    expect(thirdReview?.textContent).toContain("Current");
+    expect(thirdReview?.getAttribute("aria-current")).toBe("step");
+    expect(thirdReview?.textContent).toContain("pr_merge gate (decided)");
+    expect(thirdReview?.textContent).toContain("Looks clean");
 
     const changesRequestedStep = steps[4];
     expect(changesRequestedStep?.getAttribute("data-trajectory-status")).toBe("changes_requested");
@@ -8704,7 +8708,6 @@ describe("StateTrajectory", () => {
         reviewVerdicts={[]}
         reviewFindings={[]}
         approvalGates={[]}
-        pullRequests={[]}
         nowMs={baseMs + 10 * 60_000}
       />
     ));
