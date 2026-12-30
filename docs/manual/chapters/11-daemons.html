@@ -62,7 +62,7 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
             <td>Required control plane URL, project ID or key, and actor Bearer token (or <code>--dev-actor-id</code> / <code>PROJECTZ_DEV_ACTOR_ID</code> locally).</td>
           </tr>
           <tr>
-            <th scope="row"><code>--role &lt;builder|reviewer&gt;</code></th>
+            <th scope="row"><code>--role &lt;builder|reviewer|pm&gt;</code></th>
             <td><code>PROJECTZ_ROLE</code></td>
             <td>Defaults to <code>builder</code> for <code>projectz-builder</code>, <code>reviewer</code> for <code>projectz-reviewer</code>, and <code>pm</code> for <code>projectz-pm</code>.</td>
           </tr>
@@ -139,6 +139,47 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
   "reviewer": { "runtime": "claude", "model": "claude-sonnet-4-6", "reviewFocus": "code", "isAdvisory": false, "actor": "core-reviewer" },
   "pm": { "runtime": "custom", "model": "gpt-5", "customCmd": "my-agent --model {model} --prompt {prompt}", "lane": "triage", "actor": "core-triage" }
 }</code></pre>
+  </div>
+
+  <div id="sec-daemon-agents" data-toc-section data-keywords="projectz cli run coding agent agy claude codex grok acp custom reasoning-effort full-auto placeholders model validation reviewer pm">
+    <h3>Projectz CLI: Run Each Supported Coding Agent</h3>
+    <p>
+      The four CLIs (<code>projectz-builder</code>, <code>projectz-reviewer</code>, <code>projectz-pm</code>, and <code>projectz-onboard</code>) require Node.js 22+ and install via <code>scripts/install.sh</code> or local <code>npm run build:worker</code>. Before launching a daemon, authenticate with <code>setup</code> (or pass <code>--token</code> / <code>--dev-actor-id</code>), configure role-scoped MCP entries with <code>projectz-onboard configure-mcp --harness all</code>, and verify them with <code>projectz-onboard smoke-mcp --harness all</code>. Settings auto-resolve from <code>.projectz.json</code>, <code>.agent/projectz.json</code>, <code>.agent/orchestrate.md</code>, and <code>~/.config/projectz</code>.
+    </p>
+
+    <h4>1. <code>agy</code> (default)</h4>
+    <p><strong>Prereq:</strong> <code>agy</code> binary on <code>PATH</code> (or <code>--agent-bin</code>). <strong>Constraints:</strong> Daemon start validates <code>--effort</code> (<code>none|low|medium|high|xhigh|max</code>) and checks <code>--model</code> against <code>agy models</code>. <code>projectz-* config</code> stays offline and only warns about missing executables or invalid effort.</p>
+    <pre class="code-block"><code>projectz-builder --runtime agy --model &lt;model&gt; --effort &lt;none|low|medium|high|xhigh|max&gt;</code></pre>
+
+    <h4>2. <code>claude</code></h4>
+    <p><strong>Prereq:</strong> <code>claude</code> binary on <code>PATH</code> (or <code>--agent-bin</code>). <strong>Constraints:</strong> Runs with <code>-p &lt;prompt&gt; --dangerously-skip-permissions --output-format stream-json --verbose</code>. <code>--effort</code> is ignored with a warning; repeatable <code>--agent-arg</code> flags pass through.</p>
+    <pre class="code-block"><code>projectz-builder --runtime claude --model &lt;claude-model&gt; --agent-bin claude --agent-arg --max-turns --agent-arg 40</code></pre>
+
+    <h4>3. <code>codex</code></h4>
+    <p><strong>Prereq:</strong> <code>codex</code> binary on <code>PATH</code> (or <code>--agent-bin</code>). <strong>Constraints:</strong> Defaults to <code>--full-auto</code> unless <code>--full-auto</code>, <code>--dangerously-bypass-approvals-and-sandbox</code>, <code>--sandbox</code>, or <code>-s</code> is passed via <code>--agent-arg</code>, and adds <code>--json</code> unless overridden. <code>--effort</code> is ignored with a warning. Preserves the active role token env var for Codex MCP auth.</p>
+    <pre class="code-block"><code>projectz-builder --runtime codex --model &lt;codex-model&gt;</code></pre>
+
+    <h4>4. <code>grok</code></h4>
+    <p><strong>Prereq:</strong> <code>grok</code> binary plus Grok MCP config (<code>projectz-onboard configure-mcp --harness grok</code> or <code>--harness all</code>, writing <code>~/.grok/config.toml</code> and linking skills into <code>~/.grok/skills/</code>). <strong>Constraints:</strong> Maps <code>--effort</code> (<code>low|medium|high|xhigh</code>) to <code>--reasoning-effort</code> unless overridden, defaults to <code>--always-approve --output-format stream-json</code> unless overridden via <code>--agent-arg</code>, and validates <code>--model</code> against <code>grok models</code> at daemon start (<code>config</code> only warns).</p>
+    <pre class="code-block"><code>projectz-onboard configure-mcp --harness grok
+projectz-onboard smoke-mcp --harness grok
+projectz-builder --runtime grok --model &lt;grok-model&gt; --effort &lt;low|medium|high|xhigh&gt;</code></pre>
+
+    <h4>5. <code>acp</code> (Agent Client Protocol)</h4>
+    <p><strong>Prereq:</strong> An ACP-compatible stdio executable via <code>--agent-bin</code> / <code>--agent-arg</code>. <strong>Constraints:</strong> Speaks JSON-RPC 2.0 over stdio (<code>initialize</code>, <code>session/new</code>, optional <code>session/set_model</code>, <code>session/prompt</code>, <code>session/cancel</code>) and forwards the role HTTP MCP server when the agent advertises <code>mcpCapabilities.http</code>. <code>--effort</code> is ignored with a warning.</p>
+    <pre class="code-block"><code>projectz-builder --runtime acp --agent-bin &lt;acp-agent-bin&gt; --agent-arg &lt;arg&gt;</code></pre>
+
+    <h4>6. <code>custom</code></h4>
+    <p><strong>Prereq:</strong> Executable referenced by <code>--custom-cmd</code>. <strong>Constraints:</strong> Substitutes <code>{prompt}</code>, <code>{workItemId}</code>, <code>{itemKey}</code>, <code>{projectId}</code>, <code>{projectKey}</code>, <code>{branch}</code>, <code>{repoDir}</code>, <code>{mcpServer}</code>, <code>{model}</code>, <code>{fencingToken}</code>, <code>{reviewedSha}</code>, <code>{baseSha}</code>, <code>{frozenDefaultSha}</code>, and <code>{reviewFocus}</code>, then appends <code>--agent-arg</code> flags. <code>--effort</code> is not supported (ignored with a warning).</p>
+    <pre class="code-block"><code>projectz-builder --runtime custom --model &lt;model&gt; \
+  --custom-cmd "my-agent --model {model} --cwd {repoDir} --prompt {prompt}"</code></pre>
+
+    <h4>Role Variants &amp; Security Rules</h4>
+    <p>
+      Use the same runtime flags and config files with <code>projectz-reviewer</code> (separate <code>reviewer_agent</code> token) and <code>projectz-pm</code> (<code>triage_agent</code> role, defaulting to <code>--skill projectz-pm</code> and <code>--mcp-server projectz-triage</code>). Never commit plaintext <code>token</code> keys in repository configs; store credentials in <code>~/.config/projectz/&lt;slug&gt;-tokens.json</code> or <code>~/.config/projectz/config.json</code> and keep role tokens separate.
+    </p>
+    <pre class="code-block"><code>projectz-reviewer --runtime claude --model &lt;claude-model&gt; --focus code
+projectz-pm --runtime agy --model &lt;model&gt; --effort medium</code></pre>
   </div>
 
   <div id="sec-daemon-reviewer" data-toc-section data-keywords="reviewer mode detached-head worktree review_leases actor_separation_violation claim-review renew-review release-review projectz_reviewed_sha">

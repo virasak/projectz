@@ -113,9 +113,15 @@ The installer verifies `SHA256SUMS.txt`, extracts atomically into `~/.local/shar
 
 For local-repo contributors, you can instead link directly from a checkout: `bash skills/projectz-onboard/onboard-helper.sh link-skills --harness all`.
 
-## Worker client
+## Projectz CLI
 
-The standalone CLI worker daemon (`worker-client/`) connects to a project over WebSocket for instant push delivery of ready builder tickets or `in_review` review tasks, manages atomic task or review leases, and spawns headless coding agents inside isolated git worktrees.
+The standalone Node CLI package (`worker-client/`) provides four commands: `projectz-builder`, `projectz-reviewer`, `projectz-pm`, and `projectz-onboard`. It requires Node.js 22+ and installs prebuilt binaries and portable skills via `scripts/install.sh` (or builds locally with `npm run build:worker`). Daemons connect to a project over WebSocket for instant push delivery of ready builder tickets, `in_review` review tasks, or backlog triage items, manage atomic task or review leases, and spawn headless coding agents inside isolated git worktrees.
+
+Prerequisites before running a daemon:
+
+- **Authentication:** Pair with Ed25519 device authorization (`projectz-builder setup`, `projectz-reviewer setup`, `projectz-pm setup`), pass `--token <ROLE_TOKEN>`, or use `--dev-actor-id <actorId>` on local `DEV_BYPASS_AUTH=true` servers.
+- **Role-scoped MCP config:** Run `projectz-onboard configure-mcp --harness all` and verify with `projectz-onboard smoke-mcp --harness all` (so `projectz-triage`, `projectz-builder`, and `projectz-reviewer` each use their own role token).
+- **Config resolution:** Commands auto-resolve settings from `.projectz.json`, `.agent/projectz.json`, `.agent/orchestrate.md`, and `~/.config/projectz` (see [Automatic configuration resolution](#automatic-configuration-resolution)).
 
 ### Installing and running
 
@@ -168,6 +174,81 @@ npm run reviewer -- --url https://projectz.virasak.com --project CORE --token <R
 ```
 
 For local `DEV_BYPASS_AUTH=true` development, pass `--dev-actor-id <actorId>` instead of `--token`. Connection options can also be supplied via `PROJECTZ_*` environment variables (`PROJECTZ_URL`, `PROJECTZ_PROJECT`, `PROJECTZ_SLUG`, `PROJECTZ_TOKEN_FILE`, `PROJECTZ_CONFIG_DIR`, `PROJECTZ_CONFIG_FILE`, `PROJECTZ_ACTOR`, `PROJECTZ_TOKEN`, `PROJECTZ_LANE`, `PROJECTZ_RUNTIME`, `PROJECTZ_CONCURRENCY`, `PROJECTZ_ROLE`, `PROJECTZ_REVIEW_FOCUS`, `PROJECTZ_REVIEW_ADVISORY`, and `PROJECTZ_BASE_BRANCH`).
+
+### Run each supported coding agent
+
+Each CLI supports six runtimes via `--runtime` (configured in `worker-client/src/agents/`). The examples below assume you are inside an onboarded repository (or pass `--url`, `--project`, and `--token` explicitly).
+
+1. **`agy` (default):**
+
+   ```bash
+   projectz-builder --runtime agy --model <model> --effort <none|low|medium|high|xhigh|max>
+   ```
+
+   Runs `agy -p <prompt> --dangerously-skip-permissions --mode auto --output-format stream-json`. Daemon start checks that the executable exists, validates `--effort` against `none|low|medium|high|xhigh|max`, and runs `agy models` to reject unlisted `--model` IDs. `projectz-* config` stays offline and only warns about missing executables or invalid effort values.
+
+2. **`claude`:**
+
+   ```bash
+   projectz-builder --runtime claude --model <claude-model> --agent-bin claude --agent-arg --max-turns --agent-arg 40
+   ```
+
+   Runs `claude -p <prompt> --dangerously-skip-permissions --output-format stream-json --verbose`. `--effort` is ignored with a warning, and repeatable `--agent-arg` flags pass through verbatim. Daemon start checks that the executable exists.
+
+3. **`codex`:**
+
+   ```bash
+   projectz-builder --runtime codex --model <codex-model>
+   ```
+
+   Runs `codex exec <prompt> --full-auto --json -m <codex-model>`. Defaults to `--full-auto` unless `--full-auto`, `--dangerously-bypass-approvals-and-sandbox`, `--sandbox`, or `-s` is passed via `--agent-arg`, and adds `--json` unless overridden. `--effort` is ignored with a warning. Preserves the active role token environment variable so Codex MCP `bearer_token_env_var` auth works.
+
+4. **`grok`:**
+
+   ```bash
+   # One-time MCP + skills setup for Grok (~/.grok/config.toml and ~/.grok/skills/)
+   projectz-onboard configure-mcp --harness grok
+   projectz-onboard smoke-mcp --harness grok
+
+   projectz-builder --runtime grok --model <grok-model> --effort <low|medium|high|xhigh>
+   ```
+
+   Runs `grok -p <prompt> --always-approve --output-format stream-json`. Maps `--effort` to `--reasoning-effort` unless `--reasoning-effort` or `--effort` is passed via `--agent-arg`. Defaults to `--always-approve` (unless `--always-approve` or `--permission-mode` is passed) and `--output-format stream-json` (unless overridden). Daemon start validates `--effort` (`low|medium|high|xhigh`) and runs `grok models` to reject unlisted `--model` IDs; `projectz-* config` stays offline and only warns. Run `configure-mcp --harness all` to configure Grok alongside Antigravity, Claude Code, and Codex.
+
+5. **`acp` (Agent Client Protocol):**
+
+   ```bash
+   projectz-builder --runtime acp --agent-bin <acp-agent-bin> --agent-arg <arg>
+   ```
+
+   Speaks JSON-RPC 2.0 over stdio (`initialize`, `session/new`, optional `session/set_model`, `session/prompt`, and `session/cancel`). When the agent advertises `agentCapabilities.mcpCapabilities.http: true`, Projectz passes the role's HTTP MCP server config in `session/new`. Permission requests auto-select `allow_always`, then `allow_once`, then the first `allow*` option. `--effort` is ignored with a warning.
+
+6. **`custom`:**
+
+   ```bash
+   projectz-builder --runtime custom \
+     --model <model> \
+     --custom-cmd "my-agent --model {model} --cwd {repoDir} --prompt {prompt}"
+   ```
+
+   Tokenizes `--custom-cmd`, substitutes placeholders, and appends any `--agent-arg` flags. Supported placeholders: `{prompt}`, `{workItemId}`, `{itemKey}`, `{projectId}`, `{projectKey}`, `{branch}`, `{repoDir}`, `{mcpServer}`, `{model}`, `{fencingToken}`, `{reviewedSha}`, `{baseSha}`, `{frozenDefaultSha}`, and `{reviewFocus}`. `--effort` is not supported (ignored with a warning). Daemon start requires `--custom-cmd` (except with `--dry-run`) and verifies the executable token exists.
+
+#### Role variants (`projectz-reviewer` and `projectz-pm`)
+
+All three daemons share the same runtime flags, config resolution, and `setup` / `config` subcommands:
+
+```bash
+# Independent post-submit reviewer (separate reviewer_agent token)
+projectz-reviewer --runtime claude --model <claude-model> --focus code
+
+# Backlog / triage PM daemon uses the same runtime and config pattern (triage_agent role)
+projectz-pm --runtime agy --model <model> --effort medium
+```
+
+**Security and precedence reminders:**
+
+- Never put plaintext `token` keys in repository config files (`.projectz.json` or `.agent/projectz.json`). Store tokens only in `~/.config/projectz/<slug>-tokens.json` or `~/.config/projectz/config.json`.
+- Keep builder, reviewer, and triage role tokens separate. Inspect resolved settings, sources, and warnings offline with `projectz-builder config`, `projectz-reviewer config`, or `projectz-pm config` (see [Automatic configuration resolution](#automatic-configuration-resolution) and [Runtimes and options](#runtimes-and-options)).
 
 ### Automatic configuration resolution
 
