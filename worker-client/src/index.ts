@@ -138,6 +138,13 @@ export {
   type TokenProfile,
 } from "./project-config";
 export {
+  type BuildPmAgentPromptInput,
+  type BuildReviewerAgentPromptInput,
+  buildPmAgentPrompt,
+  buildReviewerAgentPrompt,
+  buildWorkerAgentPrompt,
+} from "./prompts";
+export {
   encodeQrMatrix,
   type QrMatrix,
   type RenderQrTerminalOptions,
@@ -152,14 +159,9 @@ export {
 } from "./runner";
 export {
   type BuildChildAgentEnvOptions,
-  type BuildPmAgentPromptInput,
-  type BuildReviewerAgentPromptInput,
   buildChildAgentEnv,
   buildDefaultBranchName,
-  buildPmAgentPrompt,
-  buildReviewerAgentPrompt,
   buildSpawnCommand,
-  buildWorkerAgentPrompt,
   getEffortWarning,
   type PreClaimResult,
   type PreparedReviewWorktree,

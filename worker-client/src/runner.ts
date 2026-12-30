@@ -47,12 +47,10 @@ import {
   type WorkerRunnerSnapshot,
   workerRunnerMachine,
 } from "./machines/workerRunnerMachine";
+import { buildPmAgentPrompt, buildReviewerAgentPrompt, buildWorkerAgentPrompt } from "./prompts";
 import {
   buildDefaultBranchName,
-  buildPmAgentPrompt,
-  buildReviewerAgentPrompt,
   buildSpawnCommand,
-  buildWorkerAgentPrompt,
   getEffortWarning,
   type PreClaimResult,
   type PreparedReviewWorktree,
