@@ -98,7 +98,7 @@ export function TabsNavList<T extends string>(props: TabsNavListProps<T>) {
               class={
                 isVertical()
                   ? "relative z-1 inline-flex min-h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-2 text-left text-sm font-medium text-text-secondary transition-colors hover:not-data-[disabled]:bg-surface-muted/70 hover:not-data-[disabled]:text-text-primary data-[selected]:bg-accent-soft data-[selected]:font-semibold data-[selected]:text-accent data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 forced-colors:data-[selected]:border forced-colors:data-[selected]:border-[Highlight]"
-                  : "relative z-1 inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium text-text-secondary transition-colors hover:not-data-[disabled]:bg-surface-muted/70 hover:not-data-[disabled]:text-text-primary data-[selected]:font-semibold data-[selected]:text-text-primary data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 forced-colors:data-[selected]:border forced-colors:data-[selected]:border-[Highlight]"
+                  : "relative z-1 inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-md px-3 py-1.5 text-sm font-medium text-text-secondary transition-colors hover:not-data-[disabled]:bg-surface-muted/70 hover:not-data-[disabled]:text-text-primary focus-visible:-outline-offset-2 data-[selected]:font-semibold data-[selected]:text-text-primary data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 forced-colors:data-[selected]:border forced-colors:data-[selected]:border-[Highlight]"
               }
             >
               <Show when={item().icon}>
@@ -115,7 +115,12 @@ export function TabsNavList<T extends string>(props: TabsNavListProps<T>) {
                 when={resolvedBadgeText()}
                 fallback={
                   <Show when={(resolvedBadgeCount() ?? 0) > 0}>
-                    <span class="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-status-approval-bg px-1.5 text-[11px] font-semibold tabular-nums text-status-approval-fg">
+                    <span
+                      class={combineClass(
+                        "inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold tabular-nums",
+                        badgeToneClass()
+                      )}
+                    >
                       {resolvedBadgeCount()}
                     </span>
                   </Show>

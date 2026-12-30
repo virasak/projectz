@@ -14,7 +14,6 @@ import {
 } from "../../lib/format";
 import { buildTicketPath } from "../../router";
 import { QuarantineBudgetFields } from "../QuarantineBudgetFields";
-import { StatechartInspector } from "../StatechartInspector";
 import {
   BANNER_TONE_CLASSES,
   BudgetMeter,
@@ -33,7 +32,6 @@ import { Timestamp } from "./Timestamp";
 
 export interface TicketSidebarProps {
   detail: WorkItemDetail;
-  nowMs?: number;
   actions: AvailableEventSummary[];
   statusOptions: SelectOption[];
   otherAllowedTargets: WorkItemStatus[];
@@ -542,8 +540,6 @@ export function TicketSidebar(props: TicketSidebarProps) {
           </div>
         </div>
       </section>
-
-      <StatechartInspector detail={props.detail} nowMs={props.nowMs} />
     </aside>
   );
 }
