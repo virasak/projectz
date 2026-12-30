@@ -51,7 +51,10 @@ interface LoadRequest {
   projectId: string;
   roleId: string;
   lane: string;
-  resetEvents: boolean;
+}
+
+function eventScopeKey(projectId: string, lane: string): string {
+  return `${projectId}\0${lane}`;
 }
 
 type BootWorkItem = BootReport["readyItems"][number];
@@ -97,7 +100,7 @@ export function CoordinationView(props: CoordinationViewProps) {
   let controller: AbortController | null = null;
   let generation = 0;
   let commitTimer = 0;
-  let eventKey = "";
+  let publishedEventKey = "";
   let seenProjectId = initialProjectId;
   let shownEvents: ProjectEventRecord[] = [];
   let hasPayload = false;
@@ -118,7 +121,6 @@ export function CoordinationView(props: CoordinationViewProps) {
         projectId: props.projectId,
         roleId: q.roleId,
         lane: q.lane,
-        resetEvents: false,
       });
     }, COORDINATION_POLL_MS);
     return () => {
@@ -133,7 +135,11 @@ export function CoordinationView(props: CoordinationViewProps) {
     const ac = new AbortController();
     controller = ac;
     const gen = ++generation;
-    const previousEvents = request.resetEvents ? [] : shownEvents.slice();
+    const requestEventKey = eventScopeKey(request.projectId, request.lane);
+    // A lane or project change keeps this reset until that scope publishes.
+    // Aborting or failing the load must not merge the previous tail later.
+    const resetEvents = requestEventKey !== publishedEventKey;
+    const previousEvents = resetEvents ? [] : shownEvents.slice();
     if (!hasPayload) {
       setLoading(true);
     }
@@ -163,7 +169,7 @@ export function CoordinationView(props: CoordinationViewProps) {
       ]);
       const highestSeq = previousEvents.reduce((max, event) => Math.max(max, event.seq), 0);
       const afterSeq =
-        request.resetEvents || previousEvents.length === 0
+        resetEvents || previousEvents.length === 0
           ? Math.max(0, report.latestEventSeq - COORDINATION_EVENT_WINDOW)
           : highestSeq;
       const page = await fetchLaneEvents(request.projectId, {
@@ -177,12 +183,13 @@ export function CoordinationView(props: CoordinationViewProps) {
         return;
       }
       const events =
-        request.resetEvents || previousEvents.length === 0
+        resetEvents || previousEvents.length === 0
           ? [...page.events]
               .sort((left, right) => left.seq - right.seq)
               .slice(-COORDINATION_EVENT_CAP)
           : mergeEvents(previousEvents, page.events);
       publish({ report, unread, seen, events });
+      publishedEventKey = requestEventKey;
       setError(null);
       setLoading(false);
     } catch (caught) {
@@ -203,6 +210,10 @@ export function CoordinationView(props: CoordinationViewProps) {
     }),
     (request) => {
       if (request.projectId !== seenProjectId) {
+        window.clearTimeout(commitTimer);
+        commitTimer = 0;
+        controller?.abort();
+        generation += 1;
         seenProjectId = request.projectId;
         const prefs = readCoordinationPrefs(request.projectId);
         setRoleInput(prefs.roleId);
@@ -213,31 +224,33 @@ export function CoordinationView(props: CoordinationViewProps) {
         setLoading(true);
         return;
       }
-      const nextEventKey = `${request.projectId}\0${request.lane}`;
-      const resetEvents = nextEventKey !== eventKey;
-      eventKey = nextEventKey;
       void runLoad({
         projectId: request.projectId,
         roleId: request.roleId,
         lane: request.lane,
-        resetEvents,
       });
     }
   );
 
   function commitInputs(roleValue: string, laneValue: string) {
     window.clearTimeout(commitTimer);
+    const projectId = props.projectId;
     commitTimer = window.setTimeout(() => {
+      commitTimer = 0;
       const role = roleValue.trim();
       const lane = laneValue.trim();
-      const current = query();
+      const stillHere = projectId === props.projectId;
+      const current = stillHere ? query() : readCoordinationPrefs(projectId);
       const nextRole = role.length >= 1 && role.length <= 100 ? role : current.roleId;
       const nextLane = lane.length <= 100 ? lane : current.lane;
       if (nextRole === current.roleId && nextLane === current.lane) {
         return;
       }
       const next = { roleId: nextRole, lane: nextLane };
-      writeCoordinationPrefs(props.projectId, next);
+      writeCoordinationPrefs(projectId, next);
+      if (!stillHere) {
+        return;
+      }
       setQuery(next);
     }, 250);
   }
@@ -248,7 +261,6 @@ export function CoordinationView(props: CoordinationViewProps) {
       projectId: props.projectId,
       roleId: q.roleId,
       lane: q.lane,
-      resetEvents: !hasPayload,
     });
   }
 
@@ -272,7 +284,6 @@ export function CoordinationView(props: CoordinationViewProps) {
       projectId: props.projectId,
       roleId: q.roleId,
       lane: q.lane,
-      resetEvents: false,
     });
   }
 

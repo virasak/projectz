@@ -1,10 +1,11 @@
 import type { JSX } from "@solidjs/web";
 import { render } from "@solidjs/web";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkItemStatus } from "../src/domain/schemas";
 import { CoordinationView } from "../web/src/views/CoordinationView";
 import {
+  COORDINATION_POLL_MS,
   coordinationCountCards,
   readCoordinationPrefs,
   writeCoordinationPrefs,
@@ -180,6 +181,71 @@ function jsonResponse(body: unknown, status = 200): Response {
     status,
     headers: { "Content-Type": "application/json" },
   });
+}
+
+function setInputValue(el: HTMLInputElement, value: string): void {
+  el.value = value;
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function hangUntilAbort(signal: AbortSignal | undefined): Promise<Response> {
+  return new Promise((_resolve, reject) => {
+    const abort = () => {
+      const error = new Error("The operation was aborted");
+      error.name = "AbortError";
+      reject(error);
+    };
+    if (!signal) {
+      return;
+    }
+    if (signal.aborted) {
+      abort();
+      return;
+    }
+    signal.addEventListener("abort", abort, { once: true });
+  });
+}
+
+function platformEventsPage() {
+  return {
+    cursor: 40,
+    events: [
+      {
+        projectId: "proj-1",
+        seq: 40,
+        lane: "platform",
+        source: "bus",
+        workItemId: null,
+        eventType: "note",
+        eventLine: "platform only line",
+        payload: {},
+        createdAt: "2026-12-30T00:00:00.000Z",
+      },
+    ],
+    eventLines: ["platform only line"],
+  };
+}
+
+function captureCoordinationPoll(): { fire: () => void } {
+  let poll: (() => void) | null = null;
+  const original = window.setInterval.bind(window);
+  vi.spyOn(window, "setInterval").mockImplementation(((handler: TimerHandler, delay?: number) => {
+    if (delay === COORDINATION_POLL_MS && typeof handler === "function") {
+      poll = () => {
+        handler();
+      };
+      return 1;
+    }
+    return original(handler, delay);
+  }) as typeof window.setInterval);
+  return {
+    fire() {
+      if (!poll) {
+        throw new Error("coordination poll was not registered");
+      }
+      poll();
+    },
+  };
 }
 
 function stubCoordinationFetch() {
@@ -375,5 +441,227 @@ describe("CoordinationView", () => {
     expect(
       calls.some((call) => call.url.includes("/events") && call.url.includes("lane=product"))
     ).toBe(true);
+  });
+
+  it("keeps a debounced role and lane edit on the project that was edited", async () => {
+    writeCoordinationPrefs("proj-2", { roleId: "pm-platform", lane: "docs" });
+    const { calls } = stubCoordinationFetch();
+    const [projectId, setProjectId] = createSignal("proj-1");
+    const host = mountSolid(() => (
+      <CoordinationView
+        projectId={projectId()}
+        canWriteTasks={true}
+        refreshNonce={0}
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("pm-product received a message");
+    });
+
+    const laneInput = host.querySelectorAll("input")[1] as HTMLInputElement;
+    setInputValue(laneInput, "platform");
+    flush();
+    setProjectId("proj-2");
+    flush();
+
+    await vi.waitFor(() => {
+      expect(
+        calls.some(
+          (call) =>
+            call.url.includes("/projects/proj-2/boot-report") &&
+            call.url.includes("roleId=pm-platform") &&
+            call.url.includes("lane=docs")
+        )
+      ).toBe(true);
+    });
+
+    await new Promise((resolve) => {
+      setTimeout(resolve, 300);
+    });
+
+    expect(readCoordinationPrefs("proj-1")).toEqual({ roleId: "pm-product", lane: "" });
+    expect(readCoordinationPrefs("proj-2")).toEqual({ roleId: "pm-platform", lane: "docs" });
+    expect(
+      calls.some(
+        (call) => call.url.includes("/projects/proj-2/") && call.url.includes("lane=platform")
+      )
+    ).toBe(false);
+    const inputs = host.querySelectorAll("input");
+    expect((inputs[0] as HTMLInputElement).value).toBe("pm-platform");
+    expect((inputs[1] as HTMLInputElement).value).toBe("docs");
+  });
+
+  it("replaces the event tail when a poll aborts an in-flight lane change", async () => {
+    const poll = captureCoordinationPoll();
+    const calls: Array<{ url: string }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        calls.push({ url });
+        if (url.includes("/boot-report")) {
+          return jsonResponse(bootReport());
+        }
+        if (url.includes("/events") && url.includes("lane=platform")) {
+          const seen = calls.filter(
+            (call) => call.url.includes("/events") && call.url.includes("lane=platform")
+          ).length;
+          if (seen === 1) {
+            return hangUntilAbort(init?.signal ?? undefined);
+          }
+          return jsonResponse(platformEventsPage());
+        }
+        if (url.includes("/events")) {
+          return jsonResponse(eventsPage());
+        }
+        if (url.includes("/role-messages") && url.includes("status=unread")) {
+          return jsonResponse({ messages: [roleMessage({})] });
+        }
+        if (url.includes("/role-messages") && url.includes("status=seen")) {
+          return jsonResponse({ messages: [] });
+        }
+        return jsonResponse({ error: { code: "NOT_FOUND", message: `Unexpected ${url}` } }, 404);
+      })
+    );
+
+    const host = mountSolid(() => (
+      <CoordinationView
+        projectId="proj-1"
+        canWriteTasks={true}
+        refreshNonce={0}
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("pm-product received a message");
+    });
+
+    const laneInput = host.querySelectorAll("input")[1] as HTMLInputElement;
+    setInputValue(laneInput, "platform");
+    flush();
+
+    await vi.waitFor(() => {
+      expect(
+        calls.some((call) => call.url.includes("/events") && call.url.includes("lane=platform"))
+      ).toBe(true);
+    });
+
+    poll.fire();
+    flush();
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("platform only line");
+    });
+
+    expect(host.textContent).not.toContain("pm-product received a message");
+    const platformEventCalls = calls.filter(
+      (call) => call.url.includes("/events") && call.url.includes("lane=platform")
+    );
+    expect(platformEventCalls.length).toBeGreaterThan(1);
+    expect(platformEventCalls.at(-1)?.url).toContain("afterSeq=0&");
+  });
+
+  it("replaces the event tail after a failed lane change instead of merging it", async () => {
+    const calls: Array<{ url: string }> = [];
+    let platformEventAttempts = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        calls.push({ url });
+        if (url.includes("/boot-report")) {
+          return jsonResponse(bootReport());
+        }
+        if (url.includes("/events") && url.includes("lane=platform")) {
+          platformEventAttempts += 1;
+          if (platformEventAttempts === 1) {
+            return jsonResponse({ error: { code: "BOOM", message: "lane tail failed" } }, 500);
+          }
+          return jsonResponse(platformEventsPage());
+        }
+        if (url.includes("/events")) {
+          return jsonResponse(eventsPage());
+        }
+        if (url.includes("/role-messages") && url.includes("status=unread")) {
+          return jsonResponse({ messages: [roleMessage({})] });
+        }
+        if (url.includes("/role-messages") && url.includes("status=seen")) {
+          return jsonResponse({ messages: [] });
+        }
+        return jsonResponse({ error: { code: "NOT_FOUND", message: `Unexpected ${url}` } }, 404);
+      })
+    );
+
+    const host = mountSolid(() => (
+      <CoordinationView
+        projectId="proj-1"
+        canWriteTasks={true}
+        refreshNonce={0}
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("pm-product received a message");
+    });
+
+    const laneInput = host.querySelectorAll("input")[1] as HTMLInputElement;
+    setInputValue(laneInput, "platform");
+    flush();
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("lane tail failed");
+    });
+    expect(host.textContent).toContain("pm-product received a message");
+
+    const refresh = Array.from(host.querySelectorAll("button")).find(
+      (button) => button.textContent?.trim() === "Refresh"
+    );
+    refresh?.click();
+    flush();
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("platform only line");
+    });
+    expect(host.textContent).not.toContain("pm-product received a message");
+    const platformEventCalls = calls.filter(
+      (call) => call.url.includes("/events") && call.url.includes("lane=platform")
+    );
+    expect(platformEventCalls.at(-1)?.url).toContain("afterSeq=0&");
+  });
+
+  it("keeps the event tail when only the role changes", async () => {
+    const { calls } = stubCoordinationFetch();
+    const host = mountSolid(() => (
+      <CoordinationView
+        projectId="proj-1"
+        canWriteTasks={true}
+        refreshNonce={0}
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("pm-product received a message");
+    });
+
+    const roleInput = host.querySelector("input") as HTMLInputElement;
+    setInputValue(roleInput, "tl-backend");
+    flush();
+
+    await vi.waitFor(() => {
+      expect(
+        calls.some(
+          (call) =>
+            call.url.includes("/events") &&
+            call.url.includes("roleId=tl-backend") &&
+            call.url.includes("afterSeq=12&")
+        )
+      ).toBe(true);
+    });
+    expect(host.textContent).toContain("pm-product received a message");
   });
 });
