@@ -1035,10 +1035,23 @@ describe("acpAdapter", () => {
 
   it("builds command from agentBin and agentArgs", () => {
     const context = createContext();
-    expect(acpAdapter.buildCommand({ agentArgs: ["--stdio"] }, context)).toEqual({
-      bin: "acp",
-      args: ["--stdio"],
+    // Default bin is opencode and the "acp" subcommand is prepended when missing.
+    expect(acpAdapter.buildCommand({ agentArgs: [] }, context)).toEqual({
+      bin: "opencode",
+      args: ["acp"],
     });
+    expect(acpAdapter.buildCommand({ agentArgs: ["--stdio"] }, context)).toEqual({
+      bin: "opencode",
+      args: ["acp", "--stdio"],
+    });
+    // Does not duplicate "acp" when already supplied.
+    expect(
+      acpAdapter.buildCommand({ agentBin: "opencode", agentArgs: ["acp", "--foo"] }, context)
+    ).toEqual({
+      bin: "opencode",
+      args: ["acp", "--foo"],
+    });
+    // Non-opencode bins are passed through unchanged (they speak ACP directly).
     expect(
       acpAdapter.buildCommand({ agentBin: "/usr/local/bin/my-acp", agentArgs: ["--fast"] }, context)
     ).toEqual({

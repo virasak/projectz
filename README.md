@@ -218,10 +218,10 @@ Each CLI supports six runtimes via `--runtime` (configured in `worker-client/src
 5. **`acp` (Agent Client Protocol):**
 
    ```bash
-   projectz-builder --runtime acp --agent-bin <acp-agent-bin> --agent-arg <arg>
+   projectz-builder --runtime acp --agent-bin opencode --agent-arg acp --model gopencode/deepseek-v4.1-flash-free
    ```
 
-   Speaks JSON-RPC 2.0 over stdio (`initialize`, `session/new`, optional `session/set_model`, `session/prompt`, and `session/cancel`). When the agent advertises `agentCapabilities.mcpCapabilities.http: true`, Projectz passes the role's HTTP MCP server config in `session/new`. Permission requests auto-select `allow_always`, then `allow_once`, then the first `allow*` option. `--effort` is ignored with a warning.
+   Speaks JSON-RPC 2.0 over stdio (`initialize`, `session/new`, optional `session/set_model`, `session/prompt`, and `session/cancel`). When the agent advertises `agentCapabilities.mcpCapabilities.http: true`, Projectz passes the role's HTTP MCP server config in `session/new`. Permission requests auto-select `allow_always`, then `allow_once`, then the first `allow*` option. If the ACP server responds with JSON-RPC method-not-found / unsupported for `session/set_model`, the worker logs a non-fatal warning and continues with the server/default model (the run is not failed). `--effort` is ignored with a warning.
 
 6. **`custom`:**
 
