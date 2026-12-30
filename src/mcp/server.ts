@@ -32,6 +32,8 @@ import {
   McpRenewReviewInputSchema,
   McpRequestHumanApprovalInputSchema,
   McpRequestHumanApprovalOutputSchema,
+  McpResumeFromExternalInputSchema,
+  McpResumeFromExternalOutputSchema,
   McpSaveCheckpointInputSchema,
   McpSaveCheckpointOutputSchema,
   McpSearchWorkItemsInputSchema,
@@ -533,6 +535,27 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
           checkCommand: args.checkCommand,
           remainingWork: args.remainingWork,
           gitHeadSha: args.gitHeadSha,
+        });
+      })
+  );
+
+  server.registerTool(
+    "resume_from_external",
+    {
+      description:
+        "Resume an awaiting_external work item to ready, matching POST /api/v1/work-items/:id/resume-external, with no fencing token",
+      inputSchema: McpResumeFromExternalInputSchema,
+      outputSchema: McpResumeFromExternalOutputSchema,
+    },
+    (args) =>
+      executeMcpTool(actor, "tasks:write", async () => {
+        const workItem = await getWorkItemById(env.DB, args.workItemId);
+        const stub = env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+        return stub.resumeFromExternal({
+          workItemId: args.workItemId,
+          actorId: actor.id,
+          outcome: args.outcome,
+          reason: args.reason,
         });
       })
   );

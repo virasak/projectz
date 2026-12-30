@@ -976,6 +976,10 @@ export const ResumeFromExternalInputSchema = z.object({
   reason: z.string().trim().min(1).max(1000).optional(),
 });
 
+export const McpResumeFromExternalInputSchema = ResumeFromExternalInputSchema.extend({
+  workItemId: z.string().min(1),
+});
+
 export const SubmitReviewVerdictFindingInputSchema = z.object({
   filePath: z.string().min(1).nullable().optional(),
   lineNumber: z.number().int().positive().nullable().optional(),
@@ -1423,6 +1427,10 @@ export const McpSearchWorkItemsOutputSchema = z.object({
 export const McpPauseForExternalOutputSchema = z.object({
   status: WorkItemStatusSchema,
   externalWait: ExternalWaitInfoSchema,
+});
+
+export const McpResumeFromExternalOutputSchema = z.object({
+  status: WorkItemStatusSchema,
 });
 
 export const McpSubmitReviewVerdictOutputSchema = z.object({

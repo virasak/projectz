@@ -10,7 +10,7 @@
   <div id="sec-system-architecture" data-toc-section data-keywords="workers hono projectcoordinatordo d1 r2 queues prreconciliationworkflow websocket webhooks github gitlab gitea forgejo worker_clients review_leases admin tokens cf_authorization">
     <h3>System Architecture</h3>
     <p>
-      Human operators use an installable Solid 2, <code>@ui-sdk/solid</code>, Tailwind CSS v4, and XState v6 PWA spanning six workspace tabs (<code>Get Started</code>, <code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code>, <code>Telemetry</code>, and <code>Settings</code>), direct ticket permalinks at <code>/tickets/:itemKey</code>, global role token management at <code>/admin</code>, and worker device enrollment approval at <code>/device</code> (and <code>/setup/worker</code>), authenticating via Cloudflare Access <code>Cf-Access-Jwt-Assertion</code> or <code>CF_Authorization</code> cookie with same-origin CSRF checks. Autonomous agents call 24 tools over Streamable HTTP at <code>/mcp</code>, builder and reviewer CLI daemons (installed via GitHub Releases or built from <code>worker-client/</code>) stream push updates and batched <code>worker_logs</code> over <code>/ws/projects/:projectId/worker</code>, and project-scoped webhooks at <code>/webhooks/projects/:projectId/:provider</code> reconcile GitHub, GitLab, Gitea, and Forgejo events through <code>VCS_EVENTS_QUEUE</code> and <code>PrReconciliationWorkflow</code>. State persists across 21 Cloudflare D1 tables (migrations <code>0001</code> through <code>0012</code>), 10 <code>ProjectCoordinatorDO</code> SQLite tables, and Cloudflare R2.
+      Human operators use an installable Solid 2, <code>@ui-sdk/solid</code>, Tailwind CSS v4, and XState v6 PWA spanning six workspace tabs (<code>Get Started</code>, <code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code>, <code>Telemetry</code>, and <code>Settings</code>), direct ticket permalinks at <code>/tickets/:itemKey</code>, global role token management at <code>/admin</code>, and worker device enrollment approval at <code>/device</code> (and <code>/setup/worker</code>), authenticating via Cloudflare Access <code>Cf-Access-Jwt-Assertion</code> or <code>CF_Authorization</code> cookie with same-origin CSRF checks. Autonomous agents call 25 tools over Streamable HTTP at <code>/mcp</code>, builder and reviewer CLI daemons (installed via GitHub Releases or built from <code>worker-client/</code>) stream push updates and batched <code>worker_logs</code> over <code>/ws/projects/:projectId/worker</code>, and project-scoped webhooks at <code>/webhooks/projects/:projectId/:provider</code> reconcile GitHub, GitLab, Gitea, and Forgejo events through <code>VCS_EVENTS_QUEUE</code> and <code>PrReconciliationWorkflow</code>. State persists across 21 Cloudflare D1 tables (migrations <code>0001</code> through <code>0012</code>), 10 <code>ProjectCoordinatorDO</code> SQLite tables, and Cloudflare R2.
     </p>
 
     <div class="diagram-card">
@@ -40,7 +40,7 @@
           <rect x="16" y="158" width="224" height="114" rx="10" fill="var(--bg-surface-muted)" stroke="var(--status-active-fg)" stroke-width="1.6" />
           <text x="32" y="184" font-size="13" font-weight="700" fill="var(--text-primary)">Agents &amp; CLI Daemons</text>
           <text x="32" y="204" font-size="11" fill="var(--text-secondary)">builder · reviewer · pm · onboard CLIs</text>
-          <text x="32" y="224" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">Per-role /mcp (24 tools)</text>
+          <text x="32" y="224" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">Per-role /mcp (25 tools)</text>
           <text x="32" y="244" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-muted)">/ws/projects/:projectId/worker</text>
 
           <rect x="16" y="300" width="224" height="114" rx="10" fill="var(--bg-surface-muted)" stroke="var(--border-strong)" stroke-width="1.6" />
@@ -58,7 +58,7 @@
           <text x="309" y="126" font-size="11.5" font-family="var(--font-mono)" fill="var(--text-primary)">/api/v1/* REST API</text>
 
           <rect x="298" y="152" width="186" height="40" rx="6" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
-          <text x="309" y="176" font-size="11.5" font-family="var(--font-mono)" fill="var(--text-primary)">/mcp (24 MCP Tools)</text>
+          <text x="309" y="176" font-size="11.5" font-family="var(--font-mono)" fill="var(--text-primary)">/mcp (25 MCP Tools)</text>
 
           <rect x="298" y="202" width="186" height="50" rx="6" fill="var(--bg-surface)" stroke="var(--border-subtle)" />
           <text x="309" y="223" font-size="11" font-family="var(--font-mono)" fill="var(--text-primary)">/ws/projects/:projectId</text>

@@ -71,6 +71,7 @@ Coding agents connect over Streamable HTTP at `/mcp` with an `Authorization: Bea
 | `renew_lease` | `tasks:claim` | Extends an active lease (capped at 3600 seconds) after checking the fencing token |
 | `save_checkpoint` | `tasks:write` | Persists decisions, touched files, Git branch/SHA, and `nextStep`; quarantines the task if turn or USD budgets are breached |
 | `pause_for_external` | `tasks:write` | Pauses a leased item into `awaiting_external` (releasing the lease without consuming `attempts_used`) until CI or a manager resumes it |
+| `resume_from_external` | `tasks:write` | Resumes an `awaiting_external` item to `ready` without a fencing token or an attempts increment, using the same rules as `POST /resume-external` |
 | `submit_for_review` | `tasks:write` | Writes a `VerificationPacket` to R2, links PR metadata, checks `trust_boundary_globs_json`, and routes to `awaiting_human_approval` or `in_review` |
 | `record_review_finding` | `reviews:write` | Records `path:line` review findings (requires active `reviewLeaseId` for non-human actors on `in_review`) and rejects self-reviews (`403 ACTOR_SEPARATION_VIOLATION`) |
 | `submit_review_verdict` | `reviews:write` | Records a SHA-bound review gate verdict (`pass`, `block`, `error`) with focus, optional provider/model, batch findings, and SHA-deduped fix rounds (requires active `reviewLeaseId` matching `focus` and `reviewedSha` for non-human actors on `in_review`, consuming it on completion) |
@@ -490,7 +491,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 
 ## Documentation
 
-- [Visual user manual](https://virasak.github.io/projectz/manual/) multi-page interactive guide (12 chapters + 3 compiled Markdown guides, built from `docs/manual/chapters/` via `npm run build:docs`) covering every Web UI view, collapsible sidebar, Get Started checklist, mobile PWA UX & notifications, compact mobile Board and List, state-machine-driven Drag-and-Drop, `specifying` status, UI Project Creation, 5-tab Full-Detail Ticket Page with State Trajectory and token/model/effort usage, 4-cap Quarantine reset, Telemetry with Model & Effort Breakdown, an online-by-default worker roster, and Pause/Resume Workers, Project Settings, Global Admin Role Token Management (`/admin`), Ed25519 QR device approval (`/device`), Builder/Reviewer/PM Daemons (`agy`/`claude`/`codex`/`grok`/`custom`), GitHub Releases installer & `projectz-onboard`, annotated Light/Dark screenshots, interactive lifecycle statechart, 24 MCP tools, and troubleshooting matrix.
+- [Visual user manual](https://virasak.github.io/projectz/manual/) multi-page interactive guide (12 chapters + 3 compiled Markdown guides, built from `docs/manual/chapters/` via `npm run build:docs`) covering every Web UI view, collapsible sidebar, Get Started checklist, mobile PWA UX & notifications, compact mobile Board and List, state-machine-driven Drag-and-Drop, `specifying` status, UI Project Creation, 5-tab Full-Detail Ticket Page with State Trajectory and token/model/effort usage, 4-cap Quarantine reset, Telemetry with Model & Effort Breakdown, an online-by-default worker roster, and Pause/Resume Workers, Project Settings, Global Admin Role Token Management (`/admin`), Ed25519 QR device approval (`/device`), Builder/Reviewer/PM Daemons (`agy`/`claude`/`codex`/`grok`/`custom`), GitHub Releases installer & `projectz-onboard`, annotated Light/Dark screenshots, interactive lifecycle statechart, 25 MCP tools, and troubleshooting matrix.
 - [Getting started](docs/getting-started.md) step-by-step setup for local development, Remote MCP agent onboarding, worker/reviewer daemons, and Cloudflare deployment.
 - [Onboarding a project](docs/onboarding-project.md) runbook for registering a repository (`github`, `gitlab`, `gitea`, or `forgejo`), provisioning agent tokens, and verifying Remote MCP on a live deployment.
 - [Glossary of terms](docs/glossary.md) for human operators and coding agents (13 states, fencing tokens, DAG rules, scopes, review leases, token/model/effort usage events, device auth, worker logs, and error codes).
@@ -570,7 +571,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── do/             ProjectCoordinatorDO (leases, fencing, DAG, alarms, workers, worker_logs, review leases, WS)
 │   ├── domain/         Types, Zod schemas, roles, state machine, worker protocol, device auth, event lines, notifications, trajectory, DAG, glob, fencing, ULID
 │   ├── lib/            AES-256-GCM secret box, parseJsonWithSchema, structured logger, URL and DomainError helpers
-│   ├── mcp/            Remote Streamable HTTP MCP server (24 tools)
+│   ├── mcp/            Remote Streamable HTTP MCP server (25 tools)
 │   ├── services/       D1 queries, coordination/boot/events, device auth, web-push, push-subscriptions, R2 artifacts & media, webhooks, dev seed
 │   ├── vcs/            VCS provider registry, encrypted per-project settings, webhook ingress, and providers/ (github, gitlab, gitea)
 │   └── workflows/      PrReconciliationWorkflow and event reconciliation

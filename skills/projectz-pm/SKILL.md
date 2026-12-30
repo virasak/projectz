@@ -23,6 +23,10 @@ At session start, call `get_boot_report` with `projectId`, your `roleId` (such a
 - Returned `unreadMessages` are atomically marked `seen` so subsequent `poll_lane_events` calls do not re-deliver them.
 - Call `ack_role_message` (`status: "archived"`) once you finish handling a role inbox message.
 
+## External waits
+
+`get_boot_report` lists them in `awaitingExternalItems`. Linked CI still resumes them. To clear a stuck wait, call `resume_from_external` with `workItemId` and optional `outcome` and `reason`. Requires `tasks:write`. The item returns to `ready` without consuming `attemptsUsed`. A repeat call returns `INVALID_TRANSITION`.
+
 ## Settle with the user
 
 - Think with the user. If an instruction lacks a reason or introduces needless mechanism, say so and propose the simpler option first.

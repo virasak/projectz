@@ -4,11 +4,13 @@ import { z } from "zod";
 import { createApp } from "../src/api/routes";
 import {
   McpAckRoleMessageOutputSchema,
+  McpClaimTaskOutputSchema,
   McpCreateWorkItemOutputSchema,
   McpGetBootReportOutputSchema,
   McpListReadyTasksOutputSchema,
   McpPauseForExternalOutputSchema,
   McpPollLaneEventsOutputSchema,
+  McpResumeFromExternalOutputSchema,
   McpSearchWorkItemsOutputSchema,
   McpSendRoleMessageOutputSchema,
   McpSubmitReviewVerdictOutputSchema,
@@ -360,6 +362,161 @@ describe("Agent Skills Workflow Integration (Phases 1-3)", () => {
     expect(eventsPoll.eventLines).toContain(
       `worker:${created.itemKey} waiting-done pr:42 success`
     );
+  });
+
+  it("resumes awaiting_external items through resume_from_external without a fencing token", async () => {
+    const project = await seedProject({ key: "RSM" });
+    const builder = await seedActor({
+      id: "resume-builder",
+      displayName: "Resume Builder",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "tasks:write", "tasks:create"],
+    });
+    const reader = await seedActor({
+      id: "resume-reader",
+      displayName: "Resume Reader",
+      role: "reviewer_agent",
+      scopes: ["tasks:read"],
+    });
+
+    const created = await callMcpTool(
+      "create_work_item",
+      {
+        projectId: project.id,
+        type: "feature",
+        title: "Resume external wait",
+        specMarkdown: "Pause then resume",
+        acceptanceCriteria: ["Resumes to ready"],
+        lane: "platform",
+      },
+      McpCreateWorkItemOutputSchema,
+      builder.token
+    );
+
+    const claim = await callMcpTool(
+      "claim_task",
+      { workItemId: created.id },
+      McpClaimTaskOutputSchema,
+      builder.token
+    );
+
+    const paused = await callMcpTool(
+      "pause_for_external",
+      {
+        workItemId: created.id,
+        fencingToken: claim.fencingToken,
+        externalRef: "run:123",
+        checkCommand: "gh run view 123",
+        remainingWork: "Wait for the workflow",
+      },
+      McpPauseForExternalOutputSchema,
+      builder.token
+    );
+    expect(paused.status).toBe("awaiting_external");
+
+    const itemAfterPause = await getWorkItemById(env.DB, created.id);
+    expect(itemAfterPause.attemptsUsed).toBe(0);
+    expect(itemAfterPause.activeLeaseActorId).toBeNull();
+
+    const resumed = await callMcpTool(
+      "resume_from_external",
+      {
+        workItemId: created.id,
+        outcome: "cleared",
+        reason: "Stuck wait cleared by PM",
+      },
+      McpResumeFromExternalOutputSchema,
+      builder.token
+    );
+    expect(resumed).toEqual({ status: "ready" });
+
+    const itemAfterResume = await getWorkItemById(env.DB, created.id);
+    expect(itemAfterResume.status).toBe("ready");
+    expect(itemAfterResume.externalWait).toBeNull();
+    expect(itemAfterResume.attemptsUsed).toBe(0);
+    expect(itemAfterResume.activeLeaseActorId).toBeNull();
+
+    const eventsPoll = await callMcpTool(
+      "poll_lane_events",
+      { projectId: project.id, roleId: "pm", lane: "platform", advanceCursor: false },
+      McpPollLaneEventsOutputSchema,
+      builder.token
+    );
+    expect(eventsPoll.eventLines).toContain(
+      `worker:${created.itemKey} waiting-done run:123 cleared`
+    );
+
+    const forbiddenRes = await callMcp(
+      "tools/call",
+      { name: "resume_from_external", arguments: { workItemId: created.id } },
+      { token: reader.token }
+    );
+    expect(forbiddenRes.status).toBe(200);
+    const forbiddenCall = ToolCallResultSchema.parse(forbiddenRes.body.result);
+    expect(forbiddenCall.isError).toBe(true);
+    expect(forbiddenCall.content[0]?.text).toContain("FORBIDDEN");
+
+    const repeatRes = await callMcp(
+      "tools/call",
+      {
+        name: "resume_from_external",
+        arguments: { workItemId: created.id, outcome: "cleared" },
+      },
+      { token: builder.token }
+    );
+    expect(repeatRes.status).toBe(200);
+    const repeatCall = ToolCallResultSchema.parse(repeatRes.body.result);
+    expect(repeatCall.isError).toBe(true);
+    expect(repeatCall.content[0]?.text).toContain("INVALID_TRANSITION");
+
+    const second = await callMcpTool(
+      "create_work_item",
+      {
+        projectId: project.id,
+        type: "chore",
+        title: "Default resume outcome",
+        specMarkdown: "Pause then resume with defaults",
+        acceptanceCriteria: ["Uses resumed"],
+        lane: "platform",
+      },
+      McpCreateWorkItemOutputSchema,
+      builder.token
+    );
+    const secondClaim = await callMcpTool(
+      "claim_task",
+      { workItemId: second.id },
+      McpClaimTaskOutputSchema,
+      builder.token
+    );
+    await callMcpTool(
+      "pause_for_external",
+      {
+        workItemId: second.id,
+        fencingToken: secondClaim.fencingToken,
+        externalRef: "run:456",
+        checkCommand: "gh run view 456",
+        remainingWork: "Wait for the second workflow",
+      },
+      McpPauseForExternalOutputSchema,
+      builder.token
+    );
+    const defaultResume = await callMcpTool(
+      "resume_from_external",
+      { workItemId: second.id },
+      McpResumeFromExternalOutputSchema,
+      builder.token
+    );
+    expect(defaultResume).toEqual({ status: "ready" });
+
+    const defaultEvents = await callMcpTool(
+      "poll_lane_events",
+      { projectId: project.id, roleId: "pm", lane: "platform", advanceCursor: false },
+      McpPollLaneEventsOutputSchema,
+      builder.token
+    );
+    const defaultLine = `worker:${second.itemKey} waiting-done run:456 resumed`;
+    expect(defaultEvents.eventLines).toContain(defaultLine);
+    expect(defaultLine.endsWith(" resumed")).toBe(true);
   });
 
   it("supports PM tools: create_work_item, update_work_item, search_work_items, lane filtering, and isBrief", async () => {

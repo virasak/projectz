@@ -34,6 +34,8 @@ When your work must wait on an external system (CI workflow, deploy, or remote q
 2. Call `pause_for_external` with `workItemId`, `fencingToken`, `externalRef` (such as `run:12345` or PR URL), `checkCommand` (exact command to verify completion), `remainingWork`, and `gitHeadSha`.
 3. Stop editing and return. `pause_for_external` releases the lease without consuming `attempts_used`. Linked VCS CI webhooks automatically return the item to `ready` and emit `worker:<KEY> waiting-done` once checks finish.
 
+A manager with `tasks:write` may call `resume_from_external` to clear the wait by hand. The builder does not call it to skip CI.
+
 ## PR, screenshots, and fresh review
 
 1. Fetch `origin/<default>`; if new commits touch the same files, merge and rerun checks.
