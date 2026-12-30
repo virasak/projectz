@@ -379,7 +379,7 @@ export function formatUsage(): string {
     "  --agent-arg <arg>          Extra agent CLI arg (repeatable)",
     "  --custom-cmd <cmd>         Custom command template for --runtime custom (supports {model}, {prompt}, {workItemId}, {itemKey}, {projectId}, {projectKey}, {branch}, {repoDir}, {mcpServer}, {fencingToken}, {reviewedSha}, {baseSha}, {frozenDefaultSha}, {reviewFocus})",
     "  --model <model>            Model name passed to the agent (env: PROJECTZ_MODEL). agy startup rejects an id that 'agy models' does not list; grok startup rejects an id that 'grok models' does not list",
-    "  --effort <effort>          Effort level (agy and grok; ignored with warning on other runtimes; env: PROJECTZ_EFFORT). agy allows only none, low, medium, high, xhigh, or max; grok allows only none, minimal, low, medium, high, xhigh, or max",
+    "  --effort <effort>          Effort level (agy and grok; ignored with warning on other runtimes; env: PROJECTZ_EFFORT). agy allows only none, low, medium, high, xhigh, or max; grok allows only low, medium, high, or xhigh",
     "  --skill <name>             Skill slash command (default: projectz-builder, projectz-review-gate, or projectz-pm)",
     "  --skill-path <path>        Explicit path to SKILL.md",
     "  --mcp-server <name>        Role MCP server name (default: projectz-builder, projectz-reviewer, or projectz-triage, env: PROJECTZ_MCP_SERVER)",

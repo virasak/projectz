@@ -20,16 +20,10 @@ import type {
   CodingAgentAdapter,
 } from "./types";
 
-// Closed set for `grok --reasoning-effort` / `--effort`, not the in-session /effort menu.
-export const GROK_EFFORT_LEVELS = [
-  "none",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-] as const;
+// Values grok 1.0.122 accepts on `--reasoning-effort` / `--effort` for the default
+// model ("use one of: xhigh, high, medium, low"). none, minimal, and max are
+// rejected at flag parse before a session starts. No process is spawned to check effort.
+export const GROK_EFFORT_LEVELS = ["low", "medium", "high", "xhigh"] as const;
 
 const GROK_MODEL_BULLET = /^\s*[*+-]\s+(\S+)/;
 

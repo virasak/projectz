@@ -489,16 +489,8 @@ describe("daemon startup validation", () => {
     }
   });
 
-  it("accepts every grok flag effort and rejects other values without spawning models", async () => {
-    expect(GROK_EFFORT_LEVELS).toEqual([
-      "none",
-      "minimal",
-      "low",
-      "medium",
-      "high",
-      "xhigh",
-      "max",
-    ]);
+  it("accepts grok efforts low, medium, high, and xhigh and rejects the rest without spawning models", async () => {
+    expect(GROK_EFFORT_LEVELS).toEqual(["low", "medium", "high", "xhigh"]);
     for (const effort of GROK_EFFORT_LEVELS) {
       const accepted = vi.fn(async () => ({ stdout: "", stderr: "" }));
       await startAndReachResolve(
@@ -508,13 +500,17 @@ describe("daemon startup validation", () => {
       expect(accepted).not.toHaveBeenCalled();
     }
 
-    const rejected = vi.fn(async () => ({ stdout: GROK_MODELS_STDOUT, stderr: "" }));
-    await expectRejectedBeforeResolve(
-      makeConfig(["--runtime", "grok", "--effort", "turbo", "--model", "grok-4.7"]),
-      processAccess({ execFile: rejected }),
-      /Effort 'turbo' is not available for runtime 'grok'\. Expected one of: none, minimal, low, medium, high, xhigh, max\./
-    );
-    expect(rejected).not.toHaveBeenCalled();
+    for (const effort of ["none", "minimal", "max", "turbo"]) {
+      const rejected = vi.fn(async () => ({ stdout: GROK_MODELS_STDOUT, stderr: "" }));
+      await expectRejectedBeforeResolve(
+        makeConfig(["--runtime", "grok", "--effort", effort, "--model", "grok-4.7"]),
+        processAccess({ execFile: rejected }),
+        new RegExp(
+          `Effort '${effort}' is not available for runtime 'grok'\\. Expected one of: low, medium, high, xhigh\\.`
+        )
+      );
+      expect(rejected).not.toHaveBeenCalled();
+    }
   });
 
   it("does not catalog-check claude or codex models", async () => {
@@ -758,7 +754,7 @@ describe("daemon startup validation", () => {
       "Runtime executable '/missing/grok' for runtime 'grok' was not found."
     );
     expect(grokWarnings).toContain(
-      "Effort 'turbo' is not available for runtime 'grok'. Expected one of: none, minimal, low, medium, high, xhigh, max."
+      "Effort 'turbo' is not available for runtime 'grok'. Expected one of: low, medium, high, xhigh."
     );
     expect(grokWarnings).not.toContain("not-a-real-grok-model");
     expect(execFile).not.toHaveBeenCalled();
@@ -768,7 +764,7 @@ describe("daemon startup validation", () => {
     expect(usage).toContain("agy models");
     expect(usage).toContain("grok models");
     expect(usage).toContain("none, low, medium, high, xhigh, or max");
-    expect(usage).toContain("none, minimal, low, medium, high, xhigh, or max");
+    expect(usage).toContain("low, medium, high, or xhigh");
     expect(usage).toContain("agy and grok");
   });
 
