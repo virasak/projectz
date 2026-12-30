@@ -1605,8 +1605,8 @@ cmd_check() {
     exit 1
   fi
 
-  local service
-  service=$(PZ_BODY_FILE="$health_body" node -e '
+  local health_meta
+  health_meta=$(PZ_BODY_FILE="$health_body" node -e '
     const fs = require("fs");
     let data;
     try {
@@ -1620,13 +1620,210 @@ cmd_check() {
       process.exit(1);
     }
     const service = typeof data.service === "string" && data.service ? data.service : "unknown";
-    process.stdout.write(service + "\n");
+    const version = typeof data.version === "string" ? data.version : "";
+    process.stdout.write(service + "\t" + version);
   ')
+
+  local service="${health_meta%%$'\t'*}"
+  local health_version="${health_meta#*$'\t'}"
 
   local dev_mode
   dev_mode=$(fetch_config_dev_mode "$base_url")
 
-  printf 'health=ok service=%s devMode=%s\n' "$service" "$dev_mode"
+  if [[ -n "$health_version" ]]; then
+    printf 'health=ok service=%s devMode=%s version=%s\n' "$service" "$dev_mode" "$health_version"
+  else
+    printf 'health=ok service=%s devMode=%s\n' "$service" "$dev_mode"
+  fi
+
+  # Comparison rules match src/domain/release-version.ts.
+  if [[ -n "$health_version" ]]; then
+    PZ_SCRIPT_PATH="${BASH_SOURCE[0]}" PZ_CONTROL_PLANE_VERSION="$health_version" node <<'NODE'
+const fs = require("fs");
+const path = require("path");
+
+const PATTERN = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+.*)?$/;
+
+function isCanonicalNumeric(value) {
+  return value === "0" || /^[1-9]\d*$/.test(value);
+}
+
+function stripPrefix(raw) {
+  const trimmed = String(raw).trim();
+  if (trimmed.startsWith("v") || trimmed.startsWith("V")) {
+    return trimmed.slice(1);
+  }
+  return trimmed;
+}
+
+function formatReleaseVersion(raw) {
+  return `v${stripPrefix(raw)}`;
+}
+
+function parseReleaseVersion(raw) {
+  if (raw == null) {
+    return null;
+  }
+  const stripped = stripPrefix(raw);
+  if (!stripped) {
+    return null;
+  }
+  const match = PATTERN.exec(stripped);
+  if (!match) {
+    return null;
+  }
+  const major = match[1];
+  const minor = match[2];
+  const patch = match[3];
+  if (
+    major === undefined ||
+    minor === undefined ||
+    patch === undefined ||
+    !isCanonicalNumeric(major) ||
+    !isCanonicalNumeric(minor) ||
+    !isCanonicalNumeric(patch)
+  ) {
+    return null;
+  }
+  let prerelease = null;
+  if (match[4] !== undefined) {
+    const identifiers = match[4].split(".");
+    for (const identifier of identifiers) {
+      if (/^\d+$/.test(identifier) && !isCanonicalNumeric(identifier)) {
+        return null;
+      }
+    }
+    prerelease = identifiers;
+  }
+  return {
+    major: Number(major),
+    minor: Number(minor),
+    patch: Number(patch),
+    prerelease,
+  };
+}
+
+function compareNumericIdentifiers(left, right) {
+  if (left.length !== right.length) {
+    return left.length < right.length ? -1 : 1;
+  }
+  if (left === right) {
+    return 0;
+  }
+  return left < right ? -1 : 1;
+}
+
+function comparePrereleaseIdentifiers(left, right) {
+  const leftNumeric = /^\d+$/.test(left);
+  const rightNumeric = /^\d+$/.test(right);
+  if (leftNumeric && rightNumeric) {
+    return compareNumericIdentifiers(left, right);
+  }
+  if (leftNumeric) {
+    return -1;
+  }
+  if (rightNumeric) {
+    return 1;
+  }
+  if (left === right) {
+    return 0;
+  }
+  return left < right ? -1 : 1;
+}
+
+function compareParsed(left, right) {
+  if (left.major !== right.major) {
+    return left.major < right.major ? -1 : 1;
+  }
+  if (left.minor !== right.minor) {
+    return left.minor < right.minor ? -1 : 1;
+  }
+  if (left.patch !== right.patch) {
+    return left.patch < right.patch ? -1 : 1;
+  }
+  if (left.prerelease === null && right.prerelease === null) {
+    return 0;
+  }
+  if (left.prerelease !== null && right.prerelease === null) {
+    return -1;
+  }
+  if (left.prerelease === null && right.prerelease !== null) {
+    return 1;
+  }
+  const leftIds = left.prerelease ?? [];
+  const rightIds = right.prerelease ?? [];
+  const shared = Math.min(leftIds.length, rightIds.length);
+  for (let index = 0; index < shared; index += 1) {
+    const compared = comparePrereleaseIdentifiers(leftIds[index], rightIds[index]);
+    if (compared !== 0) {
+      return compared;
+    }
+  }
+  if (leftIds.length === rightIds.length) {
+    return 0;
+  }
+  return leftIds.length < rightIds.length ? -1 : 1;
+}
+
+function compareReleaseVersions(client, controlPlane) {
+  const parsedClient = parseReleaseVersion(client);
+  const parsedControlPlane = parseReleaseVersion(controlPlane);
+  if (parsedClient === null || parsedControlPlane === null) {
+    return "incomparable";
+  }
+  const compared = compareParsed(parsedClient, parsedControlPlane);
+  if (compared < 0) {
+    return "behind";
+  }
+  if (compared > 0) {
+    return "ahead";
+  }
+  return "same";
+}
+
+function readLocalVersion(root) {
+  const versionFile = path.join(root, "VERSION");
+  if (fs.existsSync(versionFile)) {
+    const text = fs.readFileSync(versionFile, "utf8").trim();
+    if (text) {
+      return text;
+    }
+  }
+  const pkgFile = path.join(root, "package.json");
+  if (fs.existsSync(pkgFile)) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgFile, "utf8"));
+      if (pkg && typeof pkg.version === "string" && pkg.version.trim()) {
+        const trimmed = pkg.version.trim();
+        if (trimmed.startsWith("v") || trimmed.startsWith("V")) {
+          return trimmed;
+        }
+        return `v${trimmed}`;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+const scriptPath = process.env.PZ_SCRIPT_PATH || "";
+let resolvedScript = scriptPath;
+try {
+  resolvedScript = fs.realpathSync(scriptPath);
+} catch {
+  resolvedScript = scriptPath;
+}
+const root = path.resolve(path.dirname(resolvedScript), "../..");
+const localVersion = readLocalVersion(root);
+const controlPlane = process.env.PZ_CONTROL_PLANE_VERSION || "";
+if (localVersion && compareReleaseVersions(localVersion, controlPlane) === "behind") {
+  process.stderr.write(
+    `Warning: local CLI ${formatReleaseVersion(localVersion)} is behind control plane ${formatReleaseVersion(controlPlane)}. Upgrade projectz-builder, projectz-reviewer, projectz-pm, and projectz-onboard together.\n`
+  );
+}
+NODE
+  fi
 }
 
 persist_tokens_file() {

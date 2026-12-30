@@ -45,6 +45,7 @@ export interface WorkspaceMachineInput {
 
 export interface WorkspaceMachineContext {
   devMode: boolean;
+  controlPlaneVersion: string;
   actor: AuthenticatedActor | null;
   projects: ProjectRecord[];
   selectedProjectId: string | null;
@@ -114,6 +115,7 @@ type EmittedSchema<TType extends WorkspaceMachineEmittedEvent["type"]> = Omit<
 
 export interface BootWorkspaceOutput {
   devMode: boolean;
+  controlPlaneVersion?: string;
   actor: AuthenticatedActor | null;
   projects: ProjectRecord[];
   bootErrors?: string[];
@@ -234,7 +236,7 @@ const workspaceSetup = setup({
             bootErrors.push(
               `Failed to load workspace config: ${getErrorMessage(error, "request failed")}`
             );
-            return { devMode: false };
+            return { devMode: false, version: "" };
           }),
           fetchMe().catch((error: unknown) => {
             bootErrors.push(
@@ -246,6 +248,7 @@ const workspaceSetup = setup({
         ]);
         return {
           devMode: cfg.devMode || Boolean(meRes?.devBypassAuth),
+          controlPlaneVersion: cfg.version?.trim() ?? "",
           actor: meRes?.actor ?? null,
           projects,
           ...(bootErrors.length > 0 ? { bootErrors } : {}),
@@ -390,6 +393,7 @@ export const workspaceMachine = workspaceSetup.createMachine({
     const parsedInput = readWorkspaceInput(input);
     return {
       devMode: false,
+      controlPlaneVersion: "",
       actor: null,
       projects: [],
       selectedProjectId: null,
@@ -428,6 +432,7 @@ export const workspaceMachine = workspaceSetup.createMachine({
               );
               const baseContext: Partial<WorkspaceMachineContext> = {
                 devMode: event.output.devMode,
+                controlPlaneVersion: event.output.controlPlaneVersion ?? "",
                 actor: event.output.actor,
                 projects: event.output.projects,
                 selectedProjectId: resolvedId,

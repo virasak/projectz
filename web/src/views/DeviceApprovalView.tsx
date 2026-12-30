@@ -45,6 +45,7 @@ export interface DeviceApprovalViewProps {
   code: string | null;
   currentActor: AuthenticatedActor | null;
   projects: readonly ProjectRecord[];
+  controlPlaneVersion?: string | null;
   refreshNonce?: number;
   backHref?: string;
   backLabel?: string;
@@ -550,7 +551,11 @@ export function DeviceApprovalView(props: DeviceApprovalViewProps) {
               <Show when={data.enrollment}>
                 {(enrollment) => (
                   <>
-                    <EnrollmentDetailsCard enrollment={enrollment()} nowMs={nowMs()} />
+                    <EnrollmentDetailsCard
+                      enrollment={enrollment()}
+                      nowMs={nowMs()}
+                      controlPlaneVersion={props.controlPlaneVersion}
+                    />
 
                     <Show when={enrollment().status === "pending" && canWriteActors()}>
                       <ApprovalConfigForm

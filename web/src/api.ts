@@ -405,6 +405,7 @@ export {
 
 const ConfigResponseSchema = z.object({
   devMode: z.boolean(),
+  version: z.string().min(1).optional(),
 });
 
 const MeResponseSchema = z.object({
@@ -609,7 +610,7 @@ async function requestJson<T>(input: string, schema: z.ZodType<T>, init?: Reques
   return schema.parse(parsedBody);
 }
 
-export async function fetchConfig(): Promise<{ devMode: boolean }> {
+export async function fetchConfig(): Promise<{ devMode: boolean; version?: string }> {
   return requestJson("/api/v1/config", ConfigResponseSchema);
 }
 

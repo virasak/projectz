@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
+import { compareReleaseVersions, formatReleaseVersion } from "../../../src/domain/release-version";
 import {
   type ActorRole,
   type ProjectTelemetry,
@@ -13,6 +14,7 @@ import {
   type WorkItemRecord,
 } from "../api";
 import {
+  BANNER_TONE_CLASSES,
   BudgetMeter,
   PILL_BASE,
   PILL_LANE,
@@ -54,6 +56,7 @@ interface TelemetryViewProps {
   latestWorkerLogBatch?: { seq: number; entries: readonly WorkerLogEntry[] } | null;
   socketConnected?: boolean;
   canWriteProjects?: boolean;
+  controlPlaneVersion?: string | null;
   onMutated?: (message: string) => void;
   onSelectWorkItem: (id: string) => void;
 }
@@ -157,10 +160,23 @@ function OfflineWorkersEmpty() {
   );
 }
 
+function releasePlane(version: string | null | undefined): string | null {
+  const trimmed = version?.trim() ?? "";
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function workerVersionLabel(version: string | null | undefined): string | null {
+  if (!version) {
+    return null;
+  }
+  return formatReleaseVersion(version);
+}
+
 function WorkerRosterTable(props: {
   headingId: string;
   caption: string;
   workers: readonly WorkerClientRecord[];
+  controlPlaneVersion?: string | null;
   selectedClientId: string | null;
   logsDrawerOpen: boolean;
   onInspectLogs: (clientId: string) => void;
@@ -210,14 +226,35 @@ function WorkerRosterTable(props: {
             {(worker) => {
               const logsPressed = () =>
                 props.logsDrawerOpen && props.selectedClientId === worker.clientId;
+              const versionLabel = () => workerVersionLabel(worker.version);
+              const plane = () => releasePlane(props.controlPlaneVersion);
+              const behindPlane = () => {
+                const controlPlane = plane();
+                return (
+                  controlPlane !== null &&
+                  compareReleaseVersions(worker.version, controlPlane) === "behind"
+                );
+              };
               return (
                 <tr class="transition-colors hover:bg-surface-muted/40">
                   <th scope="row" class="px-3.5 py-2.5 font-normal">
                     <div class="flex flex-col gap-0.5">
                       <span class="font-medium text-text-primary">{worker.clientName}</span>
-                      <span class="font-mono text-xs text-text-muted">
-                        {worker.hostname}
-                        {worker.version ? ` · v${worker.version}` : ""}
+                      <span class="flex flex-wrap items-center gap-1.5 font-mono text-xs text-text-muted">
+                        <span>
+                          {worker.hostname}
+                          {versionLabel() ? ` · ${versionLabel()}` : ""}
+                        </span>
+                        <Show when={behindPlane() && versionLabel() && plane()}>
+                          <span
+                            role="img"
+                            class={cx(PILL_BASE, "bg-status-approval-bg text-status-approval-fg")}
+                            data-version-skew="behind"
+                            aria-label={`Daemon ${versionLabel()} is behind control plane ${formatReleaseVersion(plane() ?? "")}`}
+                          >
+                            update CLI
+                          </span>
+                        </Show>
                       </span>
                     </div>
                   </th>
@@ -394,6 +431,7 @@ function WorkerFilterPanel(props: {
   connectCommand: string;
   reviewerConnectCommand: string;
   pmConnectCommand: string;
+  controlPlaneVersion?: string | null;
   selectedClientId: string | null;
   logsDrawerOpen: boolean;
   onViewOffline: () => void;
@@ -428,6 +466,7 @@ function WorkerFilterPanel(props: {
           headingId={props.headingId}
           caption={workerFilterCaption(props.filter, props.rows.length)}
           workers={props.rows}
+          controlPlaneVersion={props.controlPlaneVersion}
           selectedClientId={props.selectedClientId}
           logsDrawerOpen={props.logsDrawerOpen}
           onInspectLogs={props.onInspectLogs}
@@ -578,6 +617,22 @@ export function TelemetryView(props: TelemetryViewProps) {
 
   const onlineWorkers = createMemo(() => stats().workers.filter((worker) => worker.connected));
   const offlineWorkers = createMemo(() => stats().workers.filter((worker) => !worker.connected));
+  const behindDaemonCount = createMemo(() => {
+    const plane = releasePlane(props.controlPlaneVersion);
+    if (plane === null) {
+      return 0;
+    }
+    let count = 0;
+    for (const worker of stats().workers) {
+      if (
+        worker.status !== "disconnected" &&
+        compareReleaseVersions(worker.version, plane) === "behind"
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  });
   const selectedWorker = createMemo(() => {
     const clientId = selectedClientId();
     if (clientId === null) {
@@ -870,6 +925,25 @@ export function TelemetryView(props: TelemetryViewProps) {
             </Show>
           </div>
 
+          <Show when={behindDaemonCount() > 0}>
+            <div
+              role="status"
+              data-version-skew-banner="true"
+              class={cx(
+                "flex items-start gap-2 rounded-lg border px-3.5 py-2.5 text-sm font-medium",
+                BANNER_TONE_CLASSES.warning
+              )}
+            >
+              <AlertTriangle class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <span>
+                {behindDaemonCount()} {behindDaemonCount() === 1 ? "daemon is" : "daemons are"}{" "}
+                behind control plane{" "}
+                {formatReleaseVersion(releasePlane(props.controlPlaneVersion) ?? "")}. Upgrade
+                projectz-builder, projectz-reviewer, projectz-pm, and projectz-onboard together.
+              </span>
+            </div>
+          </Show>
+
           <Tabs
             value={workerStatusFilter()}
             onValueChange={setWorkerStatusFilter}
@@ -887,6 +961,7 @@ export function TelemetryView(props: TelemetryViewProps) {
                   connectCommand={stats().connectCommand}
                   reviewerConnectCommand={stats().reviewerConnectCommand}
                   pmConnectCommand={stats().pmConnectCommand}
+                  controlPlaneVersion={props.controlPlaneVersion}
                   selectedClientId={selectedClientId()}
                   logsDrawerOpen={logsDrawerOpen()}
                   onViewOffline={() => setWorkerStatusFilter("offline")}
@@ -906,6 +981,7 @@ export function TelemetryView(props: TelemetryViewProps) {
                   connectCommand={stats().connectCommand}
                   reviewerConnectCommand={stats().reviewerConnectCommand}
                   pmConnectCommand={stats().pmConnectCommand}
+                  controlPlaneVersion={props.controlPlaneVersion}
                   selectedClientId={selectedClientId()}
                   logsDrawerOpen={logsDrawerOpen()}
                   onViewOffline={() => setWorkerStatusFilter("offline")}
@@ -925,6 +1001,7 @@ export function TelemetryView(props: TelemetryViewProps) {
                   connectCommand={stats().connectCommand}
                   reviewerConnectCommand={stats().reviewerConnectCommand}
                   pmConnectCommand={stats().pmConnectCommand}
+                  controlPlaneVersion={props.controlPlaneVersion}
                   selectedClientId={selectedClientId()}
                   logsDrawerOpen={logsDrawerOpen()}
                   onViewOffline={() => setWorkerStatusFilter("offline")}
@@ -955,7 +1032,7 @@ export function TelemetryView(props: TelemetryViewProps) {
               }
               description={
                 selectedWorker()
-                  ? `${selectedWorker()?.hostname}${selectedWorker()?.version ? ` · v${selectedWorker()?.version}` : ""} · ${selectedWorker()?.actorDisplayName}`
+                  ? `${selectedWorker()?.hostname}${workerVersionLabel(selectedWorker()?.version) ? ` · ${workerVersionLabel(selectedWorker()?.version)}` : ""} · ${selectedWorker()?.actorDisplayName}`
                   : "Live activity and recent logs across all project workers."
               }
               headerMeta={

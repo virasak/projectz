@@ -1,6 +1,8 @@
 import { Hono } from "hono";
 import { ZodError, z } from "zod";
+import packageJson from "../../package.json";
 import { authenticateRequest, requireScope } from "../auth/middleware";
+import { normalizeReleaseVersion } from "../domain/release-version";
 import {
   AckRoleMessageInputSchema,
   ActorRoleSchema,
@@ -174,6 +176,8 @@ function parseContentLength(raw: string | undefined): number | null {
   return Number.isSafeInteger(parsed) ? parsed : Number.MAX_SAFE_INTEGER;
 }
 
+export const CONTROL_PLANE_VERSION = normalizeReleaseVersion(packageJson.version);
+
 export function createApp(): Hono<AppBindings> {
   const app = new Hono<AppBindings>();
 
@@ -239,6 +243,7 @@ export function createApp(): Hono<AppBindings> {
     return c.json({
       ok: true,
       service: "agent-pm-control-plane",
+      version: CONTROL_PLANE_VERSION,
       timestamp: new Date().toISOString(),
     });
   });
@@ -246,6 +251,7 @@ export function createApp(): Hono<AppBindings> {
   app.get("/api/v1/config", (c) => {
     return c.json({
       devMode: c.env.DEV_BYPASS_AUTH === "true",
+      version: CONTROL_PLANE_VERSION,
     });
   });
 
