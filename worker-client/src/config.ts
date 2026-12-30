@@ -193,6 +193,9 @@ const WorkerConfigInspectSchema = z
     url: HttpUrlSchema.transform((val) => val.replace(/\/+$/, "")).optional(),
     project: z.string().trim().min(1, "Project ID or key is required").optional(),
     ...WorkerClientConfigBaseShape,
+    builderRuntime: WorkerAgentRuntimeSchema.default("agy"),
+    reviewerRuntime: WorkerAgentRuntimeSchema.default("agy"),
+    pmRuntime: WorkerAgentRuntimeSchema.default("agy"),
   })
   .transform(applyWorkerConfigDefaults);
 
@@ -217,6 +220,9 @@ export interface InspectedWorkerConfig {
   isAdvisory: boolean;
   baseBranch: string | null;
   runtime: WorkerAgentRuntime;
+  builderRuntime: WorkerAgentRuntime;
+  reviewerRuntime: WorkerAgentRuntime;
+  pmRuntime: WorkerAgentRuntime;
   agentBin: string | null;
   agentArgs: string[];
   customCmd: string | null;
@@ -369,12 +375,12 @@ export function formatUsage(): string {
     "  --focus <name>             Review focus filter (default: code, env: PROJECTZ_REVIEW_FOCUS)",
     "  --advisory                 Mark reviewer verdicts as advisory (env: PROJECTZ_REVIEW_ADVISORY)",
     "  --base-branch <name>       Default base branch for review diffs (env: PROJECTZ_BASE_BRANCH)",
-    "  --runtime <name>           Agent runtime: agy|claude|codex|custom (default: agy; codex defaults to --full-auto unless overridden via --agent-arg)",
+    "  --runtime <name>           Agent runtime: agy|claude|codex|grok|custom (default: agy; codex defaults to --full-auto; grok defaults to --always-approve --output-format stream-json unless overridden via --agent-arg)",
     "  --agent-bin <path>         Override agent binary path (env: PROJECTZ_AGENT_BIN)",
     "  --agent-arg <arg>          Extra agent CLI arg (repeatable)",
     "  --custom-cmd <cmd>         Custom command template for --runtime custom (supports {model}, {prompt}, {workItemId}, {itemKey}, {projectId}, {projectKey}, {branch}, {repoDir}, {mcpServer}, {fencingToken}, {reviewedSha}, {baseSha}, {frozenDefaultSha}, {reviewFocus})",
     "  --model <model>            Model name passed to agent runtime (env: PROJECTZ_MODEL)",
-    "  --effort <effort>          Effort level (agy only; ignored with warning on other runtimes; env: PROJECTZ_EFFORT)",
+    "  --effort <effort>          Effort level (agy and grok; ignored with warning on other runtimes; env: PROJECTZ_EFFORT)",
     "  --skill <name>             Skill slash command (default: projectz-builder, projectz-review-gate, or projectz-pm)",
     "  --skill-path <path>        Explicit path to SKILL.md",
     "  --mcp-server <name>        Role MCP server name (default: projectz-builder, projectz-reviewer, or projectz-triage, env: PROJECTZ_MCP_SERVER)",
@@ -561,7 +567,12 @@ export function inspectWorkerConfig(
     useHostHomeFallback,
   });
 
-  const parsed = WorkerConfigInspectSchema.safeParse(buildRawWorkerConfig(cli, resolved));
+  const parsed = WorkerConfigInspectSchema.safeParse({
+    ...buildRawWorkerConfig(cli, resolved),
+    builderRuntime: resolved.builderRuntime,
+    reviewerRuntime: resolved.reviewerRuntime,
+    pmRuntime: resolved.pmRuntime,
+  });
   if (!parsed.success) {
     throw new Error(`Invalid worker client configuration: ${formatZodConfigIssues(parsed.error)}`);
   }
@@ -612,6 +623,9 @@ export function inspectWorkerConfig(
     isAdvisory: data.isAdvisory,
     baseBranch: data.baseBranch ?? null,
     runtime: data.runtime,
+    builderRuntime: data.builderRuntime,
+    reviewerRuntime: data.reviewerRuntime,
+    pmRuntime: data.pmRuntime,
     agentBin: data.agentBin ?? null,
     agentArgs: redactSecretArgs(data.agentArgs),
     customCmd: data.customCmd ? redactCommandText(data.customCmd) : null,
@@ -655,6 +669,9 @@ export function formatInspectedWorkerConfig(config: InspectedWorkerConfig): stri
     `  actorId: ${config.actorId ?? "(unset)"}`,
     `  hasToken: ${String(config.hasToken)}`,
     `  runtime: ${config.runtime}`,
+    `  builderRuntime: ${config.builderRuntime}`,
+    `  reviewerRuntime: ${config.reviewerRuntime}`,
+    `  pmRuntime: ${config.pmRuntime}`,
     `  model: ${config.model ?? "(unset)"}`,
     `  effort: ${config.effort ?? "(unset)"}`,
     `  agentBin: ${config.agentBin ?? "(default)"}`,

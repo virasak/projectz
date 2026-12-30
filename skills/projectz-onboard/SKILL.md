@@ -4,7 +4,7 @@ description: >
   Onboard any target git repository onto a live or local projectz control plane:
   inspect repo layout, link or create project and VCS config, provision or wire
   secret-safe scoped actor tokens, generate tailored .agent/ rules, configure
-  Antigravity/Claude Code/Codex harnesses, and verify live /mcp. Trigger:
+  Antigravity/Claude Code/Codex/Grok harnesses, and verify live /mcp. Trigger:
   "/projectz-onboard".
 ---
 
@@ -143,7 +143,7 @@ Create or update both files in the target repository based on the confirmed Phas
 
 ## Phase 5: Configure agent harness and verify live `/mcp`
 
-1. **Link portable `projectz-*` skills** into the chosen harness directory (`antigravity`, `claude`, `codex`, or `all`; `--harness` defaults to config or `all`):
+1. **Link portable `projectz-*` skills** into the chosen harness directory (`antigravity`, `claude`, `codex`, `grok`, or `all`; `--harness` defaults to config or `all`):
 
    ```sh
    projectz-onboard link-skills
@@ -159,7 +159,7 @@ Create or update both files in the target repository based on the confirmed Phas
    # projectz-onboard configure-mcp --harness all --slug "$PROJECT_SLUG"
    ```
 
-   Pass `--harness antigravity`, `claude`, or `codex` to target a single harness, and optionally `--server-prefix "$PROJECT_SLUG"` when onboarding multiple separate control-plane instances on one machine (defaults to `projectz-triage`, `projectz-builder`, and `projectz-reviewer`, and removes any stale single-token `projectz` entry pointing at the same URL unless `--keep-legacy` is set).
+   Pass `--harness antigravity`, `claude`, `codex`, or `grok` to target a single harness, and optionally `--server-prefix "$PROJECT_SLUG"` when onboarding multiple separate control-plane instances on one machine (defaults to `projectz-triage`, `projectz-builder`, and `projectz-reviewer`, and removes any stale single-token `projectz` entry pointing at the same URL unless `--keep-legacy` is set).
 
    Manual reference layout per harness:
 
@@ -214,6 +214,30 @@ Create or update both files in the target repository based on the confirmed Phas
      url = "<PM_BASE_URL>/mcp"
      bearer_token_env_var = "PROJECTZ_REVIEWER_TOKEN"
      ```
+   - **Grok** (skills in `~/.grok/skills/`):
+     `configure-mcp` writes three `[mcp_servers.projectz-*]` entries and their `[mcp_servers.projectz-*.headers]` tables in `~/.grok/config.toml` (`0600`):
+     ```toml
+     [mcp_servers.projectz-triage]
+     url = "<PM_BASE_URL>/mcp"
+     enabled = true
+
+     [mcp_servers.projectz-triage.headers]
+     Authorization = "Bearer <TRIAGE_TOKEN>"
+
+     [mcp_servers.projectz-builder]
+     url = "<PM_BASE_URL>/mcp"
+     enabled = true
+
+     [mcp_servers.projectz-builder.headers]
+     Authorization = "Bearer <BUILDER_TOKEN>"
+
+     [mcp_servers.projectz-reviewer]
+     url = "<PM_BASE_URL>/mcp"
+     enabled = true
+
+     [mcp_servers.projectz-reviewer.headers]
+     Authorization = "Bearer <REVIEWER_TOKEN>"
+     ```
    - **Pi and other MCP clients:** Configure three separate MCP server entries (`projectz-triage`, `projectz-builder`, `projectz-reviewer`) pointing at `<PM_BASE_URL>/mcp` using Streamable HTTP transport (`Accept: application/json, text/event-stream`, `MCP-Protocol-Version: 2025-03-26`) with each role's distinct `Authorization: Bearer <TOKEN>` from `~/.config/projectz/<slug>-tokens.json`, and load the `skills/projectz-*` skill directories.
 
 3. **Run the live multi-role `/mcp` smoke test** (verifies `/api/v1/me` role & scopes, distinct actor IDs, `initialize`, and role-appropriate `tools/call` across all configured role servers without printing secrets; `--slug` and `--project-id` auto-resolve inside a configured repo):
@@ -224,6 +248,6 @@ Create or update both files in the target repository based on the confirmed Phas
    # projectz-onboard smoke-mcp --slug "$PROJECT_SLUG" --project-id "$PROJECT_ID" --harness all
    ```
 
-   Omit `--harness` to verify the tokens in `~/.config/projectz/<slug>-tokens.json` directly, or pass `--harness antigravity|claude|codex` for a single harness. For local `DEV_BYPASS_AUTH=true` instances without token files, pass `--url "$PM_BASE_URL" --project-id "$PROJECT_ID" --dev-bypass`.
+   Omit `--harness` to verify the tokens in `~/.config/projectz/<slug>-tokens.json` directly, or pass `--harness antigravity|claude|codex|grok` for a single harness. For local `DEV_BYPASS_AUTH=true` instances without token files, pass `--url "$PM_BASE_URL" --project-id "$PROJECT_ID" --dev-bypass`.
 
    Once `/mcp` is connected in the harness session, verify `list_ready_tasks` (via `projectz-builder` or `projectz-triage`), `get_boot_report` (via `projectz-triage` for PM sessions), and `list_review_tasks` (via `projectz-reviewer` for review sessions) respond cleanly before handing off to `projectz-pm`, `projectz-builder`, or `projectz-review-gate`.

@@ -24,6 +24,13 @@ const ShowConfigJsonSchema = z.object({
   tokenFile: z.string().nullable(),
   hasTriageToken: z.boolean(),
   hasBuilderToken: z.boolean(),
+  baseBranch: z.string().nullable(),
+  harness: z.string().nullable(),
+  runtime: z.string().nullable(),
+  builderRuntime: z.string().nullable(),
+  reviewerRuntime: z.string().nullable(),
+  pmRuntime: z.string().nullable(),
+  serverPrefix: z.string().nullable(),
   triageActor: z.string().nullable(),
   builderActor: z.string().nullable(),
   repoDir: z.string(),
@@ -676,6 +683,109 @@ describe("config resolver parity across worker-client, onboard-helper.sh, and up
     ).toThrow(/Unrecognized key.*"worker"/i);
     await expect(runOnboardShowConfig(legacySandbox.nestedDir, legacyEnv)).rejects.toThrow(
       /unrecognized key "worker"/i
+    );
+  });
+
+  it("maintains runtime parity (top-level default, per-role overrides, env override, and grok) and rejects invalid runtimes", async () => {
+    const sandbox = await makeSandbox();
+    await writeJson(path.join(sandbox.repoDir, ".projectz.json"), {
+      url: "https://rt.example.com",
+      projectId: "proj_rt",
+      harness: "grok",
+      runtime: "grok",
+      builder: { runtime: "codex" },
+      reviewer: { runtime: "claude" },
+      pm: { runtime: "agy" },
+    });
+
+    const resolveRole = (role: "builder" | "reviewer" | "pm", extraEnv: Record<string, string> = {}) => {
+      const env = buildIsolatedEnv(sandbox.homeDir, { PROJECTZ_ROLE: role, ...extraEnv });
+      return resolveProjectzConfig({
+        env: env as Record<string, string | undefined>,
+        cwd: sandbox.nestedDir,
+        useHostHomeFallback: false,
+      });
+    };
+
+    const baseEnv = buildIsolatedEnv(sandbox.homeDir);
+    const onboard = await runOnboardShowConfig(sandbox.nestedDir, baseEnv);
+
+    expect(onboard.harness).toBe("grok");
+    expect(onboard.runtime).toBe("grok");
+    expect(onboard.builderRuntime).toBe("codex");
+    expect(onboard.reviewerRuntime).toBe("claude");
+    expect(onboard.pmRuntime).toBe("agy");
+
+    expect(resolveRole("builder").runtime).toBe(onboard.builderRuntime);
+    expect(resolveRole("reviewer").runtime).toBe(onboard.reviewerRuntime);
+    expect(resolveRole("pm").runtime).toBe(onboard.pmRuntime);
+
+    // PROJECTZ_RUNTIME overrides top-level and per-role runtimes
+    const envOverride = buildIsolatedEnv(sandbox.homeDir, { PROJECTZ_RUNTIME: "grok" });
+    const onboardOverride = await runOnboardShowConfig(sandbox.nestedDir, envOverride);
+    expect(onboardOverride.runtime).toBe("grok");
+    expect(onboardOverride.builderRuntime).toBe("grok");
+    expect(onboardOverride.reviewerRuntime).toBe("grok");
+    expect(onboardOverride.pmRuntime).toBe("grok");
+    expect(resolveRole("builder", { PROJECTZ_RUNTIME: "grok" }).runtime).toBe("grok");
+    expect(resolveRole("reviewer", { PROJECTZ_RUNTIME: "grok" }).runtime).toBe("grok");
+    expect(resolveRole("pm", { PROJECTZ_RUNTIME: "grok" }).runtime).toBe("grok");
+
+    // Global per-project default runtime fallback when roles omit override
+    const defaultOnlySandbox = await makeSandbox();
+    await writeJson(path.join(defaultOnlySandbox.repoDir, ".projectz.json"), {
+      url: "https://rt-def.example.com",
+      runtime: "grok",
+    });
+    const defEnv = buildIsolatedEnv(defaultOnlySandbox.homeDir);
+    const defOnboard = await runOnboardShowConfig(defaultOnlySandbox.nestedDir, defEnv);
+    expect(defOnboard.runtime).toBe("grok");
+    expect(defOnboard.builderRuntime).toBe("grok");
+    expect(defOnboard.reviewerRuntime).toBe("grok");
+    expect(defOnboard.pmRuntime).toBe("grok");
+
+    // Invalid top-level runtime rejected by both resolvers
+    const badTopSandbox = await makeSandbox();
+    await writeJson(path.join(badTopSandbox.repoDir, ".projectz.json"), {
+      url: "https://bad-rt.example.com",
+      runtime: "bogus",
+    });
+    const badTopEnv = buildIsolatedEnv(badTopSandbox.homeDir);
+    expect(() =>
+      resolveProjectzConfig({
+        env: badTopEnv as Record<string, string | undefined>,
+        cwd: badTopSandbox.nestedDir,
+        useHostHomeFallback: false,
+      })
+    ).toThrow(/bogus|runtime/i);
+    await expect(runOnboardShowConfig(badTopSandbox.nestedDir, badTopEnv)).rejects.toThrow(
+      /invalid .*runtime/i
+    );
+
+    // Invalid daemon-section runtime rejected by both resolvers
+    for (const section of ["builder", "reviewer", "pm"] as const) {
+      const badSecSandbox = await makeSandbox();
+      await writeJson(path.join(badSecSandbox.repoDir, ".projectz.json"), {
+        url: "https://bad-sec-rt.example.com",
+        [section]: { runtime: "nope" },
+      });
+      const badSecEnv = buildIsolatedEnv(badSecSandbox.homeDir, { PROJECTZ_ROLE: section });
+      expect(() =>
+        resolveProjectzConfig({
+          env: badSecEnv as Record<string, string | undefined>,
+          cwd: badSecSandbox.nestedDir,
+          useHostHomeFallback: false,
+        })
+      ).toThrow(/nope|runtime/i);
+      await expect(runOnboardShowConfig(badSecSandbox.nestedDir, badSecEnv)).rejects.toThrow(
+        /invalid .*runtime/i
+      );
+    }
+
+    // Invalid PROJECTZ_RUNTIME env var rejected by both resolvers
+    const badEnv = buildIsolatedEnv(defaultOnlySandbox.homeDir, { PROJECTZ_RUNTIME: "not-real" });
+    await expect(runOnboardShowConfig(defaultOnlySandbox.nestedDir, badEnv)).rejects.toThrow(
+      /invalid PROJECTZ_RUNTIME/i
     );
   });
 });

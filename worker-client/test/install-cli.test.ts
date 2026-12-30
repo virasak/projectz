@@ -490,11 +490,12 @@ describe("projectz CLI packaging and GitHub Release installer", () => {
       expect(await readlink(linkPath)).toContain(installDir);
     }
 
-    // Verify all 5 portable skills linked into antigravity, claude, and codex
+    // Verify all 5 portable skills linked into antigravity, claude, codex, and grok
     const harnessDirs = [
       path.join(fakeHome, ".gemini/config/skills"),
       path.join(fakeHome, ".claude/skills"),
       path.join(fakeHome, ".codex/skills"),
+      path.join(fakeHome, ".grok/skills"),
     ];
     for (const hdir of harnessDirs) {
       for (const skill of EXPECTED_SKILLS) {
@@ -646,7 +647,7 @@ describe("projectz CLI packaging and GitHub Release installer", () => {
       { cwd: outsideCwd, env: baseEnv }
     );
     expect(uninstallRes.stdout).toContain("bin links removed:   4");
-    expect(uninstallRes.stdout).toContain("skill links removed: 15");
+    expect(uninstallRes.stdout).toContain("skill links removed: 20");
     expect(uninstallRes.stdout).toContain("install dir removed: yes");
 
     expect(existsSync(installDir)).toBe(false);
@@ -804,6 +805,60 @@ describe("projectz CLI packaging and GitHub Release installer", () => {
     expect(existsSync(path.join(fakeHome, ".claude/skills"))).toBe(false);
     expect(existsSync(path.join(fakeHome, ".codex/skills"))).toBe(false);
     expect(existsSync(path.join(fakeHome, ".gemini/config/skills"))).toBe(false);
+    expect(existsSync(path.join(fakeHome, ".grok/skills"))).toBe(false);
+  });
+
+  it("supports --harness grok install and removes ~/.grok/skills symlinks on --uninstall", async () => {
+    const sandbox = await mkdtemp(path.join(os.tmpdir(), "projectz-grok-harness-"));
+    cleanupDirs.push(sandbox);
+
+    const fakeHome = path.join(sandbox, "home");
+    const binDir = path.join(sandbox, "bin");
+    const installDir = path.join(sandbox, "share/projectz");
+    await mkdir(fakeHome, { recursive: true });
+
+    const server = await startStaticDirServer(releaseV1Dir);
+    activeServers.push(server);
+
+    const installRes = await execFileAsync(
+      "bash",
+      [
+        INSTALL_SCRIPT,
+        "--version",
+        "v0.1.0-test.1",
+        "--base-url",
+        server.baseUrl,
+        "--bin-dir",
+        binDir,
+        "--install-dir",
+        installDir,
+        "--harness",
+        "grok",
+      ],
+      { cwd: sandbox, env: { ...process.env, HOME: fakeHome } }
+    );
+    expect(installRes.stdout).toContain("harness=grok skill=projectz-builder");
+    expect(installRes.stdout).toContain("skills:      linked (grok)");
+
+    const grokSkillsDir = path.join(fakeHome, ".grok/skills");
+    for (const skill of EXPECTED_SKILLS) {
+      const dest = path.join(grokSkillsDir, skill);
+      expect((await lstat(dest)).isSymbolicLink()).toBe(true);
+      expect(await readlink(dest)).toBe(path.join(installDir, "skills", skill));
+    }
+    expect(existsSync(path.join(fakeHome, ".claude/skills"))).toBe(false);
+    expect(existsSync(path.join(fakeHome, ".codex/skills"))).toBe(false);
+    expect(existsSync(path.join(fakeHome, ".gemini/config/skills"))).toBe(false);
+
+    const uninstallRes = await execFileAsync(
+      "bash",
+      [INSTALL_SCRIPT, "--uninstall", "--bin-dir", binDir, "--install-dir", installDir],
+      { cwd: sandbox, env: { ...process.env, HOME: fakeHome } }
+    );
+    expect(uninstallRes.stdout).toContain("skill links removed: 5");
+    for (const skill of EXPECTED_SKILLS) {
+      expect(existsSync(path.join(grokSkillsDir, skill))).toBe(false);
+    }
   });
 
   it("resolves detectSkillPath fallback chain (repoDir -> CLI realpath sibling -> PROJECTZ_INSTALL_DIR / HOME) and repo CLI --version fallback", async () => {

@@ -21,7 +21,7 @@ Usage:
   onboard-helper.sh check [--url <base-url>] [options]
   onboard-helper.sh provision-actors [options]
   onboard-helper.sh wire-tokens [options]
-  onboard-helper.sh link-skills [--harness <antigravity|claude|codex|all>] [options]
+  onboard-helper.sh link-skills [--harness <antigravity|claude|codex|grok|all>] [options]
   onboard-helper.sh configure-mcp [options]
   onboard-helper.sh smoke-mcp [options]
 
@@ -75,14 +75,14 @@ Subcommands:
     --no-upload-env              Skip writing upload-screenshot.env
 
   link-skills
-    --harness <name>             antigravity | claude | codex | all (default: config or all)
+    --harness <name>             antigravity | claude | codex | grok | all (default: config or all)
     --skills-src <dir>           Source skills directory (default: script parent dir)
     --repo-dir <path>            Repository directory for project discovery
     --config-dir <dir>           Config directory
     --force                      Replace non-symlink targets at destination
 
   configure-mcp
-    --harness <name>             antigravity | claude | codex | all (default: config or all)
+    --harness <name>             antigravity | claude | codex | grok | all (default: config or all)
     --slug <slug>                Config slug for <config-dir>/<slug>-tokens.json
     --token-file <path>          Explicit token JSON file path
     --url <base-url>             Control plane base URL (overrides token file)
@@ -103,7 +103,7 @@ Subcommands:
     --actor <actor-id>           Verify a single actor ID from token file
     --project-id <project-id>    Project ID (overrides token file)
     --token-file <path>          Explicit token JSON file path
-    --harness <name>             Verify configured harness MCP servers (antigravity | claude | codex | all)
+    --harness <name>             Verify configured harness MCP servers (antigravity | claude | codex | grok | all)
     --server-prefix <prefix>     MCP server name prefix to verify (default: config or projectz)
     --roles <csv>                Comma-separated roles to verify (default: config or triage,builder,reviewer)
     --codex-env-file <path>      Env file to read unset Codex bearer_token_env_var values from
@@ -122,7 +122,8 @@ Environment:
   PROJECTZ_PROJECT               Project ID, key, or name
   PROJECTZ_SLUG                  Token profile slug
   PROJECTZ_TOKEN_FILE            Explicit token JSON file path
-  PROJECTZ_HARNESS               Default harness (antigravity | claude | codex | all)
+  PROJECTZ_HARNESS               Default harness (antigravity | claude | codex | grok | all)
+  PROJECTZ_RUNTIME               Default runtime (agy | claude | codex | grok | custom)
   PROJECTZ_BASE_BRANCH           Default base branch
   PM_ADMIN_TOKEN                 Default admin token env var for provision-actors
   PROJECTZ_TRIAGE_TOKEN          Triage token for wire-tokens
@@ -270,7 +271,8 @@ resolve_projectz_config() {
 
     const env = process.env;
     const cwd = path.resolve(process.cwd());
-    const ALLOWED_HARNESSES = new Set(["antigravity", "claude", "codex", "all"]);
+    const ALLOWED_HARNESSES = new Set(["antigravity", "claude", "codex", "grok", "all"]);
+    const ALLOWED_RUNTIMES = new Set(["agy", "claude", "codex", "grok", "custom"]);
     const ALLOWED_ROLES = new Set(["triage", "builder", "reviewer"]);
     const DAEMON_KEYS = new Set([
       "runtime", "agentBin", "agentArgs", "customCmd", "model", "effort",
@@ -347,7 +349,16 @@ resolve_projectz_config() {
       const cleaned = nonEmpty(raw);
       if (cleaned === undefined) return undefined;
       if (!ALLOWED_HARNESSES.has(cleaned)) {
-        fail(`invalid ${label} "${raw}" (expected antigravity, claude, codex, or all)`);
+        fail(`invalid ${label} "${raw}" (expected antigravity, claude, codex, grok, or all)`);
+      }
+      return cleaned;
+    }
+
+    function validateRuntime(raw, label) {
+      if (raw === undefined) return undefined;
+      const cleaned = nonEmpty(raw);
+      if (cleaned === undefined || !ALLOWED_RUNTIMES.has(cleaned)) {
+        fail(`invalid ${label} "${raw}" (expected agy, claude, codex, grok, or custom)`);
       }
       return cleaned;
     }
@@ -531,6 +542,7 @@ resolve_projectz_config() {
         }
       }
       const out = { ...raw };
+      if (raw.runtime !== undefined) out.runtime = validateRuntime(raw.runtime, `${label}.runtime`);
       if (raw.actor !== undefined) {
         const a = nonEmpty(raw.actor);
         if (!a) fail(`Invalid config in ${label}: actor must be non-empty string`);
@@ -575,6 +587,7 @@ resolve_projectz_config() {
       }
       if (raw.slug !== undefined) out.slug = validateSlug(raw.slug, `${label}.slug`);
       if (raw.harness !== undefined) out.harness = validateHarness(raw.harness, `${label}.harness`);
+      if (raw.runtime !== undefined) out.runtime = validateRuntime(raw.runtime, `${label}.runtime`);
       if (raw.serverPrefix !== undefined) out.serverPrefix = validateSlug(raw.serverPrefix, `${label}.serverPrefix`);
       if (raw.roles !== undefined) out.roles = validateRolesArray(raw.roles, `${label}.roles`);
       if (raw.actors !== undefined) out.actors = validateActorsMap(raw.actors, label);
@@ -828,6 +841,9 @@ resolve_projectz_config() {
     const cliRoles = parseRolesCsv(env.PZ_CLI_ROLES, "--roles");
     const cliHarness = validateHarness(env.PZ_CLI_HARNESS, "--harness");
     const envHarness = validateHarness(env.PROJECTZ_HARNESS, "PROJECTZ_HARNESS");
+    const envRuntime = nonEmpty(env.PROJECTZ_RUNTIME) !== undefined
+      ? validateRuntime(env.PROJECTZ_RUNTIME, "PROJECTZ_RUNTIME")
+      : undefined;
     const envBaseBranch = nonEmpty(env.PROJECTZ_BASE_BRANCH);
     const cliTriageActor = nonEmpty(env.PZ_CLI_TRIAGE_ACTOR);
     const cliBuilderActor = nonEmpty(env.PZ_CLI_BUILDER_ACTOR);
@@ -1035,6 +1051,43 @@ resolve_projectz_config() {
       globalConfig && globalConfig.harness
     );
 
+    const resolvedRuntime = pickFirst(
+      envRuntime,
+      globalProject && globalProject.runtime,
+      projectConfig && projectConfig.runtime,
+      globalConfig && globalConfig.runtime
+    );
+
+    const resolvedBuilderRuntime = pickFirst(
+      envRuntime,
+      globalProject && globalProject.builder && globalProject.builder.runtime,
+      globalProject && globalProject.runtime,
+      projectConfig && projectConfig.builder && projectConfig.builder.runtime,
+      projectConfig && projectConfig.runtime,
+      globalConfig && globalConfig.builder && globalConfig.builder.runtime,
+      globalConfig && globalConfig.runtime
+    );
+
+    const resolvedReviewerRuntime = pickFirst(
+      envRuntime,
+      globalProject && globalProject.reviewer && globalProject.reviewer.runtime,
+      globalProject && globalProject.runtime,
+      projectConfig && projectConfig.reviewer && projectConfig.reviewer.runtime,
+      projectConfig && projectConfig.runtime,
+      globalConfig && globalConfig.reviewer && globalConfig.reviewer.runtime,
+      globalConfig && globalConfig.runtime
+    );
+
+    const resolvedPmRuntime = pickFirst(
+      envRuntime,
+      globalProject && globalProject.pm && globalProject.pm.runtime,
+      globalProject && globalProject.runtime,
+      projectConfig && projectConfig.pm && projectConfig.pm.runtime,
+      projectConfig && projectConfig.runtime,
+      globalConfig && globalConfig.pm && globalConfig.pm.runtime,
+      globalConfig && globalConfig.runtime
+    );
+
     const resolvedServerPrefix = pickFirst(
       cliServerPrefix,
       globalProject && globalProject.serverPrefix,
@@ -1101,6 +1154,10 @@ resolve_projectz_config() {
       hasReviewerToken: tokenMatchesOrigin && hasRoleToken(tokenProfile, "reviewer", "reviewer_agent", resolvedReviewerActor, resolvedSlug),
       baseBranch: resolvedBaseBranch ?? null,
       harness: resolvedHarness ?? null,
+      runtime: resolvedRuntime ?? null,
+      builderRuntime: resolvedBuilderRuntime ?? null,
+      reviewerRuntime: resolvedReviewerRuntime ?? null,
+      pmRuntime: resolvedPmRuntime ?? null,
       serverPrefix: resolvedServerPrefix ?? null,
       roles: resolvedRoles ?? null,
       triageActor: resolvedTriageActor ?? null,
@@ -1454,6 +1511,10 @@ cmd_show_config() {
       `has_reviewer_token=${Boolean(d.hasReviewerToken)}`,
       `base_branch=${d.baseBranch || ""}`,
       `harness=${d.harness || ""}`,
+      `runtime=${d.runtime || ""}`,
+      `builder_runtime=${d.builderRuntime || ""}`,
+      `reviewer_runtime=${d.reviewerRuntime || ""}`,
+      `pm_runtime=${d.pmRuntime || ""}`,
       `server_prefix=${d.serverPrefix || ""}`,
       `roles=${Array.isArray(d.roles) ? d.roles.join(",") : ""}`,
       `triage_actor=${d.triageActor || ""}`,
@@ -2287,12 +2348,16 @@ cmd_link_skills() {
       target_names=("codex")
       target_dirs=("${HOME}/.codex/skills")
       ;;
+    grok)
+      target_names=("grok")
+      target_dirs=("${HOME}/.grok/skills")
+      ;;
     all)
-      target_names=("antigravity" "claude" "codex")
-      target_dirs=("${HOME}/.gemini/config/skills" "${HOME}/.claude/skills" "${HOME}/.codex/skills")
+      target_names=("antigravity" "claude" "codex" "grok")
+      target_dirs=("${HOME}/.gemini/config/skills" "${HOME}/.claude/skills" "${HOME}/.codex/skills" "${HOME}/.grok/skills")
       ;;
     *)
-      echo "Error: invalid --harness '$harness' (expected antigravity, claude, codex, or all)" >&2
+      echo "Error: invalid --harness '$harness' (expected antigravity, claude, codex, grok, or all)" >&2
       exit 1
       ;;
   esac
@@ -2524,10 +2589,10 @@ cmd_configure_mcp() {
   reviewer_actor="$RES_REVIEWER_ACTOR"
 
   case "$harness" in
-    antigravity|claude|codex|all)
+    antigravity|claude|codex|grok|all)
       ;;
     *)
-      echo "Error: invalid --harness '$harness' (expected antigravity, claude, codex, or all)" >&2
+      echo "Error: invalid --harness '$harness' (expected antigravity, claude, codex, grok, or all)" >&2
       exit 1
       ;;
   esac
@@ -2697,7 +2762,8 @@ cmd_configure_mcp() {
     antigravity) targets=("antigravity") ;;
     claude) targets=("claude") ;;
     codex) targets=("codex") ;;
-    all) targets=("antigravity" "claude" "codex") ;;
+    grok) targets=("grok") ;;
+    all) targets=("antigravity" "claude" "codex" "grok") ;;
   esac
 
   local t
@@ -3038,6 +3104,375 @@ cmd_configure_mcp() {
         else
           printf 'codex_env_file=skipped\n'
         fi
+        ;;
+
+      grok)
+        local grok_dir="${HOME}/.grok"
+        local grok_file="${grok_dir}/config.toml"
+        mkdir -p "$grok_dir"
+        local stage
+        stage=$(mktemp "${grok_file}.XXXXXX")
+        STAGE_FILE="$stage"
+
+        local summary
+        summary=$(
+          PZ_META_FILE="$meta_file" \
+          PZ_TOKENS_JSON="$token_file" \
+          PZ_TARGET_FILE="$grok_file" \
+          PZ_STAGE="$stage" \
+          PZ_PREFIX="$server_prefix" \
+          PZ_KEEP_LEGACY="$keep_legacy" \
+          node -e '
+            const fs = require("fs");
+            const meta = JSON.parse(fs.readFileSync(process.env.PZ_META_FILE, "utf8"));
+            const tokensData = JSON.parse(fs.readFileSync(process.env.PZ_TOKENS_JSON, "utf8"));
+            const existingRaw = fs.existsSync(process.env.PZ_TARGET_FILE)
+              ? fs.readFileSync(process.env.PZ_TARGET_FILE, "utf8")
+              : "";
+
+            function formatTomlKey(key) {
+              return /^[A-Za-z0-9_-]+$/.test(key) ? key : JSON.stringify(key);
+            }
+
+            function parseTomlKeyPart(str, startIdx) {
+              let i = startIdx;
+              while (i < str.length && /\s/.test(str[i])) i += 1;
+              if (i >= str.length) return null;
+              const ch = str[i];
+              if (ch === "\"") {
+                let j = i + 1;
+                while (j < str.length) {
+                  if (str[j] === "\\") { j += 2; continue; }
+                  if (str[j] === "\"") {
+                    try {
+                      return { key: JSON.parse(str.slice(i, j + 1)), next: j + 1 };
+                    } catch {
+                      return null;
+                    }
+                  }
+                  j += 1;
+                }
+                return null;
+              }
+              if (ch === "\x27") {
+                const end = str.indexOf("\x27", i + 1);
+                if (end < 0) return null;
+                return { key: str.slice(i + 1, end), next: end + 1 };
+              }
+              const m = /^[A-Za-z0-9_-]+/.exec(str.slice(i));
+              if (!m) return null;
+              return { key: m[0], next: i + m[0].length };
+            }
+
+            function parseTomlStringLiteral(str, startIdx) {
+              let i = startIdx;
+              while (i < str.length && /\s/.test(str[i])) i += 1;
+              if (i >= str.length) return null;
+              const ch = str[i];
+              if (ch === "\"") {
+                let j = i + 1;
+                while (j < str.length) {
+                  if (str[j] === "\\") { j += 2; continue; }
+                  if (str[j] === "\"") {
+                    try {
+                      return { value: JSON.parse(str.slice(i, j + 1)), next: j + 1 };
+                    } catch {
+                      return null;
+                    }
+                  }
+                  j += 1;
+                }
+                return null;
+              }
+              if (ch === "\x27") {
+                const end = str.indexOf("\x27", i + 1);
+                if (end < 0) return null;
+                return { value: str.slice(i + 1, end), next: end + 1 };
+              }
+              return null;
+            }
+
+            function parseTomlStringValue(rawLine) {
+              const eqIdx = rawLine.indexOf("=");
+              if (eqIdx < 0) return null;
+              const parsed = parseTomlStringLiteral(rawLine, eqIdx + 1);
+              return parsed ? parsed.value : null;
+            }
+
+            function parseInlineHeadersTable(rhs) {
+              const trimmed = rhs.trim();
+              if (!trimmed.startsWith("{")) return null;
+              let i = 1;
+              const entries = [];
+              while (i < trimmed.length) {
+                while (i < trimmed.length && /\s/.test(trimmed[i])) i += 1;
+                if (trimmed[i] === "}") return entries;
+                const keyPart = parseTomlKeyPart(trimmed, i);
+                if (!keyPart) return null;
+                i = keyPart.next;
+                while (i < trimmed.length && /\s/.test(trimmed[i])) i += 1;
+                if (trimmed[i] !== "=") return null;
+                const valPart = parseTomlStringLiteral(trimmed, i + 1);
+                if (!valPart) return null;
+                entries.push({ key: keyPart.key, value: valPart.value });
+                i = valPart.next;
+                while (i < trimmed.length && /\s/.test(trimmed[i])) i += 1;
+                if (trimmed[i] === ",") {
+                  i += 1;
+                  continue;
+                }
+                if (trimmed[i] === "}") return entries;
+                return null;
+              }
+              return null;
+            }
+
+            function parseGrokMcpSection(headerText) {
+              const trimmed = headerText.trim();
+              const rootPart = parseTomlKeyPart(trimmed, 0);
+              if (!rootPart || rootPart.key !== "mcp_servers") return null;
+              let idx = rootPart.next;
+              while (idx < trimmed.length && /\s/.test(trimmed[idx])) idx += 1;
+              if (trimmed[idx] !== ".") return null;
+              const serverPart = parseTomlKeyPart(trimmed, idx + 1);
+              if (!serverPart) return null;
+              idx = serverPart.next;
+              while (idx < trimmed.length && /\s/.test(trimmed[idx])) idx += 1;
+              if (idx === trimmed.length) {
+                return { serverName: serverPart.key, subtable: null };
+              }
+              if (trimmed[idx] !== ".") return null;
+              const rest = trimmed.slice(idx + 1).trim();
+              if (!rest) return null;
+              return { serverName: serverPart.key, subtable: rest };
+            }
+
+            function parseKvLineKey(line) {
+              const stripped = line.trim();
+              if (!stripped || stripped.startsWith("#")) return null;
+              const keyPart = parseTomlKeyPart(stripped, 0);
+              if (!keyPart) return null;
+              let i = keyPart.next;
+              while (i < stripped.length && /\s/.test(stripped[i])) i += 1;
+              if (stripped[i] !== "=") return null;
+              return keyPart.key;
+            }
+
+            const lines = existingRaw ? existingRaw.replace(/\r\n/g, "\n").split("\n") : [];
+            if (lines.length > 0 && lines[lines.length - 1] === "") {
+              lines.pop();
+            }
+
+            const sections = [];
+            let current = { serverName: null, subtable: null, lines: [] };
+            for (const line of lines) {
+              const arrayHdr = /^\s*\[\[([^\]]+)\]\]\s*(?:#.*)?$/.exec(line);
+              const tableHdr = arrayHdr ? null : /^\s*\[([^\]]+)\]\s*(?:#.*)?$/.exec(line);
+              if (arrayHdr) {
+                sections.push(current);
+                current = { serverName: null, subtable: null, lines: [line] };
+              } else if (tableHdr) {
+                sections.push(current);
+                const parsed = parseGrokMcpSection(tableHdr[1]);
+                current = {
+                  serverName: parsed ? parsed.serverName : null,
+                  subtable: parsed ? parsed.subtable : null,
+                  lines: [line],
+                };
+              } else {
+                current.lines.push(line);
+              }
+            }
+            sections.push(current);
+
+            let legacyRemoved = false;
+            if (process.env.PZ_PREFIX === "projectz" && process.env.PZ_KEEP_LEGACY !== "true") {
+              const legacyMain = sections.find((sec) => sec.serverName === "projectz" && sec.subtable === null);
+              if (legacyMain) {
+                const urlLine = legacyMain.lines.find((l) => /^\s*url\s*=/.test(l));
+                const urlVal = urlLine ? parseTomlStringValue(urlLine) : null;
+                if (urlVal && urlVal.replace(/\/+$/, "") === meta.mcpUrl) {
+                  legacyRemoved = true;
+                }
+              }
+            }
+
+            const filteredSections = legacyRemoved
+              ? sections.filter((sec) => sec.serverName !== "projectz")
+              : sections;
+
+            function ensureTrailingBlankLine(sec) {
+              if (!sec) return;
+              if (sec.lines.length > 0 && sec.lines[sec.lines.length - 1].trim() !== "") {
+                sec.lines.push("");
+              }
+            }
+
+            function upsertServerLines(sectionLines, serverName, mcpUrl) {
+              const formattedKey = formatTomlKey(serverName);
+              const migratedHeaders = [];
+              const out = [`[mcp_servers.${formattedKey}]`];
+              let hasUrl = false;
+              let hasEnabled = false;
+
+              for (let i = 1; i < sectionLines.length; i += 1) {
+                const line = sectionLines[i];
+                if (/^\s*url\s*=/.test(line)) {
+                  out.push(`url = ${JSON.stringify(mcpUrl)}`);
+                  hasUrl = true;
+                } else if (/^\s*enabled\s*=/.test(line)) {
+                  out.push(line);
+                  hasEnabled = true;
+                } else {
+                  const inlineMatch = /^\s*headers\s*=\s*(.+)$/.exec(line);
+                  if (inlineMatch) {
+                    const parsedInline = parseInlineHeadersTable(inlineMatch[1]);
+                    if (parsedInline) {
+                      for (const item of parsedInline) {
+                        if (item.key.toLowerCase() !== "authorization") {
+                          migratedHeaders.push(item);
+                        }
+                      }
+                      continue;
+                    }
+                  }
+                  out.push(line);
+                }
+              }
+
+              let insertAt = out.length;
+              while (insertAt > 1 && out[insertAt - 1].trim() === "") insertAt -= 1;
+              const additions = [];
+              if (!hasUrl) additions.push(`url = ${JSON.stringify(mcpUrl)}`);
+              if (!hasEnabled) additions.push("enabled = true");
+              if (additions.length > 0) {
+                out.splice(insertAt, 0, ...additions);
+              }
+              return { lines: out, migratedHeaders };
+            }
+
+            function upsertHeadersLines(sectionLines, serverName, token, migratedHeaders) {
+              const formattedKey = formatTomlKey(serverName);
+              const authLine = `Authorization = ${JSON.stringify(`Bearer ${token}`)}`;
+              const out = [`[mcp_servers.${formattedKey}.headers]`];
+              const existingKeys = new Set();
+              let hasAuth = false;
+
+              for (let i = 1; i < sectionLines.length; i += 1) {
+                const line = sectionLines[i];
+                const key = parseKvLineKey(line);
+                if (key !== null) {
+                  const lower = key.toLowerCase();
+                  if (lower === "authorization") {
+                    if (!hasAuth) {
+                      out.push(authLine);
+                      hasAuth = true;
+                      existingKeys.add(lower);
+                    }
+                    continue;
+                  }
+                  existingKeys.add(lower);
+                }
+                out.push(line);
+              }
+
+              let insertAt = out.length;
+              while (insertAt > 1 && out[insertAt - 1].trim() === "") insertAt -= 1;
+              const additions = [];
+              for (const item of migratedHeaders) {
+                const lower = item.key.toLowerCase();
+                if (!existingKeys.has(lower)) {
+                  additions.push(`${formatTomlKey(item.key)} = ${JSON.stringify(item.value)}`);
+                  existingKeys.add(lower);
+                }
+              }
+              if (!hasAuth) {
+                additions.push(authLine);
+              }
+              if (additions.length > 0) {
+                out.splice(insertAt, 0, ...additions);
+              }
+              return out;
+            }
+
+            const summaryLines = [];
+            for (const entry of meta.entries) {
+              const token = tokensData.actors[entry.actorId].token;
+              const formattedKey = formatTomlKey(entry.serverName);
+              const mainIdx = filteredSections.findIndex(
+                (sec) => sec.serverName === entry.serverName && sec.subtable === null
+              );
+              const headersIdx = filteredSections.findIndex(
+                (sec) => sec.serverName === entry.serverName && sec.subtable === "headers"
+              );
+
+              let migratedHeaders = [];
+              let resolvedMainIdx = mainIdx;
+
+              if (mainIdx >= 0) {
+                const updated = upsertServerLines(filteredSections[mainIdx].lines, entry.serverName, meta.mcpUrl);
+                filteredSections[mainIdx].lines = updated.lines;
+                migratedHeaders = updated.migratedHeaders;
+              } else {
+                const prev = filteredSections[filteredSections.length - 1];
+                ensureTrailingBlankLine(prev);
+                filteredSections.push({
+                  serverName: entry.serverName,
+                  subtable: null,
+                  lines: [
+                    `[mcp_servers.${formattedKey}]`,
+                    `url = ${JSON.stringify(meta.mcpUrl)}`,
+                    "enabled = true",
+                  ],
+                });
+                resolvedMainIdx = filteredSections.length - 1;
+              }
+
+              if (headersIdx >= 0) {
+                filteredSections[headersIdx].lines = upsertHeadersLines(
+                  filteredSections[headersIdx].lines,
+                  entry.serverName,
+                  token,
+                  migratedHeaders
+                );
+                if (resolvedMainIdx >= 0 && resolvedMainIdx < headersIdx) {
+                  ensureTrailingBlankLine(filteredSections[resolvedMainIdx]);
+                }
+              } else {
+                const headerLines = upsertHeadersLines(
+                  [`[mcp_servers.${formattedKey}.headers]`],
+                  entry.serverName,
+                  token,
+                  migratedHeaders
+                );
+                const mainSec = filteredSections[resolvedMainIdx];
+                ensureTrailingBlankLine(mainSec);
+                const insertAfterMain = resolvedMainIdx + 1;
+                if (insertAfterMain < filteredSections.length) {
+                  headerLines.push("");
+                }
+                filteredSections.splice(insertAfterMain, 0, {
+                  serverName: entry.serverName,
+                  subtable: "headers",
+                  lines: headerLines,
+                });
+              }
+
+              const suffix = legacyRemoved ? " legacy_removed=projectz" : "";
+              summaryLines.push(`harness=grok config=${process.env.PZ_TARGET_FILE} server=${entry.serverName} actor=${entry.actorId} role=${entry.actorRole} url=${meta.mcpUrl}${suffix}`);
+            }
+
+            const outLines = [];
+            for (const sec of filteredSections) {
+              outLines.push(...sec.lines);
+            }
+            const outText = outLines.join("\n").replace(/^\n+/, "").replace(/\n+$/, "") + "\n";
+            fs.writeFileSync(process.env.PZ_STAGE, outText, { mode: 0o600 });
+            process.stdout.write(summaryLines.join("\n") + "\n");
+          '
+        )
+        atomic_move_secret_stage "$stage" "$grok_file"
+        printf '%s\n' "$summary"
         ;;
     esac
   done
@@ -3442,9 +3877,9 @@ cmd_smoke_mcp() {
 
   if [[ -n "$harness" ]]; then
     case "$harness" in
-      antigravity|claude|codex|all) ;;
+      antigravity|claude|codex|grok|all) ;;
       *)
-        echo "Error: invalid --harness '$harness' (expected antigravity, claude, codex, or all)" >&2
+        echo "Error: invalid --harness '$harness' (expected antigravity, claude, codex, grok, or all)" >&2
         exit 1
         ;;
     esac
@@ -3546,7 +3981,8 @@ cmd_smoke_mcp() {
       antigravity) targets=("antigravity") ;;
       claude) targets=("claude") ;;
       codex) targets=("codex") ;;
-      all) targets=("antigravity" "claude" "codex") ;;
+      grok) targets=("grok") ;;
+      all) targets=("antigravity" "claude" "codex" "grok") ;;
     esac
 
     local t
@@ -3697,6 +4133,217 @@ cmd_smoke_mcp() {
               token,
             });
           }
+        } else if (harness === "grok") {
+          const cfgPath = path.join(home, ".grok", "config.toml");
+          if (!fs.existsSync(cfgPath)) {
+            console.error(`Error: grok config not found at ${cfgPath}`);
+            process.exit(1);
+          }
+
+          function parseTomlKeyPart(str, startIdx) {
+            let i = startIdx;
+            while (i < str.length && /\s/.test(str[i])) i += 1;
+            if (i >= str.length) return null;
+            const ch = str[i];
+            if (ch === "\"") {
+              let j = i + 1;
+              while (j < str.length) {
+                if (str[j] === "\\") { j += 2; continue; }
+                if (str[j] === "\"") {
+                  try {
+                    return { key: JSON.parse(str.slice(i, j + 1)), next: j + 1 };
+                  } catch {
+                    return null;
+                  }
+                }
+                j += 1;
+              }
+              return null;
+            }
+            if (ch === "\x27") {
+              const end = str.indexOf("\x27", i + 1);
+              if (end < 0) return null;
+              return { key: str.slice(i + 1, end), next: end + 1 };
+            }
+            const m = /^[A-Za-z0-9_-]+/.exec(str.slice(i));
+            if (!m) return null;
+            return { key: m[0], next: i + m[0].length };
+          }
+
+          function parseTomlStringLiteral(str, startIdx) {
+            let i = startIdx;
+            while (i < str.length && /\s/.test(str[i])) i += 1;
+            if (i >= str.length) return null;
+            const ch = str[i];
+            if (ch === "\"") {
+              let j = i + 1;
+              while (j < str.length) {
+                if (str[j] === "\\") { j += 2; continue; }
+                if (str[j] === "\"") {
+                  try {
+                    return { value: JSON.parse(str.slice(i, j + 1)), next: j + 1 };
+                  } catch {
+                    return null;
+                  }
+                }
+                j += 1;
+              }
+              return null;
+            }
+            if (ch === "\x27") {
+              const end = str.indexOf("\x27", i + 1);
+              if (end < 0) return null;
+              return { value: str.slice(i + 1, end), next: end + 1 };
+            }
+            return null;
+          }
+
+          function parseInlineHeadersTable(rhs) {
+            const trimmed = rhs.trim();
+            if (!trimmed.startsWith("{")) return null;
+            let i = 1;
+            const entries = [];
+            while (i < trimmed.length) {
+              while (i < trimmed.length && /\s/.test(trimmed[i])) i += 1;
+              if (trimmed[i] === "}") return entries;
+              const keyPart = parseTomlKeyPart(trimmed, i);
+              if (!keyPart) return null;
+              i = keyPart.next;
+              while (i < trimmed.length && /\s/.test(trimmed[i])) i += 1;
+              if (trimmed[i] !== "=") return null;
+              const valPart = parseTomlStringLiteral(trimmed, i + 1);
+              if (!valPart) return null;
+              entries.push({ key: keyPart.key, value: valPart.value });
+              i = valPart.next;
+              while (i < trimmed.length && /\s/.test(trimmed[i])) i += 1;
+              if (trimmed[i] === ",") {
+                i += 1;
+                continue;
+              }
+              if (trimmed[i] === "}") return entries;
+              return null;
+            }
+            return null;
+          }
+
+          function parseGrokMcpSection(headerText) {
+            const trimmed = headerText.trim();
+            const rootPart = parseTomlKeyPart(trimmed, 0);
+            if (!rootPart || rootPart.key !== "mcp_servers") return null;
+            let idx = rootPart.next;
+            while (idx < trimmed.length && /\s/.test(trimmed[idx])) idx += 1;
+            if (trimmed[idx] !== ".") return null;
+            const serverPart = parseTomlKeyPart(trimmed, idx + 1);
+            if (!serverPart) return null;
+            idx = serverPart.next;
+            while (idx < trimmed.length && /\s/.test(trimmed[idx])) idx += 1;
+            if (idx === trimmed.length) {
+              return { serverName: serverPart.key, subtable: null };
+            }
+            if (trimmed[idx] !== ".") return null;
+            const rest = trimmed.slice(idx + 1).trim();
+            if (!rest) return null;
+            return { serverName: serverPart.key, subtable: rest };
+          }
+
+          const rawGrok = fs.readFileSync(cfgPath, "utf8").replace(/\r\n/g, "\n");
+          const grokServers = {};
+          let current = null;
+          for (const line of rawGrok.split("\n")) {
+            const stripped = line.trim();
+            if (!stripped || stripped.startsWith("#")) continue;
+            const arrayHdr = /^\[\[([^\]]+)\]\]\s*(?:#.*)?$/.exec(stripped);
+            if (arrayHdr) {
+              current = null;
+              continue;
+            }
+            const hdr = /^\[([^\]]+)\]\s*(?:#.*)?$/.exec(stripped);
+            if (hdr) {
+              current = parseGrokMcpSection(hdr[1]);
+              if (current && (current.subtable === null || current.subtable === "headers")) {
+                grokServers[current.serverName] = grokServers[current.serverName] || {
+                  exists: false,
+                  url: "",
+                  inlineHeaders: {},
+                  tableHeaders: {},
+                };
+                if (current.subtable === null) {
+                  grokServers[current.serverName].exists = true;
+                }
+              }
+              continue;
+            }
+            if (!current) continue;
+            const keyPart = parseTomlKeyPart(stripped, 0);
+            if (!keyPart) continue;
+            let idx = keyPart.next;
+            while (idx < stripped.length && /\s/.test(stripped[idx])) idx += 1;
+            if (stripped[idx] !== "=") continue;
+            const rhs = stripped.slice(idx + 1).trim();
+            const target = grokServers[current.serverName];
+            if (!target) continue;
+
+            if (current.subtable === null) {
+              if (keyPart.key === "url") {
+                const parsedUrl = parseTomlStringLiteral(rhs, 0);
+                if (parsedUrl) target.url = parsedUrl.value;
+              } else if (keyPart.key === "headers") {
+                const parsedInline = parseInlineHeadersTable(rhs);
+                if (parsedInline) {
+                  for (const item of parsedInline) {
+                    target.inlineHeaders[item.key.toLowerCase()] = item.value;
+                  }
+                }
+              }
+            } else if (current.subtable === "headers") {
+              const parsedVal = parseTomlStringLiteral(rhs, 0);
+              if (parsedVal) {
+                target.tableHeaders[keyPart.key.toLowerCase()] = parsedVal.value;
+              }
+            }
+          }
+
+          for (const shortRole of roles) {
+            const serverName = `${prefix}-${shortRole}`;
+            const entry = grokServers[serverName];
+            if (!entry || !entry.exists) {
+              console.error(`Error: grok config missing [mcp_servers.${serverName}] in ${cfgPath}`);
+              process.exit(1);
+            }
+            const rawUrl = String(entry.url || "").replace(/\/+$/, "");
+            if (!rawUrl || !rawUrl.endsWith("/mcp")) {
+              console.error(`Error: grok server "${serverName}" has invalid MCP URL "${rawUrl}"`);
+              process.exit(1);
+            }
+            if (expectedMcpUrl && rawUrl !== expectedMcpUrl) {
+              console.error(`Error: grok server "${serverName}" URL "${rawUrl}" does not match expected "${expectedMcpUrl}"`);
+              process.exit(1);
+            }
+            sharedUrls.add(rawUrl);
+
+            const authVal = entry.tableHeaders.authorization ?? entry.inlineHeaders.authorization ?? "";
+            const bearerMatch = /^Bearer\s+(.+)$/i.exec(String(authVal).trim());
+            const token = bearerMatch ? bearerMatch[1].trim() : "";
+            if (!token) {
+              console.error(`Error: grok server "${serverName}" missing Authorization Bearer token`);
+              process.exit(1);
+            }
+            if (/[\r\n\0"\\]/.test(token)) {
+              console.error(`Error: grok server "${serverName}" token contains invalid control, quote, or backslash characters`);
+              process.exit(1);
+            }
+            if (seenTokens.has(token)) {
+              console.error(`Error: grok servers "${seenTokens.get(token)}" and "${serverName}" share the same Bearer token`);
+              process.exit(1);
+            }
+            seenTokens.set(token, serverName);
+            resolvedEntries.push({
+              shortRole,
+              serverName,
+              baseUrl: rawUrl.slice(0, -4),
+              token,
+            });
+          }
         } else if (harness === "codex") {
           const cfgPath = path.join(home, ".codex", "config.toml");
           if (!fs.existsSync(cfgPath)) {
@@ -3740,6 +4387,217 @@ cmd_smoke_mcp() {
             }
             if (seenTokens.has(token)) {
               console.error(`Error: codex servers "${seenTokens.get(token)}" and "${serverName}" share the same Bearer token`);
+              process.exit(1);
+            }
+            seenTokens.set(token, serverName);
+            resolvedEntries.push({
+              shortRole,
+              serverName,
+              baseUrl: rawUrl.slice(0, -4),
+              token,
+            });
+          }
+        } else if (harness === "grok") {
+          const cfgPath = path.join(home, ".grok", "config.toml");
+          if (!fs.existsSync(cfgPath)) {
+            console.error(`Error: grok config not found at ${cfgPath}`);
+            process.exit(1);
+          }
+
+          function parseTomlKeyPart(str, startIdx) {
+            let i = startIdx;
+            while (i < str.length && /\s/.test(str[i])) i += 1;
+            if (i >= str.length) return null;
+            const ch = str[i];
+            if (ch === "\"") {
+              let j = i + 1;
+              while (j < str.length) {
+                if (str[j] === "\\") { j += 2; continue; }
+                if (str[j] === "\"") {
+                  try {
+                    return { key: JSON.parse(str.slice(i, j + 1)), next: j + 1 };
+                  } catch {
+                    return null;
+                  }
+                }
+                j += 1;
+              }
+              return null;
+            }
+            if (ch === "\x27") {
+              const end = str.indexOf("\x27", i + 1);
+              if (end < 0) return null;
+              return { key: str.slice(i + 1, end), next: end + 1 };
+            }
+            const m = /^[A-Za-z0-9_-]+/.exec(str.slice(i));
+            if (!m) return null;
+            return { key: m[0], next: i + m[0].length };
+          }
+
+          function parseTomlStringLiteral(str, startIdx) {
+            let i = startIdx;
+            while (i < str.length && /\s/.test(str[i])) i += 1;
+            if (i >= str.length) return null;
+            const ch = str[i];
+            if (ch === "\"") {
+              let j = i + 1;
+              while (j < str.length) {
+                if (str[j] === "\\") { j += 2; continue; }
+                if (str[j] === "\"") {
+                  try {
+                    return { value: JSON.parse(str.slice(i, j + 1)), next: j + 1 };
+                  } catch {
+                    return null;
+                  }
+                }
+                j += 1;
+              }
+              return null;
+            }
+            if (ch === "\x27") {
+              const end = str.indexOf("\x27", i + 1);
+              if (end < 0) return null;
+              return { value: str.slice(i + 1, end), next: end + 1 };
+            }
+            return null;
+          }
+
+          function parseInlineHeadersTable(rhs) {
+            const trimmed = rhs.trim();
+            if (!trimmed.startsWith("{")) return null;
+            let i = 1;
+            const entries = [];
+            while (i < trimmed.length) {
+              while (i < trimmed.length && /\s/.test(trimmed[i])) i += 1;
+              if (trimmed[i] === "}") return entries;
+              const keyPart = parseTomlKeyPart(trimmed, i);
+              if (!keyPart) return null;
+              i = keyPart.next;
+              while (i < trimmed.length && /\s/.test(trimmed[i])) i += 1;
+              if (trimmed[i] !== "=") return null;
+              const valPart = parseTomlStringLiteral(trimmed, i + 1);
+              if (!valPart) return null;
+              entries.push({ key: keyPart.key, value: valPart.value });
+              i = valPart.next;
+              while (i < trimmed.length && /\s/.test(trimmed[i])) i += 1;
+              if (trimmed[i] === ",") {
+                i += 1;
+                continue;
+              }
+              if (trimmed[i] === "}") return entries;
+              return null;
+            }
+            return null;
+          }
+
+          function parseGrokMcpSection(headerText) {
+            const trimmed = headerText.trim();
+            const rootPart = parseTomlKeyPart(trimmed, 0);
+            if (!rootPart || rootPart.key !== "mcp_servers") return null;
+            let idx = rootPart.next;
+            while (idx < trimmed.length && /\s/.test(trimmed[idx])) idx += 1;
+            if (trimmed[idx] !== ".") return null;
+            const serverPart = parseTomlKeyPart(trimmed, idx + 1);
+            if (!serverPart) return null;
+            idx = serverPart.next;
+            while (idx < trimmed.length && /\s/.test(trimmed[idx])) idx += 1;
+            if (idx === trimmed.length) {
+              return { serverName: serverPart.key, subtable: null };
+            }
+            if (trimmed[idx] !== ".") return null;
+            const rest = trimmed.slice(idx + 1).trim();
+            if (!rest) return null;
+            return { serverName: serverPart.key, subtable: rest };
+          }
+
+          const rawGrok = fs.readFileSync(cfgPath, "utf8").replace(/\r\n/g, "\n");
+          const grokServers = {};
+          let current = null;
+          for (const line of rawGrok.split("\n")) {
+            const stripped = line.trim();
+            if (!stripped || stripped.startsWith("#")) continue;
+            const arrayHdr = /^\[\[([^\]]+)\]\]\s*(?:#.*)?$/.exec(stripped);
+            if (arrayHdr) {
+              current = null;
+              continue;
+            }
+            const hdr = /^\[([^\]]+)\]\s*(?:#.*)?$/.exec(stripped);
+            if (hdr) {
+              current = parseGrokMcpSection(hdr[1]);
+              if (current && (current.subtable === null || current.subtable === "headers")) {
+                grokServers[current.serverName] = grokServers[current.serverName] || {
+                  exists: false,
+                  url: "",
+                  inlineHeaders: {},
+                  tableHeaders: {},
+                };
+                if (current.subtable === null) {
+                  grokServers[current.serverName].exists = true;
+                }
+              }
+              continue;
+            }
+            if (!current) continue;
+            const keyPart = parseTomlKeyPart(stripped, 0);
+            if (!keyPart) continue;
+            let idx = keyPart.next;
+            while (idx < stripped.length && /\s/.test(stripped[idx])) idx += 1;
+            if (stripped[idx] !== "=") continue;
+            const rhs = stripped.slice(idx + 1).trim();
+            const target = grokServers[current.serverName];
+            if (!target) continue;
+
+            if (current.subtable === null) {
+              if (keyPart.key === "url") {
+                const parsedUrl = parseTomlStringLiteral(rhs, 0);
+                if (parsedUrl) target.url = parsedUrl.value;
+              } else if (keyPart.key === "headers") {
+                const parsedInline = parseInlineHeadersTable(rhs);
+                if (parsedInline) {
+                  for (const item of parsedInline) {
+                    target.inlineHeaders[item.key.toLowerCase()] = item.value;
+                  }
+                }
+              }
+            } else if (current.subtable === "headers") {
+              const parsedVal = parseTomlStringLiteral(rhs, 0);
+              if (parsedVal) {
+                target.tableHeaders[keyPart.key.toLowerCase()] = parsedVal.value;
+              }
+            }
+          }
+
+          for (const shortRole of roles) {
+            const serverName = `${prefix}-${shortRole}`;
+            const entry = grokServers[serverName];
+            if (!entry || !entry.exists) {
+              console.error(`Error: grok config missing [mcp_servers.${serverName}] in ${cfgPath}`);
+              process.exit(1);
+            }
+            const rawUrl = String(entry.url || "").replace(/\/+$/, "");
+            if (!rawUrl || !rawUrl.endsWith("/mcp")) {
+              console.error(`Error: grok server "${serverName}" has invalid MCP URL "${rawUrl}"`);
+              process.exit(1);
+            }
+            if (expectedMcpUrl && rawUrl !== expectedMcpUrl) {
+              console.error(`Error: grok server "${serverName}" URL "${rawUrl}" does not match expected "${expectedMcpUrl}"`);
+              process.exit(1);
+            }
+            sharedUrls.add(rawUrl);
+
+            const authVal = entry.tableHeaders.authorization ?? entry.inlineHeaders.authorization ?? "";
+            const bearerMatch = /^Bearer\s+(.+)$/i.exec(String(authVal).trim());
+            const token = bearerMatch ? bearerMatch[1].trim() : "";
+            if (!token) {
+              console.error(`Error: grok server "${serverName}" missing Authorization Bearer token`);
+              process.exit(1);
+            }
+            if (/[\r\n\0"\\]/.test(token)) {
+              console.error(`Error: grok server "${serverName}" token contains invalid control, quote, or backslash characters`);
+              process.exit(1);
+            }
+            if (seenTokens.has(token)) {
+              console.error(`Error: grok servers "${seenTokens.get(token)}" and "${serverName}" share the same Bearer token`);
               process.exit(1);
             }
             seenTokens.set(token, serverName);

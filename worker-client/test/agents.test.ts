@@ -11,6 +11,7 @@ import {
   codexAdapter,
   customAdapter,
   getCodingAgentAdapter,
+  grokAdapter,
   isWorkerAgentRuntime,
   listCodingAgentRuntimes,
   type SpawnCommandContext,
@@ -641,6 +642,191 @@ describe("codexAdapter", () => {
     expect(codexAdapter.handleUsageEvent({ error: { message: "boom" } }, "{}", errorSink)).toEqual({
       logLine: "boom",
     });
+  });
+});
+
+describe("grokAdapter", () => {
+  it("declares expected metadata", () => {
+    expect(grokAdapter.id).toBe("grok");
+    expect(grokAdapter.supportsEffort).toBe(true);
+    expect(grokAdapter.preservesRoleTokenEnv).toBe(false);
+    expect(grokAdapter.dryRunPlaceholderBin).toBeUndefined();
+    expect(grokAdapter.validateConfig).toBeUndefined();
+  });
+
+  it("builds default, model/reasoning-effort, and deduplicated flag commands", () => {
+    const context = createContext();
+    expect(grokAdapter.buildCommand({ agentArgs: [] }, context)).toEqual({
+      bin: "grok",
+      args: ["-p", "Implement feature", "--always-approve", "--output-format", "stream-json"],
+    });
+
+    expect(
+      grokAdapter.buildCommand(
+        {
+          agentBin: "/opt/grok",
+          agentArgs: ["--extra"],
+          model: "grok-4",
+          effort: "high",
+        },
+        context
+      )
+    ).toEqual({
+      bin: "/opt/grok",
+      args: [
+        "-p",
+        "Implement feature",
+        "--always-approve",
+        "--output-format",
+        "stream-json",
+        "--model",
+        "grok-4",
+        "--reasoning-effort",
+        "high",
+        "--extra",
+      ],
+    });
+
+    expect(
+      grokAdapter.buildCommand(
+        {
+          agentArgs: ["--always-approve", "--output-format=json", "--reasoning-effort=low"],
+          model: "grok-4",
+          effort: "high",
+        },
+        context
+      )
+    ).toEqual({
+      bin: "grok",
+      args: [
+        "-p",
+        "Implement feature",
+        "--model",
+        "grok-4",
+        "--always-approve",
+        "--output-format=json",
+        "--reasoning-effort=low",
+      ],
+    });
+
+    expect(
+      grokAdapter.buildCommand(
+        {
+          agentArgs: ["--permission-mode", "plan", "--effort", "medium"],
+          effort: "high",
+        },
+        context
+      )
+    ).toEqual({
+      bin: "grok",
+      args: [
+        "-p",
+        "Implement feature",
+        "--output-format",
+        "stream-json",
+        "--permission-mode",
+        "plan",
+        "--effort",
+        "medium",
+      ],
+    });
+  });
+
+  it("handles system, user, thinking, assistant, tool_call, retry, result, and unknown events", () => {
+    const initSink = createFakeSink();
+    expect(
+      grokAdapter.handleUsageEvent(
+        { type: "system", subtype: "init", model: "grok-init" },
+        "{}",
+        initSink
+      )
+    ).toEqual({ logLine: null });
+    expect(initSink.captureModel).toHaveBeenCalledWith("grok-init");
+
+    const nonInitSystemSink = createFakeSink();
+    expect(
+      grokAdapter.handleUsageEvent(
+        { type: "system", subtype: "status", model: "grok-ignored" },
+        "{}",
+        nonInitSystemSink
+      )
+    ).toEqual({ logLine: null });
+    expect(nonInitSystemSink.captureModel).not.toHaveBeenCalled();
+
+    for (const type of ["user", "thinking", "tool_call"]) {
+      const silentSink = createFakeSink();
+      expect(grokAdapter.handleUsageEvent({ type, text: "hidden" }, "{}", silentSink)).toEqual({
+        logLine: null,
+      });
+      expect(silentSink.incrementTurns).not.toHaveBeenCalled();
+      expect(silentSink.applyTurnUsage).not.toHaveBeenCalled();
+    }
+
+    const assistantSink = createFakeSink();
+    expect(
+      grokAdapter.handleUsageEvent(
+        {
+          type: "assistant",
+          model: "grok-envelope",
+          message: {
+            model: "grok-msg",
+            usage: { inputTokens: 10, outputTokens: 2, cacheReadTokens: 30 },
+            content: [{ type: "text", text: "Hello from grok" }],
+          },
+        },
+        "{}",
+        assistantSink
+      )
+    ).toEqual({ logLine: "Hello from grok" });
+    expect(assistantSink.captureModel).toHaveBeenCalledWith("grok-envelope");
+    expect(assistantSink.captureModel).toHaveBeenCalledWith("grok-msg");
+    expect(assistantSink.incrementTurns).toHaveBeenCalledTimes(1);
+    expect(assistantSink.applyTurnUsage).toHaveBeenCalledWith({
+      inputTokens: 10,
+      outputTokens: 2,
+      cacheReadTokens: 30,
+    });
+
+    const assistantNoMessageSink = createFakeSink();
+    expect(
+      grokAdapter.handleUsageEvent({ type: "assistant", model: "grok-bare" }, "{}", assistantNoMessageSink)
+    ).toEqual({ logLine: null });
+    expect(assistantNoMessageSink.incrementTurns).toHaveBeenCalledTimes(1);
+    expect(assistantNoMessageSink.applyTurnUsage).not.toHaveBeenCalled();
+
+    const retryErrorSink = createFakeSink();
+    expect(
+      grokAdapter.handleUsageEvent(
+        { type: "retry", error: { message: "rate limited" }, message: "fallback" },
+        "{}",
+        retryErrorSink
+      )
+    ).toEqual({ logLine: "rate limited" });
+    expect(
+      grokAdapter.handleUsageEvent({ type: "retry", message: "retrying soon" }, "{}", retryErrorSink)
+    ).toEqual({ logLine: "retrying soon" });
+    expect(grokAdapter.handleUsageEvent({ type: "retry" }, "{}", retryErrorSink)).toEqual({
+      logLine: null,
+    });
+
+    const resultSink = createFakeSink();
+    expect(
+      grokAdapter.handleUsageEvent({ type: "result", result: "All done" }, "{}", resultSink)
+    ).toEqual({ logLine: "All done" });
+    expect(resultSink.applyFinalSummary).toHaveBeenCalledTimes(1);
+    expect(
+      grokAdapter.handleUsageEvent({ type: "result", error: { message: "boom" } }, "{}", resultSink)
+    ).toEqual({ logLine: "boom" });
+    expect(
+      grokAdapter.handleUsageEvent({ type: "result", text: "summary text" }, "{}", resultSink)
+    ).toEqual({ logLine: "summary text" });
+
+    const unknownSink = createFakeSink();
+    expect(
+      grokAdapter.handleUsageEvent({ type: "future_event", model: "grok-next" }, "{}", unknownSink)
+    ).toEqual({ logLine: null });
+    expect(unknownSink.captureModel).toHaveBeenCalledWith("grok-next");
+    expect(unknownSink.incrementTurns).not.toHaveBeenCalled();
   });
 });
 

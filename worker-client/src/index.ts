@@ -2,6 +2,7 @@ export { agyAdapter } from "./agents/agy";
 export { claudeAdapter } from "./agents/claude";
 export { codexAdapter } from "./agents/codex";
 export { customAdapter } from "./agents/custom";
+export { grokAdapter } from "./agents/grok";
 export {
   AGENT_ADAPTERS,
   type AnyCodingAgentAdapter,

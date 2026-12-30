@@ -3,6 +3,7 @@ import { agyAdapter } from "./agy";
 import { claudeAdapter } from "./claude";
 import { codexAdapter } from "./codex";
 import { customAdapter } from "./custom";
+import { grokAdapter } from "./grok";
 import type { CodingAgentAdapter } from "./types";
 
 export type AnyCodingAgentAdapter = {
@@ -13,6 +14,7 @@ export const AGENT_ADAPTERS: { [K in WorkerAgentRuntime]: CodingAgentAdapter<K> 
   agy: agyAdapter,
   claude: claudeAdapter,
   codex: codexAdapter,
+  grok: grokAdapter,
   custom: customAdapter,
 };
 
