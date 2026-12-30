@@ -31,6 +31,8 @@ const SKILL_TOOL_PREFIXES = [
   "renew",
   "save",
   "pause",
+  "resume",
+  "declare",
   "submit",
   "record",
   "request",
@@ -163,7 +165,7 @@ describe("hardening guardrails", () => {
 
   it("keeps registered MCP tools in sync with README.md and skills/*/SKILL.md", () => {
     const registeredTools = extractRegisteredMcpTools(mcpServerSource);
-    expect(registeredTools).toHaveLength(25);
+    expect(registeredTools).toHaveLength(26);
     const registeredToolSet = new Set(registeredTools);
     expect(registeredToolSet.size).toBe(registeredTools.length);
 

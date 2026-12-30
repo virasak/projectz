@@ -5,8 +5,8 @@ The Remote Streamable HTTP MCP server at `/mcp` authenticates scoped Bearer toke
 ## Sub-features
 
 - `mcp-auth` rejects invalid Bearer tokens with HTTP `401` and resolves valid actor tokens from `actors.token_hash`.
-- `mcp-handshake` handles JSON-RPC `initialize` and `tools/list`, returning all 24 registered tools.
-- `mcp-work-loop` executes `list_ready_tasks`, `claim_task`, `get_task_context`, `save_checkpoint`, `pause_for_external`, and `submit_for_review` with a valid `fencingToken`.
+- `mcp-handshake` handles JSON-RPC `initialize` and `tools/list`, returning all 26 registered tools.
+- `mcp-work-loop` executes `list_ready_tasks`, `claim_task`, `get_task_context`, `save_checkpoint`, `pause_for_external`, `resume_from_external`, and `submit_for_review` with a valid `fencingToken` (resume takes no fencing token).
 - `mcp-review-and-workers` verifies `list_review_tasks`, `list_connected_workers`, and `submit_review_verdict` for post-submit review.
 - `mcp-actor-separation` rejects self-review via `record_review_finding` and `submit_review_verdict` with `ACTOR_SEPARATION_VIOLATION` and accepts review from a distinct `reviewer_agent` actor.
 
@@ -48,7 +48,7 @@ Preconditions:
     -d '{"jsonrpc":"2.0","id":0,"method":"tools/list","params":{}}')
   test "$STATUS" = "401"
   ```
-- **Initialize and list all 24 tools.** Parse either JSON or SSE `data:` frames when calling `/mcp`.
+- **Initialize and list all 26 tools.** Parse either JSON or SSE `data:` frames when calling `/mcp`.
   ```bash
   curl -fsS -X POST "$BASE_URL/mcp" \
     -H "Content-Type: application/json" \
@@ -64,9 +64,9 @@ Preconditions:
     -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
     | tee "$EVIDENCE_DIR/mcp-tools.txt"
   ```
-  Confirm all 24 tools appear: `list_ready_tasks`, `search_work_items`, `get_task_context`, `create_work_item`, `update_work_item`, `claim_task`, `renew_lease`, `save_checkpoint`, `pause_for_external`, `submit_for_review`, `record_review_finding`, `submit_review_verdict`, `request_human_approval`, `create_subtask`, `get_boot_report`, `poll_lane_events`, `send_role_message`, `ack_role_message`, `list_connected_workers`, `list_worker_logs`, `list_review_tasks`, `claim_review`, `renew_review`, and `release_review`.
+  Confirm all 26 tools appear: `list_ready_tasks`, `search_work_items`, `get_task_context`, `create_work_item`, `update_work_item`, `claim_task`, `renew_lease`, `save_checkpoint`, `pause_for_external`, `resume_from_external`, `declare_blocker`, `submit_for_review`, `record_review_finding`, `submit_review_verdict`, `request_human_approval`, `create_subtask`, `get_boot_report`, `poll_lane_events`, `send_role_message`, `ack_role_message`, `list_connected_workers`, `list_worker_logs`, `list_review_tasks`, `claim_review`, `renew_review`, and `release_review`.
 - **Drive claim, checkpoint, external wait, and submit for review.**
-  Call `tools/call` for `list_ready_tasks` (`{"projectId":"$PROJECT_ID"}`), `claim_task` (`{"workItemId":"$WORK_ITEM_ID"}`) to capture `fencingToken`, `get_task_context` (`{"workItemId":"$WORK_ITEM_ID"}`), `save_checkpoint` (with `fencingToken`, `summary`, `nextStep`, `filesTouched: ["src/api/routes.ts"]`), and `submit_for_review` (with `fencingToken`, `summary`, `filesChanged: ["src/api/routes.ts"]`, and `verificationPacket`). Optionally test `pause_for_external` on a second leased item or `list_connected_workers` (`{"projectId":"$PROJECT_ID"}`). Save outputs to `$EVIDENCE_DIR/mcp-lifecycle.txt`.
+  Call `tools/call` for `list_ready_tasks` (`{"projectId":"$PROJECT_ID"}`), `claim_task` (`{"workItemId":"$WORK_ITEM_ID"}`) to capture `fencingToken`, `get_task_context` (`{"workItemId":"$WORK_ITEM_ID"}`), `save_checkpoint` (with `fencingToken`, `summary`, `nextStep`, `filesTouched: ["src/api/routes.ts"]`), and `submit_for_review` (with `fencingToken`, `summary`, `filesChanged: ["src/api/routes.ts"]`, and `verificationPacket`). On a second leased item, call `pause_for_external`, then `resume_from_external` on that `workItemId` with no fencing token, and confirm `GET /api/v1/work-items/:id` is `ready` with no external wait. Optionally call `list_connected_workers` (`{"projectId":"$PROJECT_ID"}`). Save outputs to `$EVIDENCE_DIR/mcp-lifecycle.txt`.
 - **Verify actor separation and independent review.**
   Call `record_review_finding` and `submit_review_verdict` with `$BUILDER_TOKEN` (expect `isError: true` or `FORBIDDEN` due to missing `reviews:write`, or test a builder with `reviews:write` to observe `ACTOR_SEPARATION_VIOLATION`). Next call `list_review_tasks` (`{"projectId":"$PROJECT_ID","focus":"code"}`) with `$REVIEWER_TOKEN` to confirm `$WORK_ITEM_ID` is listed, then call `submit_review_verdict` (`focus: "code"`, `isAdvisory: false`, `verdict: "pass"`, `reviewedSha: "abc1234"`, `summary: "Verified via MCP."`) and `record_review_finding` (`verdict: "approved"`, `severity: "info"`, `body: "Verified via MCP."`).
 - **Verify UI and REST side effects.**
