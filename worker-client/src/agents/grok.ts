@@ -20,7 +20,16 @@ import type {
   CodingAgentAdapter,
 } from "./types";
 
-export const GROK_EFFORT_LEVELS = ["low", "medium", "high", "xhigh"] as const;
+// Closed set for `grok --reasoning-effort` / `--effort`, not the in-session /effort menu.
+export const GROK_EFFORT_LEVELS = [
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
 
 const GROK_MODEL_BULLET = /^\s*[*+-]\s+(\S+)/;
 
