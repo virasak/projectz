@@ -13,7 +13,7 @@ import type {
 
 const execFileAsync = promisify(execFileCallback);
 
-export const AGY_MODEL_PROBE_TIMEOUT_MS = 20_000;
+export const MODEL_CATALOG_PROBE_TIMEOUT_MS = 20_000;
 
 let defaultAgentProcessFactory: (() => AgentProcessAccess) | null = null;
 

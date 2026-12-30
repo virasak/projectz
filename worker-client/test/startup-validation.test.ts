@@ -8,6 +8,7 @@ import type {
   WorkerServerToClientMessage,
 } from "../../src/domain/worker-protocol";
 import { AGY_EFFORT_LEVELS } from "../src/agents/agy";
+import { GROK_EFFORT_LEVELS, parseGrokModelIds } from "../src/agents/grok";
 import { commandExists, execFileText } from "../src/agents/process";
 import type { AgentProcessAccess } from "../src/agents/types";
 import {
@@ -253,6 +254,19 @@ describe("command lookup", () => {
   });
 });
 
+const GROK_MODELS_STDOUT = [
+  "You are logged in with grok.com.",
+  "",
+  "Default model: grok-4.7",
+  "",
+  "Available models:",
+  "  * grok-4.7 (default)",
+  "  - grok-4.7-build-fast",
+  "  - grok-4.6",
+  "  - grok-4.5",
+  "",
+].join("\n");
+
 describe("daemon startup validation", () => {
   it("rejects an agy model missing from the catalog before project resolve", async () => {
     const execFile = vi.fn<AgentProcessAccess["execFile"]>(async () => ({
@@ -377,9 +391,129 @@ describe("daemon startup validation", () => {
     expect(execFile).not.toHaveBeenCalled();
   });
 
-  it("does not catalog-check claude, codex, or grok models", async () => {
+  it("parses grok model bullets and ignores the login banner", () => {
+    expect(parseGrokModelIds(GROK_MODELS_STDOUT)).toEqual([
+      "grok-4.7",
+      "grok-4.7-build-fast",
+      "grok-4.6",
+      "grok-4.5",
+    ]);
+    expect(parseGrokModelIds("Available models:\n\n")).toEqual([]);
+    expect(
+      parseGrokModelIds("You are logged in with grok.com.\nDefault model: grok-4.7\n")
+    ).toEqual([]);
+  });
+
+  it("rejects a grok model missing from the catalog before project resolve", async () => {
+    const execFile = vi.fn<AgentProcessAccess["execFile"]>(async () => ({
+      stdout: GROK_MODELS_STDOUT,
+      stderr: "",
+    }));
+    await expectRejectedBeforeResolve(
+      makeConfig(["--runtime", "grok", "--model", "grok-missing", "--once"]),
+      processAccess({ execFile }),
+      /Model 'grok-missing' is not available for runtime 'grok'[\s\S]*grok models/
+    );
+    expect(execFile).toHaveBeenCalledWith("grok", ["models"], { timeout: 20_000 });
+    expect(execFile.mock.calls[0]?.[2]).not.toHaveProperty("shell");
+  });
+
+  it("continues when the grok model is listed, and skips the probe when model is unset", async () => {
+    const present = vi.fn(async () => ({ stdout: GROK_MODELS_STDOUT, stderr: "" }));
+    await startAndReachResolve(
+      makeConfig(["--runtime", "grok", "--model", "grok-4.6", "--effort", "xhigh", "--once"]),
+      processAccess({ execFile: present })
+    );
+    expect(present).toHaveBeenCalledTimes(1);
+
+    const customBin = vi.fn(async () => ({ stdout: GROK_MODELS_STDOUT, stderr: "" }));
+    await startAndReachResolve(
+      makeConfig([
+        "--runtime",
+        "grok",
+        "--agent-bin",
+        "/opt/bin/grok",
+        "--model",
+        "grok-4.7",
+        "--once",
+      ]),
+      processAccess({ execFile: customBin })
+    );
+    expect(customBin).toHaveBeenCalledWith("/opt/bin/grok", ["models"], { timeout: 20_000 });
+
+    const skipped = vi.fn(async () => ({ stdout: "", stderr: "" }));
+    await startAndReachResolve(
+      makeConfig(["--runtime", "grok", "--once"]),
+      processAccess({ execFile: skipped })
+    );
+    expect(skipped).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when the grok model probe times out, exits non-zero, or lists no ids", async () => {
+    const cases: Array<{ execFile: AgentProcessAccess["execFile"]; reason: RegExp }> = [
+      {
+        execFile: async () => {
+          throw Object.assign(new Error("grok models timed out"), { killed: true });
+        },
+        reason: /timed out/,
+      },
+      {
+        execFile: async () => {
+          throw Object.assign(new Error("Command failed: grok models"), {
+            stderr: "auth required",
+            code: 1,
+          });
+        },
+        reason: /auth required/,
+      },
+      {
+        execFile: async () => {
+          throw Object.assign(new Error("spawn grok ENOENT"), { code: "ENOENT" });
+        },
+        reason: /ENOENT/,
+      },
+      {
+        execFile: async () => ({ stdout: "You are logged in with grok.com.\n", stderr: "" }),
+        reason: /catalog returned no model ids/,
+      },
+    ];
+
+    for (const testCase of cases) {
+      const execFile = vi.fn(testCase.execFile);
+      await expectRejectedBeforeResolve(
+        makeConfig(["--runtime", "grok", "--model", "grok-4.7"]),
+        processAccess({ execFile }),
+        new RegExp(`Could not list models for runtime 'grok':[\\s\\S]*${testCase.reason.source}`)
+      );
+      expect(execFile).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("accepts grok effort high and rejects other values without spawning models", async () => {
+    expect(GROK_EFFORT_LEVELS).toEqual(["low", "medium", "high", "xhigh"]);
+    const accepted = vi.fn(async () => ({ stdout: "", stderr: "" }));
+    await startAndReachResolve(
+      makeConfig(["--runtime", "grok", "--effort", "high", "--once"]),
+      processAccess({ execFile: accepted })
+    );
+    expect(accepted).not.toHaveBeenCalled();
+
+    for (const effort of ["none", "max", "turbo"]) {
+      const rejected = vi.fn(async () => ({ stdout: GROK_MODELS_STDOUT, stderr: "" }));
+      await expectRejectedBeforeResolve(
+        makeConfig(["--runtime", "grok", "--effort", effort, "--model", "grok-4.7"]),
+        processAccess({ execFile: rejected }),
+        new RegExp(
+          `Effort '${effort}' is not available for runtime 'grok'\\. Expected one of: low, medium, high, xhigh\\.`
+        )
+      );
+      expect(rejected).not.toHaveBeenCalled();
+    }
+  });
+
+  it("does not catalog-check claude or codex models", async () => {
     const execFile = vi.fn(async () => ({ stdout: "", stderr: "" }));
-    for (const runtime of ["claude", "codex", "grok"] as const) {
+    for (const runtime of ["claude", "codex"] as const) {
       await startAndReachResolve(
         makeConfig(["--runtime", runtime, "--model", "any-model-id", "--once"]),
         processAccess({ execFile })
@@ -599,12 +733,36 @@ describe("daemon startup validation", () => {
       "Effort 'turbo' is not available for runtime 'agy'. Expected one of: none, low, medium, high, xhigh, max."
     );
     expect(warnings).not.toContain("not-a-real-model");
+
+    const grokInspected = inspectWorkerConfig(
+      {
+        url: "https://projectz.example.com",
+        project: "PROJ",
+        runtime: "grok",
+        model: "not-a-real-grok-model",
+        effort: "max",
+        agentBin: "/missing/grok",
+        repoDir: root,
+      },
+      { HOME: root, PATH: "" },
+      { cwd: root, commandExists: () => false }
+    );
+    const grokWarnings = grokInspected.warnings.join("\n");
+    expect(grokWarnings).toContain(
+      "Runtime executable '/missing/grok' for runtime 'grok' was not found."
+    );
+    expect(grokWarnings).toContain(
+      "Effort 'max' is not available for runtime 'grok'. Expected one of: low, medium, high, xhigh."
+    );
+    expect(grokWarnings).not.toContain("not-a-real-grok-model");
     expect(execFile).not.toHaveBeenCalled();
     execFile.mockRestore();
 
     const usage = formatUsage();
     expect(usage).toContain("agy models");
+    expect(usage).toContain("grok models");
     expect(usage).toContain("none, low, medium, high, xhigh, or max");
+    expect(usage).toContain("low, medium, high, or xhigh");
     expect(usage).toContain("agy and grok");
   });
 

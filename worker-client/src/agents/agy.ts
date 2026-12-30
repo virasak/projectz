@@ -8,7 +8,7 @@ import {
   truncateLogLine,
 } from "./helpers";
 import {
-  AGY_MODEL_PROBE_TIMEOUT_MS,
+  MODEL_CATALOG_PROBE_TIMEOUT_MS,
   describeExecFailure,
   executableWarnings,
   redactExecutableToken,
@@ -88,7 +88,9 @@ async function validateAgyStartup(
 
   let stdout: string;
   try {
-    const result = await access.execFile(bin, ["models"], { timeout: AGY_MODEL_PROBE_TIMEOUT_MS });
+    const result = await access.execFile(bin, ["models"], {
+      timeout: MODEL_CATALOG_PROBE_TIMEOUT_MS,
+    });
     stdout = result.stdout;
   } catch (error) {
     throw agyModelListError(describeExecFailure(error));
