@@ -2434,6 +2434,248 @@ describe("BoardView", () => {
       expect(cell.getAttribute("data-label")).toBeTruthy();
     }
   });
+
+  it("renders compact mobile Kanban cards with single badges, hidden secondary fields, and full-card tap target", () => {
+    const futureLeaseIso = new Date(Date.now() + 15 * 60_000).toISOString();
+    const onSelectWorkItem = vi.fn();
+    const project = makeProject();
+    const items: WorkItemRecord[] = [
+      makeWorkItem({
+        id: "wi-compact",
+        itemKey: "CORE-69",
+        status: "ready",
+        priority: 1,
+        type: "feature",
+        lane: "frontend",
+        isBrief: true,
+        title: "Make Kanban cards and List view rows compact and scannable on mobile screens",
+        activeLeaseActorId: "builder-1",
+        leaseExpiresAt: futureLeaseIso,
+      }),
+    ];
+    const board: ProjectBoard = {
+      project,
+      countsByStatus: makeCountsByStatus({ ready: 1 }),
+      items,
+      verdictsByWorkItemId: {
+        "wi-compact": [
+          makeVerdictSummary({
+            id: "rv-69",
+            workItemId: "wi-compact",
+            focus: "code",
+            verdict: "pass",
+          }),
+        ],
+      },
+      usageByWorkItemId: {
+        "wi-compact": {
+          runCount: 1,
+          turnsUsed: 2,
+          inputTokens: 1200,
+          outputTokens: 300,
+          cachedTokens: 500,
+          costUsdUsed: 0.01,
+          unpricedRunCount: 0,
+          costSources: { reported: 1, estimated: 0, unpriced: 0 },
+        },
+      },
+    };
+
+    const host = mountSolid(() => (
+      <BoardView
+        board={board}
+        viewMode="board"
+        onViewModeChange={vi.fn()}
+        canWriteTasks={true}
+        onSelectWorkItem={onSelectWorkItem}
+        onOpenNewItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    const card = host.querySelector('li[data-item-key="CORE-69"]') as HTMLElement | null;
+    expect(card).not.toBeNull();
+    expect(card?.classList.contains("relative")).toBe(true);
+    expect(card?.classList.contains("min-h-11")).toBe(true);
+
+    // Exactly one StatusBadge and one PriorityBadge inside each card
+    expect(card?.querySelectorAll("[data-status]")).toHaveLength(1);
+    expect(card?.querySelectorAll("[data-priority]")).toHaveLength(1);
+
+    // Title button uses stretched overlay anchored to card <li>, NOT clipped by line-clamp-2
+    const titleButton = card?.querySelector(
+      'button[data-compact-touch-target="true"]'
+    ) as HTMLButtonElement | null;
+    expect(titleButton).not.toBeNull();
+    expect(titleButton?.classList.contains("relative")).toBe(false);
+    expect(titleButton?.classList.contains("line-clamp-2")).toBe(true);
+    expect(titleButton?.classList.contains("sm:line-clamp-none")).toBe(true);
+    expect(titleButton?.classList.contains("max-sm:after:absolute")).toBe(true);
+    expect(titleButton?.classList.contains("max-sm:after:inset-0")).toBe(true);
+
+    // Secondary elements are hidden on mobile (< 640px)
+    const gripSvg = card?.querySelector("svg[aria-hidden='true']");
+    expect(gripSvg?.closest(".hidden.sm\\:inline-flex")).not.toBeNull();
+
+    const lanePill = Array.from(card?.querySelectorAll("span") ?? []).find(
+      (el) => el.textContent === "frontend"
+    );
+    expect(lanePill?.classList.contains("hidden")).toBe(true);
+    expect(lanePill?.classList.contains("sm:inline-flex")).toBe(true);
+
+    const briefPill = Array.from(card?.querySelectorAll("span") ?? []).find(
+      (el) => el.textContent === "Brief"
+    );
+    expect(briefPill?.classList.contains("hidden")).toBe(true);
+    expect(briefPill?.classList.contains("sm:inline-flex")).toBe(true);
+
+    const typePill = Array.from(card?.querySelectorAll("span") ?? []).find(
+      (el) => el.textContent === "feature"
+    );
+    expect(typePill?.classList.contains("hidden")).toBe(true);
+    expect(typePill?.classList.contains("sm:inline-flex")).toBe(true);
+
+    const verdictPill = card?.querySelector('[data-verdict="pass"]');
+    expect(verdictPill?.closest(".hidden.sm\\:block")).not.toBeNull();
+
+    const leaseEl = Array.from(card?.querySelectorAll("*") ?? []).find((el) =>
+      el.textContent?.includes("builder-1")
+    );
+    expect(leaseEl?.closest(".hidden.sm\\:flex")).not.toBeNull();
+
+    const tokenSummary = card?.querySelector('[data-token-summary="true"]');
+    expect(tokenSummary?.closest(".hidden.sm\\:flex")).not.toBeNull();
+
+    titleButton?.click();
+    expect(onSelectWorkItem).toHaveBeenCalledWith("wi-compact");
+  });
+
+  it("renders compact mobile List view markers, touch targets, empty colspan, and scopes opt-in away from other tables", () => {
+    const onSelectWorkItem = vi.fn();
+    const project = makeProject();
+    const item = makeWorkItem({
+      id: "wi-list-1",
+      itemKey: "CORE-70",
+      status: "in_review",
+      priority: 2,
+      type: "bug",
+      lane: "backend",
+      isBrief: true,
+      title: "Compact mobile list row verification",
+    });
+    const board: ProjectBoard = {
+      project,
+      countsByStatus: makeCountsByStatus({ in_review: 1 }),
+      items: [item],
+      verdictsByWorkItemId: {
+        "wi-list-1": [makeVerdictSummary({ id: "rv-70", workItemId: "wi-list-1" })],
+      },
+      usageByWorkItemId: {},
+    };
+
+    const listHost = mountSolid(() => (
+      <BoardView
+        board={board}
+        viewMode="list"
+        onViewModeChange={vi.fn()}
+        canWriteTasks={true}
+        onSelectWorkItem={onSelectWorkItem}
+        onOpenNewItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    const table = listHost.querySelector(
+      'table[data-responsive-table="true"][data-mobile-compact-list="true"]'
+    );
+    expect(table).not.toBeNull();
+
+    const row = table?.querySelector("tbody tr");
+    expect(row?.querySelector('td[data-label="Title"]')?.getAttribute("data-mobile-slot")).toBe(
+      "title"
+    );
+    expect(row?.querySelector('td[data-label="Status"]')?.getAttribute("data-mobile-slot")).toBe(
+      "status"
+    );
+    expect(row?.querySelector('td[data-label="Priority"]')?.getAttribute("data-mobile-slot")).toBe(
+      "priority"
+    );
+
+    for (const label of ["Lane", "Type", "Verdicts", "Lease / Agent", "Budget"]) {
+      expect(
+        row?.querySelector(`td[data-label="${label}"]`)?.getAttribute("data-mobile-detail")
+      ).toBe("true");
+    }
+
+    const briefPill = Array.from(row?.querySelectorAll("span") ?? []).find(
+      (el) => el.textContent === "Brief"
+    );
+    expect(briefPill?.getAttribute("data-mobile-detail")).toBe("true");
+
+    const keyButton = row?.querySelector(
+      'th[scope="row"] button[data-compact-touch-target="true"]'
+    ) as HTMLButtonElement | null;
+    expect(keyButton).not.toBeNull();
+    keyButton?.click();
+    expect(onSelectWorkItem).toHaveBeenCalledWith("wi-list-1");
+
+    const titleButton = row?.querySelector(
+      'td[data-mobile-slot="title"] button[data-row-trigger="true"][data-compact-touch-target="true"]'
+    ) as HTMLButtonElement | null;
+    expect(titleButton).not.toBeNull();
+    expect(titleButton?.classList.contains("relative")).toBe(false);
+    titleButton?.click();
+    expect(onSelectWorkItem).toHaveBeenCalledTimes(2);
+    expect(onSelectWorkItem).toHaveBeenLastCalledWith("wi-list-1");
+
+    cleanupAll();
+    const emptyBoard: ProjectBoard = {
+      project,
+      countsByStatus: makeCountsByStatus(),
+      items: [],
+      verdictsByWorkItemId: {},
+      usageByWorkItemId: {},
+    };
+    const emptyHost = mountSolid(() => (
+      <BoardView
+        board={emptyBoard}
+        viewMode="list"
+        onViewModeChange={vi.fn()}
+        canWriteTasks={true}
+        onSelectWorkItem={vi.fn()}
+        onOpenNewItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+    expect(emptyHost.querySelector('tbody td[colspan="9"]')).not.toBeNull();
+
+    cleanupAll();
+    const dag: ProjectDag = {
+      projectId: project.id,
+      nodes: [
+        {
+          id: item.id,
+          itemKey: item.itemKey,
+          title: item.title,
+          status: item.status,
+          priority: item.priority,
+          type: item.type,
+        },
+      ],
+      edges: [],
+      metrics: {
+        layers: { [item.id]: 0 },
+        criticalPathIds: [item.id],
+        unlockImpact: { [item.id]: 0 },
+      },
+    };
+    const dagHost = mountSolid(() => (
+      <DagView dag={dag} onSelectWorkItem={vi.fn()} onMutated={vi.fn()} />
+    ));
+    const dagTable = dagHost.querySelector('table[data-responsive-table="true"]');
+    expect(dagTable).not.toBeNull();
+    expect(dagTable?.getAttribute("data-mobile-compact-list")).toBeNull();
+  });
 });
 
 describe("AdminTokensView", () => {

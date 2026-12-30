@@ -557,11 +557,14 @@ export function BoardView(props: BoardViewProps) {
   return (
     <section
       aria-labelledby="board-heading"
-      class={cx("flex flex-col gap-4", draggedItem() && "select-none")}
+      class={cx("flex flex-col gap-2.5 sm:gap-4", draggedItem() && "select-none")}
     >
-      <div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+      <div class="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-3">
         <div class="min-w-0">
-          <h1 id="board-heading" class="m-0 text-xl font-semibold tracking-tight text-text-primary">
+          <h1
+            id="board-heading"
+            class="m-0 text-lg font-semibold tracking-tight text-text-primary sm:text-xl"
+          >
             Execution Board
           </h1>
           <p class="mt-0.5 mb-0 text-xs text-text-secondary">
@@ -582,7 +585,7 @@ export function BoardView(props: BoardViewProps) {
         </div>
       </div>
 
-      <div class="flex flex-col gap-2.5 rounded-lg border border-border-subtle bg-surface px-3 py-2.5 lg:flex-row lg:items-center lg:justify-between lg:gap-3">
+      <div class="flex flex-col gap-2 rounded-lg border border-border-subtle bg-surface px-2.5 py-2 sm:gap-2.5 sm:px-3 sm:py-2.5 lg:flex-row lg:items-center lg:justify-between lg:gap-3">
         <div class="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
           <search class="relative flex w-full items-center sm:w-72">
             <Label for={searchInputId} class="sr-only">
@@ -758,7 +761,7 @@ export function BoardView(props: BoardViewProps) {
                         columnRefs.set(column.id, el);
                       }}
                       class={cx(
-                        "flex min-h-64 w-[84vw] max-w-[340px] shrink-0 snap-start flex-col gap-2.5 rounded-xl border p-2.5 transition-colors lg:w-auto lg:max-w-none lg:min-w-0 lg:shrink",
+                        "flex min-h-40 w-[84vw] max-w-[340px] shrink-0 snap-start flex-col gap-1.5 rounded-xl border p-2 transition-colors sm:min-h-64 sm:gap-2.5 sm:p-2.5 lg:w-auto lg:max-w-none lg:min-w-0 lg:shrink",
                         dropMode() === "invalid"
                           ? "border-border-subtle/50 bg-surface-muted/35 opacity-60"
                           : isSingleDropOver()
@@ -848,7 +851,7 @@ export function BoardView(props: BoardViewProps) {
                         </fieldset>
                       </Show>
 
-                      <ul class="m-0 flex list-none flex-col gap-2 p-0">
+                      <ul class="m-0 flex list-none flex-col gap-1.5 p-0 sm:gap-2">
                         <For each={columnItems()} keyed={(item) => item.id}>
                           {(item) => {
                             const itemAllowedTargets = createMemo(() => {
@@ -871,7 +874,7 @@ export function BoardView(props: BoardViewProps) {
                             return (
                               <li
                                 class={cx(
-                                  "flex flex-col gap-2 rounded-lg border border-border-subtle bg-surface p-3 shadow-2xs transition-[border-color,box-shadow,opacity]",
+                                  "relative min-h-11 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 rounded-lg border border-border-subtle bg-surface px-2.5 py-2 shadow-2xs transition-[border-color,box-shadow,opacity] sm:flex sm:flex-col sm:items-stretch sm:gap-2 sm:p-3",
                                   isDraggable() && "cursor-grab hover:border-border-strong",
                                   isDragging() && "opacity-45 ring-2 ring-accent/40",
                                   isMoving() && "opacity-60"
@@ -887,30 +890,47 @@ export function BoardView(props: BoardViewProps) {
                                   handleCardPointerDown(event, item().id, isDraggable())
                                 }
                               >
-                                <div class="flex flex-wrap items-center justify-between gap-1.5">
-                                  <div class="flex items-center gap-1">
+                                <div class="col-start-1 row-start-1 flex min-w-0 items-center gap-1 sm:order-1 sm:flex-wrap sm:justify-between sm:gap-1.5">
+                                  <div class="contents sm:flex sm:items-center sm:gap-1">
                                     <Show when={showGrip()}>
-                                      <GripIcon />
+                                      <span class="hidden sm:inline-flex">
+                                        <GripIcon />
+                                      </span>
                                     </Show>
-                                    <span class={cx(PILL_NEUTRAL, "font-mono")}>
+                                    <span class={cx(PILL_NEUTRAL, "font-mono shrink-0")}>
                                       {item().itemKey}
                                     </span>
                                   </div>
-                                  <div class="flex flex-wrap items-center gap-1">
+                                  <div class="contents sm:flex sm:flex-wrap sm:items-center sm:gap-1">
                                     <Show when={item().lane}>
-                                      {(lane) => <span class={PILL_LANE}>{lane()}</span>}
+                                      {(lane) => (
+                                        <span class={cx(PILL_LANE, "hidden sm:inline-flex")}>
+                                          {lane()}
+                                        </span>
+                                      )}
                                     </Show>
                                     <Show when={item().isBrief}>
-                                      <span class={PILL_BRIEF}>Brief</span>
+                                      <span class={cx(PILL_BRIEF, "hidden sm:inline-flex")}>
+                                        Brief
+                                      </span>
                                     </Show>
-                                    <PriorityBadge priority={item().priority} />
-                                    <span class={PILL_NEUTRAL}>{item().type}</span>
+                                    <span class="shrink-0">
+                                      <PriorityBadge priority={item().priority} />
+                                    </span>
+                                    <span class={cx(PILL_NEUTRAL, "hidden sm:inline-flex")}>
+                                      {item().type}
+                                    </span>
                                   </div>
+                                </div>
+
+                                <div class="col-start-2 row-start-1 justify-self-end sm:order-3 sm:self-start">
+                                  <StatusBadge status={item().status} />
                                 </div>
 
                                 <button
                                   type="button"
-                                  class="cursor-pointer border-0 bg-transparent p-0 text-left text-sm font-medium leading-snug text-text-primary hover:text-accent hover:underline"
+                                  data-compact-touch-target="true"
+                                  class="col-span-2 row-start-2 cursor-pointer border-0 bg-transparent p-0 text-left text-sm font-medium leading-snug text-text-primary hover:text-accent hover:underline line-clamp-2 sm:order-2 sm:line-clamp-none max-sm:after:absolute max-sm:after:inset-0"
                                   onClick={() => {
                                     if (suppressClick) {
                                       suppressClick = false;
@@ -922,18 +942,17 @@ export function BoardView(props: BoardViewProps) {
                                   {item().title}
                                 </button>
 
-                                <div>
-                                  <StatusBadge status={item().status} />
-                                </div>
                                 <Show
                                   when={
                                     (props.board.verdictsByWorkItemId[item().id] ?? []).length > 0
                                   }
                                 >
-                                  <VerdictSummaryPills
-                                    verdicts={props.board.verdictsByWorkItemId[item().id] ?? []}
-                                    mode="compact"
-                                  />
+                                  <div class="hidden sm:order-4 sm:block">
+                                    <VerdictSummaryPills
+                                      verdicts={props.board.verdictsByWorkItemId[item().id] ?? []}
+                                      mode="compact"
+                                    />
+                                  </div>
                                 </Show>
                                 <Show
                                   when={
@@ -941,7 +960,7 @@ export function BoardView(props: BoardViewProps) {
                                     (item().reviewLeases ?? []).length > 0
                                   }
                                 >
-                                  <div class="flex flex-col gap-1">
+                                  <div class="hidden sm:order-5 sm:flex sm:flex-col sm:gap-1">
                                     <Show when={item().activeLeaseActorId && item().leaseExpiresAt}>
                                       <LeaseCountdown
                                         actorId={item().activeLeaseActorId}
@@ -961,7 +980,7 @@ export function BoardView(props: BoardViewProps) {
                                   </div>
                                 </Show>
 
-                                <div class="mt-0.5 flex flex-col gap-1.5">
+                                <div class="hidden sm:order-6 sm:mt-0.5 sm:flex sm:flex-col sm:gap-1.5">
                                   <BudgetMeter
                                     label="Turns"
                                     used={item().turnsUsed}
@@ -1066,7 +1085,11 @@ export function BoardView(props: BoardViewProps) {
           tabindex={0}
           class="responsive-table-wrap overflow-x-auto rounded-xl border border-border-subtle bg-surface"
         >
-          <table data-responsive-table="true" class="w-full border-collapse text-left text-sm">
+          <table
+            data-responsive-table="true"
+            data-mobile-compact-list="true"
+            class="w-full border-collapse text-left text-sm"
+          >
             <caption class="sr-only">
               Work items list ({sortedListItems().length} of {props.board.items.length})
             </caption>
@@ -1146,41 +1169,66 @@ export function BoardView(props: BoardViewProps) {
                       <th scope="row" class="px-3 py-2.5 font-normal whitespace-nowrap">
                         <button
                           type="button"
+                          data-compact-touch-target="true"
                           class="cursor-pointer border-0 bg-transparent p-0 text-left hover:opacity-85"
                           onClick={() => props.onSelectWorkItem(item().id)}
                         >
                           <span class={cx(PILL_NEUTRAL, "font-mono")}>{item().itemKey}</span>
                         </button>
                       </th>
-                      <td data-label="Title" class="px-3 py-2.5 sm:min-w-56">
+                      <td
+                        data-label="Title"
+                        data-mobile-slot="title"
+                        class="px-3 py-2.5 sm:min-w-56"
+                      >
                         <div class="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
+                            data-row-trigger="true"
+                            data-compact-touch-target="true"
                             class="cursor-pointer border-0 bg-transparent p-0 text-left text-sm font-medium text-text-primary hover:text-accent hover:underline"
                             onClick={() => props.onSelectWorkItem(item().id)}
                           >
                             {item().title}
                           </button>
                           <Show when={item().isBrief}>
-                            <span class={PILL_BRIEF}>Brief</span>
+                            <span class={PILL_BRIEF} data-mobile-detail="true">
+                              Brief
+                            </span>
                           </Show>
                         </div>
                       </td>
-                      <td data-label="Status" class="px-3 py-2.5 whitespace-nowrap">
+                      <td
+                        data-label="Status"
+                        data-mobile-slot="status"
+                        class="px-3 py-2.5 whitespace-nowrap"
+                      >
                         <StatusBadge status={item().status} />
                       </td>
-                      <td data-label="Priority" class="px-3 py-2.5 whitespace-nowrap">
+                      <td
+                        data-label="Priority"
+                        data-mobile-slot="priority"
+                        class="px-3 py-2.5 whitespace-nowrap"
+                      >
                         <PriorityBadge priority={item().priority} />
                       </td>
-                      <td data-label="Lane" class="px-3 py-2.5 whitespace-nowrap">
+                      <td
+                        data-label="Lane"
+                        data-mobile-detail="true"
+                        class="px-3 py-2.5 whitespace-nowrap"
+                      >
                         <Show when={item().lane} fallback={<span class="text-text-muted">—</span>}>
                           {(lane) => <span class={PILL_LANE}>{lane()}</span>}
                         </Show>
                       </td>
-                      <td data-label="Type" class="px-3 py-2.5 whitespace-nowrap">
+                      <td
+                        data-label="Type"
+                        data-mobile-detail="true"
+                        class="px-3 py-2.5 whitespace-nowrap"
+                      >
                         <span class={PILL_NEUTRAL}>{item().type}</span>
                       </td>
-                      <td data-label="Verdicts" class="px-3 py-2.5">
+                      <td data-label="Verdicts" data-mobile-detail="true" class="px-3 py-2.5">
                         <Show
                           when={(props.board.verdictsByWorkItemId[item().id] ?? []).length > 0}
                           fallback={<span class="text-text-muted">—</span>}
@@ -1191,7 +1239,11 @@ export function BoardView(props: BoardViewProps) {
                           />
                         </Show>
                       </td>
-                      <td data-label="Lease / Agent" class="px-3 py-2.5 whitespace-nowrap">
+                      <td
+                        data-label="Lease / Agent"
+                        data-mobile-detail="true"
+                        class="px-3 py-2.5 whitespace-nowrap"
+                      >
                         <Show
                           when={
                             Boolean(item().activeLeaseActorId && item().leaseExpiresAt) ||
@@ -1214,7 +1266,12 @@ export function BoardView(props: BoardViewProps) {
                           </div>
                         </Show>
                       </td>
-                      <td data-label="Budget" data-stack="true" class="px-3 py-2.5 sm:min-w-56">
+                      <td
+                        data-label="Budget"
+                        data-mobile-detail="true"
+                        data-stack="true"
+                        class="px-3 py-2.5 sm:min-w-56"
+                      >
                         <div class="flex flex-col gap-1">
                           <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                             <BudgetMeter
