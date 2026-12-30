@@ -337,6 +337,9 @@ export function classifyBoardEventForNotification(
       };
 
     case "work_item_transitioned": {
+      if (event.suppressNotification) {
+        return null;
+      }
       if (ATTENTION_STATUSES.has(event.toStatus)) {
         const statusText = formatStatusLabel(event.toStatus);
         return {
@@ -590,6 +593,7 @@ export const NotifiableDomainEventSchema = z.discriminatedUnion("kind", [
     fromStatus: WorkItemStatusSchema,
     toStatus: WorkItemStatusSchema,
     reason: z.string().optional(),
+    suppressNotification: z.boolean().optional(),
     timestamp: z.string(),
   }),
   z.object({

@@ -1,4 +1,4 @@
-import { env, SELF } from "cloudflare:test";
+import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
@@ -174,6 +174,26 @@ async function decryptWebPushAes128Gcm(
   );
   expect(decrypted[decrypted.length - 1]).toBe(0x02);
   return new TextDecoder().decode(decrypted.slice(0, decrypted.length - 1));
+}
+
+/**
+ * Records every promise the DO hands to `ctx.waitUntil` and returns a function
+ * that waits for all of them, so assertions see the complete set of deliveries.
+ */
+async function trackBackgroundWork(stub: DurableObjectStub): Promise<() => Promise<void>> {
+  const pending: Promise<unknown>[] = [];
+  await runInDurableObject(stub, (_instance, state) => {
+    const waitUntil = state.waitUntil.bind(state);
+    vi.spyOn(state, "waitUntil").mockImplementation((promise) => {
+      pending.push(promise);
+      waitUntil(promise);
+    });
+  });
+  return async () => {
+    await runInDurableObject(stub, async () => {
+      await Promise.all(pending.splice(0));
+    });
+  };
 }
 
 describe("notifications domain", () => {
@@ -1256,14 +1276,21 @@ describe("notifications REST API, service dispatch, and DO funnel", () => {
       categories: { attention: true, state_change: true, worker: false },
     });
 
-    const delivered: Array<{ url: string; urgency: string | null }> = [];
+    const delivered: Array<{ url: string; urgency: string | null; body: string }> = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const headers = new Headers(init?.headers);
-      delivered.push({ url: String(input), urgency: headers.get("Urgency") });
+      const encrypted = new Uint8Array(await new Response(init?.body).arrayBuffer());
+      const payload = PushNotificationPayloadSchema.parse(
+        JSON.parse(
+          await decryptWebPushAes128Gcm(encrypted, keys.privateKey, keys.rawPub, keys.authBytes)
+        )
+      );
+      delivered.push({ url: String(input), urgency: headers.get("Urgency"), body: payload.body });
       return new Response(null, { status: 201 });
     });
 
     const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const settleBackgroundWork = await trackBackgroundWork(stub);
     const created = await stub.registerWorkItem({
       projectId: project.id,
       type: "feature",
@@ -1317,15 +1344,86 @@ describe("notifications REST API, service dispatch, and DO funnel", () => {
       payload: { prNumber: 12 },
     });
 
-    // Wait briefly for DO waitUntil push deliveries to finish.
-    await vi.waitFor(
-      () => {
-        expect(delivered.length).toBeGreaterThanOrEqual(2);
-      },
-      { timeout: 3000, interval: 25 }
-    );
+    await settleBackgroundWork();
+    expect(delivered.map((d) => d.body).sort()).toEqual([
+      "Pull request #12 reported merged.",
+      "Status updated from backlog to ready.",
+    ]);
     expect(delivered.map((d) => d.url)).toEqual([TEST_ENDPOINT, TEST_ENDPOINT]);
     expect(delivered.every((d) => d.urgency === "normal")).toBe(true);
+  });
+
+  it("sends one push per dependency unlock despite companion transition events", async () => {
+    const vapid = await generateVapidKeyPair();
+    env.VAPID_PUBLIC_KEY = vapid.publicKey;
+    env.VAPID_PRIVATE_KEY = vapid.privateKeyRaw;
+
+    const project = await seedProject({ key: "UNL" });
+    const actor = await seedActor({
+      displayName: "DO Operator",
+      role: "human",
+      scopes: ["tasks:read", "tasks:write"],
+    });
+    const keys = await generateClientSubscriptionKeys();
+    await upsertPushSubscription(env.DB, env, actor.actor.id, {
+      endpoint: TEST_ENDPOINT,
+      keys: { p256dh: keys.p256dh, auth: keys.auth },
+      projectId: project.id,
+      categories: { attention: true, state_change: true, worker: false },
+    });
+
+    const bodies: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      const encrypted = new Uint8Array(await new Response(init?.body).arrayBuffer());
+      const payload = PushNotificationPayloadSchema.parse(
+        JSON.parse(
+          await decryptWebPushAes128Gcm(encrypted, keys.privateKey, keys.rawPub, keys.authBytes)
+        )
+      );
+      bodies.push(payload.body);
+      return new Response(null, { status: 201 });
+    });
+
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const settleBackgroundWork = await trackBackgroundWork(stub);
+    const takeBodies = async () => {
+      await settleBackgroundWork();
+      return bodies.splice(0).sort();
+    };
+    const register = (title: string) =>
+      stub.registerWorkItem({
+        projectId: project.id,
+        projectKey: project.key,
+        type: "feature",
+        title,
+        specMarkdown: "Spec body",
+        acceptanceCriteria: ["works"],
+        status: "ready",
+        createdBy: actor.actor.id,
+      });
+
+    const blocker = await register("Blocker");
+    const childA = await register("Child A");
+    const childB = await register("Child B");
+    await stub.addDependency(blocker.id, childA.id);
+    await stub.addDependency(blocker.id, childB.id);
+    // Standalone transitions still notify.
+    expect(await takeBodies()).toEqual([`Blocked by ${blocker.id}`, `Blocked by ${blocker.id}`]);
+
+    await stub.removeDependency(blocker.id, childA.id);
+    expect(await takeBodies()).toEqual([
+      "Dependency completed; 1 dependent work item is now ready.",
+    ]);
+
+    await stub.markMergedAndUnlock({
+      workItemId: blocker.id,
+      prNumber: 7,
+      mergedAt: new Date().toISOString(),
+    });
+    expect(await takeBodies()).toEqual([
+      "Dependency completed; 1 dependent work item is now ready.",
+      "PR #7 merged",
+    ]);
   });
 
   it("skips inactive actors and actors missing tasks:read during background dispatch", async () => {
