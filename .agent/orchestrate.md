@@ -13,7 +13,7 @@ This repository dogfoods `projectz` on itself.
 - Delivery: `GitHub PR`
 - Draft first: `no`
 - Package tool and lockfile: `npm` (`package-lock.json`)
-- Repo config: `.projectz.json` (non-secret project metadata and daemon defaults; never commit plaintext `token` keys; inspect resolved settings with `projectz-onboard show-config` or `projectz-worker|projectz-reviewer|projectz-pm config`)
+- Repo config: `.projectz.json` (non-secret project metadata and daemon defaults; never commit plaintext `token` keys; inspect resolved settings with `projectz-onboard show-config` or `projectz-builder|projectz-reviewer|projectz-pm config`)
 
 ## Lanes and work areas
 
@@ -41,7 +41,7 @@ Read these files in order from `origin/main`:
 
 - Configure three separate MCP server entries pointing to `https://projectz.virasak.com/mcp` with distinct role tokens (`projectz-onboard configure-mcp --harness all`; verify with `projectz-onboard smoke-mcp --harness all`):
   - `projectz-triage` (`triage_agent` role) -> `projectz-pm` skill / `projectz-pm` daemon (`get_boot_report`, `search_work_items`, `create_work_item`, `update_work_item`, `poll_lane_events`, `send_role_message`).
-  - `projectz-builder` (`builder_agent` role) -> `projectz-worker` skill / `projectz-worker` daemon (`claim_task`, `get_task_context`, `save_checkpoint`, `pause_for_external`, `submit_for_review`).
+  - `projectz-builder` (`builder_agent` role) -> `projectz-builder` skill / `projectz-builder` daemon (`claim_task`, `get_task_context`, `save_checkpoint`, `pause_for_external`, `submit_for_review`).
   - `projectz-reviewer` (`reviewer_agent` role) -> `projectz-review-gate` skill / `projectz-reviewer` daemon (`list_review_tasks`, `claim_review`, `renew_review`, `release_review`, `record_review_finding`, `submit_review_verdict`). Never share the builder token with the reviewer.
 - Default PM roleId: `pm-product` (use lane-specific IDs such as `pm-platform` only when running concurrent PM sessions).
 - At most `2` concurrent workers per lane.

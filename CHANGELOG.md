@@ -1,6 +1,12 @@
 # Changelog
 
-All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-worker`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and portable skills).
+All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-builder`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and portable skills).
+
+## [Unreleased]
+
+### Breaking changes
+
+- **Rename `projectz-worker` to `projectz-builder` (PROJZ-65).** Renames the builder CLI binary, portable skill (`skills/projectz-builder/`), npm script (`npm run builder`), and config section key (`"worker"` -> `"builder"`, `worker.token` -> `builder.token`) to `projectz-builder`, and changes the default builder `clientId` prefix from `wrk-` to `bld-`. No legacy `projectz-worker` alias is kept. Existing installs must uninstall or remove stale `projectz-worker` binary and skill symlinks, reinstall via `scripts/install.sh` (or rebuild locally with `npm run build:worker`), and update local `~/.config/projectz/*.json` and repo `.projectz.json` entries from `"worker"` / `"skill": "projectz-worker"` to `"builder"` / `"projectz-builder"`.
 
 ## v0.7.0 (2026-12-30)
 

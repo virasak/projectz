@@ -1747,7 +1747,7 @@
                     </g>
                     <rect x="20" y="30" width="236" height="104" rx="10" fill="none" stroke="var(--accent)" stroke-width="1.5" />
                     <text x="36" y="54" font-size="13.5" font-weight="700" fill="var(--text-primary)">Agents &amp; CLI Daemons</text>
-                    <text x="36" y="72" font-size="11" fill="var(--text-secondary)">projectz-worker · projectz-reviewer</text>
+                    <text x="36" y="72" font-size="11" fill="var(--text-secondary)">projectz-builder · projectz-reviewer</text>
                     <rect x="36" y="84" width="204" height="20" rx="5" fill="var(--accent-soft)" />
                     <text x="44" y="98" font-size="10.2" font-weight="700" font-family="var(--font-mono)" fill="var(--accent)">/mcp · /ws/projects/:id/worker</text>
                     <text x="36" y="121" font-size="10.2" fill="var(--text-muted)">SHA-256 Bearer + 12+7 role scopes</text>
@@ -2003,7 +2003,7 @@
                 <div class="callout-card">
                   <h3>Five portable skills (skills/)</h3>
                   <p>
-                    <code>projectz-onboard</code> (setup + per-role MCP), <code>projectz-pm</code> (<code>projectz-triage</code>), <code>projectz-worker</code> (<code>projectz-builder</code>), <code>projectz-review-gate</code> (<code>projectz-reviewer</code>), and <code>projectz-upload-screenshot</code> (<code>/media/*</code>).
+                    <code>projectz-onboard</code> (setup + per-role MCP), <code>projectz-pm</code> (<code>projectz-triage</code>), <code>projectz-builder</code> (<code>projectz-builder</code>), <code>projectz-review-gate</code> (<code>projectz-reviewer</code>), and <code>projectz-upload-screenshot</code> (<code>/media/*</code>).
                   </p>
                 </div>
 
@@ -2573,7 +2573,7 @@ External PR/MR comment or CI output...
         </section>
 
         <!-- SLIDE 14: AUTONOMOUS WORKER, REVIEWER & ONBOARDING CLIS -->
-        <section class="slide" data-slide="14" data-tag="CLI Daemons" data-title="Worker, reviewer, and onboarding CLIs" data-desc="GitHub Releases installer for projectz-worker, projectz-reviewer, projectz-onboard, and 5 portable skills with WebSocket push and review_leases." aria-label="Slide 14 of 16">
+        <section class="slide" data-slide="14" data-tag="CLI Daemons" data-title="Worker, reviewer, and onboarding CLIs" data-desc="GitHub Releases installer for projectz-builder, projectz-reviewer, projectz-onboard, and 5 portable skills with WebSocket push and review_leases." aria-label="Slide 14 of 16">
           <header class="slide-head">
             <div class="slide-head-left">
               <div class="eyebrow-row">
@@ -2590,10 +2590,10 @@ External PR/MR comment or CI output...
                 <h3>Installer &amp; daemon modes</h3>
                 <ul class="receipt-list">
                   <li>
-                    <strong>One-line GitHub Releases install.</strong> <code>scripts/install.sh</code> verifies <code>SHA256SUMS.txt</code> and installs <code>projectz-worker</code>, <code>projectz-reviewer</code>, <code>projectz-onboard</code>, and 5 skills without cloning.
+                    <strong>One-line GitHub Releases install.</strong> <code>scripts/install.sh</code> verifies <code>SHA256SUMS.txt</code> and installs <code>projectz-builder</code>, <code>projectz-reviewer</code>, <code>projectz-onboard</code>, and 5 skills without cloning.
                   </li>
                   <li>
-                    <strong>RFC 8628 + Ed25519 device setup.</strong> <code>projectz-worker setup</code> and <code>projectz-reviewer setup</code> show a terminal QR code approved at <code>/device</code> (<code>--new-key</code>, <code>--no-qr</code>, <code>--no-wait</code>, <code>--resume</code>, <code>--connect</code>, <code>--expires-in 60..1800</code>).
+                    <strong>RFC 8628 + Ed25519 device setup.</strong> <code>projectz-builder setup</code> and <code>projectz-reviewer setup</code> show a terminal QR code approved at <code>/device</code> (<code>--new-key</code>, <code>--no-qr</code>, <code>--no-wait</code>, <code>--resume</code>, <code>--connect</code>, <code>--expires-in 60..1800</code>).
                   </li>
                   <li>
                     <strong>WebSocket push &amp; worker logs.</strong> Connects to <code>/ws/projects/:projectId/worker</code> for <code>ticket_ready</code> / <code>review_ready</code> pushes and streams batched <code>worker_logs</code> to Telemetry.
@@ -2636,7 +2636,7 @@ External PR/MR comment or CI output...
 projectz-onboard configure-mcp --harness all --slug my-app
 
 # Builder daemon (passes PROJECTZ_FENCING_TOKEN)
-projectz-worker --url https://projectz.virasak.com \
+projectz-builder --url https://projectz.virasak.com \
   --project CORE --token &lt;BUILDER_TOKEN&gt;
 
 # Reviewer daemon (detached worktree + PROJECTZ_REVIEW_*)
@@ -2720,7 +2720,7 @@ npm run dev
 
 # Seed demo DAG and launch local daemons
 curl -X POST http://localhost:8787/api/v1/dev/seed
-npm run worker -- --url http://localhost:8787 --project CORE --dev-actor-id builder-alpha
+npm run builder -- --url http://localhost:8787 --project CORE --dev-actor-id builder-alpha
 npm run reviewer -- --url http://localhost:8787 --project CORE --dev-actor-id reviewer-omega
 
 # Full verification gate
