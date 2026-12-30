@@ -6,12 +6,121 @@ import {
   readEffortValue,
   truncateLogLine,
 } from "./helpers";
-import type { CodingAgentAdapter } from "./types";
+import {
+  MODEL_CATALOG_PROBE_TIMEOUT_MS,
+  describeExecFailure,
+  executableWarnings,
+  redactExecutableToken,
+  runtimeExecutable,
+} from "./process";
+import type {
+  AgentCommandLookup,
+  AgentProcessAccess,
+  AgentStartupConfig,
+  CodingAgentAdapter,
+} from "./types";
+
+// Values grok 1.0.122 accepts on `--reasoning-effort` / `--effort` for the default
+// model ("use one of: xhigh, high, medium, low"). none, minimal, and max are
+// rejected at flag parse before a session starts. No process is spawned to check effort.
+export const GROK_EFFORT_LEVELS = ["low", "medium", "high", "xhigh"] as const;
+
+const GROK_MODEL_BULLET = /^\s*[*+-]\s+(\S+)/;
+
+export function parseGrokModelIds(stdout: string): string[] {
+  const lines = stdout.split(/\r?\n/);
+  const headerIndex = lines.findIndex((line) => line.trim() === "Available models:");
+  const catalogLines = headerIndex >= 0 ? lines.slice(headerIndex + 1) : lines;
+  const ids: string[] = [];
+  for (const line of catalogLines) {
+    const id = GROK_MODEL_BULLET.exec(line)?.[1];
+    if (id) {
+      ids.push(id);
+    }
+  }
+  return ids;
+}
+
+export function grokEffortError(effort: string): string {
+  return `Effort '${effort}' is not available for runtime 'grok'. Expected one of: ${GROK_EFFORT_LEVELS.join(", ")}.`;
+}
+
+function grokEffortWarning(effort: string | undefined): string | null {
+  if (effort === undefined || effort.trim().length === 0) {
+    return null;
+  }
+  return (GROK_EFFORT_LEVELS as readonly string[]).includes(effort)
+    ? null
+    : grokEffortError(effort);
+}
+
+function grokModelListError(reason: string): Error {
+  return new Error(`Could not list models for runtime 'grok': ${reason}`);
+}
+
+function collectGrokInspectWarnings(
+  config: AgentStartupConfig,
+  lookup: AgentCommandLookup
+): string[] {
+  const bin = runtimeExecutable(config, "grok");
+  const warnings = executableWarnings("grok", bin, lookup);
+  const effortWarning = grokEffortWarning(config.effort);
+  if (effortWarning) {
+    warnings.push(effortWarning);
+  }
+  return warnings;
+}
+
+async function validateGrokStartup(
+  config: AgentStartupConfig,
+  access: AgentProcessAccess
+): Promise<void> {
+  const bin = runtimeExecutable(config, "grok");
+  const missing = executableWarnings("grok", bin, access)[0];
+  if (missing) {
+    throw new Error(missing);
+  }
+  const effortWarning = grokEffortWarning(config.effort);
+  if (effortWarning) {
+    throw new Error(effortWarning);
+  }
+  if (config.model === undefined || config.model.trim().length === 0) {
+    return;
+  }
+
+  let stdout: string;
+  try {
+    const result = await access.execFile(bin, ["models"], {
+      timeout: MODEL_CATALOG_PROBE_TIMEOUT_MS,
+    });
+    stdout = result.stdout;
+  } catch (error) {
+    throw grokModelListError(describeExecFailure(error));
+  }
+
+  const ids = parseGrokModelIds(stdout);
+  if (ids.length === 0) {
+    throw grokModelListError("catalog returned no model ids");
+  }
+  if (!ids.includes(config.model)) {
+    throw new Error(
+      `Model '${config.model}' is not available for runtime 'grok'. Run '${redactExecutableToken(bin)} models' to list available models.`
+    );
+  }
+}
 
 export const grokAdapter: CodingAgentAdapter<"grok"> = {
   id: "grok",
   supportsEffort: true,
   preservesRoleTokenEnv: false,
+
+  collectInspectWarnings(config, lookup) {
+    return collectGrokInspectWarnings(config, lookup);
+  },
+
+  async validateStartup(config, access) {
+    await validateGrokStartup(config, access);
+  },
 
   buildCommand(config, context) {
     const args = ["-p", context.prompt];

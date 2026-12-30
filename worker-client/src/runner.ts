@@ -11,7 +11,9 @@ import type {
   WorkerServerToClientMessage,
 } from "../../src/domain/worker-protocol";
 import { resolveEffectiveModelAndEffort } from "./agents/helpers";
+import { createDefaultAgentProcess } from "./agents/process";
 import { getCodingAgentAdapter } from "./agents/registry";
+import type { AgentProcessAccess } from "./agents/types";
 import {
   type ClaimBacklogTaskOutcome,
   type ClaimReviewOutcome,
@@ -122,6 +124,7 @@ export interface WorkerRunnerDeps {
   wsFactory?: WorkerWebSocketFactory;
   spawner?: WorkerSpawnerLike;
   logger?: WorkerLogger;
+  agentProcess?: AgentProcessAccess;
   stopGraceMs?: number;
   stopKillGraceMs?: number;
   cooldownMs?: number;
@@ -198,10 +201,7 @@ function isEmitEffect<TEvent extends { type: string }>(
   return effect.kind === "emit";
 }
 
-function buildLeaseLogFields(
-  clientId: string,
-  state: JobRuntimeState
-): Record<string, unknown> {
+function buildLeaseLogFields(clientId: string, state: JobRuntimeState): Record<string, unknown> {
   const { context } = state.snapshot;
   const base: Record<string, unknown> = {
     clientId,
@@ -238,6 +238,7 @@ export class WorkerClientRunner {
     ticket: Pick<WorkerReviewTicket, "itemKey" | "focus" | "headSha" | "branchName" | "prNumber">
   ) => Promise<PreparedReviewWorktree>;
   private readonly spawnAgent: (options: SpawnAgentProcessOptions) => SpawnedAgentHandle;
+  private readonly agentProcess: AgentProcessAccess;
   private readonly logger: WorkerLogger;
   private readonly logForwarder: WorkerLogForwarder;
   private readonly version: string;
@@ -270,6 +271,7 @@ export class WorkerClientRunner {
     this.prepareWorktree = deps.spawner?.prepareWorktree ?? prepareWorktreeIfConfigured;
     this.prepareReviewWorktreeFn = deps.spawner?.prepareReviewWorktree ?? prepareReviewWorktree;
     this.spawnAgent = deps.spawner?.spawnAgent ?? spawnAgentProcess;
+    this.agentProcess = deps.agentProcess ?? createDefaultAgentProcess();
     this.logForwarder = new WorkerLogForwarder({
       canSend: () => this.wsClient?.isReady() ?? false,
       sendBatch: (entries) => this.wsClient?.sendLogs(entries) ?? false,
@@ -300,6 +302,19 @@ export class WorkerClientRunner {
   async start(): Promise<WorkerRunSummary> {
     if (this.runPromise) {
       return this.runPromise;
+    }
+
+    if (!this.runnerSnapshot.matches("stopped")) {
+      await getCodingAgentAdapter(this.config.runtime).validateStartup(
+        {
+          agentBin: this.config.agentBin,
+          customCmd: this.config.customCmd,
+          model: this.config.model,
+          effort: this.config.effort,
+          dryRun: this.config.dryRun,
+        },
+        this.agentProcess
+      );
     }
 
     this.runPromise = new Promise<WorkerRunSummary>((resolve, reject) => {
@@ -1296,7 +1311,10 @@ export class WorkerClientRunner {
       });
     }
 
-    if (this.config.claimMode === "client" && (claimResult !== null || reviewLeaseId !== null || preClaimed)) {
+    if (
+      this.config.claimMode === "client" &&
+      (claimResult !== null || reviewLeaseId !== null || preClaimed)
+    ) {
       this.dispatchJobEvent(state, {
         type: "CLAIM_SUCCEEDED",
         fencingToken: entry.role === "builder" ? (claimResult?.fencingToken ?? null) : null,
@@ -1331,10 +1349,7 @@ export class WorkerClientRunner {
     }
   }
 
-  private handleJobEffects(
-    state: JobRuntimeState,
-    effects: readonly ExecutableEffect[]
-  ): void {
+  private handleJobEffects(state: JobRuntimeState, effects: readonly ExecutableEffect[]): void {
     const logNames = getRoleLogNames(state.entry.role);
     let needsCleanupReviewWorktree = false;
     let releaseReviewReason: "agent_failed" | null = null;

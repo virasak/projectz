@@ -1092,6 +1092,13 @@ describe("projectz CLI packaging and GitHub Release installer", () => {
     });
     expect(checkRes.stdout.trim()).toBe("health=ok service=agent-pm-control-plane devMode=false");
 
+    // Startup rejects a missing default runtime before dry-run registration.
+    // CI does not ship agy, and binDir is first on PATH, so a stub satisfies
+    // the executable check without a model probe or a real agent.
+    const agyStub = path.join(binDir, "agy");
+    await writeFile(agyStub, "#!/bin/sh\nexit 0\n", "utf8");
+    await chmod(agyStub, 0o755);
+
     const workerRes = await execFileAsync(
       path.join(binDir, "projectz-builder"),
       ["--dry-run", "--once", "--poll-fallback-ms", "0"],

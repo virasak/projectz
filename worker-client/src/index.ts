@@ -11,6 +11,10 @@ export {
   listCodingAgentRuntimes,
 } from "./agents/registry";
 export type {
+  AgentCommandLookup,
+  AgentExecFileResult,
+  AgentProcessAccess,
+  AgentStartupConfig,
   CodingAgentAdapter,
   CodingAgentCommandConfig,
   CodingAgentConfigInput,

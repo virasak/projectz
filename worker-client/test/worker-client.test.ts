@@ -5293,6 +5293,9 @@ describe("POSIX process-group isolation and SIGKILL shutdown escalation", () => 
     });
 
     const runPromise = runner.start();
+    await vi.waitFor(() => {
+      expect(resolveProject).toBeTypeOf("function");
+    });
     const stopPromise = runner.stop("sigint");
     resolveProject({ id: "proj_1", key: "PROJ", name: "Project Z" });
 
@@ -5332,6 +5335,9 @@ describe("POSIX process-group isolation and SIGKILL shutdown escalation", () => 
     });
 
     const runPromise = runner.start();
+    await vi.waitFor(() => {
+      expect(rejectProject).toBeTypeOf("function");
+    });
     const stopPromise = runner.stop("sigterm");
     rejectProject(new Error("project lookup failed"));
 
