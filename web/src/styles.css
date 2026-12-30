@@ -502,6 +502,148 @@
   .scrollbar-none::-webkit-scrollbar {
     display: none;
   }
+
+  @container (width < 640px) {
+    .responsive-table-wrap [data-responsive-table="true"][data-mobile-compact-list="true"] tbody {
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+      padding: 0;
+    }
+
+    .responsive-table-wrap
+      [data-responsive-table="true"][data-mobile-compact-list="true"]
+      tbody
+      tr {
+      position: relative;
+      display: grid;
+      grid-template-columns: auto auto minmax(0, 1fr);
+      align-items: center;
+      gap: 0.25rem 0.5rem;
+      padding: 0.5rem 0.75rem;
+      min-block-size: 44px;
+      border: 0;
+      border-bottom: 1px solid var(--border-subtle);
+      border-radius: 0;
+      overflow: visible;
+    }
+
+    .responsive-table-wrap
+      [data-responsive-table="true"][data-mobile-compact-list="true"]
+      tbody
+      tr:last-child {
+      border-bottom: 0;
+    }
+
+    .responsive-table-wrap
+      [data-responsive-table="true"][data-mobile-compact-list="true"]
+      tbody
+      tr:has(> td[colspan]) {
+      display: block;
+    }
+
+    .responsive-table-wrap
+      [data-responsive-table="true"][data-mobile-compact-list="true"]
+      tbody
+      th[scope="row"] {
+      grid-column: 1;
+      grid-row: 1;
+      padding: 0;
+      background: transparent;
+      border-bottom: 0;
+    }
+
+    .responsive-table-wrap
+      [data-responsive-table="true"][data-mobile-compact-list="true"]
+      tbody
+      td[data-label] {
+      padding: 0;
+      border-bottom: 0;
+      align-items: center;
+      justify-content: flex-start;
+    }
+
+    .responsive-table-wrap
+      [data-responsive-table="true"][data-mobile-compact-list="true"]
+      tbody
+      td[data-label]::before {
+      content: none;
+    }
+
+    .responsive-table-wrap
+      [data-responsive-table="true"][data-mobile-compact-list="true"]
+      tbody
+      td[data-mobile-slot="priority"] {
+      grid-column: 2;
+      grid-row: 1;
+    }
+
+    .responsive-table-wrap
+      [data-responsive-table="true"][data-mobile-compact-list="true"]
+      tbody
+      td[data-mobile-slot="status"] {
+      grid-column: 3;
+      grid-row: 1;
+      justify-self: end;
+    }
+
+    .responsive-table-wrap
+      [data-responsive-table="true"][data-mobile-compact-list="true"]
+      tbody
+      td[data-mobile-slot="title"] {
+      display: block;
+      grid-column: 1 / -1;
+      grid-row: 2;
+      min-width: 0;
+    }
+
+    .responsive-table-wrap
+      [data-responsive-table="true"][data-mobile-compact-list="true"]
+      tbody
+      td[data-mobile-slot="title"]
+      > div {
+      display: block;
+      min-width: 0;
+    }
+
+    .responsive-table-wrap
+      [data-responsive-table="true"][data-mobile-compact-list="true"]
+      tbody
+      [data-mobile-detail="true"] {
+      display: none;
+    }
+
+    .responsive-table-wrap
+      [data-responsive-table="true"][data-mobile-compact-list="true"]
+      tbody
+      button[data-row-trigger="true"] {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      overflow: hidden;
+      text-align: left;
+    }
+
+    .responsive-table-wrap
+      [data-responsive-table="true"][data-mobile-compact-list="true"]
+      tbody
+      button[data-row-trigger="true"]::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+    }
+
+    .responsive-table-wrap
+      [data-responsive-table="true"][data-mobile-compact-list="true"]
+      tbody
+      td[colspan] {
+      display: block;
+      grid-column: 1 / -1;
+      text-align: center;
+      padding: 1.5rem 0.75rem;
+      border-bottom: 0;
+    }
+  }
 }
 
 @supports not (scrollbar-color: auto) {
@@ -521,7 +663,7 @@
 }
 
 @media (pointer: coarse) {
-  button,
+  button:not([data-compact-touch-target="true"]),
   input,
   select,
   [role="tab"],
@@ -530,6 +672,14 @@
   [role="combobox"],
   a[data-touch-target="true"] {
     min-block-size: 44px;
+  }
+
+  @container (width >= 640px) {
+    .responsive-table-wrap
+      [data-mobile-compact-list="true"]
+      button[data-compact-touch-target="true"] {
+      min-block-size: 44px;
+    }
   }
 
   [data-icon-button="true"] {
@@ -541,6 +691,12 @@
   textarea,
   select {
     font-size: 1rem;
+  }
+}
+
+@media (pointer: coarse) and (min-width: 640px) {
+  li[data-item-key] button[data-compact-touch-target="true"] {
+    min-block-size: 44px;
   }
 }
 
