@@ -4,7 +4,7 @@ import type { ThemePreference } from "../../lib/pwa";
 import { buildAdminPath, buildManualPath, isPlainLeftClick } from "../../router";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/classes";
-import { BookOpen, Cpu, ExternalLink, Pause, Shield, Sparkles } from "../ui/icons";
+import { Bell, BellRing, BookOpen, Cpu, ExternalLink, Pause, Shield, Sparkles } from "../ui/icons";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import { THEME_OPTIONS } from "./ViewShellHelpers";
 import type { WorkerSummary } from "./workerSummary";
@@ -13,6 +13,8 @@ export interface AppSidebarFooterProps {
   hasSelectedProject: boolean;
   workerSummary: WorkerSummary;
   onOpenTelemetry: () => void;
+  onOpenNotifications: () => void;
+  notificationsEnabled?: boolean;
   canReadActors: boolean;
   isAdminRoute: boolean;
   onNavigateAdmin: () => void;
@@ -62,6 +64,26 @@ export function AppSidebarFooter(props: AppSidebarFooterProps) {
           </span>
         </button>
       </Show>
+
+      <button
+        type="button"
+        data-touch-target="true"
+        class={cx(
+          "inline-flex h-8 w-full cursor-pointer items-center gap-2 rounded-md border px-2.5 text-left text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring",
+          props.notificationsEnabled
+            ? "border-accent/50 bg-accent-soft text-accent hover:border-accent"
+            : "border-border-subtle bg-surface text-text-secondary hover:bg-surface-muted hover:text-text-primary"
+        )}
+        onClick={props.onOpenNotifications}
+      >
+        <Show
+          when={props.notificationsEnabled}
+          fallback={<Bell class="size-3.5 shrink-0" aria-hidden="true" />}
+        >
+          <BellRing class="size-3.5 shrink-0" aria-hidden="true" />
+        </Show>
+        <span class="min-w-0 flex-1 truncate">Notifications</span>
+      </button>
 
       <Show when={props.canReadActors}>
         <a

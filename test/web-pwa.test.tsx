@@ -4,6 +4,7 @@ import vm from "node:vm";
 import { render } from "@solidjs/web";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { PushNotificationPayloadSchema } from "../src/domain/notifications";
 import { ServiceWorkerUpdateBanner } from "../web/src/components/ServiceWorkerUpdateBanner";
 import { registerServiceWorkerUpdates } from "../web/src/lib/pwa";
 
@@ -33,11 +34,21 @@ async function flushMicrotasks(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+interface FakeWindowClient {
+  url: string;
+  visibilityState?: string;
+  focused?: boolean;
+  postMessage?: ReturnType<typeof vi.fn>;
+  navigate?: ReturnType<typeof vi.fn>;
+  focus?: ReturnType<typeof vi.fn>;
+}
+
 function createServiceWorkerHarness(options?: {
   cacheKeys?: string[];
   cacheMatch?: (req: { url: string; method: string; mode: string }) => Promise<Response | undefined>;
   cachePut?: (key: unknown, value: unknown) => Promise<void>;
   fetchImpl?: (req: { url: string; method: string; mode: string }) => Promise<Response>;
+  clientsList?: FakeWindowClient[];
 }) {
   const swPath = path.resolve(process.cwd(), "web", "public", "sw.js");
   const code = readFileSync(swPath, "utf8");
@@ -51,6 +62,9 @@ function createServiceWorkerHarness(options?: {
   const cachesDelete = vi.fn(() => Promise.resolve(true));
   const skipWaiting = vi.fn();
   const claim = vi.fn(() => Promise.resolve());
+  const matchAll = vi.fn(() => Promise.resolve(options?.clientsList ?? []));
+  const openWindow = vi.fn(() => Promise.resolve(undefined));
+  const showNotification = vi.fn(() => Promise.resolve());
   const fetchMock = vi.fn(
     options?.fetchImpl ?? (() => Promise.resolve(new Response("network-ok", { status: 200 })))
   );
@@ -58,7 +72,8 @@ function createServiceWorkerHarness(options?: {
   const selfStub = {
     location: { origin: "https://pm.example.com" },
     skipWaiting,
-    clients: { claim },
+    clients: { claim, matchAll, openWindow },
+    registration: { showNotification },
     addEventListener: (type: string, handler: (event: unknown) => void) => {
       listeners.set(type, handler);
     },
@@ -87,6 +102,9 @@ function createServiceWorkerHarness(options?: {
     cachesDelete,
     skipWaiting,
     claim,
+    matchAll,
+    openWindow,
+    showNotification,
     fetchMock,
     async dispatchInstall() {
       const pending: Promise<unknown>[] = [];
@@ -123,6 +141,31 @@ function createServiceWorkerHarness(options?: {
         respondWith,
       });
       return { respondWith, getResponse: () => responded };
+    },
+    async dispatchPush(data: unknown) {
+      const pending: Promise<unknown>[] = [];
+      listeners.get("push")?.({
+        data,
+        waitUntil: (promise: Promise<unknown>) => {
+          pending.push(promise);
+        },
+      });
+      await Promise.all(pending);
+    },
+    async dispatchNotificationClick(notificationData: unknown) {
+      const close = vi.fn();
+      const pending: Promise<unknown>[] = [];
+      listeners.get("notificationclick")?.({
+        notification: {
+          data: notificationData,
+          close,
+        },
+        waitUntil: (promise: Promise<unknown>) => {
+          pending.push(promise);
+        },
+      });
+      await Promise.all(pending);
+      return { close };
     },
   };
 }
@@ -191,11 +234,11 @@ class FakeServiceWorkerContainer extends FakeEventTarget {
 }
 
 describe("service worker update and offline behavior", () => {
-  it("installs into agent-pm-shell-v4 without calling skipWaiting", async () => {
+  it("installs into agent-pm-shell-v5 without calling skipWaiting", async () => {
     const sw = createServiceWorkerHarness();
     await sw.dispatchInstall();
 
-    expect(sw.cachesOpen).toHaveBeenCalledWith("agent-pm-shell-v4");
+    expect(sw.cachesOpen).toHaveBeenCalledWith("agent-pm-shell-v5");
     expect(sw.cacheAddAll).toHaveBeenCalledWith([
       "/",
       "/manifest.webmanifest",
@@ -216,15 +259,16 @@ describe("service worker update and offline behavior", () => {
     expect(sw.skipWaiting).toHaveBeenCalledTimes(1);
   });
 
-  it("clears stale caches while retaining agent-pm-shell-v4 and claiming clients", async () => {
+  it("clears stale caches while retaining agent-pm-shell-v5 and claiming clients", async () => {
     const sw = createServiceWorkerHarness({
-      cacheKeys: ["agent-pm-shell-v2", "agent-pm-shell-v3", "agent-pm-shell-v4"],
+      cacheKeys: ["agent-pm-shell-v2", "agent-pm-shell-v3", "agent-pm-shell-v4", "agent-pm-shell-v5"],
     });
     await sw.dispatchActivate();
 
     expect(sw.cachesDelete).toHaveBeenCalledWith("agent-pm-shell-v2");
     expect(sw.cachesDelete).toHaveBeenCalledWith("agent-pm-shell-v3");
-    expect(sw.cachesDelete).not.toHaveBeenCalledWith("agent-pm-shell-v4");
+    expect(sw.cachesDelete).toHaveBeenCalledWith("agent-pm-shell-v4");
+    expect(sw.cachesDelete).not.toHaveBeenCalledWith("agent-pm-shell-v5");
     expect(sw.claim).toHaveBeenCalledTimes(1);
   });
 
@@ -305,6 +349,241 @@ describe("service worker update and offline behavior", () => {
     } finally {
       process.off("unhandledRejection", onUnhandledRejection);
     }
+  });
+});
+
+describe("service worker push and notificationclick", () => {
+  it("shows OS notification with icon, badge, tag, and sanitized URL when no window is visible and focused", async () => {
+    const sw = createServiceWorkerHarness({ clientsList: [] });
+    await sw.dispatchPush({
+      json: () => ({
+        title: "  Approval needed  ",
+        body: "PROJZ-60 requires human review",
+        tag: "projz:PROJZ-60",
+        url: "/tickets/PROJZ-60",
+        requireInteraction: true,
+        eventId: "evt_1",
+        projectKey: "PROJZ",
+        itemKey: "PROJZ-60",
+        category: "attention",
+      }),
+    });
+
+    expect(sw.matchAll).toHaveBeenCalledWith({ type: "window", includeUncontrolled: true });
+    expect(sw.showNotification).toHaveBeenCalledTimes(1);
+    expect(sw.showNotification).toHaveBeenCalledWith("Approval needed", {
+      body: "PROJZ-60 requires human review",
+      tag: "projz:PROJZ-60",
+      icon: "/icons/icon-192.png",
+      badge: "/icons/icon-192.png",
+      requireInteraction: true,
+      data: {
+        url: "/tickets/PROJZ-60",
+        eventId: "evt_1",
+        projectKey: "PROJZ",
+        itemKey: "PROJZ-60",
+        category: "attention",
+      },
+    });
+  });
+
+  it("suppresses OS notification and posts PUSH_RECEIVED to visible focused same-origin clients", async () => {
+    const focusedClient: FakeWindowClient = {
+      url: "https://pm.example.com/?project=PROJZ",
+      visibilityState: "visible",
+      focused: true,
+      postMessage: vi.fn(),
+    };
+    const unfocusedClient: FakeWindowClient = {
+      url: "https://pm.example.com/tickets/PROJZ-1",
+      visibilityState: "visible",
+      focused: false,
+      postMessage: vi.fn(),
+    };
+    const otherOriginClient: FakeWindowClient = {
+      url: "https://other.example.com/",
+      visibilityState: "visible",
+      focused: true,
+      postMessage: vi.fn(),
+    };
+    const sw = createServiceWorkerHarness({
+      clientsList: [focusedClient, unfocusedClient, otherOriginClient],
+    });
+
+    await sw.dispatchPush({
+      json: () => ({
+        title: "Work item updated",
+        body: "PROJZ-60 moved to in_review",
+        tag: "projz:PROJZ-60:state",
+        url: "/tickets/PROJZ-60",
+        requireInteraction: false,
+        eventId: "evt_2",
+        projectId: "proj_1",
+        projectKey: "PROJZ",
+        workItemId: "wi_60",
+        itemKey: "PROJZ-60",
+        category: "state_change",
+        urgency: "normal",
+        timestamp: "2026-12-29T22:00:00.000Z",
+      }),
+    });
+
+    expect(sw.showNotification).not.toHaveBeenCalled();
+    expect(focusedClient.postMessage).toHaveBeenCalledTimes(1);
+    const sentMessage = (focusedClient.postMessage as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
+    expect(sentMessage).toEqual({
+      type: "PUSH_RECEIVED",
+      payload: {
+        title: "Work item updated",
+        body: "PROJZ-60 moved to in_review",
+        tag: "projz:PROJZ-60:state",
+        url: "/tickets/PROJZ-60",
+        requireInteraction: false,
+        eventId: "evt_2",
+        projectId: "proj_1",
+        projectKey: "PROJZ",
+        workItemId: "wi_60",
+        itemKey: "PROJZ-60",
+        category: "state_change",
+        urgency: "normal",
+        timestamp: "2026-12-29T22:00:00.000Z",
+      },
+    });
+    expect(PushNotificationPayloadSchema.safeParse(sentMessage.payload).success).toBe(true);
+    expect(unfocusedClient.postMessage).not.toHaveBeenCalled();
+    expect(otherOriginClient.postMessage).not.toHaveBeenCalled();
+  });
+
+  it("shows OS notification when window is visible but unfocused or on another origin", async () => {
+    const unfocusedSameOrigin = createServiceWorkerHarness({
+      clientsList: [
+        {
+          url: "https://pm.example.com/",
+          visibilityState: "visible",
+          focused: false,
+          postMessage: vi.fn(),
+        },
+      ],
+    });
+    await unfocusedSameOrigin.dispatchPush({
+      json: () => ({ title: "Unfocused alert", url: "/?tab=inbox" }),
+    });
+    expect(unfocusedSameOrigin.showNotification).toHaveBeenCalledTimes(1);
+
+    const focusedCrossOrigin = createServiceWorkerHarness({
+      clientsList: [
+        {
+          url: "https://evil.test/",
+          visibilityState: "visible",
+          focused: true,
+          postMessage: vi.fn(),
+        },
+      ],
+    });
+    await focusedCrossOrigin.dispatchPush({
+      json: () => ({ title: "Cross-origin alert", url: "/?tab=inbox" }),
+    });
+    expect(focusedCrossOrigin.showNotification).toHaveBeenCalledTimes(1);
+  });
+
+  it("handles missing or invalid JSON payloads safely and sanitizes unsafe URLs", async () => {
+    const missingDataSw = createServiceWorkerHarness();
+    await missingDataSw.dispatchPush(undefined);
+    expect(missingDataSw.showNotification).toHaveBeenCalledWith("ProjectZ", {
+      body: "",
+      tag: "projz:notification",
+      icon: "/icons/icon-192.png",
+      badge: "/icons/icon-192.png",
+      requireInteraction: false,
+      data: {
+        url: "/",
+        eventId: expect.stringMatching(/^sw:projz:notification:/),
+        projectKey: "PROJZ",
+        itemKey: null,
+        category: "state_change",
+      },
+    });
+
+    const plainTextSw = createServiceWorkerHarness();
+    await plainTextSw.dispatchPush({
+      json: () => {
+        throw new SyntaxError("Unexpected token");
+      },
+      text: () => "Plain text fallback",
+    });
+    expect(plainTextSw.showNotification).toHaveBeenCalledWith(
+      "ProjectZ",
+      expect.objectContaining({
+        body: "Plain text fallback",
+        data: expect.objectContaining({ url: "/" }),
+      })
+    );
+
+    const unsafeUrls = [
+      "https://evil.test/phish",
+      "//evil.test/phish",
+      "/\\evil",
+      "/tickets/PROJZ-1\nHeader: bad",
+      "/tickets/PROJZ-1\x7f",
+      "tickets/PROJZ-1",
+      "",
+    ];
+    for (const unsafeUrl of unsafeUrls) {
+      const sw = createServiceWorkerHarness();
+      await sw.dispatchPush({
+        json: () => ({ title: "Unsafe URL test", url: unsafeUrl }),
+      });
+      expect(sw.showNotification).toHaveBeenCalledWith(
+        "Unsafe URL test",
+        expect.objectContaining({
+          data: expect.objectContaining({ url: "/" }),
+        })
+      );
+    }
+  });
+
+  it("notificationclick closes, navigates and focuses an existing same-origin client", async () => {
+    const crossOrigin: FakeWindowClient = {
+      url: "https://other.example.com/",
+      navigate: vi.fn(() => Promise.resolve()),
+      focus: vi.fn(() => Promise.resolve()),
+    };
+    const sameOrigin: FakeWindowClient = {
+      url: "https://pm.example.com/",
+      navigate: vi.fn(() => Promise.resolve()),
+      focus: vi.fn(() => Promise.resolve()),
+    };
+    const sw = createServiceWorkerHarness({
+      clientsList: [crossOrigin, sameOrigin],
+    });
+
+    const { close } = await sw.dispatchNotificationClick({ url: "/tickets/PROJZ-60" });
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(crossOrigin.navigate).not.toHaveBeenCalled();
+    expect(crossOrigin.focus).not.toHaveBeenCalled();
+    expect(sameOrigin.navigate).toHaveBeenCalledWith("https://pm.example.com/tickets/PROJZ-60");
+    expect(sameOrigin.focus).toHaveBeenCalledTimes(1);
+    expect(sw.openWindow).not.toHaveBeenCalled();
+  });
+
+  it("notificationclick opens a new window when no same-origin client exists and sanitizes unsafe URLs", async () => {
+    const crossOriginOnly = createServiceWorkerHarness({
+      clientsList: [
+        {
+          url: "https://other.example.com/",
+          navigate: vi.fn(() => Promise.resolve()),
+          focus: vi.fn(() => Promise.resolve()),
+        },
+      ],
+    });
+    const first = await crossOriginOnly.dispatchNotificationClick({ url: "/?tab=inbox" });
+    expect(first.close).toHaveBeenCalledTimes(1);
+    expect(crossOriginOnly.openWindow).toHaveBeenCalledWith("https://pm.example.com/?tab=inbox");
+
+    const unsafeSw = createServiceWorkerHarness({ clientsList: [] });
+    const second = await unsafeSw.dispatchNotificationClick({ url: "https://evil.test" });
+    expect(second.close).toHaveBeenCalledTimes(1);
+    expect(unsafeSw.openWindow).toHaveBeenCalledWith("https://pm.example.com/");
   });
 });
 

@@ -8,6 +8,9 @@ import {
   ArrowRight as ArrowRightNode,
   ArrowUpDown as ArrowUpDownNode,
   ArrowUp as ArrowUpNode,
+  Bell as BellNode,
+  BellOff as BellOffNode,
+  BellRing as BellRingNode,
   BookOpen as BookOpenNode,
   Bug as BugNode,
   CheckCircle2 as CheckCircle2Node,
@@ -114,6 +117,9 @@ export const ArrowLeft = createLucideIcon(ArrowLeftNode);
 export const ArrowRight = createLucideIcon(ArrowRightNode);
 export const ArrowUp = createLucideIcon(ArrowUpNode);
 export const ArrowUpDown = createLucideIcon(ArrowUpDownNode);
+export const Bell = createLucideIcon(BellNode);
+export const BellOff = createLucideIcon(BellOffNode);
+export const BellRing = createLucideIcon(BellRingNode);
 export const BookOpen = createLucideIcon(BookOpenNode);
 export const Bug = createLucideIcon(BugNode);
 export const Check = createLucideIcon(CheckNode);

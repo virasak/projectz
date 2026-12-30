@@ -4676,7 +4676,7 @@ describe("App collapsible project sidebar", () => {
     expect(sidebarFooter).not.toBeNull();
 
     const footerStack = sidebarFooter.firstElementChild as HTMLElement;
-    expect(footerStack.children.length).toBe(6);
+    expect(footerStack.children.length).toBe(7);
 
     const workersBtn = footerStack.children[0] as HTMLButtonElement;
     expect(workersBtn.tagName).toBe("BUTTON");
@@ -4685,14 +4685,18 @@ describe("App collapsible project sidebar", () => {
     expect(workersBtn.getAttribute("aria-label")).toContain("view in Telemetry");
     expect(workersBtn.textContent).toContain("2 Workers (1B/1R · 1 busy)");
 
-    const adminLink = footerStack.children[1] as HTMLAnchorElement;
+    const notificationsBtn = footerStack.children[1] as HTMLButtonElement;
+    expect(notificationsBtn.tagName).toBe("BUTTON");
+    expect(notificationsBtn.textContent).toContain("Notifications");
+
+    const adminLink = footerStack.children[2] as HTMLAnchorElement;
     expect(adminLink.tagName).toBe("A");
     expect(adminLink.getAttribute("href")).toBe("/admin");
     expect(adminLink.getAttribute("data-touch-target")).toBe("true");
     expect(adminLink.getAttribute("aria-current")).toBeNull();
     expect(adminLink.textContent).toContain("Admin");
 
-    const manualLink = footerStack.children[2] as HTMLAnchorElement;
+    const manualLink = footerStack.children[3] as HTMLAnchorElement;
     expect(manualLink.tagName).toBe("A");
     expect(manualLink.getAttribute("href")).toBe("/manual/");
     expect(manualLink.getAttribute("target")).toBe("_blank");
@@ -4700,11 +4704,11 @@ describe("App collapsible project sidebar", () => {
     expect(manualLink.getAttribute("data-touch-target")).toBe("true");
     expect(manualLink.textContent).toContain("Manual");
 
-    const demoBtn = footerStack.children[3] as HTMLButtonElement;
+    const demoBtn = footerStack.children[4] as HTMLButtonElement;
     expect(demoBtn.tagName).toBe("BUTTON");
     expect(demoBtn.textContent).toContain("Load Demo Data");
 
-    const themeControl = footerStack.children[4] as HTMLElement;
+    const themeControl = footerStack.children[5] as HTMLElement;
     expect(themeControl.getAttribute("aria-label")).toBe("Color theme");
     expect(themeControl.className).toContain("flex");
     expect(themeControl.className).toContain("w-full");
@@ -4716,7 +4720,7 @@ describe("App collapsible project sidebar", () => {
       expect(radio.className).toContain("min-w-0");
     }
 
-    const accountRow = footerStack.children[5] as HTMLElement;
+    const accountRow = footerStack.children[6] as HTMLElement;
     expect(accountRow.getAttribute("title")).toBe("Jane Operator (human)");
     expect(accountRow.textContent).toContain("Jane Operator");
     expect(accountRow.textContent).toContain("human");

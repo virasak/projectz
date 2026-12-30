@@ -13,7 +13,13 @@ import {
   Switch,
   untrack,
 } from "solid-js";
-import { hasScope, type WorkerLogEntry, type WorkItemDetail } from "./api";
+import {
+  hasScope,
+  isSafeRelativeNotificationUrl,
+  PushNotificationPayloadSchema,
+  type WorkerLogEntry,
+  type WorkItemDetail,
+} from "./api";
 import { AppHeader } from "./components/app/AppHeader";
 import { AppSidebarFooter } from "./components/app/AppSidebarFooter";
 import { AppWorkspacePanels } from "./components/app/AppWorkspacePanels";
@@ -33,6 +39,7 @@ import { formatWorkerSummary } from "./components/app/workerSummary";
 import { MobileBottomNav } from "./components/MobileBottomNav";
 import { NewProjectDialog } from "./components/NewProjectDialog";
 import { NewWorkItemDialog } from "./components/NewWorkItemDialog";
+import { NotificationsDialog } from "./components/NotificationsDialog";
 import {
   createDesktopViewportSignal,
   ProjectSidebar,
@@ -59,6 +66,14 @@ import {
 import { type TabNavItem, Tabs } from "./components/ui/Tabs";
 import { ToastRegion, toast } from "./components/ui/Toast";
 import { WorkItemDialog } from "./components/WorkItemDialog";
+import {
+  buildNotificationDedupeKey,
+  classifyIncomingBoardEvent,
+  createNotificationDeduper,
+  type LocalNotificationPreferences,
+  readLocalNotificationPreferences,
+  writeLocalNotificationPreferences,
+} from "./lib/notifications";
 import { computeOnboardingProgress } from "./lib/onboardingProgress";
 import {
   createOnlineSignal,
@@ -167,7 +182,43 @@ export function App() {
   const isOnline = createOnlineSignal();
   const effectiveSocketStatus = () => (!isOnline() ? "offline" : socketStatus());
   const [swUpdateReady, setSwUpdateReady] = createSignal(false);
+  const [notificationsDialogOpen, setNotificationsDialogOpen] = createSignal(false);
+  const [notificationsEnabled, setNotificationsEnabled] = createSignal(false);
+  const [notificationPrefs, setNotificationPrefs] = createSignal<LocalNotificationPreferences>(
+    readLocalNotificationPreferences()
+  );
+  const notificationDeduper = createNotificationDeduper();
   let swUpdateController: ServiceWorkerUpdateController | null = null;
+
+  const handleNotificationPrefsChange = (next: LocalNotificationPreferences) => {
+    setNotificationPrefs(next);
+    writeLocalNotificationPreferences(next);
+  };
+
+  const showNotificationToast = (input: {
+    category: "attention" | "state_change" | "worker";
+    title: string;
+    body: string;
+    url: string;
+  }) => {
+    const action = isSafeRelativeNotificationUrl(input.url)
+      ? {
+          label: "Open",
+          onAction: () => {
+            navigate(input.url);
+          },
+        }
+      : undefined;
+    const options = {
+      description: input.body,
+      ...(action ? { action } : {}),
+    };
+    if (input.category === "attention") {
+      toast.warning(input.title, options);
+    } else {
+      toast.info(input.title, options);
+    }
+  };
 
   registerAppResumeSync(() => {
     send({ type: "RESUME_SYNC" });
@@ -198,6 +249,61 @@ export function App() {
       workerLogBatchSeq += 1;
       setLatestWorkerLogBatch({ seq: workerLogBatchSeq, entries: event.entries });
     });
+    const boardEventSubscription = actorRef.on("BOARD_EVENT", ({ event }) => {
+      const prefs = notificationPrefs();
+      if (!prefs.foregroundToasts) {
+        return;
+      }
+      const itemKeyById = new Map<string, string>();
+      for (const item of board()?.items ?? []) {
+        itemKeyById.set(item.id, item.itemKey);
+      }
+      const projectKey = selectedProject()?.key ?? event.projectId ?? "";
+      const classified = classifyIncomingBoardEvent(event, { projectKey, itemKeyById });
+      if (!classified || !prefs.categories[classified.descriptor.category]) {
+        return;
+      }
+      const dedupeKey = buildNotificationDedupeKey({
+        eventId: classified.eventId,
+        tag: classified.descriptor.tag,
+        kind: event.kind,
+      });
+      if (dedupeKey && !notificationDeduper.shouldNotify(dedupeKey)) {
+        return;
+      }
+      showNotificationToast(classified.descriptor);
+    });
+    const handleServiceWorkerMessage = (messageEvent: MessageEvent) => {
+      const data: unknown = messageEvent.data;
+      if (typeof data !== "object" || data === null || !("type" in data) || data.type !== "PUSH_RECEIVED") {
+        return;
+      }
+      if (!("payload" in data)) {
+        return;
+      }
+      const parsed = PushNotificationPayloadSchema.safeParse(data.payload);
+      if (!parsed.success) {
+        return;
+      }
+      const payload = parsed.data;
+      const prefs = notificationPrefs();
+      if (!prefs.foregroundToasts || !prefs.categories[payload.category]) {
+        return;
+      }
+      const dedupeKey = buildNotificationDedupeKey({
+        eventId: payload.eventId,
+        tag: payload.tag,
+      });
+      if (dedupeKey && !notificationDeduper.shouldNotify(dedupeKey)) {
+        return;
+      }
+      showNotificationToast(payload);
+    };
+    const serviceWorker =
+      typeof navigator !== "undefined" && "serviceWorker" in navigator
+        ? navigator.serviceWorker
+        : null;
+    serviceWorker?.addEventListener("message", handleServiceWorkerMessage);
     swUpdateController = registerServiceWorkerUpdates({
       enabled: import.meta.env.PROD,
       onUpdateAvailable: () => {
@@ -207,6 +313,8 @@ export function App() {
     return () => {
       notifySubscription.unsubscribe();
       workerLogsSubscription.unsubscribe();
+      boardEventSubscription.unsubscribe();
+      serviceWorker?.removeEventListener("message", handleServiceWorkerMessage);
       swUpdateController?.dispose();
       swUpdateController = null;
     };
@@ -630,6 +738,11 @@ export function App() {
                 closeMobileDrawer({ restoreFocus: true });
                 navigateToWorkspace({ tab: "telemetry" });
               }}
+              onOpenNotifications={() => {
+                closeMobileDrawer({ restoreFocus: true });
+                setNotificationsDialogOpen(true);
+              }}
+              notificationsEnabled={notificationsEnabled()}
               canReadActors={canReadActors()}
               isAdminRoute={route().kind === "admin"}
               onNavigateAdmin={() => navigateToAdmin()}
@@ -905,6 +1018,17 @@ export function App() {
           />
         </ViewErrorBoundary>
       </Show>
+
+      <ViewErrorBoundary label="Notifications Dialog">
+        <NotificationsDialog
+          open={notificationsDialogOpen()}
+          onClose={() => setNotificationsDialogOpen(false)}
+          selectedProject={selectedProject()}
+          localPrefs={notificationPrefs()}
+          onLocalPrefsChange={handleNotificationPrefsChange}
+          onStatusChanged={setNotificationsEnabled}
+        />
+      </ViewErrorBoundary>
 
       <Show when={!isDesktop()}>
         <MobileBottomNav

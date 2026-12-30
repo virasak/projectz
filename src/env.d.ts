@@ -8,6 +8,10 @@ interface AppOptionalEnv {
   ALERT_WEBHOOK_URL?: string;
   READY_TASK_WEBHOOK_URL?: string;
   R2_PUBLIC_HOST?: string;
+  VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_KEY?: string;
+  VAPID_SUBJECT?: string;
+  PUSH_ALLOWED_HOSTS?: string;
   TEST_MIGRATIONS?: Array<{ name: string; queries: string[] }>;
 }
 
