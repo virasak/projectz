@@ -2,6 +2,30 @@
 
 All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-builder`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and portable skills).
 
+## v0.11.0 (2026-12-31)
+
+Minor release adding the Agent Client Protocol (`acp`) coding agent runtime, standardizing `spawnProcess` across all agent adapters, extracting prompt builders into `worker-client/src/prompts.ts`, passing the resolved CLI version to `WorkerClientRunner`, and syncing the `verify-projectz` skill (846/846 tests across 52 suites, 12 D1 migrations, 21 D1 tables, 10 DO SQLite tables, 83 REST routes, 26 MCP tools).
+
+### Added
+
+- **ACP coding agent runtime (`#143`).** Adds `acp` to `WorkerAgentRuntimeSchema` (`agy|claude|codex|grok|acp|custom`) and implements `worker-client/src/agents/acp.ts`, speaking JSON-RPC 2.0 over stdio via `--agent-bin`/`--agent-arg`. Exports ACP helpers (`ACP_PROTOCOL_VERSION`, `acpAdapter`, `buildAcpMcpServers`, `mapAcpStopReasonToExitCode`, `selectPermissionOptionId`) and adds `worker-client/test/acp-agent.test.ts` and `worker-client/test/agents.test.ts`.
+
+### Changed
+
+- **Standardized agent spawning (`#143`).** Standardizes `spawnProcess` across all coding agent adapters (`agy`, `claude`, `codex`, `grok`, `acp`, and `custom`) and removes duplicated spawn boilerplate in `worker-client/src/spawner.ts`.
+- **Extracted prompt builders (`#142`).** Moves prompt construction helpers from `worker-client/src/spawner.ts` into `worker-client/src/prompts.ts` and exports them from `worker-client/src/index.ts`.
+- **Verification skill sync (`#144`).** Updates `.agents/skills/verify-projectz/` (adding `features/coordination.md` and updating feature checklists and `scripts/verify-env.sh`) to match the current app and ACP runtime.
+
+### Fixed
+
+- **CLI version reporting (`#141`).** Passes the resolved CLI package version from `worker-client/src/cli.ts` to `WorkerClientRunner` so daemon handshakes and version-skew checks report the actual installed CLI release.
+
+### Upgrade notes
+
+- No new D1 migrations since `v0.10.0` (remains at 12 migrations, 21 D1 tables, and 10 DO SQLite tables).
+- Upgrade CLIs together with the control plane so daemons report the resolved CLI version accurately and gain `--runtime acp` support.
+- No UI screenshot PNGs under `docs/manual/assets/` or `docs/slides/assets/` were recaptured during this release cut because this release only changes `worker-client/` and verification docs.
+
 ## v0.10.0 (2026-12-30)
 
 Minor release adding MCP `resume_from_external`, leased builder `declare_blocker`, the Coordination workspace tab, Settings VCS sync and webhook delivery health, control-plane/CLI version skew warnings, startup runtime/model/effort validation, CI Checking status for active same-SHA checks, PM setup/MCP smoke guidance on Get Started, and refreshed Telemetry screenshots (832/832 tests across 51 suites, 12 D1 migrations, 21 D1 tables, 10 DO SQLite tables, 83 REST routes, 26 MCP tools).

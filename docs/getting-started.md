@@ -38,7 +38,7 @@ For shared vocabulary and state-machine rules, see the [Glossary of terms](gloss
    curl http://localhost:8787/api/v1/health
    ```
 
-   Expect a JSON payload shaped like `{"ok":true,"service":"agent-pm-control-plane","version":"v0.10.0","timestamp":"..."}`. `version` is the deployed release.
+   Expect a JSON payload shaped like `{"ok":true,"service":"agent-pm-control-plane","version":"v0.11.0","timestamp":"..."}`. `version` is the deployed release.
 
 5. Seed the demo workspace by opening `http://localhost:8787` and clicking **Load Demo Data**, or call the dev seed endpoint directly.
 
@@ -316,7 +316,7 @@ Instead of polling `/mcp` manually, you can run the standalone builder, reviewer
 
    Daemon start rejects a missing runtime executable, an agy model that `agy models` does not list, a grok model that `grok models` does not list, an agy effort outside `none`, `low`, `medium`, `high`, `xhigh`, and `max`, and a grok effort outside `low`, `medium`, `high`, and `xhigh`. `config` stays offline and only warns about the executable and those effort values. It does not run `agy models` or `grok models`.
 
-   `--runtime` accepts `agy` (default), `claude`, `codex`, `grok`, and `custom`. `grok` runs `grok -p <prompt> --always-approve --output-format stream-json` by default. `--effort` applies to `agy` and `grok` (passed to `grok` as `--reasoning-effort`). When a higher-precedence layer (a per-role section, a higher-priority config file, `PROJECTZ_RUNTIME`, or `--runtime`) selects a different runtime, `model`, `effort`, `agentBin`, `agentArgs`, and `customCmd` from lower layers tied to another runtime are ignored. Lower layers with no runtime set count as `agy`, so set those options in the same layer as the override or above it.
+   `--runtime` accepts `agy` (default), `claude`, `codex`, `grok`, `acp`, and `custom`. `grok` runs `grok -p <prompt> --always-approve --output-format stream-json` by default. `acp` speaks JSON-RPC 2.0 over stdio via `--agent-bin` / `--agent-arg`. `--effort` applies to `agy` and `grok` (passed to `grok` as `--reasoning-effort`). When a higher-precedence layer (a per-role section, a higher-priority config file, `PROJECTZ_RUNTIME`, or `--runtime`) selects a different runtime, `model`, `effort`, `agentBin`, `agentArgs`, and `customCmd` from lower layers tied to another runtime are ignored. Lower layers with no runtime set count as `agy`, so set those options in the same layer as the override or above it.
 
    For `--runtime custom`, `--custom-cmd` supports the `{model}` placeholder alongside `{prompt}`, `{workItemId}`, `{itemKey}`, `{projectId}`, `{projectKey}`, `{branch}`, `{repoDir}`, and `{fencingToken}`.
 
