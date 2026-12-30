@@ -264,7 +264,7 @@ Instead of polling `/mcp` manually, you can run the standalone builder, reviewer
    curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash
    ```
 
-   Pass `--version <vX.Y.Z>`, `--harness <antigravity|claude|codex|all|none>`, `--bin-dir <dir>`, `--install-dir <dir>`, or `--uninstall` after `bash -s --` to customize installation.
+   Pass `--version <vX.Y.Z>`, `--harness <antigravity|claude|codex|grok|all|none>`, `--bin-dir <dir>`, `--install-dir <dir>`, or `--uninstall` after `bash -s --` to customize installation.
 
    > **Breaking change in `v0.7.2` (existing installs):** `projectz-worker` was renamed to `projectz-builder` with no alias, and the default builder `clientId` prefix changed from `wrk-` to `bld-`. Manually remove stale `projectz-worker` binary and skill symlinks (for example `~/.local/bin/projectz-worker` and `~/.claude/skills/projectz-worker`), then re-run the installer. In `~/.config/projectz/config.json` (including `projects` entries), any `--config` file, and repository `.projectz.json` / `.agent/projectz.json` files, rename the `"worker"` section to `"builder"` and change `"skill": "projectz-worker"` to `"projectz-builder"`. All three daemons and `projectz-onboard` reject a leftover `"worker"` key as unrecognized.
 
@@ -305,13 +305,15 @@ Instead of polling `/mcp` manually, you can run the standalone builder, reviewer
 
    > **Contributor fallback (local repo checkout):** Run `npm run build:worker`, then launch via `npm run builder` and `npm run reviewer` (with zero arguments inside an onboarded repo, or `-- ...` to pass flags).
 
-4. Use `--config <path>` (or `PROJECTZ_CONFIG_FILE`) to load an explicit config JSON file instead of `~/.config/projectz/config.json` without falling back (relative paths inside it resolve against the file's directory). Inspect resolved settings, sources, redacted secret flags (`hasToken`), and runtime warnings with:
+4. Use `--config <path>` (or `PROJECTZ_CONFIG_FILE`) to load an explicit config JSON file instead of `~/.config/projectz/config.json` without falling back (relative paths inside it resolve against the file's directory). Inspect resolved settings, sources, redacted secret flags (`hasToken`), per-role runtimes (`builderRuntime`, `reviewerRuntime`, `pmRuntime`), and runtime warnings with:
 
    ```bash
    projectz-builder config --json
    projectz-reviewer config --json
    projectz-pm config --json
    ```
+
+   `--runtime` accepts `agy` (default), `claude`, `codex`, `grok`, and `custom`. `grok` runs `grok -p <prompt> --always-approve --output-format stream-json` by default. `--effort` applies to `agy` and `grok` (passed to `grok` as `--reasoning-effort`). When a higher-precedence layer (a per-role section, a higher-priority config file, `PROJECTZ_RUNTIME`, or `--runtime`) selects a different runtime, `model`, `effort`, `agentBin`, `agentArgs`, and `customCmd` from lower layers tied to another runtime are ignored. Lower layers with no runtime set count as `agy`, so set those options in the same layer as the override or above it.
 
    For `--runtime custom`, `--custom-cmd` supports the `{model}` placeholder alongside `{prompt}`, `{workItemId}`, `{itemKey}`, `{projectId}`, `{projectKey}`, `{branch}`, `{repoDir}`, and `{fencingToken}`.
 
@@ -351,7 +353,7 @@ Instead of polling `/mcp` manually, you can run the standalone builder, reviewer
 
 ## Install portable skills
 
-The one-line GitHub Release installer above extracts all five `projectz` workflow skills (`projectz-onboard`, `projectz-pm`, `projectz-builder`, `projectz-review-gate`, and `projectz-upload-screenshot`) into `~/.local/share/projectz/skills/` and links them into Antigravity, Claude Code, and Codex automatically. You can re-link skills anytime with `projectz-onboard link-skills --harness all` (or, from a local `projectz` repo checkout, `bash skills/projectz-onboard/onboard-helper.sh link-skills --harness all`), then run `/projectz-onboard` (or copy [templates/orchestrate.md](../templates/orchestrate.md) to `.agent/orchestrate.md`) in your target repository.
+The one-line GitHub Release installer above extracts all five `projectz` workflow skills (`projectz-onboard`, `projectz-pm`, `projectz-builder`, `projectz-review-gate`, and `projectz-upload-screenshot`) into `~/.local/share/projectz/skills/` and links them into Antigravity, Claude Code, Codex, and Grok (`~/.grok/skills/`) automatically. You can re-link skills anytime with `projectz-onboard link-skills --harness all` (or, from a local `projectz` repo checkout, `bash skills/projectz-onboard/onboard-helper.sh link-skills --harness all`), then run `/projectz-onboard` (or copy [templates/orchestrate.md](../templates/orchestrate.md) to `.agent/orchestrate.md`) in your target repository.
 
 ## Connect a VCS provider and deploy to Cloudflare Workers
 

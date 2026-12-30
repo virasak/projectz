@@ -192,7 +192,7 @@
             Operate deterministic work items, atomic leases, dependency graphs, multi-VCS webhooks, global role tokens, worker and reviewer daemons, R2 verification packets, and human trust-boundary gates from one control plane. Click any screenshot to zoom, toggle numbered pins, or switch between System, Light, and Dark themes.
           </p>
           <div class="hero-meta-row">
-            <span class="pill pill-accent">v0.7.2 · 100% Offline Ready</span>
+            <span class="pill pill-accent">v0.8.0 · 100% Offline Ready</span>
             <span class="pill pill-neutral">Solid 2 + Tailwind v4 + PWA</span>
             <span class="pill pill-neutral">6 Tabs + Ticket, Admin &amp; Device Pages</span>
             <span class="pill pill-neutral">13 XState v6 Lifecycle States</span>
@@ -1370,7 +1370,7 @@
         </section>
 
         <!-- Chapter 11 -->
-        <section id="ch-daemons" class="manual-chapter" data-toc-section data-keywords="worker client daemon projectz-builder projectz-reviewer projectz-onboard install.sh github releases websocket /ws/projects/ review_leases actor_separation_violation agy claude codex custom claim-mode focus advisory base-branch worktree-dir mcp-server version">
+        <section id="ch-daemons" class="manual-chapter" data-toc-section data-keywords="worker client daemon projectz-builder projectz-reviewer projectz-onboard install.sh github releases websocket /ws/projects/ review_leases actor_separation_violation agy claude codex grok custom claim-mode focus advisory base-branch worktree-dir mcp-server version">
           <header class="chapter-header">
             <span class="chapter-badge">Chapter 11</span>
             <h2>Worker, Reviewer &amp; Onboarding CLIs</h2>
@@ -1379,7 +1379,7 @@
             The standalone Node CLI package (<code>worker-client/</code>) ships <code>projectz-builder</code>, <code>projectz-reviewer</code>, <code>projectz-pm</code>, and <code>projectz-onboard</code> via GitHub Releases (<code>scripts/install.sh</code>) or local builds. Builder, reviewer, and PM backlog daemons support RFC 8628 + Ed25519 device authorization via <code>setup</code> (with <code>--new-key</code>, <code>--no-qr</code>, <code>--no-wait</code>, <code>--resume</code>, <code>--connect</code>, and <code>--expires-in 60..1800</code>), displaying a terminal QR code for approval at <code>/device</code> (or <code>/setup/worker</code>) through <code>/api/v1/device-auth/*</code> and <code>DeviceApprovalView</code>. Once connected over <code>GET /ws/projects/:projectId/worker</code>, daemons register presence in <code>ProjectCoordinatorDO</code>, receive instant push notifications, stream batched <code>worker_logs</code> frames to Telemetry, manage task or review leases, and spawn headless coding agents inside isolated git worktrees.
           </p>
 
-          <div id="sec-daemon-cli" data-toc-section data-keywords="install.sh projectz-builder projectz-reviewer projectz-onboard npm run build:worker agy claude codex custom claim-mode lane concurrency worktree-dir mcp-server version env">
+          <div id="sec-daemon-cli" data-toc-section data-keywords="install.sh projectz-builder projectz-reviewer projectz-onboard npm run build:worker agy claude codex grok custom claim-mode lane concurrency worktree-dir mcp-server version env">
             <h3>Release Installer, CLI Modes &amp; Agent Runtimes</h3>
             <p>
               Install prebuilt binaries and all five portable skills in one command (Node.js 22+, <code>curl</code>, <code>tar</code>, and <code>sha256sum</code>/<code>shasum</code>), or build locally with <code>npm run build:worker</code>. Every connection option can also be passed through <code>PROJECTZ_*</code> environment variables.
@@ -1404,7 +1404,11 @@ projectz-builder --url https://projectz.virasak.com --project CORE --token &lt;B
 projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;REVIEWER_TOKEN&gt; --focus code</code></pre>
 
             <p>
-              In the default <code>--claim-mode client</code>, the daemon pre-claims each ticket via <code>POST /api/v1/work-items/:id/claim</code>, injects <code>PROJECTZ_FENCING_TOKEN</code> into the child process, and renews the lease on a timer. With <code>--claim-mode agent</code>, the daemon omits <code>PROJECTZ_FENCING_TOKEN</code> and the spawned agent calls <code>claim_task</code> itself. Daemon and per-job lifecycles run on XState v6 state machines (<code>worker-client/src/machines/</code>), while supported runtimes plug in through the <code>CodingAgentAdapter</code> registry (<code>worker-client/src/agents/</code>): <code>agy</code> (default, with <code>stream-json</code> event envelope usage parsing), <code>claude</code>, <code>codex</code>, and <code>custom</code> (using <code>--custom-cmd</code> with placeholders <code>{prompt}</code>, <code>{workItemId}</code>, <code>{itemKey}</code>, <code>{projectId}</code>, <code>{projectKey}</code>, <code>{branch}</code>, <code>{repoDir}</code>, <code>{fencingToken}</code>, and <code>{model}</code>).
+              In the default <code>--claim-mode client</code>, the daemon pre-claims each ticket via <code>POST /api/v1/work-items/:id/claim</code>, injects <code>PROJECTZ_FENCING_TOKEN</code> into the child process, and renews the lease on a timer. With <code>--claim-mode agent</code>, the daemon omits <code>PROJECTZ_FENCING_TOKEN</code> and the spawned agent calls <code>claim_task</code> itself. Daemon and per-job lifecycles run on XState v6 state machines (<code>worker-client/src/machines/</code>), while supported runtimes plug in through the <code>CodingAgentAdapter</code> registry (<code>worker-client/src/agents/</code>): <code>agy</code> (default, with <code>stream-json</code> event envelope usage parsing), <code>claude</code>, <code>codex</code>, <code>grok</code> (with <code>stream-json</code> usage parsing), and <code>custom</code> (using <code>--custom-cmd</code> with placeholders <code>{prompt}</code>, <code>{workItemId}</code>, <code>{itemKey}</code>, <code>{projectId}</code>, <code>{projectKey}</code>, <code>{branch}</code>, <code>{repoDir}</code>, <code>{fencingToken}</code>, and <code>{model}</code>).
+            </p>
+
+            <p>
+              For <code>grok</code>, <code>projectz-onboard link-skills --harness grok</code> links skills into <code>~/.grok/skills/</code> and <code>projectz-onboard configure-mcp --harness grok</code> writes per-role MCP entries to <code>~/.grok/config.toml</code>. <code>--harness all</code> includes Grok, so re-run <code>configure-mcp --harness all</code> before <code>smoke-mcp --harness all</code> on setups from before v0.8.0.
             </p>
 
             <div class="table-wrap">
@@ -1446,7 +1450,7 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
                   <tr>
                     <th scope="row"><code>--runtime &lt;name&gt;</code></th>
                     <td><code>PROJECTZ_RUNTIME</code></td>
-                    <td>Selects <code>agy</code> (default), <code>claude</code>, <code>codex</code> (defaults to <code>--full-auto</code> unless overridden via <code>--agent-arg</code>), or <code>custom</code> (paired with <code>--custom-cmd</code>, <code>--model</code>, and <code>--effort</code>; note <code>--effort</code> applies only to <code>agy</code> and is ignored with a warning on other runtimes).</td>
+                    <td>Selects <code>agy</code> (default), <code>claude</code>, <code>codex</code> (defaults to <code>--full-auto</code> unless overridden via <code>--agent-arg</code>), <code>grok</code> (defaults to <code>--always-approve --output-format stream-json</code> unless overridden via <code>--agent-arg</code>), or <code>custom</code> (paired with <code>--custom-cmd</code>, <code>--model</code>, and <code>--effort</code>; note <code>--effort</code> applies to <code>agy</code> and <code>grok</code> and is ignored with a warning on other runtimes).</td>
                   </tr>
                   <tr>
                     <th scope="row"><code>--mcp-server &lt;name&gt;</code></th>
@@ -1476,7 +1480,7 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
                   <tr>
                     <th scope="row"><code>config [--json]</code></th>
                     <td>—</td>
-                    <td>Subcommand for <code>projectz-builder</code>, <code>projectz-reviewer</code>, and <code>projectz-pm</code> that prints effective config with secrets redacted (<code>hasToken</code>), <code>sources</code>, and runtime warnings (including <code>getEffortWarning</code>).</td>
+                    <td>Subcommand for <code>projectz-builder</code>, <code>projectz-reviewer</code>, and <code>projectz-pm</code> that prints effective config with secrets redacted (<code>hasToken</code>), <code>sources</code>, per-role runtimes (<code>builderRuntime</code>, <code>reviewerRuntime</code>, <code>pmRuntime</code>), and runtime warnings (including <code>getEffortWarning</code>).</td>
                   </tr>
                   <tr>
                     <th scope="row"><code>--once</code>, <code>--dry-run</code>, <code>--version</code></th>
@@ -1490,6 +1494,7 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
             <div class="info-card">
               <h4>Role Sections (<code>builder</code>, <code>reviewer</code>, <code>pm</code>) &amp; Security Rule</h4>
               <p>Repository configs (<code>.projectz.json</code> or <code>.agent/projectz.json</code>) accept <code>builder</code>, <code>reviewer</code>, and <code>pm</code> option blocks, but reject plaintext <code>token</code>, <code>builder.token</code>, <code>reviewer.token</code>, and <code>pm.token</code>. Store tokens in <code>~/.config/projectz/&lt;slug&gt;-tokens.json</code> or <code>~/.config/projectz/config.json</code>.</p>
+              <p>When a higher-precedence layer (a per-role block, <code>PROJECTZ_RUNTIME</code>, or <code>--runtime</code>) selects a different runtime, <code>model</code>, <code>effort</code>, <code>agentBin</code>, <code>agentArgs</code>, and <code>customCmd</code> from lower layers tied to another runtime are ignored.</p>
             </div>
 
             <pre class="code-block"><code>{
