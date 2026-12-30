@@ -6,12 +6,14 @@ import {
   readEffortValue,
   truncateLogLine,
 } from "./helpers";
+import { executableStartupMethods } from "./process";
 import type { CodingAgentAdapter } from "./types";
 
 export const grokAdapter: CodingAgentAdapter<"grok"> = {
   id: "grok",
   supportsEffort: true,
   preservesRoleTokenEnv: false,
+  ...executableStartupMethods("grok", "grok"),
 
   buildCommand(config, context) {
     const args = ["-p", context.prompt];

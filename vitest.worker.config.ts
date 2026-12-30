@@ -3,6 +3,7 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     include: ["worker-client/test/**/*.test.ts"],
+    setupFiles: ["./worker-client/test/setup-agent-process.ts"],
     environment: "node",
     coverage: {
       provider: "v8",

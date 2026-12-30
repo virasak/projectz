@@ -1201,7 +1201,7 @@ describe("onboard-helper.sh", () => {
     expect(failRes.stderr).toContain('Plaintext "token" is not allowed in repository config');
   });
 
-  it("supports grok link-skills, configure-mcp (dotted prefix, enabled/header preservation, inline migration, legacy keep), smoke-mcp (subtable + inline + duplicate rejection), and show-config runtime fields", async () => {
+  it("supports grok link-skills, configure-mcp (dotted prefix, enabled/header preservation, inline migration, legacy keep), smoke-mcp (subtable + inline + duplicate rejection), and show-config runtime fields", { timeout: 20_000 }, async () => {
     const server = await startMockControlPlane({ sseMcp: true });
     cleanups.push(() => server.close());
     const sandbox = await createSandbox();

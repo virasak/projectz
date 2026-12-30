@@ -313,6 +313,8 @@ Instead of polling `/mcp` manually, you can run the standalone builder, reviewer
    projectz-pm config --json
    ```
 
+   Daemon start rejects a missing runtime executable, an agy model that `agy models` does not list, and an agy effort outside the closed set (`none`, `low`, `medium`, `high`, `xhigh`, `max`). `config` stays offline and only warns about the executable and effort.
+
    `--runtime` accepts `agy` (default), `claude`, `codex`, `grok`, and `custom`. `grok` runs `grok -p <prompt> --always-approve --output-format stream-json` by default. `--effort` applies to `agy` and `grok` (passed to `grok` as `--reasoning-effort`). When a higher-precedence layer (a per-role section, a higher-priority config file, `PROJECTZ_RUNTIME`, or `--runtime`) selects a different runtime, `model`, `effort`, `agentBin`, `agentArgs`, and `customCmd` from lower layers tied to another runtime are ignored. Lower layers with no runtime set count as `agy`, so set those options in the same layer as the override or above it.
 
    For `--runtime custom`, `--custom-cmd` supports the `{model}` placeholder alongside `{prompt}`, `{workItemId}`, `{itemKey}`, `{projectId}`, `{projectKey}`, `{branch}`, `{repoDir}`, and `{fencingToken}`.

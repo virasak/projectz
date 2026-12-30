@@ -5,7 +5,14 @@ import {
   readCostUsd,
   readEffortValue,
 } from "./helpers";
-import type { CodingAgentAdapter, SpawnCommandContext } from "./types";
+import { executableWarnings } from "./process";
+import type {
+  AgentCommandLookup,
+  AgentProcessAccess,
+  AgentStartupConfig,
+  CodingAgentAdapter,
+  SpawnCommandContext,
+} from "./types";
 
 const CUSTOM_TERMINAL_TYPES = new Set(["result", "done", "session_complete", "final"]);
 const PLACEHOLDER_REGEX =
@@ -131,6 +138,30 @@ function substituteCommandPlaceholders(token: string, context: SpawnCommandConte
   });
 }
 
+function customExecutableToken(customCmd: string): string {
+  const tokens = tokenizeCommandTemplate(customCmd);
+  const bin = tokens[0];
+  if (!bin) {
+    throw new Error("Custom command template must include an executable");
+  }
+  return bin;
+}
+
+function customExecutableWarnings(
+  config: AgentStartupConfig,
+  lookup: AgentCommandLookup
+): string[] {
+  if (!config.customCmd) {
+    return [];
+  }
+  try {
+    const bin = customExecutableToken(config.customCmd);
+    return executableWarnings("custom", bin, lookup);
+  } catch (error) {
+    return [error instanceof Error ? error.message : String(error)];
+  }
+}
+
 export const customAdapter: CodingAgentAdapter<"custom"> = {
   id: "custom",
   supportsEffort: false,
@@ -138,6 +169,24 @@ export const customAdapter: CodingAgentAdapter<"custom"> = {
   dryRunPlaceholderBin: "<custom-cmd-not-set>",
   validateConfig: (config) =>
     config.customCmd ? null : "--custom-cmd is required when --runtime is 'custom'",
+
+  collectInspectWarnings(config, lookup) {
+    return customExecutableWarnings(config, lookup);
+  },
+
+  async validateStartup(config, access: AgentProcessAccess) {
+    if (!config.customCmd) {
+      if (config.dryRun) {
+        return;
+      }
+      throw new Error("--custom-cmd is required when --runtime is 'custom'");
+    }
+    const bin = customExecutableToken(config.customCmd);
+    const missing = executableWarnings("custom", bin, access)[0];
+    if (missing) {
+      throw new Error(missing);
+    }
+  },
 
   buildCommand(config, context) {
     if (!config.customCmd) {

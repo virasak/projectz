@@ -12,6 +12,7 @@ import {
   type WorkerClientRole,
   WorkerClientRoleSchema,
 } from "../../src/domain/worker-protocol";
+import { commandExists } from "./agents/process";
 import { getCodingAgentAdapter } from "./agents/registry";
 import {
   DEFAULT_PENDING_AUTH_FILENAME,
@@ -254,12 +255,10 @@ export interface InspectedWorkerConfig {
 }
 
 export type ParsedWorkerCliResult =
-  | { help: true; usage: string }
-  | { help: false; config: WorkerClientConfig };
+  { help: true; usage: string } | { help: false; config: WorkerClientConfig };
 
 export type ParsedWorkerConfigResult =
-  | { help: true; usage: string }
-  | { help: false; json: boolean; config: InspectedWorkerConfig };
+  { help: true; usage: string } | { help: false; json: boolean; config: InspectedWorkerConfig };
 
 export const WorkerSetupConfigSchema = z
   .object({
@@ -324,12 +323,12 @@ export const WorkerSetupConfigSchema = z
 export type WorkerSetupConfig = z.output<typeof WorkerSetupConfigSchema>;
 
 export type ParsedWorkerSetupResult =
-  | { help: true; usage: string }
-  | { help: false; config: WorkerSetupConfig };
+  { help: true; usage: string } | { help: false; config: WorkerSetupConfig };
 
 export interface ParseWorkerCliOptions {
   cwd?: string;
   configDir?: string;
+  commandExists?: (command: string) => boolean;
 }
 
 export function formatUsage(): string {
@@ -379,8 +378,8 @@ export function formatUsage(): string {
     "  --agent-bin <path>         Override agent binary path (env: PROJECTZ_AGENT_BIN)",
     "  --agent-arg <arg>          Extra agent CLI arg (repeatable)",
     "  --custom-cmd <cmd>         Custom command template for --runtime custom (supports {model}, {prompt}, {workItemId}, {itemKey}, {projectId}, {projectKey}, {branch}, {repoDir}, {mcpServer}, {fencingToken}, {reviewedSha}, {baseSha}, {frozenDefaultSha}, {reviewFocus})",
-    "  --model <model>            Model name passed to agent runtime (env: PROJECTZ_MODEL)",
-    "  --effort <effort>          Effort level (agy and grok; ignored with warning on other runtimes; env: PROJECTZ_EFFORT)",
+    "  --model <model>            Model name passed to the agent (env: PROJECTZ_MODEL). agy startup rejects an id that 'agy models' does not list",
+    "  --effort <effort>          Effort level (agy and grok; ignored with warning on other runtimes; env: PROJECTZ_EFFORT). agy startup allows only none, low, medium, high, xhigh, or max",
     "  --skill <name>             Skill slash command (default: projectz-builder, projectz-review-gate, or projectz-pm)",
     "  --skill-path <path>        Explicit path to SKILL.md",
     "  --mcp-server <name>        Role MCP server name (default: projectz-builder, projectz-reviewer, or projectz-triage, env: PROJECTZ_MCP_SERVER)",
@@ -603,6 +602,18 @@ export function inspectWorkerConfig(
   if (effortWarning !== null) {
     warnings.push(effortWarning);
   }
+  warnings.push(
+    ...getCodingAgentAdapter(data.runtime).collectInspectWarnings(
+      {
+        agentBin: data.agentBin,
+        customCmd: data.customCmd,
+        model: data.model,
+        effort: data.effort,
+        dryRun: data.dryRun,
+      },
+      { commandExists: options?.commandExists ?? commandExists }
+    )
+  );
 
   return {
     url: data.url ?? null,
@@ -698,7 +709,10 @@ export function formatInspectedWorkerConfig(config: InspectedWorkerConfig): stri
     `  pollFallbackMs: ${config.pollFallbackMs}`
   );
   if (config.role === "reviewer") {
-    lines.push(`  reviewFocus: ${config.reviewFocus}`, `  isAdvisory: ${String(config.isAdvisory)}`);
+    lines.push(
+      `  reviewFocus: ${config.reviewFocus}`,
+      `  isAdvisory: ${String(config.isAdvisory)}`
+    );
   }
   lines.push(
     "",

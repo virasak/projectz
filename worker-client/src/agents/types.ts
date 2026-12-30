@@ -38,6 +38,31 @@ export interface CodingAgentConfigInput {
   customCmd?: string;
 }
 
+export interface AgentStartupConfig {
+  agentBin?: string;
+  customCmd?: string;
+  model?: string;
+  effort?: string;
+  dryRun: boolean;
+}
+
+export interface AgentExecFileResult {
+  stdout: string;
+  stderr: string;
+}
+
+export interface AgentCommandLookup {
+  commandExists(command: string): boolean;
+}
+
+export interface AgentProcessAccess extends AgentCommandLookup {
+  execFile(
+    file: string,
+    args: readonly string[],
+    options: { timeout: number }
+  ): Promise<AgentExecFileResult>;
+}
+
 export interface UsageEventSink {
   captureModel(value: unknown, onlyIfUnset?: boolean): void;
   captureEffort(value: unknown, onlyIfUnset?: boolean): void;
@@ -53,6 +78,8 @@ export interface CodingAgentAdapter<TRuntime extends WorkerAgentRuntime = Worker
   readonly preservesRoleTokenEnv: boolean;
   readonly dryRunPlaceholderBin?: string;
   readonly validateConfig?: (config: CodingAgentConfigInput) => string | null;
+  collectInspectWarnings(config: AgentStartupConfig, lookup: AgentCommandLookup): string[];
+  validateStartup(config: AgentStartupConfig, access: AgentProcessAccess): Promise<void>;
   buildCommand(config: CodingAgentCommandConfig, context: SpawnCommandContext): SpawnCommandSpec;
   handleUsageEvent(
     event: Record<string, unknown>,
