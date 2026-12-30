@@ -290,7 +290,7 @@ projectz-onboard configure-mcp --harness all --slug "${PROJECT_SLUG}"
 # bash skills/projectz-onboard/onboard-helper.sh configure-mcp --harness all --slug "${PROJECT_SLUG}"
 ```
 
-`configure-mcp` writes three per-role entries into `~/.gemini/config/mcp_config.json`, `~/.claude.json`, and `~/.codex/config.toml` (plus a `0600` `~/.config/projectz/${PROJECT_SLUG}-mcp.env` file for Codex `bearer_token_env_var` values). See [skills/projectz-onboard/SKILL.md](../skills/projectz-onboard/SKILL.md) for `--server-prefix` and per-harness options.
+`configure-mcp` writes three per-role entries into `~/.gemini/config/mcp_config.json`, `~/.claude.json`, `~/.codex/config.toml` (plus a `0600` `~/.config/projectz/${PROJECT_SLUG}-mcp.env` file for Codex `bearer_token_env_var` values), and `~/.grok/config.toml` (`0600`). Pass `--harness antigravity|claude|codex|grok` to target one harness. `show-config --json` reports the configured `runtime`, `builderRuntime`, `reviewerRuntime`, and `pmRuntime`. See [skills/projectz-onboard/SKILL.md](../skills/projectz-onboard/SKILL.md) for `--server-prefix` and per-harness options.
 
 ```json
 {
@@ -338,7 +338,7 @@ projectz-builder --url "${PM_BASE_URL}" --project "${PROJECT_ID}" --token "${BUI
 projectz-reviewer --url "${PM_BASE_URL}" --project "${PROJECT_ID}" --token "${REVIEWER_TOKEN}" --focus code
 ```
 
-From a local `projectz` repository checkout, build first with `npm run build:worker` and run `npx projectz-builder` / `npx projectz-reviewer` (or `npm run builder` / `npm run reviewer`).
+From a local `projectz` repository checkout, build first with `npm run build:worker` and run `npx projectz-builder` / `npx projectz-reviewer` (or `npm run builder` / `npm run reviewer`). Use `--runtime <agy|claude|codex|grok|custom>` or a per-role `runtime` in `.projectz.json` to choose the coding agent. For `grok`, run `projectz-onboard link-skills --harness grok` and `projectz-onboard configure-mcp --harness grok` first.
 
 > **Breaking change in `v0.7.2` (existing installs):** `projectz-worker` was renamed to `projectz-builder` with no alias, and the default builder `clientId` prefix changed from `wrk-` to `bld-`. Manually remove stale `projectz-worker` binary and skill symlinks (for example `~/.local/bin/projectz-worker` and `~/.claude/skills/projectz-worker`), then re-run the installer. In `~/.config/projectz/config.json` (including `projects` entries), any `--config` file, and repository `.projectz.json` / `.agent/projectz.json` files, rename the `"worker"` section to `"builder"` and change `"skill": "projectz-worker"` to `"projectz-builder"`. All three daemons and `projectz-onboard` reject a leftover `"worker"` key as unrecognized.
 
@@ -358,7 +358,7 @@ projectz-onboard smoke-mcp \
   --harness all
 ```
 
-(Or `bash skills/projectz-onboard/onboard-helper.sh smoke-mcp ...` from a local checkout.)
+(Or `bash skills/projectz-onboard/onboard-helper.sh smoke-mcp ...` from a local checkout.) Since `v0.8.0`, `smoke-mcp --harness all` also checks `~/.grok/config.toml`, so re-run `configure-mcp --harness all` on setups created with an earlier release.
 
 Or check each role and REST endpoint manually:
 

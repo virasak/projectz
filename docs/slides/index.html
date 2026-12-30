@@ -1601,9 +1601,9 @@
                   <span class="cover-stat-sub">6 workspace tabs (Get Started, Board/List, DAG, Inbox, Telemetry, Settings) + Ticket, Admin &amp; Device pages</span>
                 </div>
                 <div class="cover-stat">
-                  <span class="cover-stat-val">712/712</span>
+                  <span class="cover-stat-val">723/723</span>
                   <span class="cover-stat-label">Passing tests</span>
-                  <span class="cover-stat-sub"><code>270/270</code> workerd tests (24 suites), <code>241/241</code> worker-client tests (11 suites), <code>201/201</code> Solid 2 web tests (11 suites)</span>
+                  <span class="cover-stat-sub"><code>270/270</code> workerd tests (24 suites), <code>252/252</code> worker-client tests (11 suites), <code>201/201</code> Solid 2 web tests (11 suites)</span>
                 </div>
               </div>
             </div>
@@ -2600,7 +2600,7 @@ External PR/MR comment or CI output...
                     <strong>WebSocket push &amp; worker logs.</strong> Connects to <code>/ws/projects/:projectId/worker</code> for <code>ticket_ready</code> / <code>review_ready</code> pushes and streams batched <code>worker_logs</code> to Telemetry.
                   </li>
                   <li>
-                    <strong>XState v6 machines &amp; runtime adapters.</strong> Drives daemon/job lifecycles via XState v6 state machines (<code>worker-client/src/machines/</code>) and passes <code>--mcp-server</code> (<code>projectz-builder</code> / <code>projectz-reviewer</code>) through the <code>CodingAgentAdapter</code> registry to <code>agy</code> (with <code>stream-json</code> envelope parsing), <code>claude</code>, <code>codex</code>, or <code>custom</code> with <code>--concurrency 1..16</code> and <code>--version</code>.
+                    <strong>XState v6 machines &amp; runtime adapters.</strong> Drives daemon/job lifecycles via XState v6 state machines (<code>worker-client/src/machines/</code>) and passes <code>--mcp-server</code> (<code>projectz-builder</code> / <code>projectz-reviewer</code>) through the <code>CodingAgentAdapter</code> registry to <code>agy</code> (with <code>stream-json</code> envelope parsing), <code>claude</code>, <code>codex</code>, <code>grok</code> (new in <code>v0.8.0</code>), or <code>custom</code> with <code>--concurrency 1..16</code>. Runtime overrides drop options inherited from another runtime.
                   </li>
                 </ul>
               </section>
@@ -2653,7 +2653,7 @@ projectz-reviewer --project CORE --focus security --advisory</pre>
         </section>
 
         <!-- SLIDE 15: VERIFICATION, SECURITY & QUICKSTART -->
-        <section class="slide" data-slide="15" data-tag="Verification" data-title="Verification, security, and quickstart" data-desc="712 passing tests across workerd, Node, and Solid 2 jsdom, npm run check gate, Access cookie CSRF guard, PWA shell, and local setup commands." aria-label="Slide 15 of 16">
+        <section class="slide" data-slide="15" data-tag="Verification" data-title="Verification, security, and quickstart" data-desc="723 passing tests across workerd, Node, and Solid 2 jsdom, npm run check gate, Access cookie CSRF guard, PWA shell, and local setup commands." aria-label="Slide 15 of 16">
           <header class="slide-head">
             <div class="slide-head-left">
               <div class="eyebrow-row">
@@ -2670,7 +2670,7 @@ projectz-reviewer --project CORE --focus security --advisory</pre>
                 <h3>Verification receipts</h3>
                 <ul class="receipt-list">
                   <li>
-                    <strong>712/712 passing tests.</strong> Runs <code>270/270</code> workerd Vitest tests (24 suites), <code>241/241</code> Node worker-client tests (11 suites), and <code>201/201</code> Solid 2 jsdom component tests (11 suites, <code>vitest.web.config.ts</code>).
+                    <strong>723/723 passing tests.</strong> Runs <code>270/270</code> workerd Vitest tests (24 suites), <code>252/252</code> Node worker-client tests (11 suites), and <code>201/201</code> Solid 2 jsdom component tests (11 suites, <code>vitest.web.config.ts</code>).
                   </li>
                   <li>
                     <strong>Multi-agent soak test.</strong> Races concurrent builder, reviewer, and human actors across a multi-item DAG with zero split-brain leases and exact D1 and DO parity.
@@ -2679,7 +2679,7 @@ projectz-reviewer --project CORE --focus security --advisory</pre>
                     <strong>Full npm run check gate.</strong> Executes <code>lint</code> (<code>biome lint .</code>), <code>typecheck</code> (TS <code>7.1.2</code>), <code>test</code>, <code>test:worker</code>, <code>test:web</code>, <code>build:worker</code>, and <code>dry-run</code>.
                   </li>
                   <li>
-                    <strong>PWA &amp; mobile UX (v0.1.0–v0.7.2).</strong> Installable manifest with shortcuts, <code>agent-pm-shell-v5</code> offline 503 fallback, hybrid Web Push + foreground toast notifications, collapsible sidebar, bottom-sheet dialogs, DAG Fit/100% zoom, and <code>RESUME_SYNC</code> reconnect.
+                    <strong>PWA &amp; mobile UX (v0.1.0–v0.8.0).</strong> Installable manifest with shortcuts, <code>agent-pm-shell-v5</code> offline 503 fallback, hybrid Web Push + foreground toast notifications, collapsible sidebar, bottom-sheet dialogs, DAG Fit/100% zoom, and <code>RESUME_SYNC</code> reconnect.
                   </li>
                 </ul>
               </section>

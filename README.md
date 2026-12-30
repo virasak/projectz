@@ -16,7 +16,7 @@ Docs site (GitHub Pages): https://virasak.github.io/projectz/ with a landing pag
 | Artifact store | Cloudflare R2 (`ARTIFACTS_BUCKET`) | `src/services/artifacts.ts` | Stores immutable `VerificationPacket` and execution log blobs under `artifacts/<workItemId>/<prefix>-<ulid>.json` and streams reads through `GET /api/v1/artifacts/*` |
 | Async webhook pipeline | Queues (`VCS_EVENTS_QUEUE`) + Workflows (`PrReconciliationWorkflow`) | `src/vcs/webhook.ts`, `src/vcs/providers/` (`github`, `gitlab`, `gitea`), `src/workflows/PrReconciliationWorkflow.ts`, `src/workflows/reconcile.ts` | Verifies per-project webhook signatures, deduplicates `(project_id, provider, delivery_id)`, and reconciles PR/MR, review, and CI check events |
 | Human-on-the-loop UI | Solid 2 + Vite SPA | `web/src/` | Collapsible left sidebar with footer controls, mobile bottom nav & installable PWA (`web/public/manifest.webmanifest`, `sw.js` `agent-pm-shell-v5` with hybrid Web Push + foreground WebSocket toast notifications), Execution Board (7 Kanban columns & List view, status/lane filters, state-machine-driven drag-and-drop), UI Project Creation (`+ New Project`), Dependency DAG view, Approval Inbox, Telemetry & Budget dashboard (with Connected Workers & live Worker Logs), Project Settings (VCS & repositories), Full-Detail Ticket Page (`/tickets/:idOrKey` with State Trajectory), Global Admin Role Token Management (`/admin`), and RFC 8628 device approval (`/device`) |
-| Builder & reviewer daemons | Node CLI (`worker-client/`) | `worker-client/src/`, `worker-client/src/machines/`, `worker-client/src/agents/`, `src/domain/worker-protocol.ts`, `src/domain/device-auth.ts` | Pairs via Ed25519 device authorization + QR approval (`setup`), drives daemon/job lifecycles with XState v6 state machines, connects over `/ws/projects/:projectId/worker`, streams logs and lifecycle events (`worker_logs`), claims task or review leases, prepares isolated worktrees, and spawns `agy`, `claude`, `codex`, or `custom` agents via the `CodingAgentAdapter` registry |
+| Builder & reviewer daemons | Node CLI (`worker-client/`) | `worker-client/src/`, `worker-client/src/machines/`, `worker-client/src/agents/`, `src/domain/worker-protocol.ts`, `src/domain/device-auth.ts` | Pairs via Ed25519 device authorization + QR approval (`setup`), drives daemon/job lifecycles with XState v6 state machines, connects over `/ws/projects/:projectId/worker`, streams logs and lifecycle events (`worker_logs`), claims task or review leases, prepares isolated worktrees, and spawns `agy`, `claude`, `codex`, `grok`, or `custom` agents via the `CodingAgentAdapter` registry |
 
 ## Local development
 
@@ -105,7 +105,7 @@ Install `projectz-builder`, `projectz-reviewer`, `projectz-onboard`, and all fiv
 curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash
 ```
 
-The installer verifies `SHA256SUMS.txt`, extracts atomically into `~/.local/share/projectz`, symlinks `projectz-builder`, `projectz-reviewer`, and `projectz-onboard` into `~/.local/bin`, and links all five skills into Antigravity, Claude Code, and Codex. Pass flags after `bash -s --` to customize (`--version <vX.Y.Z>`, `--harness <antigravity|claude|codex|all|none>`, `--bin-dir <dir>`, `--install-dir <dir>`, or `--uninstall`).
+The installer verifies `SHA256SUMS.txt`, extracts atomically into `~/.local/share/projectz`, symlinks `projectz-builder`, `projectz-reviewer`, and `projectz-onboard` into `~/.local/bin`, and links all five skills into Antigravity, Claude Code, Codex, and Grok (`~/.grok/skills/`). Pass flags after `bash -s --` to customize (`--version <vX.Y.Z>`, `--harness <antigravity|claude|codex|grok|all|none>`, `--bin-dir <dir>`, `--install-dir <dir>`, or `--uninstall`).
 
 > **Breaking change in `v0.7.2` (existing installs):** `projectz-worker` was renamed to `projectz-builder` with no alias, and the default builder `clientId` prefix changed from `wrk-` to `bld-`. Manually remove stale `projectz-worker` binary and skill symlinks (for example `~/.local/bin/projectz-worker` and `~/.claude/skills/projectz-worker`), then re-run the installer. In `~/.config/projectz/config.json` (including `projects` entries), any `--config` file, and repository `.projectz.json` / `.agent/projectz.json` files, rename the `"worker"` section to `"builder"` and change `"skill": "projectz-worker"` to `"projectz-builder"`. All three daemons and `projectz-onboard` reject a leftover `"worker"` key as unrecognized.
 
@@ -177,6 +177,8 @@ When `--url`, `--project`, `--token`, or daemon flags are omitted, `projectz-bui
 8. Auto-matched `*-tokens.json` under `--config-dir` (`PROJECTZ_CONFIG_DIR` or `~/.config/projectz`)
 
 Passing `--config <path>` (or `PROJECTZ_CONFIG_FILE`) overrides `<configDir>/config.json` directly without falling back to the default file, and resolves relative paths inside that config file against `path.dirname(configPath)`.
+
+When a higher-precedence layer (a per-role section, a higher-priority config file, `PROJECTZ_RUNTIME`, or `--runtime`) selects a different runtime, `model`, `effort`, `agentBin`, `agentArgs`, and `customCmd` from lower layers tied to another runtime are ignored. Lower layers with no runtime set count as `agy`, so set those options in the same layer as the override or above it.
 
 Role-scoped actor tokens are selected from the resolved `<slug>-tokens.json` file by daemon role. `projectz-builder` (`builder` role) selects a `builder_agent` actor (checking `--actor` or `PROJECTZ_ACTOR`, then `<slug>-builder`, then a single `builder_agent` entry), and `projectz-reviewer` (`reviewer` role) selects a `reviewer_agent` actor (checking `--actor` or `PROJECTZ_ACTOR`, then `<slug>-reviewer`, then a single `reviewer_agent` entry).
 
@@ -257,13 +259,13 @@ Standalone `--config ./pm.json` or `~/.config/projectz/config.json` (may hold `t
 - **`--token-file <path>`**: Uses an explicit `*-tokens.json` file path (env: `PROJECTZ_TOKEN_FILE`).
 - **`--config-dir <dir>`**: Overrides the global config directory (default: `~/.config/projectz`, env: `PROJECTZ_CONFIG_DIR`).
 - **`--config <path>`**: Loads an explicit config JSON file instead of `<configDir>/config.json` without falling back (env: `PROJECTZ_CONFIG_FILE`). Relative paths inside that file resolve against `path.dirname(configPath)`.
-- **`config [--json]`**: Inspection subcommand (`projectz-builder config [--json]`, `projectz-reviewer config [--json]`, `projectz-pm config [--json]`) that prints the resolved effective configuration with secrets redacted (`hasToken`), resolved `sources`, and runtime warnings (including `getEffortWarning`).
+- **`config [--json]`**: Inspection subcommand (`projectz-builder config [--json]`, `projectz-reviewer config [--json]`, `projectz-pm config [--json]`) that prints the resolved effective configuration with secrets redacted (`hasToken`), resolved `sources`, each role's runtime (`builderRuntime`, `reviewerRuntime`, `pmRuntime`), and runtime warnings (including `getEffortWarning`).
 - **`--actor <id>`**: Selects a specific actor ID from the resolved token file (env: `PROJECTZ_ACTOR`).
 - **`--role <builder|reviewer|pm>`**: Selects daemon mode: `builder` (default, executes `ready`/`changes_requested` tickets), `reviewer` (evaluates `in_review` work items), or `pm` (runs triage/PM automation). `projectz-reviewer` / `npm run reviewer` defaults `--role` to `reviewer` and `projectz-pm` defaults `--role` to `pm` (`PROJECTZ_ROLE`).
 - **`--focus <name>`**: Review focus filter in reviewer mode (default: `code`, env: `PROJECTZ_REVIEW_FOCUS`).
 - **`--advisory`**: Marks reviewer verdicts as advisory (`isAdvisory: true`) so findings do not transition status or count against `maxFixRounds` (env: `PROJECTZ_REVIEW_ADVISORY`).
 - **`--base-branch <branch>`**: Overrides the default base branch used when computing `baseSha` and `frozenDefaultSha` for review diffs (env: `PROJECTZ_BASE_BRANCH`).
-- **`--runtime <name>`**: Selects the headless coding agent runtime: `agy` (default), `claude`, `codex` (defaults to `--full-auto` unless `--full-auto`, `--dangerously-bypass-approvals-and-sandbox`, `--sandbox`, or `-s` is passed via `--agent-arg`), or `custom` (pair with `--custom-cmd "<template>"` using `{prompt}`, `{workItemId}`, `{itemKey}`, `{projectId}`, `{projectKey}`, `{branch}`, `{repoDir}`, `{fencingToken}`, and `{model}` placeholders). `--effort` applies only to `agy` (ignored with a warning on other runtimes).
+- **`--runtime <name>`**: Selects the headless coding agent runtime: `agy` (default), `claude`, `codex` (defaults to `--full-auto` unless `--full-auto`, `--dangerously-bypass-approvals-and-sandbox`, `--sandbox`, or `-s` is passed via `--agent-arg`), `grok` (runs `grok -p <prompt> --always-approve --output-format stream-json` unless `--permission-mode`, `--always-approve`, or `--output-format` is passed via `--agent-arg`; set up its MCP servers in `~/.grok/config.toml` with `projectz-onboard configure-mcp --harness grok`), or `custom` (pair with `--custom-cmd "<template>"` using `{prompt}`, `{workItemId}`, `{itemKey}`, `{projectId}`, `{projectKey}`, `{branch}`, `{repoDir}`, `{fencingToken}`, and `{model}` placeholders). `--effort` applies to `agy` and `grok` (passed to `grok` as `--reasoning-effort`; ignored with a warning on other runtimes).
 - **`--lane <lane>`**: Restricts pushed and polled tasks to a single execution lane.
 - **`--concurrency <1..16>`**: Runs up to `N` work items in parallel (default: `1`).
 - **`--claim-mode <client|agent>`**: `client` (default) pre-claims the work item (or review lease) atomically and renews it in the background; `agent` defers claiming to the spawned agent.
@@ -489,7 +491,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 - [Onboarding a project](docs/onboarding-project.md) runbook for registering a repository (`github`, `gitlab`, `gitea`, or `forgejo`), provisioning agent tokens, and verifying Remote MCP on a live deployment.
 - [Glossary of terms](docs/glossary.md) for human operators and coding agents (13 states, fencing tokens, DAG rules, scopes, review leases, device auth, worker logs, and error codes).
 - [Interactive slide deck](docs/slides/index.html) walking through architecture, 24 MCP tools, worker/reviewer daemons, `/admin` role token management, `/device` approval, PWA mobile UX, and every Web UI view across 16 slides.
-- [Changelog](CHANGELOG.md) summarizing release milestones from `v0.0.1` through `v0.7.2`.
+- [Changelog](CHANGELOG.md) summarizing release milestones from `v0.0.1` through `v0.8.0`.
 
 ## Scripts and repository layout
 
@@ -520,7 +522,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── ci.yml
 │   └── release-cli.yml
 ├── AGENTS.md                   Project verification gate and architecture invariants
-├── CHANGELOG.md                Release history (`v0.0.1` through `v0.7.2`)
+├── CHANGELOG.md                Release history (`v0.0.1` through `v0.8.0`)
 ├── biome.json                  Biome formatter and lint configuration
 ├── docs/
 │   ├── getting-started.md     Local setup, MCP onboarding, and deployment guide

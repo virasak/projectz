@@ -2,6 +2,29 @@
 
 All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-builder`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and portable skills).
 
+## v0.8.0 (2026-12-30)
+
+Minor release adding the Grok CLI as a daemon runtime and onboarding harness, cross-runtime config isolation, and per-role runtime reporting (723/723 tests across 46 suites, 11 D1 migrations, 21 D1 tables, 10 DO SQLite tables, 82 REST routes, 24 MCP tools).
+
+### Added
+
+- **Grok CLI runtime (`#123`, PROJZ-66).** Adds `"grok"` to `WorkerAgentRuntimeSchema` (`src/domain/worker-protocol.ts`) and `grokAdapter` (`worker-client/src/agents/grok.ts`). `--runtime grok` runs `grok -p <prompt> --always-approve --output-format stream-json`, honors `--model` and `--agent-bin`, maps `--effort` to `--reasoning-effort`, and defers to matching overrides passed through `--agent-arg`. Usage parsing reads Grok `stream-json` frames, including `cacheReadTokens`.
+- **Grok harness support (`#123`, PROJZ-66).** `scripts/install.sh` and `projectz-onboard` (`link-skills`, `configure-mcp`, `smoke-mcp`) accept `--harness grok` and include Grok in `--harness all`. Skills are linked into `~/.grok/skills/`, and per-role MCP entries are written to `~/.grok/config.toml` with mode `0600`.
+- **Per-role runtime reporting (`#123`, PROJZ-66).** `projectz-builder|projectz-reviewer|projectz-pm config [--json]` and `projectz-onboard show-config [--json]` report `builderRuntime`, `reviewerRuntime`, and `pmRuntime` alongside `runtime`.
+
+### Changed
+
+- **Cross-runtime config isolation (`#123`, PROJZ-66).** `worker-client/src/project-config.ts` no longer carries `model`, `effort`, `agentBin`, `agentArgs`, and `customCmd` across different runtimes when a per-role section, a higher-priority config file, `PROJECTZ_RUNTIME`, or `--runtime` selects another runtime.
+
+### Upgrade notes
+
+- No new D1 migrations since `v0.7.2` (remains at 11 migrations / 21 D1 tables).
+- Upgrade the control plane to `v0.8.0` before connecting a daemon with `--runtime grok`, because older control planes reject that runtime. Upgrade all CLIs before adding `grok` to shared config, since older CLIs reject it.
+- If you override the runtime and relied on `model`, `effort`, `agentBin`, `agentArgs`, or `customCmd` inherited from a lower layer tied to a different runtime, those values are now dropped. Lower layers with no runtime set count as `agy`. Move the values you need to the overriding layer or above it, and check the result with `config --json`.
+- `--harness all` now includes Grok. On existing setups, re-run `projectz-onboard configure-mcp --harness all` (and `link-skills --harness all`) before `projectz-onboard smoke-mcp --harness all`, which otherwise fails because `~/.grok/config.toml` has no projectz entries.
+- Reinstall via `scripts/install.sh`, or run `npm run build:worker` and `npm run prepare` in a local checkout.
+- UI screenshot PNGs under `docs/manual/assets/` and `docs/slides/assets/` were not recaptured for this release because the UI did not change.
+
 ## v0.7.2 (2026-12-30)
 
 Patch release renaming the builder CLI and skill from `projectz-worker` to `projectz-builder` so the builder role is distinct from the generic "worker" term used for all role daemons (712/712 tests across 46 suites, 11 D1 migrations, 21 D1 tables, 10 DO SQLite tables, 82 REST routes, 24 MCP tools).
