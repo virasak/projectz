@@ -24,6 +24,9 @@ const DagView = lazy(() => import("../../views/DagView"), { export: "DagView" })
 const GetStartedView = lazy(() => import("../../views/GetStartedView"), {
   export: "GetStartedView",
 });
+const CoordinationView = lazy(() => import("../../views/CoordinationView"), {
+  export: "CoordinationView",
+});
 const InboxView = lazy(() => import("../../views/InboxView"), { export: "InboxView" });
 const ProjectSettingsView = lazy(() => import("../../views/ProjectSettingsView"), {
   export: "ProjectSettingsView",
@@ -220,6 +223,26 @@ export function AppWorkspacePanels(props: AppWorkspacePanelsProps) {
                     refreshNonce={props.refreshNonce}
                     onSelectWorkItem={props.onSelectWorkItem}
                     onMutated={props.onMutated}
+                  />
+                </Loading>
+              </ViewErrorBoundary>
+            )}
+          </Show>
+        </TabsPanel>
+
+        <TabsPanel value="coordination">
+          <Show
+            when={props.activeTab === "coordination" ? props.selectedProjectId : null}
+            fallback={renderLoadingPanel("coordination")}
+          >
+            {(projectId) => (
+              <ViewErrorBoundary label="Coordination">
+                <Loading fallback={renderViewLoadingFallback(TAB_TITLES.coordination)}>
+                  <CoordinationView
+                    projectId={projectId()}
+                    canWriteTasks={props.canWriteTasks}
+                    refreshNonce={props.refreshNonce}
+                    onSelectWorkItem={props.onSelectWorkItem}
                   />
                 </Loading>
               </ViewErrorBoundary>

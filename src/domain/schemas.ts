@@ -1095,7 +1095,11 @@ export const DecideApprovalGateInputSchema = z.object({
 
 export const DeclareBlockerInputSchema = z.object({
   fencingToken: z.number().int().positive(),
-  reason: z.string().trim().min(1).optional(),
+  reason: z.string().trim().min(1).max(2000),
+});
+
+export const McpDeclareBlockerInputSchema = DeclareBlockerInputSchema.extend({
+  workItemId: z.string().min(1),
 });
 
 export const ResetQuarantineInputSchema = z.object({
@@ -1433,6 +1437,10 @@ export const McpResumeFromExternalOutputSchema = z.object({
   status: WorkItemStatusSchema,
 });
 
+export const McpDeclareBlockerOutputSchema = z.object({
+  status: WorkItemStatusSchema,
+});
+
 export const McpSubmitReviewVerdictOutputSchema = z.object({
   verdict: ReviewVerdictOutputSchema,
   status: WorkItemStatusSchema,
@@ -1452,6 +1460,10 @@ export const RoleMessageOutputSchema = z.object({
   status: RoleMessageStatusSchema,
   createdAt: z.string(),
   updatedAt: z.string(),
+});
+
+export const RoleMessageListResponseSchema = z.object({
+  messages: z.array(RoleMessageOutputSchema),
 });
 
 export const ProjectEventOutputSchema = z.object({

@@ -20,7 +20,7 @@ import {
   toActiveReviewLeaseContext,
   WORK_ITEM_STATUS_META,
 } from "../../../src/domain/state-machine";
-import { getTrustBoundaryMatches, type WorkItemDetail } from "../api";
+import { type AuthenticatedActor, getTrustBoundaryMatches, type WorkItemDetail } from "../api";
 import { StatechartInspector } from "../components/StatechartInspector";
 import {
   BANNER_TONE_CLASSES,
@@ -41,6 +41,8 @@ import {
   type TicketMetadataDraftState,
 } from "../components/ticket/helpers";
 import { StateTrajectory } from "../components/ticket/StateTrajectory";
+import { declaredBlockerReason } from "../components/ticket/declareBlocker";
+import { TicketDeclareBlockerSection } from "../components/ticket/TicketDeclareBlockerSection";
 import { TicketExternalWaitSection } from "../components/ticket/TicketExternalWaitSection";
 import { TicketHistoryAndGates } from "../components/ticket/TicketHistoryAndGates";
 import { TicketMediaSection } from "../components/ticket/TicketMediaSection";
@@ -69,6 +71,7 @@ import {
 
 export interface TicketDetailViewProps {
   idOrKey: string;
+  currentActor?: AuthenticatedActor | null;
   canWriteTasks?: boolean;
   canApproveGates?: boolean;
   refreshNonce: number;
@@ -129,7 +132,8 @@ export function TicketDetailView(props: TicketDetailViewProps) {
     snapshot.matches("savingMetadata") ||
     snapshot.matches("submittingGateDecision") ||
     snapshot.matches("resettingQuarantine") ||
-    snapshot.matches("resumingExternal");
+    snapshot.matches("resumingExternal") ||
+    snapshot.matches("declaringBlocker");
 
   let pendingContentSave = false;
   let loadedWorkItemId: string | null = null;
@@ -273,6 +277,13 @@ export function TicketDetailView(props: TicketDetailViewProps) {
       specComplete: isSpecComplete(item),
       permissions: { canWriteTasks: canWriteTasks() },
     });
+    const declareBlockerEnabled = isActionEnabled(
+      getWorkItemCapabilities(machineSnap, {
+        nowMs: nowMs(),
+        specComplete: isSpecComplete(item),
+      }).actions,
+      "DECLARE_BLOCKER"
+    );
     const otherAllowedTargets = caps.statusTargets;
     const statusOptions: SelectOption[] = Array.from(
       new Set([item.status, ...otherAllowedTargets])
@@ -306,6 +317,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
       hasBlockingFinding,
       statusOptions,
       hasActiveLease,
+      declareBlockerEnabled,
       actions: caps.actions,
       otherAllowedTargets,
       statusSelectDisabled,
@@ -664,6 +676,17 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                           />
                         )}
                       </Show>
+
+                      <TicketDeclareBlockerSection
+                        variant="page"
+                        workItemId={item().id}
+                        offered={d().declareBlockerEnabled}
+                        canWriteTasks={canWriteTasks()}
+                        isLeaseHolder={props.currentActor?.id === item().activeLeaseActorId}
+                        recordedReason={declaredBlockerReason(item().status, d().detail.events)}
+                        actionBusy={actionBusy()}
+                        onDeclare={(reason) => send({ type: "DECLARE_BLOCKER", reason })}
+                      />
 
                       <TicketPendingGatesSection
                         pendingGates={d().pendingGates}

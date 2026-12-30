@@ -9,6 +9,7 @@ import {
   getWorkItemCapabilities,
   isSpecComplete,
 } from "../src/domain/state-machine";
+import { DECLARE_BLOCKER_EVENT_CAUSE } from "../src/domain/types";
 import { App } from "../web/src/App";
 import {
   ACTOR_ROLE_METADATA,
@@ -16,6 +17,7 @@ import {
   type AuthenticatedActor,
   type ProjectBoard,
   type ProjectDag,
+  type ProjectEventRecord,
   type ProjectInbox,
   type ProjectRecord,
   type ProjectRepositoryRecord,
@@ -47,8 +49,8 @@ import {
   QuickWorkItemDialog,
   type QuickWorkItemPreset,
 } from "../web/src/components/QuickWorkItemDialog";
-import { VcsSyncHealthSection } from "../web/src/components/settings/VcsSyncHealthSection";
 import { StatechartInspector } from "../web/src/components/StatechartInspector";
+import { VcsSyncHealthSection } from "../web/src/components/settings/VcsSyncHealthSection";
 import {
   type RevealedActorToken,
   TokenRevealDialog,
@@ -5505,6 +5507,7 @@ describe("App collapsible project sidebar", () => {
       "Board",
       "Dependency DAG",
       "Approval Inbox3",
+      "Coordination",
       "Telemetry",
       "Settings",
     ]);
@@ -6650,11 +6653,12 @@ describe("App mobile PWA UX", () => {
     expect(bottomNav).not.toBeNull();
 
     const navButtons = Array.from(bottomNav?.querySelectorAll("button") ?? []);
-    expect(navButtons).toHaveLength(5);
+    expect(navButtons).toHaveLength(6);
     expect(navButtons.map((btn) => btn.lastElementChild?.textContent?.trim())).toEqual([
       "Board",
       "DAG",
       "Inbox",
+      "Coord",
       "Stats",
       "Settings",
     ]);
@@ -6662,10 +6666,10 @@ describe("App mobile PWA UX", () => {
     expect(navButtons[2]?.textContent).toContain("3");
     expect(navButtons[2]?.getAttribute("aria-label")).toBe("Approval Inbox (3 pending)");
 
-    navButtons[3]?.click();
+    navButtons[4]?.click();
     flush();
     await vi.waitFor(() => {
-      expect(navButtons[3]?.getAttribute("aria-current")).toBe("page");
+      expect(navButtons[4]?.getAttribute("aria-current")).toBe("page");
       expect(navButtons[0]?.getAttribute("aria-current")).toBeNull();
       expect(window.location.search).toContain("tab=telemetry");
     });
@@ -10837,6 +10841,320 @@ describe("PROJZ-70 detail view tabs", () => {
       "No pull requests, verification packets, or review verdicts recorded yet."
     );
   });
+
+  it("shows Declare blocker only for an enabled lease and records the blocker reason", async () => {
+    const futureIso = "2099-01-01T00:00:00.000Z";
+    const holder = makeActorUser({
+      id: "builder-1",
+      displayName: "Lease Holder",
+      role: "builder_agent",
+      scopes: ["tasks:write"],
+    });
+    const stranger = makeActorUser({
+      id: "human-2",
+      displayName: "Someone Else",
+      role: "human",
+      scopes: ["tasks:write"],
+    });
+
+    function leasedItem(overrides?: Partial<WorkItemRecord>) {
+      return makeWorkItem({
+        id: "wi-block",
+        itemKey: "CORE-BLK",
+        title: "Lease held feature",
+        status: "leased",
+        activeLeaseActorId: "builder-1",
+        activeFencingToken: 4,
+        leaseExpiresAt: futureIso,
+        ...overrides,
+      });
+    }
+
+    function transitionEvent(
+      reason: string,
+      seq: number,
+      toStatus = "blocked",
+      cause?: string
+    ): ProjectEventRecord {
+      return {
+        projectId: "proj-1",
+        seq,
+        lane: null,
+        source: "worker",
+        workItemId: "wi-block",
+        eventType: "work_item_transitioned",
+        eventLine: `worker:CORE-BLK status leased->${toStatus}`,
+        payload: {
+          toStatus,
+          reason,
+          ...(cause !== undefined ? { cause } : {}),
+        },
+        createdAt: "2026-01-02T00:00:00.000Z",
+      };
+    }
+
+    function stubDetail(detail: WorkItemDetail) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockImplementation(() =>
+          Promise.resolve(
+            new Response(JSON.stringify(detail), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            })
+          )
+        )
+      );
+    }
+
+    async function mountTicket(
+      detail: WorkItemDetail,
+      options?: { canWriteTasks?: boolean; currentActor?: ReturnType<typeof makeActorUser> | null }
+    ) {
+      const host = mountSolid(() => (
+        <TicketDetailView
+          idOrKey={detail.workItem.itemKey}
+          currentActor={options?.currentActor}
+          canWriteTasks={options?.canWriteTasks ?? true}
+          canApproveGates={true}
+          refreshNonce={0}
+          backLabel="Back"
+          backHref="/"
+          onNavigateWorkspace={vi.fn()}
+          onNavigateTicket={vi.fn()}
+          onTicketLoaded={vi.fn()}
+          onMutated={vi.fn()}
+        />
+      ));
+      await vi.waitFor(() => {
+        expect(host.textContent).toContain(detail.workItem.title);
+      });
+      return host;
+    }
+
+    async function mountDialog(
+      detail: WorkItemDetail,
+      options?: { canWriteTasks?: boolean; currentActor?: ReturnType<typeof makeActorUser> | null }
+    ) {
+      mountSolid(() => (
+        <WorkItemDialog
+          workItemId={detail.workItem.id}
+          currentActor={options?.currentActor}
+          canWriteTasks={options?.canWriteTasks ?? true}
+          canApproveGates={true}
+          refreshNonce={0}
+          onClose={vi.fn()}
+          onSelectWorkItem={vi.fn()}
+          onMutated={vi.fn()}
+        />
+      ));
+      await vi.waitFor(() => {
+        expect(document.body.textContent).toContain(detail.workItem.title);
+      });
+      return document.body;
+    }
+
+    const ready = withServerAllowedActions(
+      makeWorkItemDetail(makeWorkItem({ id: "wi-ready", itemKey: "CORE-RDY", title: "Ready item" }))
+    );
+    stubDetail(ready);
+    const readyTicket = await mountTicket(ready, { currentActor: holder });
+    expect(readyTicket.querySelector("[data-declare-blocker]")).toBeNull();
+    cleanupAll();
+    stubDetail(ready);
+    const readyDialog = await mountDialog(ready, { currentActor: holder });
+    expect(readyDialog.querySelector("[data-declare-blocker]")).toBeNull();
+    cleanupAll();
+
+    const leased = withServerAllowedActions(makeWorkItemDetail(leasedItem()));
+    stubDetail(leased);
+    const holderTicket = await mountTicket(leased, { currentActor: holder });
+    const holderForm = holderTicket.querySelector('[data-declare-blocker="form"]');
+    expect(holderForm).not.toBeNull();
+    const holderReason = holderForm?.querySelector(
+      'textarea[aria-label="Blocker reason"]'
+    ) as HTMLTextAreaElement;
+    const holderButton = findButtonByText(holderForm ?? holderTicket, "Declare blocker");
+    expect(holderReason.disabled).toBe(false);
+    expect(holderButton?.disabled).toBe(true);
+    setInputValue(holderReason, "   ");
+    flush();
+    expect(holderButton?.disabled).toBe(true);
+    setInputValue(holderReason, "Need a production credential");
+    flush();
+    expect(holderButton?.disabled).toBe(false);
+    cleanupAll();
+
+    stubDetail(leased);
+    const holderDialog = await mountDialog(leased, { currentActor: holder });
+    const dialogForm = holderDialog.querySelector('[data-declare-blocker="form"]');
+    const dialogButton = findButtonByText(dialogForm ?? holderDialog, "Declare blocker");
+    const dialogReason = dialogForm?.querySelector(
+      'textarea[aria-label="Blocker reason"]'
+    ) as HTMLTextAreaElement;
+    expect(dialogButton).toBeDefined();
+    setInputValue(dialogReason, "Need a production credential");
+    flush();
+    expect(dialogButton?.disabled).toBe(false);
+    cleanupAll();
+
+    stubDetail(leased);
+    const strangerTicket = await mountTicket(leased, { currentActor: stranger });
+    expect(strangerTicket.textContent).toContain(
+      "Only the active lease holder can declare a blocker."
+    );
+    const strangerReason = strangerTicket.querySelector(
+      'textarea[aria-label="Blocker reason"]'
+    ) as HTMLTextAreaElement;
+    const strangerButton = findButtonByText(strangerTicket, "Declare blocker");
+    expect(strangerReason.disabled).toBe(true);
+    expect(strangerButton?.disabled).toBe(true);
+    cleanupAll();
+
+    stubDetail(leased);
+    const omittedTicket = await mountTicket(leased);
+    expect(omittedTicket.querySelector('[data-declare-blocker="holder"]')?.textContent).toContain(
+      "Only the active lease holder can declare a blocker."
+    );
+    expect(
+      (omittedTicket.querySelector('textarea[aria-label="Blocker reason"]') as HTMLTextAreaElement)
+        .disabled
+    ).toBe(true);
+    cleanupAll();
+
+    stubDetail(leased);
+    const readOnlyTicket = await mountTicket(leased, {
+      canWriteTasks: false,
+      currentActor: holder,
+    });
+    expect(
+      readOnlyTicket.querySelector('[data-declare-blocker="form"] [data-scope-note="tasks:write"]')
+    ).not.toBeNull();
+    expect(findButtonByText(readOnlyTicket, "Declare blocker")).toBeUndefined();
+    cleanupAll();
+
+    stubDetail(leased);
+    const readOnlyDialog = await mountDialog(leased, {
+      canWriteTasks: false,
+      currentActor: holder,
+    });
+    expect(
+      readOnlyDialog.querySelector('[data-declare-blocker="form"] [data-scope-note="tasks:write"]')
+    ).not.toBeNull();
+    cleanupAll();
+
+    const blocked = withServerAllowedActions(
+      makeWorkItemDetail(
+        leasedItem({
+          status: "blocked",
+          title: "Blocked feature",
+          activeLeaseActorId: null,
+          activeFencingToken: 4,
+          leaseExpiresAt: null,
+        })
+      )
+    );
+    blocked.events = [
+      transitionEvent("Need a production credential", 6, "blocked", DECLARE_BLOCKER_EVENT_CAUSE),
+      {
+        ...transitionEvent("ignored", 4, "leased"),
+        eventType: "work_item_updated",
+      },
+      transitionEvent("Blocked by 01OLDERBLOCKER", 2),
+    ];
+    stubDetail(blocked);
+    const blockedTicket = await mountTicket(blocked, { currentActor: holder });
+    const reasonSection = blockedTicket.querySelector('[data-declare-blocker="reason"]');
+    expect(reasonSection?.textContent).toContain("Declared blocker reason");
+    expect(reasonSection?.textContent).toContain("Need a production credential");
+    expect(blockedTicket.querySelector('[data-declare-blocker="form"]')).toBeNull();
+    cleanupAll();
+
+    stubDetail(blocked);
+    const blockedDialog = await mountDialog(blocked, { currentActor: holder });
+    expect(blockedDialog.querySelector('[data-declare-blocker="reason"]')?.textContent).toContain(
+      "Need a production credential"
+    );
+    expect(blockedDialog.querySelector('[data-declare-blocker="form"]')).toBeNull();
+    cleanupAll();
+
+    const blockedWithoutReason = withServerAllowedActions(
+      makeWorkItemDetail(
+        leasedItem({
+          status: "blocked",
+          title: "DAG blocked feature",
+          activeLeaseActorId: null,
+          leaseExpiresAt: null,
+        })
+      )
+    );
+    blockedWithoutReason.events = [
+      transitionEvent("Blocked by 01MB38KTFME3ECFJD9ZSPV33SM", 3),
+      transitionEvent("work_item_updated", 2),
+      transitionEvent("Webhook moved the item to blocked", 1),
+    ];
+    stubDetail(blockedWithoutReason);
+    const dagTicket = await mountTicket(blockedWithoutReason, { currentActor: holder });
+    expect(dagTicket.textContent).not.toContain("Declared blocker");
+    expect(dagTicket.querySelector("[data-declare-blocker]")).toBeNull();
+    cleanupAll();
+
+    let current = leased;
+    const posted: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/block") && init?.method === "POST") {
+          posted.push(JSON.parse(String(init.body)));
+          current = withServerAllowedActions(
+            makeWorkItemDetail(
+              leasedItem({
+                status: "blocked",
+                title: "Lease held feature",
+                activeLeaseActorId: null,
+                leaseExpiresAt: null,
+              })
+            )
+          );
+          current.events = [
+            transitionEvent(
+              "Need a production credential",
+              6,
+              "blocked",
+              DECLARE_BLOCKER_EVENT_CAUSE
+            ),
+          ];
+          return Promise.resolve(
+            new Response(JSON.stringify({ status: "blocked" }), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            })
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify(current), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        );
+      })
+    );
+    const submitTicket = await mountTicket(leased, { currentActor: holder });
+    const submitReason = submitTicket.querySelector(
+      'textarea[aria-label="Blocker reason"]'
+    ) as HTMLTextAreaElement;
+    setInputValue(submitReason, "  Need a production credential  ");
+    flush();
+    findButtonByText(submitTicket, "Declare blocker")?.click();
+    await vi.waitFor(() => {
+      expect(submitTicket.querySelector('[data-declare-blocker="reason"]')?.textContent).toContain(
+        "Need a production credential"
+      );
+    });
+    expect(posted).toEqual([{ fencingToken: 4, reason: "Need a production credential" }]);
+    expect(submitTicket.querySelector('[data-declare-blocker="form"]')).toBeNull();
+  });
 });
 
 describe("VCS sync health", () => {
@@ -10895,10 +11213,7 @@ describe("VCS sync health", () => {
           return options.deliveries;
         }
         if (options?.deliveryError) {
-          return jsonResponse(
-            { error: { code: "INTERNAL", message: options.deliveryError } },
-            500
-          );
+          return jsonResponse({ error: { code: "INTERNAL", message: options.deliveryError } }, 500);
         }
         return jsonResponse({ deliveries: options?.deliveries ?? [] });
       }

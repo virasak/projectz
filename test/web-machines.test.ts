@@ -2061,6 +2061,12 @@ describe("router", () => {
       tab: "settings",
       view: null,
     });
+    expect(parseLocation("/", "?project=CORE&tab=coordination")).toEqual({
+      kind: "workspace",
+      projectKey: "CORE",
+      tab: "coordination",
+      view: null,
+    });
     expect(parseLocation("/", "?project=CORE&tab=board&view=list")).toEqual({
       kind: "workspace",
       projectKey: "CORE",
@@ -2087,6 +2093,9 @@ describe("router", () => {
     );
     expect(buildWorkspaceUrl({ projectKey: "CORE", tab: "settings" })).toBe(
       "/?project=CORE&tab=settings"
+    );
+    expect(buildWorkspaceUrl({ projectKey: "CORE", tab: "coordination" })).toBe(
+      "/?project=CORE&tab=coordination"
     );
     expect(buildWorkspaceUrl({ projectKey: "CORE", tab: "board", view: "list" })).toBe(
       "/?project=CORE&tab=board&view=list"

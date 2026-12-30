@@ -679,12 +679,25 @@ export function createApp(): Hono<AppBindings> {
     const projectId = c.req.param("projectId");
     const roleId = c.req.query("roleId") ?? actor.role;
     const lane = c.req.query("lane");
+    const markSeen = c.req.query("markSeen") !== "false";
     const report = await buildBootReport(c.env.DB, {
       projectId,
       roleId,
       lane,
+      markSeen,
     });
-    return c.json(report);
+    const withPermalink = <T extends { itemKey: string }>(item: T) => ({
+      ...item,
+      permalink: buildWorkItemPermalink(c.env, item.itemKey),
+    });
+    return c.json({
+      ...report,
+      readyItems: report.readyItems.map(withPermalink),
+      activeItems: report.activeItems.map(withPermalink),
+      awaitingExternalItems: report.awaitingExternalItems.map(withPermalink),
+      pendingGates: report.pendingGates.map(withPermalink),
+      quarantinedItems: report.quarantinedItems.map(withPermalink),
+    });
   });
 
   app.get("/api/v1/projects/:projectId/events", async (c) => {
@@ -704,7 +717,8 @@ export function createApp(): Hono<AppBindings> {
       lane,
       afterSeq,
       limit,
-      advanceCursor: advanceCursorParam === "false" ? false : true,
+      includeHandledBus: c.req.query("includeHandledBus") === "true",
+      advanceCursor: advanceCursorParam !== "false",
     });
     return c.json(result);
   });

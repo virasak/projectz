@@ -60,6 +60,7 @@ import {
   Inbox,
   Info,
   LayoutGrid,
+  Radio,
   Rocket,
   Settings,
 } from "./components/ui/icons";
@@ -625,6 +626,12 @@ export function App() {
       badgeCount: pendingInboxCount,
     },
     {
+      value: "coordination",
+      label: "Coordination",
+      shortLabel: "Coord",
+      icon: () => <Radio class="size-4" />,
+    },
+    {
       value: "telemetry",
       label: "Telemetry",
       shortLabel: "Stats",
@@ -879,6 +886,7 @@ export function App() {
                   <Loading fallback={renderViewLoadingFallback("Ticket Detail")}>
                     <TicketDetailView
                       idOrKey={idOrKey()}
+                      currentActor={actor()}
                       canWriteTasks={canWriteTasks()}
                       canApproveGates={canApproveGates()}
                       refreshNonce={refreshNonce()}
@@ -968,6 +976,7 @@ export function App() {
       <ViewErrorBoundary label="Work Item Drawer">
         <WorkItemDialog
           workItemId={selectedWorkItemId()}
+          currentActor={actor()}
           repositories={repositories()}
           canWriteTasks={canWriteTasks()}
           canApproveGates={canApproveGates()}

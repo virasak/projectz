@@ -6,6 +6,7 @@ import {
   McpClaimTaskOutputSchema,
   McpCreateSubtaskOutputSchema,
   McpCreateWorkItemOutputSchema,
+  McpDeclareBlockerOutputSchema,
   McpGetBootReportOutputSchema,
   McpListReadyTasksOutputSchema,
   McpRequestHumanApprovalOutputSchema,
@@ -68,7 +69,7 @@ describe("Remote MCP server (/mcp)", () => {
     vi.restoreAllMocks();
   });
 
-  it("initializes, lists all 25 tools, enforces Bearer auth scopes, and executes core tools", async () => {
+  it("initializes, lists all 26 tools, enforces Bearer auth scopes, and executes core tools", async () => {
     const project = await seedProject({
       key: "MCP",
       trustBoundaryGlobs: ["src/auth/**"],
@@ -156,6 +157,7 @@ describe("Remote MCP server (/mcp)", () => {
       "claim_task",
       "create_subtask",
       "create_work_item",
+      "declare_blocker",
       "get_boot_report",
       "get_task_context",
       "list_connected_workers",
@@ -1048,5 +1050,146 @@ describe("Remote MCP server (/mcp)", () => {
         (await postMcp("https://example.com/mcp", "https://files.example.com", badBaseUrl)).status
       ).toBe(403);
     }
+  });
+
+  it("declares a runtime blocker for the lease holder and rejects reason, token, actor, scope, and status failures", async () => {
+    const project = await seedProject({ key: "MCPBLK", name: "MCP Blocker" });
+    const holder = await seedActor({
+      id: "mcp-block-holder",
+      displayName: "MCP Block Holder",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "tasks:write"],
+    });
+    const otherWriter = await seedActor({
+      id: "mcp-block-other",
+      displayName: "MCP Block Other",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "tasks:write"],
+    });
+    const reader = await seedActor({
+      id: "mcp-block-reader",
+      displayName: "MCP Block Reader",
+      role: "builder_agent",
+      scopes: ["tasks:read"],
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Needs a credential",
+      specMarkdown: "Stop when the credential is missing",
+      acceptanceCriteria: ["Blocker is declared by the lease holder"],
+      createdBy: holder.actor.id,
+    });
+
+    async function callDeclare(token: string, args: Record<string, unknown>) {
+      const res = await callMcp(
+        "tools/call",
+        { name: "declare_blocker", arguments: args },
+        { token }
+      );
+      expect(res.status).toBe(200);
+      return ToolCallResultSchema.parse(res.body.result);
+    }
+
+    function errorCode(result: z.infer<typeof ToolCallResultSchema>): string | undefined {
+      const payload = JSON.parse(result.content[0]?.text ?? "{}") as {
+        error?: { code?: string; message?: string };
+      };
+      return payload.error?.code;
+    }
+
+    const notLeased = await callDeclare(holder.token, {
+      workItemId: item.id,
+      fencingToken: 1,
+      reason: "Missing credential",
+    });
+    expect(notLeased.isError).toBe(true);
+    expect(errorCode(notLeased)).toBe("INVALID_TRANSITION");
+
+    const emptyReason = await callDeclare(holder.token, {
+      workItemId: item.id,
+      fencingToken: 1,
+      reason: "   ",
+    });
+    expect(emptyReason.isError).toBe(true);
+    expect(emptyReason.content[0]?.text ?? "").toContain(
+      "Input validation error: Invalid arguments for tool declare_blocker"
+    );
+
+    const missingScope = await callDeclare(reader.token, {
+      workItemId: item.id,
+      fencingToken: 1,
+      reason: "Missing credential",
+    });
+    expect(missingScope.isError).toBe(true);
+    expect(errorCode(missingScope)).toBe("FORBIDDEN");
+
+    const lease = await stub.claimTask({ workItemId: item.id, actorId: holder.actor.id });
+    const before = await stub.getLeaseSnapshot(item.id);
+    expect(before?.status).toBe("leased");
+    expect(before?.attemptsUsed).toBe(0);
+    const attemptsBefore = before?.attemptsUsed ?? -1;
+    const tokenBefore = before?.activeFencingToken ?? -1;
+
+    const stale = await callDeclare(holder.token, {
+      workItemId: item.id,
+      fencingToken: 999,
+      reason: "Missing credential",
+    });
+    expect(stale.isError).toBe(true);
+    expect(errorCode(stale)).toBe("STALE_FENCING_TOKEN");
+
+    const otherActor = await callDeclare(otherWriter.token, {
+      workItemId: item.id,
+      fencingToken: lease.fencingToken,
+      reason: "Missing credential",
+    });
+    expect(otherActor.isError).toBe(true);
+    expect(errorCode(otherActor)).toBe("FORBIDDEN");
+    expect(otherActor.content[0]?.text ?? "").toContain("Lease is held by a different actor");
+
+    const declared = await callMcpTool(
+      "declare_blocker",
+      {
+        workItemId: item.id,
+        fencingToken: lease.fencingToken,
+        reason: "  Missing API credential  ",
+      },
+      McpDeclareBlockerOutputSchema,
+      holder.token
+    );
+    expect(declared.status).toBe("blocked");
+
+    const after = await stub.getLeaseSnapshot(item.id);
+    expect(after?.status).toBe("blocked");
+    expect(after?.attemptsUsed).toBe(attemptsBefore);
+    expect(after?.activeLeaseActorId).toBeNull();
+    expect(after?.leaseExpiresAt).toBeNull();
+    expect(after?.activeFencingToken).toBe(tokenBefore);
+
+    const events = await env.DB.prepare(
+      "SELECT event_type, payload_json FROM project_events WHERE work_item_id = ? ORDER BY seq DESC"
+    )
+      .bind(item.id)
+      .all<{ event_type: string; payload_json: string }>();
+    const transition = events.results.find((row) => row.event_type === "work_item_transitioned");
+    const payload = JSON.parse(transition?.payload_json ?? "{}") as {
+      toStatus?: string;
+      reason?: string;
+      cause?: string;
+    };
+    expect(payload.toStatus).toBe("blocked");
+    expect(payload.reason).toBe("Missing API credential");
+    expect(payload.cause).toBe("declare_blocker");
+
+    const alreadyBlocked = await callDeclare(holder.token, {
+      workItemId: item.id,
+      fencingToken: lease.fencingToken,
+      reason: "Still missing",
+    });
+    expect(alreadyBlocked.isError).toBe(true);
+    expect(errorCode(alreadyBlocked)).toBe("INVALID_TRANSITION");
   });
 });

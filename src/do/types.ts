@@ -605,7 +605,7 @@ export interface DeclareBlockerInput {
   workItemId: string;
   actorId: string;
   fencingToken: number;
-  reason?: string;
+  reason: string;
 }
 
 export interface ResetQuarantineInput {

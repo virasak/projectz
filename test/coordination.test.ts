@@ -205,6 +205,41 @@ describe("pollLaneEvents", () => {
     expect(await readCursor(project.id, "pm")).toBe(0);
   });
 
+  it("returns seen bus events only when includeHandledBus is true and does not write the cursor", async () => {
+    const project = await seedProject({ key: "BUSOBS" });
+    await insertRoleMessage({
+      id: "seen-bus",
+      projectId: project.id,
+      status: "seen",
+    });
+    await insertProjectEvent({
+      projectId: project.id,
+      seq: 4,
+      lane: null,
+      source: "bus",
+      eventType: "role_message_created",
+      eventLine: "handled bus line",
+      payload: { messageId: "seen-bus" },
+    });
+
+    const observed = await pollLaneEvents(env.DB, {
+      projectId: project.id,
+      roleId: "pm-product",
+      includeHandledBus: true,
+      advanceCursor: false,
+    });
+    expect(observed.events.map((event) => event.eventLine)).toEqual(["handled bus line"]);
+    expect(observed.cursor).toBe(4);
+    expect(await readCursor(project.id, "pm-product")).toBe(0);
+
+    const consumed = await pollLaneEvents(env.DB, {
+      projectId: project.id,
+      roleId: "pm-product",
+    });
+    expect(consumed.events).toEqual([]);
+    expect(await readCursor(project.id, "pm-product")).toBe(4);
+  });
+
   it("advances cursor normally on unfiltered polls and respects limit ordering", async () => {
     const project = await seedProject({ key: "UNFLT" });
     await insertProjectEvent({ projectId: project.id, seq: 1, lane: "lane-a" });
@@ -236,8 +271,7 @@ describe("pollLaneEvents", () => {
 
     for (let i = 0; i < 125; i += 1) {
       const id = `msg-${String(i).padStart(3, "0")}`;
-      const status =
-        i % 3 === 1 ? "seen" : i % 3 === 2 ? "archived" : "unread";
+      const status = i % 3 === 1 ? "seen" : i % 3 === 2 ? "archived" : "unread";
       if (status === "unread") {
         expectedUnreadSeqs.push(i + 1);
       }
@@ -483,9 +517,7 @@ describe("buildBootReport", () => {
     expect(queries.some((sql) => /LIMIT \?/i.test(sql))).toBe(true);
     expect(queries.some((sql) => /spec_markdown/i.test(sql))).toBe(false);
     expect(
-      queries.some((sql) =>
-        /SELECT \* FROM work_items WHERE project_id = \? ORDER BY/i.test(sql)
-      )
+      queries.some((sql) => /SELECT \* FROM work_items WHERE project_id = \? ORDER BY/i.test(sql))
     ).toBe(false);
 
     expect(report.countsByStatus).toEqual({
@@ -529,10 +561,7 @@ describe("buildBootReport", () => {
     expect(report.latestEventSeq).toBe(7);
     expect(report.openPullRequests.map((pr) => pr.id)).toEqual(["pr-1"]);
     expect(report.pendingGates.map((gate) => gate.id)).toEqual(["gate-1"]);
-    expect(report.quarantinedItems.map((item) => item.id)).toEqual([
-      "quar-lane-a",
-      "quar-other",
-    ]);
+    expect(report.quarantinedItems.map((item) => item.id)).toEqual(["quar-lane-a", "quar-other"]);
     expect(report.unreadMessages.map((msg) => msg.id)).toEqual(["unread-1"]);
 
     const msgAfterRaw = await env.DB.prepare(
@@ -541,6 +570,26 @@ describe("buildBootReport", () => {
     expect(MessageStatusSchema.parse(msgAfterRaw)).toEqual({
       id: "unread-1",
       status: "seen",
+    });
+  });
+
+  it("keeps unread mail unread when markSeen is false and still returns the row", async () => {
+    const project = await seedProject({ key: "BOOTOBS" });
+    await insertRoleMessage({ id: "unread-obs", projectId: project.id });
+
+    const report = await buildBootReport(env.DB, {
+      projectId: project.id,
+      roleId: "pm",
+      markSeen: false,
+    });
+    expect(report.unreadMessages.map((message) => message.id)).toEqual(["unread-obs"]);
+
+    const msgAfterRaw = await env.DB.prepare(
+      "SELECT id, status FROM role_messages WHERE id = 'unread-obs'"
+    ).first();
+    expect(MessageStatusSchema.parse(msgAfterRaw)).toEqual({
+      id: "unread-obs",
+      status: "unread",
     });
   });
 });

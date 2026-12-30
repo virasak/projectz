@@ -12,6 +12,8 @@ import {
   McpClaimTaskOutputSchema,
   McpCreateSubtaskOutputSchema,
   McpCreateWorkItemOutputSchema,
+  McpDeclareBlockerInputSchema,
+  McpDeclareBlockerOutputSchema,
   McpGetBootReportInputSchema,
   McpGetBootReportOutputSchema,
   McpGetTaskContextInputSchema,
@@ -555,6 +557,27 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
           workItemId: args.workItemId,
           actorId: actor.id,
           outcome: args.outcome,
+          reason: args.reason,
+        });
+      })
+  );
+
+  server.registerTool(
+    "declare_blocker",
+    {
+      description:
+        "Declare a runtime blocker on the caller's leased or in-progress work item. Releases the lease without incrementing attemptsUsed. Requires the current fencing token and a reason.",
+      inputSchema: McpDeclareBlockerInputSchema,
+      outputSchema: McpDeclareBlockerOutputSchema,
+    },
+    (args) =>
+      executeMcpTool(actor, "tasks:write", async () => {
+        const workItem = await getWorkItemById(env.DB, args.workItemId);
+        const stub = env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+        return stub.declareBlocker({
+          workItemId: args.workItemId,
+          actorId: actor.id,
+          fencingToken: args.fencingToken,
           reason: args.reason,
         });
       })

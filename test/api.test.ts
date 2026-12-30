@@ -122,15 +122,12 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
       })
     );
 
-    const wsResponse = await SELF.fetch(
-      `https://example.com/ws/projects/${project.id}`,
-      {
-        headers: {
-          Upgrade: "websocket",
-          Connection: "Upgrade",
-        },
-      }
-    );
+    const wsResponse = await SELF.fetch(`https://example.com/ws/projects/${project.id}`, {
+      headers: {
+        Upgrade: "websocket",
+        Connection: "Upgrade",
+      },
+    });
     expect(wsResponse.status).toBe(101);
     const ws = wsResponse.webSocket;
     expect(ws).toBeDefined();
@@ -196,35 +193,26 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
     );
     expect(readyBody.items.map((x) => x.id)).toEqual([item1.id]);
 
-    const claimRes = await SELF.fetch(
-      `https://example.com/api/v1/work-items/${item1.id}/claim`,
-      {
-        method: "POST",
-        headers: { Authorization: `Bearer ${createdActor.token}` },
-      }
-    );
+    const claimRes = await SELF.fetch(`https://example.com/api/v1/work-items/${item1.id}/claim`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${createdActor.token}` },
+    });
     expect(claimRes.status).toBe(200);
-    const claimBody = await parseJsonResponse(
-      claimRes,
-      z.object({ fencingToken: z.number() })
-    );
+    const claimBody = await parseJsonResponse(claimRes, z.object({ fencingToken: z.number() }));
 
-    const cpRes = await SELF.fetch(
-      `https://example.com/api/v1/work-items/${item1.id}/checkpoint`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${createdActor.token}`,
-        },
-        body: JSON.stringify({
-          fencingToken: claimBody.fencingToken,
-          summary: "Saved R2 artifact",
-          nextStep: "Submit review",
-          artifactPayload: { hello: "r2", ok: true },
-        }),
-      }
-    );
+    const cpRes = await SELF.fetch(`https://example.com/api/v1/work-items/${item1.id}/checkpoint`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${createdActor.token}`,
+      },
+      body: JSON.stringify({
+        fencingToken: claimBody.fencingToken,
+        summary: "Saved R2 artifact",
+        nextStep: "Submit review",
+        artifactPayload: { hello: "r2", ok: true },
+      }),
+    });
     expect(cpRes.status).toBe(200);
     const cpBody = await parseJsonResponse(
       cpRes,
@@ -291,9 +279,7 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
     expect(submitBody.status).toBe("awaiting_human_approval");
     expect(submitBody.approvalGateId).not.toBeNull();
 
-    const inboxRes = await SELF.fetch(
-      `https://example.com/api/v1/projects/${project.id}/inbox`
-    );
+    const inboxRes = await SELF.fetch(`https://example.com/api/v1/projects/${project.id}/inbox`);
     const inboxBody = await parseJsonResponse(
       inboxRes,
       z.object({ pendingGates: z.array(z.object({ id: z.string() })) })
@@ -460,7 +446,8 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
     const kid = "test-access-kid-1";
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       if (url === "https://test-team.cloudflareaccess.com/cdn-cgi/access/certs") {
         return new Response(
           JSON.stringify({
@@ -513,11 +500,7 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
     );
     expect(me.actor.id).toBe("alice@example.com");
 
-    const unauthRes = await app.fetch(
-      new Request("https://example.com/api/v1/me"),
-      testEnv,
-      ctx
-    );
+    const unauthRes = await app.fetch(new Request("https://example.com/api/v1/me"), testEnv, ctx);
     expect(unauthRes.status).toBe(401);
 
     const expiredJwt = await signTestJwt(
@@ -813,9 +796,7 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
       ctx
     );
     expect(wsMissingOriginRes.status).toBe(403);
-    expect((await parseJsonResponse(wsMissingOriginRes, errorSchema)).error.code).toBe(
-      "FORBIDDEN"
-    );
+    expect((await parseJsonResponse(wsMissingOriginRes, errorSchema)).error.code).toBe("FORBIDDEN");
 
     const wsSameOriginRes = await app.fetch(
       new Request(`https://example.com/ws/projects/${createdProject.id}`, {
@@ -859,7 +840,8 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
     const kid = "test-access-kid-iss";
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       if (url === "https://test-team.cloudflareaccess.com/cdn-cgi/access/certs") {
         return new Response(
           JSON.stringify({
@@ -1211,10 +1193,7 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
       method: "POST",
     });
     expect(seedRes.status).toBe(200);
-    const seed = await parseJsonResponse(
-      seedRes,
-      z.object({ projectId: z.string() })
-    );
+    const seed = await parseJsonResponse(seedRes, z.object({ projectId: z.string() }));
 
     const CreatedWorkItemResponseSchema = z.object({
       workItem: z.object({
@@ -1236,7 +1215,12 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
     const seedCore2 = await parseJsonResponse(
       seedCore2Res,
       z.object({
-        workItem: z.object({ id: z.string(), itemKey: z.string(), title: z.string(), status: z.string() }),
+        workItem: z.object({
+          id: z.string(),
+          itemKey: z.string(),
+          title: z.string(),
+          status: z.string(),
+        }),
       })
     );
     const core2Id = seedCore2.workItem.id;
@@ -1913,5 +1897,234 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
       .all<{ from_role: string; subject: string }>();
     expect(rows.results).toHaveLength(nonHumanRoles.length * 2 + 2);
     expect(rows.results.some((r) => r.subject === "Spoof attempt")).toBe(false);
+  });
+
+  it("keeps boot-report and events observational when the observer flags are set", async () => {
+    const project = await seedProject({ key: "OBS", name: "Observer Flags" });
+    const createdAt = "2026-12-30T00:00:00.000Z";
+    await env.DB.prepare(
+      `INSERT INTO role_messages (
+        id, project_id, from_role, to_role, lane, work_item_id,
+        subject, body, status, created_at, updated_at
+      ) VALUES (?, ?, 'tl-backend', 'pm-product', 'product', NULL, 'Hello', 'Body', 'unread', ?, ?)`
+    )
+      .bind("obs-mail", project.id, createdAt, createdAt)
+      .run();
+    await env.DB.prepare(
+      `INSERT INTO role_messages (
+        id, project_id, from_role, to_role, lane, work_item_id,
+        subject, body, status, created_at, updated_at
+      ) VALUES (?, ?, 'tl-backend', 'pm-product', NULL, NULL, 'Handled', 'Body', 'seen', ?, ?)`
+    )
+      .bind("obs-seen", project.id, createdAt, createdAt)
+      .run();
+    await env.DB.prepare(
+      `INSERT INTO project_events (
+        project_id, seq, lane, source, work_item_id, event_type, event_line, payload_json, created_at
+      ) VALUES (?, 1, NULL, 'bus', NULL, 'role_message_created', 'handled bus line', ?, ?)`
+    )
+      .bind(project.id, JSON.stringify({ messageId: "obs-seen" }), createdAt)
+      .run();
+
+    const observeRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/boot-report?roleId=pm-product&markSeen=false`
+    );
+    expect(observeRes.status).toBe(200);
+    const observeBody = await parseJsonResponse(
+      observeRes,
+      z.object({
+        unreadMessages: z.array(z.object({ id: z.string(), status: z.string() })),
+      })
+    );
+    expect(observeBody.unreadMessages.map((message) => message.id)).toEqual(["obs-mail"]);
+    const stillUnread = await env.DB.prepare(
+      "SELECT status FROM role_messages WHERE id = 'obs-mail'"
+    ).first<{ status: string }>();
+    expect(stillUnread?.status).toBe("unread");
+
+    const consumeRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/boot-report?roleId=pm-product`
+    );
+    expect(consumeRes.status).toBe(200);
+    const consumed = await env.DB.prepare(
+      "SELECT status FROM role_messages WHERE id = 'obs-mail'"
+    ).first<{ status: string }>();
+    expect(consumed?.status).toBe("seen");
+
+    const hiddenRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/events?roleId=observer&afterSeq=0`
+    );
+    expect(hiddenRes.status).toBe(200);
+    const hiddenBody = await parseJsonResponse(
+      hiddenRes,
+      z.object({ events: z.array(z.object({ eventLine: z.string() })) })
+    );
+    expect(hiddenBody.events).toEqual([]);
+
+    const shownRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/events?roleId=observer-peek&afterSeq=0&includeHandledBus=true&advanceCursor=false`
+    );
+    expect(shownRes.status).toBe(200);
+    const shownBody = await parseJsonResponse(
+      shownRes,
+      z.object({ events: z.array(z.object({ eventLine: z.string() })) })
+    );
+    expect(shownBody.events.map((event) => event.eventLine)).toEqual(["handled bus line"]);
+    const peekCursor = await env.DB.prepare(
+      "SELECT last_seq FROM role_cursors WHERE project_id = ? AND role_id = 'observer-peek'"
+    )
+      .bind(project.id)
+      .first<{ last_seq: number }>();
+    expect(peekCursor).toBeNull();
+
+    const missingRes = await SELF.fetch(
+      "https://example.com/api/v1/projects/missing-project/boot-report?roleId=pm-product&markSeen=false"
+    );
+    expect(missingRes.status).toBe(404);
+
+    const badLimitRes = await SELF.fetch(
+      `https://example.com/api/v1/projects/${project.id}/events?roleId=observer&limit=0`
+    );
+    expect(badLimitRes.status).toBe(400);
+  });
+
+  it("requires a reason and the lease-holder fencing token on POST /work-items/:id/block", async () => {
+    const project = await seedProject({ key: "RESTBLK", name: "REST Blocker" });
+    const writer = await seedActor({
+      id: "rest-block-writer",
+      displayName: "REST Block Writer",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "tasks:write"],
+    });
+    const reader = await seedActor({
+      id: "rest-block-reader",
+      displayName: "REST Block Reader",
+      role: "builder_agent",
+      scopes: ["tasks:read"],
+    });
+    const otherWriter = await seedActor({
+      id: "rest-block-other",
+      displayName: "REST Block Other",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "tasks:write"],
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Blocked by a missing asset",
+      specMarkdown: "Declare a runtime blocker from REST",
+      acceptanceCriteria: ["Reason and fencing token are enforced"],
+      createdBy: writer.actor.id,
+    });
+    const errorSchema = z.object({
+      error: z.object({
+        code: z.string(),
+        message: z.string(),
+      }),
+    });
+
+    async function postBlock(token: string, body: unknown) {
+      return SELF.fetch(`https://example.com/api/v1/work-items/${item.id}/block`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+      });
+    }
+
+    const notLeased = await postBlock(writer.token, {
+      fencingToken: 1,
+      reason: "Missing asset",
+    });
+    expect(notLeased.status).toBe(409);
+    expect((await parseJsonResponse(notLeased, errorSchema)).error.code).toBe(
+      "INVALID_TRANSITION"
+    );
+
+    const emptyReason = await postBlock(writer.token, { fencingToken: 1, reason: "   " });
+    expect(emptyReason.status).toBe(400);
+    expect((await parseJsonResponse(emptyReason, errorSchema)).error.code).toBe("BAD_REQUEST");
+
+    const missingReason = await postBlock(writer.token, { fencingToken: 1 });
+    expect(missingReason.status).toBe(400);
+    expect((await parseJsonResponse(missingReason, errorSchema)).error.code).toBe("BAD_REQUEST");
+
+    const nonPositiveToken = await postBlock(writer.token, {
+      fencingToken: 0,
+      reason: "Missing asset",
+    });
+    expect(nonPositiveToken.status).toBe(400);
+    expect((await parseJsonResponse(nonPositiveToken, errorSchema)).error.code).toBe(
+      "BAD_REQUEST"
+    );
+
+    const readerRes = await postBlock(reader.token, {
+      fencingToken: 1,
+      reason: "Missing asset",
+    });
+    expect(readerRes.status).toBe(403);
+    expect((await parseJsonResponse(readerRes, errorSchema)).error.code).toBe("FORBIDDEN");
+
+    const lease = await stub.claimTask({ workItemId: item.id, actorId: writer.actor.id });
+    await stub.saveCheckpoint({
+      workItemId: item.id,
+      actorId: writer.actor.id,
+      fencingToken: lease.fencingToken,
+      summary: "Started the asset check",
+      nextStep: "Declare the blocker",
+    });
+    const before = await stub.getLeaseSnapshot(item.id);
+    expect(before?.status).toBe("in_progress");
+    expect(before?.attemptsUsed).toBe(0);
+
+    const stale = await postBlock(writer.token, {
+      fencingToken: 999,
+      reason: "Missing asset",
+    });
+    expect(stale.status).toBe(409);
+    expect((await parseJsonResponse(stale, errorSchema)).error.code).toBe("STALE_FENCING_TOKEN");
+
+    const otherActor = await postBlock(otherWriter.token, {
+      fencingToken: lease.fencingToken,
+      reason: "Missing asset",
+    });
+    expect(otherActor.status).toBe(403);
+    const otherBody = await parseJsonResponse(otherActor, errorSchema);
+    expect(otherBody.error.code).toBe("FORBIDDEN");
+    expect(otherBody.error.message).toContain("Lease is held by a different actor");
+
+    const ok = await postBlock(writer.token, {
+      fencingToken: lease.fencingToken,
+      reason: "  Missing production asset  ",
+    });
+    expect(ok.status).toBe(200);
+    const declared = await parseJsonResponse(ok, z.object({ status: z.literal("blocked") }));
+    expect(declared.status).toBe("blocked");
+
+    const after = await stub.getLeaseSnapshot(item.id);
+    expect(after?.status).toBe("blocked");
+    expect(after?.attemptsUsed).toBe(0);
+    expect(after?.activeLeaseActorId).toBeNull();
+    expect(after?.leaseExpiresAt).toBeNull();
+    expect(after?.activeFencingToken).toBe(lease.fencingToken);
+
+    const events = await env.DB.prepare(
+      "SELECT event_type, payload_json FROM project_events WHERE work_item_id = ? ORDER BY seq DESC"
+    )
+      .bind(item.id)
+      .all<{ event_type: string; payload_json: string }>();
+    const transition = events.results.find((row) => row.event_type === "work_item_transitioned");
+    const payload = JSON.parse(transition?.payload_json ?? "{}") as {
+      toStatus?: string;
+      reason?: string;
+      cause?: string;
+    };
+    expect(payload.toStatus).toBe("blocked");
+    expect(payload.reason).toBe("Missing production asset");
+    expect(payload.cause).toBe("declare_blocker");
   });
 });

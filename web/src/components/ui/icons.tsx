@@ -42,6 +42,7 @@ import {
   Play as PlayNode,
   PlugZap as PlugZapNode,
   Plus as PlusNode,
+  Radio as RadioNode,
   RefreshCw as RefreshCwNode,
   Rocket as RocketNode,
   Search as SearchNode,
@@ -150,6 +151,7 @@ export const Pencil = createLucideIcon(PencilNode);
 export const Play = createLucideIcon(PlayNode);
 export const PlugZap = createLucideIcon(PlugZapNode);
 export const Plus = createLucideIcon(PlusNode);
+export const Radio = createLucideIcon(RadioNode);
 export const RefreshCw = createLucideIcon(RefreshCwNode);
 export const Rocket = createLucideIcon(RocketNode);
 export const Search = createLucideIcon(SearchNode);

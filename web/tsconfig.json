@@ -17,5 +17,11 @@
     "skipLibCheck": true,
     "isolatedModules": true
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "../test/web-machines.test.ts", "../test/web-components.test.tsx"]
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "../test/web-machines.test.ts",
+    "../test/web-components.test.tsx",
+    "../test/web-coordination.test.tsx"
+  ]
 }

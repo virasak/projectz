@@ -26,5 +26,5 @@ Reviewers running `projectz-review-gate` must verify every item below against th
 
 - **Verification gate:** `npm run check` (`lint`, `typecheck`, `test`, `test:worker`, `test:web`, `build:worker`, `dry-run`) passes cleanly. Changes touching `src/domain/**` or `src/services/**` maintain Vitest V8 coverage thresholds (`npm run test:coverage`).
 - **Live proof for runtime/UI changes:** Live Worker, Solid SPA, REST API, or `/mcp` changes include isolated local Wrangler verification per `.agents/skills/verify-projectz/SKILL.md`.
-- **Docs and skill sync:** All 25 registered MCP tools in `src/mcp/server.ts` match the `## Remote MCP server` table in `README.md` and tool references in `skills/*/SKILL.md` (`test/guardrails.test.ts`).
+- **Docs and skill sync:** All 26 registered MCP tools in `src/mcp/server.ts` match the `## Remote MCP server` table in `README.md` and tool references in `skills/*/SKILL.md` (`test/guardrails.test.ts`).
 - **UI screenshots:** Any rendered UI change includes synthetic before/after or single screenshots uploaded via `projectz-upload-screenshot`.

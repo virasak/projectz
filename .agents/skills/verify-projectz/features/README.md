@@ -45,5 +45,5 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Admin role tokens](./admin-tokens.md) covers `/admin` role cards, actor/token provisioning, one-time reveal, scope editing, two-step rotation/revocation, activation toggles, and self-lockout protection.
 - [Get Started checklist](./get-started.md) covers the onboarding checklist tab.
 - [Worker device approval](./device-approval.md) covers `/device` RFC 8628 approvals.
-- [MCP agent lifecycle](./mcp-agent-lifecycle.md) covers Bearer-token actor provisioning, `/mcp` Streamable HTTP calls for all 25 tools, task leases, checkpoints, review submission, and actor separation.
+- [MCP agent lifecycle](./mcp-agent-lifecycle.md) covers Bearer-token actor provisioning, `/mcp` Streamable HTTP calls for all 26 tools, task leases, checkpoints, review submission, and actor separation.
 - [Worker and reviewer daemons](./worker-reviewer-daemons.md) covers `/ws/projects/:projectId/worker` presence, `review_leases`, `list_review_tasks`, and `ACTOR_SEPARATION_VIOLATION` on review claim.

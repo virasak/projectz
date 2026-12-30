@@ -11,6 +11,7 @@ export const TAB_TITLES: Record<ActiveTab, string> = {
   board: "Execution Board",
   dag: "Dependency DAG",
   inbox: "Approval Inbox",
+  coordination: "Coordination",
   telemetry: "Telemetry",
   settings: "Project Settings",
 };

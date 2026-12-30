@@ -10,6 +10,7 @@ import {
   WORK_ITEM_STATUS_META,
 } from "../../../src/domain/state-machine";
 import {
+  type AuthenticatedActor,
   formatPrLabel,
   formatProviderDisplayName,
   getTrustBoundaryMatches,
@@ -60,6 +61,8 @@ import {
   getDetailTabBadgeCounts,
   groupReviewFindings,
 } from "./ticket/helpers";
+import { declaredBlockerReason } from "./ticket/declareBlocker";
+import { TicketDeclareBlockerSection } from "./ticket/TicketDeclareBlockerSection";
 import { TicketMediaSection } from "./ticket/TicketMediaSection";
 import { TicketPendingGatesSection } from "./ticket/TicketPendingGatesSection";
 
@@ -72,6 +75,7 @@ const SPEC_MODE_OPTIONS: readonly SegmentedOption<SpecViewMode>[] = [
 
 interface WorkItemDialogProps {
   workItemId: string | null;
+  currentActor?: AuthenticatedActor | null;
   repositories?: readonly ProjectRepositoryRecord[];
   canWriteTasks?: boolean;
   canApproveGates?: boolean;
@@ -112,6 +116,7 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
     snapshot.matches("submittingGateDecision") ||
     snapshot.matches("resettingQuarantine") ||
     snapshot.matches("resumingExternal") ||
+    snapshot.matches("declaringBlocker") ||
     snapshot.matches("updatingStatus");
 
   onSettled(() => {
@@ -485,6 +490,17 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                         </section>
                       )}
                     </Show>
+
+                    <TicketDeclareBlockerSection
+                      variant="dialog"
+                      workItemId={it().id}
+                      offered={isActionEnabled(allowedActions(), "DECLARE_BLOCKER")}
+                      canWriteTasks={canWriteTasks()}
+                      isLeaseHolder={props.currentActor?.id === it().activeLeaseActorId}
+                      recordedReason={declaredBlockerReason(it().status, currentDetail().events)}
+                      actionBusy={actionBusy()}
+                      onDeclare={(reason) => send({ type: "DECLARE_BLOCKER", reason })}
+                    />
 
                     <TicketPendingGatesSection
                       pendingGates={pendingGates()}

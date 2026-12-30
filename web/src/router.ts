@@ -23,6 +23,7 @@ function parseTab(value: string | null): ActiveTab | null {
     case "board":
     case "dag":
     case "inbox":
+    case "coordination":
     case "telemetry":
     case "settings":
       return value;
