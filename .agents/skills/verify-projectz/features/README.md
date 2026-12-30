@@ -40,7 +40,7 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Full-detail ticket page](./ticket-detail-page.md) covers `/tickets/:idOrKey` routing, `Copy Link`, inline `Edit Content`, State Trajectory, Statechart Inspector, grouped review verdicts, and R2 media pairs.
 - [Dependency DAG](./dependency-dag.md) covers graph rendering, adding blocking edges, cycle rejection alerts, and removing edges.
 - [Approval inbox](./approval-inbox.md) covers trust-boundary gate inspection, R2 verification packet tables, gate decisions, and quarantine budget resets.
-- [Telemetry dashboard](./telemetry-dashboard.md) covers KPI cards, Connected Worker Clients, actor role breakdowns, per-item budget utilization, and REST cross-checks.
+- [Telemetry dashboard](./telemetry-dashboard.md) covers KPI cards, the online-by-default worker roster, Model & Effort Breakdown, the logs drawer, actor role breakdowns, per-item budget utilization, and REST cross-checks.
 - [Project settings](./project-settings.md) covers multi-VCS provider configuration, generated webhook secrets, `Test Connection`, and Connected Repositories CRUD.
 - [Admin role tokens](./admin-tokens.md) covers `/admin` role cards, actor/token provisioning, one-time reveal, scope editing, two-step rotation/revocation, activation toggles, and self-lockout protection.
 - [Get Started checklist](./get-started.md) covers the onboarding checklist tab.

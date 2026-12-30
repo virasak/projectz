@@ -2,6 +2,27 @@
 
 All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-builder`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and portable skills).
 
+## v0.9.0 (2026-12-30)
+
+Minor release recording used tokens, model, and effective effort end-to-end, compacting Board and List on mobile, unifying detail views on five tabs, publishing the multi-page manual, and defaulting the Telemetry roster to online workers (756/756 tests across 47 suites, 12 D1 migrations, 21 D1 tables, 10 DO SQLite tables, 82 REST routes, 24 MCP tools).
+
+### Added
+
+- **Token, model, and effort telemetry (`#125`, PROJZ-68).** Records used input, output, and cached tokens, `model`, and effective `effort` on `agent_usage_events` and worker presence. `migrations/0012_usage_effort.sql` adds nullable `effort` and `idx_agent_usage_events_project_model` (12 migrations, 21 D1 tables). `ProjectCoordinatorDO` stores `effort` on `agent_usage_events` and `model` / `effort` on `worker_clients` (10 DO SQLite tables). Daemons (`agy`, `claude`, `codex`, `grok`, and `custom`) send them on the WebSocket handshake and `POST /api/v1/work-items/:id/usage` (82 REST routes). The Web UI shows them on desktop Board cards and List rows, in the work-item inspector and Ticket Detail, and in Telemetry's **Model & Effort Breakdown**.
+
+### Changed
+
+- **Compact Board and List on mobile (`#126`, PROJZ-69).** Below 640px, Kanban cards keep the item key, priority, status, and a two-line title, and List rows (`data-mobile-compact-list`) keep the same essentials while hiding lane, type, verdicts, lease, and budget. Desktop layout is unchanged. The stretched card and row targets keep the coarse-pointer 44px minimum.
+- **Unified 5-tab detail views (`#127`, PROJZ-70).** `WorkItemDialog` and `TicketDetailView` share **Overview**, **Reviews**, **Media**, **Activity**, and **State**. **Overview** keeps the Tokens Used summary. **Activity** holds per-run token, model, and effort history. **State** holds State Trajectory (ticket page) and the Statechart Inspector. Switching items resets to Overview, and **Edit Content** on the ticket page returns to Overview.
+- **Multi-page manual (`#128`, PROJZ-71).** The user manual is built from `docs/manual/chapters/` by `npm run build:docs` and checked by `npm run check:docs`, including the compiled getting-started, onboarding, and glossary pages.
+- **Telemetry roster defaults to online workers (`#129`, PROJZ-72).** **Online**, **Offline**, and **All** filter the worker client list in the browser, and the roster opens on **Online**. Connected-worker totals stay project-wide. Worker logs open in a right-hand drawer and load only while that drawer is open.
+
+### Upgrade notes
+
+- Apply D1 migration `0012_usage_effort.sql` (automated by the `v*` release workflow). It adds nullable `effort` on `agent_usage_events` and `idx_agent_usage_events_project_model`. Tag deploy applies remote D1 migrations. Table counts stay at 21 D1 tables and 10 DO SQLite tables.
+- Upgrade CLIs together with the control plane so daemons record and display tokens, model, and effort. Older daemons omit `effort`; the column is nullable.
+- UI screenshot PNGs under `docs/manual/assets/` and `docs/slides/assets/` were recaptured in PROJZ-71. The release audit found the Telemetry figures still show the pre-PROJZ-72 inline logs panel; those PNGs were left as captured in PROJZ-71, and the chapter and slide text describe the Online roster and logs drawer.
+
 ## v0.8.0 (2026-12-30)
 
 Minor release adding the Grok CLI as a daemon runtime and onboarding harness, cross-runtime config isolation, and per-role runtime reporting (723/723 tests across 46 suites, 11 D1 migrations, 21 D1 tables, 10 DO SQLite tables, 82 REST routes, 24 MCP tools).

@@ -1,6 +1,6 @@
 # Full-detail ticket page
 
-The Full-Detail Ticket Page renders a dedicated permanent route at `/tickets/:idOrKey` with inline editing for title, specification, and acceptance criteria, one-click permalink copying, chronological State Trajectory visualization, interactive XState statechart inspection, grouped review verdicts, and R2 media previews.
+The Full-Detail Ticket Page renders a dedicated permanent route at `/tickets/:idOrKey` with the same five tabs as `WorkItemDialog`: `Overview`, `Reviews`, `Media`, `Activity`, and `State`. It includes inline editing for title, specification, and acceptance criteria, one-click permalink copying, token/model/effort usage on Overview and Activity, chronological State Trajectory and the XState statechart on `State`, grouped review verdicts, and R2 media previews.
 
 ## Sub-features
 
@@ -8,7 +8,7 @@ The Full-Detail Ticket Page renders a dedicated permanent route at `/tickets/:id
 - `ticket-permalink` copies the canonical `/tickets/<ITEM_KEY>` URL and shows a confirmation toast.
 - `ticket-edit` updates title, specification Markdown, and acceptance criteria inline via `Edit Content` and persists changes to `PATCH /api/v1/work-items/:id`.
 - `ticket-sidebar` updates `Status`, `Priority`, `Lane`, and `Labels` from the ticket details sidebar.
-- `ticket-inspector-sections` renders `State Trajectory`, `Statechart Inspector`, `Verification Packet & Artifacts`, `Review Verdicts & Findings`, R2 `Screenshots & Media (<count>)`, and `Checkpoint Timeline`.
+- `ticket-inspector-sections` renders five tabs. `Overview` includes `Verification Packet & Artifacts` and `Tokens Used`. `Reviews` includes `Review Verdicts & Findings`. `Media` includes R2 `Screenshots & Media (<count>)`. `Activity` includes `Checkpoint Timeline` and per-run usage. `State` includes `State Trajectory` and `Statechart Inspector`.
 
 ## How to get to it (user POV)
 
@@ -22,7 +22,7 @@ Preconditions:
 
 - Isolated instance is running, `verify-env.sh doctor "$RUN_ID"` passed, and `CORE` demo data is seeded (`verify-env.sh seed "$RUN_ID"`).
 
-- **Open ticket page directly.** Navigate to `$BASE_URL/tickets/CORE-3` with `browser_subagent`. Confirm heading `Implement Streamable HTTP MCP server tools` renders alongside breadcrumbs (`CORE`, `CORE-3`), `Copy Link`, `Edit Content`, `State Trajectory`, and `Statechart Inspector`.
+- **Open ticket page directly.** Navigate to `$BASE_URL/tickets/CORE-3` with `browser_subagent`. Confirm heading `Implement Streamable HTTP MCP server tools` renders alongside breadcrumbs (`CORE`, `CORE-3`), `Copy Link`, `Edit Content`, and tabs `Overview`, `Reviews`, `Media`, `Activity`, and `State`. Click `State` and confirm `State Trajectory` and `Statechart Inspector` render.
 - **Copy permalink.** Click `Copy Link` and confirm toast `Permanent link copied` appears.
 - **Edit specification and acceptance criteria inline.** Click `Edit Content`, append a line to `Specification Markdown`, add a line to `Acceptance Criteria (one per line)`, and click `Save Changes`. Confirm the updated text renders immediately and persists after a full browser reload.
 - **Cross-check REST state and capture proof.** Save the verified screenshot to `$EVIDENCE_DIR/ticket-detail.png` and verify persisted content via REST.

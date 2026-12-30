@@ -482,7 +482,7 @@ async function main() {
         requestedProject: "CORE",
         lane: "backend",
         runtime: "grok",
-        clientVersion: "0.8.0",
+        clientVersion: "0.9.0",
         expiresIn: 1800,
       },
     });

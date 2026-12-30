@@ -5,7 +5,7 @@ The worker and reviewer daemon subsystem (`worker-client/`, `/ws/projects/:proje
 ## Sub-features
 
 - `workers-ws-register` authenticates builder and reviewer clients over `GET /ws/projects/:projectId/worker` and tracks presence in `ProjectCoordinatorDO`.
-- `workers-ui-telemetry` updates the sidebar-footer connected-worker badge (with `B/R` breakdown) and the `Connected Worker Clients` table in `Telemetry`.
+- `workers-ui-telemetry` updates the sidebar-footer connected-worker badge (with `B/R` breakdown) and the `Connected Worker Clients` roster in `Telemetry` (default `Online` tab, with model and effort on the row). Usage reports include tokens, model, and effective effort.
 - `workers-mcp-discovery` exposes live workers via `list_connected_workers` and eligible `in_review` items via `list_review_tasks`.
 - `review-lease-lifecycle` claims, renews, and releases exclusive `(workItemId, focus, reviewedSha)` leases via `claim-review`, `renew-review`, and `release-review`, while rejecting builder self-review with `403 ACTOR_SEPARATION_VIOLATION`.
 

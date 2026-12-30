@@ -1601,9 +1601,9 @@
                   <span class="cover-stat-sub">6 workspace tabs (Get Started, Board/List, DAG, Inbox, Telemetry, Settings) + Ticket, Admin &amp; Device pages</span>
                 </div>
                 <div class="cover-stat">
-                  <span class="cover-stat-val">723/723</span>
+                  <span class="cover-stat-val">756/756</span>
                   <span class="cover-stat-label">Passing tests</span>
-                  <span class="cover-stat-sub"><code>270/270</code> workerd tests (24 suites), <code>252/252</code> worker-client tests (11 suites), <code>201/201</code> Solid 2 web tests (11 suites)</span>
+                  <span class="cover-stat-sub"><code>275/275</code> workerd tests (25 suites), <code>259/259</code> worker-client tests (11 suites), <code>222/222</code> Solid 2 web tests (11 suites)</span>
                 </div>
               </div>
             </div>
@@ -2048,7 +2048,7 @@ External PR/MR comment or CI output...
                 </p>
                 <ul class="feature-list">
                   <li>
-                    <strong>7-column Kanban, List &amp; Status filter.</strong> Renders 7 columns (including <code>Specifying</code>) in one full-width desktop row with mobile scroll-snap and Column Jump Strip, plus an 8-column sortable table (<code>?view=list</code>) filtering all 13 states.
+                    <strong>7-column Kanban, List &amp; Status filter.</strong> Renders 7 columns (including <code>Specifying</code>) in one full-width desktop row with mobile scroll-snap and Column Jump Strip, plus a 9-column sortable table (<code>?view=list</code>) filtering all 13 states. Below 640px, cards and rows compact to key, priority, status, and a two-line title.
                   </li>
                   <li>
                     <strong>Capability-driven drag-and-drop.</strong> Unleased, non-terminal cards drop onto valid statuses from <code>getWorkItemCapabilities</code>, enforcing non-empty <code>specMarkdown</code> and <code>acceptanceCriteria</code> on <code>specifying -&gt; ready</code>.
@@ -2077,7 +2077,7 @@ External PR/MR comment or CI output...
                   <div class="shot-switcher" role="group" aria-label="Execution board view preview">
                     <button type="button" class="shot-switch-btn" aria-pressed="true" data-src="./assets/board-dark.png" data-alt="Execution Board in dark theme showing + New Project, Admin link, Board/List toggle, status filter, Live WS and 2 Workers (1B/1R) header badges, and grip drag handles." data-label="assets/board-dark.png">Dark</button>
                     <button type="button" class="shot-switch-btn" aria-pressed="false" data-src="./assets/board-light.png" data-alt="Execution Board in light theme showing + New Project, Admin link, Board/List toggle, status filter, Live WS and 2 Workers (1B/1R) header badges, and grip drag handles." data-label="assets/board-light.png">Light</button>
-                    <button type="button" class="shot-switch-btn" aria-pressed="false" data-src="./assets/board-list-dark.png" data-alt="Execution Board List View in dark theme (?view=list) showing sortable 8-column table, status filter, Brief badge, and lease info." data-label="assets/board-list-dark.png">List View</button>
+                    <button type="button" class="shot-switch-btn" aria-pressed="false" data-src="./assets/board-list-dark.png" data-alt="Execution Board List View in dark theme (?view=list) showing sortable 9-column table, status filter, Brief badge, and lease info." data-label="assets/board-list-dark.png">List View</button>
                   </div>
                 </div>
                 <button type="button" class="zoom-trigger" data-zoom aria-label="Zoom Execution Board screenshot">
@@ -2172,14 +2172,14 @@ External PR/MR comment or CI output...
             <div class="walkthrough-grid">
               <div class="walkthrough-copy">
                 <p class="walkthrough-summary">
-                  Every work item exposes a shareable permalink at <code>/tickets/:itemKey</code> with inline authoring, statechart inspection, grouped review evidence, and permanent media.
+                  Every work item exposes a shareable permalink at <code>/tickets/:itemKey</code>. The page and the inspector share five tabs (Overview, Reviews, Media, Activity, and State) with inline authoring, statechart inspection, grouped review evidence, token/model/effort history, and permanent media.
                 </p>
                 <ul class="feature-list">
                   <li>
                     <strong>Permalinks and inline editing.</strong> <code>Copy Link</code> and the <code>Permanent Link</code> box (<code>/tickets/CORE-3</code>) share direct URLs while <code>Edit Content</code> edits title, Markdown spec, and acceptance criteria inline.
                   </li>
                   <li>
-                    <strong>State Trajectory, Statechart Inspector, and Triage Controls.</strong> Displays the chronological <strong>State Trajectory</strong> flow diagram above history and gates alongside <code>StatechartInspector</code> driven by XState v6 and Status, Priority, Brief, Lane, and Labels controls.
+                    <strong>State tab, Trajectory, and Triage Controls.</strong> The <strong>State</strong> tab holds the chronological <strong>State Trajectory</strong> flow diagram and <code>StatechartInspector</code> (XState v6). Status, Priority, Brief, Lane, and Labels stay in triage controls. <strong>Activity</strong> lists per-run tokens, model, and effort.
                   </li>
                   <li>
                     <strong>Grouped review verdicts.</strong> Organizes SHA-bound <code>reviewVerdicts</code> with nested <code>path:line</code> findings and tracks whether blocking issues remain open.
@@ -2397,7 +2397,7 @@ External PR/MR comment or CI output...
         </section>
 
         <!-- SLIDE 11: WORKSPACE TAB 4 TELEMETRY DASHBOARD -->
-        <section class="slide" data-slide="11" data-tag="UI · Telemetry" data-title="Agent telemetry and budget dashboard" data-desc="Five KPI cards including Connected Workers, live Connected Worker Clients table, Actor Role Breakdown, and Per-Item Budget Utilization." aria-label="Slide 11 of 16">
+        <section class="slide" data-slide="11" data-tag="UI · Telemetry" data-title="Agent telemetry and budget dashboard" data-desc="Five KPI cards including Connected Workers, an online-by-default worker roster, Model and Effort Breakdown, and Per-Item Budget Utilization." aria-label="Slide 11 of 16">
           <header class="slide-head">
             <div class="slide-head-left">
               <div class="eyebrow-row">
@@ -2419,13 +2419,13 @@ External PR/MR comment or CI output...
                     <strong>Five KPI summary cards.</strong> Tracks Pass Rate (<code>50.0%</code>), Avg Fix Rounds (<code>0.00</code>), Quarantine Rate (<code>10.0%</code>), Total Spend and Turns (<code>$5.23</code> across <code>115</code> turns), and Connected Workers (<code>2</code>).
                   </li>
                   <li>
-                    <strong>Connected Worker Clients table.</strong> Lists live builder and reviewer daemons such as <code>reviewer-omega-sec</code> (<code>reviewer</code>, <code>security</code>, <code>agy</code>) and <code>builder-alpha-local</code> (<code>builder</code>, <code>agy</code>, <code>ui</code>).
+                    <strong>Online worker roster.</strong> <strong>Connected Worker Clients</strong> opens on <strong>Online</strong> (<strong>Offline</strong> and <strong>All</strong> are separate tabs). Connected-worker totals stay project-wide. Rows show runtime, model, and effort, such as <code>ci-reviewer</code> on <code>claude-sonnet-4-6</code> and <code>studio-builder</code> on <code>grok-4</code> / <code>high</code>.
                   </li>
                   <li>
                     <strong>Actor Role Breakdown.</strong> Separates Builder Agent (<code>2</code> active leases, <code>7</code> checkpoints, <code>$5.23</code>) from Reviewer Agent (<code>3</code> findings), Triage Agent, and Human (<code>1</code> approval).
                   </li>
                   <li>
-                    <strong>Per-Item Budget &amp; WorkerLogsPanel.</strong> Renders inline turn and USD meters inside <code>@container</code> cards plus a live <code>WorkerLogsPanel</code> streaming batched <code>worker_logs</code> from DO SQLite (500/client, 5,000/project retention) and <code>list_worker_logs</code>.
+                    <strong>Model &amp; Effort Breakdown and logs drawer.</strong> Groups runs by runtime, model, and effort, and renders per-item token and USD meters. <strong>Worker Activity &amp; Logs</strong> opens in a right-hand drawer (<code>WorkerLogsPanel</code>) and loads only while open. Logs stay in DO SQLite (500/client, 5,000/project) and <code>list_worker_logs</code>. The screenshot was captured in PROJZ-71, before the Online filter and drawer.
                   </li>
                 </ul>
                 <div class="spec-strip">
@@ -2653,7 +2653,7 @@ projectz-reviewer --project CORE --focus security --advisory</pre>
         </section>
 
         <!-- SLIDE 15: VERIFICATION, SECURITY & QUICKSTART -->
-        <section class="slide" data-slide="15" data-tag="Verification" data-title="Verification, security, and quickstart" data-desc="723 passing tests across workerd, Node, and Solid 2 jsdom, npm run check gate, Access cookie CSRF guard, PWA shell, and local setup commands." aria-label="Slide 15 of 16">
+        <section class="slide" data-slide="15" data-tag="Verification" data-title="Verification, security, and quickstart" data-desc="756 passing tests across workerd, Node, and Solid 2 jsdom, npm run check gate, Access cookie CSRF guard, PWA shell, and local setup commands." aria-label="Slide 15 of 16">
           <header class="slide-head">
             <div class="slide-head-left">
               <div class="eyebrow-row">
@@ -2670,7 +2670,7 @@ projectz-reviewer --project CORE --focus security --advisory</pre>
                 <h3>Verification receipts</h3>
                 <ul class="receipt-list">
                   <li>
-                    <strong>723/723 passing tests.</strong> Runs <code>270/270</code> workerd Vitest tests (24 suites), <code>252/252</code> Node worker-client tests (11 suites), and <code>201/201</code> Solid 2 jsdom component tests (11 suites, <code>vitest.web.config.ts</code>).
+                    <strong>756/756 passing tests.</strong> Runs <code>275/275</code> workerd Vitest tests (25 suites), <code>259/259</code> Node worker-client tests (11 suites), and <code>222/222</code> Solid 2 jsdom component tests (11 suites, <code>vitest.web.config.ts</code>).
                   </li>
                   <li>
                     <strong>Multi-agent soak test.</strong> Races concurrent builder, reviewer, and human actors across a multi-item DAG with zero split-brain leases and exact D1 and DO parity.
@@ -2679,7 +2679,7 @@ projectz-reviewer --project CORE --focus security --advisory</pre>
                     <strong>Full npm run check gate.</strong> Executes <code>lint</code> (<code>biome lint .</code>), <code>typecheck</code> (TS <code>7.1.2</code>), <code>test</code>, <code>test:worker</code>, <code>test:web</code>, <code>build:worker</code>, and <code>dry-run</code>.
                   </li>
                   <li>
-                    <strong>PWA &amp; mobile UX (v0.1.0–v0.8.0).</strong> Installable manifest with shortcuts, <code>agent-pm-shell-v5</code> offline 503 fallback, hybrid Web Push + foreground toast notifications, collapsible sidebar, bottom-sheet dialogs, DAG Fit/100% zoom, and <code>RESUME_SYNC</code> reconnect.
+                    <strong>PWA &amp; mobile UX (v0.1.0–v0.9.0).</strong> Installable manifest with shortcuts, <code>agent-pm-shell-v5</code> offline 503 fallback, hybrid Web Push + foreground toast notifications, collapsible sidebar, bottom-sheet dialogs, compact Board and List under 640px, DAG Fit/100% zoom, and <code>RESUME_SYNC</code> reconnect.
                   </li>
                 </ul>
               </section>

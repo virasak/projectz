@@ -1,6 +1,6 @@
 # Execution board
 
-The Execution Board lets an operator create projects, seed the `CORE` demo workspace, switch between seven Kanban columns and a sortable List table, filter cards by status/lane/search, drag unleased cards across valid status transitions, create new work items, and inspect item context across page reloads.
+The Execution Board lets an operator create projects, seed the `CORE` demo workspace, switch between seven Kanban columns and a sortable List table, filter cards by status/lane/search, drag unleased cards across valid status transitions, create new work items, and inspect item context across page reloads. Below 640px, cards and List rows compact to key, priority, status, and a two-line title. Desktop cards and rows can show token, model, and effort.
 
 ## Sub-features
 
@@ -11,7 +11,7 @@ The Execution Board lets an operator create projects, seed the `CORE` demo works
 - `board-list-view` toggles between `Board` and `List` (`?view=list`) with a 9-column work-items table (first six columns sortable).
 - `board-dnd` drags unleased, non-terminal cards to valid target statuses derived from `getWorkItemCapabilities` and `getAllowedUpdateStatuses` (with terminal move confirmation).
 - `board-create` creates a new work item through the `Create Work Item` dialog and validates required fields.
-- `board-inspect` opens `WorkItemDialog` with specification, acceptance criteria, budget utilization, and checkpoint timeline.
+- `board-inspect` opens `WorkItemDialog` on `Overview` (specification, acceptance criteria, budget utilization, and Tokens Used). The checkpoint timeline is on the `Activity` tab.
 - `board-persist` confirms newly created items survive a full browser reload and appear in the REST board endpoint.
 
 ## How to get to it (user POV)
@@ -34,7 +34,7 @@ Preconditions:
 - **Seed from empty state.** Open `$BASE_URL` with `browser_subagent`. Confirm heading `No Projects Found` and button `Load Demo Data` appear, then click `Load Demo Data`. Heading `Execution Board` renders, the `Project` combobox selects `CORE — Agent PM Core`, the header shows `Live WS`, and the status banner reads `Seeded CORE demo project with 8 DAG work items, approval gate, R2 verification packet, and quarantined incident.`
 - **Verify seeded columns.** Inspect the seven column headings (`Backlog / Blocked`, `Specifying`, `Ready`, `Active / Waiting`, `In Review`, `Awaiting Approval`, `Quarantined / Done`) and summary pills (`Ready: 0`, `Active: 2`, `Blocked: 2`, `Done: 1`). Confirm `CORE-2` is in `Awaiting Approval` and `CORE-8` is in `Quarantined / Done`.
 - **Filter cards and statuses.** Fill the `searchbox` with placeholder `Filter by key, title, agent, lane, or label…` with `CORE-2`. Only the `CORE-2` card remains visible; clear the searchbox to restore all 8 cards. Open `Filter by status`, select `Open only (7)`, confirm `CORE-1` (`done`) is hidden while active/open items remain, then reset to `All statuses`.
-- **Switch to List view and sort.** Click `List` inside `Board display mode`, confirm the URL updates to `?project=CORE&tab=board&view=list` and a 9-column table renders (`Key`, `Title`, `Status`, `Priority`, `Lane`, `Type`, `Lease / Agent`, `Budget`, `Verdicts`). Click column header `Priority` or `Key` to toggle `aria-sort` between `ascending` and `descending`, then switch back to `Board`.
+- **Switch to List view and sort.** Click `List` inside `Board display mode`, confirm the URL updates to `?project=CORE&tab=board&view=list` and a 9-column table renders (`Key`, `Title`, `Status`, `Priority`, `Lane`, `Type`, `Verdicts`, `Lease / Agent`, `Budget`). Click column header `Priority` or `Key` to toggle `aria-sort` between `ascending` and `descending`, then switch back to `Board`.
 - **Create a work item.** Click button `New Work Item` to open dialog `Create Work Item`. Fill `Title *` with `Verify board persistence`, `Specification Markdown *` with `End-to-end verification item created through the Execution Board dialog.`, `Acceptance Criteria (one per line)` with `Persists across reload`, and `Labels (comma-separated)` with `qa, verify`. Click `Create Work Item`.
 - **Test transition-driven drag-and-drop (optional).** Drag the newly created unleased `CORE-9` card (`ready`) over the `Backlog / Blocked` column drop target (`Backlog`), confirm invalid columns dim and `CORE-9` moves to `Backlog` (`Moved CORE-9 to Backlog`), or drag to `Quarantined / Done` -> `Done` and confirm the terminal confirmation dialog (`Mark as Done`) if testing terminal moves. Restore `CORE-9` to `Ready` via drag-and-drop if continuing board persistence checks.
 - **Test UI project creation (optional).** Click `New Project` in the header to open `Create Project`, fill `Project Key *` (e.g. `QAAPP`), `Project Name *`, and `Description (optional)`, and submit to confirm the new project becomes selected in the `Project` combobox.
