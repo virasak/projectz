@@ -21,6 +21,7 @@ import {
   type WorkItemRecord,
 } from "../api";
 import { QuarantineBudgetFields } from "../components/QuarantineBudgetFields";
+import { formatCiStatusPill } from "../components/ticket/helpers";
 import {
   BANNER_TONE_CLASSES,
   BudgetMeter,
@@ -433,12 +434,7 @@ export function InboxView(props: InboxViewProps) {
 
                 <Show when={primaryPr()}>
                   {(pr) => {
-                    const ciStatusKey = () =>
-                      pr().ciStatus === "success"
-                        ? "done"
-                        : pr().ciStatus === "failure"
-                          ? "quarantined"
-                          : "in_progress";
+                    const ciPill = () => formatCiStatusPill(pr().ciStatus);
                     const prLabel = () =>
                       formatPrLabel(
                         pr().prNumber,
@@ -478,10 +474,10 @@ export function InboxView(props: InboxViewProps) {
                           {pr().headSha.slice(0, 8)}
                         </span>
                         <span
-                          class={cx(PILL_BASE, STATUS_PILL_CLASSES[ciStatusKey()])}
-                          data-status={ciStatusKey()}
+                          class={cx(PILL_BASE, STATUS_PILL_CLASSES[ciPill().statusKey])}
+                          data-status={ciPill().statusKey}
                         >
-                          CI: {pr().ciStatus}
+                          {ciPill().label}
                         </span>
                       </div>
                     );

@@ -56,6 +56,7 @@ import { toast } from "./ui/Toast";
 import {
   buildDetailTabItems,
   type DetailTabId,
+  formatCiStatusPill,
   getDetailTabBadgeCounts,
   groupReviewFindings,
 } from "./ticket/helpers";
@@ -872,12 +873,7 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                                   props.repositories?.find((r) => r.id === pr.repoId)?.provider ??
                                   null;
                                 const prLabel = formatPrLabel(pr.prNumber, prProvider, pr.prUrl);
-                                const ciStatusKey =
-                                  pr.ciStatus === "success"
-                                    ? "done"
-                                    : pr.ciStatus === "failure"
-                                      ? "quarantined"
-                                      : "in_progress";
+                                const ciPill = formatCiStatusPill(pr.ciStatus);
                                 return (
                                   <li class="flex flex-col gap-1.5 rounded-lg border border-border-subtle bg-canvas p-3 text-sm">
                                     <div class="flex flex-wrap items-center gap-1.5">
@@ -900,10 +896,10 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                                       </Show>
                                       <span class={PILL_NEUTRAL}>{pr.prState}</span>
                                       <span
-                                        class={cx(PILL_BASE, STATUS_PILL_CLASSES[ciStatusKey])}
-                                        data-status={ciStatusKey}
+                                        class={cx(PILL_BASE, STATUS_PILL_CLASSES[ciPill.statusKey])}
+                                        data-status={ciPill.statusKey}
                                       >
-                                        CI: {pr.ciStatus}
+                                        {ciPill.label}
                                       </span>
                                       <span
                                         class={cx(PILL_NEUTRAL, "max-w-full break-all font-mono")}
