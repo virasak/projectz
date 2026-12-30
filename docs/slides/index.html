@@ -2416,22 +2416,22 @@ External PR/MR comment or CI output...
                 </p>
                 <ul class="feature-list">
                   <li>
-                    <strong>Five KPI summary cards.</strong> Tracks Pass Rate (<code>50.0%</code>), Avg Fix Rounds (<code>0.00</code>), Quarantine Rate (<code>10.0%</code>), Total Spend and Turns (<code>$5.23</code> across <code>115</code> turns), and Connected Workers (<code>2</code>).
+                    <strong>Five KPI summary cards.</strong> Tracks Pass Rate (<code>50.0%</code>), Avg Fix Rounds (<code>0.00</code>), Quarantine Rate (<code>10.0%</code>), Total Spend and Turns (<code>$6.62</code> across <code>160</code> turns), and Connected Workers (<code>2</code>).
                   </li>
                   <li>
-                    <strong>Online worker roster.</strong> <strong>Connected Worker Clients</strong> opens on <strong>Online</strong> (<strong>Offline</strong> and <strong>All</strong> are separate tabs). Connected-worker totals stay project-wide. Rows show runtime, model, and effort, such as <code>ci-reviewer</code> on <code>claude-sonnet-4-6</code> and <code>studio-builder</code> on <code>grok-4</code> / <code>high</code>.
+                    <strong>Online worker roster.</strong> <strong>Connected Worker Clients</strong> opens on <strong>Online</strong> (<strong>Offline</strong> and <strong>All</strong> are separate tabs). Connected-worker totals stay project-wide. Rows show <code>ci-reviewer</code> (<code>reviewer</code>, runtime <code>custom</code>, model <code>claude-sonnet-4-6</code>) and <code>studio-builder</code> (<code>builder</code>, runtime <code>custom</code>, model <code>grok-4</code>).
                   </li>
                   <li>
-                    <strong>Actor Role Breakdown.</strong> Separates Builder Agent (<code>2</code> active leases, <code>7</code> checkpoints, <code>$5.23</code>) from Reviewer Agent (<code>3</code> findings), Triage Agent, and Human (<code>1</code> approval).
+                    <strong>Actor Role Breakdown.</strong> Separates Builder Agent (<code>2</code> active leases, <code>7</code> checkpoints, <code>163</code> turns, <code>$6.71</code>) from Reviewer Agent (<code>5</code> turns, <code>3</code> findings), Triage Agent, and Human (<code>1</code> approval).
                   </li>
                   <li>
-                    <strong>Model &amp; Effort Breakdown and logs drawer.</strong> Groups runs by runtime, model, and effort, and renders per-item token and USD meters. <strong>Worker Activity &amp; Logs</strong> opens in a right-hand drawer (<code>WorkerLogsPanel</code>) and loads only while open. Logs stay in DO SQLite (500/client, 5,000/project) and <code>list_worker_logs</code>. The screenshot was captured in PROJZ-71, before the Online filter and drawer.
+                    <strong>Model &amp; Effort Breakdown and logs drawer.</strong> Groups runs by runtime, model, and effort, and renders per-item token and USD meters. <strong>Worker Activity &amp; Logs</strong> is open in the right-hand drawer (<code>WorkerLogsPanel</code>) from <strong>All Logs</strong>, with Worker, Category, Level, Search, and Follow. Logs stay in DO SQLite (500/client, 5,000/project) and <code>list_worker_logs</code>, and load only while the drawer is open.
                   </li>
                 </ul>
                 <div class="spec-strip">
                   <span class="spec-pill" data-tone="ready">Connected Workers: 2</span>
-                  <span class="spec-pill">$5.23 Total Spend</span>
-                  <span class="spec-pill">115 Turns</span>
+                  <span class="spec-pill">$6.62 Total Spend</span>
+                  <span class="spec-pill">160 Turns</span>
                   <span class="spec-pill">Actor Role Breakdown</span>
                 </div>
               </div>
@@ -2444,7 +2444,7 @@ External PR/MR comment or CI output...
                   <span class="shot-caption">assets/telemetry-dashboard.png</span>
                 </div>
                 <button type="button" class="zoom-trigger" data-zoom aria-label="Zoom Agent Telemetry and Budget Dashboard screenshot">
-                  <img src="./assets/telemetry-dashboard.png" alt="Telemetry dashboard showing 5 KPI cards (Pass Rate 50.0%, Avg Fix Rounds 0.00, Quarantine Rate 10.0%, Total Spend $5.23, Connected Workers 2), Connected Worker Clients table with reviewer-omega-sec and builder-alpha-local, and Actor Role Breakdown." />
+                  <img src="./assets/telemetry-dashboard.png" alt="Telemetry dashboard with Online selected, ci-reviewer on custom and claude-sonnet-4-6, studio-builder on custom and grok-4, Pass Rate 50.0%, Avg Fix Rounds 0.00, and the Worker Activity and Logs drawer open." />
                   <span class="zoom-badge" aria-hidden="true">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/><path d="M11 8v6"/><path d="M8 11h6"/></svg>
                     Zoom
