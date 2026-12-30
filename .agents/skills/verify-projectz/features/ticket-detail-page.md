@@ -1,6 +1,6 @@
 # Full-detail ticket page
 
-The Full-Detail Ticket Page renders a dedicated permanent route at `/tickets/:idOrKey` with the same five tabs as `WorkItemDialog`: `Overview`, `Reviews`, `Media`, `Activity`, and `State`. It includes inline editing for title, specification, and acceptance criteria, one-click permalink copying, token/model/effort usage on Overview and Activity, chronological State Trajectory and the XState statechart on `State`, grouped review verdicts, and R2 media previews.
+The Full-Detail Ticket Page renders a dedicated permanent route at `/tickets/:idOrKey` with the same five tabs as `WorkItemDialog`: `Overview`, `Reviews`, `Media`, `Activity`, and `State`. It includes inline editing for title, specification, and acceptance criteria, one-click permalink copying, runtime blocker/external-wait controls (`Declare blocker` / `Resume to Ready`), token/model/effort usage in the persistent right-hand sidebar and `Activity`, chronological State Trajectory and the XState statechart on `State`, grouped review verdicts, and R2 media previews.
 
 ## Sub-features
 
@@ -8,13 +8,13 @@ The Full-Detail Ticket Page renders a dedicated permanent route at `/tickets/:id
 - `ticket-permalink` copies the canonical `/tickets/<ITEM_KEY>` URL and shows a confirmation toast.
 - `ticket-edit` updates title, specification Markdown, and acceptance criteria inline via `Edit Content` and persists changes to `PATCH /api/v1/work-items/:id`.
 - `ticket-sidebar` updates `Status`, `Priority`, `Lane`, and `Labels` from the ticket details sidebar.
-- `ticket-inspector-sections` renders five tabs. `Overview` includes `Verification Packet & Artifacts` and `Tokens Used`. `Reviews` includes `Review Verdicts & Findings`. `Media` includes R2 `Screenshots & Media (<count>)`. `Activity` includes `Checkpoint Timeline` and per-run usage. `State` includes `State Trajectory` and `Statechart Inspector`.
+- `ticket-inspector-sections` renders five tabs plus a persistent right-hand `TicketSidebar` (`Budget Utilization` and `Tokens Used` live in the sidebar on `/tickets/:idOrKey`, and inside `Overview` on `WorkItemDialog`). `Overview` includes `Specification`, `Acceptance Criteria`, and runtime blocker/external-wait sections when applicable. `Reviews` includes `Verification Packet & Artifacts` and `Review Verdicts & Findings`. `Media` includes R2 `Screenshots & Media (<count>)`. `Activity` includes `Checkpoint Timeline` and per-run usage. `State` includes `State Trajectory` and `Statechart Inspector`.
 
 ## How to get to it (user POV)
 
 - Open `$BASE_URL/tickets/CORE-3` directly in the browser.
 - Click any work-card button on `Board` to open `WorkItemDialog`, then click `Open full page`.
-- Click `Back to Execution Board` (or browser Back) to return to the active workspace tab.
+- Click `Back to <TAB_TITLE>` (for example `Back to Execution Board` when coming from `Board`) or browser Back to return to the active workspace tab.
 
 ## Driving it with browser_subagent and curl
 

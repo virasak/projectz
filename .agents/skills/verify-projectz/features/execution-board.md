@@ -1,6 +1,6 @@
 # Execution board
 
-The Execution Board lets an operator create projects, seed the `CORE` demo workspace, switch between seven Kanban columns and a sortable List table, filter cards by status/lane/search, drag unleased cards across valid status transitions, create new work items, and inspect item context across page reloads. Below 640px, cards and List rows compact to key, priority, status, and a two-line title. Desktop cards and rows can show token, model, and effort.
+The Execution Board lets an operator create projects, seed the `CORE` demo workspace, switch between seven Kanban columns and a sortable List table, filter cards by status/lane/search, drag unleased cards across valid status transitions, create new work items, and inspect item context across page reloads. Below 640px, cards and List rows compact to key, priority, status, and a two-line title. Desktop cards and rows show token counts (`<in> in · <out> out · <cached> cached`); model and effort are shown on `WorkItemDialog` / ticket sidebar and `Telemetry`.
 
 ## Sub-features
 
@@ -21,7 +21,7 @@ The Execution Board lets an operator create projects, seed the `CORE` demo works
 - Click `New Project` in the top header to create a new project (`projects:write` required).
 - Toggle `Board` / `List` inside `Board display mode`.
 - Click `Load Demo Data` in the empty state or sidebar footer when `DEV_BYPASS_AUTH=true`.
-- Click `New Work Item` on the Execution Board header.
+- Click `New Work Item` on the Execution Board header to open the creation menu (`Bug`, `Feature`, `Improvement` quick `backlog` brief dialogs, or `Full form…` for `Create Work Item`).
 - Click any work-card title button (in `Board`) or item key/title button (in `List`).
 
 ## Driving it with browser_subagent and curl
@@ -35,9 +35,9 @@ Preconditions:
 - **Verify seeded columns.** Inspect the seven column headings (`Backlog / Blocked`, `Specifying`, `Ready`, `Active / Waiting`, `In Review`, `Awaiting Approval`, `Quarantined / Done`) and summary pills (`Ready: 0`, `Active: 2`, `Blocked: 2`, `Done: 1`). Confirm `CORE-2` is in `Awaiting Approval` and `CORE-8` is in `Quarantined / Done`.
 - **Filter cards and statuses.** Fill the `searchbox` with placeholder `Filter by key, title, agent, lane, or label…` with `CORE-2`. Only the `CORE-2` card remains visible; clear the searchbox to restore all 8 cards. Open `Filter by status`, select `Open only (7)`, confirm `CORE-1` (`done`) is hidden while active/open items remain, then reset to `All statuses`.
 - **Switch to List view and sort.** Click `List` inside `Board display mode`, confirm the URL updates to `?project=CORE&tab=board&view=list` and a 9-column table renders (`Key`, `Title`, `Status`, `Priority`, `Lane`, `Type`, `Verdicts`, `Lease / Agent`, `Budget`). Click column header `Priority` or `Key` to toggle `aria-sort` between `ascending` and `descending`, then switch back to `Board`.
-- **Create a work item.** Click button `New Work Item` to open dialog `Create Work Item`. Fill `Title *` with `Verify board persistence`, `Specification Markdown *` with `End-to-end verification item created through the Execution Board dialog.`, `Acceptance Criteria (one per line)` with `Persists across reload`, and `Labels (comma-separated)` with `qa, verify`. Click `Create Work Item`.
+- **Create a work item.** Click `New Work Item` -> `Full form…` to open dialog `Create Work Item` (the `Bug`, `Feature`, and `Improvement` menu presets open quick `backlog` brief dialogs instead). Fill `Title *` with `Verify board persistence`, `Specification Markdown *` with `End-to-end verification item created through the Execution Board dialog.`, `Acceptance Criteria (one per line)` with `Persists across reload`, and `Labels (comma-separated)` with `qa, verify`. Click `Create Work Item`.
 - **Test transition-driven drag-and-drop (optional).** Drag the newly created unleased `CORE-9` card (`ready`) over the `Backlog / Blocked` column drop target (`Backlog`), confirm invalid columns dim and `CORE-9` moves to `Backlog` (`Moved CORE-9 to Backlog`), or drag to `Quarantined / Done` -> `Done` and confirm the terminal confirmation dialog (`Mark as Done`) if testing terminal moves. Restore `CORE-9` to `Ready` via drag-and-drop if continuing board persistence checks.
-- **Test UI project creation (optional).** Click `New Project` in the header to open `Create Project`, fill `Project Key *` (e.g. `QAAPP`), `Project Name *`, and `Description (optional)`, and submit to confirm the new project becomes selected in the `Project` combobox.
+- **Test UI project creation (optional).** Click `New Project` in the header to open `Create Project`, fill `Project Key *` (e.g. `QAAPP`), `Project Name *`, and `Description (optional)`, and submit to confirm the new project becomes selected in the `Project` combobox and opens the `Get Started` tab.
 - **Confirm immediate update and reload persistence.** Confirm a status banner reports `Created CORE-9: Verify board persistence` and `CORE-9` appears under `Ready` (`Ready: 1`). Reload the browser page, confirm `CORE-9` remains in `Ready`, then click the `Verify board persistence` card button to open `WorkItemDialog` and verify `Specification` and `Acceptance Criteria` render. Click `Close`.
 - **Cross-check REST state and capture proof.** Save the verified browser screenshot to `$EVIDENCE_DIR/execution-board.png` and query the board API with `curl`.
   ```bash

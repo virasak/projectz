@@ -22,9 +22,9 @@ The Dependency DAG view visualizes layered topological work-item relationships, 
 Preconditions:
 
 - Isolated instance is running, `doctor` passed, and `CORE` demo data is seeded (`verify-env.sh seed "$RUN_ID"`).
-- Create a fresh `ready` item (`CORE-9`) via `New Work Item` or `POST /api/v1/projects/$PROJECT_ID/work-items` if testing edge add/remove without mutating `CORE-1..CORE-8` dependencies.
+- Create a fresh `ready` item (`CORE-9`) via `New Work Item` -> `Full form…` (with non-empty `Specification Markdown` and `Acceptance Criteria`) or `POST /api/v1/projects/$PROJECT_ID/work-items` if testing edge add/remove without mutating `CORE-1..CORE-8` dependencies.
 
-- **Open Dependency DAG.** Click tab `Dependency DAG`. Heading `Dependency DAG` renders with subtitle `8 items · 5 edges · Critical path: CORE-1 -> CORE-2 -> CORE-6 -> CORE-7` (or `9 items` if `CORE-9` exists), SVG `Project dependency graph`, and `Topological dependency table`.
+- **Open Dependency DAG.** Click tab `Dependency DAG`. Heading `Dependency DAG` renders with subtitle `8 items · 5 edges · Critical path: CORE-1 -> CORE-2 -> CORE-6 -> CORE-7` (or `9 items` if `CORE-9` exists), `DAG zoom` segmented control (`Fit` / `100%`), SVG `Project dependency graph`, and `Topological dependency table`.
 - **Add a blocking edge.** Under `Manage Dependencies`, open select `Blocker (must finish first)` and choose `CORE-4`, open select `Blocked Item` and choose `CORE-9`, then click `Add Dependency`. A success banner reads `Added dependency CORE-4 -> CORE-9` and `CORE-9` transitions to `Blocked` (`L1`) in `Topological dependency table`.
 - **Verify cycle rejection.** Open `Blocker (must finish first)` and select `CORE-7`, open `Blocked Item` and select `CORE-1`, then click `Add Dependency`. A `role="alert"` error banner appears inside `Manage Dependencies` rejecting the cycle, and `dag.edges` does not gain `CORE-7 -> CORE-1`.
 - **Remove the added edge.** In `Topological dependency table`, locate row `CORE-9` and click button `Remove blocker CORE-4 from CORE-9`. A success banner reads `Removed dependency CORE-4 -> CORE-9`, and `CORE-9` returns to `L0` with `None` under `Blockers` and status `Ready`.
