@@ -131,6 +131,8 @@ export type BoardEvent =
       fromStatus: WorkItemStatus;
       toStatus: WorkItemStatus;
       reason?: string;
+      /** Set when a companion event (`work_item_updated`, `items_unlocked`) owns the notification. */
+      suppressNotification?: boolean;
       timestamp: string;
     }
   | {

@@ -608,6 +608,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         fromStatus: "blocked",
         toStatus: "ready",
         reason: "dependency_unlocked",
+        suppressNotification: true,
         timestamp: nowIso,
       });
     }
@@ -1662,6 +1663,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           fromStatus: txResult.fromStatus,
           toStatus: txResult.nextStatus,
           reason: "work_item_updated",
+          suppressNotification: true,
           timestamp: nowIso,
         },
         { lane: txResult.nextLane, itemKey: txResult.itemKey }
@@ -2075,6 +2077,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         fromStatus: txResult.fromStatus,
         toStatus: txResult.status,
         reason: "dependency_removed",
+        suppressNotification: true,
         timestamp: nowIso,
       });
       await this.emitProjectEvent({

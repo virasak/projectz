@@ -519,6 +519,12 @@ describe("web/src/lib/notifications", () => {
     });
     expect(transitioned?.descriptor.category).toBe("state_change");
     expect(transitioned?.descriptor.title).toContain("CORE-12");
+    expect(
+      classifyIncomingBoardEvent(
+        BoardEventSchema.parse({ ...transitionedRaw, suppressNotification: true }),
+        { projectKey: "CORE", itemKeyById }
+      )
+    ).toBeNull();
 
     const blockVerdictRaw = BoardEventSchema.parse({
       kind: "review_verdict_recorded",
