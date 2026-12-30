@@ -2,11 +2,30 @@
 
 All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-builder`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and portable skills).
 
-## Unreleased
+## v0.10.0 (2026-12-30)
+
+Minor release adding MCP `resume_from_external`, leased builder `declare_blocker`, the Coordination workspace tab, Settings VCS sync and webhook delivery health, control-plane/CLI version skew warnings, startup runtime/model/effort validation, CI Checking status for active same-SHA checks, PM setup/MCP smoke guidance on Get Started, and refreshed Telemetry screenshots (832/832 tests across 51 suites, 12 D1 migrations, 21 D1 tables, 10 DO SQLite tables, 83 REST routes, 26 MCP tools).
+
+### Added
+
+- **MCP `resume_from_external` tool (`#138`, PROJZ-80).** Registers `resume_from_external` (26 MCP tools total) with `tasks:write` scope, delegating to `ProjectCoordinatorDO.resumeFromExternal` with no fencing token to match `POST /api/v1/work-items/:id/resume-external`.
+- **Coordination workspace tab (`#137`, PROJZ-81).** Adds the **Coordination** tab (`web/src/views/CoordinationView.tsx`, 7 workspace tabs / 10 UI views) displaying the boot report, role inbox, and lane event tail without marking mail seen or advancing a role cursor. Ack still requires `tasks:write`; gate decisions stay in Approval Inbox. Scopes role/lane draft preferences and event-tail resets per project and lane.
+- **Leased builder runtime blocker declaration (`#136`, PROJZ-79).** Adds `declare_blocker` MCP tool and the **Declare blocker** control in `TicketDetailView` and `WorkItemDialog` so a lease holder can stop with a required reason when a decision, credential, or asset is missing. Releases the lease without incrementing `attempts_used` and stamps `cause: "declare_blocker"` so only declared transitions display the reason.
+- **VCS reconcile and webhook delivery health in Settings (`#135`, PROJZ-78).** Adds `GET /api/v1/projects/:projectId/vcs/webhook-deliveries` (83 REST routes total) and `VcsSyncHealthSection` in Project Settings to dry-run or confirm a live reconcile of open PR/MR links (`minAgeSeconds: 0`, `limit: 50`) and inspect accepted webhook dedupe deliveries.
+- **Control plane / CLI version skew warnings (`#133`, PROJZ-76).** Publishes the normalized package version on unauthenticated `/api/v1/health` and `/api/v1/config`. Telemetry, pending device enrollment, daemon startup, and `projectz-onboard check` emit non-blocking warnings when a client release is older than the control plane.
+- **Daemon startup runtime, model, and effort validation (`#131`, PROJZ-74).** Fails daemon start before project resolution when the coding-agent executable is missing, an `agy` or `grok` model is absent from `models`, an `agy` effort is outside `none|low|medium|high|xhigh|max`, or a `grok` effort is outside `low|medium|high|xhigh`. Config inspection stays offline and only warns.
 
 ### Changed
 
-- **Telemetry manual and slide figures (PROJZ-82).** Recaptured `docs/manual/assets/telemetry-light.png`, `docs/manual/assets/telemetry-dark.png`, and `docs/slides/assets/telemetry-dashboard.png` so Figure 8.1 and slide 11 show the Online roster and the Worker Activity & Logs drawer.
+- **Telemetry manual and slide figures (`#139`, PROJZ-82).** Recaptured `docs/manual/assets/telemetry-light.png`, `docs/manual/assets/telemetry-dark.png`, and `docs/slides/assets/telemetry-dashboard.png` so Figure 8.1 and slide 11 show the Online roster and the Worker Activity & Logs drawer.
+- **PM setup and MCP smoke on Get Started (`#134`, PROJZ-77).** Surfaces `projectz-pm setup`, `configure-mcp`, and `smoke-mcp` guidance on Get Started while keeping the `0/5`–`5/5` badge tied strictly to workspace state.
+- **CI Checking state for running same-SHA checks (`#132`, PROJZ-75).** Non-completed check runs for a link's current head SHA set `ci_status` back to `pending` and refresh `last_synced_at` without changing work-item status, findings, fix rounds, or auto-merge. Ticket Detail, `WorkItemDialog`, and Inbox render `pending` as **CI: Checking**.
+
+### Upgrade notes
+
+- No new D1 migrations since `v0.9.0` (remains at 12 migrations, 21 D1 tables, and 10 DO SQLite tables).
+- Upgrade CLIs together with the control plane so daemons pick up startup validation, `declare_blocker`, and clean version-skew status. If you run `agy` or `grok`, ensure the executable is on `PATH` and any configured `model`/`effort` is valid before starting the daemon.
+- Telemetry PNGs under `docs/manual/assets/` and `docs/slides/assets/` were recaptured in PROJZ-82 (`#139`); no additional screenshots were recaptured during this release cut.
 
 ## v0.9.0 (2026-12-30)
 
