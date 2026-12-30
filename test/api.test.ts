@@ -1987,4 +1987,144 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
     );
     expect(badLimitRes.status).toBe(400);
   });
+
+  it("requires a reason and the lease-holder fencing token on POST /work-items/:id/block", async () => {
+    const project = await seedProject({ key: "RESTBLK", name: "REST Blocker" });
+    const writer = await seedActor({
+      id: "rest-block-writer",
+      displayName: "REST Block Writer",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "tasks:write"],
+    });
+    const reader = await seedActor({
+      id: "rest-block-reader",
+      displayName: "REST Block Reader",
+      role: "builder_agent",
+      scopes: ["tasks:read"],
+    });
+    const otherWriter = await seedActor({
+      id: "rest-block-other",
+      displayName: "REST Block Other",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "tasks:write"],
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Blocked by a missing asset",
+      specMarkdown: "Declare a runtime blocker from REST",
+      acceptanceCriteria: ["Reason and fencing token are enforced"],
+      createdBy: writer.actor.id,
+    });
+    const errorSchema = z.object({
+      error: z.object({
+        code: z.string(),
+        message: z.string(),
+      }),
+    });
+
+    async function postBlock(token: string, body: unknown) {
+      return SELF.fetch(`https://example.com/api/v1/work-items/${item.id}/block`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+      });
+    }
+
+    const notLeased = await postBlock(writer.token, {
+      fencingToken: 1,
+      reason: "Missing asset",
+    });
+    expect(notLeased.status).toBe(409);
+    expect((await parseJsonResponse(notLeased, errorSchema)).error.code).toBe(
+      "INVALID_TRANSITION"
+    );
+
+    const emptyReason = await postBlock(writer.token, { fencingToken: 1, reason: "   " });
+    expect(emptyReason.status).toBe(400);
+    expect((await parseJsonResponse(emptyReason, errorSchema)).error.code).toBe("BAD_REQUEST");
+
+    const missingReason = await postBlock(writer.token, { fencingToken: 1 });
+    expect(missingReason.status).toBe(400);
+    expect((await parseJsonResponse(missingReason, errorSchema)).error.code).toBe("BAD_REQUEST");
+
+    const nonPositiveToken = await postBlock(writer.token, {
+      fencingToken: 0,
+      reason: "Missing asset",
+    });
+    expect(nonPositiveToken.status).toBe(400);
+    expect((await parseJsonResponse(nonPositiveToken, errorSchema)).error.code).toBe(
+      "BAD_REQUEST"
+    );
+
+    const readerRes = await postBlock(reader.token, {
+      fencingToken: 1,
+      reason: "Missing asset",
+    });
+    expect(readerRes.status).toBe(403);
+    expect((await parseJsonResponse(readerRes, errorSchema)).error.code).toBe("FORBIDDEN");
+
+    const lease = await stub.claimTask({ workItemId: item.id, actorId: writer.actor.id });
+    await stub.saveCheckpoint({
+      workItemId: item.id,
+      actorId: writer.actor.id,
+      fencingToken: lease.fencingToken,
+      summary: "Started the asset check",
+      nextStep: "Declare the blocker",
+    });
+    const before = await stub.getLeaseSnapshot(item.id);
+    expect(before?.status).toBe("in_progress");
+    expect(before?.attemptsUsed).toBe(0);
+
+    const stale = await postBlock(writer.token, {
+      fencingToken: 999,
+      reason: "Missing asset",
+    });
+    expect(stale.status).toBe(409);
+    expect((await parseJsonResponse(stale, errorSchema)).error.code).toBe("STALE_FENCING_TOKEN");
+
+    const otherActor = await postBlock(otherWriter.token, {
+      fencingToken: lease.fencingToken,
+      reason: "Missing asset",
+    });
+    expect(otherActor.status).toBe(403);
+    const otherBody = await parseJsonResponse(otherActor, errorSchema);
+    expect(otherBody.error.code).toBe("FORBIDDEN");
+    expect(otherBody.error.message).toContain("Lease is held by a different actor");
+
+    const ok = await postBlock(writer.token, {
+      fencingToken: lease.fencingToken,
+      reason: "  Missing production asset  ",
+    });
+    expect(ok.status).toBe(200);
+    const declared = await parseJsonResponse(ok, z.object({ status: z.literal("blocked") }));
+    expect(declared.status).toBe("blocked");
+
+    const after = await stub.getLeaseSnapshot(item.id);
+    expect(after?.status).toBe("blocked");
+    expect(after?.attemptsUsed).toBe(0);
+    expect(after?.activeLeaseActorId).toBeNull();
+    expect(after?.leaseExpiresAt).toBeNull();
+    expect(after?.activeFencingToken).toBe(lease.fencingToken);
+
+    const events = await env.DB.prepare(
+      "SELECT event_type, payload_json FROM project_events WHERE work_item_id = ? ORDER BY seq DESC"
+    )
+      .bind(item.id)
+      .all<{ event_type: string; payload_json: string }>();
+    const transition = events.results.find((row) => row.event_type === "work_item_transitioned");
+    const payload = JSON.parse(transition?.payload_json ?? "{}") as {
+      toStatus?: string;
+      reason?: string;
+      cause?: string;
+    };
+    expect(payload.toStatus).toBe("blocked");
+    expect(payload.reason).toBe("Missing production asset");
+    expect(payload.cause).toBe("declare_blocker");
+  });
 });

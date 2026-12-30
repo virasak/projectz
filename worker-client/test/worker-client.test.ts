@@ -527,6 +527,7 @@ describe("worker-client prompt and command builders", () => {
     expect(preClaimed).toContain("Do NOT call claim_task again");
     expect(preClaimed).toContain("get_task_context");
     expect(preClaimed).toContain("save_checkpoint");
+    expect(preClaimed).toContain("declare_blocker");
     expect(preClaimed).toContain("submit_for_review");
 
     const agentClaimed = buildWorkerAgentPrompt({
@@ -544,6 +545,7 @@ describe("worker-client prompt and command builders", () => {
     expect(agentClaimed).toContain('Claim mode is "agent"');
     expect(agentClaimed).toContain("Call get_task_context");
     expect(agentClaimed).toContain("Call claim_task");
+    expect(agentClaimed).toContain("declare_blocker");
     expect(agentClaimed).not.toContain("Do NOT call claim_task again");
   });
 

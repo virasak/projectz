@@ -1,10 +1,10 @@
-<section id="ch-lifecycle" class="manual-chapter" data-toc-section data-keywords="end-to-end lifecycle skills projectz-onboard projectz-pm projectz-builder projectz-review-gate projectz-upload-screenshot 24 mcp tools list_connected_workers list_worker_logs list_review_tasks troubleshooting error recovery cf_authorization">
+<section id="ch-lifecycle" class="manual-chapter" data-toc-section data-keywords="end-to-end lifecycle skills projectz-onboard projectz-pm projectz-builder projectz-review-gate projectz-upload-screenshot 25 mcp tools declare_blocker list_connected_workers list_worker_logs list_review_tasks troubleshooting error recovery cf_authorization">
   <header class="chapter-header">
     <span class="chapter-badge">Chapter 12</span>
     <h2>End-to-End Agent Lifecycle &amp; Quick Troubleshooting Matrix</h2>
   </header>
   <p>
-    Autonomous runs coordinate across five portable skills, per-role MCP server entries (<code>projectz-triage</code>, <code>projectz-builder</code>, <code>projectz-reviewer</code>), builder and reviewer CLI daemons, and 24 MCP tools while preserving actor separation, lease fencing, and human trust-boundary review.
+    Autonomous runs coordinate across five portable skills, per-role MCP server entries (<code>projectz-triage</code>, <code>projectz-builder</code>, <code>projectz-reviewer</code>), builder and reviewer CLI daemons, and 25 MCP tools while preserving actor separation, lease fencing, and human trust-boundary review.
   </p>
 
   <div id="sec-e2e-workflow" data-toc-section data-keywords="workflow pm builder screenshot upload projectz-reviewer daemon human gate multi-vcs merge">
@@ -93,8 +93,8 @@
     </div>
   </div>
 
-  <div id="sec-skills-mcp" data-toc-section data-keywords="skills mcp tools claim_review renew_review release_review list_ready_tasks search_work_items get_task_context get_boot_report poll_lane_events list_connected_workers list_worker_logs list_review_tasks create_work_item update_work_item create_subtask claim_task renew_lease save_checkpoint pause_for_external submit_for_review record_review_finding submit_review_verdict request_human_approval send_role_message ack_role_message projectz-onboard">
-    <h3>5 Portable Skills &amp; 24 MCP Tools</h3>
+  <div id="sec-skills-mcp" data-toc-section data-keywords="skills mcp tools claim_review renew_review release_review list_ready_tasks search_work_items get_task_context get_boot_report poll_lane_events list_connected_workers list_worker_logs list_review_tasks create_work_item update_work_item create_subtask claim_task renew_lease save_checkpoint pause_for_external declare_blocker submit_for_review record_review_finding submit_review_verdict request_human_approval send_role_message ack_role_message projectz-onboard">
+    <h3>5 Portable Skills &amp; 25 MCP Tools</h3>
 
     <div class="table-wrap">
       <table>
@@ -138,7 +138,7 @@
 
     <div class="table-wrap">
       <table>
-        <caption>Table 12.2 · All 24 MCP Tools Grouped by Lifecycle Phase (<code>/mcp</code>)</caption>
+        <caption>Table 12.2 · All 25 MCP Tools Grouped by Lifecycle Phase (<code>/mcp</code>)</caption>
         <thead>
           <tr>
             <th scope="col">Phase</th>
@@ -222,7 +222,7 @@
           </tr>
 
           <tr>
-            <th scope="row" rowspan="5">Execution &amp; Leasing</th>
+            <th scope="row" rowspan="6">Execution &amp; Leasing</th>
             <td><code>claim_task</code></td>
             <td><code>tasks:claim</code></td>
             <td>Atomically leases a claimable item and issues a monotonic <code>fencingToken</code>.</td>
@@ -241,6 +241,11 @@
             <td><code>pause_for_external</code></td>
             <td><code>tasks:write</code></td>
             <td>Moves a leased item to <code>awaiting_external</code> without incrementing <code>attemptsUsed</code>.</td>
+          </tr>
+          <tr>
+            <td><code>declare_blocker</code></td>
+            <td><code>tasks:write</code></td>
+            <td>Declares a runtime blocker on the caller's <code>leased</code> or <code>in_progress</code> item when a human decision, credential, or asset is missing and there is no check command. Requires a reason. Releases the lease and leaves <code>attemptsUsed</code> unchanged. A human resumes to <code>ready</code>, <code>backlog</code>, or <code>canceled</code>. Not a DAG edge, a review defect, or <code>update_work_item</code>.</td>
           </tr>
           <tr>
             <td><code>submit_for_review</code></td>

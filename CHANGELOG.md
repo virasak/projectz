@@ -2,6 +2,12 @@
 
 All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-builder`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and portable skills).
 
+## Unreleased
+
+### Changed
+
+- **Telemetry manual and slide figures (PROJZ-82).** Recaptured `docs/manual/assets/telemetry-light.png`, `docs/manual/assets/telemetry-dark.png`, and `docs/slides/assets/telemetry-dashboard.png` so Figure 8.1 and slide 11 show the Online roster and the Worker Activity & Logs drawer.
+
 ## v0.9.0 (2026-12-30)
 
 Minor release recording used tokens, model, and effective effort end-to-end, compacting Board and List on mobile, unifying detail views on five tabs, publishing the multi-page manual, and defaulting the Telemetry roster to online workers (756/756 tests across 47 suites, 12 D1 migrations, 21 D1 tables, 10 DO SQLite tables, 82 REST routes, 24 MCP tools).
