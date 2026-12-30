@@ -14,7 +14,7 @@ Onboard any target git repository onto a live or local `projectz` control plane 
 
 ### Install CLI and skills (if not already installed)
 
-Install `projectz-builder`, `projectz-reviewer`, `projectz-onboard`, and all five portable `projectz-*` skills from GitHub Releases without cloning `projectz`:
+Install `projectz-builder`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and all five portable `projectz-*` skills from GitHub Releases without cloning `projectz`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash
@@ -76,6 +76,8 @@ Wait for the user to confirm the proposed project metadata, lanes, and `trustBou
    - `defaultBranch`: detected default branch (e.g. `main`)
    - `installationId`: `0` as a placeholder if a GitHub App is not installed yet
    - `autoMergeEnabled`: `false` until webhook reconciliation and branch protection are verified
+
+   **Already linked is not done:** If `GET ${PM_BASE_URL}/api/v1/projects/${PROJECT_ID}/repositories` already contains the target repository, skip the link `POST` and continue. The session is unfinished until Phase 5 `projectz-onboard smoke-mcp` exits 0. If the token file lacks three distinct role tokens, run Phase 3 first. If skills are missing, run `link-skills`. If harness entries are missing or smoke fails, run `projectz-onboard configure-mcp --harness all` and smoke again. A linked repository, tokens on disk, or a green Get Started daemon badge is not a substitute for that exit code. Do not print tokens or commit harness config.
 
 4. **Configure VCS credentials and webhooks:**
    - In the Web UI **Settings** tab or via `PUT ${PM_BASE_URL}/api/v1/projects/${PROJECT_ID}/vcs` (requires `SETTINGS_ENCRYPTION_KEY` in Worker secrets), configure the provider credentials (`github` App or PAT, `gitlab` token + optional self-hosted `apiBaseUrl`, or `gitea`/`forgejo` `apiBaseUrl` + token) and webhook secret.
@@ -251,3 +253,5 @@ Create or update both files in the target repository based on the confirmed Phas
    Omit `--harness` to verify the tokens in `~/.config/projectz/<slug>-tokens.json` directly, or pass `--harness antigravity|claude|codex|grok` for a single harness. For local `DEV_BYPASS_AUTH=true` instances without token files, pass `--url "$PM_BASE_URL" --project-id "$PROJECT_ID" --dev-bypass`.
 
    Once `/mcp` is connected in the harness session, verify `list_ready_tasks` (via `projectz-builder` or `projectz-triage`), `get_boot_report` (via `projectz-triage` for PM sessions), and `list_review_tasks` (via `projectz-reviewer` for review sessions) respond cleanly before handing off to `projectz-pm`, `projectz-builder`, or `projectz-review-gate`.
+
+   The session is complete only when `projectz-onboard smoke-mcp --harness all` (or the single harness the user confirmed) exits 0, including when the repository was already linked at the start. After that, PM daemon pairing is optional and separate: `projectz-pm setup --url "$PM_BASE_URL" --project "$PROJECT_KEY"` (approve at `/device`) or `projectz-pm` inside the onboarded repo. Smoke proves `projectz-triage`. `projectz-pm setup` pairs the websocket PM daemon.

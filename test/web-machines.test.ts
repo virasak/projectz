@@ -3741,6 +3741,11 @@ describe("onboardingProgress", () => {
       },
     });
     expect(four.completedCount).toBe(4);
+    expect(four.steps.find((step) => step.id === "agent-connected")?.completed).toBe(true);
+    expect(four.workerStats.connectedCount).toBeGreaterThan(0);
+    expect(four.workerStats.connectedPms).toBe(0);
+    expect(three.steps.find((step) => step.id === "agent-connected")?.completed).toBe(false);
+    expect(three.workerStats.connectedCount).toBe(0);
     expect(four.workerStats).toEqual({
       connectedCount: 3,
       connectedBuilders: 2,
@@ -3871,8 +3876,14 @@ describe("onboardingProgress", () => {
     expect(commands.workerSetup).toBe(
       "projectz-builder setup --url https://pm.example.com --project PROJZ"
     );
+    expect(commands.configureMcp).toBe("projectz-onboard configure-mcp --harness all");
+    expect(commands.smokeMcp).toBe("projectz-onboard smoke-mcp --harness all");
     expect(commands.reviewerSetup).toBe(
       "projectz-reviewer setup --url https://pm.example.com --project PROJZ"
+    );
+    expect(commands.pmSetup).toBe("projectz-pm setup --url https://pm.example.com --project PROJZ");
+    expect(buildOnboardingCommands("https://pm.example.com", "  ").pmSetup).toBe(
+      "projectz-pm setup --url https://pm.example.com --project <PROJECT_KEY>"
     );
 
     const mcpText = buildRemoteMcpConfigJson("https://pm.example.com/");

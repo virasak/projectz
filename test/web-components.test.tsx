@@ -6796,6 +6796,12 @@ describe("GetStartedView", () => {
     expect(host.textContent).toContain(
       "projectz-reviewer setup --url https://pm.example.com --project GSAPP"
     );
+    expect(host.textContent).toContain(
+      "projectz-pm setup --url https://pm.example.com --project GSAPP"
+    );
+    expect(host.textContent).toContain("projectz-onboard configure-mcp --harness all");
+    expect(host.textContent).toContain("projectz-onboard smoke-mcp --harness all");
+    expect(host.textContent).toContain("must exit 0 before projectz-triage is ready");
     expect(host.textContent).toContain("/projectz-onboard");
     expect(host.querySelectorAll('[data-scope-note="projects:write"]')).toHaveLength(2);
 
