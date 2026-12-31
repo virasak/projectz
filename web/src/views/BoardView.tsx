@@ -208,7 +208,23 @@ export function BoardView(props: BoardViewProps) {
 
   let pendingDrag: PendingPointerDrag | null = null;
   let suppressClick = false;
+  let suppressClickTimer: number | null = null;
   let cleanupListeners: (() => void) | null = null;
+
+  const clearSuppressClickTimer = () => {
+    if (suppressClickTimer !== null) {
+      window.clearTimeout(suppressClickTimer);
+      suppressClickTimer = null;
+    }
+  };
+
+  const scheduleSuppressClickReset = () => {
+    clearSuppressClickTimer();
+    suppressClickTimer = window.setTimeout(() => {
+      suppressClickTimer = null;
+      suppressClick = false;
+    }, 0);
+  };
   const columnRefs = new Map<string, HTMLElement>();
   const [activeColumnId, setActiveColumnId] = createSignal<string>(KANBAN_COLUMNS[0]?.id ?? "");
   const [boardContainerEl, setBoardContainerEl] = createSignal<HTMLDivElement | null>(null);
@@ -277,6 +293,7 @@ export function BoardView(props: BoardViewProps) {
   onCleanup(() => {
     cleanupListeners?.();
     cleanupListeners = null;
+    clearSuppressClickTimer();
   });
 
   const laneOptions = createMemo<SelectOption[]>(() => {
@@ -452,9 +469,7 @@ export function BoardView(props: BoardViewProps) {
         draft.drag = null;
         draft.dropTarget = null;
       });
-      window.setTimeout(() => {
-        suppressClick = false;
-      }, 0);
+      scheduleSuppressClickReset();
     };
 
     const handleWindowPointerMove = (moveEvent: PointerEvent) => {
@@ -472,6 +487,7 @@ export function BoardView(props: BoardViewProps) {
           return;
         }
         pending.active = true;
+        clearSuppressClickTimer();
         suppressClick = true;
         window.getSelection()?.removeAllRanges();
       }
@@ -537,9 +553,7 @@ export function BoardView(props: BoardViewProps) {
         draft.drag = null;
         draft.dropTarget = null;
       });
-      window.setTimeout(() => {
-        suppressClick = false;
-      }, 0);
+      scheduleSuppressClickReset();
 
       if (currentItem && hitTarget) {
         handleDropOnStatus(currentItem, hitTarget.status);
@@ -947,6 +961,7 @@ export function BoardView(props: BoardViewProps) {
                                   onClick={() => {
                                     if (suppressClick) {
                                       suppressClick = false;
+                                      clearSuppressClickTimer();
                                       return;
                                     }
                                     props.onSelectWorkItem(item().id);

@@ -4017,6 +4017,206 @@ describe("BoardView", () => {
     expect(dagTable).not.toBeNull();
     expect(dagTable?.getAttribute("data-mobile-compact-list")).toBeNull();
   });
+
+  describe("suppressClick timer cleanup", () => {
+    function mountSuppressBoard(onSelectWorkItem: (id: string) => void) {
+      const project = makeProject();
+      const item = makeWorkItem({
+        id: "wi-suppress",
+        itemKey: "CORE-110",
+        title: "Suppress click",
+        status: "ready",
+      });
+      const board: ProjectBoard = {
+        project,
+        countsByStatus: makeCountsByStatus({ ready: 1 }),
+        items: [item],
+        verdictsByWorkItemId: {},
+        usageByWorkItemId: {},
+      };
+      const host = document.createElement("div");
+      document.body.appendChild(host);
+      const dispose = render(
+        () => (
+          <BoardView
+            board={board}
+            viewMode="board"
+            onViewModeChange={vi.fn()}
+            canWriteTasks={true}
+            onSelectWorkItem={onSelectWorkItem}
+            onOpenNewItem={vi.fn()}
+            onMutated={vi.fn()}
+          />
+        ),
+        host
+      );
+      let disposed = false;
+      return {
+        host,
+        dispose: () => {
+          if (disposed) {
+            return;
+          }
+          disposed = true;
+          dispose();
+          host.remove();
+        },
+      };
+    }
+
+    function pointer(type: string, x: number, y: number): PointerEvent {
+      return new PointerEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: x,
+        clientY: y,
+        pointerId: 1,
+        button: 0,
+        pointerType: "mouse",
+      });
+    }
+
+    function card(host: ParentNode): HTMLElement {
+      const el = host.querySelector('[data-item-key="CORE-110"]');
+      if (!(el instanceof HTMLElement)) {
+        throw new Error("missing draggable card");
+      }
+      return el;
+    }
+
+    function titleButton(host: ParentNode): HTMLButtonElement {
+      const button = card(host).querySelector("button");
+      if (!(button instanceof HTMLButtonElement)) {
+        throw new Error("missing title button");
+      }
+      return button;
+    }
+
+    function activateDrag(host: ParentNode): void {
+      card(host).dispatchEvent(pointer("pointerdown", 0, 0));
+      window.dispatchEvent(pointer("pointermove", 40, 0));
+      flush();
+    }
+
+    function stubElementFromPoint(): () => void {
+      const original = document.elementFromPoint?.bind(document);
+      document.elementFromPoint = () => null;
+      return () => {
+        if (original) {
+          document.elementFromPoint = original;
+        }
+      };
+    }
+
+    function zeroDelayTimerId(setSpy: ReturnType<typeof vi.spyOn>): unknown {
+      for (let index = setSpy.mock.calls.length - 1; index >= 0; index -= 1) {
+        const delay = setSpy.mock.calls[index]?.[1];
+        const result = setSpy.mock.results[index];
+        if (delay === 0 && result?.type === "return") {
+          return result.value;
+        }
+      }
+      throw new Error("missing zero-delay suppressClick timer");
+    }
+
+    it("clears the cancelDrag timeout when BoardView unmounts before it fires", () => {
+      vi.useFakeTimers();
+      const restoreHitTest = stubElementFromPoint();
+      const clearSpy = vi.spyOn(window, "clearTimeout");
+      const setSpy = vi.spyOn(window, "setTimeout");
+      const mounted = mountSuppressBoard(vi.fn());
+      try {
+        activateDrag(mounted.host);
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        flush();
+        const timerId = zeroDelayTimerId(setSpy);
+        mounted.dispose();
+        expect(clearSpy).toHaveBeenCalledWith(timerId);
+        vi.advanceTimersByTime(0);
+      } finally {
+        mounted.dispose();
+        clearSpy.mockRestore();
+        setSpy.mockRestore();
+        restoreHitTest();
+        vi.useRealTimers();
+      }
+    });
+
+    it("clears the pointerup timeout when BoardView unmounts before it fires", () => {
+      vi.useFakeTimers();
+      const restoreHitTest = stubElementFromPoint();
+      const clearSpy = vi.spyOn(window, "clearTimeout");
+      const setSpy = vi.spyOn(window, "setTimeout");
+      const mounted = mountSuppressBoard(vi.fn());
+      try {
+        activateDrag(mounted.host);
+        window.dispatchEvent(pointer("pointerup", 40, 0));
+        flush();
+        const timerId = zeroDelayTimerId(setSpy);
+        mounted.dispose();
+        expect(clearSpy).toHaveBeenCalledWith(timerId);
+        vi.advanceTimersByTime(0);
+      } finally {
+        mounted.dispose();
+        clearSpy.mockRestore();
+        setSpy.mockRestore();
+        restoreHitTest();
+        vi.useRealTimers();
+      }
+    });
+
+    it("replaces a pending reset and clears it on click or a new drag", () => {
+      vi.useFakeTimers();
+      const restoreHitTest = stubElementFromPoint();
+      const clearSpy = vi.spyOn(window, "clearTimeout");
+      const setSpy = vi.spyOn(window, "setTimeout");
+      const onSelectWorkItem = vi.fn();
+      const mounted = mountSuppressBoard(onSelectWorkItem);
+      try {
+        activateDrag(mounted.host);
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        flush();
+        const firstId = zeroDelayTimerId(setSpy);
+
+        activateDrag(mounted.host);
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        flush();
+        expect(clearSpy).toHaveBeenCalledWith(firstId);
+        const secondId = zeroDelayTimerId(setSpy);
+        expect(secondId).not.toBe(firstId);
+
+        titleButton(mounted.host).click();
+        flush();
+        expect(onSelectWorkItem).not.toHaveBeenCalled();
+        expect(clearSpy).toHaveBeenCalledWith(secondId);
+        vi.advanceTimersByTime(0);
+        expect(onSelectWorkItem).not.toHaveBeenCalled();
+
+        activateDrag(mounted.host);
+        window.dispatchEvent(pointer("pointerup", 40, 0));
+        flush();
+        const thirdId = zeroDelayTimerId(setSpy);
+        activateDrag(mounted.host);
+        expect(clearSpy).toHaveBeenCalledWith(thirdId);
+        vi.advanceTimersByTime(0);
+        titleButton(mounted.host).click();
+        expect(onSelectWorkItem).not.toHaveBeenCalled();
+
+        window.dispatchEvent(pointer("pointerup", 80, 0));
+        flush();
+        vi.advanceTimersByTime(0);
+        titleButton(mounted.host).click();
+        expect(onSelectWorkItem).toHaveBeenCalledTimes(1);
+        expect(onSelectWorkItem).toHaveBeenCalledWith("wi-suppress");
+      } finally {
+        mounted.dispose();
+        clearSpy.mockRestore();
+        setSpy.mockRestore();
+        restoreHitTest();
+        vi.useRealTimers();
+      }
+    });
+  });
 });
 
 describe("AdminTokensView", () => {
