@@ -4,6 +4,7 @@ import {
   createSignal,
   createStore,
   createUniqueId,
+  onCleanup,
   Show,
   untrack,
 } from "solid-js";
@@ -130,7 +131,36 @@ export function DeviceApprovalView(props: DeviceApprovalViewProps) {
     }
   );
 
+  let disposed = false;
+  let enrollmentController: AbortController | null = null;
+  let enrollmentSeq = 0;
+  let pendingController: AbortController | null = null;
+  let pendingSeq = 0;
+
+  const invalidateEnrollmentLoad = () => {
+    enrollmentSeq += 1;
+    enrollmentController?.abort();
+    enrollmentController = null;
+  };
+
+  const invalidatePendingLoad = () => {
+    pendingSeq += 1;
+    pendingController?.abort();
+    pendingController = null;
+  };
+
+  onCleanup(() => {
+    disposed = true;
+    enrollmentController?.abort();
+    pendingController?.abort();
+  });
+
   const loadEnrollment = async (code: string) => {
+    enrollmentController?.abort();
+    const controller = new AbortController();
+    enrollmentController = controller;
+    const seq = ++enrollmentSeq;
+    const isStale = () => disposed || seq !== enrollmentSeq || controller.signal.aborted;
     setData((draft) => {
       draft.loading = true;
       draft.notFound = false;
@@ -138,7 +168,13 @@ export function DeviceApprovalView(props: DeviceApprovalViewProps) {
       draft.actionError = null;
     });
     try {
-      const enrollment = await fetchDeviceEnrollment(code);
+      if (isStale()) {
+        return;
+      }
+      const enrollment = await fetchDeviceEnrollment(code, { signal: controller.signal });
+      if (isStale()) {
+        return;
+      }
       setData((draft) => {
         draft.enrollment = enrollment;
         draft.notFound = false;
@@ -148,6 +184,9 @@ export function DeviceApprovalView(props: DeviceApprovalViewProps) {
         resetFormFromEnrollment(enrollment);
       }
     } catch (err: unknown) {
+      if (isStale()) {
+        return;
+      }
       if (isNotFoundError(err)) {
         setData((draft) => {
           draft.enrollment = null;
@@ -164,31 +203,49 @@ export function DeviceApprovalView(props: DeviceApprovalViewProps) {
         });
       }
     } finally {
-      setData((draft) => {
-        draft.loading = false;
-      });
+      if (!isStale()) {
+        setData((draft) => {
+          draft.loading = false;
+        });
+      }
     }
   };
 
   const loadPending = async () => {
+    pendingController?.abort();
+    const controller = new AbortController();
+    pendingController = controller;
+    const seq = ++pendingSeq;
+    const isStale = () => disposed || seq !== pendingSeq || controller.signal.aborted;
     setData((draft) => {
       draft.pendingLoading = true;
       draft.pendingError = null;
     });
     try {
-      const list = await fetchDeviceEnrollments("pending");
+      if (isStale()) {
+        return;
+      }
+      const list = await fetchDeviceEnrollments("pending", { signal: controller.signal });
+      if (isStale()) {
+        return;
+      }
       setData((draft) => {
         draft.pending = list;
       });
     } catch (err: unknown) {
+      if (isStale()) {
+        return;
+      }
       const message = err instanceof Error ? err.message : "Failed to load pending device requests";
       setData((draft) => {
         draft.pendingError = message;
       });
     } finally {
-      setData((draft) => {
-        draft.pendingLoading = false;
-      });
+      if (!isStale()) {
+        setData((draft) => {
+          draft.pendingLoading = false;
+        });
+      }
     }
   };
 
@@ -208,8 +265,13 @@ export function DeviceApprovalView(props: DeviceApprovalViewProps) {
       }
     }
     if (code) {
+      invalidatePendingLoad();
+      setData((draft) => {
+        draft.pendingLoading = false;
+      });
       void loadEnrollment(code);
     } else {
+      invalidateEnrollmentLoad();
       setData((draft) => {
         draft.enrollment = null;
         draft.notFound = false;

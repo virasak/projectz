@@ -161,47 +161,108 @@ export function AdminTokensView(props: AdminTokensViewProps) {
   const confirmRevokeButtonRefs = new Map<string, HTMLButtonElement>();
   let pendingFocus: PendingFocusTarget | null = null;
 
+  let disposed = false;
+  let actorsController: AbortController | null = null;
+  let actorsSeq = 0;
+  let pendingEnrollmentsController: AbortController | null = null;
+  let pendingEnrollmentsSeq = 0;
+
+  const invalidateActorsLoad = () => {
+    actorsSeq += 1;
+    actorsController?.abort();
+    actorsController = null;
+  };
+
+  const invalidatePendingEnrollmentsLoad = () => {
+    pendingEnrollmentsSeq += 1;
+    pendingEnrollmentsController?.abort();
+    pendingEnrollmentsController = null;
+  };
+
+  const clearActorReadLoads = () => {
+    invalidateActorsLoad();
+    invalidatePendingEnrollmentsLoad();
+    setData((draft) => {
+      draft.loading = false;
+    });
+  };
+
+  onCleanup(() => {
+    disposed = true;
+    actorsController?.abort();
+    pendingEnrollmentsController?.abort();
+  });
+
   const loadPendingEnrollments = async () => {
-    if (!canReadActors()) {
+    if (!untrack(canReadActors)) {
+      clearActorReadLoads();
       return;
     }
+    pendingEnrollmentsController?.abort();
+    const controller = new AbortController();
+    pendingEnrollmentsController = controller;
+    const seq = ++pendingEnrollmentsSeq;
+    const isStale = () => disposed || seq !== pendingEnrollmentsSeq || controller.signal.aborted;
     try {
-      const list = await fetchDeviceEnrollments("pending");
+      if (isStale()) {
+        return;
+      }
+      const list = await fetchDeviceEnrollments("pending", { signal: controller.signal });
+      if (isStale()) {
+        return;
+      }
       if (Array.isArray(list)) {
         setData((draft) => {
           draft.pendingEnrollments = list;
         });
       }
     } catch {
+      if (isStale()) {
+        return;
+      }
       // Fail-soft so unmocked/unavailable device-auth endpoints never block actor management
     }
   };
 
   const loadActors = async () => {
-    if (!canReadActors()) {
-      setData((draft) => {
-        draft.loading = false;
-      });
+    if (!untrack(canReadActors)) {
+      clearActorReadLoads();
       return;
     }
+    actorsController?.abort();
+    const controller = new AbortController();
+    actorsController = controller;
+    const seq = ++actorsSeq;
+    const isStale = () => disposed || seq !== actorsSeq || controller.signal.aborted;
     setData((draft) => {
       draft.loading = true;
       draft.loadError = null;
     });
     try {
-      const list = await fetchActors();
+      if (isStale()) {
+        return;
+      }
+      const list = await fetchActors(undefined, { signal: controller.signal });
+      if (isStale()) {
+        return;
+      }
       setData((draft) => {
         draft.actors = list;
       });
     } catch (err: unknown) {
+      if (isStale()) {
+        return;
+      }
       const msg = err instanceof Error ? err.message : "Failed to load role actors";
       setData((draft) => {
         draft.loadError = msg;
       });
     } finally {
-      setData((draft) => {
-        draft.loading = false;
-      });
+      if (!isStale()) {
+        setData((draft) => {
+          draft.loading = false;
+        });
+      }
     }
   };
 
@@ -217,13 +278,11 @@ export function AdminTokensView(props: AdminTokensViewProps) {
   createEffect(actorLoadKey, () => {
     const canRead = untrack(canReadActors);
     const nonce = untrack(() => props.refreshNonce ?? 0);
-    if (initialActorsProvided && nonce === 0) {
+    if (!canRead) {
+      clearActorReadLoads();
       return;
     }
-    if (!canRead) {
-      setData((draft) => {
-        draft.loading = false;
-      });
+    if (initialActorsProvided && nonce === 0) {
       return;
     }
     refreshAll();

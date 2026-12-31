@@ -1,12 +1,15 @@
 import type { JSX } from "@solidjs/web";
 import { render } from "@solidjs/web";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type {
-  ActorRecord,
-  AuthenticatedActor,
-  DeviceEnrollmentSummary,
-  ProjectRecord,
+import {
+  type ActorRecord,
+  type AuthenticatedActor,
+  type DeviceEnrollmentSummary,
+  fetchActors,
+  fetchDeviceEnrollment,
+  fetchDeviceEnrollments,
+  type ProjectRecord,
 } from "../web/src/api";
 import { buildDevicePath, parseLocation } from "../web/src/router";
 import { AdminTokensView } from "../web/src/views/AdminTokensView";
@@ -483,5 +486,411 @@ describe("AdminTokensView device auth integration", () => {
     expect(host.textContent).not.toContain("Pending Device Requests");
     expect(host.querySelector('[data-tone="error"]')).toBeNull();
     expect(host.querySelector('[data-key-fingerprint-badge="true"]')).toBeNull();
+  });
+});
+
+interface HungCall {
+  url: string;
+  init?: RequestInit;
+  resolve: (value: Response) => void;
+  reject: (reason: unknown) => void;
+}
+
+function installHungFetch(): HungCall[] {
+  const calls: HungCall[] = [];
+  const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    return new Promise<Response>((resolve, reject) => {
+      calls.push({ url: String(input), init, resolve, reject });
+    });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return calls;
+}
+
+function callsFor(calls: readonly HungCall[], part: string): HungCall[] {
+  return calls.filter((call) => call.url.includes(part));
+}
+
+async function settle(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+  flush();
+}
+
+function mountOwned(factory: () => JSX.Element): { host: HTMLElement; dispose: () => void } {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const disposeRender = render(factory, host);
+  let disposed = false;
+  const dispose = () => {
+    if (disposed) {
+      return;
+    }
+    disposed = true;
+    disposeRender();
+    host.remove();
+  };
+  disposers.push(dispose);
+  return { host, dispose };
+}
+
+function inputByLabel(root: ParentNode, text: string): HTMLInputElement {
+  const label = Array.from(root.querySelectorAll("label")).find((el) =>
+    (el.textContent ?? "").includes(text)
+  );
+  const id = label?.getAttribute("for");
+  const input = id ? document.getElementById(id) : null;
+  if (!(input instanceof HTMLInputElement)) {
+    throw new Error(`missing input for ${text}`);
+  }
+  return input;
+}
+
+describe("fetch abort signal forwarding", () => {
+  it("forwards AbortSignal only when options provide one", async () => {
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/v1/actors")) {
+        return Promise.resolve(jsonResponse({ actors: [] }));
+      }
+      if (url.includes("/api/v1/device-auth/requests/")) {
+        return Promise.resolve(jsonResponse({ enrollment: makeEnrollment() }));
+      }
+      return Promise.resolve(jsonResponse({ enrollments: [] }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await fetchActors();
+    await fetchActors("reviewer_agent");
+    await fetchDeviceEnrollments("pending");
+    await fetchDeviceEnrollment("ABCD-EFGH");
+
+    for (const call of fetchMock.mock.calls) {
+      const init = call[1] as RequestInit | undefined;
+      expect(init?.signal).toBeUndefined();
+    }
+
+    const controller = new AbortController();
+    await fetchActors(undefined, { signal: controller.signal });
+    await fetchDeviceEnrollments(undefined, { signal: controller.signal });
+    await fetchDeviceEnrollment("ABCD-EFGH", { signal: controller.signal });
+
+    expect((fetchMock.mock.calls[4]?.[1] as RequestInit | undefined)?.signal).toBe(controller.signal);
+    expect((fetchMock.mock.calls[5]?.[1] as RequestInit | undefined)?.signal).toBe(controller.signal);
+    expect((fetchMock.mock.calls[6]?.[1] as RequestInit | undefined)?.signal).toBe(controller.signal);
+    expect(String(fetchMock.mock.calls[1]?.[0])).toContain("role=reviewer_agent");
+    expect(String(fetchMock.mock.calls[5]?.[0])).toBe("/api/v1/device-auth/requests");
+  });
+});
+
+describe("AdminTokensView stale loader guards", () => {
+  it("ignores superseded resolve, reject, and finally when fetch ignores AbortSignal", async () => {
+    const calls = installHungFetch();
+    const [nonce, setNonce] = createSignal(0);
+    const host = mountSolid(() => (
+      <AdminTokensView currentActor={makeAdminActor()} refreshNonce={nonce()} />
+    ));
+
+    await vi.waitFor(() => {
+      expect(callsFor(calls, "/api/v1/actors")).toHaveLength(1);
+      expect(callsFor(calls, "/api/v1/device-auth/requests")).toHaveLength(1);
+    });
+
+    setNonce(1);
+    flush();
+    setNonce(2);
+    flush();
+
+    await vi.waitFor(() => {
+      expect(callsFor(calls, "/api/v1/actors")).toHaveLength(3);
+      expect(callsFor(calls, "/api/v1/device-auth/requests")).toHaveLength(3);
+    });
+
+    const [rejectedActors, resolvedActors, freshActors] = callsFor(calls, "/api/v1/actors");
+    const [resolvedPending, rejectedPending, freshPending] = callsFor(
+      calls,
+      "/api/v1/device-auth/requests"
+    );
+    expect(rejectedActors?.init?.signal?.aborted).toBe(true);
+    expect(resolvedActors?.init?.signal?.aborted).toBe(true);
+    expect(resolvedPending?.init?.signal?.aborted).toBe(true);
+    expect(freshActors?.init?.signal?.aborted).toBe(false);
+
+    rejectedActors?.reject(new Error("stale actor failure"));
+    resolvedActors?.resolve(
+      jsonResponse({ actors: [makeActorRecord({ displayName: "Stale Actor" })] })
+    );
+    resolvedPending?.resolve(
+      jsonResponse({
+        enrollments: [makeEnrollment({ deviceName: "Stale Device", userCode: "WXYZ2345" })],
+      })
+    );
+    rejectedPending?.reject(new Error("stale pending failure"));
+    await settle();
+
+    expect(host.textContent).not.toContain("Stale Actor");
+    expect(host.textContent).not.toContain("Stale Device");
+    expect(host.textContent).not.toContain("stale actor failure");
+    expect(host.textContent).not.toContain("stale pending failure");
+    expect(host.textContent).toContain("Refreshing…");
+
+    freshActors?.resolve(
+      jsonResponse({ actors: [makeActorRecord({ displayName: "Fresh Actor" })] })
+    );
+    freshPending?.resolve(
+      jsonResponse({
+        enrollments: [makeEnrollment({ deviceName: "Fresh Device", userCode: "WXYZ2345" })],
+      })
+    );
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("Fresh Actor");
+      expect(host.textContent).toContain("Fresh Device");
+    });
+    expect(host.textContent).not.toContain("Refreshing…");
+    expect(host.textContent).not.toContain("Stale Actor");
+  });
+
+  it("aborts in-flight reads when actors:read is lost and ignores late settlements", async () => {
+    const calls = installHungFetch();
+    const [actor, setActor] = createSignal(makeAdminActor());
+    const host = mountSolid(() => <AdminTokensView currentActor={actor()} />);
+
+    await vi.waitFor(() => {
+      expect(callsFor(calls, "/api/v1/actors")).toHaveLength(1);
+    });
+
+    setActor(makeAdminActor({ scopes: ["actors:write"] }));
+    flush();
+
+    const actorsCall = callsFor(calls, "/api/v1/actors")[0];
+    const pendingCall = callsFor(calls, "/api/v1/device-auth/requests")[0];
+    expect(actorsCall?.init?.signal?.aborted).toBe(true);
+    expect(pendingCall?.init?.signal?.aborted).toBe(true);
+    expect(host.textContent).toContain("lacks the");
+    expect(host.textContent).not.toContain("Refreshing…");
+
+    actorsCall?.resolve(
+      jsonResponse({ actors: [makeActorRecord({ displayName: "Stale Actor" })] })
+    );
+    pendingCall?.reject(new Error("stale pending failure"));
+    await settle();
+    expect(host.textContent).not.toContain("Stale Actor");
+    expect(host.textContent).not.toContain("stale pending failure");
+
+    setActor(makeAdminActor());
+    flush();
+    expect(host.textContent).not.toContain("Stale Actor");
+    expect(host.textContent).toContain("Refreshing…");
+
+    const freshActors = callsFor(calls, "/api/v1/actors").at(-1);
+    const freshPending = callsFor(calls, "/api/v1/device-auth/requests").at(-1);
+    expect(freshActors?.init?.signal?.aborted).toBe(false);
+    freshActors?.resolve(
+      jsonResponse({ actors: [makeActorRecord({ displayName: "Fresh Actor" })] })
+    );
+    freshPending?.resolve(jsonResponse({ enrollments: [] }));
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("Fresh Actor");
+    });
+  });
+
+  it("ignores settlements that resolve after unmount", async () => {
+    const calls = installHungFetch();
+    const mounted = mountOwned(() => <AdminTokensView currentActor={makeAdminActor()} />);
+
+    await vi.waitFor(() => {
+      expect(callsFor(calls, "/api/v1/actors")).toHaveLength(1);
+    });
+
+    mounted.dispose();
+    const actorsCall = callsFor(calls, "/api/v1/actors")[0];
+    const pendingCall = callsFor(calls, "/api/v1/device-auth/requests")[0];
+    expect(actorsCall?.init?.signal?.aborted).toBe(true);
+    expect(pendingCall?.init?.signal?.aborted).toBe(true);
+    actorsCall?.reject(new DOMException("The operation was aborted.", "AbortError"));
+    pendingCall?.resolve(
+      jsonResponse({
+        enrollments: [makeEnrollment({ deviceName: "Stale Device", userCode: "WXYZ2345" })],
+      })
+    );
+    await settle();
+    expect(mounted.host.textContent).not.toContain("Stale Device");
+    expect(mounted.host.textContent).not.toContain("Aborted");
+  });
+});
+
+describe("DeviceApprovalView stale loader guards", () => {
+  it("ignores a superseded enrollment settlement and keeps the edited draft", async () => {
+    const calls = installHungFetch();
+    const [nonce, setNonce] = createSignal(0);
+    const host = mountSolid(() => (
+      <DeviceApprovalView
+        code="ABCD-EFGH"
+        currentActor={makeAdminActor()}
+        projects={[makeProject()]}
+        refreshNonce={nonce()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(callsFor(calls, "/api/v1/device-auth/requests/")).toHaveLength(1);
+    });
+
+    setNonce(1);
+    flush();
+    await vi.waitFor(() => {
+      expect(callsFor(calls, "/api/v1/device-auth/requests/")).toHaveLength(2);
+    });
+
+    const [stale, fresh] = callsFor(calls, "/api/v1/device-auth/requests/");
+    expect(stale?.init?.signal?.aborted).toBe(true);
+    expect(host.textContent).toContain("Refreshing…");
+
+    fresh?.resolve(
+      jsonResponse({
+        enrollment: makeEnrollment({
+          deviceName: "Fresh Laptop",
+          updatedAt: "2026-12-25T13:00:00.000Z",
+        }),
+      })
+    );
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("Fresh Laptop");
+    });
+
+    const displayName = inputByLabel(host, "Display Name");
+    setInputValue(displayName, "Custom Name");
+    flush();
+
+    stale?.resolve(
+      jsonResponse({
+        enrollment: makeEnrollment({
+          id: "enr-stale",
+          deviceName: "Stale Laptop",
+          updatedAt: "2026-12-25T12:00:00.000Z",
+        }),
+      })
+    );
+    await settle();
+    expect(inputByLabel(host, "Display Name").value).toBe("Custom Name");
+    expect(host.textContent).not.toContain("Stale Laptop");
+
+    setNonce(2);
+    flush();
+    await vi.waitFor(() => {
+      expect(callsFor(calls, "/api/v1/device-auth/requests/")).toHaveLength(3);
+    });
+    setNonce(3);
+    flush();
+    await vi.waitFor(() => {
+      expect(callsFor(calls, "/api/v1/device-auth/requests/")).toHaveLength(4);
+    });
+
+    const superseded = callsFor(calls, "/api/v1/device-auth/requests/")[2];
+    expect(superseded?.init?.signal?.aborted).toBe(true);
+    superseded?.reject(new Error("stale enrollment failure"));
+    await settle();
+
+    expect(inputByLabel(host, "Display Name").value).toBe("Custom Name");
+    expect(host.textContent).not.toContain("stale enrollment failure");
+    expect(host.textContent).not.toContain("Device Request Not Found");
+    expect(host.textContent).toContain("Refreshing…");
+    expect(host.textContent).toContain("Fresh Laptop");
+  });
+
+  it("cancels the previous mode and ignores stale pending and enrollment results", async () => {
+    const calls = installHungFetch();
+    const [code, setCode] = createSignal<string | null>(null);
+    const host = mountSolid(() => (
+      <DeviceApprovalView
+        code={code()}
+        currentActor={makeAdminActor()}
+        projects={[makeProject()]}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(callsFor(calls, "/api/v1/device-auth/requests?")).toHaveLength(1);
+    });
+    expect(host.textContent).toContain("Refreshing…");
+
+    setCode("ABCD-EFGH");
+    flush();
+    await vi.waitFor(() => {
+      expect(callsFor(calls, "/api/v1/device-auth/requests/")).toHaveLength(1);
+    });
+
+    const pending = callsFor(calls, "/api/v1/device-auth/requests?")[0];
+    expect(pending?.init?.signal?.aborted).toBe(true);
+    expect(host.textContent).toContain("Refreshing…");
+
+    setCode("ZZZZ-9999");
+    flush();
+    await vi.waitFor(() => {
+      expect(callsFor(calls, "/api/v1/device-auth/requests/")).toHaveLength(2);
+    });
+
+    const staleEnrollment = callsFor(calls, "/api/v1/device-auth/requests/")[0];
+    expect(staleEnrollment?.init?.signal?.aborted).toBe(true);
+    staleEnrollment?.resolve(
+      jsonResponse({ error: { code: "NOT_FOUND", message: "Enrollment not found" } }, 404)
+    );
+    await settle();
+    expect(host.textContent).not.toContain("Device Request Not Found");
+    expect(host.textContent).toContain("Refreshing…");
+
+    setCode(null);
+    flush();
+    await vi.waitFor(() => {
+      expect(callsFor(calls, "/api/v1/device-auth/requests?")).toHaveLength(2);
+    });
+
+    const replacedEnrollment = callsFor(calls, "/api/v1/device-auth/requests/")[1];
+    expect(replacedEnrollment?.init?.signal?.aborted).toBe(true);
+    expect(host.textContent).toContain("Refreshing…");
+
+    pending?.reject(new Error("stale pending failure"));
+    replacedEnrollment?.resolve(
+      jsonResponse({
+        enrollment: makeEnrollment({ deviceName: "Stale Laptop" }),
+      })
+    );
+    await settle();
+
+    expect(host.textContent).not.toContain("stale pending failure");
+    expect(host.textContent).not.toContain("Stale Laptop");
+    expect(host.textContent).toContain("Refreshing…");
+
+    callsFor(calls, "/api/v1/device-auth/requests?").at(-1)?.resolve(
+      jsonResponse({
+        enrollments: [makeEnrollment({ deviceName: "Fresh Pending", userCode: "WXYZ2345" })],
+      })
+    );
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("Fresh Pending");
+    });
+    expect(host.textContent).not.toContain("Refreshing…");
+  });
+
+  it("ignores enrollment results that settle after unmount", async () => {
+    const calls = installHungFetch();
+    const mounted = mountOwned(() => (
+      <DeviceApprovalView
+        code="ABCD-EFGH"
+        currentActor={makeAdminActor()}
+        projects={[makeProject()]}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(callsFor(calls, "/api/v1/device-auth/requests/")).toHaveLength(1);
+    });
+    mounted.dispose();
+
+    const call = callsFor(calls, "/api/v1/device-auth/requests/")[0];
+    expect(call?.init?.signal?.aborted).toBe(true);
+    call?.resolve(jsonResponse({ enrollment: makeEnrollment({ deviceName: "Stale Laptop" }) }));
+    await settle();
+    expect(mounted.host.textContent).not.toContain("Stale Laptop");
   });
 });

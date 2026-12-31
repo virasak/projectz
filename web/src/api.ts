@@ -1319,9 +1319,16 @@ export const ActorMutationResponseSchema = z.object({
 });
 
 /** Lists control-plane actors, optionally filtered by role. */
-export async function fetchActors(role?: ActorRole): Promise<ActorRecord[]> {
+export async function fetchActors(
+  role?: ActorRole,
+  options?: { signal?: AbortSignal }
+): Promise<ActorRecord[]> {
   const path = role ? `/api/v1/actors?role=${encodeURIComponent(role)}` : "/api/v1/actors";
-  const res = await requestJson(path, ActorsListResponseSchema);
+  const res = await requestJson(
+    path,
+    ActorsListResponseSchema,
+    options?.signal ? { signal: options.signal } : undefined
+  );
   return res.actors;
 }
 
@@ -1380,20 +1387,29 @@ export async function revokeActorToken(actorId: string): Promise<ActorRecord> {
 
 /** Lists worker-client device authorization requests, optionally filtered by status. */
 export async function fetchDeviceEnrollments(
-  status?: DeviceEnrollmentStatus
+  status?: DeviceEnrollmentStatus,
+  options?: { signal?: AbortSignal }
 ): Promise<DeviceEnrollmentSummary[]> {
   const path = status
     ? `/api/v1/device-auth/requests?status=${encodeURIComponent(status)}`
     : "/api/v1/device-auth/requests";
-  const res = await requestJson(path, DeviceEnrollmentsListResponseSchema);
+  const res = await requestJson(
+    path,
+    DeviceEnrollmentsListResponseSchema,
+    options?.signal ? { signal: options.signal } : undefined
+  );
   return res.enrollments;
 }
 
 /** Fetches a single worker-client device authorization request by user code. */
-export async function fetchDeviceEnrollment(code: string): Promise<DeviceEnrollmentSummary> {
+export async function fetchDeviceEnrollment(
+  code: string,
+  options?: { signal?: AbortSignal }
+): Promise<DeviceEnrollmentSummary> {
   const res = await requestJson(
     `/api/v1/device-auth/requests/${encodeURIComponent(code)}`,
-    DeviceEnrollmentDetailResponseSchema
+    DeviceEnrollmentDetailResponseSchema,
+    options?.signal ? { signal: options.signal } : undefined
   );
   return res.enrollment;
 }
