@@ -3340,6 +3340,16 @@ describe("BoardView drag-and-drop transition rules", () => {
       "awaiting_human_approval",
       "awaiting_spec_approval",
     ]);
+    expect(KANBAN_COLUMNS.map((column) => column.id)).toEqual([
+      "backlog-blocked",
+      "approval",
+      "specifying",
+      "ready",
+      "active",
+      "review",
+      "terminal",
+    ]);
+    expect(KANBAN_COLUMNS[1]?.id).toBe("approval");
 
     const colById = new Map(KANBAN_COLUMNS.map((col) => [col.id, col]));
     const requireColumn = (id: string) => {

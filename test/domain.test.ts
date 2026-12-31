@@ -19,6 +19,7 @@ import {
   BoardEventKindSchema,
   ClaimReviewInputSchema,
   ClaimReviewResponseSchema,
+  CreateWorkItemInputSchema,
   DEFAULT_REVIEW_FOCUS,
   DEFAULT_REVIEW_LEASE_TTL_SECONDS,
   DEFAULT_REVIEW_MAX_ERROR_RETRIES,
@@ -2640,6 +2641,63 @@ describe("pm worker protocol schemas", () => {
     expect(getStatePath(snap).lifecyclePath).toBe("running.lifecycle.specifying.claimed");
     expect(snap.context.activeLeaseActorId).toBe("pm-3");
     actor.stop();
+  });
+
+  it("boots and hydrates directly in awaiting_spec_approval and validates create schema status", () => {
+    const now = 30_000;
+    const actor = createActor(workItemMachine, {
+      input: makeInput({ initialStatus: "awaiting_spec_approval" }),
+    }).start();
+    const snap = actor.getSnapshot();
+    expect(getWorkItemStatus(snap)).toBe("awaiting_spec_approval");
+    expect(getStatePath(snap).lifecyclePath).toBe("running.lifecycle.awaiting_spec_approval");
+    expect(snap.context.initialStatus).toBe("awaiting_spec_approval");
+    expect(getWorkItemCapabilities(snap, { nowMs: now }).needsHumanAttention).toBe(true);
+
+    const serialized = JSON.stringify(actor.getPersistedSnapshot());
+    const restored = restoreActor(workItemMachine, JSON.parse(serialized)).start();
+    expect(getWorkItemStatus(restored.getSnapshot())).toBe("awaiting_spec_approval");
+    expect(restored.getSnapshot().context.initialStatus).toBe("awaiting_spec_approval");
+    actor.stop();
+    restored.stop();
+
+    const hydrated = createSnapshotFromWorkItem({
+      workItemId: "wi-awaiting-spec",
+      projectId: "proj-1",
+      itemKey: "CORE-111",
+      type: "feature",
+      status: "awaiting_spec_approval",
+      budget: { ...DEFAULT_BUDGET },
+      attemptsUsed: 0,
+      fixRoundsUsed: 0,
+      turnsUsed: 0,
+      costUsdUsed: 0,
+      activeLeaseActorId: null,
+      activeFencingToken: 0,
+      leaseExpiresAt: null,
+    });
+    expect(getWorkItemStatus(hydrated)).toBe("awaiting_spec_approval");
+    expect(hydrated.context.initialStatus).toBe("awaiting_spec_approval");
+
+    const parsed = CreateWorkItemInputSchema.safeParse({
+      type: "feature",
+      title: "Direct spec review item",
+      specMarkdown: "Complete spec",
+      acceptanceCriteria: ["Human approves"],
+      status: "awaiting_spec_approval",
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.status).toBe("awaiting_spec_approval");
+    }
+    expect(
+      CreateWorkItemInputSchema.safeParse({
+        type: "feature",
+        title: "Invalid status item",
+        specMarkdown: "Complete spec",
+        status: "not_a_status",
+      }).success
+    ).toBe(false);
   });
 
   it("models compound review.in_review.{unclaimed,claimed} with multi-focus leases", () => {

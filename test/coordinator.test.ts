@@ -2,11 +2,14 @@ import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { generateUlid } from "../src/domain/ulid";
+import { WorkerServerToClientMessageSchema } from "../src/domain/worker-protocol";
 import {
   addProjectRepository,
+  getApprovalInbox,
   getProjectBoard,
   getProjectTelemetry,
   getWorkItemDetail,
+  listBacklogTasks,
   listReadyTasks,
 } from "../src/services/work-items";
 import { applyTestMigrations, seedActor, seedProject } from "./helpers";
@@ -3618,5 +3621,226 @@ describe("ProjectCoordinatorDO", () => {
     expect(approved.specFeedback).toBeNull();
     const readyAfter = await listReadyTasks(env.DB, { projectId: project.id });
     expect(readyAfter.map((entry) => entry.id)).toContain(approvedItem.id);
+  });
+
+  it("creates work items directly in awaiting_spec_approval with spec guards, blockers, and no worker pushes", async () => {
+    const project = await seedProject({ key: "DIRECTSPEC" });
+    const pm = await seedActor({
+      id: "pm-direct-spec",
+      displayName: "PM Direct Spec",
+      role: "triage_agent",
+      scopes: ["tasks:create", "tasks:read", "tasks:write"],
+    });
+    const human = await seedActor({
+      id: "human-direct-spec",
+      displayName: "Human Direct Spec",
+      role: "human",
+      scopes: ["*"],
+    });
+    const builder = await seedActor({
+      id: "builder-direct-spec",
+      displayName: "Builder Direct Spec",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "tasks:write"],
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+
+    type WorkerSocketCapture = {
+      ws: WebSocket;
+      messages: unknown[];
+    };
+    const openWorker = async (url: string, token: string): Promise<WorkerSocketCapture> => {
+      const res = await SELF.fetch(url, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Upgrade: "websocket",
+          Connection: "Upgrade",
+        },
+      });
+      expect(res.status).toBe(101);
+      const ws = res.webSocket;
+      if (!ws) {
+        throw new Error("Expected WebSocket upgrade response");
+      }
+      const messages: unknown[] = [];
+      let wake: (() => void) | null = null;
+      ws.addEventListener("message", (event) => {
+        if (typeof event.data === "string") {
+          messages.push(JSON.parse(event.data));
+        }
+        wake?.();
+      });
+      ws.accept();
+      const deadline = Date.now() + 2000;
+      while (
+        !messages.some(
+          (message) =>
+            WorkerServerToClientMessageSchema.safeParse(message).success &&
+            WorkerServerToClientMessageSchema.parse(message).kind === "worker_registered"
+        )
+      ) {
+        if (Date.now() > deadline) {
+          throw new Error("Timed out waiting for worker_registered");
+        }
+        await new Promise<void>((resolve) => {
+          wake = resolve;
+          setTimeout(resolve, 25);
+        });
+      }
+      return { ws, messages };
+    };
+
+    const buildWorker = await openWorker(
+      `https://example.com/ws/projects/${project.id}/worker?clientId=direct-spec-builder&name=DirectBuilder&role=builder&lane=platform&runtime=claude`,
+      builder.token
+    );
+    const pmWorker = await openWorker(
+      `https://example.com/ws/projects/${project.id}/worker?clientId=direct-spec-pm&name=DirectPM&role=pm&lane=platform&runtime=claude`,
+      pm.token
+    );
+
+    try {
+      const createRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/work-items`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${pm.token}`,
+          },
+          body: JSON.stringify({
+            type: "feature",
+            title: "Direct spec approval item",
+            specMarkdown: "Complete spec ready for human sign-off",
+            acceptanceCriteria: ["Human reviews the spec"],
+            status: "awaiting_spec_approval",
+            lane: "platform",
+          }),
+        }
+      );
+      expect(createRes.status).toBe(201);
+      const createdBody = z
+        .object({ workItem: z.object({ id: z.string(), status: z.string() }) })
+        .parse(await createRes.json());
+      expect(createdBody.workItem.status).toBe("awaiting_spec_approval");
+      const createdId = createdBody.workItem.id;
+
+      const d1Row = await env.DB.prepare("SELECT status FROM work_items WHERE id = ?")
+        .bind(createdId)
+        .first<{ status: string }>();
+      expect(d1Row?.status).toBe("awaiting_spec_approval");
+      const doRow = await runInDurableObject(stub, (_instance, state) =>
+        z
+          .object({ status: z.string() })
+          .parse(
+            state.storage.sql
+              .exec("SELECT status FROM work_item_state WHERE work_item_id = ?", createdId)
+              .toArray()[0]
+          )
+      );
+      expect(doRow.status).toBe("awaiting_spec_approval");
+
+      const inbox = await getApprovalInbox(env.DB, project.id);
+      expect(inbox.awaitingSpecApprovalItems.map((item) => item.id)).toContain(createdId);
+      expect(
+        (await listReadyTasks(env.DB, { projectId: project.id })).map((item) => item.id)
+      ).not.toContain(createdId);
+      expect(
+        (await listBacklogTasks(env.DB, { projectId: project.id })).map((item) => item.id)
+      ).not.toContain(createdId);
+
+      const humanCreated = await stub.registerWorkItem({
+        projectId: project.id,
+        projectKey: project.key,
+        type: "feature",
+        title: "Human direct spec approval item",
+        specMarkdown: "Human-provided complete spec",
+        acceptanceCriteria: ["Human approves"],
+        status: "awaiting_spec_approval",
+        lane: "platform",
+        createdBy: human.actor.id,
+      });
+      expect(humanCreated.status).toBe("awaiting_spec_approval");
+
+      await expectRpcReject(
+        stub.registerWorkItem({
+          projectId: project.id,
+          projectKey: project.key,
+          type: "feature",
+          title: "Missing spec",
+          specMarkdown: "   ",
+          acceptanceCriteria: ["Has criterion"],
+          status: "awaiting_spec_approval",
+          createdBy: pm.actor.id,
+        }),
+        /created as awaiting_spec_approval; create it as backlog or specifying instead/
+      );
+      await expectRpcReject(
+        stub.registerWorkItem({
+          projectId: project.id,
+          projectKey: project.key,
+          type: "feature",
+          title: "Missing criteria",
+          specMarkdown: "Complete spec",
+          acceptanceCriteria: [],
+          status: "awaiting_spec_approval",
+          createdBy: human.actor.id,
+        }),
+        /created as awaiting_spec_approval; create it as backlog or specifying instead/
+      );
+
+      const blocker = await stub.registerWorkItem({
+        projectId: project.id,
+        projectKey: project.key,
+        type: "chore",
+        title: "Unfinished blocker for direct spec",
+        specMarkdown: "Still running",
+        acceptanceCriteria: ["Eventually done"],
+        status: "backlog",
+        createdBy: human.actor.id,
+      });
+      const withBlocker = await stub.registerWorkItem({
+        projectId: project.id,
+        projectKey: project.key,
+        type: "feature",
+        title: "Direct spec with unfinished blocker",
+        specMarkdown: "Spec should stay awaiting approval",
+        acceptanceCriteria: ["Blocked until done"],
+        status: "awaiting_spec_approval",
+        blockerIds: [blocker.id],
+        createdBy: pm.actor.id,
+      });
+      expect(withBlocker.status).toBe("awaiting_spec_approval");
+      await expectRpcReject(
+        stub.updateWorkItem({
+          workItemId: withBlocker.id,
+          actorId: human.actor.id,
+          actorRole: "human",
+          status: "ready",
+        }),
+        /Cannot approve a spec while unfinished blockers remain/
+      );
+
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      for (const socket of [buildWorker, pmWorker]) {
+        const pushesForCreated = socket.messages.flatMap((message) => {
+          const parsed = WorkerServerToClientMessageSchema.safeParse(message);
+          if (!parsed.success) {
+            return [];
+          }
+          if (parsed.data.kind === "ticket_ready") {
+            return parsed.data.ticket.workItemId === createdId ? [parsed.data.kind] : [];
+          }
+          if (parsed.data.kind === "backlog_ready") {
+            return parsed.data.ticket.workItemId === createdId ? [parsed.data.kind] : [];
+          }
+          return [];
+        });
+        expect(pushesForCreated).toEqual([]);
+      }
+    } finally {
+      buildWorker.ws.close(1000, "done");
+      pmWorker.ws.close(1000, "done");
+    }
   });
 });

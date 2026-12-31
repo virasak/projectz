@@ -425,7 +425,7 @@ export interface RegisterWorkItemInput {
   title: string;
   specMarkdown: string;
   acceptanceCriteria: string[];
-  status?: "backlog" | "specifying" | "ready";
+  status?: "backlog" | "specifying" | "awaiting_spec_approval" | "ready";
   priority?: number;
   targetRepoId?: string | null;
   labels?: string[];

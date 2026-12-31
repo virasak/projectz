@@ -45,7 +45,7 @@ Always call `search_work_items` (`projectId`, `query`, `lane`, `includePrs: true
 
 ### Specifying lifecycle
 
-- Create every new work item with `status: "specifying"` (never `ready`). The item stays out of `list_ready_tasks` and cannot be claimed while it is being specified.
+- Create every new work item with `status: "specifying"` (never `ready`), unless you already have a complete `specMarkdown` and non-empty `acceptanceCriteria` ready for human review: in that case `create_work_item` can pass `status: "awaiting_spec_approval"` directly instead of starting in `specifying` / `backlog`. The item stays out of `list_ready_tasks` and cannot be claimed while it is being specified.
 - To work an existing `backlog` item in this session, pick it from `get_boot_report` status counts or `search_work_items`, then call `update_work_item` with `status: "specifying"` before editing its spec.
 - Once `specMarkdown` and `acceptanceCriteria` are complete and settled with the user, call `update_work_item` with `status: "ready"` (or leave it `blocked` if it has open `blockerIds`). Send an unfinished item back to `backlog` instead of leaving it in `specifying`. This direct `ready` move is for a human actor. An autonomous PM submits `awaiting_spec_approval` instead.
 

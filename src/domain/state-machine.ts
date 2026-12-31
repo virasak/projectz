@@ -208,7 +208,7 @@ export interface WorkItemMachineContext {
   lastBlockedReviewSha: string | null;
   externalWait: ExternalWaitInfo | null;
   trustBoundaryGlobs: string[];
-  initialStatus: "backlog" | "specifying" | "ready" | "blocked";
+  initialStatus: "backlog" | "specifying" | "awaiting_spec_approval" | "ready" | "blocked";
   lastTransitionReason: string | null;
 }
 
@@ -230,7 +230,7 @@ export const WorkItemMachineContextSchema = z.object({
   lastBlockedReviewSha: z.string().nullable().default(null),
   externalWait: ExternalWaitInfoSchema.nullable().default(null),
   trustBoundaryGlobs: z.array(z.string()),
-  initialStatus: z.enum(["backlog", "specifying", "ready", "blocked"]),
+  initialStatus: z.enum(["backlog", "specifying", "awaiting_spec_approval", "ready", "blocked"]),
   lastTransitionReason: z.string().nullable(),
 });
 
@@ -241,7 +241,7 @@ export interface WorkItemMachineInput {
   type: WorkItemType;
   budget: WorkItemBudget;
   trustBoundaryGlobs?: string[];
-  initialStatus?: "backlog" | "specifying" | "ready" | "blocked";
+  initialStatus?: "backlog" | "specifying" | "awaiting_spec_approval" | "ready" | "blocked";
 }
 
 export type WorkItemMachineEvent =
@@ -476,7 +476,7 @@ export interface WorkItemHydrationData {
   lastBlockedReviewSha?: string | null;
   externalWait?: ExternalWaitInfo | null;
   trustBoundaryGlobs?: string[];
-  initialStatus?: "backlog" | "specifying" | "ready" | "blocked";
+  initialStatus?: "backlog" | "specifying" | "awaiting_spec_approval" | "ready" | "blocked";
   lastTransitionReason?: string | null;
 }
 
@@ -1220,6 +1220,9 @@ export const workItemMachine = createMachine({
                 }
                 if (context.initialStatus === "specifying") {
                   return { target: "specifying" };
+                }
+                if (context.initialStatus === "awaiting_spec_approval") {
+                  return { target: "awaiting_spec_approval" };
                 }
                 if (context.initialStatus === "blocked") {
                   return { target: "blocked" };
@@ -2584,7 +2587,10 @@ export function createSnapshotFromWorkItem(data: WorkItemHydrationData): WorkIte
     externalWait: data.externalWait ?? null,
     trustBoundaryGlobs: data.trustBoundaryGlobs ?? [],
     initialStatus:
-      data.status === "backlog" || data.status === "specifying" || data.status === "blocked"
+      data.status === "backlog" ||
+      data.status === "specifying" ||
+      data.status === "awaiting_spec_approval" ||
+      data.status === "blocked"
         ? data.status
         : (data.initialStatus ?? "ready"),
     lastTransitionReason: data.lastTransitionReason ?? null,

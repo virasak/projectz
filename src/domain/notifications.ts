@@ -341,6 +341,22 @@ export function classifyBoardEventForNotification(
   const telemetryUrl = buildProjectTabUrl(projectKey, "telemetry");
 
   switch (event.kind) {
+    case "work_item_created": {
+      if (event.status !== "awaiting_spec_approval") {
+        return null;
+      }
+      const copy = attentionCopy(displayKey, event.status, null);
+      return {
+        category: "attention",
+        urgency: "high",
+        title: copy.title,
+        body: copy.body,
+        tag: `projz:${key}:attention`,
+        url: buildTicketUrl(itemKey, boardUrl),
+        requireInteraction: true,
+      };
+    }
+
     case "approval_requested":
       return {
         category: "attention",
@@ -647,6 +663,14 @@ export function classifyBoardEventForNotification(
 }
 
 export const NotifiableDomainEventSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("work_item_created"),
+    projectId: z.string(),
+    workItemId: z.string(),
+    itemKey: z.string(),
+    status: WorkItemStatusSchema,
+    timestamp: z.string(),
+  }),
   z.object({
     kind: z.literal("approval_requested"),
     projectId: z.string(),

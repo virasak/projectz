@@ -3557,6 +3557,49 @@ describe("BoardView", () => {
     }
   });
 
+  it("orders Awaiting Approval immediately after Backlog / Blocked in desktop columns and mobile strip", () => {
+    const project = makeProject();
+    const board: ProjectBoard = {
+      project,
+      countsByStatus: makeCountsByStatus(),
+      items: [],
+      verdictsByWorkItemId: {},
+      usageByWorkItemId: {},
+    };
+    const host = mountSolid(() => (
+      <BoardView
+        board={board}
+        viewMode="board"
+        onViewModeChange={vi.fn()}
+        canWriteTasks={true}
+        onSelectWorkItem={vi.fn()}
+        onOpenNewItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    const expectedTitles = [
+      "Backlog / Blocked",
+      "Awaiting Approval",
+      "Specifying",
+      "Ready",
+      "Active / Waiting",
+      "In Review",
+      "Quarantined / Done",
+    ];
+    const desktopTitles = Array.from(host.querySelectorAll("[data-column-id] h2")).map((el) =>
+      (el.textContent ?? "").trim()
+    );
+    expect(desktopTitles).toEqual(expectedTitles);
+
+    const strip = host.querySelector('nav[data-mobile-column-strip="true"]');
+    expect(strip).not.toBeNull();
+    const mobileTitles = Array.from(strip?.querySelectorAll("button") ?? []).map(
+      (button) => (button.querySelector("span")?.textContent ?? "").trim()
+    );
+    expect(mobileTitles).toEqual(expectedTitles);
+  });
+
   it("renders compact mobile Kanban cards with single badges, hidden secondary fields, and full-card tap target", () => {
     const futureLeaseIso = new Date(Date.now() + 15 * 60_000).toISOString();
     const onSelectWorkItem = vi.fn();
@@ -4115,6 +4158,89 @@ describe("Dialog state management", () => {
     expect(bodyJson.blockerIds).toEqual(["wi-10"]);
     expect(titleInput.value).toBe("");
     expect(specTextarea.value).toBe("");
+  });
+
+  it("NewWorkItemDialog offers direct awaiting_spec_approval creation and validates missing acceptance criteria", async () => {
+    const createdItem = makeWorkItem({
+      id: "wi-12",
+      itemKey: "CORE-12",
+      title: "Direct spec approval task",
+      status: "awaiting_spec_approval",
+    });
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ workItem: createdItem }), {
+        status: 201,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const onCreated = vi.fn();
+    const onClose = vi.fn();
+    mountSolid(() => (
+      <NewWorkItemDialog
+        open={true}
+        projectId="proj-1"
+        repositories={[]}
+        existingItems={[]}
+        onClose={onClose}
+        onCreated={onCreated}
+      />
+    ));
+
+    const titleInput = document.body.querySelector(
+      'textarea[name="title"], input[name="title"]'
+    ) as HTMLInputElement;
+    const specTextarea = document.body.querySelector(
+      'textarea[name="specMarkdown"]'
+    ) as HTMLTextAreaElement;
+    const criteriaTextarea = document.body.querySelector(
+      'textarea[name="acceptanceCriteria"]'
+    ) as HTMLTextAreaElement;
+    setInputValue(titleInput, "Direct spec approval task");
+    setInputValue(specTextarea, "Complete spec ready for human review");
+    flush();
+
+    const statusLabel = Array.from(document.body.querySelectorAll("label")).find(
+      (el) => (el.textContent ?? "").trim() === "Initial Status"
+    );
+    const triggerId = statusLabel?.getAttribute("for");
+    const trigger = triggerId ? document.getElementById(triggerId) : null;
+    expect(trigger).not.toBeNull();
+    (trigger as HTMLElement).click();
+    flush();
+    const option = await vi.waitFor(() => {
+      const found = Array.from(document.body.querySelectorAll('[role="option"]')).find((el) =>
+        (el.textContent ?? "").includes("Awaiting Spec Approval")
+      );
+      expect(found).toBeDefined();
+      return found as HTMLElement;
+    });
+    option.click();
+    flush();
+
+    const form = document.body.querySelector("form") as HTMLFormElement;
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    flush();
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
+      "Awaiting Spec Approval requires at least one acceptance criterion."
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    setInputValue(criteriaTextarea, "Human reviews the spec");
+    flush();
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => {
+      expect(onCreated).toHaveBeenCalledWith(createdItem);
+    });
+
+    const reqInit = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
+    const bodyJson = JSON.parse(String(reqInit?.body ?? "{}")) as {
+      status?: string;
+      acceptanceCriteria?: string[];
+    };
+    expect(bodyJson.status).toBe("awaiting_spec_approval");
+    expect(bodyJson.acceptanceCriteria).toEqual(["Human reviews the spec"]);
   });
 
   it("ActorTokenDialog populates from props and resets when switching edited actor", () => {
