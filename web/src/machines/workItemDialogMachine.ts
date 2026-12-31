@@ -1,12 +1,8 @@
 import { assertEvent, createAsyncLogic, type SnapshotFrom, setup, types } from "xstate";
 import { WORK_ITEM_STATUS_META } from "../../../src/domain/state-machine";
 import {
-  decideApprovalGate,
-  declareBlocker,
   fetchWorkItemDetail,
-  resetQuarantine,
-  resumeFromExternal,
-  updateWorkItem,
+  sendWorkItemCommand,
   type WorkItemBudget,
   type WorkItemDetail,
   type WorkItemStatus,
@@ -42,6 +38,7 @@ export type WorkItemDialogEvent =
   | { type: "RESUME_EXTERNAL" }
   | { type: "DECLARE_BLOCKER"; reason: string }
   | { type: "CHANGE_STATUS"; status: WorkItemStatus }
+  | { type: "APPROVE_SPEC" }
   | { type: "REQUEST_SPEC_CHANGES"; reason: string };
 
 export type WorkItemDialogEmittedEvent =
@@ -93,6 +90,7 @@ const workItemDialogSetup = setup({
       RESUME_EXTERNAL: types<void>(),
       DECLARE_BLOCKER: types<EventSchema<"DECLARE_BLOCKER">>(),
       CHANGE_STATUS: types<EventSchema<"CHANGE_STATUS">>(),
+      APPROVE_SPEC: types<void>(),
       REQUEST_SPEC_CHANGES: types<EventSchema<"REQUEST_SPEC_CHANGES">>(),
     },
     emitted: {
@@ -110,11 +108,22 @@ const workItemDialogSetup = setup({
     }),
     decideGate: createAsyncLogic({
       schemas: {
-        input: types<{ gateId: string; decision: "approved" | "rejected"; decisionNote: string }>(),
+        input: types<{
+          workItemId: string;
+          gateId: string;
+          decision: "approved" | "rejected";
+          decisionNote: string;
+        }>(),
         output: types<{ decision: "approved" | "rejected" }>(),
       },
       run: async ({ input }): Promise<{ decision: "approved" | "rejected" }> => {
-        await decideApprovalGate(input.gateId, input.decision, input.decisionNote);
+        const trimmedNote = input.decisionNote.trim();
+        await sendWorkItemCommand(input.workItemId, {
+          type: "decide_approval_gate",
+          gateId: input.gateId,
+          decision: input.decision,
+          decisionNote: trimmedNote.length > 0 ? trimmedNote : undefined,
+        });
         return { decision: input.decision };
       },
     }),
@@ -124,25 +133,42 @@ const workItemDialogSetup = setup({
         output: types<unknown>(),
       },
       run: async ({ input }): Promise<unknown> =>
-        resetQuarantine(input.workItemId, input.budgetOverride),
+        sendWorkItemCommand(input.workItemId, {
+          type: "reset_quarantine",
+          budgetOverride: input.budgetOverride,
+        }),
     }),
     resumeExternal: createAsyncLogic({
       schemas: {
         input: types<{ workItemId: string }>(),
         output: types<unknown>(),
       },
-      run: async ({ input }): Promise<unknown> => resumeFromExternal(input.workItemId),
+      run: async ({ input }): Promise<unknown> =>
+        sendWorkItemCommand(input.workItemId, { type: "resume_from_external" }),
     }),
     declareBlocker: createAsyncLogic({
       schemas: {
         input: types<{ workItemId: string; fencingToken: number; reason: string }>(),
         output: types<{ status: WorkItemStatus }>(),
       },
-      run: async ({ input }): Promise<{ status: WorkItemStatus }> =>
-        declareBlocker(input.workItemId, {
+      run: async ({ input }): Promise<{ status: WorkItemStatus }> => {
+        const res = await sendWorkItemCommand(input.workItemId, {
+          type: "declare_blocker",
           fencingToken: input.fencingToken,
           reason: input.reason,
-        }),
+        });
+        return { status: res.status };
+      },
+    }),
+    approveSpec: createAsyncLogic({
+      schemas: {
+        input: types<{ workItemId: string }>(),
+        output: types<{ itemKey: string }>(),
+      },
+      run: async ({ input }): Promise<{ itemKey: string }> => {
+        const res = await sendWorkItemCommand(input.workItemId, { type: "approve_spec" });
+        return { itemKey: res.workItem.itemKey };
+      },
     }),
     requestSpecChanges: createAsyncLogic({
       schemas: {
@@ -150,8 +176,11 @@ const workItemDialogSetup = setup({
         output: types<{ itemKey: string }>(),
       },
       run: async ({ input }): Promise<{ itemKey: string }> => {
-        const updated = await updateWorkItem(input.workItemId, { specChangeReason: input.reason });
-        return { itemKey: updated.itemKey };
+        const res = await sendWorkItemCommand(input.workItemId, {
+          type: "request_spec_changes",
+          reason: input.reason,
+        });
+        return { itemKey: res.workItem.itemKey };
       },
     }),
     changeStatus: createAsyncLogic({
@@ -160,8 +189,11 @@ const workItemDialogSetup = setup({
         output: types<{ status: WorkItemStatus }>(),
       },
       run: async ({ input }): Promise<{ status: WorkItemStatus }> => {
-        const updated = await updateWorkItem(input.workItemId, { status: input.status });
-        return { status: updated.status };
+        const res = await sendWorkItemCommand(input.workItemId, {
+          type: "change_status",
+          toStatus: input.status,
+        });
+        return { status: res.status };
       },
     }),
   },
@@ -369,6 +401,15 @@ export const workItemDialogMachine = workItemDialogSetup.createMachine({
             context: { error: null },
           };
         },
+        APPROVE_SPEC: ({ context }) => {
+          if (context.detail === null) {
+            return;
+          }
+          return {
+            target: "approvingSpec",
+            context: { error: null },
+          };
+        },
         REQUEST_SPEC_CHANGES: ({ context }) => {
           if (context.detail === null) {
             return;
@@ -386,6 +427,7 @@ export const workItemDialogMachine = workItemDialogSetup.createMachine({
         input: ({ context, event }) => {
           assertEvent(event, "DECIDE_GATE");
           return {
+            workItemId: context.detail?.workItem.id ?? context.workItemId ?? "",
             gateId: event.gateId,
             decision: event.decision,
             decisionNote: context.decisionNote,
@@ -499,6 +541,33 @@ export const workItemDialogMachine = workItemDialogSetup.createMachine({
           enq.emit({
             type: "NOTIFY_ERROR",
             title: "Declare blocker failed",
+            description,
+          });
+          return {
+            target: "ready",
+            context: { error: description },
+          };
+        },
+      },
+    },
+    approvingSpec: {
+      invoke: {
+        src: "approveSpec",
+        input: ({ context }) => ({
+          workItemId: context.detail?.workItem.id ?? context.workItemId ?? "",
+        }),
+        onDone: ({ event }, enq) => {
+          enq.emit({
+            type: "MUTATED",
+            message: `Approved spec on ${event.output.itemKey}`,
+          });
+          return { target: "loading" };
+        },
+        onError: ({ event }, enq) => {
+          const description = getErrorMessage(event.error, "Failed to approve spec");
+          enq.emit({
+            type: "NOTIFY_ERROR",
+            title: "Spec approval failed",
             description,
           });
           return {

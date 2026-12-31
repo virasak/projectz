@@ -120,6 +120,7 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
     snapshot.matches("resumingExternal") ||
     snapshot.matches("declaringBlocker") ||
     snapshot.matches("requestingSpecChanges") ||
+    snapshot.matches("approvingSpec") ||
     snapshot.matches("updatingStatus");
 
   onSettled(() => {
@@ -514,7 +515,7 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                         "REQUEST_SPEC_CHANGES"
                       )}
                       actionBusy={actionBusy()}
-                      onApprove={() => send({ type: "CHANGE_STATUS", status: "ready" })}
+                      onApprove={() => send({ type: "APPROVE_SPEC" })}
                       onRequestChanges={(reason) => send({ type: "REQUEST_SPEC_CHANGES", reason })}
                     />
 

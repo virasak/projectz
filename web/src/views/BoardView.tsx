@@ -11,7 +11,7 @@ import {
 import { WORK_ITEM_STATUS_META } from "../../../src/domain/state-machine";
 import {
   type ProjectBoard,
-  updateWorkItem,
+  sendWorkItemCommand,
   type WorkItemRecord,
   type WorkItemStatus,
 } from "../api";
@@ -362,7 +362,11 @@ export function BoardView(props: BoardViewProps) {
       draft.movingItemId = item.id;
     });
     try {
-      const updated = await updateWorkItem(item.id, { status: targetStatus });
+      const res = await sendWorkItemCommand(item.id, {
+        type: "change_status",
+        toStatus: targetStatus,
+      });
+      const updated = res.workItem;
       setDnd((draft) => {
         draft.pendingTerminalMove = null;
       });

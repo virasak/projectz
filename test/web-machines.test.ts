@@ -84,9 +84,11 @@ import {
 import { validateAndBuildCreateProjectPayload } from "../web/src/lib/projectValidation";
 import { buildVcsSyncKey } from "../web/src/lib/vcsSettingsSync";
 import {
+  MIXED_WORK_ITEM_PATCH_MESSAGE,
   type TicketBundleOutput,
   type TicketPageEmittedEvent,
   ticketPageMachine,
+  workItemCommandFromPatch,
 } from "../web/src/machines/ticketPageMachine";
 import {
   type WorkItemDialogEmittedEvent,
@@ -1572,6 +1574,11 @@ describe("workItemDialogMachine", () => {
           input: { workItemId: string; status: WorkItemStatus };
         }): Promise<{ status: WorkItemStatus }> => ({ status: input.status }))
     );
+    const approveSpec = vi.fn(
+      async (_arg: { input: { workItemId: string } }): Promise<{ itemKey: string }> => ({
+        itemKey: initialDetail.workItem.itemKey,
+      })
+    );
 
     const machine = workItemDialogMachine.provide({
       actors: {
@@ -1580,6 +1587,7 @@ describe("workItemDialogMachine", () => {
         resetQuarantine: createAsyncLogic({ run: resetQuarantine }),
         resumeExternal: createAsyncLogic({ run: resumeExternal }),
         changeStatus: createAsyncLogic({ run: changeStatus }),
+        approveSpec: createAsyncLogic({ run: approveSpec }),
       },
     });
 
@@ -1597,6 +1605,7 @@ describe("workItemDialogMachine", () => {
       resetQuarantine,
       resumeExternal,
       changeStatus,
+      approveSpec,
       getFetchCount: () => fetchCount,
     };
   }
@@ -1647,6 +1656,7 @@ describe("workItemDialogMachine", () => {
     expect(decideGate).toHaveBeenCalledWith(
       expect.objectContaining({
         input: {
+          workItemId: "wi-1",
           gateId: "gate-1",
           decision: "approved",
           decisionNote: "Reviewed diff",
@@ -1817,6 +1827,32 @@ describe("workItemDialogMachine", () => {
     expect(emitted).toContainEqual({
       type: "MUTATED",
       message: "Resumed CORE-1 to ready",
+    });
+  });
+
+  it("handles APPROVE_SPEC by sending approve_spec and reloading detail", async () => {
+    const reloadedDetail = makeWorkItemDetail({
+      workItem: makeWorkItem({ id: "wi-1", itemKey: "CORE-1", status: "ready" }),
+    });
+    const { actor, emitted, approveSpec, changeStatus, getFetchCount } = setupDialogTest({
+      reloadedDetail,
+    });
+
+    actor.send({ type: "OPEN", workItemId: "wi-1" });
+    await waitFor(actor, (s) => s.matches("ready"));
+
+    actor.send({ type: "APPROVE_SPEC" });
+    const snap = await waitFor(actor, (s) => s.matches("ready") && getFetchCount() === 2);
+
+    expect(approveSpec).toHaveBeenCalledWith(
+      expect.objectContaining({ input: { workItemId: "wi-1" } }),
+      expect.anything()
+    );
+    expect(changeStatus).not.toHaveBeenCalled();
+    expect(snap.context.detail).toEqual(reloadedDetail);
+    expect(emitted).toContainEqual({
+      type: "MUTATED",
+      message: "Approved spec on CORE-1",
     });
   });
 
@@ -2747,6 +2783,25 @@ describe("ProjectSettingsView helpers", () => {
 });
 
 describe("ticketPageMachine", () => {
+  it("builds one command per patch and rejects mixed metadata, status, and spec-change patches", () => {
+    expect(workItemCommandFromPatch({ lane: "platform", priority: 1 })).toEqual({
+      type: "update_work_item_metadata",
+      lane: "platform",
+      priority: 1,
+    });
+    expect(workItemCommandFromPatch({ status: "blocked" })).toEqual({
+      type: "change_status",
+      toStatus: "blocked",
+    });
+    expect(workItemCommandFromPatch({ specChangeReason: "Clarify scope" })).toEqual({
+      type: "request_spec_changes",
+      reason: "Clarify scope",
+    });
+    expect(() =>
+      workItemCommandFromPatch({ title: "Renamed", status: "ready", specChangeReason: "Nope" })
+    ).toThrow(MIXED_WORK_ITEM_PATCH_MESSAGE);
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -2959,7 +3014,12 @@ describe("ticketPageMachine", () => {
     await waitFor(actor, (s) => s.matches("ready") && fetchCount === 4);
     expect(decideGateMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        input: { gateId: "gate-1", decision: "approved", decisionNote: "LGTM" },
+        input: {
+          workItemId: "wi-1",
+          gateId: "gate-1",
+          decision: "approved",
+          decisionNote: "LGTM",
+        },
       }),
       expect.anything()
     );
