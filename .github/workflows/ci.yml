@@ -87,7 +87,10 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          output="$(npx wrangler preview --name "pr-${{ github.event.pull_request.number }}" --json)"
+          output="$(npx wrangler preview \
+            --name "pr-${{ github.event.pull_request.number }}" \
+            --var "APP_BASE_URL:https://pr-${{ github.event.pull_request.number }}-agent-pm-control-plane.virasak.workers.dev" \
+            --json)"
           printf '%s\n' "$output"
           node -e '
             const fs = require("fs");
