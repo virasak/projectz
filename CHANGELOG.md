@@ -2,11 +2,25 @@
 
 All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-builder`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and portable skills).
 
-## Unreleased
+## v0.12.0 (2026-12-31)
+
+Minor release adding human approval of autonomous PM specs (`awaiting_spec_approval`), force-stopping active agent jobs from the Telemetry UI, the interactive `/statechart` view for `workItemMachine`, and CLI usage docs for running supported coding agents (881/881 tests across 54 suites, 14 lifecycle states, 13 D1 migrations, 21 D1 tables, 11 DO SQLite tables, 84 REST routes, 26 MCP tools).
 
 ### Added
 
-- **Human spec approval (`PROJZ-83`).** Adds lifecycle status `awaiting_spec_approval` between `specifying` and `ready`. A non-human PM submits a finished spec for human approval. A human with `tasks:write` approves it to `ready` or requests changes back to `backlog` with one `specFeedback` note (`migrations/0013_spec_feedback.sql`). The status shares the existing Awaiting Approval column and Approval Inbox. MCP tool count stays 26. D1 table count stays 21.
+- **Human spec approval (`#146`, PROJZ-83).** Adds lifecycle status `awaiting_spec_approval` (14 states total) between `specifying` and `ready`. A non-human PM submits a finished spec for human approval. A human with `tasks:write` approves it to `ready` or requests changes back to `backlog` with one `specFeedback` note (`migrations/0013_spec_feedback.sql`). The status shares the existing Awaiting Approval column and Approval Inbox. MCP tool count stays 26. D1 table count stays 21.
+- **Force stop active agent job from Telemetry UI (`#149`).** Adds `POST /api/v1/projects/:projectId/worker-jobs/stop` (84 REST routes total), the `worker_job_stops` DO SQLite table (11 DO tables total), worker stop-command protocol frames, and **Force Stop** controls in `TelemetryView` so operators can terminate a running agent job from the control plane.
+- **Interactive `/statechart` page (`#150`).** Adds `src/domain/statechart-graph.ts`, `web/src/components/statechart/layout.ts`, `StatechartDetailPanel.tsx`, and `StatechartView.tsx` at `/statechart` to visualize the full `workItemMachine` statechart with interactive node/transition inspection, reachable from the sidebar footer.
+
+### Changed
+
+- **CLI coding agent documentation (`#147`, PROJZ-84).** Adds a Projectz CLI section to `README.md` and updates `docs/manual/chapters/11-daemons.html` documenting how to run supported coding agents (`agy`, `claude`, `codex`, `grok`, `acp`, and `custom`).
+
+### Upgrade notes
+
+- Apply D1 migration `0013_spec_feedback.sql` (automated by the `v*` release workflow). It adds nullable `spec_feedback` on `work_items`. D1 table count stays at 21 across 13 migrations; `ProjectCoordinatorDO` SQLite grows to 11 tables with `worker_job_stops`.
+- Upgrade CLIs together with the control plane so daemons handle remote job force-stop frames and PM workers submit specs through `awaiting_spec_approval`.
+- No UI screenshot PNGs under `docs/manual/assets/` or `docs/slides/assets/` were recaptured during this release cut.
 
 ## v0.11.0 (2026-12-31)
 
