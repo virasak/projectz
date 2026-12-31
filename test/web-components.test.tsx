@@ -113,6 +113,22 @@ function findButtonByText(root: ParentNode, text: string): HTMLButtonElement | u
   );
 }
 
+function inboxOptions(root: ParentNode): HTMLElement[] {
+  return Array.from(root.querySelectorAll('[data-inbox-pane="list"] [role="option"]'));
+}
+
+function selectInboxOption(root: ParentNode, label: string): HTMLElement {
+  const option = inboxOptions(root).find((element) => (element.textContent ?? "").includes(label));
+  if (!option) {
+    throw new Error(`missing inbox option ${label}`);
+  }
+  option.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  option.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+  option.click();
+  flush();
+  return option;
+}
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -3594,8 +3610,8 @@ describe("BoardView", () => {
 
     const strip = host.querySelector('nav[data-mobile-column-strip="true"]');
     expect(strip).not.toBeNull();
-    const mobileTitles = Array.from(strip?.querySelectorAll("button") ?? []).map(
-      (button) => (button.querySelector("span")?.textContent ?? "").trim()
+    const mobileTitles = Array.from(strip?.querySelectorAll("button") ?? []).map((button) =>
+      (button.querySelector("span")?.textContent ?? "").trim()
     );
     expect(mobileTitles).toEqual(expectedTitles);
   });
@@ -4824,6 +4840,192 @@ describe("View state management", () => {
     expect(onSelectWorkItem).toHaveBeenLastCalledWith("wi-1");
   });
 
+  it("InboxView uses an email-style list on the left and mounts only the selected item", () => {
+    const specItem = makeWorkItem({
+      id: "wi-spec",
+      itemKey: "CORE-S",
+      title: "Spec waiting",
+      status: "awaiting_spec_approval",
+      specMarkdown: "Ship the inbox split.\nSecond line stays out of the snippet.",
+      acceptanceCriteria: ["List is on the left"],
+    });
+    const inbox: ProjectInbox = {
+      projectId: "proj-1",
+      trustBoundaryGlobs: [],
+      pendingGates: [
+        {
+          id: "gate-1",
+          workItemId: "wi-1",
+          itemKey: "CORE-1",
+          workItemTitle: "First gated item",
+          gateType: "trust_boundary",
+          status: "pending",
+          reason: "Touched auth",
+          requestedBy: "builder-1",
+          decidedBy: null,
+          decisionNote: null,
+          decidedAt: null,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        },
+        {
+          id: "gate-1b",
+          workItemId: "wi-1",
+          itemKey: "CORE-1",
+          workItemTitle: "First gated item",
+          gateType: "budget_override",
+          status: "pending",
+          reason: "Second gate reason stays off the row",
+          requestedBy: "builder-1",
+          decidedBy: null,
+          decisionNote: null,
+          decidedAt: null,
+          createdAt: "2026-01-01T00:00:01.000Z",
+        },
+        {
+          id: "gate-2",
+          workItemId: "wi-2",
+          itemKey: "CORE-2",
+          workItemTitle: "Second gated item",
+          gateType: "trust_boundary",
+          status: "pending",
+          reason: "Touched migrations",
+          requestedBy: "builder-2",
+          decidedBy: null,
+          decisionNote: null,
+          decidedAt: null,
+          createdAt: "2026-01-01T00:00:02.000Z",
+        },
+      ],
+      awaitingSpecApprovalItems: [specItem],
+      quarantinedItems: [
+        makeWorkItem({
+          id: "wi-3",
+          itemKey: "CORE-3",
+          title: "Quarantined item",
+          status: "quarantined",
+        }),
+      ],
+      verdictsByWorkItemId: {},
+    };
+
+    const onSelectWorkItem = vi.fn();
+    const host = mountSolid(() => (
+      <InboxView
+        inbox={inbox}
+        refreshNonce={-1}
+        onSelectWorkItem={onSelectWorkItem}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    const panes = host.querySelectorAll("[data-inbox-pane]");
+    expect(Array.from(panes).map((pane) => pane.getAttribute("data-inbox-pane"))).toEqual([
+      "list",
+      "reading",
+    ]);
+    expect(panes[0]?.parentElement?.className).toContain(
+      "lg:grid-cols-[minmax(16rem,22rem)_minmax(0,1fr)]"
+    );
+    expect(panes[0]?.className).toContain("lg:max-h-[calc(100dvh-8rem)]");
+    expect(panes[1]?.className).toContain("max-lg:hidden");
+    expect(host.querySelector('[role="listbox"]')?.getAttribute("aria-label")).toBe(
+      "Approval inbox"
+    );
+
+    const options = () => inboxOptions(host);
+    expect(options().map((option) => option.textContent)).toEqual([
+      expect.stringContaining("CORE-1"),
+      expect.stringContaining("CORE-2"),
+      expect.stringContaining("CORE-S"),
+      expect.stringContaining("CORE-3"),
+    ]);
+    expect(options()[0]?.textContent).toContain("trust_boundary");
+    expect(options()[0]?.textContent).toContain("budget_override");
+    expect(options()[0]?.textContent).toContain("Touched auth");
+    expect(options()[0]?.textContent).not.toContain("Second gate reason");
+    expect(options()[2]?.textContent).toContain("Spec");
+    expect(options()[2]?.textContent).toContain("Ship the inbox split.");
+    expect(options()[3]?.textContent).toContain("Quarantine");
+    expect(options()[3]?.textContent).toContain("Quarantined");
+
+    expect(options()[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(options()[0]?.tabIndex).toBe(0);
+    expect(
+      options()
+        .slice(1)
+        .every((option) => option.getAttribute("aria-selected") === "false")
+    ).toBe(true);
+    expect(
+      options()
+        .slice(1)
+        .every((option) => option.tabIndex === -1)
+    ).toBe(true);
+    expect(host.querySelectorAll('article[data-kind="approval"]')).toHaveLength(2);
+    expect(host.querySelector('[data-kind="spec-approval"]')).toBeNull();
+    expect(findButtonByText(host, "Open ticket")).toBeDefined();
+    expect(
+      Array.from(host.querySelectorAll("button")).filter((button) =>
+        (button.textContent ?? "").includes("Open ticket")
+      )
+    ).toHaveLength(1);
+
+    const pressArrow = (key: "ArrowDown" | "ArrowUp") => {
+      const selected = options().find((option) => option.getAttribute("aria-selected") === "true");
+      selected?.focus();
+      selected?.dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })
+      );
+      flush();
+    };
+
+    pressArrow("ArrowDown");
+    expect(options()[1]?.getAttribute("aria-selected")).toBe("true");
+    expect(options()[0]?.getAttribute("aria-selected")).toBe("false");
+    expect(options()[1]?.tabIndex).toBe(0);
+    expect(host.querySelectorAll('article[data-kind="approval"]')).toHaveLength(1);
+    expect(host.textContent).toContain("Touched migrations");
+
+    pressArrow("ArrowDown");
+    pressArrow("ArrowDown");
+    expect(options()[3]?.getAttribute("aria-selected")).toBe("true");
+    pressArrow("ArrowDown");
+    expect(options()[3]?.getAttribute("aria-selected")).toBe("true");
+    pressArrow("ArrowUp");
+    expect(options()[2]?.getAttribute("aria-selected")).toBe("true");
+
+    selectInboxOption(host, "CORE-S");
+    expect(host.querySelector('[data-kind="spec-approval"]')).not.toBeNull();
+    expect(host.querySelector('[data-action="inbox-back"]')).not.toBeNull();
+    expect(panes[0]?.className).toContain("max-lg:hidden");
+
+    findButtonByText(host, "Back to inbox")?.click();
+    flush();
+    expect(panes[0]?.className).not.toContain("max-lg:hidden");
+    expect(document.activeElement).toBe(options()[2]);
+    expect(options()[2]?.getAttribute("aria-selected")).toBe("true");
+
+    findButtonByText(host, "Open ticket")?.click();
+    expect(onSelectWorkItem).toHaveBeenCalledWith("wi-spec");
+
+    const emptyHost = mountSolid(() => (
+      <InboxView
+        inbox={{
+          projectId: "proj-1",
+          trustBoundaryGlobs: [],
+          pendingGates: [],
+          quarantinedItems: [],
+          awaitingSpecApprovalItems: [],
+          verdictsByWorkItemId: {},
+        }}
+        refreshNonce={-1}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+    expect(emptyHost.textContent).toContain("Inbox Clear");
+    expect(emptyHost.querySelector("[data-inbox-pane]")).toBeNull();
+  });
+
   it("InboxView maintains independent per-gate notes and per-item quarantine budget drafts", () => {
     const inbox: ProjectInbox = {
       projectId: "proj-1",
@@ -4876,16 +5078,25 @@ describe("View state management", () => {
       <InboxView inbox={inbox} refreshNonce={-1} onSelectWorkItem={vi.fn()} onMutated={vi.fn()} />
     ));
 
-    const noteInputs = host.querySelectorAll(
-      'input[placeholder="Optional approval or change-request rationale"]'
-    );
-    expect(noteInputs.length).toBe(2);
-    setInputValue(noteInputs[0] as HTMLInputElement, "Note for gate 1");
-    setInputValue(noteInputs[1] as HTMLInputElement, "Note for gate 2");
+    const noteInput = () =>
+      host.querySelector(
+        'input[placeholder="Optional approval or change-request rationale"]'
+      ) as HTMLInputElement;
+    expect(noteInput()).toBeTruthy();
+    setInputValue(noteInput(), "Note for gate 1");
     flush();
-    expect((noteInputs[0] as HTMLInputElement).value).toBe("Note for gate 1");
-    expect((noteInputs[1] as HTMLInputElement).value).toBe("Note for gate 2");
+    expect(noteInput().value).toBe("Note for gate 1");
 
+    selectInboxOption(host, "CORE-2");
+    expect(noteInput()).toBeTruthy();
+    setInputValue(noteInput(), "Note for gate 2");
+    flush();
+    expect(noteInput().value).toBe("Note for gate 2");
+
+    selectInboxOption(host, "CORE-1");
+    expect(noteInput().value).toBe("Note for gate 1");
+
+    selectInboxOption(host, "CORE-3");
     const numberInputs = host.querySelectorAll('input[type="number"]');
     expect(numberInputs.length).toBe(4);
     setInputValue(numberInputs[0] as HTMLInputElement, "6");
@@ -5009,43 +5220,51 @@ describe("View state management", () => {
       <InboxView inbox={inbox} refreshNonce={0} onSelectWorkItem={vi.fn()} onMutated={vi.fn()} />
     ));
 
+    const readingPane = () => host.querySelector('[data-inbox-pane="reading"]') as HTMLElement;
+
     await vi.waitFor(() => {
-      expect(host.textContent).toContain("feat/healthy-pr");
-      expect(host.textContent).toContain("Upstream DB timeout");
-      expect(host.textContent).toContain("Quarantine detail unavailable");
+      expect(readingPane().textContent).toContain("Upstream DB timeout");
     });
 
     const failingGateCard = host.querySelector(
       'article[aria-labelledby="gate-title-gate-1"]'
     ) as HTMLElement;
-    const healthyGateCard = host.querySelector(
-      'article[aria-labelledby="gate-title-gate-2"]'
-    ) as HTMLElement;
-    const failingQuarantineCard = host.querySelector(
-      'article[aria-labelledby="quarantine-title-wi-3"]'
-    ) as HTMLElement;
+    expect(failingGateCard).not.toBeNull();
+    expect(host.querySelector('article[aria-labelledby="gate-title-gate-2"]')).toBeNull();
 
-    const failingGateAlert = failingGateCard.querySelector('[role="alert"]');
-    expect(failingGateAlert?.getAttribute("data-tone")).toBe("error");
-    expect(failingGateAlert?.textContent).toContain(
+    const failingAlerts = Array.from(readingPane().querySelectorAll('[role="alert"]'));
+    expect(failingAlerts).toHaveLength(1);
+    expect(failingAlerts[0]?.getAttribute("data-tone")).toBe("error");
+    expect(failingAlerts[0]?.textContent).toContain(
       "Failed to load ticket details: Upstream DB timeout"
     );
     expect(failingGateCard.textContent).not.toContain(
       "No R2 verification packet attached to this gate."
     );
+    expect(failingAlerts[0]?.closest("article")).toBeNull();
 
+    selectInboxOption(host, "CORE-2");
+    await vi.waitFor(() => {
+      expect(readingPane().textContent).toContain("feat/healthy-pr");
+    });
+    const healthyGateCard = host.querySelector(
+      'article[aria-labelledby="gate-title-gate-2"]'
+    ) as HTMLElement;
     expect(healthyGateCard.textContent).toContain("feat/healthy-pr");
-    expect(healthyGateCard.querySelector('[role="alert"]')).toBeNull();
+    expect(readingPane().querySelector('[role="alert"]')).toBeNull();
+    expect(host.textContent).not.toContain("Upstream DB timeout");
 
-    const failingQuarantineAlert = failingQuarantineCard.querySelector('[role="alert"]');
-    expect(failingQuarantineAlert?.getAttribute("data-tone")).toBe("error");
-    expect(failingQuarantineAlert?.textContent).toContain(
+    selectInboxOption(host, "CORE-3");
+    await vi.waitFor(() => {
+      expect(readingPane().textContent).toContain("Quarantine detail unavailable");
+    });
+    const quarantineAlerts = Array.from(readingPane().querySelectorAll('[role="alert"]'));
+    expect(quarantineAlerts).toHaveLength(1);
+    expect(quarantineAlerts[0]?.getAttribute("data-tone")).toBe("error");
+    expect(quarantineAlerts[0]?.textContent).toContain(
       "Failed to load ticket details: Quarantine detail unavailable"
     );
-
-    const allAlerts = Array.from(host.querySelectorAll('[role="alert"]'));
-    expect(allAlerts.length).toBe(2);
-    expect(allAlerts.every((el) => el.closest("article") !== null)).toBe(true);
+    expect(quarantineAlerts[0]?.closest('[data-inbox-pane="reading"]')).toBe(readingPane());
   });
 
   it("InboxView aborts in-flight detail and packet requests on refreshNonce change and unmount without showing abort alerts", async () => {
@@ -5311,13 +5530,18 @@ describe("View state management", () => {
       <InboxView inbox={inbox} refreshNonce={-1} onSelectWorkItem={vi.fn()} onMutated={onMutated} />
     ));
 
-    const noteInputs = host.querySelectorAll(
-      'input[placeholder="Optional approval or change-request rationale"]'
-    );
-    expect(noteInputs.length).toBe(2);
-    setInputValue(noteInputs[0] as HTMLInputElement, "Looks good");
-    setInputValue(noteInputs[1] as HTMLInputElement, "Needs follow-up");
+    const noteInput = () =>
+      host.querySelector(
+        'input[placeholder="Optional approval or change-request rationale"]'
+      ) as HTMLInputElement;
+    expect(noteInput()).toBeTruthy();
+    setInputValue(noteInput(), "Looks good");
     flush();
+    selectInboxOption(host, "CORE-2");
+    setInputValue(noteInput(), "Needs follow-up");
+    flush();
+    selectInboxOption(host, "CORE-1");
+    expect(noteInput().value).toBe("Looks good");
 
     const firstGateCard = host.querySelector(
       'article[aria-labelledby="gate-title-gate-1"]'
@@ -5343,8 +5567,9 @@ describe("View state management", () => {
         }),
       })
     );
-    expect((noteInputs[0] as HTMLInputElement).value).toBe("");
-    expect((noteInputs[1] as HTMLInputElement).value).toBe("Needs follow-up");
+    expect(noteInput().value).toBe("");
+    selectInboxOption(host, "CORE-2");
+    expect(noteInput().value).toBe("Needs follow-up");
   });
 
   it("TicketDetailView toggles rendered/raw spec mode and enters/cancels content edit mode", async () => {
@@ -5743,9 +5968,7 @@ describe("View state management", () => {
           ((init as RequestInit | undefined)?.method ?? "GET").toUpperCase() === "POST"
       );
       expect(cmdCalls).toHaveLength(1);
-      const body = JSON.parse(
-        String((cmdCalls[0]?.[1] as RequestInit | undefined)?.body ?? "{}")
-      );
+      const body = JSON.parse(String((cmdCalls[0]?.[1] as RequestInit | undefined)?.body ?? "{}"));
       expect(body).toEqual({ type: "change_status", toStatus: "canceled" });
     });
 
@@ -8175,10 +8398,10 @@ describe("Verdict visibility in InboxView and BoardView", () => {
       <InboxView inbox={inbox} refreshNonce={-1} onSelectWorkItem={vi.fn()} onMutated={vi.fn()} />
     ));
 
-    const gateCards = Array.from(host.querySelectorAll('article[data-kind="approval"]'));
-    expect(gateCards).toHaveLength(2);
+    const gateCards = () => Array.from(host.querySelectorAll('article[data-kind="approval"]'));
+    expect(gateCards()).toHaveLength(1);
 
-    const reviewedGate = gateCards[0] as HTMLElement;
+    const reviewedGate = gateCards()[0] as HTMLElement;
     const reviewedGateText = reviewedGate.textContent ?? "";
     expect(reviewedGateText).toContain("Latest Reviewer Verdicts");
     expect(reviewedGateText).toContain("security: BLOCK");
@@ -8190,14 +8413,18 @@ describe("Verdict visibility in InboxView and BoardView", () => {
       reviewedGateText.indexOf("Approve Gate")
     );
 
-    const unreviewedGate = gateCards[1] as HTMLElement;
+    selectInboxOption(host, "CORE-2");
+    const unreviewedGate = gateCards()[0] as HTMLElement;
     expect(unreviewedGate.textContent).toContain("Latest Reviewer Verdicts");
     expect(unreviewedGate.textContent).toContain("No reviewer verdicts recorded yet");
+    expect(unreviewedGate.textContent).not.toContain("security: BLOCK");
 
-    const quarantineCards = Array.from(host.querySelectorAll('article[data-kind="quarantine"]'));
-    expect(quarantineCards).toHaveLength(2);
+    selectInboxOption(host, "CORE-3");
+    const quarantineCards = () =>
+      Array.from(host.querySelectorAll('article[data-kind="quarantine"]'));
+    expect(quarantineCards()).toHaveLength(1);
 
-    const reviewedQuarantine = quarantineCards[0] as HTMLElement;
+    const reviewedQuarantine = quarantineCards()[0] as HTMLElement;
     const reviewedQuarantineText = reviewedQuarantine.textContent ?? "";
     expect(reviewedQuarantineText).toContain("Latest Reviewer Verdicts");
     expect(reviewedQuarantineText).toContain("code: ERROR");
@@ -8208,9 +8435,11 @@ describe("Verdict visibility in InboxView and BoardView", () => {
       reviewedQuarantineText.indexOf("Reset Quarantine Budget")
     );
 
-    const unreviewedQuarantine = quarantineCards[1] as HTMLElement;
+    selectInboxOption(host, "CORE-4");
+    const unreviewedQuarantine = quarantineCards()[0] as HTMLElement;
     expect(unreviewedQuarantine.textContent).toContain("Latest Reviewer Verdicts");
     expect(unreviewedQuarantine.textContent).toContain("No reviewer verdicts recorded yet");
+    expect(unreviewedQuarantine.textContent).not.toContain("code: ERROR");
   });
 
   it("BoardView renders compact verdict pills only for reviewed items in Kanban and Verdicts column in List view", () => {
@@ -9022,7 +9251,16 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
     expect(findButtonByText(readOnlyHost, "Reset Quarantine Budget")).toBeUndefined();
     expect(readOnlyHost.textContent).not.toContain("Decision Note");
     expect(readOnlyHost.textContent).not.toContain("New Max Agent Turns");
-    expect(findButtonByText(readOnlyHost, "Inspect Full Context")).toBeDefined();
+    expect(findButtonByText(readOnlyHost, "Open ticket")).toBeDefined();
+    expect(findButtonByText(readOnlyHost, "Inspect Full Context")).toBeUndefined();
+    selectInboxOption(readOnlyHost, "CORE-Q");
+    expect(findButtonByText(readOnlyHost, "Reset Quarantine Budget")).toBeUndefined();
+    expect(readOnlyHost.textContent).not.toContain("New Max Agent Turns");
+    expect(
+      Array.from(readOnlyHost.querySelectorAll("button")).filter((button) =>
+        (button.textContent ?? "").includes("Open ticket")
+      )
+    ).toHaveLength(1);
 
     cleanupAll();
     const authorizedHost = mountSolid(() => (
@@ -9032,7 +9270,10 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
     expect(authorizedHost.querySelector('[data-scope-note="approvals:decide"]')).toBeNull();
     expect(findButtonByText(authorizedHost, "Approve Gate")).toBeDefined();
     expect(findButtonByText(authorizedHost, "Request Changes")).toBeDefined();
+    expect(findButtonByText(authorizedHost, "Reset Quarantine Budget")).toBeUndefined();
+    selectInboxOption(authorizedHost, "CORE-Q");
     expect(findButtonByText(authorizedHost, "Reset Quarantine Budget")).toBeDefined();
+    expect(findButtonByText(authorizedHost, "Approve Gate")).toBeUndefined();
   });
 
   it("ProjectSettingsView gates VCS and repository mutations when canWriteProjects is false", () => {
@@ -10181,7 +10422,8 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
-        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
         const method = (init?.method ?? "GET").toUpperCase();
         if (url.endsWith(`/api/v1/work-items/${item.id}/commands`) && method === "POST") {
           const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
@@ -10303,7 +10545,8 @@ describe("spec approval commands", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
-        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
         const method = (init?.method ?? "GET").toUpperCase();
         if (url.endsWith(`/api/v1/work-items/${item.id}/commands`) && method === "POST") {
           const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
@@ -12428,6 +12671,7 @@ describe("PROJZ-112 command endpoint payloads", () => {
       expect(onMutated).toHaveBeenCalledWith(`Approved spec for ${specItem.itemKey}`);
     });
 
+    selectInboxOption(host, quarantinedItem.itemKey);
     const resetBtn = findButtonByText(host, "Reset Quarantine Budget");
     expect(resetBtn).toBeDefined();
     resetBtn?.click();
@@ -12541,9 +12785,7 @@ describe("PROJZ-112 command endpoint payloads", () => {
         const controlledId = triggerEl.getAttribute("aria-controls");
         const listbox = controlledId ? document.getElementById(controlledId) : null;
         const container =
-          listbox ??
-          Array.from(document.body.querySelectorAll('[role="listbox"]')).at(-1) ??
-          null;
+          listbox ?? Array.from(document.body.querySelectorAll('[role="listbox"]')).at(-1) ?? null;
         expect(container).not.toBeNull();
         const found = Array.from((container as Element).querySelectorAll('[role="option"]')).find(
           (el) => (el.textContent ?? "").includes(optionText)
