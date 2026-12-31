@@ -10116,6 +10116,119 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
     expect(document.body.textContent).toContain("Must be a whole number between 1 and 100.");
     expect(dialogBtn.disabled).toBe(true);
   });
+
+  it("keeps mutation controls disabled and ignores duplicate submits while requestingSpecChanges is in flight", async () => {
+    const item = makeWorkItem({
+      id: "wi-spec-busy",
+      itemKey: "CORE-SPEC-1",
+      title: "Spec approval item",
+      status: "awaiting_spec_approval",
+      specMarkdown: "## Summary\nDocument rollback notes clearly.",
+      acceptanceCriteria: ["Includes rollback verification steps"],
+      specFeedback: null,
+    });
+    let currentDetail = withServerAllowedActions(makeWorkItemDetail(item));
+    const patchCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const patchResolvers: Array<(response: Response) => void> = [];
+    const onMutated = vi.fn();
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (method === "PATCH") {
+          const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+          patchCalls.push({ url, body });
+          return new Promise<Response>((resolve) => {
+            patchResolvers.push(resolve);
+          });
+        }
+        return Promise.resolve(jsonResponse(currentDetail));
+      })
+    );
+
+    mountSolid(() => (
+      <WorkItemDialog
+        workItemId={item.id}
+        currentActor={makeActorUser({ role: "human", scopes: ["tasks:write"] })}
+        canWriteTasks={true}
+        canApproveGates={true}
+        refreshNonce={0}
+        onClose={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+        onMutated={onMutated}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(findButtonByText(document.body, "Approve spec")).toBeDefined();
+      expect(
+        document.body.querySelector('textarea[aria-label="Request changes note"]')
+      ).not.toBeNull();
+      expect(findButtonByText(document.body, "Request changes")).toBeDefined();
+      expect(
+        document.body.querySelector('button[aria-label="Change work item status"]')
+      ).not.toBeNull();
+    });
+
+    const approveBtn = findButtonByText(document.body, "Approve spec") as HTMLButtonElement;
+    const noteTextarea = document.body.querySelector(
+      'textarea[aria-label="Request changes note"]'
+    ) as HTMLTextAreaElement;
+    const requestBtn = findButtonByText(document.body, "Request changes") as HTMLButtonElement;
+    const statusBtn = document.body.querySelector(
+      'button[aria-label="Change work item status"]'
+    ) as HTMLButtonElement;
+
+    expect(approveBtn.disabled).toBe(false);
+    expect(noteTextarea.disabled).toBe(false);
+    expect(statusBtn.disabled).toBe(false);
+    expect(requestBtn.disabled).toBe(true);
+
+    setInputValue(noteTextarea, "Needs clearer rollback notes");
+    flush();
+    expect(requestBtn.disabled).toBe(false);
+
+    requestBtn.click();
+    flush();
+
+    await vi.waitFor(() => {
+      expect(patchCalls).toHaveLength(1);
+    });
+    expect(patchCalls[0]?.body).toEqual({
+      specChangeReason: "Needs clearer rollback notes",
+    });
+
+    expect(approveBtn.disabled).toBe(true);
+    expect(noteTextarea.disabled).toBe(true);
+    expect(requestBtn.disabled).toBe(true);
+    expect(statusBtn.disabled).toBe(true);
+
+    requestBtn.click();
+    approveBtn.click();
+    flush();
+    expect(patchCalls).toHaveLength(1);
+
+    const updatedItem = {
+      ...item,
+      status: "backlog" as const,
+      specFeedback: "Needs clearer rollback notes",
+    };
+    currentDetail = withServerAllowedActions(makeWorkItemDetail(updatedItem));
+    patchResolvers[0]?.(jsonResponse({ workItem: updatedItem }));
+
+    await vi.waitFor(() => {
+      expect(onMutated).toHaveBeenCalledWith(`Requested spec changes on ${item.itemKey}`);
+      expect(document.body.textContent).toContain("Needs clearer rollback notes");
+      const recoveredStatusBtn = document.body.querySelector(
+        'button[aria-label="Change work item status"]'
+      ) as HTMLButtonElement | null;
+      expect(recoveredStatusBtn).not.toBeNull();
+      expect(recoveredStatusBtn?.disabled).toBe(false);
+    });
+    expect(patchCalls).toHaveLength(1);
+  });
 });
 
 describe("StateTrajectory", () => {
