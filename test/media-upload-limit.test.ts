@@ -1,5 +1,5 @@
 import { createExecutionContext, env } from "cloudflare:test";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createApp } from "../src/api/routes";
 import { WorkItemMediaOutputSchema } from "../src/domain/schemas";
@@ -127,9 +127,28 @@ function createPatchedFile(
   return file;
 }
 
+function makeMultipartOverflowChunks(maxBytes: number): Uint8Array[] {
+  const prefix = new TextEncoder().encode(
+    '------testboundary\r\nContent-Disposition: form-data; name="file"; filename="big.png"\r\nContent-Type: image/png\r\n\r\n'
+  );
+  return [prefix, makePngBuffer(maxBytes - prefix.byteLength), new Uint8Array(1), new Uint8Array(1024)];
+}
+
+async function readStoredMediaBytes(r2Key: string): Promise<Uint8Array> {
+  const object = await env.ARTIFACTS_BUCKET.get(r2Key);
+  if (!object) {
+    throw new Error(`Expected stored media object at '${r2Key}'`);
+  }
+  return new Uint8Array(await object.arrayBuffer());
+}
+
 describe("media upload byte limit", () => {
   beforeEach(async () => {
     await applyTestMigrations();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   describe("readStreamWithByteLimit", () => {
@@ -443,6 +462,7 @@ describe("media upload byte limit", () => {
 
     it("rejects multipart upload with Content-Length > MAX_MEDIA_BYTES + 256 KiB before calling formData()", async () => {
       const { builder, workItem } = await setupMediaFixture("ML7");
+      const { stream, getPullCount } = makeTrackingStream([new Uint8Array([1, 2, 3])]);
       const request = new Request(`https://example.com/api/v1/work-items/${workItem.id}/media`, {
         method: "POST",
         headers: {
@@ -450,14 +470,15 @@ describe("media upload byte limit", () => {
           "Content-Type": "multipart/form-data; boundary=----testboundary",
           "Content-Length": String(MAX_MEDIA_BYTES + MULTIPART_OVERHEAD_BYTES + 1),
         },
-        body: "------testboundary--\r\n",
+        body: stream,
       });
-      const formDataSpy = vi.spyOn(request, "formData");
+      const formDataSpy = vi.spyOn(Request.prototype, "formData");
 
       const res = await createApp().fetch(request, env, createExecutionContext());
       expect(res.status).toBe(413);
       const body = await parseJsonResponse(res, ErrorEnvelopeSchema);
       expect(body.error.code).toBe("PAYLOAD_TOO_LARGE");
+      expect(getPullCount()).toBe(0);
       expect(formDataSpy).not.toHaveBeenCalled();
     });
 
@@ -480,14 +501,26 @@ describe("media upload byte limit", () => {
           body: "------testboundary--\r\n",
         }
       );
-      vi.spyOn(stubbedRequest, "formData").mockResolvedValue(
-        createFakeFormData(oversizedFile, "oversized-file")
-      );
+      let observedSelf: Request | undefined;
+      let observedContentType: string | null | undefined;
+      let observedContentLength: string | null | undefined;
+      const formDataSpy = vi.spyOn(Request.prototype, "formData").mockImplementationOnce(function (
+        this: Request
+      ) {
+        observedSelf = this;
+        observedContentType = this.headers.get("Content-Type");
+        observedContentLength = this.headers.get("Content-Length");
+        return Promise.resolve(createFakeFormData(oversizedFile, "oversized-file"));
+      });
 
       const stubbedRes = await createApp().fetch(stubbedRequest, env, createExecutionContext());
       expect(stubbedRes.status).toBe(413);
       const stubbedBody = await parseJsonResponse(stubbedRes, ErrorEnvelopeSchema);
       expect(stubbedBody.error.code).toBe("PAYLOAD_TOO_LARGE");
+      expect(formDataSpy).toHaveBeenCalledTimes(1);
+      expect(observedSelf).not.toBe(stubbedRequest);
+      expect(observedContentType).toBe("multipart/form-data; boundary=----testboundary");
+      expect(observedContentLength).toBeNull();
       expect(streamSpy).not.toHaveBeenCalled();
 
       const realForm = new FormData();
@@ -550,17 +583,109 @@ describe("media upload byte limit", () => {
         },
         body: "------testboundary--\r\n",
       });
-      vi.spyOn(request, "formData").mockResolvedValue(
-        createFakeFormData(understatedFile, "understated-file")
-      );
+      let observedSelf: Request | undefined;
+      let observedContentType: string | null | undefined;
+      let observedContentLength: string | null | undefined;
+      const formDataSpy = vi.spyOn(Request.prototype, "formData").mockImplementationOnce(function (
+        this: Request
+      ) {
+        observedSelf = this;
+        observedContentType = this.headers.get("Content-Type");
+        observedContentLength = this.headers.get("Content-Length");
+        return Promise.resolve(createFakeFormData(understatedFile, "understated-file"));
+      });
 
       const res = await createApp().fetch(request, env, createExecutionContext());
       expect(res.status).toBe(413);
       const body = await parseJsonResponse(res, ErrorEnvelopeSchema);
       expect(body.error.code).toBe("PAYLOAD_TOO_LARGE");
+      expect(formDataSpy).toHaveBeenCalledTimes(1);
+      expect(observedSelf).not.toBe(request);
+      expect(observedContentType).toBe("multipart/form-data; boundary=----testboundary");
+      expect(observedContentLength).toBeNull();
       expect(cancelled).toBe(true);
       expect(pullCount).toBe(2);
     });
+
+    it("rejects chunked multipart upload without Content-Length and cancels without pulling trailing chunks", async () => {
+      const { builder, workItem } = await setupMediaFixture("ML12");
+      const chunks = makeMultipartOverflowChunks(MAX_MEDIA_BYTES + MULTIPART_OVERHEAD_BYTES);
+      const { stream, getPullCount, getCancelled } = makeTrackingStream(chunks);
+      const request = new Request(`https://example.com/api/v1/work-items/${workItem.id}/media`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${builder.token}`,
+          "Content-Type": "multipart/form-data; boundary=----testboundary",
+        },
+        body: stream,
+      });
+      expect(request.headers.get("Content-Length")).toBeNull();
+      const formDataSpy = vi.spyOn(Request.prototype, "formData");
+
+      const res = await createApp().fetch(request, env, createExecutionContext());
+      expect(res.status).toBe(413);
+      const body = await parseJsonResponse(res, ErrorEnvelopeSchema);
+      expect(body.error.code).toBe("PAYLOAD_TOO_LARGE");
+      expect(formDataSpy).not.toHaveBeenCalled();
+      expect(getCancelled()).toBe(true);
+      expect(getPullCount()).toBe(3);
+      expect(getPullCount()).toBeLessThan(chunks.length);
+    });
+
+    it("rejects multipart upload with understated Content-Length and cancels without pulling trailing chunks", async () => {
+      const { builder, workItem } = await setupMediaFixture("ML13");
+      const chunks = makeMultipartOverflowChunks(MAX_MEDIA_BYTES + MULTIPART_OVERHEAD_BYTES);
+      const { stream, getPullCount, getCancelled } = makeTrackingStream(chunks);
+      const request = new Request(`https://example.com/api/v1/work-items/${workItem.id}/media`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${builder.token}`,
+          "Content-Type": "multipart/form-data; boundary=----testboundary",
+          "Content-Length": "100",
+        },
+        body: stream,
+      });
+      const formDataSpy = vi.spyOn(Request.prototype, "formData");
+
+      const res = await createApp().fetch(request, env, createExecutionContext());
+      expect(res.status).toBe(413);
+      const body = await parseJsonResponse(res, ErrorEnvelopeSchema);
+      expect(body.error.code).toBe("PAYLOAD_TOO_LARGE");
+      expect(formDataSpy).not.toHaveBeenCalled();
+      expect(getCancelled()).toBe(true);
+      expect(getPullCount()).toBe(3);
+      expect(getPullCount()).toBeLessThan(chunks.length);
+    });
+
+    it.each(["abc", "-10"])(
+      "falls through to streaming cap for multipart upload with invalid Content-Length '%s'",
+      async (invalidContentLength) => {
+        const { builder, workItem } = await setupMediaFixture(
+          invalidContentLength === "abc" ? "ML14" : "ML15"
+        );
+        const chunks = makeMultipartOverflowChunks(MAX_MEDIA_BYTES + MULTIPART_OVERHEAD_BYTES);
+        const { stream, getPullCount, getCancelled } = makeTrackingStream(chunks);
+        const request = new Request(`https://example.com/api/v1/work-items/${workItem.id}/media`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${builder.token}`,
+            "Content-Type": "multipart/form-data; boundary=----testboundary",
+            "Content-Length": invalidContentLength,
+          },
+          body: stream,
+        });
+        const formDataSpy = vi.spyOn(Request.prototype, "formData");
+
+        const res = await createApp().fetch(request, env, createExecutionContext());
+        expect(res.status).toBe(413);
+        const body = await parseJsonResponse(res, ErrorEnvelopeSchema);
+        expect(body.error.code).toBe("PAYLOAD_TOO_LARGE");
+        expect(formDataSpy).not.toHaveBeenCalled();
+        expect(getCancelled()).toBe(true);
+        expect(getPullCount()).toBe(3);
+        expect(getPullCount()).toBeLessThan(chunks.length);
+      }
+    );
 
     it("accepts valid raw upload at exact MAX_MEDIA_BYTES (5 MiB)", async () => {
       const { builder, workItem } = await setupMediaFixture("ML10");
@@ -603,6 +728,7 @@ describe("media upload byte limit", () => {
       expect(smallRes.status).toBe(201);
       const { media: smallMedia } = await parseJsonResponse(smallRes, MediaEnvelopeSchema);
       expect(smallMedia.byteSize).toBe(64);
+      expect(await readStoredMediaBytes(smallMedia.r2Key)).toEqual(smallBytes);
 
       const exactForm = new FormData();
       const exactBytes = makePngBuffer(MAX_MEDIA_BYTES);
@@ -620,6 +746,38 @@ describe("media upload byte limit", () => {
       expect(exactRes.status).toBe(201);
       const { media: exactMedia } = await parseJsonResponse(exactRes, MediaEnvelopeSchema);
       expect(exactMedia.byteSize).toBe(MAX_MEDIA_BYTES);
+      expect(await readStoredMediaBytes(exactMedia.r2Key)).toEqual(exactBytes);
+    });
+
+    it("preserves metadata and bytes for valid multipart uploads with pair fields", async () => {
+      const { builder, workItem } = await setupMediaFixture("ML16");
+      const payload = makePngBuffer(128);
+      payload[127] = 42;
+
+      const form = new FormData();
+      form.append("file", new File([payload], "before.png", { type: "image/png" }));
+      form.append("label", "homepage-before");
+      form.append("pairGroup", "hero-layout");
+      form.append("pairRole", "before");
+
+      const res = await createApp().fetch(
+        new Request(`https://example.com/api/v1/work-items/${workItem.id}/media`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${builder.token}` },
+          body: form,
+        }),
+        env,
+        createExecutionContext()
+      );
+
+      expect(res.status).toBe(201);
+      const { media } = await parseJsonResponse(res, MediaEnvelopeSchema);
+      expect(media.label).toBe("homepage-before");
+      expect(media.pairGroup).toBe("hero-layout");
+      expect(media.pairRole).toBe("before");
+      expect(media.contentType).toBe("image/png");
+      expect(media.byteSize).toBe(payload.byteLength);
+      expect(await readStoredMediaBytes(media.r2Key)).toEqual(payload);
     });
   });
 });

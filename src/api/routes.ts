@@ -1212,10 +1212,20 @@ export function createApp(): Hono<AppBindings> {
     let mediaMimeType: string;
 
     if (contentType.toLowerCase().includes("multipart/form-data")) {
-      if (contentLength !== null && contentLength > MAX_MEDIA_BYTES + MULTIPART_OVERHEAD_BYTES) {
+      const maxMultipartBytes = MAX_MEDIA_BYTES + MULTIPART_OVERHEAD_BYTES;
+      if (contentLength !== null && contentLength > maxMultipartBytes) {
         throw new DomainError("PAYLOAD_TOO_LARGE", "Media upload exceeds 5 MiB limit");
       }
-      const form = await c.req.raw.formData();
+      const boundedBody = await readStreamWithByteLimit(
+        c.req.raw.body,
+        maxMultipartBytes,
+        "Media payload"
+      );
+      const form = await new Request(c.req.raw.url, {
+        method: c.req.raw.method,
+        headers: { "Content-Type": contentType },
+        body: boundedBody,
+      }).formData();
       const fileEntry = form.get("file");
       if (!fileEntry || typeof fileEntry === "string") {
         throw new DomainError("BAD_REQUEST", "Multipart field 'file' is required");
