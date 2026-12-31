@@ -77,7 +77,9 @@ export function readIsDesktopViewport(): boolean {
   return window.innerWidth >= 1024;
 }
 
-export function createDesktopViewportSignal(onChange?: (isDesktop: boolean) => void): () => boolean {
+export function createDesktopViewportSignal(
+  onChange?: (isDesktop: boolean) => void
+): () => boolean {
   const mediaQuery =
     typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? window.matchMedia(DESKTOP_SIDEBAR_MEDIA_QUERY)
@@ -134,6 +136,14 @@ export function ProjectSidebar<T extends string>(props: ProjectSidebarProps<T>) 
   const [isSwiping, setIsSwiping] = createSignal<boolean>(false);
 
   const isMobileDrawerOpen = () => !props.isDesktop && props.open;
+  const isMobileClosed = () => !props.isDesktop && !props.open;
+  const isDesktopCollapsed = () => props.isDesktop && !props.open;
+  const sidebarState = () => {
+    if (!props.isDesktop) {
+      return props.open ? "open" : "closed";
+    }
+    return props.open ? "open" : "collapsed";
+  };
 
   const resetSwipeState = () => {
     trackingTouch = false;
@@ -225,13 +235,7 @@ export function ProjectSidebar<T extends string>(props: ProjectSidebarProps<T>) 
         return;
       }
 
-      if (
-        event.key !== "Tab" ||
-        event.altKey ||
-        event.ctrlKey ||
-        event.metaKey ||
-        !dialogRef
-      ) {
+      if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey || !dialogRef) {
         return;
       }
 
@@ -283,10 +287,10 @@ export function ProjectSidebar<T extends string>(props: ProjectSidebarProps<T>) 
       <aside
         id={props.id}
         data-sidebar-mode={props.isDesktop ? "desktop" : "mobile"}
-        data-state={props.open ? "open" : "closed"}
+        data-state={sidebarState()}
         aria-label="Project navigation"
-        aria-hidden={!props.open ? "true" : undefined}
-        inert={!props.open || undefined}
+        aria-hidden={isMobileClosed() ? "true" : undefined}
+        inert={isMobileClosed() || undefined}
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
@@ -300,10 +304,8 @@ export function ProjectSidebar<T extends string>(props: ProjectSidebarProps<T>) 
           "bg-surface text-text-primary",
           props.isDesktop
             ? cx(
-                "relative shrink-0 transition-[width] duration-200 ease-out",
-                props.open
-                  ? "w-60 border-r border-border-subtle visible overflow-x-clip"
-                  : "w-0 max-h-0 border-r-0 invisible pointer-events-none overflow-hidden"
+                "relative shrink-0 border-r border-border-subtle transition-[width] duration-200 ease-out",
+                props.open ? "w-60 overflow-x-clip" : "w-14 overflow-x-hidden"
               )
             : cx(
                 "fixed inset-y-0 left-0 z-70 w-64 max-w-[85vw] border-r border-border-subtle shadow-2xl",
@@ -319,14 +321,22 @@ export function ProjectSidebar<T extends string>(props: ProjectSidebarProps<T>) 
           fallback={
             <div
               class={cx(
-                "flex flex-col gap-3 p-3",
+                "flex flex-col gap-3",
                 props.isDesktop
-                  ? "sticky top-14 h-[calc(100dvh-3.5rem)] w-60 overflow-y-auto"
-                  : "h-dvh w-full overflow-y-auto overscroll-contain"
+                  ? cx(
+                      "sticky top-14 h-[calc(100dvh-3.5rem)] w-full overflow-y-auto",
+                      isDesktopCollapsed() ? "px-1.5 py-3" : "p-3"
+                    )
+                  : "h-dvh w-full overflow-y-auto overscroll-contain p-3"
               )}
             >
               <Show when={props.isDesktop}>
-                <div class="px-2.5 pt-1 text-[11px] font-semibold uppercase tracking-wider text-text-muted">
+                <div
+                  class={cx(
+                    "px-2.5 pt-1 text-[11px] font-semibold uppercase tracking-wider text-text-muted",
+                    isDesktopCollapsed() && "sr-only"
+                  )}
+                >
                   {props.projectLabel ? `${props.projectLabel} Workspace` : "Workspace"}
                 </div>
               </Show>
@@ -336,6 +346,7 @@ export function ProjectSidebar<T extends string>(props: ProjectSidebarProps<T>) 
                   orientation="vertical"
                   ariaLabel="Control plane sections"
                   items={props.items}
+                  iconOnly={isDesktopCollapsed()}
                   onItemClick={props.onItemSelect}
                 />
               </nav>

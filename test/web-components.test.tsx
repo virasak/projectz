@@ -6359,20 +6359,26 @@ describe("App collapsible project sidebar", () => {
     ]);
 
     const toggleButton = header?.querySelector(
-      'button[aria-label="Hide navigation sidebar"]'
+      'button[aria-label="Collapse navigation sidebar"]'
     ) as HTMLButtonElement | null;
     expect(toggleButton).not.toBeNull();
     expect(toggleButton?.getAttribute("aria-expanded")).toBe("true");
     expect(toggleButton?.getAttribute("aria-controls")).toBe(sidebar?.id);
+    expect(toggleButton?.getAttribute("title")).toBe("Collapse navigation sidebar");
 
     toggleButton?.click();
     flush();
 
-    expect(sidebar?.getAttribute("data-state")).toBe("closed");
-    expect(sidebar?.getAttribute("aria-hidden")).toBe("true");
-    expect(sidebar?.className).toContain("w-0");
+    expect(sidebar?.getAttribute("data-state")).toBe("collapsed");
+    expect(sidebar?.getAttribute("aria-hidden")).toBeNull();
+    expect(sidebar?.hasAttribute("inert")).toBe(false);
+    expect(sidebar?.className).toContain("w-14");
+    expect(sidebar?.className).toContain("border-r");
+    expect(sidebar?.className).not.toContain("w-0");
+    expect(sidebar?.className).not.toContain("invisible");
     expect(toggleButton?.getAttribute("aria-expanded")).toBe("false");
-    expect(toggleButton?.getAttribute("aria-label")).toBe("Show navigation sidebar");
+    expect(toggleButton?.getAttribute("aria-label")).toBe("Expand navigation sidebar");
+    expect(toggleButton?.getAttribute("title")).toBe("Expand navigation sidebar");
     expect(storage.getItem(SIDEBAR_OPEN_STORAGE_KEY)).toBe("false");
 
     cleanupAll();
@@ -6382,16 +6388,18 @@ describe("App collapsible project sidebar", () => {
     });
     const remountedSidebar = remounted.querySelector("aside");
     const remountedToggle = remounted.querySelector(
-      'header button[aria-label="Show navigation sidebar"]'
+      'header button[aria-label="Expand navigation sidebar"]'
     ) as HTMLButtonElement | null;
-    expect(remountedSidebar?.getAttribute("data-state")).toBe("closed");
+    expect(remountedSidebar?.getAttribute("data-state")).toBe("collapsed");
+    expect(remountedSidebar?.className).toContain("w-14");
     expect(remountedToggle?.getAttribute("aria-expanded")).toBe("false");
 
     remountedToggle?.click();
     flush();
     expect(remountedSidebar?.getAttribute("data-state")).toBe("open");
+    expect(remountedSidebar?.className).toContain("w-60");
     expect(remountedToggle?.getAttribute("aria-expanded")).toBe("true");
-    expect(remountedToggle?.getAttribute("aria-label")).toBe("Hide navigation sidebar");
+    expect(remountedToggle?.getAttribute("aria-label")).toBe("Collapse navigation sidebar");
     expect(storage.getItem(SIDEBAR_OPEN_STORAGE_KEY)).toBe("true");
 
     window.dispatchEvent(
@@ -6401,7 +6409,7 @@ describe("App collapsible project sidebar", () => {
       })
     );
     flush();
-    expect(remountedSidebar?.getAttribute("data-state")).toBe("closed");
+    expect(remountedSidebar?.getAttribute("data-state")).toBe("collapsed");
 
     window.dispatchEvent(
       new StorageEvent("storage", {
@@ -6411,6 +6419,180 @@ describe("App collapsible project sidebar", () => {
     );
     flush();
     expect(remountedSidebar?.getAttribute("data-state")).toBe("open");
+  });
+
+  it("keeps a clickable desktop icon rail with badges, footer controls, and theme cycle", async () => {
+    const storage = stubMemoryLocalStorage();
+    const media = stubMatchMedia(true);
+    stubWorkspaceApi({
+      devMode: true,
+      pendingGateCount: 2,
+      quarantinedCount: 1,
+      actor: makeActorUser({ displayName: "Jane Operator", role: "human", scopes: ["*"] }),
+    });
+    window.history.replaceState(null, "", "/?project=CORE&tab=board");
+
+    const host = mountSolid(() => <App />);
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("CORE-1");
+    });
+
+    const expandedInbox = Array.from(host.querySelectorAll('aside [role="tab"]')).find((el) =>
+      (el.textContent ?? "").includes("Approval Inbox")
+    );
+    expect(expandedInbox?.textContent).toContain("3");
+    expect(expandedInbox?.textContent).not.toContain("9+");
+    expect(expandedInbox?.querySelector(".sr-only")).toBeNull();
+
+    const toggle = host.querySelector(
+      'header button[aria-label="Collapse navigation sidebar"]'
+    ) as HTMLButtonElement;
+    toggle.click();
+    flush();
+
+    const sidebar = host.querySelector("aside");
+    expect(sidebar?.getAttribute("data-sidebar-mode")).toBe("desktop");
+    expect(sidebar?.getAttribute("data-state")).toBe("collapsed");
+    expect(sidebar?.className).toContain("w-14");
+    expect(sidebar?.className).toContain("overflow-x-hidden");
+    expect(sidebar?.getAttribute("aria-hidden")).toBeNull();
+    expect(sidebar?.hasAttribute("inert")).toBe(false);
+    expect(sidebar?.className).not.toContain("invisible");
+    expect(sidebar?.className).not.toContain("pointer-events-none");
+
+    const heading = sidebar?.querySelector("div.sr-only");
+    expect(heading?.textContent).toContain("CORE Workspace");
+
+    const expectedTabs = [
+      "Get Started",
+      "Board",
+      "Dependency DAG",
+      "Approval Inbox",
+      "Coordination",
+      "Telemetry",
+      "Settings",
+    ];
+    const tabs = Array.from(sidebar?.querySelectorAll('[role="tab"]') ?? []);
+    expect(tabs.map((tab) => tab.getAttribute("title"))).toEqual(expectedTabs);
+    for (const [index, tab] of tabs.entries()) {
+      const label = expectedTabs[index] ?? "";
+      expect(tab.querySelector(".sr-only")?.textContent).toContain(label);
+      expect(tab.querySelector("svg")).not.toBeNull();
+      expect(tab.className).toContain("justify-center");
+      expect(tab.className).toContain("min-h-9");
+      expect(tab.className).toContain("w-full");
+    }
+
+    const getStarted = tabs[0];
+    expect(getStarted?.textContent).toContain("3/5");
+    expect(getStarted?.querySelectorAll(".sr-only").length).toBeGreaterThan(1);
+    expect(getStarted?.querySelector(".absolute.size-2")).not.toBeNull();
+
+    const inbox = tabs[3];
+    const inboxBadge = inbox?.querySelector(".absolute.rounded-full");
+    expect(inboxBadge?.textContent?.trim()).toBe("3");
+    expect(inbox?.textContent).not.toContain("9+");
+
+    const telemetry = tabs[5] as HTMLElement;
+    telemetry.focus();
+    telemetry.click();
+    flush();
+    await vi.waitFor(() => {
+      expect(window.location.search).toContain("tab=telemetry");
+    });
+    expect(sidebar?.getAttribute("data-state")).toBe("collapsed");
+    expect(document.activeElement).not.toBe(toggle);
+    expect(telemetry.getAttribute("aria-selected")).toBe("true");
+
+    const footer = sidebar?.querySelector('[data-sidebar-footer="true"]') as HTMLElement;
+    const workers = footer.querySelector(
+      'button[aria-label*="view in Telemetry"]'
+    ) as HTMLButtonElement;
+    expect(workers.className).toContain("justify-center");
+    expect(workers.querySelector(".sr-only")).not.toBeNull();
+
+    const notifications = footer.querySelector(
+      'button[aria-label="Notifications"]'
+    ) as HTMLButtonElement;
+    expect(notifications.querySelector(".sr-only")?.textContent).toBe("Notifications");
+
+    const admin = footer.querySelector('a[href="/admin"]') as HTMLAnchorElement;
+    expect(admin.querySelector(".sr-only")?.textContent).toBe("Admin");
+    const statechart = footer.querySelector('a[href="/statechart"]') as HTMLAnchorElement;
+    expect(statechart.querySelector(".sr-only")?.textContent).toBe("Statechart");
+    const manual = footer.querySelector('a[href="/manual/"]') as HTMLAnchorElement;
+    expect(manual.getAttribute("target")).toBe("_blank");
+    expect(manual.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(manual.textContent).toContain("opens in a new tab");
+    expect(manual.querySelector(".sr-only")?.textContent).toContain("Manual");
+
+    const demo = footer.querySelector('button[aria-label="Load Demo Data"]') as HTMLButtonElement;
+    expect(demo.querySelector("svg")).not.toBeNull();
+    expect(demo.querySelector(".sr-only")?.textContent).toBe("Load Demo Data");
+
+    const themeButton = footer.querySelector(
+      'button[aria-label="Color theme, System"]'
+    ) as HTMLButtonElement;
+    expect(themeButton.querySelector("svg")).not.toBeNull();
+    expect(footer.querySelector('[role="radio"]')).toBeNull();
+
+    themeButton.click();
+    flush();
+    expect(storage.getItem("agent-pm-theme")).toBe("light");
+    expect(footer.querySelector('button[aria-label="Color theme, Light"]')).not.toBeNull();
+
+    (footer.querySelector('button[aria-label="Color theme, Light"]') as HTMLButtonElement).click();
+    flush();
+    expect(storage.getItem("agent-pm-theme")).toBe("dark");
+    expect(document.documentElement.dataset.theme).toBe("dark");
+
+    (footer.querySelector('button[aria-label="Color theme, Dark"]') as HTMLButtonElement).click();
+    flush();
+    expect(storage.getItem("agent-pm-theme")).toBeNull();
+    expect(footer.querySelector('button[aria-label="Color theme, System"]')).not.toBeNull();
+
+    const account = footer.querySelector('[role="img"]') as HTMLElement;
+    expect(account.getAttribute("aria-label")).toBe("Jane Operator (human)");
+    expect(account.getAttribute("title")).toBe("Jane Operator (human)");
+    expect(account.textContent?.trim()).toBe("J");
+    expect(account.tagName).toBe("DIV");
+
+    media.setMatches(false);
+    flush();
+    expect(sidebar?.getAttribute("data-sidebar-mode")).toBe("mobile");
+    expect(sidebar?.getAttribute("data-state")).toBe("closed");
+    expect(sidebar?.getAttribute("aria-hidden")).toBe("true");
+    expect(sidebar?.hasAttribute("inert")).toBe(true);
+    expect(host.querySelector('[data-sidebar-backdrop="true"]')).toBeNull();
+    expect(
+      host.querySelector('header button[aria-label="Show navigation sidebar"]')
+    ).not.toBeNull();
+
+    media.setMatches(true);
+    flush();
+    expect(sidebar?.getAttribute("data-state")).toBe("collapsed");
+    expect(
+      host.querySelector('header button[aria-label="Expand navigation sidebar"]')
+    ).not.toBeNull();
+  });
+
+  it("shows 9+ on the collapsed inbox icon when the count exceeds 9", async () => {
+    const storage = stubMemoryLocalStorage();
+    storage.setItem(SIDEBAR_OPEN_STORAGE_KEY, "false");
+    stubMatchMedia(true);
+    stubWorkspaceApi({ pendingGateCount: 10, quarantinedCount: 0 });
+    window.history.replaceState(null, "", "/?project=CORE&tab=board");
+
+    const host = mountSolid(() => <App />);
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("CORE-1");
+    });
+
+    const inbox = Array.from(host.querySelectorAll('aside [role="tab"]')).find(
+      (el) => el.getAttribute("title") === "Approval Inbox"
+    );
+    expect(inbox?.querySelector(".absolute.rounded-full")?.textContent?.trim()).toBe("9+");
+    expect(host.querySelector("aside")?.getAttribute("data-state")).toBe("collapsed");
   });
 
   it("keeps header right side limited to WebSocket status and renders utility controls, theme toggle, and account in sidebar footer", async () => {
@@ -7279,7 +7461,7 @@ describe("App collapsible project sidebar", () => {
     });
 
     const toggleButton = host.querySelector(
-      'header button[aria-label="Hide navigation sidebar"]'
+      'header button[aria-label="Collapse navigation sidebar"]'
     ) as HTMLButtonElement | null;
     const telemetryTab = Array.from(host.querySelectorAll('aside [role="tab"]')).find((el) =>
       (el.textContent ?? "").includes("Telemetry")
@@ -7305,7 +7487,7 @@ describe("App collapsible project sidebar", () => {
 
     expect(host.querySelector("aside")).not.toBeNull();
     expect(
-      host.querySelector('header button[aria-label="Hide navigation sidebar"]')
+      host.querySelector('header button[aria-label="Collapse navigation sidebar"]')
     ).not.toBeNull();
 
     const dagTab = Array.from(host.querySelectorAll('aside [role="tab"]')).find((el) =>
@@ -7343,7 +7525,7 @@ describe("App collapsible project sidebar", () => {
     expect(host.querySelector("aside")).not.toBeNull();
     expect(host.querySelector("aside")?.getAttribute("data-state")).toBe("open");
     expect(
-      host.querySelector('header button[aria-label="Hide navigation sidebar"]')
+      host.querySelector('header button[aria-label="Collapse navigation sidebar"]')
     ).not.toBeNull();
 
     const activeAdminLink = host.querySelector(

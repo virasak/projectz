@@ -51,11 +51,23 @@ export interface TabsNavListProps<T extends string> {
   items: readonly TabNavItem<T>[];
   orientation?: TabsOrientation;
   onItemClick?: (value: T) => void;
+  /** Icon rail: label stays available to assistive tech and is hidden visually. */
+  iconOnly?: boolean;
   class?: JSX.ClassValue;
 }
 
+const VERTICAL_TAB_CLASS =
+  "relative z-1 inline-flex min-h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-2 text-left text-sm font-medium text-text-secondary transition-colors hover:not-data-[disabled]:bg-surface-muted/70 hover:not-data-[disabled]:text-text-primary data-[selected]:bg-accent-soft data-[selected]:font-semibold data-[selected]:text-accent data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 forced-colors:data-[selected]:border forced-colors:data-[selected]:border-[Highlight]";
+
+const ICON_ONLY_TAB_CLASS =
+  "relative z-1 inline-flex min-h-9 w-full cursor-pointer items-center justify-center rounded-md px-1 py-2 text-sm font-medium text-text-secondary transition-colors hover:not-data-[disabled]:bg-surface-muted/70 hover:not-data-[disabled]:text-text-primary data-[selected]:bg-accent-soft data-[selected]:font-semibold data-[selected]:text-accent data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 forced-colors:data-[selected]:border forced-colors:data-[selected]:border-[Highlight]";
+
+const HORIZONTAL_TAB_CLASS =
+  "relative z-1 inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-md px-3 py-1.5 text-sm font-medium text-text-secondary transition-colors hover:not-data-[disabled]:bg-surface-muted/70 hover:not-data-[disabled]:text-text-primary focus-visible:-outline-offset-2 data-[selected]:font-semibold data-[selected]:text-text-primary data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 forced-colors:data-[selected]:border forced-colors:data-[selected]:border-[Highlight]";
+
 export function TabsNavList<T extends string>(props: TabsNavListProps<T>) {
   const isVertical = () => props.orientation === "vertical";
+  const iconOnly = () => props.iconOnly === true;
 
   return (
     <TabsList
@@ -91,51 +103,115 @@ export function TabsNavList<T extends string>(props: TabsNavListProps<T>) {
                 return "bg-status-approval-bg text-status-approval-fg";
             }
           };
+          const countLabel = () => {
+            const count = resolvedBadgeCount() ?? 0;
+            if (count > 9) {
+              return "9+";
+            }
+            return String(count);
+          };
+          const tabTitle = () => {
+            const label = item().label;
+            return iconOnly() && typeof label === "string" ? label : undefined;
+          };
           return (
             <TabsTab
               value={item().value}
+              title={tabTitle()}
               onClick={() => props.onItemClick?.(item().value)}
               class={
-                isVertical()
-                  ? "relative z-1 inline-flex min-h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-2 text-left text-sm font-medium text-text-secondary transition-colors hover:not-data-[disabled]:bg-surface-muted/70 hover:not-data-[disabled]:text-text-primary data-[selected]:bg-accent-soft data-[selected]:font-semibold data-[selected]:text-accent data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 forced-colors:data-[selected]:border forced-colors:data-[selected]:border-[Highlight]"
-                  : "relative z-1 inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-md px-3 py-1.5 text-sm font-medium text-text-secondary transition-colors hover:not-data-[disabled]:bg-surface-muted/70 hover:not-data-[disabled]:text-text-primary focus-visible:-outline-offset-2 data-[selected]:font-semibold data-[selected]:text-text-primary data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 forced-colors:data-[selected]:border forced-colors:data-[selected]:border-[Highlight]"
+                iconOnly()
+                  ? ICON_ONLY_TAB_CLASS
+                  : isVertical()
+                    ? VERTICAL_TAB_CLASS
+                    : HORIZONTAL_TAB_CLASS
               }
             >
-              <Show when={item().icon}>
-                {(renderIcon) => (
-                  <span class="inline-flex shrink-0 items-center text-current" aria-hidden="true">
-                    {renderIcon()()}
-                  </span>
-                )}
-              </Show>
-              <span class={isVertical() ? "min-w-0 flex-1 truncate" : undefined}>
-                {item().label}
-              </span>
               <Show
-                when={resolvedBadgeText()}
+                when={iconOnly()}
                 fallback={
-                  <Show when={(resolvedBadgeCount() ?? 0) > 0}>
-                    <span
-                      class={combineClass(
-                        "inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold tabular-nums",
-                        badgeToneClass()
+                  <>
+                    <Show when={item().icon}>
+                      {(renderIcon) => (
+                        <span
+                          class="inline-flex shrink-0 items-center text-current"
+                          aria-hidden="true"
+                        >
+                          {renderIcon()()}
+                        </span>
                       )}
-                    >
-                      {resolvedBadgeCount()}
+                    </Show>
+                    <span class={isVertical() ? "min-w-0 flex-1 truncate" : undefined}>
+                      {item().label}
                     </span>
-                  </Show>
+                    <Show
+                      when={resolvedBadgeText()}
+                      fallback={
+                        <Show when={(resolvedBadgeCount() ?? 0) > 0}>
+                          <span
+                            class={combineClass(
+                              "inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold tabular-nums",
+                              badgeToneClass()
+                            )}
+                          >
+                            {resolvedBadgeCount()}
+                          </span>
+                        </Show>
+                      }
+                    >
+                      {(text) => (
+                        <span
+                          class={combineClass(
+                            "inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold tabular-nums",
+                            badgeToneClass()
+                          )}
+                        >
+                          {text()}
+                        </span>
+                      )}
+                    </Show>
+                  </>
                 }
               >
-                {(text) => (
-                  <span
-                    class={combineClass(
-                      "inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold tabular-nums",
-                      badgeToneClass()
+                <span class="relative inline-flex shrink-0 items-center">
+                  <Show when={item().icon}>
+                    {(renderIcon) => (
+                      <span
+                        class="inline-flex shrink-0 items-center text-current"
+                        aria-hidden="true"
+                      >
+                        {renderIcon()()}
+                      </span>
                     )}
+                  </Show>
+                  <Show
+                    when={resolvedBadgeText()}
+                    fallback={
+                      <Show when={(resolvedBadgeCount() ?? 0) > 0}>
+                        <span
+                          class={combineClass(
+                            "absolute -top-1.5 -end-2 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-0.5 text-[10px] font-semibold tabular-nums leading-none",
+                            badgeToneClass()
+                          )}
+                        >
+                          {countLabel()}
+                        </span>
+                      </Show>
+                    }
                   >
-                    {text()}
-                  </span>
-                )}
+                    <span
+                      class={combineClass(
+                        "absolute -top-0.5 -end-0.5 size-2 rounded-full",
+                        badgeToneClass()
+                      )}
+                      aria-hidden="true"
+                    />
+                  </Show>
+                </span>
+                <span class="sr-only">{item().label}</span>
+                <Show when={resolvedBadgeText()}>
+                  {(text) => <span class="sr-only">{text()}</span>}
+                </Show>
               </Show>
             </TabsTab>
           );
