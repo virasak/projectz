@@ -6675,7 +6675,8 @@ describe("App collapsible project sidebar", () => {
     expect(sidebar?.getAttribute("data-sidebar-mode")).toBe("desktop");
     expect(sidebar?.getAttribute("data-state")).toBe("collapsed");
     expect(sidebar?.className).toContain("w-14");
-    expect(sidebar?.className).toContain("overflow-x-hidden");
+    expect(sidebar?.className).toContain("overflow-x-clip");
+    expect(sidebar?.className).not.toContain("overflow-x-hidden");
     expect(sidebar?.getAttribute("aria-hidden")).toBeNull();
     expect(sidebar?.hasAttribute("inert")).toBe(false);
     expect(sidebar?.className).not.toContain("invisible");
