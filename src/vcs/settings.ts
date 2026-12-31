@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ProjectVcsIntegrationRowSchema, VcsMergeMethodSchema } from "../domain/schemas";
 import { DomainError } from "../lib/errors";
+import { parseJsonWithSchema } from "../lib/json";
 import { decryptSecret, encryptSecret } from "../lib/secret-box";
 import { getProjectById } from "../services/work-items";
 import { generateWebhookSecretHex } from "./crypto";
@@ -58,20 +59,6 @@ const StoredTokenProviderSecretsSchema = z.object({
 
 type StoredTokenProviderSecrets = z.infer<typeof StoredTokenProviderSecretsSchema>;
 
-function parseStoredJson<T>(raw: string, schema: z.ZodType<T>, label: string): T {
-  let decoded: unknown;
-  try {
-    decoded = JSON.parse(raw);
-  } catch {
-    throw new DomainError("BAD_REQUEST", `Invalid JSON stored in ${label}`);
-  }
-  const parsed = schema.safeParse(decoded);
-  if (!parsed.success) {
-    throw new DomainError("BAD_REQUEST", `Invalid schema stored in ${label}`);
-  }
-  return parsed.data;
-}
-
 export type VcsSecretField = "webhookSecret" | "privateKeyPem" | "accessToken";
 
 function getTokenProviderMeta(provider: TokenVcsProviderId): {
@@ -126,7 +113,7 @@ function parseGitHubRowConfig(
   row: ProjectVcsIntegrationRow,
   options: { allowLocalHttp: boolean }
 ): GitHubProjectConfig {
-  const parsed = parseStoredJson(
+  const parsed = parseJsonWithSchema(
     row.config_json,
     StoredGitHubConfigSchema,
     "project_vcs_integrations.config_json"
@@ -139,7 +126,7 @@ function parseGitHubRowConfig(
 }
 
 function parseGitHubRowSecrets(row: ProjectVcsIntegrationRow): StoredGitHubSecrets {
-  return parseStoredJson(
+  return parseJsonWithSchema(
     row.secrets_json,
     StoredGitHubSecretsSchema,
     "project_vcs_integrations.secrets_json"
@@ -152,7 +139,7 @@ function parseTokenProviderRowConfig(
   options: { allowLocalHttp: boolean }
 ): GitLabProjectConfig | GiteaProjectConfig {
   const meta = getTokenProviderMeta(provider);
-  const parsed = parseStoredJson(
+  const parsed = parseJsonWithSchema(
     row.config_json,
     StoredTokenProviderConfigSchema(meta.defaultApiBaseUrl),
     "project_vcs_integrations.config_json"
@@ -164,7 +151,7 @@ function parseTokenProviderRowConfig(
 }
 
 function parseTokenProviderRowSecrets(row: ProjectVcsIntegrationRow): StoredTokenProviderSecrets {
-  return parseStoredJson(
+  return parseJsonWithSchema(
     row.secrets_json,
     StoredTokenProviderSecretsSchema,
     "project_vcs_integrations.secrets_json"
