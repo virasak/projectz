@@ -126,8 +126,14 @@ export function buildSpawnCommand(
   return getCodingAgentAdapter(config.runtime).buildCommand(config, context);
 }
 
-function sanitizeWorktreeDirName(branchName: string): string {
-  return branchName.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "worktree";
+export function sanitizeWorktreeDirName(branchName: string): string {
+  const cleaned = branchName
+    .replace(/[^a-zA-Z0-9._-]+/g, "-")
+    .replace(/^[.-]+|[.-]+$/g, "");
+  if (cleaned.length === 0 || cleaned === "." || cleaned === "..") {
+    return "worktree";
+  }
+  return cleaned;
 }
 
 async function localBranchExists(repoDir: string, branchName: string): Promise<boolean> {

@@ -56,6 +56,7 @@ import {
   type WorkerWebSocketLike,
 } from "../src/index";
 import { redactLogDetails, shouldUseColor } from "../src/logger";
+import { sanitizeWorktreeDirName } from "../src/spawner";
 
 const execFileAsync = promisify(execFile);
 
@@ -3958,6 +3959,23 @@ describe("WorkerClientRunner", () => {
     await runner.stop();
     const summary = await runPromise;
     expect(summary).toEqual({ completedCount: 0, failedCount: 0 });
+  });
+});
+
+describe("sanitizeWorktreeDirName", () => {
+  it("rejects dot-only segments and strips leading and trailing dots and hyphens", () => {
+    expect(sanitizeWorktreeDirName(".")).toBe("worktree");
+    expect(sanitizeWorktreeDirName("..")).toBe("worktree");
+    expect(sanitizeWorktreeDirName("...")).toBe("worktree");
+    expect(sanitizeWorktreeDirName("./.")).toBe("worktree");
+    expect(sanitizeWorktreeDirName(".-.")).toBe("worktree");
+    expect(sanitizeWorktreeDirName("-.-")).toBe("worktree");
+    expect(sanitizeWorktreeDirName("--..--")).toBe("worktree");
+    expect(sanitizeWorktreeDirName("")).toBe("worktree");
+    expect(sanitizeWorktreeDirName("../escape")).toBe("escape");
+    expect(sanitizeWorktreeDirName("feat/proj-7")).toBe("feat-proj-7");
+    expect(sanitizeWorktreeDirName("release/v1.2.3")).toBe("release-v1.2.3");
+    expect(sanitizeWorktreeDirName("foo/..bar")).toBe("foo-..bar");
   });
 });
 
