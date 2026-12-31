@@ -20,6 +20,7 @@ import {
   toActiveReviewLeaseContext,
   WORK_ITEM_STATUS_META,
 } from "../../../src/domain/state-machine";
+import type { WorkItemStatus } from "../../../src/domain/types";
 import { type AuthenticatedActor, getTrustBoundaryMatches, type WorkItemDetail } from "../api";
 import { StatechartInspector } from "../components/StatechartInspector";
 import {
@@ -80,6 +81,7 @@ export interface TicketDetailViewProps {
   backHref: string;
   onNavigateWorkspace: () => void;
   onNavigateTicket: (itemKey: string, options?: { replace?: boolean }) => void;
+  onNavigateStatechart?: (status: WorkItemStatus) => void;
   onTicketLoaded: (detail: WorkItemDetail) => void;
   onMutated: (message: string) => Promise<void> | void;
 }
@@ -858,7 +860,11 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                         nowMs={nowMs()}
                       />
 
-                      <StatechartInspector detail={d().detail} nowMs={nowMs()} />
+                      <StatechartInspector
+                        detail={d().detail}
+                        nowMs={nowMs()}
+                        onNavigateStatechart={props.onNavigateStatechart}
+                      />
                     </Show>
                   </TabsPanel>
                 </Tabs>

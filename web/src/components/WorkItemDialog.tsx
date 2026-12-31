@@ -84,6 +84,7 @@ interface WorkItemDialogProps {
   onClose: () => void;
   onSelectWorkItem: (id: string) => void;
   onOpenFullPage?: (itemKey: string) => void;
+  onNavigateStatechart?: (status: WorkItemStatus) => void;
   onMutated: (message: string) => Promise<void> | void;
 }
 
@@ -1183,7 +1184,17 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
 
                 <TabsPanel value="state" keepMounted class="flex flex-col gap-4">
                   <Show when={activeTab() === "state"}>
-                    <StatechartInspector detail={currentDetail()} nowMs={nowMs()} />
+                    <StatechartInspector
+                      detail={currentDetail()}
+                      nowMs={nowMs()}
+                      onNavigateStatechart={(status) => {
+                        if (!props.onNavigateStatechart) {
+                          return;
+                        }
+                        props.onClose();
+                        props.onNavigateStatechart(status);
+                      }}
+                    />
                   </Show>
                 </TabsPanel>
               </Tabs>

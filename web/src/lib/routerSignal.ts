@@ -17,6 +17,8 @@ function routesEqual(a: AppRoute, b: AppRoute): boolean {
       return b.kind === "ticket" && a.idOrKey === b.idOrKey;
     case "device":
       return b.kind === "device" && a.code === b.code;
+    case "statechart":
+      return b.kind === "statechart" && a.status === b.status;
     case "admin":
       return true;
   }

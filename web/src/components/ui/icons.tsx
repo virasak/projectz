@@ -55,6 +55,7 @@ import {
   Terminal as TerminalNode,
   Trash2 as Trash2Node,
   TrendingUp as TrendingUpNode,
+  Workflow as WorkflowNode,
   XCircle as XCircleNode,
   X as XNode,
 } from "lucide";
@@ -164,5 +165,6 @@ export const Sparkles = createLucideIcon(SparklesNode);
 export const Terminal = createLucideIcon(TerminalNode);
 export const Trash2 = createLucideIcon(Trash2Node);
 export const TrendingUp = createLucideIcon(TrendingUpNode);
+export const Workflow = createLucideIcon(WorkflowNode);
 export const X = createLucideIcon(XNode);
 export const XCircle = createLucideIcon(XCircleNode);
