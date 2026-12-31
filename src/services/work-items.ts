@@ -1285,6 +1285,10 @@ export interface SearchWorkItemResult extends WorkItemRecord {
   pullRequests?: PullRequestLinkRecord[];
 }
 
+function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, "\\$&");
+}
+
 export async function searchWorkItems(
   db: D1Database,
   options: {
@@ -1316,9 +1320,9 @@ export async function searchWorkItems(
     params.push(options.type);
   }
   if (options.query && options.query.trim().length > 0) {
-    const pattern = `%${options.query.trim().toLowerCase()}%`;
+    const pattern = `%${escapeLikePattern(options.query.trim().toLowerCase())}%`;
     clauses.push(
-      "(LOWER(item_key) LIKE ? OR LOWER(title) LIKE ? OR LOWER(spec_markdown) LIKE ? OR LOWER(labels_json) LIKE ?)"
+      "(LOWER(item_key) LIKE ? ESCAPE '\\' OR LOWER(title) LIKE ? ESCAPE '\\' OR LOWER(spec_markdown) LIKE ? ESCAPE '\\' OR LOWER(labels_json) LIKE ? ESCAPE '\\')"
     );
     params.push(pattern, pattern, pattern, pattern);
   }
