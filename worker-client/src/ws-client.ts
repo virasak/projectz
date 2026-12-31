@@ -9,6 +9,8 @@ import {
   type WorkerServerToClientMessage,
   WorkerServerToClientMessageSchema,
 } from "../../src/domain/worker-protocol";
+import { DomainError } from "../../src/lib/errors";
+import { parseJsonWithSchema } from "../../src/lib/json";
 import type { WorkerLogger } from "./logger";
 
 const WS_OPEN = 1;
@@ -229,38 +231,47 @@ export class WorkerWebSocketClient {
       if (raw === null) {
         return;
       }
-      let decoded: unknown;
+      let parsed: WorkerServerToClientMessage;
       try {
-        decoded = JSON.parse(raw);
-      } catch {
-        this.options.logger?.warn("worker_ws_invalid_json", {
-          clientId: this.options.clientId,
-        });
-        return;
-      }
-      const parsed = WorkerServerToClientMessageSchema.safeParse(decoded);
-      if (!parsed.success) {
-        this.options.logger?.warn("worker_ws_invalid_message", {
-          clientId: this.options.clientId,
-          issues: parsed.error.issues.map((issue) => issue.message),
-        });
+        parsed = parseJsonWithSchema(
+          raw,
+          WorkerServerToClientMessageSchema,
+          "worker websocket frame"
+        );
+      } catch (error) {
+        if (error instanceof DomainError && error.detailMessage.startsWith("Invalid JSON")) {
+          this.options.logger?.warn("worker_ws_invalid_json", {
+            clientId: this.options.clientId,
+          });
+        } else {
+          this.options.logger?.warn("worker_ws_invalid_message", {
+            clientId: this.options.clientId,
+            issues: [
+              error instanceof DomainError
+                ? error.detailMessage
+                : error instanceof Error
+                  ? error.message
+                  : String(error),
+            ],
+          });
+        }
         return;
       }
 
-      if (parsed.data.kind === "worker_registered") {
+      if (parsed.kind === "worker_registered") {
         this.registered = true;
         this.reconnectAttempt = 0;
         this.lastPongAt = Date.now();
         this.startHeartbeat(
           socket,
-          parsed.data.heartbeatIntervalMs || WORKER_HEARTBEAT_INTERVAL_MS,
-          this.options.heartbeatTimeoutMs ?? parsed.data.heartbeatTimeoutMs
+          parsed.heartbeatIntervalMs || WORKER_HEARTBEAT_INTERVAL_MS,
+          this.options.heartbeatTimeoutMs ?? parsed.heartbeatTimeoutMs
         );
-      } else if (parsed.data.kind === "pong") {
+      } else if (parsed.kind === "pong") {
         this.lastPongAt = Date.now();
       }
 
-      this.options.onMessage(parsed.data);
+      this.options.onMessage(parsed);
     });
 
     socket.addEventListener("error", (event) => {

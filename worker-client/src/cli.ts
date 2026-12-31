@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import type { WorkerClientRole } from "../../src/domain/worker-protocol";
+import { parseJsonWithSchema } from "../../src/lib/json";
 import { ProjectzApiError } from "./api-client";
 import {
   formatInspectedWorkerConfig,
@@ -58,12 +59,12 @@ export function resolveCliVersion(entryPath: string = fileURLToPath(import.meta.
   for (const pkgFile of pkgCandidates) {
     if (existsSync(pkgFile)) {
       try {
-        const parsed = PackageVersionSchema.safeParse(JSON.parse(readFileSync(pkgFile, "utf8")));
-        if (parsed.success) {
-          return parsed.data.version.startsWith("v")
-            ? parsed.data.version
-            : `v${parsed.data.version}`;
-        }
+        const parsed = parseJsonWithSchema(
+          readFileSync(pkgFile, "utf8"),
+          PackageVersionSchema,
+          pkgFile
+        );
+        return parsed.version.startsWith("v") ? parsed.version : `v${parsed.version}`;
       } catch {
         // Ignore malformed fallback package.json
       }

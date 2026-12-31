@@ -4,6 +4,7 @@ import path from "node:path";
 import { z } from "zod";
 import { HttpUrlSchema } from "../../src/domain/schemas";
 import { WorkerAgentRuntimeSchema, type WorkerClientRole } from "../../src/domain/worker-protocol";
+import { parseJsonWithSchema } from "../../src/lib/json";
 
 export const ProjectzHarnessSchema = z.enum(["antigravity", "claude", "codex", "grok", "all"]);
 export type ProjectzHarness = z.infer<typeof ProjectzHarnessSchema>;
@@ -294,12 +295,7 @@ function readJsonFile(filePath: string): unknown {
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(`Failed to read config file ${filePath}: ${message}`);
   }
-  try {
-    return JSON.parse(content);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Invalid JSON in ${filePath}: ${message}`);
-  }
+  return parseJsonWithSchema(content, z.unknown(), filePath);
 }
 
 function parseStrictIntEnv(raw: string, varName: string): number {
@@ -1139,12 +1135,7 @@ export function resolveProjectzConfig(input: ResolveProjectzConfigInput): Resolv
         );
 
   type TokenSourceLayer =
-    | "cli_env"
-    | "global_project"
-    | "project_json"
-    | "orchestrate"
-    | "global_defaults"
-    | "auto";
+    "cli_env" | "global_project" | "project_json" | "orchestrate" | "global_defaults" | "auto";
 
   let tokenProfile: TokenProfile | undefined;
   let tokenSourceLayer: TokenSourceLayer = "auto";

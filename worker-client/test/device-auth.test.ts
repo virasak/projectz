@@ -14,11 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { decodeBase64Url } from "../../src/domain/device-auth";
-import {
-  isVersionRequest,
-  parseWorkerSetupArgs,
-  resolveSetupConnectConfig,
-} from "../src/config";
+import { isVersionRequest, parseWorkerSetupArgs, resolveSetupConnectConfig } from "../src/config";
 import {
   DEFAULT_DEVICE_KEY_FILENAME,
   DEFAULT_PENDING_AUTH_FILENAME,
@@ -100,6 +96,71 @@ describe("device-auth", () => {
     expect(statSync(keyPath).mode & 0o777).toBe(0o600);
   });
 
+  it("separates unreadable device files from malformed JSON, invalid schemas, and non-object tokens", async () => {
+    const dir = createTempDir();
+    const unreadableKey = path.join(dir, "key-dir");
+    mkdirSync(unreadableKey);
+    await expect(loadOrCreateDeviceKey(unreadableKey)).rejects.toThrow(
+      /Failed to read device key file/
+    );
+
+    const badJsonKey = path.join(dir, "bad-key.json");
+    writeFileSync(badJsonKey, "{");
+    await expect(loadOrCreateDeviceKey(badJsonKey)).rejects.toThrow(/Invalid JSON/);
+
+    const badSchemaKey = path.join(dir, "schema-key.json");
+    writeFileSync(badSchemaKey, "{}");
+    await expect(loadOrCreateDeviceKey(badSchemaKey)).rejects.toThrow(/Invalid schema/);
+
+    const pendingPath = path.join(dir, "pending.json");
+    writeFileSync(pendingPath, "not-json");
+    expect(() => loadPendingDeviceAuth(pendingPath)).toThrow(/Invalid JSON/);
+    writeFileSync(pendingPath, "[]");
+    expect(() => loadPendingDeviceAuth(pendingPath)).toThrow(/Invalid schema/);
+
+    const unreadablePending = path.join(dir, "pending-dir");
+    mkdirSync(unreadablePending);
+    expect(() => loadPendingDeviceAuth(unreadablePending)).toThrow(
+      /Failed to read pending device auth session/
+    );
+
+    const configDir = createTempDir();
+    const tokensFile = path.join(configDir, "slug-tokens.json");
+    const tokenData = {
+      status: "approved" as const,
+      token: "apm_new_secret",
+      actorId: "new-actor",
+      displayName: "New Actor",
+      role: "builder_agent" as const,
+      scopes: ["projects:read" as const],
+      tokenPrefix: "apm_new_",
+      projectId: "proj_new",
+      projectKey: "NEW",
+      publicKeyFingerprint: "SHA256:newfp",
+      serverUrl: "https://new.example.com",
+    };
+    writeFileSync(tokensFile, "[1,2]");
+    expect(() =>
+      saveApprovedCredentials({
+        configDir,
+        slug: "slug",
+        serverUrl: "https://new.example.com",
+        tokenData,
+      })
+    ).toThrow(/must contain a JSON object/);
+    expect(readFileSync(tokensFile, "utf8")).toBe("[1,2]");
+
+    writeFileSync(tokensFile, "{");
+    expect(() =>
+      saveApprovedCredentials({
+        configDir,
+        slug: "slug",
+        serverUrl: "https://new.example.com",
+        tokenData,
+      })
+    ).toThrow(/Invalid JSON/);
+  });
+
   it("signs messages that verify with Web Crypto Ed25519", async () => {
     const keyPair = await generateDeviceKeyPair();
     const message = "projectz-device-auth-start\ntest\n1700000000";
@@ -115,13 +176,9 @@ describe("device-auth", () => {
     sigCopy.set(sigBytes);
     const msgBytes = new TextEncoder().encode(message);
 
-    const publicKey = await crypto.subtle.importKey(
-      "spki",
-      spkiCopy,
-      { name: "Ed25519" },
-      false,
-      ["verify"]
-    );
+    const publicKey = await crypto.subtle.importKey("spki", spkiCopy, { name: "Ed25519" }, false, [
+      "verify",
+    ]);
     const valid = await crypto.subtle.verify({ name: "Ed25519" }, publicKey, sigCopy, msgBytes);
     expect(valid).toBe(true);
   });
@@ -726,17 +783,17 @@ describe("device-auth", () => {
         ),
       () => new Response("err3", { status: 502 }),
       () =>
-        new Response(
-          JSON.stringify({ error: { code: "SLOW_DOWN", message: "slow down" } }),
-          { status: 400, headers: { "Content-Type": "application/json" } }
-        ),
+        new Response(JSON.stringify({ error: { code: "SLOW_DOWN", message: "slow down" } }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        }),
       () => new Response("err4", { status: 502 }),
       () => new Response("err5", { status: 502 }),
       () =>
-        new Response(
-          JSON.stringify({ error: { code: "SLOW_DOWN", message: "slow down" } }),
-          { status: 400, headers: { "Content-Type": "application/json" } }
-        ),
+        new Response(JSON.stringify({ error: { code: "SLOW_DOWN", message: "slow down" } }), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        }),
       () =>
         new Response(
           JSON.stringify({
@@ -866,10 +923,10 @@ describe("device-auth", () => {
         keyPair,
         deviceCode: "devcode_401_1234567890abcdefgh",
         fetchImpl: async () =>
-          new Response(
-            JSON.stringify({ error: { code: "UNAUTHORIZED", message: "Bad token" } }),
-            { status: 401, headers: { "Content-Type": "application/json" } }
-          ),
+          new Response(JSON.stringify({ error: { code: "UNAUTHORIZED", message: "Bad token" } }), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          }),
       })
     ).rejects.toThrow(/UNAUTHORIZED.*Bad token/);
   });

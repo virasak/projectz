@@ -21,6 +21,7 @@ import {
   WorkerReadyTicketSchema,
   type WorkerReviewTicket,
 } from "../../src/domain/worker-protocol";
+import { parseJsonWithSchema } from "../../src/lib/json";
 
 export interface ResolvedProject {
   id: string;
@@ -144,13 +145,9 @@ async function readErrorDetails(response: Response): Promise<{ code: string; mes
     return { code: fallbackCode, message: fallbackMessage };
   }
   try {
-    const decoded: unknown = JSON.parse(rawText);
-    const parsed = ApiErrorBodySchema.safeParse(decoded);
-    if (parsed.success) {
-      return parsed.data.error;
-    }
+    return parseJsonWithSchema(rawText, ApiErrorBodySchema, "API error response").error;
   } catch {
-    // Non-JSON error response body.
+    // Non-JSON or schema-invalid error response body.
   }
   return {
     code: fallbackCode,

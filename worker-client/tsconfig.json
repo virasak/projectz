@@ -22,6 +22,8 @@
     "test/**/*.ts",
     "../src/domain/roles.ts",
     "../src/domain/device-auth.ts",
-    "../src/domain/worker-protocol.ts"
+    "../src/domain/worker-protocol.ts",
+    "../src/lib/json.ts",
+    "../src/lib/errors.ts"
   ]
 }

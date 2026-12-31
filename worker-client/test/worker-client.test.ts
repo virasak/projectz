@@ -94,6 +94,10 @@ class FakeWebSocket implements WorkerWebSocketLike {
     this.emit("message", { data: JSON.stringify(msg) });
   }
 
+  emitRawMessage(data: string): void {
+    this.emit("message", { data });
+  }
+
   emitUnexpectedClose(code = 1006, reason = "network_lost"): void {
     this.readyState = 3;
     this.emit("close", { code, reason });
@@ -1102,7 +1106,7 @@ describe("worker-client API and WebSocket clients", () => {
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
 
     expect(receivedMessages).toHaveLength(1);
@@ -1457,7 +1461,7 @@ describe("worker-client API and WebSocket clients", () => {
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
 
     vi.advanceTimersByTime(500);
@@ -1545,7 +1549,7 @@ describe("worker-client API and WebSocket clients", () => {
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
 
     vi.advanceTimersByTime(1500);
@@ -1629,7 +1633,7 @@ describe("worker-client API and WebSocket clients", () => {
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
     sockets[3]?.emitUnexpectedClose(1006, "dropped");
     vi.advanceTimersByTime(99);
@@ -1684,7 +1688,7 @@ describe("worker-client API and WebSocket clients", () => {
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
 
     vi.advanceTimersByTime(500);
@@ -1712,7 +1716,7 @@ describe("worker-client API and WebSocket clients", () => {
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
 
     wsClient.close();
@@ -1722,6 +1726,49 @@ describe("worker-client API and WebSocket clients", () => {
     ).toHaveLength(warnCountBeforeClose);
     expect(closeEvents).toHaveLength(1);
     expect(sockets).toHaveLength(2);
+  });
+
+  it("logs invalid JSON and invalid message frames as distinct warnings", () => {
+    const sockets: FakeWebSocket[] = [];
+    const received: WorkerServerToClientMessage[] = [];
+    const { logger, entries } = createSilentLogger();
+
+    const wsClient = new WorkerWebSocketClient({
+      baseUrl: "https://projectz.example.com",
+      projectId: "proj_1",
+      clientId: "wrk-1",
+      name: "worker-one",
+      hostname: "host-one",
+      runtime: "agy",
+      maxConcurrency: 1,
+      logger,
+      statusSupplier: () => ({ status: "idle", activeJobs: [] }),
+      onMessage: (msg) => received.push(msg),
+      webSocketFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+    });
+
+    wsClient.connect();
+    const socket = sockets[0];
+    if (!socket) {
+      throw new Error("Expected socket");
+    }
+    socket.emitOpen();
+    socket.emitRawMessage("{not-json");
+    socket.emitRawMessage(JSON.stringify({ kind: "not_a_real_kind" }));
+    socket.emitServerMessage({
+      kind: "pong",
+      serverTime: "2026-12-07T15:00:00.500Z",
+      clientId: "wrk-1",
+    });
+
+    expect(received.map((msg) => msg.kind)).toEqual(["pong"]);
+    expect(entries.filter((entry) => entry.event === "worker_ws_invalid_json")).toHaveLength(1);
+    expect(entries.filter((entry) => entry.event === "worker_ws_invalid_message")).toHaveLength(1);
+    wsClient.close();
   });
 });
 
@@ -1892,7 +1939,7 @@ describe("WorkerClientRunner", () => {
         makeTicket({ workItemId: "wi_4", itemKey: "PROJ-4", priority: 4 }),
       ],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
 
     await vi.advanceTimersByTimeAsync(0);
@@ -1990,7 +2037,7 @@ describe("WorkerClientRunner", () => {
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
 
     const emptySummary = await emptyRun;
@@ -2053,7 +2100,7 @@ describe("WorkerClientRunner", () => {
         makeTicket({ workItemId: "wi_second", itemKey: "PROJ-2", priority: 2 }),
       ],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
     await flushMicrotasks();
 
@@ -2113,7 +2160,7 @@ describe("WorkerClientRunner", () => {
       reviewFocus: null,
       readyTickets: [makeTicket({ workItemId: "wi_dry", itemKey: "PROJ-9" })],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
 
     const drySummary = await dryRunPromise;
@@ -2266,7 +2313,7 @@ describe("WorkerClientRunner", () => {
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
 
     await vi.advanceTimersByTimeAsync(1_000);
@@ -2352,7 +2399,7 @@ describe("WorkerClientRunner", () => {
       reviewFocus: null,
       readyTickets: [makeTicket()],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
     await vi.advanceTimersByTimeAsync(10);
 
@@ -2744,7 +2791,7 @@ describe("WorkerClientRunner", () => {
       reviewFocus: "code",
       readyTickets: [],
       reviewTickets: [failTicket, sepTicket],
-        backlogTickets: [],
+      backlogTickets: [],
     });
     await vi.advanceTimersByTimeAsync(10);
 
@@ -2859,7 +2906,7 @@ describe("WorkerClientRunner", () => {
       reviewFocus: "code",
       readyTickets: [],
       reviewTickets: [makeReviewTicket()],
-        backlogTickets: [],
+      backlogTickets: [],
     });
     expect(await dryPromise).toEqual({ completedCount: 1, failedCount: 0 });
     const dryReviewEvent = dryEntries.find((e) => e.event === "worker_dry_run_review_ticket");
@@ -2901,7 +2948,7 @@ describe("WorkerClientRunner", () => {
       reviewFocus: "code",
       readyTickets: [],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
     expect(await emptyPromise).toEqual({ completedCount: 0, failedCount: 0 });
 
@@ -3741,7 +3788,10 @@ describe("WorkerClientRunner", () => {
 
     const statusFrames = socket
       ?.parsedSentMessages()
-      .filter((m): m is Extract<WorkerClientToServerMessage, { kind: "worker_status" }> => m.kind === "worker_status");
+      .filter(
+        (m): m is Extract<WorkerClientToServerMessage, { kind: "worker_status" }> =>
+          m.kind === "worker_status"
+      );
     const idleAfterStop = statusFrames?.find(
       (f) => f.status === "idle" && f.activeJobs.length === 0
     );
@@ -5010,7 +5060,7 @@ describe("worker log formatting, redaction, forwarding, and lifecycle streaming"
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
     expect(client.isReady()).toBe(true);
     expect(client.sendLogs([])).toBe(false);
@@ -5113,7 +5163,7 @@ describe("worker log formatting, redaction, forwarding, and lifecycle streaming"
       reviewFocus: null,
       readyTickets: [makeTicket({ workItemId: "wi_50", itemKey: "PROJ-50" })],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
 
     const summary = await runPromise;
@@ -5369,9 +5419,14 @@ describe("POSIX process-group isolation and SIGKILL shutdown escalation", () => 
 
     // Missing pid: falls back to child.kill
     childKillCalls.length = 0;
-    signalSpawnedProcess({ pid: undefined, kill: fakeChild.kill }, "SIGTERM", "linux", (pid, sig) => {
-      killCalls.push({ pid, signal: sig });
-    });
+    signalSpawnedProcess(
+      { pid: undefined, kill: fakeChild.kill },
+      "SIGTERM",
+      "linux",
+      (pid, sig) => {
+        killCalls.push({ pid, signal: sig });
+      }
+    );
     expect(killCalls).toEqual([]);
     expect(childKillCalls).toEqual(["SIGTERM"]);
 
@@ -5570,7 +5625,7 @@ describe("POSIX process-group isolation and SIGKILL shutdown escalation", () => 
           reviewFocus: null,
           readyTickets: [makeTicket()],
           reviewTickets: [],
-        backlogTickets: [],
+          backlogTickets: [],
         });
 
         const pidDeadline = Date.now() + 3_000;
@@ -5679,7 +5734,7 @@ describe("POSIX process-group isolation and SIGKILL shutdown escalation", () => 
       reviewFocus: null,
       readyTickets: [makeTicket()],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
     await vi.advanceTimersByTimeAsync(10);
 
@@ -6049,12 +6104,7 @@ describe("console worker logger", () => {
   });
 
   it("renders agent_stdout and agent_stderr as raw redacted lines without trailing space when empty", () => {
-    const emptyStdout = formatConsoleLogLine(
-      "info",
-      "agent_stdout",
-      { line: "" },
-      plainOptions
-    );
+    const emptyStdout = formatConsoleLogLine("info", "agent_stdout", { line: "" }, plainOptions);
     const emptyStderrWithKey = formatConsoleLogLine(
       "error",
       "agent_stderr",
@@ -6076,9 +6126,7 @@ describe("console worker logger", () => {
 
     expect(emptyStdout).toBe("04:07:09 STDOUT");
     expect(emptyStderrWithKey).toBe("04:07:09 STDERR PROJ-9");
-    expect(redactedStdout).toBe(
-      "04:07:09 STDOUT auth Bearer [REDACTED] and [REDACTED] [REDACTED]"
-    );
+    expect(redactedStdout).toBe("04:07:09 STDOUT auth Bearer [REDACTED] and [REDACTED] [REDACTED]");
     expect(redactedStderr).toBe("04:07:09 STDERR api_key=[REDACTED]");
   });
 
@@ -6133,10 +6181,7 @@ describe("console worker logger", () => {
       plainOptions
     );
     expect(fromEmptyObject).toBe(
-      [
-        "04:07:09 ERROR  worker_server_error",
-        '  {"name":"","message":"","stack":""}',
-      ].join("\n")
+      ["04:07:09 ERROR  worker_server_error", '  {"name":"","message":"","stack":""}'].join("\n")
     );
 
     const fromPlainObject = formatConsoleLogLine(
