@@ -8,14 +8,17 @@ import {
   getWorkItemStateMeta,
   toActiveReviewLeaseContext,
 } from "../../../src/domain/state-machine";
+import type { WorkItemStatus } from "../../../src/domain/types";
 import type { WorkItemDetail } from "../api";
+import { buildStatechartPath, isPlainLeftClick } from "../router";
 import { PILL_BASE, PILL_LANE, PILL_NEUTRAL, StatusBadge } from "./StatusBadge";
 import { cx } from "./ui/classes";
-import { CheckCircle2, Lock } from "./ui/icons";
+import { CheckCircle2, Lock, Workflow } from "./ui/icons";
 
 interface StatechartInspectorProps {
   detail: WorkItemDetail;
   nowMs?: number;
+  onNavigateStatechart?: (status: WorkItemStatus) => void;
 }
 
 const BUDGET_HEALTH_LABELS: Record<BudgetHealthStatus, string> = {
@@ -75,7 +78,23 @@ export function StatechartInspector(props: StatechartInspectorProps) {
 
   return (
     <section class="flex flex-col gap-3 rounded-lg border border-border-subtle bg-surface p-4">
-      <h2 class="m-0 text-sm font-semibold text-text-primary">Statechart Inspector</h2>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="m-0 text-sm font-semibold text-text-primary">Statechart Inspector</h2>
+        <a
+          href={buildStatechartPath(props.detail.workItem.status)}
+          class="inline-flex items-center gap-1.5 rounded-md border border-border-subtle bg-canvas px-2 py-1 text-xs font-medium text-text-secondary no-underline transition-colors hover:border-border-strong hover:bg-surface-muted hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+          onClick={(event) => {
+            if (!isPlainLeftClick(event) || !props.onNavigateStatechart) {
+              return;
+            }
+            event.preventDefault();
+            props.onNavigateStatechart(props.detail.workItem.status);
+          }}
+        >
+          <Workflow class="size-3.5 shrink-0" aria-hidden="true" />
+          <span>Full statechart</span>
+        </a>
+      </div>
 
       <div class="grid grid-cols-1 gap-3">
         <div class="flex min-w-0 flex-col gap-2 rounded-md border border-border-subtle bg-canvas p-3">

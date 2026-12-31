@@ -1,10 +1,25 @@
 import { Show } from "solid-js";
 import type { AuthenticatedActor } from "../../api";
 import type { ThemePreference } from "../../lib/pwa";
-import { buildAdminPath, buildManualPath, isPlainLeftClick } from "../../router";
+import {
+  buildAdminPath,
+  buildManualPath,
+  buildStatechartPath,
+  isPlainLeftClick,
+} from "../../router";
 import { Button } from "../ui/Button";
 import { cx } from "../ui/classes";
-import { Bell, BellRing, BookOpen, Cpu, ExternalLink, Pause, Shield, Sparkles } from "../ui/icons";
+import {
+  Bell,
+  BellRing,
+  BookOpen,
+  Cpu,
+  ExternalLink,
+  Pause,
+  Shield,
+  Sparkles,
+  Workflow,
+} from "../ui/icons";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import { THEME_OPTIONS } from "./ViewShellHelpers";
 import type { WorkerSummary } from "./workerSummary";
@@ -18,6 +33,8 @@ export interface AppSidebarFooterProps {
   canReadActors: boolean;
   isAdminRoute: boolean;
   onNavigateAdmin: () => void;
+  isStatechartRoute?: boolean;
+  onNavigateStatechart?: () => void;
   onManualClick: () => void;
   devMode: boolean;
   seeding: boolean;
@@ -108,6 +125,28 @@ export function AppSidebarFooter(props: AppSidebarFooterProps) {
           <span class="min-w-0 flex-1 truncate">Admin</span>
         </a>
       </Show>
+
+      <a
+        href={buildStatechartPath()}
+        data-touch-target="true"
+        class={cx(
+          "inline-flex h-8 w-full items-center gap-2 rounded-md border px-2.5 text-xs font-medium no-underline transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring forced-colors:aria-[current=page]:border-[Highlight] forced-colors:aria-[current=page]:outline-2 forced-colors:aria-[current=page]:-outline-offset-2 forced-colors:aria-[current=page]:outline-[Highlight]",
+          props.isStatechartRoute
+            ? "border-accent bg-accent-soft text-accent"
+            : "border-border-subtle bg-surface text-text-secondary hover:bg-surface-muted hover:text-text-primary"
+        )}
+        aria-current={props.isStatechartRoute ? "page" : undefined}
+        onClick={(event) => {
+          if (!isPlainLeftClick(event) || !props.onNavigateStatechart) {
+            return;
+          }
+          event.preventDefault();
+          props.onNavigateStatechart();
+        }}
+      >
+        <Workflow class="size-3.5 shrink-0" aria-hidden="true" />
+        <span class="min-w-0 flex-1 truncate">Statechart</span>
+      </a>
 
       <a
         href={buildManualPath()}
