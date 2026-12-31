@@ -2,6 +2,34 @@
 
 All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-builder`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and portable skills).
 
+## v0.14.0 (2026-12-31)
+
+Minor release introducing the redesigned email-style Approval Inbox, collapsed desktop sidebar icon rail, optional reason dialog for direct status changes, `d1_sync_outbox_dead_letter` isolation, atomic CI review-finding inserts, and timeout/security hardening across the Worker, Web SPA, and `worker-client` daemons (965/965 tests across 58 suites, 14 lifecycle states, 13 D1 migrations, 21 D1 tables, 12 DO SQLite tables, 86 REST routes, 26 MCP tools).
+
+### Changed
+
+- **Email-layout Approval Inbox (`#159`, PROJZ-113).** Refreshes `InboxView` into a split-pane email-style approval inbox for reviewing pending human gates and spec approvals.
+- **Desktop icon rail for collapsed sidebar (`#160`, PROJZ-114).** Keeps a compact icon rail visible when the desktop sidebar is collapsed (`ProjectSidebar`, `AppSidebarFooter`, `AppHeader`).
+- **Optional reason prompt on direct status moves (`#162`, PROJZ-115).** Adds `StatusMoveDialog` to collect an optional reason before executing a direct status change from the board or ticket detail views.
+- **Shared Web and VCS helpers (`#164`, PROJZ-109; `#173`, PROJZ-96).** Shares `isAbortError` and `formatTimestamp` across Web UI views/components and switches `src/vcs/settings.ts` to the shared `parseJsonWithSchema` validator.
+
+### Fixed
+
+- **DO outbox dead-letter isolation (`#166`).** Adds the `d1_sync_outbox_dead_letter` SQLite table in `ProjectCoordinatorDO` (12 DO SQLite tables total) so malformed `d1_sync_outbox` rows are quarantined instead of starving alarms.
+- **Atomic CI review findings on webhook transitions (`#168`).** Inserts CI review findings atomically with webhook-driven state transitions inside `ProjectCoordinatorDO`.
+- **Monotonic role cursor `seq` under concurrent polls (`#167`, PROJZ-93).** Keeps role cursor sequence numbers monotonic when concurrent `poll_lane_events` requests race.
+- **SQL `LIKE` wildcard escaping in `searchWorkItems` (`#172`, PROJZ-95).** Escapes SQL `LIKE` wildcards when searching work items in `src/services/work-items.ts`.
+- **Cloudflare Access JWKS refetch cooldown (`#165`, PROJZ-92).** Adds a cooldown on Cloudflare Access JWKS refetches in `src/auth/cf-access.ts`.
+- **Stale response guards in Admin and Device views (`#171`, PROJZ-107).** Ignores out-of-order stale loader responses in `AdminTokensView` and `DeviceApprovalView`.
+- **Worker-client timeouts and safety fixes (`#158`, PROJZ-97; `#161`, PROJZ-102; `#163`, PROJZ-98; `#169`, PROJZ-99; `#170`, PROJZ-101).** Waits for ACP child exit before settling, times out ACP JSON-RPC handshake calls and `ProjectzApiClient` requests (`worker-client/test/api-client-timeout.test.ts`), rejects dot segments in worktree directory names, and stops the runner when PM dry-run listing fails.
+
+### Upgrade notes
+
+- No new D1 migrations since `v0.13.0` (remains at 13 D1 migrations and 21 D1 tables).
+- `ProjectCoordinatorDO` SQLite grows from 11 to 12 tables with `d1_sync_outbox_dead_letter` (created automatically via `CREATE TABLE IF NOT EXISTS` on DO initialization).
+- Upgrade CLIs together with the control plane to pick up `ProjectzApiClient` and ACP handshake timeouts, worktree path hardening, and PM dry-run failure handling.
+- No UI screenshot PNGs under `docs/manual/assets/` or `docs/slides/assets/` were recaptured during this release cut.
+
 ## v0.13.0 (2026-12-31)
 
 Minor release driving work-item state transitions through typed command endpoints, supporting direct creation of items in `awaiting_spec_approval`, and hardening multipart media upload and VCS webhook body size limits (922/922 tests across 56 suites, 14 lifecycle states, 13 D1 migrations, 21 D1 tables, 11 DO SQLite tables, 86 REST routes, 26 MCP tools).
