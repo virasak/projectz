@@ -32,6 +32,7 @@ import {
   type CostSource,
   DECLARE_BLOCKER_EVENT_CAUSE,
   type ExternalWaitInfo,
+  FORCE_STOP_EVENT_CAUSE,
   type ProjectEventRecord,
   type ReviewFinding,
   type ReviewVerdictRecord,
@@ -47,11 +48,13 @@ import type {
   ReleaseReviewResponse,
   RenewReviewResponse,
   ReviewTasksResponse,
+  StopWorkerJobResponse,
   WorkerClientsResponse,
   WorkerLogKind,
   WorkerLogLevel,
   WorkerLogStream,
   WorkerLogsResponse,
+  WorkerServerToClientMessage,
 } from "../domain/worker-protocol";
 import { DomainError } from "../lib/errors";
 import { parseJsonWithSchema } from "../lib/json";
@@ -106,6 +109,8 @@ import {
   type DeclareBlockerInput,
   DoDagEdgeRowSchema,
   DoUsageEventIdRowSchema,
+  DoWorkerClientRowSchema,
+  DoWorkerJobStopRowSchema,
   type DoWorkItemRow,
   DoWorkItemRowSchema,
   type LeaseSnapshot,
@@ -115,6 +120,7 @@ import {
   parseBudget,
   parseExternalWait,
   parseGlobs,
+  parseWorkerActiveJobs,
   parseWsAttachment,
   type RecordProjectEventInput,
   type RecordReviewFindingInput,
@@ -1008,6 +1014,302 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     includeDisconnected?: boolean;
   }): Promise<WorkerClientsResponse> {
     return resumeWorkerDispatchImpl(this.workerRegistryDeps(), input);
+  }
+  async stopWorkerJob(input: {
+    projectId: string;
+    clientId: string;
+    runId: string;
+    actorId: string;
+    actorRole: ActorRole;
+    reason?: string;
+  }): Promise<StopWorkerJobResponse> {
+    const effectiveRole = await this.resolveActorRole(input.actorId, input.actorRole);
+    if (effectiveRole !== "human") {
+      throw new DomainError("FORBIDDEN", "Only a human actor can force-stop a worker job.");
+    }
+
+    const reason = input.reason?.trim() || null;
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const sockets = this.ctx.getWebSockets(`worker:${input.clientId}`);
+
+    const txResult = this.ctx.storage.transactionSync(() => {
+      const workerRaw = this.ctx.storage.sql
+        .exec(
+          "SELECT * FROM worker_clients WHERE client_id = ? AND project_id = ? LIMIT 1",
+          input.clientId,
+          input.projectId
+        )
+        .toArray()[0];
+      if (!workerRaw) {
+        throw new DomainError(
+          "NOT_FOUND",
+          `Worker client '${input.clientId}' not found in project '${input.projectId}'`
+        );
+      }
+      const workerRow = DoWorkerClientRowSchema.parse(workerRaw);
+      if (workerRow.status === "disconnected" || sockets.length === 0) {
+        throw new DomainError(
+          "CONFLICT",
+          `Worker client '${input.clientId}' is not connected`
+        );
+      }
+
+      const activeJobs = parseWorkerActiveJobs(workerRow.active_jobs_json, workerRow.client_id);
+      const job = activeJobs.find((entry) => entry.runId === input.runId);
+      if (!job) {
+        throw new DomainError(
+          "CONFLICT",
+          `Job '${input.runId}' is not active on worker '${input.clientId}'`
+        );
+      }
+
+      const existingStopRaw = this.ctx.storage.sql
+        .exec(
+          "SELECT * FROM worker_job_stops WHERE client_id = ? AND run_id = ? LIMIT 1",
+          input.clientId,
+          input.runId
+        )
+        .toArray()[0];
+      if (existingStopRaw) {
+        DoWorkerJobStopRowSchema.parse(existingStopRaw);
+        throw new DomainError("CONFLICT", "Stop already requested for this job");
+      }
+
+      const workItemRaw = this.ctx.storage.sql
+        .exec("SELECT * FROM work_item_state WHERE work_item_id = ? LIMIT 1", job.workItemId)
+        .toArray()[0];
+      const workItemRow = workItemRaw ? DoWorkItemRowSchema.parse(workItemRaw) : null;
+      const lane = workItemRow?.lane ?? workerRow.lane ?? null;
+
+      this.ctx.storage.sql.exec(
+        `INSERT INTO worker_job_stops (
+          client_id, run_id, project_id, client_name, work_item_id, item_key,
+          actor_id, reason, lane, requested_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        input.clientId,
+        input.runId,
+        input.projectId,
+        workerRow.client_name,
+        job.workItemId,
+        job.itemKey,
+        input.actorId,
+        reason,
+        lane,
+        nowIso
+      );
+
+      let previousStatus: WorkItemStatus | null = workItemRow?.status ?? null;
+      let nextStatus: WorkItemStatus | null = workItemRow?.status ?? null;
+      let transitionedToBacklog = false;
+      let releasedReviewLease: {
+        leaseId: string;
+        focus: string;
+        reviewedSha: string;
+        actorId: string;
+      } | null = null;
+
+      if (workItemRow) {
+        if (workerRow.role === "reviewer" && workItemRow.status === "in_review") {
+          const clauses = ["work_item_id = ?", "actor_id = ?"];
+          const params: Array<string> = [job.workItemId, workerRow.actor_id];
+          if (job.focus) {
+            clauses.push("focus = ?");
+            params.push(job.focus);
+          }
+          if (job.reviewedSha) {
+            clauses.push("reviewed_sha = ?");
+            params.push(job.reviewedSha);
+          }
+          const leaseRaw = this.ctx.storage.sql
+            .exec(`SELECT * FROM review_leases WHERE ${clauses.join(" AND ")} LIMIT 1`, ...params)
+            .toArray()[0];
+          if (leaseRaw) {
+            const lease = ReviewLeaseRowSchema.parse(leaseRaw);
+            const { actor } = this.hydrateActorFromRow(workItemRow);
+            this.sendEventOrThrow(actor, {
+              type: "RELEASE_REVIEW",
+              leaseId: lease.lease_id,
+              actorId: input.actorId,
+              actorRole: effectiveRole,
+              nowMs,
+            });
+            this.persistActorRowSync(job.workItemId, actor, nowIso);
+            this.ctx.storage.sql.exec(
+              "DELETE FROM review_leases WHERE lease_id = ? AND work_item_id = ?",
+              lease.lease_id,
+              job.workItemId
+            );
+            releasedReviewLease = {
+              leaseId: lease.lease_id,
+              focus: lease.focus,
+              reviewedSha: lease.reviewed_sha,
+              actorId: lease.actor_id,
+            };
+          }
+        } else if (
+          workerRow.role !== "reviewer" &&
+          workItemRow.active_lease_actor_id === workerRow.actor_id &&
+          (job.fencingToken === null ||
+            workItemRow.active_fencing_token === job.fencingToken) &&
+          (workItemRow.status === "leased" ||
+            workItemRow.status === "in_progress" ||
+            (workItemRow.status === "specifying" &&
+              workItemRow.lease_expires_at !== null &&
+              workItemRow.lease_expires_at > nowMs))
+        ) {
+          previousStatus = workItemRow.status;
+          const { actor } = this.hydrateActorFromRow(workItemRow);
+          this.sendEventOrThrow(actor, {
+            type: "FORCE_STOP_LEASE",
+            actorId: input.actorId,
+            actorRole: effectiveRole,
+            nowMs,
+            reason: reason ?? undefined,
+          });
+          this.persistActorRowSync(job.workItemId, actor, nowIso);
+          nextStatus = "backlog";
+          transitionedToBacklog = true;
+        }
+      }
+
+      return {
+        clientName: workerRow.client_name,
+        role: workerRow.role,
+        job,
+        lane,
+        previousStatus,
+        nextStatus,
+        transitionedToBacklog,
+        releasedReviewLease,
+      };
+    });
+
+    const d1Statements: D1OutboxStatement[] = [];
+    if (txResult.transitionedToBacklog) {
+      d1Statements.push({
+        sql: `UPDATE work_items
+              SET status = 'backlog',
+                  active_lease_actor_id = NULL,
+                  lease_expires_at = NULL,
+                  updated_at = ?
+              WHERE id = ?`,
+        params: [nowIso, txResult.job.workItemId],
+      });
+    }
+    if (txResult.releasedReviewLease) {
+      d1Statements.push({
+        sql: "DELETE FROM review_leases WHERE lease_id = ? AND work_item_id = ?",
+        params: [txResult.releasedReviewLease.leaseId, txResult.job.workItemId],
+      });
+    }
+    if (d1Statements.length > 0) {
+      await this.syncD1Statements(d1Statements, { workItemId: txResult.job.workItemId });
+    }
+
+    await this.rescheduleAlarm();
+
+    const targetSocket = sockets[sockets.length - 1];
+    if (targetSocket) {
+      const stopMsg: WorkerServerToClientMessage = {
+        kind: "stop_job",
+        projectId: input.projectId,
+        clientId: input.clientId,
+        runId: input.runId,
+        workItemId: txResult.job.workItemId,
+        itemKey: txResult.job.itemKey,
+        reason,
+        requestedBy: input.actorId,
+        timestamp: nowIso,
+      };
+      try {
+        targetSocket.send(JSON.stringify(stopMsg));
+      } catch (error) {
+        logWarn("worker_stop_job_send_failed", {
+          projectId: input.projectId,
+          clientId: input.clientId,
+          runId: input.runId,
+          error,
+        });
+      }
+    }
+
+    await this.emitProjectEvent(
+      {
+        kind: "worker_job_stop_requested",
+        projectId: input.projectId,
+        clientId: input.clientId,
+        clientName: txResult.clientName,
+        runId: input.runId,
+        workItemId: txResult.job.workItemId,
+        itemKey: txResult.job.itemKey,
+        actorId: input.actorId,
+        reason,
+        lane: txResult.lane,
+        timestamp: nowIso,
+      },
+      { lane: txResult.lane, workItemId: txResult.job.workItemId, itemKey: txResult.job.itemKey }
+    );
+
+    if (txResult.transitionedToBacklog && txResult.previousStatus) {
+      await this.emitProjectEvent(
+        {
+          kind: "work_item_transitioned",
+          projectId: input.projectId,
+          workItemId: txResult.job.workItemId,
+          fromStatus: txResult.previousStatus,
+          toStatus: "backlog",
+          reason: reason ?? undefined,
+          cause: FORCE_STOP_EVENT_CAUSE,
+          timestamp: nowIso,
+        },
+        { lane: txResult.lane, workItemId: txResult.job.workItemId, itemKey: txResult.job.itemKey }
+      );
+    }
+
+    if (txResult.releasedReviewLease) {
+      await this.emitProjectEvent(
+        {
+          kind: "review_lease_released",
+          projectId: input.projectId,
+          workItemId: txResult.job.workItemId,
+          leaseId: txResult.releasedReviewLease.leaseId,
+          focus: txResult.releasedReviewLease.focus,
+          reviewedSha: txResult.releasedReviewLease.reviewedSha,
+          actorId: txResult.releasedReviewLease.actorId,
+          reason: "operator_force_stop",
+          itemKey: txResult.job.itemKey,
+          lane: txResult.lane,
+          timestamp: nowIso,
+        },
+        {
+          lane: txResult.lane,
+          workItemId: txResult.job.workItemId,
+          itemKey: txResult.job.itemKey,
+          source: "reviewer",
+        }
+      );
+      await this.notifyReviewersReady(
+        input.projectId,
+        [txResult.job.workItemId],
+        "operator_force_stop"
+      );
+    }
+
+    return {
+      requested: true,
+      clientId: input.clientId,
+      runId: input.runId,
+      workItemId: txResult.job.workItemId,
+      itemKey: txResult.job.itemKey,
+      role: txResult.role,
+      previousStatus: txResult.previousStatus,
+      nextStatus: txResult.nextStatus,
+      releasedReviewLeaseId: txResult.releasedReviewLease?.leaseId ?? null,
+      reason,
+      requestedBy: input.actorId,
+      timestamp: nowIso,
+    };
   }
   listWorkerLogs(options: {
     projectId: string;

@@ -2,10 +2,11 @@ import { createMachine, type SnapshotFrom, types } from "xstate";
 import type { WorkerClientRole } from "../../../src/domain/worker-protocol";
 
 export type WorkerJobLeaseStatus = "none" | "active" | "lost" | "released_externally";
-export type WorkerJobOutcome = "pending" | "succeeded" | "failed";
+export type WorkerJobOutcome = "pending" | "succeeded" | "failed" | "stopped";
 export type LeaseErrorClass = "permanent" | "transient" | "non_transient";
 
 export const LEASE_RENEW_RETRY_DELAYS_MS = [1_000, 2_000, 4_000] as const;
+export const DEFAULT_STOP_KILL_GRACE_MS = 5_000;
 export const PERMANENT_LEASE_ERROR_STATUSES: ReadonlySet<number> = new Set([401, 403, 404, 409]);
 
 export function computeLeaseRenewIntervalMs(ttlSeconds: number): number {
@@ -38,6 +39,7 @@ export interface WorkerJobMachineInput {
   fencingToken?: number | null;
   reviewLeaseId?: string | null;
   branch?: string | null;
+  stopKillGraceMs?: number;
 }
 
 export interface WorkerJobMachineContext {
@@ -68,6 +70,10 @@ export interface WorkerJobMachineContext {
   exitSignal: string | null;
   exitError: Error | null;
   backlogReleasePending: boolean;
+  stopKillGraceMs: number;
+  forceStopped: boolean;
+  stopReason: string | null;
+  forceStopKillTimerActive: boolean;
 }
 
 export type WorkerJobMachineEvent =
@@ -94,6 +100,8 @@ export type WorkerJobMachineEvent =
       hasUsage?: boolean;
     }
   | { type: "JOB_ERROR"; error?: string }
+  | { type: "FORCE_STOP"; reason?: string | null }
+  | { type: "FORCE_STOP_KILL_TIMEOUT" }
   | { type: "BACKLOG_RELEASE_RESULT"; released: boolean }
   | { type: "FINALIZE_COMPLETE" };
 
@@ -121,7 +129,9 @@ export type WorkerJobEmittedEvent =
       terminatingAgent: boolean;
       error?: unknown;
     }
-  | { type: "TERMINATE_AGENT"; signal: "SIGTERM" }
+  | { type: "TERMINATE_AGENT"; signal: "SIGTERM" | "SIGKILL" }
+  | { type: "SCHEDULE_FORCE_STOP_KILL"; delayMs: number }
+  | { type: "CLEAR_FORCE_STOP_KILL_TIMER" }
   | { type: "REPORT_USAGE" }
   | {
       type: "LOG_AGENT_EXIT";
@@ -131,11 +141,11 @@ export type WorkerJobEmittedEvent =
       error: Error | null;
     }
   | { type: "CLEANUP_REVIEW_WORKTREE" }
-  | { type: "RELEASE_REVIEW_LEASE"; reason: "agent_failed" }
+  | { type: "RELEASE_REVIEW_LEASE"; reason: "agent_failed" | "operator_force_stop" }
   | { type: "RELEASE_BACKLOG_TASK" }
   | { type: "LOG_PM_EXITED_WITHOUT_TRANSITION" }
   | { type: "LOG_PM_RELEASE_FAILED" }
-  | { type: "JOB_FINISHED"; outcome: "succeeded" | "failed" };
+  | { type: "JOB_FINISHED"; outcome: "succeeded" | "failed" | "stopped" };
 
 type EventPayload<T extends WorkerJobMachineEvent["type"]> = Omit<
   Extract<WorkerJobMachineEvent, { type: T }>,
@@ -170,14 +180,17 @@ function isExitSuccess(
 
 function emitFinalizationEffects(
   context: WorkerJobMachineContext,
-  outcome: "succeeded" | "failed",
+  outcome: "succeeded" | "failed" | "stopped",
   hasReviewWorktree: boolean,
   enq: EmitFn
 ): boolean {
   if (context.leaseRenewTimerActive) {
     enq.emit({ type: "CLEAR_LEASE_RENEW_TIMER" });
   }
-  if (isPmBacklogReleaseRequired(context)) {
+  if (context.forceStopKillTimerActive) {
+    enq.emit({ type: "CLEAR_FORCE_STOP_KILL_TIMER" });
+  }
+  if (outcome !== "stopped" && isPmBacklogReleaseRequired(context)) {
     enq.emit({ type: "RELEASE_BACKLOG_TASK" });
     return true;
   }
@@ -185,8 +198,12 @@ function emitFinalizationEffects(
     if (hasReviewWorktree) {
       enq.emit({ type: "CLEANUP_REVIEW_WORKTREE" });
     }
-    if (outcome === "failed" && context.leaseStatus !== "lost" && context.reviewLeaseId !== null) {
-      enq.emit({ type: "RELEASE_REVIEW_LEASE", reason: "agent_failed" });
+    if (context.leaseStatus !== "lost" && context.reviewLeaseId !== null) {
+      if (outcome === "stopped") {
+        enq.emit({ type: "RELEASE_REVIEW_LEASE", reason: "operator_force_stop" });
+      } else if (outcome === "failed") {
+        enq.emit({ type: "RELEASE_REVIEW_LEASE", reason: "agent_failed" });
+      }
     }
   }
   return false;
@@ -328,6 +345,8 @@ export const workerJobMachine = createMachine({
       LEASE_RENEW_FAILED: types<EventPayload<"LEASE_RENEW_FAILED">>(),
       AGENT_EXITED: types<EventPayload<"AGENT_EXITED">>(),
       JOB_ERROR: types<EventPayload<"JOB_ERROR">>(),
+      FORCE_STOP: types<EventPayload<"FORCE_STOP">>(),
+      FORCE_STOP_KILL_TIMEOUT: types<void>(),
       BACKLOG_RELEASE_RESULT: types<EventPayload<"BACKLOG_RELEASE_RESULT">>(),
       FINALIZE_COMPLETE: types<void>(),
     },
@@ -339,6 +358,8 @@ export const workerJobMachine = createMachine({
       LOG_LEASE_RENEW_FAILED: types<EmittedPayload<"LOG_LEASE_RENEW_FAILED">>(),
       LOG_LEASE_LOST: types<EmittedPayload<"LOG_LEASE_LOST">>(),
       TERMINATE_AGENT: types<EmittedPayload<"TERMINATE_AGENT">>(),
+      SCHEDULE_FORCE_STOP_KILL: types<EmittedPayload<"SCHEDULE_FORCE_STOP_KILL">>(),
+      CLEAR_FORCE_STOP_KILL_TIMER: types<void>(),
       REPORT_USAGE: types<void>(),
       LOG_AGENT_EXIT: types<EmittedPayload<"LOG_AGENT_EXIT">>(),
       CLEANUP_REVIEW_WORKTREE: types<void>(),
@@ -377,6 +398,10 @@ export const workerJobMachine = createMachine({
     exitSignal: null,
     exitError: null,
     backlogReleasePending: false,
+    stopKillGraceMs: input.stopKillGraceMs ?? DEFAULT_STOP_KILL_GRACE_MS,
+    forceStopped: false,
+    stopReason: null,
+    forceStopKillTimerActive: false,
   }),
   states: {
     claiming: {
@@ -430,6 +455,23 @@ export const workerJobMachine = createMachine({
             context: {
               outcome: "failed" as const,
               errorMessage: event.error ?? null,
+            },
+          };
+        },
+        FORCE_STOP: ({ context, event }, enq) => {
+          if (context.forceStopped) {
+            return undefined;
+          }
+          emitFinalizationEffects(context, "stopped", context.hasReviewWorktree, enq);
+          return {
+            target: "finalizing",
+            context: {
+              leaseStatus: "released_externally" as const,
+              leaseRenewTimerActive: false,
+              forceStopped: true,
+              stopReason: event.reason ?? null,
+              outcome: "stopped" as const,
+              backlogReleasePending: false,
             },
           };
         },
@@ -506,6 +548,23 @@ export const workerJobMachine = createMachine({
             },
           };
         },
+        FORCE_STOP: ({ context, event }, enq) => {
+          if (context.forceStopped) {
+            return undefined;
+          }
+          emitFinalizationEffects(context, "stopped", context.hasReviewWorktree, enq);
+          return {
+            target: "finalizing",
+            context: {
+              leaseStatus: "released_externally" as const,
+              leaseRenewTimerActive: false,
+              forceStopped: true,
+              stopReason: event.reason ?? null,
+              outcome: "stopped" as const,
+              backlogReleasePending: false,
+            },
+          };
+        },
       },
     },
     running: {
@@ -519,9 +578,48 @@ export const workerJobMachine = createMachine({
         LEASE_RENEW_SUCCEEDED: ({ context }, enq) => handleLeaseRenewSucceeded(context, enq),
         LEASE_RENEW_FAILED: ({ context, event }, enq) =>
           handleLeaseRenewFailed(context, event, enq),
+        FORCE_STOP: ({ context, event }, enq) => {
+          if (context.forceStopped) {
+            return undefined;
+          }
+          if (context.leaseRenewTimerActive) {
+            enq.emit({ type: "CLEAR_LEASE_RENEW_TIMER" });
+          }
+          if (context.hasProcessHandle) {
+            enq.emit({ type: "TERMINATE_AGENT", signal: "SIGTERM" });
+            enq.emit({ type: "SCHEDULE_FORCE_STOP_KILL", delayMs: context.stopKillGraceMs });
+          }
+          return {
+            context: {
+              leaseStatus: "released_externally" as const,
+              leaseRenewTimerActive: false,
+              forceStopped: true,
+              stopReason: event.reason ?? null,
+              outcome: "stopped" as const,
+              forceStopKillTimerActive: context.hasProcessHandle,
+            },
+          };
+        },
+        FORCE_STOP_KILL_TIMEOUT: ({ context }, enq) => {
+          if (!context.forceStopped || !context.forceStopKillTimerActive) {
+            return undefined;
+          }
+          enq.emit({ type: "TERMINATE_AGENT", signal: "SIGKILL" });
+          return {
+            context: {
+              forceStopKillTimerActive: false,
+            },
+          };
+        },
         AGENT_EXITED: ({ context, event }, enq) => {
-          const succeeded = isExitSuccess(context, event.exitCode, event.signal, event.error);
-          const outcome: "succeeded" | "failed" = succeeded ? "succeeded" : "failed";
+          const succeeded = context.forceStopped
+            ? false
+            : isExitSuccess(context, event.exitCode, event.signal, event.error);
+          const outcome: "succeeded" | "failed" | "stopped" = context.forceStopped
+            ? "stopped"
+            : succeeded
+              ? "succeeded"
+              : "failed";
           if (event.hasUsage) {
             enq.emit({ type: "REPORT_USAGE" });
           }
@@ -546,23 +644,26 @@ export const workerJobMachine = createMachine({
               exitSignal: event.signal,
               exitError: event.error,
               leaseRenewTimerActive: false,
+              forceStopKillTimerActive: false,
               backlogReleasePending,
             },
           };
         },
         JOB_ERROR: ({ context, event }, enq) => {
+          const outcome: "failed" | "stopped" = context.forceStopped ? "stopped" : "failed";
           const backlogReleasePending = emitFinalizationEffects(
             context,
-            "failed",
+            outcome,
             context.hasReviewWorktree,
             enq
           );
           return {
             target: "finalizing",
             context: {
-              outcome: "failed" as const,
+              outcome,
               errorMessage: event.error ?? null,
               leaseRenewTimerActive: false,
+              forceStopKillTimerActive: false,
               backlogReleasePending,
             },
           };
@@ -575,8 +676,12 @@ export const workerJobMachine = createMachine({
           if (!context.backlogReleasePending) {
             return undefined;
           }
-          let outcome: "succeeded" | "failed" =
-            context.outcome === "succeeded" ? "succeeded" : "failed";
+          let outcome: "succeeded" | "failed" | "stopped" =
+            context.outcome === "succeeded"
+              ? "succeeded"
+              : context.outcome === "stopped"
+                ? "stopped"
+                : "failed";
           if (outcome === "succeeded" && event.released) {
             enq.emit({ type: "LOG_PM_EXITED_WITHOUT_TRANSITION" });
             outcome = "failed";
@@ -585,7 +690,12 @@ export const workerJobMachine = createMachine({
           }
           enq.emit({ type: "JOB_FINISHED", outcome });
           return {
-            target: outcome === "succeeded" ? "#workerJob.completed" : "#workerJob.failed",
+            target:
+              outcome === "succeeded"
+                ? "#workerJob.completed"
+                : outcome === "stopped"
+                  ? "#workerJob.stopped"
+                  : "#workerJob.failed",
             context: {
               outcome,
               backlogReleasePending: false,
@@ -596,11 +706,20 @@ export const workerJobMachine = createMachine({
           if (context.backlogReleasePending) {
             return undefined;
           }
-          const outcome: "succeeded" | "failed" =
-            context.outcome === "succeeded" ? "succeeded" : "failed";
+          const outcome: "succeeded" | "failed" | "stopped" =
+            context.outcome === "succeeded"
+              ? "succeeded"
+              : context.outcome === "stopped"
+                ? "stopped"
+                : "failed";
           enq.emit({ type: "JOB_FINISHED", outcome });
           return {
-            target: outcome === "succeeded" ? "#workerJob.completed" : "#workerJob.failed",
+            target:
+              outcome === "succeeded"
+                ? "#workerJob.completed"
+                : outcome === "stopped"
+                  ? "#workerJob.stopped"
+                  : "#workerJob.failed",
             context: { outcome },
           };
         },
@@ -608,6 +727,7 @@ export const workerJobMachine = createMachine({
     },
     completed: {},
     failed: {},
+    stopped: {},
   },
 });
 

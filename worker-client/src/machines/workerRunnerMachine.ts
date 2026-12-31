@@ -95,7 +95,7 @@ export type WorkerRunnerMachineEvent =
   | { type: "CLAIM_DRAINED"; key: string }
   | { type: "JOB_STARTED"; key: string; job: WorkerActiveJob }
   | { type: "JOB_PID_UPDATED"; key: string; pid: number }
-  | { type: "JOB_FINISHED"; key: string; succeeded: boolean; nowMs: number }
+  | { type: "JOB_FINISHED"; key: string; outcome: "succeeded" | "failed" | "stopped"; nowMs: number }
   | { type: "STOP"; reason: string }
   | { type: "STOP_GRACE_TIMEOUT" }
   | { type: "STOP_KILL_TIMEOUT" }
@@ -406,11 +406,12 @@ function handleJobFinishedWhileDraining(
 ): { target?: string; context: Partial<WorkerRunnerMachineContext> } {
   const activeJobs = withoutKey(context.activeJobs, event.key);
   const remainingCount = Object.keys(activeJobs).length;
-  const completedCount = context.completedCount + (event.succeeded ? 1 : 0);
-  const failedCount = context.failedCount + (event.succeeded ? 0 : 1);
-  const cooldownUntil = event.succeeded
-    ? context.cooldownUntil
-    : withCooldown(context.cooldownUntil, event.key, event.nowMs, context.cooldownMs);
+  const completedCount = context.completedCount + (event.outcome === "succeeded" ? 1 : 0);
+  const failedCount = context.failedCount + (event.outcome === "failed" ? 1 : 0);
+  const cooldownUntil =
+    event.outcome === "failed"
+      ? withCooldown(context.cooldownUntil, event.key, event.nowMs, context.cooldownMs)
+      : context.cooldownUntil;
 
   enq.emit({
     type: "SEND_STATUS",
@@ -959,11 +960,12 @@ export const workerRunnerMachine = createMachine({
         JOB_FINISHED: ({ context, event }, enq) => {
           const activeJobs = withoutKey(context.activeJobs, event.key);
           const remainingCount = Object.keys(activeJobs).length;
-          const completedCount = context.completedCount + (event.succeeded ? 1 : 0);
-          const failedCount = context.failedCount + (event.succeeded ? 0 : 1);
-          const cooldownUntil = event.succeeded
-            ? context.cooldownUntil
-            : withCooldown(context.cooldownUntil, event.key, event.nowMs, context.cooldownMs);
+          const completedCount = context.completedCount + (event.outcome === "succeeded" ? 1 : 0);
+          const failedCount = context.failedCount + (event.outcome === "failed" ? 1 : 0);
+          const cooldownUntil =
+            event.outcome === "failed"
+              ? withCooldown(context.cooldownUntil, event.key, event.nowMs, context.cooldownMs)
+              : context.cooldownUntil;
           enq.emit({
             type: "SEND_STATUS",
             status: deriveHeartbeatStatus({ draining: false, activeJobCount: remainingCount }),

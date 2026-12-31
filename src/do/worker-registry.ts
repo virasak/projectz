@@ -27,6 +27,8 @@ import {
   compareIsoDesc,
   DoWorkerClientRowSchema,
   DoWorkerDispatchStateRowSchema,
+  type DoWorkerJobStopRow,
+  DoWorkerJobStopRowSchema,
   DoWorkerLogRowSchema,
   LastInsertRowIdSchema,
   MaxLogIdRowSchema,
@@ -555,6 +557,32 @@ export async function handleWorkerLogs(
   }
 }
 
+function consumeClearedJobStopsSync(
+  sql: SqlStorage,
+  clientId: string,
+  activeRunIds?: ReadonlySet<string>
+): DoWorkerJobStopRow[] {
+  const rawRows = sql
+    .exec("SELECT * FROM worker_job_stops WHERE client_id = ?", clientId)
+    .toArray();
+  if (rawRows.length === 0) {
+    return [];
+  }
+  const stopped: DoWorkerJobStopRow[] = [];
+  for (const raw of rawRows) {
+    const row = DoWorkerJobStopRowSchema.parse(raw);
+    if (!activeRunIds || !activeRunIds.has(row.run_id)) {
+      sql.exec(
+        "DELETE FROM worker_job_stops WHERE client_id = ? AND run_id = ?",
+        row.client_id,
+        row.run_id
+      );
+      stopped.push(row);
+    }
+  }
+  return stopped;
+}
+
 export async function handleWorkerWebSocketMessage(
   deps: WorkerRegistryDeps,
   ws: WebSocket,
@@ -734,11 +762,20 @@ export async function handleWorkerWebSocketMessage(
         nowIso,
         nowMs
       );
+      const stoppedJobs =
+        payload.activeJobs !== undefined
+          ? consumeClearedJobStopsSync(
+              deps.ctx.storage.sql,
+              attachment.clientId,
+              new Set(nextJobs.map((job) => job.runId))
+            )
+          : [];
       return {
         statusChanged: true,
         wasInactive: true,
         nextStatus,
         nextJobs,
+        stoppedJobs,
       };
     }
 
@@ -771,11 +808,21 @@ export async function handleWorkerWebSocketMessage(
       attachment.clientId
     );
 
+    const stoppedJobs =
+      payload.activeJobs !== undefined
+        ? consumeClearedJobStopsSync(
+            deps.ctx.storage.sql,
+            attachment.clientId,
+            new Set(nextJobs.map((job) => job.runId))
+          )
+        : [];
+
     return {
       statusChanged: nextStatus !== existing.status || nextJobsJson !== existingJobsJson,
       wasInactive: existing.status === "disconnected",
       nextStatus,
       nextJobs,
+      stoppedJobs,
     };
   });
 
@@ -792,6 +839,25 @@ export async function handleWorkerWebSocketMessage(
         timestamp: nowIso,
       },
       { lane: attachment.lane, workItemId: null }
+    );
+  }
+
+  for (const stop of updateResult.stoppedJobs) {
+    await deps.emitProjectEvent(
+      {
+        kind: "worker_job_stopped",
+        projectId: stop.project_id,
+        clientId: stop.client_id,
+        clientName: stop.client_name,
+        runId: stop.run_id,
+        workItemId: stop.work_item_id,
+        itemKey: stop.item_key,
+        actorId: stop.actor_id,
+        reason: stop.reason,
+        lane: stop.lane,
+        timestamp: nowIso,
+      },
+      { lane: stop.lane, workItemId: stop.work_item_id, itemKey: stop.item_key }
     );
   }
 
@@ -827,17 +893,18 @@ export async function handleWebSocketClosed(
   }
 
   const nowIso = new Date().toISOString();
-  const disconnectedRow = deps.ctx.storage.transactionSync(() => {
+  const { disconnectedRow, stoppedJobs } = deps.ctx.storage.transactionSync(() => {
+    const clearedStops = consumeClearedJobStopsSync(deps.ctx.storage.sql, attachment.clientId);
     const rows = deps.ctx.storage.sql
       .exec("SELECT * FROM worker_clients WHERE client_id = ? LIMIT 1", attachment.clientId)
       .toArray();
     const first = rows[0];
     if (!first) {
-      return null;
+      return { disconnectedRow: null, stoppedJobs: clearedStops };
     }
     const row = DoWorkerClientRowSchema.parse(first);
     if (row.status === "disconnected") {
-      return null;
+      return { disconnectedRow: null, stoppedJobs: clearedStops };
     }
     deps.ctx.storage.sql.exec(
       `UPDATE worker_clients
@@ -848,8 +915,27 @@ export async function handleWebSocketClosed(
       nowIso,
       attachment.clientId
     );
-    return row;
+    return { disconnectedRow: row, stoppedJobs: clearedStops };
   });
+
+  for (const stop of stoppedJobs) {
+    await deps.emitProjectEvent(
+      {
+        kind: "worker_job_stopped",
+        projectId: stop.project_id,
+        clientId: stop.client_id,
+        clientName: stop.client_name,
+        runId: stop.run_id,
+        workItemId: stop.work_item_id,
+        itemKey: stop.item_key,
+        actorId: stop.actor_id,
+        reason: stop.reason ?? "worker_disconnected",
+        lane: stop.lane,
+        timestamp: nowIso,
+      },
+      { lane: stop.lane, workItemId: stop.work_item_id, itemKey: stop.item_key }
+    );
+  }
 
   if (disconnectedRow) {
     await deps.emitProjectEvent(
@@ -1245,6 +1331,7 @@ export async function expireTimedOutWorkers(
       clientName: string;
       actorId: string;
       lane: string | null;
+      stoppedJobs: ReturnType<typeof consumeClearedJobStopsSync>;
     }> = [];
 
     for (const raw of rows) {
@@ -1258,12 +1345,14 @@ export async function expireTimedOutWorkers(
         nowIso,
         row.client_id
       );
+      const stoppedJobs = consumeClearedJobStopsSync(deps.ctx.storage.sql, row.client_id);
       expired.push({
         clientId: row.client_id,
         projectId: row.project_id,
         clientName: row.client_name,
         actorId: row.actor_id,
         lane: row.lane,
+        stoppedJobs,
       });
     }
 
@@ -1277,6 +1366,24 @@ export async function expireTimedOutWorkers(
       } catch {
         // Ignore already-closed sockets.
       }
+    }
+    for (const stop of worker.stoppedJobs) {
+      await deps.emitProjectEvent(
+        {
+          kind: "worker_job_stopped",
+          projectId: stop.project_id,
+          clientId: stop.client_id,
+          clientName: stop.client_name,
+          runId: stop.run_id,
+          workItemId: stop.work_item_id,
+          itemKey: stop.item_key,
+          actorId: stop.actor_id,
+          reason: stop.reason ?? "worker_disconnected",
+          lane: stop.lane,
+          timestamp: nowIso,
+        },
+        { lane: stop.lane, workItemId: stop.work_item_id, itemKey: stop.item_key }
+      );
     }
     await deps.emitProjectEvent(
       {

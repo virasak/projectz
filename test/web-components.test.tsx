@@ -1374,6 +1374,458 @@ describe("TelemetryView", () => {
     expect(resumeCall?.[1]?.method).toBe("POST");
   });
 
+  it("shows Stop button only for connected workers when canWriteProjects is true", () => {
+    const project = makeProject();
+    const item = makeWorkItem({ id: "wi-10", itemKey: "CORE-10" });
+    const telemetry: ProjectTelemetry = {
+      projectId: project.id,
+      totalWorkItems: 1,
+      countsByStatus: makeCountsByStatus({ in_progress: 1 }),
+      totals: {
+        attemptsUsed: 0,
+        fixRoundsUsed: 0,
+        turnsUsed: 0,
+        costUsdUsed: 0,
+        runCount: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedTokens: 0,
+        unpricedRunCount: 0,
+        costSources: { reported: 0, estimated: 0, unpriced: 0 },
+      },
+      activeLeases: 1,
+      pendingApprovals: 0,
+      openPullRequests: 0,
+      actorRoleBreakdown: [],
+      modelUsageBreakdown: [],
+      modelsByWorkItemId: {},
+      usageByWorkItemId: {},
+      items: [item],
+    };
+    const workers: WorkerClientsResponse = {
+      projectId: project.id,
+      connectedCount: 1,
+      idleCount: 0,
+      busyCount: 1,
+      drainingCount: 0,
+      dispatchPaused: false,
+      dispatchPausedAt: null,
+      dispatchPausedBy: null,
+      dispatchPausedReason: null,
+      workers: [
+        {
+          clientId: "wc-on",
+          projectId: project.id,
+          clientName: "Builder Alpha",
+          actorId: "builder-alpha",
+          actorDisplayName: "Builder Alpha",
+          role: "builder",
+          reviewFocus: null,
+          isAdvisory: false,
+          runtime: "codex",
+          model: null,
+          effort: null,
+          lane: null,
+          status: "busy",
+          connected: true,
+          maxConcurrency: 1,
+          activeJobs: [
+            {
+              runId: "run-10",
+              workItemId: "wi-10",
+              itemKey: "CORE-10",
+              startedAt: "2026-04-01T12:00:00.000Z",
+              fencingToken: 1,
+              pid: 4242,
+              branch: "feat/core-10",
+            },
+          ],
+          completedCount: 1,
+          failedCount: 0,
+          lastHeartbeatAt: "2026-04-01T12:01:00.000Z",
+          connectedAt: "2026-04-01T11:50:00.000Z",
+          disconnectedAt: null,
+          hostname: "alpha.local",
+          version: "2.0.0",
+        },
+        {
+          clientId: "wc-off",
+          projectId: project.id,
+          clientName: "Builder Ghost",
+          actorId: "builder-ghost",
+          actorDisplayName: "Builder Ghost",
+          role: "builder",
+          reviewFocus: null,
+          isAdvisory: false,
+          runtime: "claude",
+          model: null,
+          effort: null,
+          lane: null,
+          status: "disconnected",
+          connected: false,
+          maxConcurrency: 1,
+          activeJobs: [
+            {
+              runId: "run-off",
+              workItemId: "wi-10",
+              itemKey: "CORE-10",
+              startedAt: "2026-04-01T11:00:00.000Z",
+              fencingToken: 1,
+              pid: 9999,
+              branch: "feat/core-10",
+            },
+          ],
+          completedCount: 0,
+          failedCount: 1,
+          lastHeartbeatAt: "2026-04-01T11:01:00.000Z",
+          connectedAt: "2026-04-01T10:50:00.000Z",
+          disconnectedAt: "2026-04-01T11:02:00.000Z",
+          hostname: "ghost.local",
+          version: "2.0.0",
+        },
+      ],
+    };
+
+    const writerHost = mountSolid(() => (
+      <TelemetryView
+        telemetry={telemetry}
+        fallbackItems={[item]}
+        workerClients={workers}
+        projectId={project.id}
+        projectKey={project.key}
+        canWriteProjects={true}
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+    const onlineStopBtns = writerHost.querySelectorAll('button[data-action="stop-worker-job"]');
+    expect(onlineStopBtns.length).toBe(1);
+    expect(onlineStopBtns[0]?.getAttribute("aria-label")).toBe("Stop CORE-10 on Builder Alpha");
+
+    const allTab = Array.from(writerHost.querySelectorAll('button[role="tab"]')).find((tab) =>
+      (tab.textContent ?? "").includes("All")
+    ) as HTMLButtonElement | undefined;
+    expect(allTab).toBeDefined();
+    allTab?.click();
+    flush();
+
+    const allStopBtns = writerHost.querySelectorAll('button[data-action="stop-worker-job"]');
+    expect(allStopBtns.length).toBe(1);
+    expect(allStopBtns[0]?.getAttribute("aria-label")).toBe("Stop CORE-10 on Builder Alpha");
+
+    const viewerHost = mountSolid(() => (
+      <TelemetryView
+        telemetry={telemetry}
+        fallbackItems={[item]}
+        workerClients={workers}
+        projectId={project.id}
+        projectKey={project.key}
+        canWriteProjects={false}
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+    expect(viewerHost.querySelector('button[data-action="stop-worker-job"]')).toBeNull();
+  });
+
+  it("opens force-stop confirmation dialog, cancels without fetching, and confirms with reason and pending state", async () => {
+    const project = makeProject();
+    const item = makeWorkItem({ id: "wi-11", itemKey: "CORE-11" });
+    const telemetry: ProjectTelemetry = {
+      projectId: project.id,
+      totalWorkItems: 1,
+      countsByStatus: makeCountsByStatus({ in_progress: 1 }),
+      totals: {
+        attemptsUsed: 0,
+        fixRoundsUsed: 0,
+        turnsUsed: 0,
+        costUsdUsed: 0,
+        runCount: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedTokens: 0,
+        unpricedRunCount: 0,
+        costSources: { reported: 0, estimated: 0, unpriced: 0 },
+      },
+      activeLeases: 1,
+      pendingApprovals: 0,
+      openPullRequests: 0,
+      actorRoleBreakdown: [],
+      modelUsageBreakdown: [],
+      modelsByWorkItemId: {},
+      usageByWorkItemId: {},
+      items: [item],
+    };
+    const workers: WorkerClientsResponse = {
+      projectId: project.id,
+      connectedCount: 1,
+      idleCount: 0,
+      busyCount: 1,
+      drainingCount: 0,
+      dispatchPaused: false,
+      dispatchPausedAt: null,
+      dispatchPausedBy: null,
+      dispatchPausedReason: null,
+      workers: [
+        {
+          clientId: "wc-stop",
+          projectId: project.id,
+          clientName: "Builder Omega",
+          actorId: "builder-omega",
+          actorDisplayName: "Builder Omega",
+          role: "builder",
+          reviewFocus: null,
+          isAdvisory: false,
+          runtime: "claude",
+          model: null,
+          effort: null,
+          lane: null,
+          status: "busy",
+          connected: true,
+          maxConcurrency: 1,
+          activeJobs: [
+            {
+              runId: "run-11",
+              workItemId: "wi-11",
+              itemKey: "CORE-11",
+              startedAt: "2026-04-01T12:00:00.000Z",
+              fencingToken: 2,
+              pid: 5150,
+              branch: "feat/core-11",
+            },
+          ],
+          completedCount: 0,
+          failedCount: 0,
+          lastHeartbeatAt: "2026-04-01T12:01:00.000Z",
+          connectedAt: "2026-04-01T11:55:00.000Z",
+          disconnectedAt: null,
+          hostname: "omega.local",
+          version: "2.0.0",
+        },
+      ],
+    };
+
+    let resolveStop!: (response: Response) => void;
+    const fetchMock = vi.fn().mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveStop = resolve;
+        })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const onMutated = vi.fn();
+    const host = mountSolid(() => (
+      <TelemetryView
+        telemetry={telemetry}
+        fallbackItems={[item]}
+        workerClients={workers}
+        projectId={project.id}
+        projectKey={project.key}
+        canWriteProjects={true}
+        onMutated={onMutated}
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+
+    const stopBtn = host.querySelector(
+      'button[data-action="stop-worker-job"]'
+    ) as HTMLButtonElement;
+    stopBtn.click();
+    flush();
+
+    const getOpenDialog = () =>
+      Array.from(document.body.querySelectorAll('[role="dialog"]')).find(
+        (el) => !el.hasAttribute("data-closed")
+      ) as HTMLElement | undefined;
+
+    let dialog = getOpenDialog();
+    expect(dialog).toBeDefined();
+    expect(dialog?.textContent).toContain("Force stop CORE-11?");
+    expect(dialog?.textContent).toContain("Builder Omega");
+
+    const cancelBtn = Array.from(dialog?.querySelectorAll("button") ?? []).find(
+      (btn) => (btn.textContent ?? "").trim() === "Cancel"
+    );
+    expect(cancelBtn).toBeDefined();
+    cancelBtn?.click();
+    flush();
+
+    expect(getOpenDialog()).toBeUndefined();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    stopBtn.click();
+    flush();
+    dialog = getOpenDialog();
+    expect(dialog).toBeDefined();
+
+    const reasonInput = dialog?.querySelector(
+      'input[aria-label="Stop reason (optional)"]'
+    ) as HTMLInputElement;
+    reasonInput.value = "  Stuck in loop  ";
+    reasonInput.dispatchEvent(new Event("input", { bubbles: true }));
+    flush();
+
+    const confirmBtn = dialog?.querySelector(
+      'button[data-action="confirm-stop-worker-job"]'
+    ) as HTMLButtonElement;
+    confirmBtn.click();
+    flush();
+
+    expect(confirmBtn.textContent).toContain("Stopping…");
+    expect(confirmBtn.disabled).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+      `/api/v1/projects/${project.id}/worker-jobs/stop`
+    );
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe("POST");
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+      clientId: "wc-stop",
+      runId: "run-11",
+      reason: "Stuck in loop",
+    });
+
+    resolveStop(
+      new Response(
+        JSON.stringify({
+          requested: true,
+          clientId: "wc-stop",
+          runId: "run-11",
+          workItemId: "wi-11",
+          itemKey: "CORE-11",
+          role: "builder",
+          previousStatus: "in_progress",
+          nextStatus: "ready",
+          releasedReviewLeaseId: null,
+          reason: "Stuck in loop",
+          requestedBy: "human-ops",
+          timestamp: "2026-04-01T12:02:00.000Z",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+
+    await vi.waitFor(() => {
+      expect(onMutated).toHaveBeenCalledWith("Stop requested for CORE-11 on Builder Omega.");
+    });
+    flush();
+    expect(getOpenDialog()).toBeUndefined();
+  });
+
+  it("displays an error alert inside the force-stop dialog when the request rejects", async () => {
+    const project = makeProject();
+    const item = makeWorkItem({ id: "wi-12", itemKey: "CORE-12" });
+    const telemetry: ProjectTelemetry = {
+      projectId: project.id,
+      totalWorkItems: 1,
+      countsByStatus: makeCountsByStatus({ in_progress: 1 }),
+      totals: {
+        attemptsUsed: 0,
+        fixRoundsUsed: 0,
+        turnsUsed: 0,
+        costUsdUsed: 0,
+        runCount: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedTokens: 0,
+        unpricedRunCount: 0,
+        costSources: { reported: 0, estimated: 0, unpriced: 0 },
+      },
+      activeLeases: 1,
+      pendingApprovals: 0,
+      openPullRequests: 0,
+      actorRoleBreakdown: [],
+      modelUsageBreakdown: [],
+      modelsByWorkItemId: {},
+      usageByWorkItemId: {},
+      items: [item],
+    };
+    const workers: WorkerClientsResponse = {
+      projectId: project.id,
+      connectedCount: 1,
+      idleCount: 0,
+      busyCount: 1,
+      drainingCount: 0,
+      dispatchPaused: false,
+      dispatchPausedAt: null,
+      dispatchPausedBy: null,
+      dispatchPausedReason: null,
+      workers: [
+        {
+          clientId: "wc-err",
+          projectId: project.id,
+          clientName: "Builder Delta",
+          actorId: "builder-delta",
+          actorDisplayName: "Builder Delta",
+          role: "builder",
+          reviewFocus: null,
+          isAdvisory: false,
+          runtime: "codex",
+          model: null,
+          effort: null,
+          lane: null,
+          status: "busy",
+          connected: true,
+          maxConcurrency: 1,
+          activeJobs: [
+            {
+              runId: "run-12",
+              workItemId: "wi-12",
+              itemKey: "CORE-12",
+              startedAt: "2026-04-01T12:00:00.000Z",
+              fencingToken: 3,
+              pid: 6161,
+              branch: "feat/core-12",
+            },
+          ],
+          completedCount: 0,
+          failedCount: 0,
+          lastHeartbeatAt: "2026-04-01T12:01:00.000Z",
+          connectedAt: "2026-04-01T11:55:00.000Z",
+          disconnectedAt: null,
+          hostname: "delta.local",
+          version: "2.0.0",
+        },
+      ],
+    };
+
+    const fetchMock = vi.fn().mockRejectedValue(new Error("Worker disconnected before stop"));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const onMutated = vi.fn();
+    const host = mountSolid(() => (
+      <TelemetryView
+        telemetry={telemetry}
+        fallbackItems={[item]}
+        workerClients={workers}
+        projectId={project.id}
+        projectKey={project.key}
+        canWriteProjects={true}
+        onMutated={onMutated}
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+
+    (host.querySelector('button[data-action="stop-worker-job"]') as HTMLButtonElement).click();
+    flush();
+
+    const getOpenDialog = () =>
+      Array.from(document.body.querySelectorAll('[role="dialog"]')).find(
+        (el) => !el.hasAttribute("data-closed")
+      ) as HTMLElement | undefined;
+
+    const confirmBtn = getOpenDialog()?.querySelector(
+      'button[data-action="confirm-stop-worker-job"]'
+    ) as HTMLButtonElement;
+    confirmBtn.click();
+
+    await vi.waitFor(() => {
+      const alert = getOpenDialog()?.querySelector('[role="alert"]');
+      expect(alert?.textContent).toContain("Worker disconnected before stop");
+    });
+
+    expect(getOpenDialog()).toBeDefined();
+    expect(onMutated).not.toHaveBeenCalled();
+  });
+
   it("filters online and offline empty states and resets the online tab when the project changes", () => {
     const project = makeProject();
     const otherProject = makeProject({ id: "proj-other", key: "OTHER" });

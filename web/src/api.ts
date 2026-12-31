@@ -210,6 +210,10 @@ import {
 import {
   type PauseWorkerDispatchInput,
   PauseWorkerDispatchInputSchema,
+  type StopWorkerJobInput,
+  StopWorkerJobInputSchema,
+  type StopWorkerJobResponse,
+  StopWorkerJobResponseSchema,
 } from "../../src/domain/worker-protocol";
 
 export { getTrustBoundaryMatches } from "../../src/domain/glob";
@@ -275,6 +279,8 @@ export type {
   RoleMessageStatus,
   ScopeGroupMetadata,
   ScopeOptionMetadata,
+  StopWorkerJobInput,
+  StopWorkerJobResponse,
   TestPushNotificationInput,
   TestPushNotificationResponse,
   TestPushNotificationResult,
@@ -381,6 +387,8 @@ export {
   RoleMessageStatusSchema,
   SCOPE_GROUPS,
   sanitizeNotificationUrl,
+  StopWorkerJobInputSchema,
+  StopWorkerJobResponseSchema,
   TestPushNotificationInputSchema,
   TestPushNotificationResponseSchema,
   TestPushNotificationResultSchema,
@@ -960,6 +968,23 @@ export async function resumeProjectWorkers(projectId: string): Promise<WorkerCli
     WorkerClientsResponseSchema,
     {
       method: "POST",
+    }
+  );
+}
+
+/** Requests a force stop for a running job on a connected worker client. */
+export async function stopProjectWorkerJob(
+  projectId: string,
+  input: StopWorkerJobInput
+): Promise<StopWorkerJobResponse> {
+  const validated = StopWorkerJobInputSchema.parse(input);
+  return requestJson(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/worker-jobs/stop`,
+    StopWorkerJobResponseSchema,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(validated),
     }
   );
 }

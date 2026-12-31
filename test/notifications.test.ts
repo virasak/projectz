@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   DEFAULT_NOTIFICATION_PREFERENCES,
   MAX_PUSH_PAYLOAD_BYTES,
+  NotifiableDomainEventSchema,
   NotificationConfigResponseSchema,
   PushNotificationPayloadSchema,
   PushSubscriptionListResponseSchema,
@@ -197,8 +198,8 @@ async function trackBackgroundWork(stub: DurableObjectStub): Promise<() => Promi
 }
 
 describe("notifications domain", () => {
-  it("preserves BOARD_EVENT_KINDS length at 30", () => {
-    expect(BOARD_EVENT_KINDS).toHaveLength(30);
+  it("preserves BOARD_EVENT_KINDS length at 32", () => {
+    expect(BOARD_EVENT_KINDS).toHaveLength(32);
   });
 
   it("classifies attention, state_change, worker, and suppressed events accurately", () => {
@@ -501,6 +502,66 @@ describe("notifications domain", () => {
       tag: "projz:PROJ:dispatch",
       url: "/?project=PROJ&tab=telemetry",
     });
+
+    const stopRequestedEvent: BoardEvent = {
+      kind: "worker_job_stop_requested",
+      projectId: TEST_PROJECT_ID,
+      clientId: "worker-1",
+      clientName: "builder-1",
+      runId: "run-99",
+      workItemId: TEST_WORK_ITEM_ID,
+      itemKey: "PROJ-42",
+      actorId: "human-1",
+      reason: "stuck",
+      timestamp: NOW_ISO,
+    };
+    expect(NotifiableDomainEventSchema.safeParse(stopRequestedEvent).success).toBe(true);
+    expect(
+      classifyBoardEventForNotification(stopRequestedEvent, { projectKey: "PROJ" })
+    ).toMatchObject({
+      category: "worker",
+      urgency: "normal",
+      title: "PROJ-42 stop requested",
+      tag: "projz:PROJ:worker-stop-run-99",
+      url: "/?project=PROJ&tab=telemetry",
+      requireInteraction: false,
+    });
+
+    const stopCompletedEvent: BoardEvent = {
+      kind: "worker_job_stopped",
+      projectId: TEST_PROJECT_ID,
+      clientId: "worker-1",
+      clientName: "builder-1",
+      runId: "run-99",
+      workItemId: TEST_WORK_ITEM_ID,
+      itemKey: "PROJ-42",
+      actorId: "actor-1",
+      reason: null,
+      timestamp: NOW_ISO,
+    };
+    expect(NotifiableDomainEventSchema.safeParse(stopCompletedEvent).success).toBe(true);
+    expect(
+      classifyBoardEventForNotification(stopCompletedEvent, { projectKey: "PROJ" })
+    ).toMatchObject({
+      category: "worker",
+      urgency: "low",
+      title: "PROJ-42 worker stopped",
+      tag: "projz:PROJ:worker-stop-run-99",
+      url: "/?project=PROJ&tab=telemetry",
+      requireInteraction: false,
+    });
+
+    expect(
+      NotifiableDomainEventSchema.safeParse({
+        kind: "work_item_transitioned",
+        projectId: TEST_PROJECT_ID,
+        workItemId: TEST_WORK_ITEM_ID,
+        fromStatus: "in_progress",
+        toStatus: "backlog",
+        cause: "force_stop",
+        timestamp: NOW_ISO,
+      }).success
+    ).toBe(true);
 
     expect(
       classifyBoardEventForNotification(

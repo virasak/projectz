@@ -370,6 +370,13 @@ export type WorkItemMachineEvent =
       nowMs: number;
       reason?: string;
     }
+  | {
+      type: "FORCE_STOP_LEASE";
+      actorId: string;
+      actorRole: ActorRole;
+      nowMs: number;
+      reason?: string;
+    }
   | { type: "LEASE_EXPIRED"; nowMs: number }
   | {
       type: "RESET_QUARANTINE";
@@ -1090,6 +1097,7 @@ export const workItemMachine = createMachine({
       REQUEST_SPEC_CHANGES: types<EventPayloadSchema<"REQUEST_SPEC_CHANGES">>(),
       DECIDE_APPROVAL_GATE: types<EventPayloadSchema<"DECIDE_APPROVAL_GATE">>(),
       DECLARE_BLOCKER: types<EventPayloadSchema<"DECLARE_BLOCKER">>(),
+      FORCE_STOP_LEASE: types<EventPayloadSchema<"FORCE_STOP_LEASE">>(),
       LEASE_EXPIRED: types<EventPayloadSchema<"LEASE_EXPIRED">>(),
       RESET_QUARANTINE: types<EventPayloadSchema<"RESET_QUARANTINE">>(),
       MARK_MERGED: types<void>(),
@@ -1399,6 +1407,20 @@ export const workItemMachine = createMachine({
                   tags: ["hasActiveLease"],
                   meta: WORK_ITEM_STATUS_META.specifying,
                   on: {
+                    FORCE_STOP_LEASE: {
+                      meta: { targetStatuses: ["backlog"] },
+                      to: ({ event }) => {
+                        if (event.actorRole !== "human") {
+                          return;
+                        }
+                        return {
+                          target: "#workItem.running.lifecycle.backlog",
+                          context: {
+                            lastTransitionReason: event.reason?.trim() || "force_stop",
+                          },
+                        };
+                      },
+                    },
                     LEASE_EXPIRED: {
                       meta: { targetStatuses: ["backlog"] },
                       to: ({ context, event }, enq) => {
@@ -1650,6 +1672,20 @@ export const workItemMachine = createMachine({
                       target: "blocked",
                       context: {
                         lastTransitionReason: event.reason ?? null,
+                      },
+                    };
+                  },
+                },
+                FORCE_STOP_LEASE: {
+                  meta: { targetStatuses: ["backlog"] },
+                  to: ({ event }) => {
+                    if (event.actorRole !== "human") {
+                      return;
+                    }
+                    return {
+                      target: "#workItem.running.lifecycle.backlog",
+                      context: {
+                        lastTransitionReason: event.reason?.trim() || "force_stop",
                       },
                     };
                   },
@@ -2998,6 +3034,18 @@ export function explainTransitionRejection(
       }
       return explainLeaseFailure(ctx, event.actorId, event.fencingToken, event.nowMs);
 
+    case "FORCE_STOP_LEASE":
+      if (event.actorRole !== "human") {
+        return {
+          code: "FORBIDDEN",
+          message: "Only human actors can force stop an active lease",
+        };
+      }
+      return {
+        code: "INVALID_TRANSITION",
+        message: `Cannot force stop lease when work item is '${status}'`,
+      };
+
     case "LEASE_EXPIRED":
       if (status !== "leased" && status !== "in_progress" && status !== "specifying") {
         return {
@@ -3176,6 +3224,7 @@ const EVENT_LABELS: Record<WorkItemMachineEvent["type"], string> = {
   REQUEST_SPEC_CHANGES: "Request Spec Changes",
   DECIDE_APPROVAL_GATE: "Decide Approval Gate",
   DECLARE_BLOCKER: "Declare Blocker",
+  FORCE_STOP_LEASE: "Force Stop Lease",
   LEASE_EXPIRED: "Expire Lease",
   RESET_QUARANTINE: "Reset Quarantine",
   MARK_MERGED: "Mark Merged",
@@ -3388,6 +3437,13 @@ function buildSampleWorkItemEvent(
         fencingToken: ctx.activeFencingToken,
         nowMs,
       };
+    case "FORCE_STOP_LEASE":
+      return {
+        type: "FORCE_STOP_LEASE",
+        actorId,
+        actorRole: "human",
+        nowMs,
+      };
     case "LEASE_EXPIRED":
       return {
         type: "LEASE_EXPIRED",
@@ -3522,6 +3578,7 @@ const HUMAN_ONLY_EVENTS: ReadonlySet<WorkItemMachineEvent["type"]> = new Set([
   "DECIDE_APPROVAL_GATE",
   "RESET_QUARANTINE",
   "REQUEST_SPEC_CHANGES",
+  "FORCE_STOP_LEASE",
 ]);
 
 /** Events that require the `tasks:write` scope when initiated from the UI. */
