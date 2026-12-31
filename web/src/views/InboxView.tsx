@@ -46,6 +46,7 @@ import {
   type QuarantineResetInputs,
   validateAndBuildBudgetOverride,
 } from "../lib/budgetReset";
+import { isAbortError } from "../lib/errors";
 import { isSafeLinkUrl } from "../router";
 
 interface InboxViewProps {
@@ -62,13 +63,6 @@ interface PacketEntry {
   key: string;
   packet: VerificationPacket | null;
   error: string | null;
-}
-
-function isAbortError(err: unknown): boolean {
-  return (
-    (err instanceof DOMException && err.name === "AbortError") ||
-    (err instanceof Error && err.name === "AbortError")
-  );
 }
 
 interface InboxDataState {

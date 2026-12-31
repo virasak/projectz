@@ -7,6 +7,7 @@ import {
   type WorkerLogsQueryParams,
   type WorkerLogsResponse,
 } from "../api";
+import { isAbortError } from "../lib/errors";
 import { PILL_BASE } from "./StatusBadge";
 import { Button } from "./ui/Button";
 import { cx } from "./ui/classes";
@@ -85,13 +86,6 @@ function isLogCategory(value: string): value is LogCategory {
 
 function isLogLevelFilter(value: string): value is LogLevelFilter {
   return value === "all" || value === "error" || value === "warn_error" || value === "info";
-}
-
-function isAbortError(err: unknown): boolean {
-  return (
-    (err instanceof DOMException && err.name === "AbortError") ||
-    (err instanceof Error && err.name === "AbortError")
-  );
 }
 
 function isNearBottom(el: HTMLElement): boolean {

@@ -22,6 +22,7 @@ import {
   rotateActorToken,
   updateActorRecord,
 } from "../api";
+import { formatTimestamp } from "../lib/format";
 import { ActorTokenDialog } from "../components/ActorTokenDialog";
 import {
   BANNER_TONE_CLASSES,
@@ -104,17 +105,6 @@ function isStatusFilter(value: string): value is StatusFilter {
 
 function getRoleShortLabel(role: ActorRole): string {
   return ACTOR_ROLE_METADATA.find((item) => item.role === role)?.shortLabel ?? role;
-}
-
-function formatTimestamp(iso: string): string {
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) {
-    return iso;
-  }
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(ms);
 }
 
 function formatShortFingerprint(fingerprint: string): string {

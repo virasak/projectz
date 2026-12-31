@@ -15,6 +15,7 @@ import {
   fetchLaneEvents,
   fetchRoleMessages,
 } from "../api";
+import { isAbortError } from "../lib/errors";
 import { PILL_LANE, StatusBadge } from "../components/StatusBadge";
 import { Timestamp } from "../components/ticket/Timestamp";
 import { Button } from "../components/ui/Button";
@@ -58,10 +59,6 @@ function eventScopeKey(projectId: string, lane: string): string {
 }
 
 type BootWorkItem = BootReport["readyItems"][number];
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
-}
 
 function mergeEvents(
   existing: readonly ProjectEventRecord[],
