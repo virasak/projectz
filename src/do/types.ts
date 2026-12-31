@@ -114,6 +114,22 @@ export const D1OutboxStatementSchema = z.object({
 
 export const D1OutboxStatementsSchema = z.array(D1OutboxStatementSchema);
 
+export const D1_OUTBOX_MAX_ATTEMPTS = 20;
+export const D1_OUTBOX_DEAD_LETTER_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
+export const D1OutboxDeadLetterReasonSchema = z.enum([
+  "malformed_outbox_row",
+  "malformed_statements_json",
+  "malformed_broadcast_json",
+  "max_attempts_exceeded",
+]);
+
+export type D1OutboxDeadLetterReason = z.infer<typeof D1OutboxDeadLetterReasonSchema>;
+
+export const D1OutboxRowIdSchema = z.object({
+  id: z.number().int(),
+});
+
 export const D1OutboxRowSchema = z.object({
   id: z.number().int(),
   work_item_id: z.string().nullable(),

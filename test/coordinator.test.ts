@@ -4,6 +4,7 @@ import { z } from "zod";
 import { ApprovalGateRowSchema, ReviewFindingRowSchema } from "../src/domain/schemas";
 import { generateUlid } from "../src/domain/ulid";
 import { WorkerServerToClientMessageSchema } from "../src/domain/worker-protocol";
+import { D1_OUTBOX_DEAD_LETTER_RETENTION_MS, D1_OUTBOX_MAX_ATTEMPTS } from "../src/do/types";
 import {
   addProjectRepository,
   getApprovalInbox,
@@ -846,6 +847,524 @@ describe("ProjectCoordinatorDO", () => {
         }
       });
     }
+  });
+
+  it("dead-letters malformed statements_json, flushes the trailing row, and still expires leases", async () => {
+    const project = await seedProject({ key: "OBMAL" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "bug",
+      title: "Outbox before flush",
+      specMarkdown: "Malformed statements must not starve the alarm",
+      acceptanceCriteria: ["Lease expires"],
+      createdBy: "dev-human",
+    });
+    await stub.claimTask({ workItemId: item.id, actorId: "builder-obmal" });
+    const createdAt = new Date().toISOString();
+    const dueAt = Date.now() - 1_000;
+    const futureAt = Date.now() + 120_000;
+    const validStatements = JSON.stringify([
+      {
+        sql: "UPDATE work_items SET title = ? WHERE id = ?",
+        params: ["flushed-after-malformed", item.id],
+      },
+    ]);
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const insert = (statementsJson: string, nextRetryAtMs: number, attempts: number) => {
+        state.storage.sql.exec(
+          `INSERT INTO d1_sync_outbox (
+            work_item_id, statements_json, broadcast_json, attempts,
+            next_retry_at_ms, last_error, created_at
+          ) VALUES (?, ?, NULL, ?, ?, NULL, ?)`,
+          item.id,
+          statementsJson,
+          attempts,
+          nextRetryAtMs,
+          createdAt
+        );
+      };
+      insert("not-json", dueAt, 2);
+      insert('[{"sql":"SELECT 1"}]', dueAt, 4);
+      insert(validStatements, dueAt, 0);
+      insert(JSON.stringify([{ sql: "SELECT 1", params: [] }]), futureAt, 0);
+      state.storage.sql.exec(
+        "UPDATE work_item_state SET lease_expires_at = ? WHERE work_item_id = ?",
+        Date.now() - 1_000,
+        item.id
+      );
+      const setAlarmSpy = vi.spyOn(state.storage, "setAlarm");
+      try {
+        await instance.alarm();
+        expect(setAlarmSpy).toHaveBeenCalled();
+      } finally {
+        setAlarmSpy.mockRestore();
+      }
+
+      const deadLetters = state.storage.sql
+        .exec(
+          `SELECT original_outbox_id, reason, attempts, last_error, statements_json
+           FROM d1_sync_outbox_dead_letter
+           ORDER BY original_outbox_id ASC`
+        )
+        .toArray()
+        .map((row) =>
+          z
+            .object({
+              original_outbox_id: z.number().int(),
+              reason: z.string(),
+              attempts: z.number().int(),
+              last_error: z.string(),
+              statements_json: z.string(),
+            })
+            .parse(row)
+        );
+      expect(deadLetters).toHaveLength(2);
+      expect(deadLetters[0]).toMatchObject({
+        reason: "malformed_statements_json",
+        attempts: 3,
+        statements_json: "not-json",
+      });
+      expect(deadLetters[0]?.last_error).toContain("Invalid JSON stored in d1_sync_outbox.statements_json");
+      expect(deadLetters[1]).toMatchObject({
+        reason: "malformed_statements_json",
+        attempts: 5,
+        statements_json: '[{"sql":"SELECT 1"}]',
+      });
+      expect(deadLetters[1]?.last_error).toContain(
+        "Invalid schema stored in d1_sync_outbox.statements_json"
+      );
+
+      const remaining = state.storage.sql
+        .exec("SELECT statements_json FROM d1_sync_outbox ORDER BY id ASC")
+        .toArray()
+        .map((row) => z.object({ statements_json: z.string() }).parse(row).statements_json);
+      expect(remaining).not.toContain("not-json");
+      expect(remaining).not.toContain('[{"sql":"SELECT 1"}]');
+      expect(remaining).toContain(JSON.stringify([{ sql: "SELECT 1", params: [] }]));
+    });
+
+    const snap = await stub.getLeaseSnapshot(item.id);
+    expect(snap?.status).toBe("ready");
+    expect(snap?.activeLeaseActorId).toBeNull();
+    const title = await env.DB.prepare("SELECT title FROM work_items WHERE id = ?")
+      .bind(item.id)
+      .first<{ title: string }>();
+    expect(title?.title).toBe("flushed-after-malformed");
+  });
+
+  it("executes D1 once for malformed broadcast_json and still flushes the trailing row", async () => {
+    const project = await seedProject({ key: "OBCST" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "bug",
+      title: "Broadcast before flush",
+      specMarkdown: "Bad broadcast must not roll back D1",
+      acceptanceCriteria: ["Trailing row flushes"],
+      createdBy: "dev-human",
+    });
+    const createdAt = new Date().toISOString();
+    const dueAt = Date.now() - 1_000;
+    const statementsFor = (title: string) =>
+      JSON.stringify([
+        {
+          sql: "UPDATE work_items SET title = ? WHERE id = ?",
+          params: [title, item.id],
+        },
+      ]);
+    const executed: string[] = [];
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const insert = (statementsJson: string, broadcastJson: string | null) => {
+        state.storage.sql.exec(
+          `INSERT INTO d1_sync_outbox (
+            work_item_id, statements_json, broadcast_json, attempts,
+            next_retry_at_ms, last_error, created_at
+          ) VALUES (?, ?, ?, 0, ?, NULL, ?)`,
+          item.id,
+          statementsJson,
+          broadcastJson,
+          dueAt,
+          createdAt
+        );
+      };
+      insert(statementsFor("title-bad-json"), "{");
+      insert(statementsFor("title-bad-shape"), "[]");
+      insert(statementsFor("title-trailing"), JSON.stringify({ kind: "ok" }));
+
+      const db = (instance as unknown as { env: Env }).env.DB;
+      const origPrepare = db.prepare.bind(db);
+      const prepareSpy = vi.spyOn(db, "prepare").mockImplementation((query: string) => {
+        const stmt = origPrepare(query);
+        const origBind = stmt.bind.bind(stmt);
+        const wrappedBind: typeof stmt.bind = (...params) => {
+          const bound = origBind(...params);
+          const origRun = bound.run.bind(bound);
+          const wrappedRun: typeof bound.run = async () => {
+            executed.push(query);
+            return origRun();
+          };
+          bound.run = wrappedRun;
+          return bound;
+        };
+        stmt.bind = wrappedBind;
+        return stmt;
+      });
+      const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        await instance.alarm();
+        const events = consoleErrorSpy.mock.calls.flatMap((call) => {
+          const raw = call[0];
+          if (typeof raw !== "string") {
+            return [];
+          }
+          const parsed = z.object({ event: z.string() }).safeParse(JSON.parse(raw));
+          return parsed.success ? [parsed.data.event] : [];
+        });
+        expect(events.filter((event) => event === "d1_outbox_broadcast_malformed")).toHaveLength(2);
+      } finally {
+        prepareSpy.mockRestore();
+        consoleErrorSpy.mockRestore();
+      }
+
+      const deadLetters = state.storage.sql
+        .exec(
+          `SELECT reason, attempts, last_error
+           FROM d1_sync_outbox_dead_letter
+           ORDER BY id ASC`
+        )
+        .toArray()
+        .map((row) =>
+          z
+            .object({
+              reason: z.string(),
+              attempts: z.number().int(),
+              last_error: z.string(),
+            })
+            .parse(row)
+        );
+      expect(deadLetters.map((row) => row.reason)).toEqual([
+        "malformed_broadcast_json",
+        "malformed_broadcast_json",
+      ]);
+      expect(deadLetters.map((row) => row.attempts)).toEqual([1, 1]);
+      expect(deadLetters[0]?.last_error).toContain(
+        "Invalid JSON stored in d1_sync_outbox.broadcast_json"
+      );
+      expect(deadLetters[1]?.last_error).toContain(
+        "Invalid schema stored in d1_sync_outbox.broadcast_json"
+      );
+      expect(
+        state.storage.sql.exec("SELECT id FROM d1_sync_outbox").toArray()
+      ).toHaveLength(0);
+    });
+
+    expect(executed.filter((sql) => sql.includes("UPDATE work_items SET title"))).toHaveLength(3);
+    const title = await env.DB.prepare("SELECT title FROM work_items WHERE id = ?")
+      .bind(item.id)
+      .first<{ title: string }>();
+    expect(title?.title).toBe("title-trailing");
+  });
+
+  it("backs off below D1_OUTBOX_MAX_ATTEMPTS and dead-letters at the cap without blocking trailing rows", async () => {
+    const project = await seedProject({ key: "OBMAX" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "bug",
+      title: "Before max attempts",
+      specMarkdown: "Cap permanent D1 failures",
+      acceptanceCriteria: ["FIFO until the cap"],
+      createdBy: "dev-human",
+    });
+    const createdAt = new Date().toISOString();
+    const dueAt = Date.now() - 1_000;
+    const failingSql = "UPDATE work_items SET title = 'should-not-apply' WHERE id = ? -- FAIL_FOREVER";
+    const trailingSql = "UPDATE work_items SET title = ? WHERE id = ?";
+
+    await runInDurableObject(stub, async (instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO d1_sync_outbox (
+          work_item_id, statements_json, broadcast_json, attempts,
+          next_retry_at_ms, last_error, created_at
+        ) VALUES (?, ?, NULL, ?, ?, NULL, ?)`,
+        item.id,
+        JSON.stringify([{ sql: failingSql, params: [item.id] }]),
+        D1_OUTBOX_MAX_ATTEMPTS - 2,
+        dueAt,
+        createdAt
+      );
+      state.storage.sql.exec(
+        `INSERT INTO d1_sync_outbox (
+          work_item_id, statements_json, broadcast_json, attempts,
+          next_retry_at_ms, last_error, created_at
+        ) VALUES (?, ?, NULL, 0, ?, NULL, ?)`,
+        item.id,
+        JSON.stringify([{ sql: trailingSql, params: ["unblocked-after-cap", item.id] }]),
+        dueAt,
+        createdAt
+      );
+
+      const db = (instance as unknown as { env: Env }).env.DB;
+      const origPrepare = db.prepare.bind(db);
+      const prepareSpy = vi.spyOn(db, "prepare").mockImplementation((query: string) => {
+        const stmt = origPrepare(query);
+        if (!query.includes("FAIL_FOREVER")) {
+          return stmt;
+        }
+        const origBind = stmt.bind.bind(stmt);
+        const wrappedBind: typeof stmt.bind = (...params) => {
+          const bound = origBind(...params);
+          bound.run = (async () => {
+            throw new Error("permanent sql failure");
+          }) as typeof bound.run;
+          return bound;
+        };
+        stmt.bind = wrappedBind;
+        return stmt;
+      });
+      try {
+        await instance.alarm();
+        const afterBackoff = state.storage.sql
+          .exec(
+            "SELECT id, attempts, last_error, next_retry_at_ms FROM d1_sync_outbox ORDER BY id ASC"
+          )
+          .toArray()
+          .map((row) =>
+            z
+              .object({
+                id: z.number().int(),
+                attempts: z.number().int(),
+                last_error: z.string().nullable(),
+                next_retry_at_ms: z.number(),
+              })
+              .parse(row)
+          );
+        expect(afterBackoff).toHaveLength(2);
+        expect(afterBackoff[0]?.attempts).toBe(D1_OUTBOX_MAX_ATTEMPTS - 1);
+        expect(afterBackoff[0]?.last_error).toContain("permanent sql failure");
+        expect(afterBackoff[0]?.next_retry_at_ms).toBeGreaterThan(Date.now() - 1_000);
+        expect(afterBackoff[1]?.attempts).toBe(0);
+
+        const headId = afterBackoff[0]?.id;
+        state.storage.sql.exec(
+          "UPDATE d1_sync_outbox SET attempts = ?, next_retry_at_ms = ? WHERE id = ?",
+          D1_OUTBOX_MAX_ATTEMPTS - 1,
+          Date.now() - 1_000,
+          headId
+        );
+        await instance.alarm();
+
+        const deadLetters = state.storage.sql
+          .exec(
+            "SELECT reason, attempts, last_error FROM d1_sync_outbox_dead_letter ORDER BY id ASC"
+          )
+          .toArray()
+          .map((row) =>
+            z
+              .object({
+                reason: z.string(),
+                attempts: z.number().int(),
+                last_error: z.string(),
+              })
+              .parse(row)
+          );
+        expect(deadLetters).toEqual([
+          {
+            reason: "max_attempts_exceeded",
+            attempts: D1_OUTBOX_MAX_ATTEMPTS,
+            last_error: "permanent sql failure",
+          },
+        ]);
+        expect(state.storage.sql.exec("SELECT id FROM d1_sync_outbox").toArray()).toHaveLength(0);
+      } finally {
+        prepareSpy.mockRestore();
+      }
+    });
+
+    const title = await env.DB.prepare("SELECT title FROM work_items WHERE id = ?")
+      .bind(item.id)
+      .first<{ title: string }>();
+    expect(title?.title).toBe("unblocked-after-cap");
+  });
+
+  it("isolates schema-invalid outbox rows and continues the alarm when flush throws", async () => {
+    const project = await seedProject({ key: "OBROW" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "bug",
+      title: "Schema invalid row",
+      specMarkdown: "Invalid rows are isolated",
+      acceptanceCriteria: ["Alarm continues"],
+      createdBy: "dev-human",
+    });
+    const createdAt = "2020-01-01T00:00:00.000Z";
+
+    await runInDurableObject(stub, async (instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO d1_sync_outbox (
+          work_item_id, statements_json, broadcast_json, attempts,
+          next_retry_at_ms, last_error, created_at
+        ) VALUES (?, '[]', NULL, 'nope', ?, NULL, ?)`,
+        item.id,
+        Date.now() - 1_000,
+        createdAt
+      );
+      state.storage.sql.exec(
+        `INSERT INTO d1_sync_outbox (
+          work_item_id, statements_json, broadcast_json, attempts,
+          next_retry_at_ms, last_error, created_at
+        ) VALUES (?, ?, NULL, 0, ?, NULL, ?)`,
+        item.id,
+        JSON.stringify([
+          {
+            sql: "UPDATE work_items SET title = ? WHERE id = ?",
+            params: ["after-invalid-row", item.id],
+          },
+        ]),
+        Date.now() - 1_000,
+        createdAt
+      );
+      const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        await instance.alarm();
+        const deadLetters = state.storage.sql
+          .exec(
+            `SELECT reason, attempts, statements_json, created_at, last_error
+             FROM d1_sync_outbox_dead_letter ORDER BY id ASC`
+          )
+          .toArray()
+          .map((row) =>
+            z
+              .object({
+                reason: z.string(),
+                attempts: z.number().int(),
+                statements_json: z.string(),
+                created_at: z.string(),
+                last_error: z.string(),
+              })
+              .parse(row)
+          );
+        expect(deadLetters).toEqual([
+          {
+            reason: "malformed_outbox_row",
+            attempts: 1,
+            statements_json: "[]",
+            created_at: createdAt,
+            last_error: expect.any(String),
+          },
+        ]);
+        expect(deadLetters[0]?.last_error.length).toBeGreaterThan(0);
+        expect(state.storage.sql.exec("SELECT id FROM d1_sync_outbox").toArray()).toHaveLength(0);
+      } finally {
+        consoleErrorSpy.mockRestore();
+      }
+    });
+
+    expect(
+      (await env.DB.prepare("SELECT title FROM work_items WHERE id = ?").bind(item.id).first<{
+        title: string;
+      }>())?.title
+    ).toBe("after-invalid-row");
+
+    await stub.claimTask({ workItemId: item.id, actorId: "builder-obrow-2" });
+    await runInDurableObject(stub, async (instance, state) => {
+      state.storage.sql.exec(
+        "UPDATE work_item_state SET lease_expires_at = ? WHERE work_item_id = ?",
+        Date.now() - 1_000,
+        item.id
+      );
+      state.storage.sql.exec(
+        `INSERT INTO d1_sync_outbox (
+          work_item_id, statements_json, broadcast_json, attempts,
+          next_retry_at_ms, last_error, created_at
+        ) VALUES (?, '[]', NULL, 0, ?, NULL, ?)`,
+        item.id,
+        Date.now() + 60_000,
+        createdAt
+      );
+      let thrown = false;
+      const origExec = state.storage.sql.exec.bind(state.storage.sql);
+      const execSpy = vi.spyOn(state.storage.sql, "exec").mockImplementation((query, ...args) => {
+        if (!thrown && query.includes("SELECT * FROM d1_sync_outbox")) {
+          thrown = true;
+          throw new Error("outbox read exploded");
+        }
+        return origExec(query, ...args);
+      });
+      const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const setAlarmSpy = vi.spyOn(state.storage, "setAlarm");
+      try {
+        await expect(instance.alarm()).resolves.toBeUndefined();
+        const logged = consoleErrorSpy.mock.calls
+          .map((call) => call[0])
+          .filter((raw): raw is string => typeof raw === "string")
+          .map((raw) => z.object({ event: z.string(), error: z.object({ message: z.string() }) }).parse(JSON.parse(raw)));
+        const flushFailure = logged.find((entry) => entry.event === "do_alarm_outbox_flush_failed");
+        expect(flushFailure?.error.message).toContain("outbox read exploded");
+        expect(setAlarmSpy).toHaveBeenCalled();
+      } finally {
+        execSpy.mockRestore();
+        consoleErrorSpy.mockRestore();
+        setAlarmSpy.mockRestore();
+      }
+    });
+
+    const snap = await stub.getLeaseSnapshot(item.id);
+    expect(snap?.status).toBe("ready");
+    expect(snap?.activeLeaseActorId).toBeNull();
+  });
+
+  it("prunes d1_sync_outbox_dead_letter rows older than D1_OUTBOX_DEAD_LETTER_RETENTION_MS", async () => {
+    const project = await seedProject({ key: "OBRET" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "chore",
+      title: "Retention host",
+      specMarkdown: "Give the DO a project id",
+      acceptanceCriteria: ["Old dead letters expire"],
+      createdBy: "dev-human",
+    });
+    const nowMs = Date.now();
+    const oldIso = new Date(nowMs - D1_OUTBOX_DEAD_LETTER_RETENTION_MS - 86_400_000).toISOString();
+    const recentIso = new Date(nowMs - 86_400_000).toISOString();
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const insert = (originalId: number, deadLetteredAt: string) => {
+        state.storage.sql.exec(
+          `INSERT INTO d1_sync_outbox_dead_letter (
+            original_outbox_id, work_item_id, statements_json, broadcast_json,
+            attempts, reason, last_error, created_at, dead_lettered_at
+          ) VALUES (?, NULL, '[]', NULL, 1, 'malformed_statements_json', 'err', ?, ?)`,
+          originalId,
+          deadLetteredAt,
+          deadLetteredAt
+        );
+      };
+      insert(11, oldIso);
+      insert(22, recentIso);
+      await state.storage.delete("last_retention_sweep_at");
+      await state.storage.setAlarm(nowMs + 10_000);
+    });
+
+    await runDurableObjectAlarm(stub);
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const remaining = state.storage.sql
+        .exec("SELECT original_outbox_id FROM d1_sync_outbox_dead_letter ORDER BY original_outbox_id ASC")
+        .toArray()
+        .map((row) => z.object({ original_outbox_id: z.number().int() }).parse(row).original_outbox_id);
+      expect(remaining).toEqual([22]);
+    });
   });
 
   it("leaves approval_gates pending in D1 when decideApprovalGate fails inside the DO", async () => {
