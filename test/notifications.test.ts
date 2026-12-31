@@ -797,6 +797,50 @@ describe("notifications domain", () => {
     }
   });
 
+  it("classifies work_item_created attention only for awaiting_spec_approval", () => {
+    const awaitingSpecEvent: BoardEvent = {
+      kind: "work_item_created",
+      projectId: TEST_PROJECT_ID,
+      workItemId: TEST_WORK_ITEM_ID,
+      itemKey: "PROJ-42",
+      status: "awaiting_spec_approval",
+      timestamp: NOW_ISO,
+    };
+    expect(NotifiableDomainEventSchema.safeParse(awaitingSpecEvent).success).toBe(true);
+    expect(
+      classifyBoardEventForNotification(awaitingSpecEvent, {
+        projectKey: "PROJ",
+        itemKey: "PROJ-42",
+      })
+    ).toEqual({
+      category: "attention",
+      urgency: "high",
+      title: "PROJ-42 Awaiting Spec Approval",
+      body: "Spec and acceptance criteria are waiting for human approval.",
+      tag: "projz:PROJ-42:attention",
+      url: "/tickets/PROJ-42",
+      requireInteraction: true,
+    });
+
+    for (const status of ["backlog", "specifying", "ready"] as const) {
+      const createdEvent: BoardEvent = {
+        kind: "work_item_created",
+        projectId: TEST_PROJECT_ID,
+        workItemId: TEST_WORK_ITEM_ID,
+        itemKey: "PROJ-42",
+        status,
+        timestamp: NOW_ISO,
+      };
+      expect(NotifiableDomainEventSchema.safeParse(createdEvent).success).toBe(true);
+      expect(
+        classifyBoardEventForNotification(createdEvent, {
+          projectKey: "PROJ",
+          itemKey: "PROJ-42",
+        })
+      ).toBeNull();
+    }
+  });
+
   it("validates relative URLs and bounds UTF-8 payload byte size <= 2048", () => {
     expect(isSafeRelativeNotificationUrl("/tickets/PROJ-1")).toBe(true);
     expect(isSafeRelativeNotificationUrl("/?project=PROJ&tab=inbox")).toBe(true);

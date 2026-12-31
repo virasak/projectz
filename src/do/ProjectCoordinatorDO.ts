@@ -1445,11 +1445,19 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       }
 
       const itemKey = input.itemKey ?? this.allocateItemKeySync(input.projectKey ?? "TASK");
-      const initialStatus: "backlog" | "specifying" | "ready" | "blocked" = hasUnfinishedBlocker
-        ? "blocked"
-        : (input.status ?? "ready");
+      const initialStatus:
+        | "backlog"
+        | "specifying"
+        | "awaiting_spec_approval"
+        | "ready"
+        | "blocked" =
+        input.status === "awaiting_spec_approval"
+          ? "awaiting_spec_approval"
+          : hasUnfinishedBlocker
+            ? "blocked"
+            : (input.status ?? "ready");
       if (
-        initialStatus === "ready" &&
+        (initialStatus === "ready" || initialStatus === "awaiting_spec_approval") &&
         !isSpecComplete({
           specMarkdown: input.specMarkdown,
           acceptanceCriteria: input.acceptanceCriteria,
@@ -1457,7 +1465,9 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       ) {
         throw new DomainError(
           "BAD_REQUEST",
-          "Work item needs a non-empty spec and at least one acceptance criterion to be created as ready; create it as backlog or specifying instead"
+          initialStatus === "awaiting_spec_approval"
+            ? "Work item needs a non-empty spec and at least one acceptance criterion to be created as awaiting_spec_approval; create it as backlog or specifying instead"
+            : "Work item needs a non-empty spec and at least one acceptance criterion to be created as ready; create it as backlog or specifying instead"
         );
       }
 
