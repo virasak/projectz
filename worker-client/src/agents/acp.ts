@@ -11,6 +11,8 @@ import type { AgentSpawnContext, AgentSpawnHandle, CodingAgentAdapter } from "./
 export const ACP_PROTOCOL_VERSION = 1;
 const ACP_CLIENT_INFO = { name: "projectz-worker", version: "1.0.0" } as const;
 const ACP_CLOSE_GRACE_MS = 2_000;
+const ACP_SIGTERM_GRACE_MS = 2_000;
+const ACP_SIGKILL_GRACE_MS = 1_000;
 const JSONRPC_METHOD_NOT_FOUND = -32601;
 
 export interface AcpHttpHeader {
@@ -182,11 +184,21 @@ function spawnAcpProcess(context: AgentSpawnContext): AgentSpawnHandle {
   let sessionId: string | null = null;
   let settled = false;
   let childExited = false;
-  let exitOutcome: { exitCode: number | null; signal: NodeJS.Signals | null; error?: Error } | null =
-    null;
+  let exitOutcome: {
+    exitCode: number | null;
+    signal: NodeJS.Signals | null;
+    error?: Error;
+  } | null = null;
   let closeTimer: ReturnType<typeof setTimeout> | null = null;
-  let desiredExit: { exitCode: number | null; signal: NodeJS.Signals | null; error?: Error } | null =
-    null;
+  let sigkillTimer: ReturnType<typeof setTimeout> | null = null;
+  let hardExitTimer: ReturnType<typeof setTimeout> | null = null;
+  let escalating = false;
+  let pendingProtocolError: Error | null = null;
+  let desiredExit: {
+    exitCode: number | null;
+    signal: NodeJS.Signals | null;
+    error?: Error;
+  } | null = null;
 
   // Swallow async EPIPE/stream errors when an agent exits before draining stdin.
   child.stdin.on("error", () => {});
@@ -252,11 +264,7 @@ function spawnAcpProcess(context: AgentSpawnContext): AgentSpawnHandle {
     writeMessage({ jsonrpc: "2.0", id, error: { code, message } });
   };
 
-  const handleIncomingRequest = (
-    id: string | number,
-    method: string,
-    params: unknown
-  ): void => {
+  const handleIncomingRequest = (id: string | number, method: string, params: unknown): void => {
     if (method === "session/request_permission") {
       const options = isRecord(params) ? params.options : undefined;
       const optionId = selectPermissionOptionId(options);
@@ -343,10 +351,18 @@ function spawnAcpProcess(context: AgentSpawnContext): AgentSpawnHandle {
     error?: Error;
     usage?: ReturnType<typeof usageParser.finalize>;
   }>((resolve) => {
-    const clearCloseTimer = (): void => {
+    const clearTimers = (): void => {
       if (closeTimer !== null) {
         clearTimeout(closeTimer);
         closeTimer = null;
+      }
+      if (sigkillTimer !== null) {
+        clearTimeout(sigkillTimer);
+        sigkillTimer = null;
+      }
+      if (hardExitTimer !== null) {
+        clearTimeout(hardExitTimer);
+        hardExitTimer = null;
       }
     };
 
@@ -359,7 +375,7 @@ function spawnAcpProcess(context: AgentSpawnContext): AgentSpawnHandle {
         return;
       }
       settled = true;
-      clearCloseTimer();
+      clearTimers();
       flushStdout();
       flushStderr();
       resolve({
@@ -368,25 +384,79 @@ function spawnAcpProcess(context: AgentSpawnContext): AgentSpawnHandle {
       });
     };
 
+    const escalateTermination = (fallback: {
+      exitCode: number | null;
+      signal: NodeJS.Signals | null;
+      error?: Error;
+    }): void => {
+      if (settled || escalating || childExited) {
+        return;
+      }
+      escalating = true;
+      if (closeTimer !== null) {
+        clearTimeout(closeTimer);
+        closeTimer = null;
+      }
+      context.signalProcessGroup(child, "SIGTERM");
+      sigkillTimer = setTimeout(() => {
+        sigkillTimer = null;
+        if (settled || childExited) {
+          return;
+        }
+        context.logger.warn("acp_force_kill", {
+          ...baseLogFields,
+          pid: child.pid ?? null,
+        });
+        context.signalProcessGroup(child, "SIGKILL");
+        hardExitTimer = setTimeout(() => {
+          hardExitTimer = null;
+          if (settled) {
+            return;
+          }
+          context.logger.warn("acp_kill_timeout", {
+            ...baseLogFields,
+            pid: child.pid ?? null,
+            waitMs: ACP_SIGKILL_GRACE_MS,
+          });
+          settle(fallback);
+        }, ACP_SIGKILL_GRACE_MS);
+        hardExitTimer.unref();
+      }, ACP_SIGTERM_GRACE_MS);
+      sigkillTimer.unref();
+    };
+
     child.once("error", (error) => {
       childExited = true;
       exitOutcome = { exitCode: null, signal: null, error };
       rejectAllPending(error);
-      settle(desiredExit ?? exitOutcome);
+      if (desiredExit) {
+        settle(desiredExit);
+        return;
+      }
+      if (pendingProtocolError) {
+        settle({ exitCode: null, signal: null, error: pendingProtocolError });
+        return;
+      }
+      settle(exitOutcome);
     });
 
     child.once("close", (exitCode, signal) => {
       childExited = true;
       exitOutcome = { exitCode, signal };
-      if (!desiredExit) {
-        const exitError = new Error(
-          `ACP agent exited before session/prompt completed (exitCode=${String(exitCode)}, signal=${String(signal)})`
-        );
-        rejectAllPending(exitError);
-        settle({ exitCode, signal, error: exitError });
+      if (desiredExit) {
+        settle(desiredExit);
         return;
       }
-      settle(desiredExit);
+      if (pendingProtocolError) {
+        rejectAllPending(pendingProtocolError);
+        settle({ exitCode, signal, error: pendingProtocolError });
+        return;
+      }
+      const exitError = new Error(
+        `ACP agent exited before session/prompt completed (exitCode=${String(exitCode)}, signal=${String(signal)})`
+      );
+      rejectAllPending(exitError);
+      settle({ exitCode, signal, error: exitError });
     });
 
     const runProtocol = async (): Promise<void> => {
@@ -478,32 +548,35 @@ function spawnAcpProcess(context: AgentSpawnContext): AgentSpawnHandle {
       }
 
       closeTimer = setTimeout(() => {
-        if (!childExited) {
-          context.signalProcessGroup(child, "SIGTERM");
-        }
-        settle(desiredExit ?? { exitCode: mappedExitCode, signal: null });
+        closeTimer = null;
+        escalateTermination(desiredExit ?? { exitCode: mappedExitCode, signal: null });
       }, ACP_CLOSE_GRACE_MS);
       closeTimer.unref();
     };
 
     void runProtocol().catch((error: unknown) => {
       const normalizedError = error instanceof Error ? error : new Error(String(error));
-      if (!childExited) {
-        context.signalProcessGroup(child, "SIGTERM");
+      if (settled) {
+        return;
       }
-      if (exitOutcome) {
+      if (childExited || exitOutcome) {
         settle({
-          exitCode: exitOutcome.exitCode,
-          signal: exitOutcome.signal,
-          error: exitOutcome.error ?? normalizedError,
+          exitCode: exitOutcome?.exitCode ?? null,
+          signal: exitOutcome?.signal ?? null,
+          error: desiredExit?.error ?? exitOutcome?.error ?? normalizedError,
         });
-      } else {
-        settle({
-          exitCode: null,
-          signal: null,
-          error: normalizedError,
-        });
+        return;
       }
+      if (desiredExit) {
+        escalateTermination(desiredExit);
+        return;
+      }
+      pendingProtocolError = normalizedError;
+      escalateTermination({
+        exitCode: null,
+        signal: null,
+        error: normalizedError,
+      });
     });
   });
 
@@ -552,7 +625,11 @@ export const acpAdapter: CodingAgentAdapter<"acp"> = {
   },
 
   handleUsageEvent(event, _rawLine, sink) {
-    if (event.method === "session/update" && isRecord(event.params) && isRecord(event.params.update)) {
+    if (
+      event.method === "session/update" &&
+      isRecord(event.params) &&
+      isRecord(event.params.update)
+    ) {
       const update = event.params.update;
       const sessionUpdate = readNonEmptyString(update.sessionUpdate);
 

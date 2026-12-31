@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  spawnAgentProcess,
-  type WorkerClientConfig,
-  type WorkerLogger,
-} from "../src/index";
+import { spawnAgentProcess, type WorkerClientConfig, type WorkerLogger } from "../src/index";
 
 interface LoggedEvent {
   level: "info" | "warn" | "error";
@@ -27,10 +23,7 @@ function createTestLogger() {
   return { events, logger };
 }
 
-function spawnFakeAcp(
-  script: string,
-  overrides: Partial<WorkerClientConfig> = {}
-) {
+function spawnFakeAcp(script: string, overrides: Partial<WorkerClientConfig> = {}) {
   const { events, logger } = createTestLogger();
   const config: WorkerClientConfig = {
     url: "https://example.test",
@@ -400,7 +393,10 @@ rl.on("line", (line) => {
     const { handle, events } = spawnFakeAcp(script, { model: undefined });
 
     await new Promise<void>((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error("Timed out waiting for PROMPT_STARTED")), 5_000);
+      const timeout = setTimeout(
+        () => reject(new Error("Timed out waiting for PROMPT_STARTED")),
+        5_000
+      );
       const timer = setInterval(() => {
         if (events.some((e) => e.event === "agent_stderr" && e.fields?.line === "PROMPT_STARTED")) {
           clearInterval(timer);
@@ -462,5 +458,134 @@ rl.on("line", (line) => {
     expect(result.exitCode).toBe(0);
     expect(elapsedMs).toBeGreaterThanOrEqual(1_800);
     expect(elapsedMs).toBeLessThan(8_000);
+  });
+
+  function requirePid(pid: number | null): number {
+    if (pid === null) {
+      throw new Error("expected ACP child pid");
+    }
+    return pid;
+  }
+
+  function expectProcessGone(pid: number): void {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      expect((error as NodeJS.ErrnoException).code).toBe("ESRCH");
+      return;
+    }
+    throw new Error(`expected pid ${pid} to be gone (ESRCH)`);
+  }
+
+  const IGNORE_SIGTERM_PRELUDE = `
+process.on("SIGTERM", () => {});
+setInterval(() => {}, 60_000);
+${LINE_READER_PRELUDE}
+`;
+
+  it("escalates to SIGKILL when the child ignores SIGTERM after session/prompt completion", {
+    timeout: 20_000,
+  }, async () => {
+    const script = `
+${IGNORE_SIGTERM_PRELUDE}
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+  } else if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess_ignore_term" } });
+  } else if (msg.method === "session/prompt") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`;
+    const { handle, events } = spawnFakeAcp(script, { model: undefined });
+    const result = await handle.completion;
+
+    expect(result.exitCode).toBe(0);
+    expect(result.signal).toBeNull();
+    expect(result.error).toBeUndefined();
+    expectProcessGone(requirePid(handle.pid));
+    expect(events.some((event) => event.level === "warn" && event.event === "acp_force_kill")).toBe(
+      true
+    );
+    expect(events.some((event) => event.event === "acp_kill_timeout")).toBe(false);
+  });
+
+  it("escalates to SIGKILL and preserves the protocol error when runProtocol rejects", {
+    timeout: 20_000,
+  }, async () => {
+    const script = `
+${IGNORE_SIGTERM_PRELUDE}
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      error: { code: -32000, message: "init failed" },
+    });
+  }
+});
+`;
+    const { handle, events } = spawnFakeAcp(script, { model: undefined });
+    const result = await handle.completion;
+
+    expect(result.signal).toBe("SIGKILL");
+    expect(result.error?.message).toContain("init failed");
+    expectProcessGone(requirePid(handle.pid));
+    expect(events.some((event) => event.level === "warn" && event.event === "acp_force_kill")).toBe(
+      true
+    );
+    expect(events.some((event) => event.event === "acp_kill_timeout")).toBe(false);
+  });
+
+  it("terminate(SIGKILL) still reaches the child while SIGTERM escalation is in progress", {
+    timeout: 20_000,
+  }, async () => {
+    const script = `
+${IGNORE_SIGTERM_PRELUDE}
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+  } else if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess_force_kill" } });
+  } else if (msg.method === "session/prompt") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    process.stderr.write("PROMPT_DONE\\n");
+  }
+});
+`;
+    const { handle, events } = spawnFakeAcp(script, { model: undefined });
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(
+        () => reject(new Error("Timed out waiting for PROMPT_DONE")),
+        5_000
+      );
+      const timer = setInterval(() => {
+        if (
+          events.some(
+            (event) => event.event === "agent_stderr" && event.fields?.line === "PROMPT_DONE"
+          )
+        ) {
+          clearInterval(timer);
+          clearTimeout(timeout);
+          resolve();
+        }
+      }, 20);
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    const pid = requirePid(handle.pid);
+    expect(() => process.kill(pid, 0)).not.toThrow();
+    const started = Date.now();
+    handle.terminate("SIGKILL");
+    const result = await handle.completion;
+
+    expect(Date.now() - started).toBeLessThan(1_500);
+    expect(result.exitCode).toBe(0);
+    expect(result.signal).toBeNull();
+    expectProcessGone(pid);
   });
 });
