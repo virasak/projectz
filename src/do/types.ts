@@ -15,6 +15,7 @@ import type {
   CostSource,
   ExternalWaitInfo,
   GateType,
+  ReviewFinding,
   ReviewGateVerdict,
   ReviewSeverity,
   ReviewVerdict,
@@ -639,11 +640,24 @@ export interface MarkMergedInput {
   mergedAt: string;
 }
 
+export interface WebhookReviewFindingInput {
+  id: string;
+  actorId: string;
+  verdict: ReviewFinding["verdict"];
+  filePath?: string | null;
+  lineNumber?: number | null;
+  severity: ReviewFinding["severity"];
+  body: string;
+  createdAt?: string;
+}
+
 export interface TransitionFromWebhookInput {
   workItemId: string;
   toStatus: WorkItemStatus;
   reason: string;
   incrementFixRound?: boolean;
+  expectedStatus?: WorkItemStatus;
+  reviewFinding?: WebhookReviewFindingInput;
 }
 
 export interface LeaseSnapshot {

@@ -200,6 +200,7 @@ export type {
   SubmitReviewVerdictInput,
   TransitionFromWebhookInput,
   UpdateWorkItemInput,
+  WebhookReviewFindingInput,
   VerificationPacketInput,
 } from "./types";
 
@@ -3868,6 +3869,12 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
     const txResult = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
+      if (input.expectedStatus !== undefined && row.status !== input.expectedStatus) {
+        throw new DomainError(
+          "CONFLICT",
+          `Work item '${row.item_key}' is in status '${row.status}', expected '${input.expectedStatus}'`
+        );
+      }
       const { actor, emitted } = this.hydrateActorFromRow(row);
       const nextSnap = applyWorkItemCommand(
         actor,
@@ -3948,6 +3955,26 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           nowIso
         )
       );
+    }
+
+    if (input.reviewFinding) {
+      statements.push({
+        sql: `INSERT OR IGNORE INTO review_findings (
+          id, work_item_id, actor_id, verdict, file_path, line_number,
+          severity, body, is_resolved, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+        params: [
+          input.reviewFinding.id,
+          input.workItemId,
+          input.reviewFinding.actorId,
+          input.reviewFinding.verdict,
+          input.reviewFinding.filePath ?? null,
+          input.reviewFinding.lineNumber ?? null,
+          input.reviewFinding.severity,
+          input.reviewFinding.body,
+          input.reviewFinding.createdAt ?? nowIso,
+        ],
+      });
     }
 
     await this.syncD1Statements(statements, { workItemId: input.workItemId });

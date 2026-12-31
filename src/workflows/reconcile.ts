@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { sha256Hex } from "../auth/crypto";
 import {
   formatGitHubChecksLine,
   formatGitHubIssueCommentLine,
@@ -743,20 +744,22 @@ async function reconcileCheckEvent(
       const fencedBody = fenceUntrustedGitHubText(
         `${providerLabel} check '${checkLabel}' concluded with '${message.conclusion ?? "failure"}' at ${message.headSha}.${detailsSuffix}`
       );
-
-      await env.DB.prepare(
-        `INSERT INTO review_findings (
-          id, work_item_id, actor_id, verdict, file_path, line_number, severity, body, is_resolved, created_at
-        ) VALUES (?, ?, ?, 'changes_requested', NULL, NULL, 'error', ?, 0, ?)`
-      )
-        .bind(generateUlid(), workItem.id, `${message.provider}-ci`, fencedBody, nowIso)
-        .run();
+      const findingId = `ci-${await sha256Hex(`${message.provider}:${message.deliveryId}:${link.id}`)}`;
 
       const transitioned = await stub.transitionFromWebhook({
         workItemId: workItem.id,
+        expectedStatus: "in_review",
         toStatus: "changes_requested",
         reason: `CI check '${checkLabel}' failed (${message.conclusion ?? "failure"})`,
         incrementFixRound: true,
+        reviewFinding: {
+          id: findingId,
+          actorId: `${message.provider}-ci`,
+          verdict: "changes_requested",
+          severity: "error",
+          body: fencedBody,
+          createdAt: nowIso,
+        },
       });
 
       commentStatus = transitioned.status;
