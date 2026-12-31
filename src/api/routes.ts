@@ -49,15 +49,11 @@ import {
 } from "../domain/worker-protocol";
 import type { AuthenticatedActor } from "../domain/types";
 import { DomainError, parseDomainError } from "../lib/errors";
+import { parseContentLength, readStreamWithByteLimit } from "../lib/http";
 import { logError } from "../lib/logger";
 import { buildWorkItemPermalink } from "../lib/urls";
 import { handleMcpRequest } from "../mcp/server";
-import {
-  MAX_MEDIA_BYTES,
-  getArtifactObject,
-  getPublicMediaObject,
-  readStreamWithByteLimit,
-} from "../services/artifacts";
+import { MAX_MEDIA_BYTES, getArtifactObject, getPublicMediaObject } from "../services/artifacts";
 import {
   ackRoleMessage,
   buildBootReport,
@@ -170,14 +166,6 @@ async function parseOptionalJsonBody<T>(
 }
 
 const MULTIPART_OVERHEAD_BYTES = 256 * 1024;
-
-function parseContentLength(raw: string | undefined): number | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!/^\d+$/.test(trimmed)) return null;
-  const parsed = Number(trimmed);
-  return Number.isSafeInteger(parsed) ? parsed : Number.MAX_SAFE_INTEGER;
-}
 
 export const CONTROL_PLANE_VERSION = normalizeReleaseVersion(packageJson.version);
 
@@ -1254,7 +1242,7 @@ export function createApp(): Hono<AppBindings> {
           `Media payload exceeds 5 MiB limit (${file.size} bytes)`
         );
       }
-      bytes = await readStreamWithByteLimit(file.stream(), MAX_MEDIA_BYTES);
+      bytes = await readStreamWithByteLimit(file.stream(), MAX_MEDIA_BYTES, "Media payload");
       mediaMimeType = file.type || "application/octet-stream";
     } else {
       const labelQuery = c.req.query("label")?.trim();
@@ -1275,7 +1263,7 @@ export function createApp(): Hono<AppBindings> {
           `Media payload exceeds 5 MiB limit (${contentLength} bytes)`
         );
       }
-      bytes = await readStreamWithByteLimit(c.req.raw.body, MAX_MEDIA_BYTES);
+      bytes = await readStreamWithByteLimit(c.req.raw.body, MAX_MEDIA_BYTES, "Media payload");
       mediaMimeType = contentType || "application/octet-stream";
     }
 
