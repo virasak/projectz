@@ -262,8 +262,12 @@ describe("hardening guardrails", () => {
       expect(prodD1Names.has(previewDb.database_name)).toBe(false);
     }
 
+    const prodBuckets = new Set((parsed.r2_buckets ?? []).map((bucket) => bucket.bucket_name));
     const previewBuckets = parsed.previews?.r2_buckets ?? [];
     expect(previewBuckets.length).toBeGreaterThan(0);
+    for (const previewBucket of previewBuckets) {
+      expect(prodBuckets.has(previewBucket.bucket_name)).toBe(false);
+    }
 
     const prodQueues = new Set((parsed.queues?.producers ?? []).map((q) => q.queue));
     const previewQueues = parsed.previews?.queues?.producers ?? [];

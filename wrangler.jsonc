@@ -98,7 +98,7 @@
     "r2_buckets": [
       {
         "binding": "ARTIFACTS_BUCKET",
-        "bucket_name": "agent-pm-artifacts"
+        "bucket_name": "agent-pm-artifacts-preview"
       }
     ],
     "queues": {
