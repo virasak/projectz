@@ -22,6 +22,7 @@ import {
   type WorkItemDetail,
   type WorkItemRecord,
 } from "../api";
+import { InlineMarkdown, MarkdownView } from "../components/MarkdownView";
 import { QuarantineBudgetFields } from "../components/QuarantineBudgetFields";
 import {
   BANNER_TONE_CLASSES,
@@ -978,7 +979,7 @@ export function InboxView(props: InboxViewProps) {
                                             scope="row"
                                             class="px-3 py-2 font-medium text-text-primary"
                                           >
-                                            {criterion}
+                                            <InlineMarkdown text={criterion} />
                                           </th>
                                           <td
                                             data-label="Status"
@@ -1141,14 +1142,27 @@ export function InboxView(props: InboxViewProps) {
                             {item.title}
                           </h2>
                         </div>
-                        <p class="m-0 whitespace-pre-wrap text-sm text-text-secondary">
-                          {item.specMarkdown}
-                        </p>
-                        <ul class="m-0 flex list-disc flex-col gap-1 pl-5 text-sm text-text-primary">
-                          <For each={item.acceptanceCriteria}>
-                            {(criterion) => <li>{criterion}</li>}
-                          </For>
-                        </ul>
+                        <Show
+                          when={item.specMarkdown.trim().length > 0}
+                          fallback={
+                            <p class="m-0 text-xs text-text-muted">
+                              No specification markdown provided.
+                            </p>
+                          }
+                        >
+                          <MarkdownView markdown={item.specMarkdown} />
+                        </Show>
+                        <Show when={item.acceptanceCriteria.length > 0}>
+                          <ul class="m-0 flex list-disc flex-col gap-1 pl-5 text-sm text-text-primary">
+                            <For each={item.acceptanceCriteria}>
+                              {(criterion) => (
+                                <li>
+                                  <InlineMarkdown text={criterion} />
+                                </li>
+                              )}
+                            </For>
+                          </ul>
+                        </Show>
                         <TicketSpecApprovalSection
                           variant="inbox"
                           workItemId={item.id}
