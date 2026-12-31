@@ -1,7 +1,11 @@
+import { z } from "zod";
 import { parseJsonWithSchema } from "../lib/json";
-import { logWarn } from "../lib/logger";
+import { logError, logWarn } from "../lib/logger";
 import {
   computeD1OutboxBackoffMs,
+  D1_OUTBOX_MAX_ATTEMPTS,
+  type D1OutboxDeadLetterReason,
+  D1OutboxRowIdSchema,
   D1OutboxRowSchema,
   type D1OutboxStatement,
   D1OutboxStatementsSchema,
@@ -111,35 +115,169 @@ export async function syncD1Statements(
   return result;
 }
 
+interface DeadLetterOutboxInput {
+  originalOutboxId: number;
+  workItemId: string | null;
+  statementsJson: string;
+  broadcastJson: string | null;
+  attempts: number;
+  reason: D1OutboxDeadLetterReason;
+  lastError: string;
+  createdAt: string;
+  deadLetteredAt: string;
+}
+
+function deadLetterOutboxRowSync(deps: D1OutboxDeps, input: DeadLetterOutboxInput): void {
+  deps.ctx.storage.transactionSync(() => {
+    deps.ctx.storage.sql.exec(
+      `INSERT INTO d1_sync_outbox_dead_letter (
+        original_outbox_id, work_item_id, statements_json, broadcast_json,
+        attempts, reason, last_error, created_at, dead_lettered_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      input.originalOutboxId,
+      input.workItemId,
+      input.statementsJson,
+      input.broadcastJson,
+      input.attempts,
+      input.reason,
+      input.lastError,
+      input.createdAt,
+      input.deadLetteredAt
+    );
+    deps.ctx.storage.sql.exec("DELETE FROM d1_sync_outbox WHERE id = ?", input.originalOutboxId);
+  });
+}
+
+function fallbackOutboxColumns(
+  rawRow: unknown,
+  nowMs: number
+): {
+  workItemId: string | null;
+  statementsJson: string;
+  broadcastJson: string | null;
+  createdAt: string;
+} {
+  const recordParsed = z.record(z.string(), z.unknown()).safeParse(rawRow);
+  const record = recordParsed.success ? recordParsed.data : {};
+  const broadcastValue = record.broadcast_json;
+  return {
+    workItemId: typeof record.work_item_id === "string" ? record.work_item_id : null,
+    statementsJson: typeof record.statements_json === "string" ? record.statements_json : "",
+    broadcastJson:
+      typeof broadcastValue === "string" || broadcastValue === null ? broadcastValue : null,
+    createdAt:
+      typeof record.created_at === "string" ? record.created_at : new Date(nowMs).toISOString(),
+  };
+}
+
 export async function flushD1SyncOutbox(deps: D1OutboxDeps, nowMs: number): Promise<void> {
   await deps.enqueueD1Sync(async () => {
     const rows = deps.ctx.storage.sql
       .exec("SELECT * FROM d1_sync_outbox ORDER BY id ASC LIMIT 100")
       .toArray();
+    const deadLetteredAt = new Date(nowMs).toISOString();
 
     for (const rawRow of rows) {
-      const row = D1OutboxRowSchema.parse(rawRow);
+      const parsed = D1OutboxRowSchema.safeParse(rawRow);
+      if (!parsed.success) {
+        const idParsed = D1OutboxRowIdSchema.safeParse(rawRow);
+        const outboxId = idParsed.success ? idParsed.data.id : null;
+        logError("d1_outbox_row_invalid_schema", {
+          outboxId,
+          issueCount: parsed.error.issues.length,
+          error: parsed.error,
+        });
+        if (idParsed.success) {
+          const fallback = fallbackOutboxColumns(rawRow, nowMs);
+          deadLetterOutboxRowSync(deps, {
+            originalOutboxId: idParsed.data.id,
+            workItemId: fallback.workItemId,
+            statementsJson: fallback.statementsJson,
+            broadcastJson: fallback.broadcastJson,
+            attempts: 1,
+            reason: "malformed_outbox_row",
+            lastError: formatOutboxError(parsed.error),
+            createdAt: fallback.createdAt,
+            deadLetteredAt,
+          });
+        }
+        continue;
+      }
+
+      const row = parsed.data;
       if (row.next_retry_at_ms > nowMs) {
         break;
       }
-      const statements = parseJsonWithSchema(
-        row.statements_json,
-        D1OutboxStatementsSchema,
-        "d1_sync_outbox.statements_json"
-      );
+
+      let statements: D1OutboxStatement[];
       try {
-        await executeD1OutboxStatements(deps.env, statements);
-        deps.ctx.storage.sql.exec("DELETE FROM d1_sync_outbox WHERE id = ?", row.id);
-        if (row.broadcast_json) {
-          const payload = parseJsonWithSchema(
+        statements = parseJsonWithSchema(
+          row.statements_json,
+          D1OutboxStatementsSchema,
+          "d1_sync_outbox.statements_json"
+        );
+      } catch (error) {
+        const attempts = row.attempts + 1;
+        deadLetterOutboxRowSync(deps, {
+          originalOutboxId: row.id,
+          workItemId: row.work_item_id,
+          statementsJson: row.statements_json,
+          broadcastJson: row.broadcast_json,
+          attempts,
+          reason: "malformed_statements_json",
+          lastError: formatOutboxError(error),
+          createdAt: row.created_at,
+          deadLetteredAt,
+        });
+        logError("d1_outbox_dead_lettered", {
+          outboxId: row.id,
+          workItemId: row.work_item_id,
+          reason: "malformed_statements_json",
+          attempts,
+          error,
+        });
+        continue;
+      }
+
+      let broadcastPayload: Record<string, unknown> | null = null;
+      let broadcastError: unknown = null;
+      if (row.broadcast_json !== null) {
+        try {
+          broadcastPayload = parseJsonWithSchema(
             row.broadcast_json,
             DetailsRecordSchema,
             "d1_sync_outbox.broadcast_json"
           );
-          deps.broadcast(payload);
+        } catch (error) {
+          broadcastError = error;
         }
+      }
+
+      try {
+        await executeD1OutboxStatements(deps.env, statements);
       } catch (error) {
         const nextAttempts = row.attempts + 1;
+        if (nextAttempts >= D1_OUTBOX_MAX_ATTEMPTS) {
+          deadLetterOutboxRowSync(deps, {
+            originalOutboxId: row.id,
+            workItemId: row.work_item_id,
+            statementsJson: row.statements_json,
+            broadcastJson: row.broadcast_json,
+            attempts: nextAttempts,
+            reason: "max_attempts_exceeded",
+            lastError: formatOutboxError(error),
+            createdAt: row.created_at,
+            deadLetteredAt,
+          });
+          logError("d1_outbox_dead_lettered", {
+            outboxId: row.id,
+            workItemId: row.work_item_id,
+            reason: "max_attempts_exceeded",
+            attempts: nextAttempts,
+            error,
+          });
+          continue;
+        }
         const nextRetryAtMs = Date.now() + computeD1OutboxBackoffMs(nextAttempts);
         logWarn("d1_outbox_flush_failed", {
           outboxId: row.id,
@@ -158,6 +296,32 @@ export async function flushD1SyncOutbox(deps: D1OutboxDeps, nowMs: number): Prom
           row.id
         );
         break;
+      }
+
+      if (broadcastError !== null) {
+        const attempts = row.attempts + 1;
+        deadLetterOutboxRowSync(deps, {
+          originalOutboxId: row.id,
+          workItemId: row.work_item_id,
+          statementsJson: row.statements_json,
+          broadcastJson: row.broadcast_json,
+          attempts,
+          reason: "malformed_broadcast_json",
+          lastError: formatOutboxError(broadcastError),
+          createdAt: row.created_at,
+          deadLetteredAt,
+        });
+        logError("d1_outbox_broadcast_malformed", {
+          outboxId: row.id,
+          workItemId: row.work_item_id,
+          error: broadcastError,
+        });
+        continue;
+      }
+
+      deps.ctx.storage.sql.exec("DELETE FROM d1_sync_outbox WHERE id = ?", row.id);
+      if (broadcastPayload !== null) {
+        deps.broadcast(broadcastPayload);
       }
     }
   });
