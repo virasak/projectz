@@ -2,12 +2,14 @@ import { createExecutionContext, env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createApp } from "../src/api/routes";
-import { MAX_MEDIA_BYTES } from "../src/services/artifacts";
+import { DomainError } from "../src/lib/errors";
+import * as http from "../src/lib/http";
+import * as artifacts from "../src/services/artifacts";
 import * as vcsRegistry from "../src/vcs/registry";
 import { upsertProjectVcsSettings } from "../src/vcs/settings";
+import { MAX_WEBHOOK_BYTES } from "../src/vcs/webhook";
 import { applyTestMigrations, parseJsonResponse, seedActor, seedProject } from "./helpers";
 
-const EXPECTED_MAX_WEBHOOK_BYTES = 5 * 1024 * 1024;
 const TEXT_ENCODER = new TextEncoder();
 
 const ErrorEnvelopeSchema = z.object({
@@ -149,6 +151,47 @@ function makePullRequestPayload(exactBytes?: number): string {
   return base + " ".repeat(exactBytes - baseLength);
 }
 
+describe("HTTP byte limit helpers", () => {
+  it("exports MAX_WEBHOOK_BYTES as 5 MiB", () => {
+    expect(MAX_WEBHOOK_BYTES).toBe(5 * 1024 * 1024);
+  });
+
+  it("re-exports readStreamWithByteLimit from artifacts with identical reference", () => {
+    expect(artifacts.readStreamWithByteLimit).toBe(http.readStreamWithByteLimit);
+  });
+
+  it("parses Content-Length headers accurately and saturates safe-integer overflow", () => {
+    expect(http.parseContentLength(null)).toBeNull();
+    expect(http.parseContentLength(undefined)).toBeNull();
+    expect(http.parseContentLength("")).toBeNull();
+    expect(http.parseContentLength("  12345  ")).toBe(12345);
+    expect(http.parseContentLength("abc")).toBeNull();
+    expect(http.parseContentLength("-10")).toBeNull();
+    expect(http.parseContentLength("12.3")).toBeNull();
+    expect(http.parseContentLength("99999999999999999999999999")).toBe(Number.MAX_SAFE_INTEGER);
+  });
+
+  it.each([
+    { label: undefined, expectedPrefix: "Request payload exceeds 4 byte limit" },
+    { label: "Webhook payload", expectedPrefix: "Webhook payload exceeds 4 byte limit" },
+    { label: "Media payload", expectedPrefix: "Media payload exceeds 4 byte limit" },
+  ])("formats PAYLOAD_TOO_LARGE message with label $label", async ({ label, expectedPrefix }) => {
+    const { stream } = makeTrackingStream([new Uint8Array(5)]);
+    let caught: unknown;
+    try {
+      await http.readStreamWithByteLimit(stream, 4, label);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(DomainError);
+    if (caught instanceof DomainError) {
+      expect(caught.code).toBe("PAYLOAD_TOO_LARGE");
+      expect(caught.statusCode).toBe(413);
+      expect(caught.detailMessage).toBe(expectedPrefix);
+    }
+  });
+});
+
 describe("VCS webhook body size limit", () => {
   beforeEach(async () => {
     await applyTestMigrations();
@@ -167,7 +210,7 @@ describe("VCS webhook body size limit", () => {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "Content-Length": String(EXPECTED_MAX_WEBHOOK_BYTES + 1),
+        "Content-Length": String(MAX_WEBHOOK_BYTES + 1),
       },
       body: stream,
     });
@@ -214,7 +257,7 @@ describe("VCS webhook body size limit", () => {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "Content-Length": String(EXPECTED_MAX_WEBHOOK_BYTES + 1),
+        "Content-Length": String(MAX_WEBHOOK_BYTES + 1),
       },
       body: stream,
     });
@@ -303,7 +346,7 @@ describe("VCS webhook body size limit", () => {
   it("cancels understated Content-Length body without pulling trailing chunks or verifying signature", async () => {
     const { project } = await setupGitHubProject("WL6");
     const { stream, getPullCount, getCancelled } = makeTrackingStream([
-      new Uint8Array(EXPECTED_MAX_WEBHOOK_BYTES),
+      new Uint8Array(MAX_WEBHOOK_BYTES),
       new Uint8Array(1),
       new Uint8Array(1024),
     ]);
@@ -331,9 +374,11 @@ describe("VCS webhook body size limit", () => {
   it.each(["abc", "-10"])(
     "falls back to streaming cap for invalid Content-Length '%s'",
     async (invalidContentLength) => {
-      const { project } = await setupGitHubProject(invalidContentLength === "abc" ? "WL7A" : "WL7B");
+      const { project } = await setupGitHubProject(
+        invalidContentLength === "abc" ? "WL7A" : "WL7B"
+      );
       const { stream, getCancelled } = makeTrackingStream([
-        new Uint8Array(EXPECTED_MAX_WEBHOOK_BYTES),
+        new Uint8Array(MAX_WEBHOOK_BYTES),
         new Uint8Array(1),
       ]);
 
@@ -357,8 +402,8 @@ describe("VCS webhook body size limit", () => {
 
   it("accepts a signed webhook payload at exact 5 MiB limit", async () => {
     const { project, webhookSecret } = await setupGitHubProject("WL8");
-    const payload = makePullRequestPayload(EXPECTED_MAX_WEBHOOK_BYTES);
-    expect(TEXT_ENCODER.encode(payload).byteLength).toBe(EXPECTED_MAX_WEBHOOK_BYTES);
+    const payload = makePullRequestPayload(MAX_WEBHOOK_BYTES);
+    expect(TEXT_ENCODER.encode(payload).byteLength).toBe(MAX_WEBHOOK_BYTES);
     const signature = await computeGitHubSignature(webhookSecret, payload);
     const { queue, sent } = createFakeQueue();
     const testEnv: Env = { ...env, VCS_EVENTS_QUEUE: queue };
@@ -368,7 +413,7 @@ describe("VCS webhook body size limit", () => {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "Content-Length": String(EXPECTED_MAX_WEBHOOK_BYTES),
+          "Content-Length": String(MAX_WEBHOOK_BYTES),
           "X-Hub-Signature-256": signature,
           "X-GitHub-Delivery": "deliv-exact-5mib",
           "X-GitHub-Event": "pull_request",
@@ -428,6 +473,8 @@ describe("VCS webhook body size limit", () => {
     expect(res.status).toBe(413);
     const body = await parseJsonResponse(res, ErrorEnvelopeSchema);
     expect(body.error.code).toBe("PAYLOAD_TOO_LARGE");
-    expect(body.error.message).toBe(`Media payload exceeds ${MAX_MEDIA_BYTES} byte limit`);
+    expect(body.error.message).toBe(
+      `Media payload exceeds ${artifacts.MAX_MEDIA_BYTES} byte limit`
+    );
   });
 });
