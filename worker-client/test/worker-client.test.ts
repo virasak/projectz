@@ -5806,6 +5806,41 @@ describe("POSIX process-group isolation and SIGKILL shutdown escalation", () => 
     await expect(runner.stop("late_shutdown")).resolves.toBeUndefined();
   });
 
+  it("rejects start() and resolves stop() when listBacklogTasks rejects in PM --dry-run", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const { logger } = createSilentLogger();
+
+    const runner = new WorkerClientRunner(makeConfigWithArgs(["--role", "pm", "--dry-run"]), {
+      api: {
+        async resolveProject() {
+          return { id: "proj_1", key: "PROJ", name: "Project Z" };
+        },
+        async listReadyTasks() {
+          return [];
+        },
+        async listBacklogTasks() {
+          throw new Error("backlog lookup failed");
+        },
+        async claimTask() {
+          throw new Error("Should not claim in PM dry-run mode");
+        },
+        async renewLease() {
+          throw new Error("Should not renew in PM dry-run mode");
+        },
+      },
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      logger,
+    });
+
+    await expect(runner.start()).rejects.toThrow("backlog lookup failed");
+    expect(sockets).toHaveLength(0);
+    await expect(runner.stop("late_shutdown")).resolves.toBeUndefined();
+  });
+
   it("resolves stop() and start() without opening a WebSocket when stop() arrives during resolveProject()", async () => {
     const sockets: FakeWebSocket[] = [];
     const { logger } = createSilentLogger();
