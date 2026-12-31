@@ -822,6 +822,198 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
     await waitOnExecutionContext(ctx);
   });
 
+  it("enforces a minimum refetch cooldown on the Cloudflare Access JWKS cache", async () => {
+    const baseNow = 1_735_689_600_000;
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(baseNow);
+    const certsUrl = "https://test-team.cloudflareaccess.com/cdn-cgi/access/certs";
+
+    const generatedGood = await crypto.subtle.generateKey(
+      {
+        name: "RSASSA-PKCS1-v1_5",
+        modulusLength: 2048,
+        publicExponent: new Uint8Array([1, 0, 1]),
+        hash: "SHA-256",
+      },
+      true,
+      ["sign", "verify"]
+    );
+    const generatedRotated = await crypto.subtle.generateKey(
+      {
+        name: "RSASSA-PKCS1-v1_5",
+        modulusLength: 2048,
+        publicExponent: new Uint8Array([1, 0, 1]),
+        hash: "SHA-256",
+      },
+      true,
+      ["sign", "verify"]
+    );
+    if (
+      !("publicKey" in generatedGood) ||
+      !("privateKey" in generatedGood) ||
+      !("publicKey" in generatedRotated) ||
+      !("privateKey" in generatedRotated)
+    ) {
+      throw new Error("Expected CryptoKeyPair");
+    }
+    const jwkGood = await crypto.subtle.exportKey("jwk", generatedGood.publicKey);
+    const jwkRotated = await crypto.subtle.exportKey("jwk", generatedRotated.publicKey);
+    const kidGood = "test-access-kid-good";
+    const kidRotated = "test-access-kid-rotated";
+
+    let mode: "initial" | "rotated" | "fail" = "initial";
+    let fetchCount = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url !== certsUrl) {
+        throw new Error(`Unexpected outbound fetch to ${url}`);
+      }
+      fetchCount += 1;
+      if (mode === "fail") {
+        return new Response("upstream down", { status: 503 });
+      }
+      const keys =
+        mode === "rotated"
+          ? [
+              { ...jwkGood, kid: kidGood, alg: "RS256", use: "sig" },
+              { ...jwkRotated, kid: kidRotated, alg: "RS256", use: "sig" },
+            ]
+          : [{ ...jwkGood, kid: kidGood, alg: "RS256", use: "sig" }];
+      return new Response(JSON.stringify({ keys }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const app = createApp();
+    const ctx = createExecutionContext();
+    const testEnv: Env = {
+      ...env,
+      DEV_BYPASS_AUTH: "false",
+      CF_ACCESS_TEAM_DOMAIN: "test-team.cloudflareaccess.com",
+      CF_ACCESS_AUD: "test-aud-123",
+    };
+    const errorSchema = z.object({
+      error: z.object({
+        code: z.string(),
+        message: z.string(),
+      }),
+    });
+
+    const sign = (privateKey: CryptoKey, kid: string, email: string) =>
+      signTestJwt(
+        privateKey,
+        { alg: "RS256", kid, typ: "JWT" },
+        {
+          aud: ["test-aud-123"],
+          iss: "https://test-team.cloudflareaccess.com",
+          sub: "user-123",
+          email,
+          exp: Math.floor(baseNow / 1000) + 600,
+        }
+      );
+
+    const fetchMe = (jwt: string) =>
+      app.fetch(
+        new Request("https://example.com/api/v1/me", {
+          headers: { "Cf-Access-Jwt-Assertion": jwt },
+        }),
+        testEnv,
+        ctx
+      );
+
+    const unknown1 = await sign(generatedGood.privateKey, "unknown-1", "unknown1@example.com");
+    const unknown2 = await sign(generatedGood.privateKey, "unknown-2", "unknown2@example.com");
+    const goodJwt = await sign(generatedGood.privateKey, kidGood, "alice@example.com");
+
+    const firstUnknown = await fetchMe(unknown1);
+    expect(firstUnknown.status).toBe(401);
+    expect((await parseJsonResponse(firstUnknown, errorSchema)).error).toEqual({
+      code: "UNAUTHORIZED",
+      message: "Unknown Cloudflare Access signing key",
+    });
+    expect(fetchCount).toBe(1);
+
+    const secondUnknown = await fetchMe(unknown2);
+    expect(secondUnknown.status).toBe(401);
+    expect((await parseJsonResponse(secondUnknown, errorSchema)).error.message).toBe(
+      "Unknown Cloudflare Access signing key"
+    );
+    expect(fetchCount).toBe(1);
+
+    const goodRes = await fetchMe(goodJwt);
+    expect(goodRes.status).toBe(200);
+    expect(fetchCount).toBe(1);
+
+    nowSpy.mockReturnValue(baseNow + 29_000);
+    const unknown3 = await sign(generatedGood.privateKey, "unknown-3", "unknown3@example.com");
+    const insideCooldown = await fetchMe(unknown3);
+    expect(insideCooldown.status).toBe(401);
+    expect((await parseJsonResponse(insideCooldown, errorSchema)).error.message).toBe(
+      "Unknown Cloudflare Access signing key"
+    );
+    expect(fetchCount).toBe(1);
+    expect((await fetchMe(goodJwt)).status).toBe(200);
+    expect(fetchCount).toBe(1);
+
+    nowSpy.mockReturnValue(baseNow + 30_000);
+    mode = "rotated";
+    const rotatedJwt = await sign(generatedRotated.privateKey, kidRotated, "bob@example.com");
+    const rotatedRes = await fetchMe(rotatedJwt);
+    expect(rotatedRes.status).toBe(200);
+    expect(fetchCount).toBe(2);
+    expect((await fetchMe(goodJwt)).status).toBe(200);
+    expect(fetchCount).toBe(2);
+
+    nowSpy.mockReturnValue(baseNow + 40_000);
+    const unknown4 = await sign(generatedGood.privateKey, "unknown-4", "unknown4@example.com");
+    const resetCooldown = await fetchMe(unknown4);
+    expect(resetCooldown.status).toBe(401);
+    expect((await parseJsonResponse(resetCooldown, errorSchema)).error.message).toBe(
+      "Unknown Cloudflare Access signing key"
+    );
+    expect(fetchCount).toBe(2);
+
+    nowSpy.mockReturnValue(baseNow + 60_000);
+    const unknown5 = await sign(generatedGood.privateKey, "unknown-5", "unknown5@example.com");
+    const stillMissing = await fetchMe(unknown5);
+    expect(stillMissing.status).toBe(401);
+    expect((await parseJsonResponse(stillMissing, errorSchema)).error).toEqual({
+      code: "UNAUTHORIZED",
+      message: "Unknown Cloudflare Access signing key",
+    });
+    expect(fetchCount).toBe(3);
+
+    nowSpy.mockReturnValue(baseNow + 70_000);
+    const unknown6 = await sign(generatedGood.privateKey, "unknown-6", "unknown6@example.com");
+    expect((await fetchMe(unknown6)).status).toBe(401);
+    expect(fetchCount).toBe(3);
+
+    nowSpy.mockReturnValue(baseNow + 90_000);
+    mode = "fail";
+    const unknown7 = await sign(generatedGood.privateKey, "unknown-7", "unknown7@example.com");
+    const failedRefetch = await fetchMe(unknown7);
+    expect(failedRefetch.status).toBe(401);
+    expect((await parseJsonResponse(failedRefetch, errorSchema)).error).toEqual({
+      code: "UNAUTHORIZED",
+      message: "Unable to fetch Cloudflare Access JWKS",
+    });
+    expect(fetchCount).toBe(4);
+    expect((await fetchMe(goodJwt)).status).toBe(200);
+    expect((await fetchMe(rotatedJwt)).status).toBe(200);
+    expect(fetchCount).toBe(4);
+
+    const unknown8 = await sign(generatedGood.privateKey, "unknown-8", "unknown8@example.com");
+    const failedAgain = await fetchMe(unknown8);
+    expect(failedAgain.status).toBe(401);
+    expect((await parseJsonResponse(failedAgain, errorSchema)).error.message).toBe(
+      "Unable to fetch Cloudflare Access JWKS"
+    );
+    expect(fetchCount).toBe(5);
+    expect((await fetchMe(goodJwt)).status).toBe(200);
+    expect(fetchCount).toBe(5);
+  });
+
   it("strictly validates Cloudflare Access JWT iss claim against team domain origin", async () => {
     const generated = await crypto.subtle.generateKey(
       {
