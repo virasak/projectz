@@ -3259,6 +3259,17 @@ function isWorkItemEventType(eventType: string): eventType is WorkItemMachineEve
   return Object.prototype.hasOwnProperty.call(EVENT_LABELS, eventType);
 }
 
+/** Returns the human-readable label for a work item machine event type. */
+export function getWorkItemEventLabel(eventType: string): string {
+  if (eventType === "") {
+    return "Always (eventless)";
+  }
+  if (isWorkItemEventType(eventType)) {
+    return EVENT_LABELS[eventType];
+  }
+  return eventType;
+}
+
 function buildSampleWorkItemEvent(
   eventType: WorkItemMachineEvent["type"],
   snapshot: WorkItemSnapshot,
