@@ -64,6 +64,7 @@ export type WorkerRunnerMachineEvent =
   | { type: "PROJECT_RESOLVED"; project: ResolvedProject }
   | { type: "PROJECT_RESOLVE_FAILED" }
   | { type: "DRY_RUN_PM_TICKETS"; tickets: readonly WorkerBacklogTicket[] }
+  | { type: "DRY_RUN_PM_FAILED" }
   | {
       type: "SERVER_REGISTERED";
       readyTickets: readonly WorkerReadyTicket[];
@@ -479,6 +480,7 @@ export const workerRunnerMachine = createMachine({
       PROJECT_RESOLVED: types<EventPayload<"PROJECT_RESOLVED">>(),
       PROJECT_RESOLVE_FAILED: types<void>(),
       DRY_RUN_PM_TICKETS: types<EventPayload<"DRY_RUN_PM_TICKETS">>(),
+      DRY_RUN_PM_FAILED: types<void>(),
       SERVER_REGISTERED: types<EventPayload<"SERVER_REGISTERED">>(),
       READY_SNAPSHOT: types<EventPayload<"READY_SNAPSHOT">>(),
       TICKET_READY: types<EventPayload<"TICKET_READY">>(),
@@ -648,6 +650,18 @@ export const workerRunnerMachine = createMachine({
               onceDispatched,
               stopRequested: true,
               stopReason: "dry_run_completed",
+            },
+          };
+        },
+        DRY_RUN_PM_FAILED: ({ context }, enq) => {
+          const reason = context.stopReason ?? "dry_run_failed";
+          enq.emit({ type: "FINALIZE_STOP", reason });
+          return {
+            target: "#workerRunner.draining.finalizing",
+            context: {
+              stopRequested: true,
+              stopReason: reason,
+              queue: [],
             },
           };
         },

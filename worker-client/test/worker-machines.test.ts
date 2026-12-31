@@ -977,6 +977,77 @@ describe("workerRunnerMachine", () => {
     expect(emitted[1]).toEqual({ type: "FINALIZE_STOP", reason: "dry_run_completed" });
   });
 
+  it("handles DRY_RUN_PM_FAILED with default and preserved stopReason", () => {
+    const [s0] = initialTransition(
+      workerRunnerMachine,
+      makeRunnerInput({
+        role: "pm",
+        dryRun: true,
+        supportsListBacklogTasks: true,
+      })
+    );
+    const [resolving] = transition(workerRunnerMachine, s0, { type: "START" });
+    const [dryPm] = transition(workerRunnerMachine, resolving, {
+      type: "PROJECT_RESOLVED",
+      project: PROJECT,
+    });
+    expect(dryPm.value).toBe("dry_run_pm");
+
+    const queued = {
+      ...dryPm,
+      context: {
+        ...dryPm.context,
+        queue: [
+          {
+            role: "pm" as const,
+            key: "stale",
+            priority: 1,
+            ticket: makeBacklogTicket({ workItemId: "stale" }),
+          },
+        ],
+        failedCount: 0,
+      },
+    };
+    const [failedDefault, defaultEffects] = transition(workerRunnerMachine, queued, {
+      type: "DRY_RUN_PM_FAILED",
+    });
+    expect(failedDefault.value).toEqual({ draining: "finalizing" });
+    expect(failedDefault.context.stopRequested).toBe(true);
+    expect(failedDefault.context.stopReason).toBe("dry_run_failed");
+    expect(failedDefault.context.queue).toEqual([]);
+    expect(failedDefault.context.failedCount).toBe(0);
+    expect(emittedEvents<WorkerRunnerEmittedEvent>(defaultEffects)).toEqual([
+      { type: "FINALIZE_STOP", reason: "dry_run_failed" },
+    ]);
+
+    const [stopped, finishEffects] = transition(workerRunnerMachine, failedDefault, {
+      type: "FINALIZE_DONE",
+    });
+    expect(stopped.value).toBe("stopped");
+    expect(emittedEvents<WorkerRunnerEmittedEvent>(finishEffects)).toEqual([
+      { type: "FINISH_RUN" },
+    ]);
+
+    const preserved = {
+      ...dryPm,
+      context: {
+        ...dryPm.context,
+        stopReason: "operator_abort",
+      },
+    };
+    const [failedPreserved, preservedEffects] = transition(workerRunnerMachine, preserved, {
+      type: "DRY_RUN_PM_FAILED",
+    });
+    expect(failedPreserved.value).toEqual({ draining: "finalizing" });
+    expect(failedPreserved.context.stopRequested).toBe(true);
+    expect(failedPreserved.context.stopReason).toBe("operator_abort");
+    expect(failedPreserved.context.queue).toEqual([]);
+    expect(failedPreserved.context.failedCount).toBe(0);
+    expect(emittedEvents<WorkerRunnerEmittedEvent>(preservedEffects)).toEqual([
+      { type: "FINALIZE_STOP", reason: "operator_abort" },
+    ]);
+  });
+
   it("filters, deduplicates, sorts by priority, and prunes expired cooldowns", () => {
     const { snapshot: b0 } = startActiveRunner({ role: "builder", lane: "app" });
     const [b1] = transition(workerRunnerMachine, b0, {

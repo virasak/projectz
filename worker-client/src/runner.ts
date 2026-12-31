@@ -524,11 +524,11 @@ export class WorkerClientRunner {
       const tickets = await this.api.listBacklogTasks(project.id, this.config.lane, 50);
       this.dispatchRunnerEvent({ type: "DRY_RUN_PM_TICKETS", tickets });
     } catch (error) {
-      this.rejectRun?.(error);
+      const reject = this.rejectRun;
       this.rejectRun = null;
       this.resolveRun = null;
-      this.resolveStop?.();
-      this.resolveStop = null;
+      reject?.(error);
+      this.dispatchRunnerEvent({ type: "DRY_RUN_PM_FAILED" });
     }
   }
 
