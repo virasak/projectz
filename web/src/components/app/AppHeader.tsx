@@ -9,6 +9,7 @@ import { Select, type SelectOption } from "../ui/Select";
 
 export interface AppHeaderProps {
   inert?: boolean;
+  isDesktop?: boolean;
   sidebarVisible: boolean;
   sidebarId: string;
   onToggleRef: (el: HTMLButtonElement) => void;
@@ -28,6 +29,13 @@ export interface AppHeaderProps {
 }
 
 export function AppHeader(props: AppHeaderProps) {
+  const sidebarToggleLabel = () => {
+    if (props.isDesktop) {
+      return props.sidebarVisible ? "Collapse navigation sidebar" : "Expand navigation sidebar";
+    }
+    return props.sidebarVisible ? "Hide navigation sidebar" : "Show navigation sidebar";
+  };
+
   return (
     <header
       inert={props.inert}
@@ -45,10 +53,8 @@ export function AppHeader(props: AppHeaderProps) {
             class="h-8 w-8 shrink-0 border border-border-subtle/80 bg-surface px-0 text-text-secondary hover:bg-surface-muted hover:text-text-primary"
             aria-expanded={props.sidebarVisible ? "true" : "false"}
             aria-controls={props.sidebarId}
-            aria-label={
-              props.sidebarVisible ? "Hide navigation sidebar" : "Show navigation sidebar"
-            }
-            title={props.sidebarVisible ? "Hide navigation sidebar" : "Show navigation sidebar"}
+            aria-label={sidebarToggleLabel()}
+            title={sidebarToggleLabel()}
             onClick={props.onToggleSidebar}
           >
             <Show

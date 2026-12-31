@@ -740,6 +740,7 @@ export function App() {
 
       <AppHeader
         inert={isMobileDrawerOpen() || undefined}
+        isDesktop={isDesktop()}
         sidebarVisible={sidebarVisible()}
         sidebarId={sidebarId}
         onToggleRef={(el) => {
@@ -798,6 +799,7 @@ export function App() {
               isStatechartRoute={route().kind === "statechart"}
               onNavigateStatechart={() => navigateToStatechart()}
               onManualClick={() => closeMobileDrawer({ restoreFocus: true })}
+              collapsed={isDesktop() && !desktopSidebarOpen()}
               devMode={devMode()}
               seeding={seeding()}
               onSeedDemo={() => send({ type: "SEED_DEMO" })}
