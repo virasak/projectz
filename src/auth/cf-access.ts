@@ -4,6 +4,7 @@ import { DomainError } from "../lib/errors";
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder();
 const JWKS_CACHE_TTL_MS = 5 * 60 * 1000;
+const JWKS_MIN_REFETCH_INTERVAL_MS = 30 * 1000;
 
 const JwtHeaderSchema = z.object({
   alg: z.literal("RS256"),
@@ -36,6 +37,7 @@ const JwksResponseSchema = z.object({
 
 interface CachedJwks {
   expiresAt: number;
+  lastFetchedAt: number;
   keys: Map<string, CryptoKey>;
 }
 
@@ -155,11 +157,15 @@ async function getSigningKey(domain: string, kid: string): Promise<CryptoKey> {
     if (hit) {
       return hit;
     }
+    if (now - cached.lastFetchedAt < JWKS_MIN_REFETCH_INTERVAL_MS) {
+      throw new DomainError("UNAUTHORIZED", "Unknown Cloudflare Access signing key");
+    }
   }
 
   const freshKeys = await fetchJwksKeys(domain);
   jwksCache.set(domain, {
     expiresAt: now + JWKS_CACHE_TTL_MS,
+    lastFetchedAt: now,
     keys: freshKeys,
   });
 
