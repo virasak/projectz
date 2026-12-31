@@ -115,7 +115,9 @@
     ],
     "vars": {
       "APP_BASE_URL": "",
-      "ADMIN_EMAILS": "virasak@gmail.com"
+      "ADMIN_EMAILS": "virasak@gmail.com",
+      "CF_ACCESS_TEAM_DOMAIN": "calm-bush-8d16.cloudflareaccess.com",
+      "CF_ACCESS_AUD": "e0988b2f4228f0da6cc3b4ad2a0840a2d10c3532c674242ca080ab9cc2d91741"
     }
   }
 }
