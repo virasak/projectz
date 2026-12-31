@@ -114,7 +114,8 @@
       }
     ],
     "vars": {
-      "APP_BASE_URL": ""
+      "APP_BASE_URL": "",
+      "ADMIN_EMAILS": "virasak@gmail.com"
     }
   }
 }
