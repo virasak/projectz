@@ -119,6 +119,7 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
     snapshot.matches("resettingQuarantine") ||
     snapshot.matches("resumingExternal") ||
     snapshot.matches("declaringBlocker") ||
+    snapshot.matches("requestingSpecChanges") ||
     snapshot.matches("updatingStatus");
 
   onSettled(() => {
