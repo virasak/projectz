@@ -697,6 +697,8 @@ export const BOARD_EVENT_KINDS = [
   "worker_status_updated",
   "worker_event",
   "worker_dispatch_updated",
+  "worker_job_stop_requested",
+  "worker_job_stopped",
 ] as const satisfies readonly BoardEvent["kind"][];
 
 export const BoardEventKindSchema = z.enum(BOARD_EVENT_KINDS);
