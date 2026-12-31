@@ -2,14 +2,15 @@ import { randomUUID } from "node:crypto";
 import { type ExecutableEffect, initialTransition, transition } from "xstate";
 import { compareReleaseVersions } from "../../src/domain/release-version";
 import type { UsageReportInput, UsageReportResponse } from "../../src/domain/schemas";
-import type {
-  ReleaseReviewResponse,
-  RenewReviewResponse,
-  WorkerActiveJob,
-  WorkerBacklogTicket,
-  WorkerReadyTicket,
-  WorkerReviewTicket,
-  WorkerServerToClientMessage,
+import {
+  type ReleaseReviewResponse,
+  type RenewReviewResponse,
+  type WorkerActiveJob,
+  type WorkerBacklogTicket,
+  type WorkerReadyTicket,
+  type WorkerReviewTicket,
+  type WorkerServerToClientMessage,
+  WorkerServerToClientMessageSchema,
 } from "../../src/domain/worker-protocol";
 import { resolveEffectiveModelAndEffort } from "./agents/helpers";
 import { createDefaultAgentProcess } from "./agents/process";
@@ -143,6 +144,7 @@ interface JobRuntimeState {
   eventQueue: WorkerJobMachineEvent[];
   dispatching: boolean;
   leaseRenewTimer: ReturnType<typeof setTimeout> | null;
+  forceStopKillTimer: ReturnType<typeof setTimeout> | null;
   handle: SpawnedAgentHandle | null;
   preparedCwd: string | null;
   preparedReviewWorktree: PreparedReviewWorktree | null;
@@ -811,6 +813,51 @@ export class WorkerClientRunner {
         break;
       }
 
+      case "stop_job": {
+        try {
+          const parsed = WorkerServerToClientMessageSchema.safeParse(message);
+          if (!parsed.success || parsed.data.kind !== "stop_job") {
+            this.logger.warn("worker_stop_job_invalid", {
+              clientId: this.config.clientId,
+              error: parsed.success ? "Unexpected message kind" : parsed.error.message,
+            });
+            break;
+          }
+          const stopMsg = parsed.data;
+          let targetState: JobRuntimeState | null = null;
+          for (const state of this.jobStates.values()) {
+            if (state.snapshot.context.runId === stopMsg.runId) {
+              targetState = state;
+              break;
+            }
+          }
+          if (!targetState) {
+            this.logger.warn("worker_stop_job_ignored", {
+              clientId: stopMsg.clientId,
+              runId: stopMsg.runId,
+              workItemId: stopMsg.workItemId,
+              itemKey: stopMsg.itemKey,
+            });
+            break;
+          }
+          this.logger.info("worker_job_stop_requested", {
+            clientId: stopMsg.clientId,
+            runId: stopMsg.runId,
+            workItemId: stopMsg.workItemId,
+            itemKey: stopMsg.itemKey,
+            requestedBy: stopMsg.requestedBy,
+            reason: stopMsg.reason,
+          });
+          this.dispatchJobEvent(targetState, { type: "FORCE_STOP", reason: stopMsg.reason });
+        } catch (error) {
+          this.logger.warn("worker_stop_job_invalid", {
+            clientId: this.config.clientId,
+            error,
+          });
+        }
+        break;
+      }
+
       case "pong": {
         break;
       }
@@ -1320,6 +1367,7 @@ export class WorkerClientRunner {
       fencingToken: entry.role === "builder" ? (claimResult?.fencingToken ?? null) : null,
       reviewLeaseId,
       branch,
+      stopKillGraceMs: this.runnerSnapshot.context.stopKillGraceMs,
     });
 
     let resolveDone = (): void => {};
@@ -1335,6 +1383,7 @@ export class WorkerClientRunner {
       eventQueue: [],
       dispatching: false,
       leaseRenewTimer: null,
+      forceStopKillTimer: null,
       handle: null,
       preparedCwd: null,
       preparedReviewWorktree: null,
@@ -1415,7 +1464,7 @@ export class WorkerClientRunner {
   private handleJobEffects(state: JobRuntimeState, effects: readonly ExecutableEffect[]): void {
     const logNames = getRoleLogNames(state.entry.role);
     let needsCleanupReviewWorktree = false;
-    let releaseReviewReason: "agent_failed" | null = null;
+    let releaseReviewReason: "agent_failed" | "operator_force_stop" | null = null;
     let needsReleaseBacklog = false;
 
     for (const effect of effects) {
@@ -1471,6 +1520,16 @@ export class WorkerClientRunner {
         case "TERMINATE_AGENT":
           state.handle?.terminate(emitted.signal);
           break;
+        case "SCHEDULE_FORCE_STOP_KILL":
+          this.clearForceStopKillTimer(state);
+          state.forceStopKillTimer = setTimeout(() => {
+            state.forceStopKillTimer = null;
+            this.dispatchJobEvent(state, { type: "FORCE_STOP_KILL_TIMEOUT" });
+          }, emitted.delayMs);
+          break;
+        case "CLEAR_FORCE_STOP_KILL_TIMER":
+          this.clearForceStopKillTimer(state);
+          break;
         case "REPORT_USAGE":
           // Handled pre-exit in waitForAgentExit() so worker_usage_reported precedes worker_*_agent_exited.
           break;
@@ -1525,11 +1584,21 @@ export class WorkerClientRunner {
           break;
         case "JOB_FINISHED":
           this.clearLeaseRenewTimer(state);
+          this.clearForceStopKillTimer(state);
+          if (emitted.outcome === "stopped") {
+            this.logger.info("worker_job_stopped", {
+              clientId: this.config.clientId,
+              runId: state.snapshot.context.runId,
+              workItemId: state.entry.ticket.workItemId,
+              itemKey: state.entry.ticket.itemKey,
+              reason: state.snapshot.context.stopReason,
+            });
+          }
           this.jobStates.delete(state.entry.key);
           this.dispatchRunnerEvent({
             type: "JOB_FINISHED",
             key: state.entry.key,
-            succeeded: emitted.outcome === "succeeded",
+            outcome: emitted.outcome,
             nowMs: Date.now(),
           });
           state.resolveDone();
@@ -1570,6 +1639,13 @@ export class WorkerClientRunner {
     if (state.leaseRenewTimer !== null) {
       clearTimeout(state.leaseRenewTimer);
       state.leaseRenewTimer = null;
+    }
+  }
+
+  private clearForceStopKillTimer(state: JobRuntimeState): void {
+    if (state.forceStopKillTimer !== null) {
+      clearTimeout(state.forceStopKillTimer);
+      state.forceStopKillTimer = null;
     }
   }
 
@@ -1631,6 +1707,9 @@ export class WorkerClientRunner {
   private async runPrepareWorktree(state: JobRuntimeState): Promise<void> {
     if (state.entry.role === "pm") {
       state.preparedCwd = this.config.repoDir;
+      if (state.snapshot.context.forceStopped) {
+        return;
+      }
       this.dispatchJobEvent(state, { type: "WORKTREE_PREPARED" });
       return;
     }
@@ -1638,6 +1717,19 @@ export class WorkerClientRunner {
     if (state.entry.role === "reviewer") {
       try {
         const prepared = await this.prepareReviewWorktreeFn(this.config, state.entry.ticket);
+        if (state.snapshot.context.forceStopped) {
+          try {
+            await prepared.cleanup();
+          } catch (cleanupError) {
+            this.logger.warn("worker_review_worktree_cleanup_failed", {
+              clientId: this.config.clientId,
+              workItemId: state.entry.ticket.workItemId,
+              itemKey: state.entry.ticket.itemKey,
+              error: cleanupError,
+            });
+          }
+          return;
+        }
         state.preparedReviewWorktree = prepared;
         state.preparedCwd = prepared.cwd;
         this.dispatchJobEvent(state, { type: "WORKTREE_PREPARED", hasReviewWorktree: true });
@@ -1654,6 +1746,9 @@ export class WorkerClientRunner {
     try {
       const branch = state.snapshot.context.branch ?? buildDefaultBranchName(state.entry.ticket);
       const cwd = await this.prepareWorktree(this.config, branch);
+      if (state.snapshot.context.forceStopped) {
+        return;
+      }
       state.preparedCwd = cwd;
       this.dispatchJobEvent(state, { type: "WORKTREE_PREPARED", branch });
     } catch (error) {
@@ -1860,7 +1955,7 @@ export class WorkerClientRunner {
     actions: {
       needsReleaseBacklog: boolean;
       needsCleanupReviewWorktree: boolean;
-      releaseReviewReason: "agent_failed" | null;
+      releaseReviewReason: "agent_failed" | "operator_force_stop" | null;
     }
   ): Promise<void> {
     if (actions.needsReleaseBacklog) {
