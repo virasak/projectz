@@ -5051,6 +5051,185 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
     expect(findingsAfterFail.cnt).toBe(1);
   });
 
+  it("keeps CI failure findings atomic and idempotent when D1 in_review is stale", async () => {
+    const project = await seedProject({ key: "CIFAIL" });
+    const repo = await addProjectRepository(env.DB, project.id, {
+      owner: "acme",
+      repo: "ci-atomic-repo",
+      installationId: 940,
+    });
+    await upsertProjectVcsSettings(env, project.id, {
+      provider: "github",
+      enabled: true,
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+
+    const countFindings = async (workItemId: string) =>
+      z
+        .object({ cnt: z.number() })
+        .parse(
+          await env.DB.prepare("SELECT COUNT(*) AS cnt FROM review_findings WHERE work_item_id = ?")
+            .bind(workItemId)
+            .first()
+        ).cnt;
+
+    const openInReview = async (prNumber: number, headSha: string) => {
+      const item = await stub.registerWorkItem({
+        projectId: project.id,
+        projectKey: project.key,
+        type: "bug",
+        title: `CI atomicity ${prNumber}`,
+        specMarkdown: "Atomic CI findings",
+        acceptanceCriteria: ["No duplicate or orphaned findings"],
+        targetRepoId: repo.id,
+        createdBy: "dev-human",
+      });
+      const lease = await stub.claimTask({ workItemId: item.id, actorId: "builder-ci" });
+      await stub.submitForReview({
+        workItemId: item.id,
+        actorId: "builder-ci",
+        fencingToken: lease.fencingToken,
+        summary: "Ready",
+        filesChanged: ["src/workflows/reconcile.ts"],
+        pullRequest: {
+          repoId: repo.id,
+          prNumber,
+          prUrl: `https://github.com/acme/ci-atomic-repo/pull/${prNumber}`,
+          branchName: `fix/projz-94-${prNumber}`,
+          headSha,
+          ciStatus: "pending",
+        },
+      });
+      const link = PullRequestLinkRowSchema.parse(
+        await env.DB.prepare(
+          "SELECT * FROM pull_request_links WHERE repo_id = ? AND pr_number = ?"
+        )
+          .bind(repo.id, prNumber)
+          .first()
+      );
+      return { item, link };
+    };
+
+    const failingCheck = (
+      kind: "check_run_event" | "check_suite_event",
+      deliveryId: string,
+      headSha: string,
+      prNumber: number
+    ) =>
+      reconcileVcsEvent(env, {
+        kind,
+        projectId: project.id,
+        provider: "github",
+        deliveryId,
+        installationId: 940,
+        owner: "acme",
+        repo: "ci-atomic-repo",
+        action: "completed",
+        status: "completed",
+        conclusion: "failure",
+        headSha,
+        prNumbers: [prNumber],
+        ...(kind === "check_run_event"
+          ? { checkName: "vitest", detailsUrl: "https://ci.example.com/run" }
+          : { appName: "GitHub Actions" }),
+      });
+
+    const { item: runItem, link: runLink } = await openInReview(94, "sha-ci-94");
+    const expectedRunId = `ci-${await sha256Hex(`github:d-ci-run-fail:${runLink.id}`)}`;
+    const failedRun = await failingCheck("check_run_event", "d-ci-run-fail", "sha-ci-94", 94);
+    expect(failedRun).toMatchObject({
+      handled: true,
+      workItemId: runItem.id,
+      status: "changes_requested",
+    });
+    expect((await getWorkItemById(env.DB, runItem.id)).fixRoundsUsed).toBe(1);
+    const runFinding = ReviewFindingRowSchema.parse(
+      await env.DB.prepare("SELECT * FROM review_findings WHERE work_item_id = ?")
+        .bind(runItem.id)
+        .first()
+    );
+    expect(runFinding.id).toBe(expectedRunId);
+    expect(runFinding.actor_id).toBe("github-ci");
+    expect(runFinding.verdict).toBe("changes_requested");
+    expect(runFinding.severity).toBe("error");
+    expect(runFinding.is_resolved).toBe(0);
+    expect(runFinding.body).toContain("vitest");
+    expect(runFinding.body).toContain("<untrusted_github_data>");
+
+    const replayRun = await failingCheck("check_run_event", "d-ci-run-fail", "sha-ci-94", 94);
+    expect(replayRun).toMatchObject({ handled: true, status: "changes_requested" });
+    expect(await countFindings(runItem.id)).toBe(1);
+    expect((await getWorkItemById(env.DB, runItem.id)).fixRoundsUsed).toBe(1);
+
+    await env.DB.prepare("UPDATE work_items SET status = 'in_review' WHERE id = ?")
+      .bind(runItem.id)
+      .run();
+    await expectRpcReject(
+      failingCheck("check_run_event", "d-ci-run-fail", "sha-ci-94", 94),
+      /CONFLICT/
+    );
+    expect(await countFindings(runItem.id)).toBe(1);
+    expect((await getWorkItemById(env.DB, runItem.id)).fixRoundsUsed).toBe(1);
+
+    const { item: suiteItem, link: suiteLink } = await openInReview(95, "sha-ci-95");
+    const expectedSuiteId = `ci-${await sha256Hex(`github:d-ci-suite-fail:${suiteLink.id}`)}`;
+    const failedSuite = await failingCheck("check_suite_event", "d-ci-suite-fail", "sha-ci-95", 95);
+    expect(failedSuite).toMatchObject({ status: "changes_requested" });
+    const suiteFinding = ReviewFindingRowSchema.parse(
+      await env.DB.prepare("SELECT * FROM review_findings WHERE id = ?")
+        .bind(expectedSuiteId)
+        .first()
+    );
+    expect(suiteFinding.work_item_id).toBe(suiteItem.id);
+    expect(suiteFinding.actor_id).toBe("github-ci");
+    await failingCheck("check_suite_event", "d-ci-suite-fail", "sha-ci-95", 95);
+    expect(await countFindings(suiteItem.id)).toBe(1);
+    expect((await getWorkItemById(env.DB, suiteItem.id)).fixRoundsUsed).toBe(1);
+    await env.DB.prepare("UPDATE work_items SET status = 'in_review' WHERE id = ?")
+      .bind(suiteItem.id)
+      .run();
+    await expectRpcReject(
+      failingCheck("check_suite_event", "d-ci-suite-fail", "sha-ci-95", 95),
+      /CONFLICT/
+    );
+    expect(await countFindings(suiteItem.id)).toBe(1);
+    expect((await getWorkItemById(env.DB, suiteItem.id)).fixRoundsUsed).toBe(1);
+
+    const { item: driftedChanges } = await openInReview(96, "sha-ci-96");
+    await stub.updateWorkItem({
+      workItemId: driftedChanges.id,
+      actorId: "dev-human",
+      actorRole: "human",
+      status: "changes_requested",
+    });
+    const changesRounds = (await getWorkItemById(env.DB, driftedChanges.id)).fixRoundsUsed;
+    await env.DB.prepare("UPDATE work_items SET status = 'in_review' WHERE id = ?")
+      .bind(driftedChanges.id)
+      .run();
+    await expectRpcReject(
+      failingCheck("check_run_event", "d-ci-drift-changes", "sha-ci-96", 96),
+      /CONFLICT/
+    );
+    expect(await countFindings(driftedChanges.id)).toBe(0);
+    expect((await getWorkItemById(env.DB, driftedChanges.id)).fixRoundsUsed).toBe(changesRounds);
+
+    const { item: driftedDone } = await openInReview(97, "sha-ci-97");
+    await stub.markMergedAndUnlock({
+      workItemId: driftedDone.id,
+      prNumber: 97,
+      mergedAt: "2026-12-31T15:02:00.000Z",
+    });
+    await env.DB.prepare("UPDATE work_items SET status = 'in_review' WHERE id = ?")
+      .bind(driftedDone.id)
+      .run();
+    await expectRpcReject(
+      failingCheck("check_suite_event", "d-ci-drift-done", "sha-ci-97", 97),
+      /CONFLICT/
+    );
+    expect(await countFindings(driftedDone.id)).toBe(0);
+    expect((await getWorkItemById(env.DB, driftedDone.id)).fixRoundsUsed).toBe(0);
+  });
+
   it("acks invalid VCS queue messages without retrying and logs vcs_queue_invalid_message", async () => {
     const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const batch = createMessageBatch("github-events-q", [

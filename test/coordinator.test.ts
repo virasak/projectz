@@ -1,6 +1,7 @@
 import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { ApprovalGateRowSchema, ReviewFindingRowSchema } from "../src/domain/schemas";
 import { generateUlid } from "../src/domain/ulid";
 import { WorkerServerToClientMessageSchema } from "../src/domain/worker-protocol";
 import { D1_OUTBOX_DEAD_LETTER_RETENTION_MS, D1_OUTBOX_MAX_ATTEMPTS } from "../src/do/types";
@@ -9,6 +10,7 @@ import {
   getApprovalInbox,
   getProjectBoard,
   getProjectTelemetry,
+  getWorkItemById,
   getWorkItemDetail,
   listBacklogTasks,
   listReadyTasks,
@@ -4504,5 +4506,227 @@ describe("ProjectCoordinatorDO", () => {
       buildWorker.ws.close(1000, "done");
       pmWorker.ws.close(1000, "done");
     }
+  });
+
+  it("guards transitionFromWebhook with expectedStatus and inserts review findings atomically", async () => {
+    const project = await seedProject({ key: "WHFIND" });
+    const human = await seedActor({
+      id: "whfind-human",
+      displayName: "Webhook Human",
+      role: "human",
+      scopes: ["tasks:read", "tasks:write", "approvals:decide"],
+    });
+    const builder = await seedActor({
+      id: "whfind-builder",
+      displayName: "Webhook Builder",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "tasks:write"],
+    });
+    const reviewer = await seedActor({
+      id: "whfind-reviewer",
+      displayName: "Webhook Reviewer",
+      role: "reviewer_agent",
+      scopes: ["tasks:read", "reviews:write"],
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+
+    const countFindings = async (workItemId: string) => {
+      const row = z
+        .object({ cnt: z.number() })
+        .parse(
+          await env.DB.prepare(
+            "SELECT COUNT(*) AS cnt FROM review_findings WHERE work_item_id = ?"
+          )
+            .bind(workItemId)
+            .first()
+        );
+      return row.cnt;
+    };
+
+    const moveToInReview = async (title: string, budget?: { maxFixRounds: number }) => {
+      const item = await stub.registerWorkItem({
+        projectId: project.id,
+        projectKey: project.key,
+        type: "bug",
+        title,
+        specMarkdown: "CI finding atomicity",
+        acceptanceCriteria: ["No orphaned findings"],
+        createdBy: human.actor.id,
+        ...(budget ? { budget } : {}),
+      });
+      const lease = await stub.claimTask({ workItemId: item.id, actorId: builder.actor.id });
+      const submitted = await stub.submitForReview({
+        workItemId: item.id,
+        actorId: builder.actor.id,
+        fencingToken: lease.fencingToken,
+        summary: "Ready for CI",
+        filesChanged: ["src/workflows/reconcile.ts"],
+      });
+      expect(submitted.status).toBe("in_review");
+      return item;
+    };
+
+    const finding = {
+      id: "ci-deterministic-finding",
+      actorId: "github-ci",
+      verdict: "changes_requested" as const,
+      severity: "error" as const,
+      body: "CI check failed",
+      createdAt: "2026-12-31T15:00:00.000Z",
+    };
+
+    const successItem = await moveToInReview("Successful CI finding");
+    const transitioned = await stub.transitionFromWebhook({
+      workItemId: successItem.id,
+      expectedStatus: "in_review",
+      toStatus: "changes_requested",
+      reason: "CI check failed",
+      incrementFixRound: true,
+      reviewFinding: finding,
+    });
+    expect(transitioned.status).toBe("changes_requested");
+    const afterSuccess = await getWorkItemById(env.DB, successItem.id);
+    expect(afterSuccess.status).toBe("changes_requested");
+    expect(afterSuccess.fixRoundsUsed).toBe(1);
+    const inserted = ReviewFindingRowSchema.parse(
+      await env.DB.prepare("SELECT * FROM review_findings WHERE work_item_id = ?")
+        .bind(successItem.id)
+        .first()
+    );
+    expect(inserted.id).toBe(finding.id);
+    expect(inserted.actor_id).toBe("github-ci");
+    expect(inserted.verdict).toBe("changes_requested");
+    expect(inserted.severity).toBe("error");
+    expect(inserted.body).toBe("CI check failed");
+    expect(inserted.is_resolved).toBe(0);
+    expect(inserted.created_at).toBe(finding.createdAt);
+
+    await stub.transitionFromWebhook({
+      workItemId: successItem.id,
+      expectedStatus: "changes_requested",
+      toStatus: "changes_requested",
+      reason: "Replay the same CI finding",
+      reviewFinding: finding,
+    });
+    expect(await countFindings(successItem.id)).toBe(1);
+    expect((await getWorkItemById(env.DB, successItem.id)).fixRoundsUsed).toBe(1);
+
+    const selfItem = await moveToInReview("Already changes requested");
+    await stub.transitionFromWebhook({
+      workItemId: selfItem.id,
+      toStatus: "changes_requested",
+      reason: "Review requested changes",
+      incrementFixRound: true,
+    });
+    expect((await getWorkItemById(env.DB, selfItem.id)).fixRoundsUsed).toBe(1);
+    await expectRpcReject(
+      stub.transitionFromWebhook({
+        workItemId: selfItem.id,
+        expectedStatus: "in_review",
+        toStatus: "changes_requested",
+        reason: "Stale CI failure",
+        incrementFixRound: true,
+        reviewFinding: { ...finding, id: "ci-should-not-insert-self" },
+      }),
+      /CONFLICT/
+    );
+    expect((await getWorkItemById(env.DB, selfItem.id)).fixRoundsUsed).toBe(1);
+    expect(await countFindings(selfItem.id)).toBe(0);
+
+    const approvalItem = await moveToInReview("Awaiting approval");
+    const reviewLease = await stub.claimReview({
+      workItemId: approvalItem.id,
+      actorId: reviewer.actor.id,
+      actorRole: "reviewer_agent",
+      focus: "code",
+      reviewedSha: "sha-approval",
+    });
+    await stub.requestHumanApproval({
+      workItemId: approvalItem.id,
+      actorId: reviewer.actor.id,
+      actorRole: "reviewer_agent",
+      gateType: "production_action",
+      reason: "Needs a human",
+      reviewLeaseId: reviewLease.leaseId,
+    });
+    const pendingBefore = ApprovalGateRowSchema.parse(
+      await env.DB.prepare(
+        "SELECT * FROM approval_gates WHERE work_item_id = ? AND status = 'pending'"
+      )
+        .bind(approvalItem.id)
+        .first()
+    );
+    await expectRpcReject(
+      stub.transitionFromWebhook({
+        workItemId: approvalItem.id,
+        expectedStatus: "in_review",
+        toStatus: "changes_requested",
+        reason: "Stale CI should not supersede the gate",
+        incrementFixRound: true,
+        reviewFinding: { ...finding, id: "ci-should-not-supersede" },
+      }),
+      /CONFLICT/
+    );
+    expect((await getWorkItemById(env.DB, approvalItem.id)).status).toBe(
+      "awaiting_human_approval"
+    );
+    expect((await getWorkItemById(env.DB, approvalItem.id)).fixRoundsUsed).toBe(0);
+    const pendingAfter = ApprovalGateRowSchema.parse(
+      await env.DB.prepare("SELECT * FROM approval_gates WHERE id = ?")
+        .bind(pendingBefore.id)
+        .first()
+    );
+    expect(pendingAfter.status).toBe("pending");
+    expect(pendingAfter.decided_by).toBeNull();
+    expect(await countFindings(approvalItem.id)).toBe(0);
+
+    const doneItem = await moveToInReview("Already done");
+    await stub.markMergedAndUnlock({
+      workItemId: doneItem.id,
+      prNumber: 94,
+      mergedAt: "2026-12-31T15:01:00.000Z",
+    });
+    expect((await getWorkItemById(env.DB, doneItem.id)).status).toBe("done");
+    await expectRpcReject(
+      stub.transitionFromWebhook({
+        workItemId: doneItem.id,
+        expectedStatus: "in_review",
+        toStatus: "changes_requested",
+        reason: "Stale CI after merge",
+        incrementFixRound: true,
+        reviewFinding: { ...finding, id: "ci-should-not-insert-done" },
+      }),
+      /CONFLICT/
+    );
+    expect((await getWorkItemById(env.DB, doneItem.id)).status).toBe("done");
+    expect((await getWorkItemById(env.DB, doneItem.id)).fixRoundsUsed).toBe(0);
+    expect(await countFindings(doneItem.id)).toBe(0);
+
+    const invalidItem = await moveToInReview("Invalid webhook target");
+    await expectRpcReject(
+      stub.transitionFromWebhook({
+        workItemId: invalidItem.id,
+        expectedStatus: "in_review",
+        toStatus: "blocked",
+        reason: "Not a legal CI transition",
+        reviewFinding: { ...finding, id: "ci-should-not-insert-invalid" },
+      }),
+      /INVALID_TRANSITION/
+    );
+    expect((await getWorkItemById(env.DB, invalidItem.id)).status).toBe("in_review");
+    expect(await countFindings(invalidItem.id)).toBe(0);
+
+    const quarantineItem = await moveToInReview("Exhausted fix rounds", { maxFixRounds: 1 });
+    const quarantined = await stub.transitionFromWebhook({
+      workItemId: quarantineItem.id,
+      expectedStatus: "in_review",
+      toStatus: "changes_requested",
+      reason: "CI failed on the last fix round",
+      incrementFixRound: true,
+      reviewFinding: { ...finding, id: "ci-quarantine-finding" },
+    });
+    expect(quarantined.status).toBe("quarantined");
+    expect((await getWorkItemById(env.DB, quarantineItem.id)).fixRoundsUsed).toBe(1);
+    expect(await countFindings(quarantineItem.id)).toBe(1);
   });
 });
