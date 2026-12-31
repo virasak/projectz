@@ -136,7 +136,9 @@ export function TicketDetailView(props: TicketDetailViewProps) {
     snapshot.matches("submittingGateDecision") ||
     snapshot.matches("resettingQuarantine") ||
     snapshot.matches("resumingExternal") ||
-    snapshot.matches("declaringBlocker");
+    snapshot.matches("declaringBlocker") ||
+    snapshot.matches("approvingSpec") ||
+    snapshot.matches("requestingSpecChanges");
 
   let pendingContentSave = false;
   let loadedWorkItemId: string | null = null;
@@ -694,11 +696,9 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                         showApprove={d().showApproveSpec}
                         showRequestChanges={d().showRequestSpecChanges}
                         actionBusy={actionBusy()}
-                        onApprove={() =>
-                          send({ type: "SAVE_METADATA", patch: { status: "ready" } })
-                        }
+                        onApprove={() => send({ type: "APPROVE_SPEC" })}
                         onRequestChanges={(reason) =>
-                          send({ type: "SAVE_METADATA", patch: { specChangeReason: reason } })
+                          send({ type: "REQUEST_SPEC_CHANGES", reason })
                         }
                       />
 

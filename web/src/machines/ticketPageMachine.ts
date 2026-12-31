@@ -50,6 +50,8 @@ export type TicketPageEvent =
   | { type: "SET_MAX_COST"; value: string }
   | { type: "SAVE_CONTENT"; title: string; specMarkdown: string; acceptanceCriteria: string[] }
   | { type: "SAVE_METADATA"; patch: UpdateWorkItemPayload }
+  | { type: "APPROVE_SPEC" }
+  | { type: "REQUEST_SPEC_CHANGES"; reason: string }
   | { type: "DECIDE_GATE"; gateId: string; decision: "approved" | "rejected" }
   | { type: "RESET_QUARANTINE" }
   | { type: "RESUME_EXTERNAL" }
@@ -138,10 +140,23 @@ function hasDefinedMetadataField(patch: {
   );
 }
 
-async function applyWorkItemPatchViaCommands(
-  workItemId: string,
-  patch: UpdateWorkItemPayload
-): Promise<WorkItemRecord> {
+export const MIXED_WORK_ITEM_PATCH_MESSAGE =
+  "A work item patch must dispatch a single command. Send metadata, spec-change feedback, and status as separate actions.";
+
+export function workItemCommandFromPatch(patch: UpdateWorkItemPayload): {
+  type: "update_work_item_metadata" | "request_spec_changes" | "change_status";
+  title?: string;
+  specMarkdown?: string;
+  acceptanceCriteria?: string[];
+  priority?: number;
+  lane?: string | null;
+  labels?: string[];
+  isBrief?: boolean;
+  expectedStatus?: UpdateWorkItemPayload["expectedStatus"];
+  reason?: string;
+  toStatus?: UpdateWorkItemPayload["status"];
+  leaseTtlSeconds?: number;
+} {
   const {
     status,
     specChangeReason,
@@ -156,54 +171,81 @@ async function applyWorkItemPatchViaCommands(
     isBrief,
   } = patch;
   const metadataPatch = {
-    title,
-    specMarkdown,
-    acceptanceCriteria,
-    priority,
-    lane,
-    labels,
-    isBrief,
+    ...(title !== undefined ? { title } : {}),
+    ...(specMarkdown !== undefined ? { specMarkdown } : {}),
+    ...(acceptanceCriteria !== undefined ? { acceptanceCriteria } : {}),
+    ...(priority !== undefined ? { priority } : {}),
+    ...(lane !== undefined ? { lane } : {}),
+    ...(labels !== undefined ? { labels } : {}),
+    ...(isBrief !== undefined ? { isBrief } : {}),
   };
-  let updated: WorkItemRecord | undefined;
-  let currentExpectedStatus = expectedStatus;
-
-  if (hasDefinedMetadataField(metadataPatch)) {
-    const res = await sendWorkItemCommand(workItemId, {
-      type: "update_work_item_metadata",
-      ...metadataPatch,
-      expectedStatus: currentExpectedStatus,
-    });
-    updated = res.workItem;
-    currentExpectedStatus = res.workItem.status;
+  const hasMetadata = hasDefinedMetadataField(metadataPatch);
+  const hasSpecChange = specChangeReason !== undefined;
+  const hasStatus = status !== undefined;
+  if (Number(hasMetadata) + Number(hasSpecChange) + Number(hasStatus) > 1) {
+    throw new Error(MIXED_WORK_ITEM_PATCH_MESSAGE);
   }
-
   if (specChangeReason !== undefined) {
-    const res = await sendWorkItemCommand(workItemId, {
+    return {
       type: "request_spec_changes",
       reason: specChangeReason,
-      expectedStatus: currentExpectedStatus,
-    });
-    updated = res.workItem;
-    currentExpectedStatus = res.workItem.status;
+      ...(expectedStatus !== undefined ? { expectedStatus } : {}),
+    };
   }
-
   if (status !== undefined) {
-    const res = await sendWorkItemCommand(workItemId, {
+    return {
       type: "change_status",
       toStatus: status,
-      expectedStatus: currentExpectedStatus,
-      leaseTtlSeconds,
+      ...(expectedStatus !== undefined ? { expectedStatus } : {}),
+      ...(leaseTtlSeconds !== undefined ? { leaseTtlSeconds } : {}),
+    };
+  }
+  return {
+    type: "update_work_item_metadata",
+    ...metadataPatch,
+    ...(expectedStatus !== undefined ? { expectedStatus } : {}),
+  };
+}
+
+async function applyWorkItemPatchViaCommands(
+  workItemId: string,
+  patch: UpdateWorkItemPayload
+): Promise<WorkItemRecord> {
+  const command = workItemCommandFromPatch(patch);
+  if (command.type === "request_spec_changes") {
+    const res = await sendWorkItemCommand(workItemId, {
+      type: "request_spec_changes",
+      reason: command.reason ?? "",
+      ...(command.expectedStatus !== undefined ? { expectedStatus: command.expectedStatus } : {}),
     });
-    updated = res.workItem;
+    return res.workItem;
   }
-
-  if (updated !== undefined) {
-    return updated;
+  if (command.type === "change_status") {
+    if (command.toStatus === undefined) {
+      throw new Error("change_status requires toStatus");
+    }
+    const res = await sendWorkItemCommand(workItemId, {
+      type: "change_status",
+      toStatus: command.toStatus,
+      ...(command.expectedStatus !== undefined ? { expectedStatus: command.expectedStatus } : {}),
+      ...(command.leaseTtlSeconds !== undefined
+        ? { leaseTtlSeconds: command.leaseTtlSeconds }
+        : {}),
+    });
+    return res.workItem;
   }
-
   const res = await sendWorkItemCommand(workItemId, {
     type: "update_work_item_metadata",
-    expectedStatus: currentExpectedStatus,
+    ...(command.title !== undefined ? { title: command.title } : {}),
+    ...(command.specMarkdown !== undefined ? { specMarkdown: command.specMarkdown } : {}),
+    ...(command.acceptanceCriteria !== undefined
+      ? { acceptanceCriteria: command.acceptanceCriteria }
+      : {}),
+    ...(command.priority !== undefined ? { priority: command.priority } : {}),
+    ...(command.lane !== undefined ? { lane: command.lane } : {}),
+    ...(command.labels !== undefined ? { labels: command.labels } : {}),
+    ...(command.isBrief !== undefined ? { isBrief: command.isBrief } : {}),
+    ...(command.expectedStatus !== undefined ? { expectedStatus: command.expectedStatus } : {}),
   });
   return res.workItem;
 }
@@ -221,6 +263,8 @@ const ticketPageSetup = setup({
       SET_MAX_COST: types<EventSchema<"SET_MAX_COST">>(),
       SAVE_CONTENT: types<EventSchema<"SAVE_CONTENT">>(),
       SAVE_METADATA: types<EventSchema<"SAVE_METADATA">>(),
+      APPROVE_SPEC: types<void>(),
+      REQUEST_SPEC_CHANGES: types<EventSchema<"REQUEST_SPEC_CHANGES">>(),
       DECIDE_GATE: types<EventSchema<"DECIDE_GATE">>(),
       RESET_QUARANTINE: types<void>(),
       RESUME_EXTERNAL: types<void>(),
@@ -327,6 +371,29 @@ const ticketPageSetup = setup({
           reason: input.reason,
         });
         return { status: res.status };
+      },
+    }),
+    approveSpec: createAsyncLogic({
+      schemas: {
+        input: types<{ workItemId: string }>(),
+        output: types<{ itemKey: string }>(),
+      },
+      run: async ({ input }): Promise<{ itemKey: string }> => {
+        const res = await sendWorkItemCommand(input.workItemId, { type: "approve_spec" });
+        return { itemKey: res.workItem.itemKey };
+      },
+    }),
+    requestSpecChanges: createAsyncLogic({
+      schemas: {
+        input: types<{ workItemId: string; reason: string }>(),
+        output: types<{ itemKey: string }>(),
+      },
+      run: async ({ input }): Promise<{ itemKey: string }> => {
+        const res = await sendWorkItemCommand(input.workItemId, {
+          type: "request_spec_changes",
+          reason: input.reason,
+        });
+        return { itemKey: res.workItem.itemKey };
       },
     }),
   },
@@ -471,6 +538,18 @@ export const ticketPageMachine = ticketPageSetup.createMachine({
             return;
           }
           return { target: "savingMetadata", context: { error: null } };
+        },
+        APPROVE_SPEC: ({ context }) => {
+          if (context.detail === null) {
+            return;
+          }
+          return { target: "approvingSpec", context: { error: null } };
+        },
+        REQUEST_SPEC_CHANGES: ({ context }) => {
+          if (context.detail === null) {
+            return;
+          }
+          return { target: "requestingSpecChanges", context: { error: null } };
         },
         DECIDE_GATE: {
           target: "submittingGateDecision",
@@ -706,6 +785,64 @@ export const ticketPageMachine = ticketPageSetup.createMachine({
           enq.emit({
             type: "NOTIFY_ERROR",
             title: "Resume failed",
+            description,
+          });
+          return {
+            target: "ready",
+            context: { error: description },
+          };
+        },
+      },
+    },
+    approvingSpec: {
+      invoke: {
+        src: "approveSpec",
+        input: ({ context }) => ({
+          workItemId: context.detail?.workItem.id ?? context.idOrKey ?? "",
+        }),
+        onDone: ({ event }, enq) => {
+          enq.emit({
+            type: "MUTATED",
+            message: `Approved spec on ${event.output.itemKey}`,
+          });
+          return { target: "loading" };
+        },
+        onError: ({ event }, enq) => {
+          const description = getErrorMessage(event.error, "Failed to approve spec");
+          enq.emit({
+            type: "NOTIFY_ERROR",
+            title: "Spec approval failed",
+            description,
+          });
+          return {
+            target: "ready",
+            context: { error: description },
+          };
+        },
+      },
+    },
+    requestingSpecChanges: {
+      invoke: {
+        src: "requestSpecChanges",
+        input: ({ context, event }) => {
+          assertEvent(event, "REQUEST_SPEC_CHANGES");
+          return {
+            workItemId: context.detail?.workItem.id ?? context.idOrKey ?? "",
+            reason: event.reason,
+          };
+        },
+        onDone: ({ event }, enq) => {
+          enq.emit({
+            type: "MUTATED",
+            message: `Requested spec changes on ${event.output.itemKey}`,
+          });
+          return { target: "loading" };
+        },
+        onError: ({ event }, enq) => {
+          const description = getErrorMessage(event.error, "Failed to request spec changes");
+          enq.emit({
+            type: "NOTIFY_ERROR",
+            title: "Spec change request failed",
             description,
           });
           return {

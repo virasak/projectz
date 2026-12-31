@@ -1756,6 +1756,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           ...(expiresMs !== undefined ? { expiresMs } : {}),
         });
         nextStatus = getWorkItemStatus(nextSnap);
+        transitionReason = nextSnap.context.lastTransitionReason;
         if (
           nextStatus !== row.status &&
           (nextStatus === "ready" || nextStatus === "awaiting_spec_approval")
@@ -4060,6 +4061,21 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       });
     }
 
+    let priorRaw: unknown = null;
+    try {
+      priorRaw = await this.enqueueD1Sync(() =>
+        this.env.DB.prepare("SELECT * FROM work_items WHERE id = ? LIMIT 1")
+          .bind(input.workItemId)
+          .first()
+      );
+    } catch (error) {
+      logWarn("work_item_pre_sync_read_failed", {
+        workItemId: input.workItemId,
+        error,
+      });
+      priorRaw = null;
+    }
+
     const leaseExpiresIso =
       txResult.doRow.lease_expires_at !== null
         ? new Date(txResult.doRow.lease_expires_at).toISOString()
@@ -4097,6 +4113,16 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       throw new DomainError("NOT_FOUND", `Work item '${input.workItemId}' not found`);
     }
 
+    const priorRecord =
+      typeof priorRaw === "object" && priorRaw !== null
+        ? {
+            ...priorRaw,
+            active_lease_actor_id: txResult.doRow.active_lease_actor_id,
+            lease_expires_at: leaseExpiresIso,
+            status: txResult.doRow.status,
+            updated_at: nowIso,
+          }
+        : null;
     const workItem: WorkItemRecord = updatedRaw
       ? {
           ...mapWorkItemRow(
@@ -4111,39 +4137,44 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           ),
           reviewLeases: [],
         }
-      : {
-          id: txResult.doRow.work_item_id,
-          projectId: txResult.doRow.project_id,
-          itemKey: txResult.doRow.item_key,
-          parentId: null,
-          type: txResult.doRow.type,
-          title: "",
-          specMarkdown: "",
-          acceptanceCriteria: [],
-          status: txResult.doRow.status,
-          priority: txResult.doRow.priority,
-          targetRepoId: null,
-          labels: [],
-          lane: txResult.lane,
-          isBrief: (txResult.doRow.is_brief ?? 0) === 1,
-          externalWait: parseExternalWait(
-            txResult.doRow.external_wait_json,
-            txResult.doRow.work_item_id
-          ),
-          budget: parseBudget(txResult.doRow.budget_json),
-          attemptsUsed: txResult.doRow.attempts_used,
-          fixRoundsUsed: txResult.doRow.fix_rounds_used,
-          turnsUsed: txResult.doRow.turns_used,
-          costUsdUsed: txResult.doRow.cost_usd_used,
-          activeLeaseActorId: txResult.doRow.active_lease_actor_id,
-          activeFencingToken: txResult.doRow.active_fencing_token,
-          leaseExpiresAt: leaseExpiresIso,
-          reviewLeases: [],
-          specFeedback: null,
-          createdBy: "",
-          createdAt: txResult.doRow.created_at,
-          updatedAt: nowIso,
-        };
+      : priorRecord
+        ? {
+            ...mapWorkItemRow(priorRecord),
+            reviewLeases: [],
+          }
+        : {
+            id: txResult.doRow.work_item_id,
+            projectId: txResult.doRow.project_id,
+            itemKey: txResult.doRow.item_key,
+            parentId: null,
+            type: txResult.doRow.type,
+            title: "",
+            specMarkdown: "",
+            acceptanceCriteria: [],
+            status: txResult.doRow.status,
+            priority: txResult.doRow.priority,
+            targetRepoId: null,
+            labels: [],
+            lane: txResult.lane,
+            isBrief: (txResult.doRow.is_brief ?? 0) === 1,
+            externalWait: parseExternalWait(
+              txResult.doRow.external_wait_json,
+              txResult.doRow.work_item_id
+            ),
+            budget: parseBudget(txResult.doRow.budget_json),
+            attemptsUsed: txResult.doRow.attempts_used,
+            fixRoundsUsed: txResult.doRow.fix_rounds_used,
+            turnsUsed: txResult.doRow.turns_used,
+            costUsdUsed: txResult.doRow.cost_usd_used,
+            activeLeaseActorId: txResult.doRow.active_lease_actor_id,
+            activeFencingToken: txResult.doRow.active_fencing_token,
+            leaseExpiresAt: leaseExpiresIso,
+            reviewLeases: [],
+            specFeedback: null,
+            createdBy: "",
+            createdAt: txResult.doRow.created_at,
+            updatedAt: nowIso,
+          };
 
     await this.rescheduleAlarm();
 

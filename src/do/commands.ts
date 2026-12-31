@@ -486,6 +486,7 @@ export function splitUpdateWorkItemPatch(
         ...(input.leaseTtlSeconds !== undefined
           ? { leaseTtlSeconds: input.leaseTtlSeconds }
           : {}),
+        ...(input.reason !== undefined ? { reason: input.reason } : {}),
       },
     };
   }
@@ -656,6 +657,7 @@ export async function dispatchItemCommand(
         status: command.toStatus,
         expectedStatus: command.expectedStatus,
         leaseTtlSeconds: command.leaseTtlSeconds,
+        reason: command.reason,
       });
       return { command: command.type, workItemId, status: workItem.status, workItem, permalink };
     }

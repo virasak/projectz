@@ -10286,6 +10286,98 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
   });
 });
 
+describe("spec approval commands", () => {
+  it("TicketDetailView and WorkItemDialog dispatch approve_spec instead of change_status", async () => {
+    const item = makeWorkItem({
+      id: "wi-approve",
+      itemKey: "CORE-APPROVE",
+      title: "Spec ready for approval",
+      status: "awaiting_spec_approval",
+      specMarkdown: "## Summary\nShip the command dispatcher.",
+      acceptanceCriteria: ["Approve sends approve_spec"],
+      specFeedback: null,
+    });
+    const detail = withServerAllowedActions(makeWorkItemDetail(item));
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (url.endsWith(`/api/v1/work-items/${item.id}/commands`) && method === "POST") {
+          const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+          calls.push({ url, body });
+          return Promise.resolve(
+            jsonResponse({
+              command: body.type,
+              workItemId: item.id,
+              status: "ready",
+              workItem: { ...item, status: "ready" },
+              permalink: `http://localhost/tickets/${item.itemKey}`,
+            })
+          );
+        }
+        return Promise.resolve(jsonResponse(detail));
+      })
+    );
+
+    const pageHost = mountSolid(() => (
+      <TicketDetailView
+        idOrKey={item.itemKey}
+        canWriteTasks={true}
+        canApproveGates={true}
+        refreshNonce={0}
+        backLabel="Back"
+        backHref="/"
+        onNavigateWorkspace={vi.fn()}
+        onNavigateTicket={vi.fn()}
+        onTicketLoaded={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(findButtonByText(pageHost, "Approve spec")).toBeDefined();
+    });
+    findButtonByText(pageHost, "Approve spec")?.click();
+    await vi.waitFor(() => {
+      expect(calls).toContainEqual({
+        url: `/api/v1/work-items/${item.id}/commands`,
+        body: { type: "approve_spec" },
+      });
+    });
+    expect(calls.some((call) => call.body.type === "change_status")).toBe(false);
+
+    cleanupAll();
+    calls.length = 0;
+
+    mountSolid(() => (
+      <WorkItemDialog
+        workItemId={item.id}
+        currentActor={makeActorUser({ role: "human", scopes: ["tasks:write"] })}
+        canWriteTasks={true}
+        canApproveGates={true}
+        refreshNonce={0}
+        onClose={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+    await vi.waitFor(() => {
+      expect(findButtonByText(document.body, "Approve spec")).toBeDefined();
+    });
+    findButtonByText(document.body, "Approve spec")?.click();
+    await vi.waitFor(() => {
+      expect(calls).toContainEqual({
+        url: `/api/v1/work-items/${item.id}/commands`,
+        body: { type: "approve_spec" },
+      });
+    });
+    expect(calls.some((call) => call.body.type === "change_status")).toBe(false);
+  });
+});
+
 describe("StateTrajectory", () => {
   function makeTrajectoryEvent(
     seq: number,

@@ -743,13 +743,14 @@ describe("work item command schemas and guards", () => {
 
     expect(
       splitUpdateWorkItemPatch(
-        { ...base, status: "canceled", expectedStatus: "ready" },
+        { ...base, status: "canceled", expectedStatus: "ready", reason: "Operator canceled" },
         "ready"
       ).command
     ).toEqual({
       type: "change_status",
       toStatus: "canceled",
       expectedStatus: "ready",
+      reason: "Operator canceled",
     });
 
     expect(
@@ -1116,11 +1117,42 @@ describe("HTTP command endpoints", () => {
 
     const toAwaitRes = await sendItemCmd(
       mainItem.id,
-      { type: "change_status", toStatus: "awaiting_spec_approval" },
+      {
+        type: "change_status",
+        toStatus: "awaiting_spec_approval",
+        reason: "Spec drafted",
+      },
       triage.id,
       "change_status"
     );
     expect(toAwaitRes.status).toBe("awaiting_spec_approval");
+
+    const transitionDetailRes = await SELF.fetch(
+      `https://example.com/api/v1/work-items/${mainItem.id}`,
+      { headers: { "X-Dev-Actor-Id": human.id } }
+    );
+    expect(transitionDetailRes.status).toBe(200);
+    const transitionDetail = await parseJsonResponse(
+      transitionDetailRes,
+      z.object({
+        events: z.array(
+          z.object({
+            eventType: z.string(),
+            payload: z.record(z.string(), z.unknown()),
+          })
+        ),
+      })
+    );
+    expect(transitionDetail.events).toContainEqual(
+      expect.objectContaining({
+        eventType: "work_item_transitioned",
+        payload: expect.objectContaining({
+          fromStatus: "specifying",
+          toStatus: "awaiting_spec_approval",
+          reason: "Spec drafted",
+        }),
+      })
+    );
 
     const reqChangesRes = await sendItemCmd(
       mainItem.id,

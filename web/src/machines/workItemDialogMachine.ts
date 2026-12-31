@@ -38,6 +38,7 @@ export type WorkItemDialogEvent =
   | { type: "RESUME_EXTERNAL" }
   | { type: "DECLARE_BLOCKER"; reason: string }
   | { type: "CHANGE_STATUS"; status: WorkItemStatus }
+  | { type: "APPROVE_SPEC" }
   | { type: "REQUEST_SPEC_CHANGES"; reason: string };
 
 export type WorkItemDialogEmittedEvent =
@@ -89,6 +90,7 @@ const workItemDialogSetup = setup({
       RESUME_EXTERNAL: types<void>(),
       DECLARE_BLOCKER: types<EventSchema<"DECLARE_BLOCKER">>(),
       CHANGE_STATUS: types<EventSchema<"CHANGE_STATUS">>(),
+      APPROVE_SPEC: types<void>(),
       REQUEST_SPEC_CHANGES: types<EventSchema<"REQUEST_SPEC_CHANGES">>(),
     },
     emitted: {
@@ -156,6 +158,16 @@ const workItemDialogSetup = setup({
           reason: input.reason,
         });
         return { status: res.status };
+      },
+    }),
+    approveSpec: createAsyncLogic({
+      schemas: {
+        input: types<{ workItemId: string }>(),
+        output: types<{ itemKey: string }>(),
+      },
+      run: async ({ input }): Promise<{ itemKey: string }> => {
+        const res = await sendWorkItemCommand(input.workItemId, { type: "approve_spec" });
+        return { itemKey: res.workItem.itemKey };
       },
     }),
     requestSpecChanges: createAsyncLogic({
@@ -389,6 +401,15 @@ export const workItemDialogMachine = workItemDialogSetup.createMachine({
             context: { error: null },
           };
         },
+        APPROVE_SPEC: ({ context }) => {
+          if (context.detail === null) {
+            return;
+          }
+          return {
+            target: "approvingSpec",
+            context: { error: null },
+          };
+        },
         REQUEST_SPEC_CHANGES: ({ context }) => {
           if (context.detail === null) {
             return;
@@ -520,6 +541,33 @@ export const workItemDialogMachine = workItemDialogSetup.createMachine({
           enq.emit({
             type: "NOTIFY_ERROR",
             title: "Declare blocker failed",
+            description,
+          });
+          return {
+            target: "ready",
+            context: { error: description },
+          };
+        },
+      },
+    },
+    approvingSpec: {
+      invoke: {
+        src: "approveSpec",
+        input: ({ context }) => ({
+          workItemId: context.detail?.workItem.id ?? context.workItemId ?? "",
+        }),
+        onDone: ({ event }, enq) => {
+          enq.emit({
+            type: "MUTATED",
+            message: `Approved spec on ${event.output.itemKey}`,
+          });
+          return { target: "loading" };
+        },
+        onError: ({ event }, enq) => {
+          const description = getErrorMessage(event.error, "Failed to approve spec");
+          enq.emit({
+            type: "NOTIFY_ERROR",
+            title: "Spec approval failed",
             description,
           });
           return {

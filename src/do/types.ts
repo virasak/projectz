@@ -452,6 +452,8 @@ export interface UpdateWorkItemInput {
   expectedStatus?: WorkItemStatus;
   leaseTtlSeconds?: number;
   specChangeReason?: string;
+  /** Forwarded onto `change_status` so the machine records `lastTransitionReason`. */
+  reason?: string;
 }
 
 export interface PauseForExternalInput {
