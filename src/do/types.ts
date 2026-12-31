@@ -210,6 +210,20 @@ export const DoWorkerDispatchStateRowSchema = z.object({
   updated_at: z.string(),
 });
 
+export const DoWorkerJobStopRowSchema = z.object({
+  client_id: z.string(),
+  run_id: z.string(),
+  project_id: z.string(),
+  client_name: z.string(),
+  work_item_id: z.string(),
+  item_key: z.string(),
+  actor_id: z.string(),
+  reason: z.string().nullable(),
+  lane: z.string().nullable(),
+  requested_at: z.string(),
+});
+export type DoWorkerJobStopRow = z.infer<typeof DoWorkerJobStopRowSchema>;
+
 export const PragmaColumnRowSchema = z.object({
   name: z.string(),
 });

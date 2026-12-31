@@ -44,6 +44,7 @@ import {
 import {
   DEFAULT_REVIEW_FOCUS,
   PauseWorkerDispatchInputSchema,
+  StopWorkerJobInputSchema,
   WorkerLogsQuerySchema,
 } from "../domain/worker-protocol";
 import type { AuthenticatedActor } from "../domain/types";
@@ -829,6 +830,24 @@ export function createApp(): Hono<AppBindings> {
       await stub.resumeWorkerDispatch({
         projectId: project.id,
         actorId: actor.id,
+      })
+    );
+  });
+
+  app.post("/api/v1/projects/:projectId/worker-jobs/stop", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "projects:write");
+    const input = await parseJsonBody(c.req.raw, StopWorkerJobInputSchema);
+    const project = await getProjectById(c.env.DB, c.req.param("projectId"));
+    const stub = c.env.PROJECT_COORDINATOR.getByName(project.id);
+    return c.json(
+      await stub.stopWorkerJob({
+        projectId: project.id,
+        clientId: input.clientId,
+        runId: input.runId,
+        actorId: actor.id,
+        actorRole: actor.role,
+        reason: input.reason,
       })
     );
   });

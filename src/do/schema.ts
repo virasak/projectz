@@ -69,6 +69,20 @@ export function initializeProjectCoordinatorSchema(sql: SqlStorage): void {
       ON worker_clients(last_heartbeat_ms)
       WHERE status != 'disconnected';
 
+    CREATE TABLE IF NOT EXISTS worker_job_stops (
+      client_id TEXT NOT NULL,
+      run_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      client_name TEXT NOT NULL,
+      work_item_id TEXT NOT NULL,
+      item_key TEXT NOT NULL,
+      actor_id TEXT NOT NULL,
+      reason TEXT,
+      lane TEXT,
+      requested_at TEXT NOT NULL,
+      PRIMARY KEY (client_id, run_id)
+    );
+
     CREATE TABLE IF NOT EXISTS worker_dispatch_state (
       project_id TEXT PRIMARY KEY,
       paused INTEGER NOT NULL DEFAULT 0,
