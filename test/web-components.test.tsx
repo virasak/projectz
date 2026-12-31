@@ -4107,10 +4107,17 @@ describe("Dialog state management", () => {
     ];
     const createdItem = makeWorkItem({ id: "wi-11", itemKey: "CORE-11", title: "New task" });
     const fetchMock = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ workItem: createdItem }), {
-        status: 201,
-        headers: { "Content-Type": "application/json" },
-      })
+      new Response(
+        JSON.stringify({
+          command: "create_work_item",
+          workItem: createdItem,
+          permalink: "http://localhost/tickets/CORE-11",
+        }),
+        {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        }
+      )
     );
     vi.stubGlobal("fetch", fetchMock);
 
@@ -4148,12 +4155,20 @@ describe("Dialog state management", () => {
     });
     expect(onClose).toHaveBeenCalled();
 
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/projects/proj-1/commands",
+      expect.objectContaining({ method: "POST" })
+    );
     const reqInit = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
     expect(reqInit).toBeDefined();
     const bodyJson = JSON.parse(String(reqInit?.body ?? "{}")) as {
+      type: string;
+      itemType: string;
       title: string;
       blockerIds: string[];
     };
+    expect(bodyJson.type).toBe("create_work_item");
+    expect(bodyJson.itemType).toBe("feature");
     expect(bodyJson.title).toBe("Implement new dashboard");
     expect(bodyJson.blockerIds).toEqual(["wi-10"]);
     expect(titleInput.value).toBe("");
@@ -4168,10 +4183,17 @@ describe("Dialog state management", () => {
       status: "awaiting_spec_approval",
     });
     const fetchMock = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ workItem: createdItem }), {
-        status: 201,
-        headers: { "Content-Type": "application/json" },
-      })
+      new Response(
+        JSON.stringify({
+          command: "create_work_item",
+          workItem: createdItem,
+          permalink: "http://localhost/tickets/CORE-12",
+        }),
+        {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        }
+      )
     );
     vi.stubGlobal("fetch", fetchMock);
 
@@ -4234,11 +4256,17 @@ describe("Dialog state management", () => {
       expect(onCreated).toHaveBeenCalledWith(createdItem);
     });
 
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/projects/proj-1/commands",
+      expect.objectContaining({ method: "POST" })
+    );
     const reqInit = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
     const bodyJson = JSON.parse(String(reqInit?.body ?? "{}")) as {
+      type?: string;
       status?: string;
       acceptanceCriteria?: string[];
     };
+    expect(bodyJson.type).toBe("create_work_item");
     expect(bodyJson.status).toBe("awaiting_spec_approval");
     expect(bodyJson.acceptanceCriteria).toEqual(["Human reviews the spec"]);
   });
@@ -5255,10 +5283,12 @@ describe("View state management", () => {
 
     const fetchMock = vi.fn().mockImplementation((input: string | URL) => {
       const url = String(input);
-      if (url.endsWith("/api/v1/approval-gates/gate-1/decide")) {
+      if (url.endsWith("/api/v1/work-items/wi-1/commands")) {
         return Promise.resolve(
           new Response(
             JSON.stringify({
+              command: "decide_approval_gate",
+              workItemId: "wi-1",
               gate: {
                 ...inbox.pendingGates[0],
                 status: "approved",
@@ -5302,10 +5332,12 @@ describe("View state management", () => {
     flush();
 
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/v1/approval-gates/gate-1/decide",
+      "/api/v1/work-items/wi-1/commands",
       expect.objectContaining({
         method: "POST",
         body: JSON.stringify({
+          type: "decide_approval_gate",
+          gateId: "gate-1",
           decision: "approved",
           decisionNote: "Looks good",
         }),
@@ -5622,14 +5654,20 @@ describe("View state management", () => {
     const fetchMock = vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = (init?.method ?? "GET").toUpperCase();
-      if (url.endsWith("/api/v1/work-items/wi-1") && method === "PATCH") {
-        const body = JSON.parse(String(init?.body ?? "{}")) as { status?: WorkItemStatus };
-        if (body.status === "canceled") {
+      if (url.endsWith("/api/v1/work-items/wi-1/commands") && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          type?: string;
+          toStatus?: WorkItemStatus;
+        };
+        if (body.type === "change_status" && body.toStatus === "canceled") {
           currentDetail = withServerAllowedActions(makeWorkItemDetail(canceledItem));
         }
         return Promise.resolve(
           new Response(
             JSON.stringify({
+              command: "change_status",
+              workItemId: "wi-1",
+              status: currentDetail.workItem.status,
               workItem: currentDetail.workItem,
               permalink: "http://localhost/tickets/CORE-1",
             }),
@@ -5687,28 +5725,28 @@ describe("View state management", () => {
       expect(alert?.textContent).toContain("Move to Canceled?");
     });
 
-    const patchCallsBeforeConfirm = fetchMock.mock.calls.filter(
+    const cmdCallsBeforeConfirm = fetchMock.mock.calls.filter(
       ([input, init]) =>
-        String(input).endsWith("/api/v1/work-items/wi-1") &&
-        ((init as RequestInit | undefined)?.method ?? "GET").toUpperCase() === "PATCH"
+        String(input).endsWith("/api/v1/work-items/wi-1/commands") &&
+        ((init as RequestInit | undefined)?.method ?? "GET").toUpperCase() === "POST"
     );
-    expect(patchCallsBeforeConfirm).toHaveLength(0);
+    expect(cmdCallsBeforeConfirm).toHaveLength(0);
 
     const confirmBtn = findButtonByText(moveSection as HTMLElement, "Confirm");
     expect(confirmBtn).toBeDefined();
     confirmBtn?.click();
 
     await vi.waitFor(() => {
-      const patchCalls = fetchMock.mock.calls.filter(
+      const cmdCalls = fetchMock.mock.calls.filter(
         ([input, init]) =>
-          String(input).endsWith("/api/v1/work-items/wi-1") &&
-          ((init as RequestInit | undefined)?.method ?? "GET").toUpperCase() === "PATCH"
+          String(input).endsWith("/api/v1/work-items/wi-1/commands") &&
+          ((init as RequestInit | undefined)?.method ?? "GET").toUpperCase() === "POST"
       );
-      expect(patchCalls).toHaveLength(1);
+      expect(cmdCalls).toHaveLength(1);
       const body = JSON.parse(
-        String((patchCalls[0]?.[1] as RequestInit | undefined)?.body ?? "{}")
+        String((cmdCalls[0]?.[1] as RequestInit | undefined)?.body ?? "{}")
       );
-      expect(body).toEqual({ status: "canceled" });
+      expect(body).toEqual({ type: "change_status", toStatus: "canceled" });
     });
 
     await vi.waitFor(() => {
@@ -7808,10 +7846,17 @@ describe("QuickWorkItemDialog", () => {
         status: "backlog",
       });
       const fetchMock = vi.fn().mockResolvedValue(
-        new Response(JSON.stringify({ workItem: createdItem }), {
-          status: 201,
-          headers: { "Content-Type": "application/json" },
-        })
+        new Response(
+          JSON.stringify({
+            command: "create_work_item",
+            workItem: createdItem,
+            permalink: "http://localhost/tickets/CORE-99",
+          }),
+          {
+            status: 201,
+            headers: { "Content-Type": "application/json" },
+          }
+        )
       );
       vi.stubGlobal("fetch", fetchMock);
 
@@ -7841,12 +7886,13 @@ describe("QuickWorkItemDialog", () => {
       expect(onClose).toHaveBeenCalledTimes(1);
 
       expect(fetchMock).toHaveBeenCalledWith(
-        "/api/v1/projects/proj-1/work-items",
+        "/api/v1/projects/proj-1/commands",
         expect.objectContaining({ method: "POST" })
       );
       const reqInit = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
       expect(JSON.parse(String(reqInit?.body ?? "{}"))).toEqual({
-        type: testCase.expectedType,
+        type: "create_work_item",
+        itemType: testCase.expectedType,
         title: `Quick ${testCase.preset}`,
         specMarkdown: `Short description for ${testCase.preset}`,
         acceptanceCriteria: [],
@@ -10137,7 +10183,7 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
       vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
         const method = (init?.method ?? "GET").toUpperCase();
-        if (method === "PATCH") {
+        if (url.endsWith(`/api/v1/work-items/${item.id}/commands`) && method === "POST") {
           const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
           patchCalls.push({ url, body });
           return new Promise<Response>((resolve) => {
@@ -10197,7 +10243,8 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
       expect(patchCalls).toHaveLength(1);
     });
     expect(patchCalls[0]?.body).toEqual({
-      specChangeReason: "Needs clearer rollback notes",
+      type: "request_spec_changes",
+      reason: "Needs clearer rollback notes",
     });
 
     expect(approveBtn.disabled).toBe(true);
@@ -10216,7 +10263,15 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
       specFeedback: "Needs clearer rollback notes",
     };
     currentDetail = withServerAllowedActions(makeWorkItemDetail(updatedItem));
-    patchResolvers[0]?.(jsonResponse({ workItem: updatedItem }));
+    patchResolvers[0]?.(
+      jsonResponse({
+        command: "request_spec_changes",
+        workItemId: item.id,
+        status: updatedItem.status,
+        workItem: updatedItem,
+        permalink: `http://localhost/tickets/${item.itemKey}`,
+      })
+    );
 
     await vi.waitFor(() => {
       expect(onMutated).toHaveBeenCalledWith(`Requested spec changes on ${item.itemKey}`);
@@ -11814,7 +11869,7 @@ describe("PROJZ-70 detail view tabs", () => {
       "fetch",
       vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
-        if (url.endsWith("/block") && init?.method === "POST") {
+        if (url.endsWith("/commands") && init?.method === "POST") {
           posted.push(JSON.parse(String(init.body)));
           current = withServerAllowedActions(
             makeWorkItemDetail(
@@ -11835,10 +11890,17 @@ describe("PROJZ-70 detail view tabs", () => {
             ),
           ];
           return Promise.resolve(
-            new Response(JSON.stringify({ status: "blocked" }), {
-              status: 200,
-              headers: { "Content-Type": "application/json" },
-            })
+            new Response(
+              JSON.stringify({
+                command: "declare_blocker",
+                workItemId: current.workItem.id,
+                status: "blocked",
+              }),
+              {
+                status: 200,
+                headers: { "Content-Type": "application/json" },
+              }
+            )
           );
         }
         return Promise.resolve(
@@ -11861,7 +11923,13 @@ describe("PROJZ-70 detail view tabs", () => {
         "Need a production credential"
       );
     });
-    expect(posted).toEqual([{ fencingToken: 4, reason: "Need a production credential" }]);
+    expect(posted).toEqual([
+      {
+        type: "declare_blocker",
+        fencingToken: 4,
+        reason: "Need a production credential",
+      },
+    ]);
     expect(submitTicket.querySelector('[data-declare-blocker="form"]')).toBeNull();
   });
 });
@@ -12173,5 +12241,249 @@ describe("VCS sync health", () => {
         calls.filter((call) => call.url.includes("/vcs/webhook-deliveries?limit=20"))
       ).toHaveLength(getsBefore + 1);
     });
+  });
+});
+
+describe("PROJZ-112 command endpoint payloads", () => {
+  it("InboxView emits approve_spec and reset_quarantine commands", async () => {
+    const specItem = makeWorkItem({
+      id: "wi-spec-1",
+      itemKey: "CORE-20",
+      title: "Spec awaiting approval",
+      status: "awaiting_spec_approval",
+      specMarkdown: "## Plan\nShip it.",
+      acceptanceCriteria: ["Passes checks"],
+    });
+    const quarantinedItem = makeWorkItem({
+      id: "wi-q-1",
+      itemKey: "CORE-21",
+      title: "Quarantined item",
+      status: "quarantined",
+      budget: {
+        maxAttempts: 3,
+        maxFixRounds: 2,
+        maxAgentTurns: 10,
+        maxCostUsd: 5,
+      },
+      attemptsUsed: 3,
+      fixRoundsUsed: 0,
+      turnsUsed: 10,
+      costUsdUsed: 1.5,
+    });
+    const inbox: ProjectInbox = {
+      projectId: "proj-1",
+      pendingGates: [],
+      quarantinedItems: [quarantinedItem],
+      awaitingSpecApprovalItems: [specItem],
+      verdictsByWorkItemId: {},
+    };
+    const posted: Array<{ url: string; body: Record<string, unknown> }> = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (method === "POST" && url.endsWith("/commands")) {
+          const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+          posted.push({ url, body });
+          if (body.type === "approve_spec") {
+            return Promise.resolve(
+              jsonResponse({
+                command: "approve_spec",
+                workItemId: specItem.id,
+                status: "ready",
+                workItem: { ...specItem, status: "ready" },
+                permalink: `http://localhost/tickets/${specItem.itemKey}`,
+              })
+            );
+          }
+          if (body.type === "reset_quarantine") {
+            return Promise.resolve(
+              jsonResponse({
+                command: "reset_quarantine",
+                workItemId: quarantinedItem.id,
+                status: "ready",
+                budget: { ...quarantinedItem.budget, maxAttempts: 4 },
+              })
+            );
+          }
+        }
+        return Promise.resolve(jsonResponse(makeWorkItemDetail(specItem)));
+      })
+    );
+
+    const onMutated = vi.fn();
+    const host = mountSolid(() => (
+      <InboxView
+        inbox={inbox}
+        refreshNonce={0}
+        canApproveGates={true}
+        canDecideSpecs={true}
+        onSelectWorkItem={vi.fn()}
+        onMutated={onMutated}
+      />
+    ));
+    flush();
+
+    const approveSpecBtn = await vi.waitFor(() => {
+      const btn = findButtonByText(host, "Approve spec");
+      expect(btn).toBeDefined();
+      return btn as HTMLButtonElement;
+    });
+    approveSpecBtn.click();
+    await vi.waitFor(() => {
+      expect(onMutated).toHaveBeenCalledWith(`Approved spec for ${specItem.itemKey}`);
+    });
+
+    const resetBtn = findButtonByText(host, "Reset Quarantine Budget");
+    expect(resetBtn).toBeDefined();
+    resetBtn?.click();
+    await vi.waitFor(() => {
+      expect(onMutated).toHaveBeenCalledWith(
+        `Reset quarantine budget and requeued ${quarantinedItem.itemKey}`
+      );
+    });
+
+    expect(posted).toEqual([
+      { url: `/api/v1/work-items/${specItem.id}/commands`, body: { type: "approve_spec" } },
+      {
+        url: `/api/v1/work-items/${quarantinedItem.id}/commands`,
+        body: { type: "reset_quarantine", budgetOverride: { maxAttempts: 5 } },
+      },
+    ]);
+  });
+
+  it("DagView emits add_dependency and remove_dependency commands", async () => {
+    const dag: ProjectDag = {
+      projectId: "proj-1",
+      nodes: [
+        {
+          id: "wi-1",
+          itemKey: "CORE-1",
+          title: "Blocker item",
+          status: "ready",
+          priority: 1,
+          type: "feature",
+        },
+        {
+          id: "wi-2",
+          itemKey: "CORE-2",
+          title: "Blocked item",
+          status: "blocked",
+          priority: 1,
+          type: "feature",
+        },
+        {
+          id: "wi-3",
+          itemKey: "CORE-3",
+          title: "Third item",
+          status: "ready",
+          priority: 2,
+          type: "feature",
+        },
+      ],
+      edges: [{ blockerId: "wi-1", blockedId: "wi-2" }],
+      metrics: {
+        layers: { "wi-1": 0, "wi-2": 1, "wi-3": 0 },
+        criticalPathIds: ["wi-1", "wi-2"],
+        unlockImpact: { "wi-1": 1, "wi-2": 0, "wi-3": 0 },
+      },
+    };
+    const posted: Array<{ url: string; body: Record<string, unknown> }> = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        posted.push({ url, body });
+        if (body.type === "add_dependency") {
+          return Promise.resolve(
+            jsonResponse({
+              command: "add_dependency",
+              workItemId: "wi-3",
+              added: true,
+              blockedStatus: "blocked",
+            })
+          );
+        }
+        return Promise.resolve(
+          jsonResponse({
+            command: "remove_dependency",
+            workItemId: "wi-2",
+            removed: true,
+            unlocked: true,
+            status: "ready",
+          })
+        );
+      })
+    );
+
+    const onMutated = vi.fn();
+    const host = mountSolid(() => (
+      <DagView dag={dag} canWriteTasks={true} onSelectWorkItem={vi.fn()} onMutated={onMutated} />
+    ));
+    flush();
+
+    const removeBtn = host.querySelector(
+      'button[aria-label="Remove blocker CORE-1 from CORE-2"]'
+    ) as HTMLButtonElement | null;
+    expect(removeBtn).not.toBeNull();
+    removeBtn?.click();
+    await vi.waitFor(() => {
+      expect(onMutated).toHaveBeenCalledWith("Removed dependency CORE-1 -> CORE-2");
+    });
+
+    const selectOption = async (labelText: string, optionText: string) => {
+      const label = Array.from(host.querySelectorAll("label")).find(
+        (el) => (el.textContent ?? "").trim() === labelText
+      );
+      const triggerId = label?.getAttribute("for");
+      const trigger = triggerId ? document.getElementById(triggerId) : null;
+      expect(trigger).not.toBeNull();
+      const triggerEl = trigger as HTMLElement;
+      triggerEl.click();
+      flush();
+      const option = await vi.waitFor(() => {
+        const controlledId = triggerEl.getAttribute("aria-controls");
+        const listbox = controlledId ? document.getElementById(controlledId) : null;
+        const container =
+          listbox ??
+          Array.from(document.body.querySelectorAll('[role="listbox"]')).at(-1) ??
+          null;
+        expect(container).not.toBeNull();
+        const found = Array.from((container as Element).querySelectorAll('[role="option"]')).find(
+          (el) => (el.textContent ?? "").includes(optionText)
+        );
+        expect(found).toBeDefined();
+        return found as HTMLElement;
+      });
+      option.click();
+      flush();
+      await vi.waitFor(() => {
+        expect(triggerEl.textContent ?? "").toContain(optionText);
+      });
+    };
+
+    await selectOption("Blocker (must finish first)", "CORE-1");
+    await selectOption("Blocked Item", "CORE-3");
+    const addBtn = findButtonByText(host, "Add Dependency");
+    expect(addBtn).toBeDefined();
+    addBtn?.click();
+    await vi.waitFor(() => {
+      expect(onMutated).toHaveBeenCalledWith("Added dependency CORE-1 -> CORE-3");
+    });
+
+    expect(posted).toEqual([
+      {
+        url: "/api/v1/work-items/wi-2/commands",
+        body: { type: "remove_dependency", blockerId: "wi-1" },
+      },
+      {
+        url: "/api/v1/work-items/wi-3/commands",
+        body: { type: "add_dependency", blockerId: "wi-1" },
+      },
+    ]);
   });
 });

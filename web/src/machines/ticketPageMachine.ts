@@ -1,14 +1,10 @@
 import { assertEvent, createAsyncLogic, type SnapshotFrom, setup, types } from "xstate";
 import {
   ApiError,
-  decideApprovalGate,
-  declareBlocker,
   fetchVerificationPacket,
   fetchWorkItemDetail,
-  resetQuarantine,
-  resumeFromExternal,
+  sendWorkItemCommand,
   type UpdateWorkItemPayload,
-  updateWorkItem,
   type VerificationPacket,
   type WorkItemBudget,
   type WorkItemDetail,
@@ -122,6 +118,96 @@ function refreshTargetPatch(
   };
 }
 
+function hasDefinedMetadataField(patch: {
+  title?: string;
+  specMarkdown?: string;
+  acceptanceCriteria?: string[];
+  priority?: number;
+  lane?: string | null;
+  labels?: string[];
+  isBrief?: boolean;
+}): boolean {
+  return (
+    patch.title !== undefined ||
+    patch.specMarkdown !== undefined ||
+    patch.acceptanceCriteria !== undefined ||
+    patch.priority !== undefined ||
+    patch.lane !== undefined ||
+    patch.labels !== undefined ||
+    patch.isBrief !== undefined
+  );
+}
+
+async function applyWorkItemPatchViaCommands(
+  workItemId: string,
+  patch: UpdateWorkItemPayload
+): Promise<WorkItemRecord> {
+  const {
+    status,
+    specChangeReason,
+    leaseTtlSeconds,
+    expectedStatus,
+    title,
+    specMarkdown,
+    acceptanceCriteria,
+    priority,
+    lane,
+    labels,
+    isBrief,
+  } = patch;
+  const metadataPatch = {
+    title,
+    specMarkdown,
+    acceptanceCriteria,
+    priority,
+    lane,
+    labels,
+    isBrief,
+  };
+  let updated: WorkItemRecord | undefined;
+  let currentExpectedStatus = expectedStatus;
+
+  if (hasDefinedMetadataField(metadataPatch)) {
+    const res = await sendWorkItemCommand(workItemId, {
+      type: "update_work_item_metadata",
+      ...metadataPatch,
+      expectedStatus: currentExpectedStatus,
+    });
+    updated = res.workItem;
+    currentExpectedStatus = res.workItem.status;
+  }
+
+  if (specChangeReason !== undefined) {
+    const res = await sendWorkItemCommand(workItemId, {
+      type: "request_spec_changes",
+      reason: specChangeReason,
+      expectedStatus: currentExpectedStatus,
+    });
+    updated = res.workItem;
+    currentExpectedStatus = res.workItem.status;
+  }
+
+  if (status !== undefined) {
+    const res = await sendWorkItemCommand(workItemId, {
+      type: "change_status",
+      toStatus: status,
+      expectedStatus: currentExpectedStatus,
+      leaseTtlSeconds,
+    });
+    updated = res.workItem;
+  }
+
+  if (updated !== undefined) {
+    return updated;
+  }
+
+  const res = await sendWorkItemCommand(workItemId, {
+    type: "update_work_item_metadata",
+    expectedStatus: currentExpectedStatus,
+  });
+  return res.workItem;
+}
+
 const ticketPageSetup = setup({
   schemas: {
     context: types<TicketPageContext>(),
@@ -187,15 +273,26 @@ const ticketPageSetup = setup({
         output: types<WorkItemRecord>(),
       },
       run: async ({ input }): Promise<WorkItemRecord> =>
-        updateWorkItem(input.workItemId, input.patch),
+        applyWorkItemPatchViaCommands(input.workItemId, input.patch),
     }),
     decideGate: createAsyncLogic({
       schemas: {
-        input: types<{ gateId: string; decision: "approved" | "rejected"; decisionNote: string }>(),
+        input: types<{
+          workItemId: string;
+          gateId: string;
+          decision: "approved" | "rejected";
+          decisionNote: string;
+        }>(),
         output: types<{ decision: "approved" | "rejected" }>(),
       },
       run: async ({ input }): Promise<{ decision: "approved" | "rejected" }> => {
-        await decideApprovalGate(input.gateId, input.decision, input.decisionNote);
+        const trimmedNote = input.decisionNote.trim();
+        await sendWorkItemCommand(input.workItemId, {
+          type: "decide_approval_gate",
+          gateId: input.gateId,
+          decision: input.decision,
+          decisionNote: trimmedNote.length > 0 ? trimmedNote : undefined,
+        });
         return { decision: input.decision };
       },
     }),
@@ -205,25 +302,32 @@ const ticketPageSetup = setup({
         output: types<unknown>(),
       },
       run: async ({ input }): Promise<unknown> =>
-        resetQuarantine(input.workItemId, input.budgetOverride),
+        sendWorkItemCommand(input.workItemId, {
+          type: "reset_quarantine",
+          budgetOverride: input.budgetOverride,
+        }),
     }),
     resumeExternal: createAsyncLogic({
       schemas: {
         input: types<{ workItemId: string }>(),
         output: types<unknown>(),
       },
-      run: async ({ input }): Promise<unknown> => resumeFromExternal(input.workItemId),
+      run: async ({ input }): Promise<unknown> =>
+        sendWorkItemCommand(input.workItemId, { type: "resume_from_external" }),
     }),
     declareBlocker: createAsyncLogic({
       schemas: {
         input: types<{ workItemId: string; fencingToken: number; reason: string }>(),
         output: types<{ status: WorkItemStatus }>(),
       },
-      run: async ({ input }): Promise<{ status: WorkItemStatus }> =>
-        declareBlocker(input.workItemId, {
+      run: async ({ input }): Promise<{ status: WorkItemStatus }> => {
+        const res = await sendWorkItemCommand(input.workItemId, {
+          type: "declare_blocker",
           fencingToken: input.fencingToken,
           reason: input.reason,
-        }),
+        });
+        return { status: res.status };
+      },
     }),
   },
 });
@@ -520,6 +624,7 @@ export const ticketPageMachine = ticketPageSetup.createMachine({
         input: ({ context, event }) => {
           assertEvent(event, "DECIDE_GATE");
           return {
+            workItemId: context.detail?.workItem.id ?? context.idOrKey ?? "",
             gateId: event.gateId,
             decision: event.decision,
             decisionNote: context.decisionNote,

@@ -1647,6 +1647,7 @@ describe("workItemDialogMachine", () => {
     expect(decideGate).toHaveBeenCalledWith(
       expect.objectContaining({
         input: {
+          workItemId: "wi-1",
           gateId: "gate-1",
           decision: "approved",
           decisionNote: "Reviewed diff",
@@ -2959,7 +2960,12 @@ describe("ticketPageMachine", () => {
     await waitFor(actor, (s) => s.matches("ready") && fetchCount === 4);
     expect(decideGateMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        input: { gateId: "gate-1", decision: "approved", decisionNote: "LGTM" },
+        input: {
+          workItemId: "wi-1",
+          gateId: "gate-1",
+          decision: "approved",
+          decisionNote: "LGTM",
+        },
       }),
       expect.anything()
     );

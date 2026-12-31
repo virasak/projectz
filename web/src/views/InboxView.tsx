@@ -8,15 +8,13 @@ import {
   untrack,
 } from "solid-js";
 import {
-  decideApprovalGate,
   fetchVerificationPacket,
   fetchWorkItemDetail,
   formatPrLabel,
   getTrustBoundaryMatches,
-  updateWorkItem,
   type ProjectInbox,
   type ProjectRepositoryRecord,
-  resetQuarantine,
+  sendWorkItemCommand,
   type VerificationPacket,
   type WorkItemDetail,
   type WorkItemRecord,
@@ -212,6 +210,7 @@ export function InboxView(props: InboxViewProps) {
   });
 
   const handleGateDecision = async (
+    workItemId: string,
     gateId: string,
     itemKey: string,
     decision: "approved" | "rejected"
@@ -225,7 +224,13 @@ export function InboxView(props: InboxViewProps) {
     });
     try {
       const note = drafts.notesByGateId[gateId];
-      await decideApprovalGate(gateId, decision, note);
+      const trimmedNote = note && note.trim().length > 0 ? note.trim() : undefined;
+      await sendWorkItemCommand(workItemId, {
+        type: "decide_approval_gate",
+        gateId,
+        decision,
+        decisionNote: trimmedNote,
+      });
       setDrafts((draft) => {
         delete draft.notesByGateId[gateId];
       });
@@ -268,7 +273,10 @@ export function InboxView(props: InboxViewProps) {
       draft.actionError = null;
     });
     try {
-      await resetQuarantine(workItemId, validation.budgetOverride);
+      await sendWorkItemCommand(workItemId, {
+        type: "reset_quarantine",
+        budgetOverride: validation.budgetOverride,
+      });
       setDrafts((draft) => {
         delete draft.overridesByItemId[workItemId];
       });
@@ -299,7 +307,10 @@ export function InboxView(props: InboxViewProps) {
       draft.actionError = null;
     });
     try {
-      await updateWorkItem(workItemId, { specChangeReason: note });
+      await sendWorkItemCommand(workItemId, {
+        type: "request_spec_changes",
+        reason: note,
+      });
       await props.onMutated(`Requested spec changes on ${itemKey}`);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Failed to request spec changes";
@@ -320,7 +331,9 @@ export function InboxView(props: InboxViewProps) {
       draft.actionError = null;
     });
     try {
-      await updateWorkItem(workItemId, { status: "ready" });
+      await sendWorkItemCommand(workItemId, {
+        type: "approve_spec",
+      });
       await props.onMutated(`Approved spec for ${itemKey}`);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Failed to approve spec";
@@ -806,7 +819,9 @@ export function InboxView(props: InboxViewProps) {
                         variant="approve"
                         class="flex-1 sm:flex-none"
                         disabled={inboxData.busyId === gate.id}
-                        onClick={() => handleGateDecision(gate.id, gate.itemKey, "approved")}
+                        onClick={() =>
+                          handleGateDecision(gate.workItemId, gate.id, gate.itemKey, "approved")
+                        }
                       >
                         <CheckCircle2 class="size-4 shrink-0" aria-hidden="true" />
                         <span>Approve Gate</span>
@@ -815,7 +830,9 @@ export function InboxView(props: InboxViewProps) {
                         variant="danger"
                         class="flex-1 sm:flex-none"
                         disabled={inboxData.busyId === gate.id}
-                        onClick={() => handleGateDecision(gate.id, gate.itemKey, "rejected")}
+                        onClick={() =>
+                          handleGateDecision(gate.workItemId, gate.id, gate.itemKey, "rejected")
+                        }
                       >
                         Request Changes
                       </Button>

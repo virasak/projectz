@@ -1,8 +1,8 @@
 import { createMemo, createStore, createUniqueId, For, Show } from "solid-js";
 import {
-  createWorkItem,
   formatProviderDisplayName,
   type ProjectRepositoryRecord,
+  sendProjectCommand,
   type WorkItemRecord,
   type WorkItemType,
 } from "../api";
@@ -195,8 +195,9 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
       draft.submitError = null;
     });
     try {
-      const created = await createWorkItem(props.projectId, {
-        type: form.type,
+      const res = await sendProjectCommand(props.projectId, {
+        type: "create_work_item",
+        itemType: form.type,
         title: form.title.trim(),
         specMarkdown: form.specMarkdown.trim(),
         acceptanceCriteria,
@@ -210,7 +211,7 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
         budget: Object.keys(budget).length > 0 ? budget : undefined,
       });
       resetForm();
-      await props.onCreated(created);
+      await props.onCreated(res.workItem);
       props.onClose();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to create work item";

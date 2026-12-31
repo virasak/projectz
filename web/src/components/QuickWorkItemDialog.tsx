@@ -8,7 +8,7 @@ import {
 } from "solid-js";
 import {
   type CreateWorkItemPayload,
-  createWorkItem,
+  sendProjectCommand,
   type WorkItemRecord,
   type WorkItemType,
 } from "../api";
@@ -245,9 +245,14 @@ export function QuickWorkItemDialog(props: QuickWorkItemDialogProps) {
       draft.submitError = null;
     });
     try {
-      const created = await createWorkItem(props.projectId, result.payload);
+      const { type: itemType, ...rest } = result.payload;
+      const res = await sendProjectCommand(props.projectId, {
+        type: "create_work_item",
+        itemType,
+        ...rest,
+      });
       resetForm();
-      await props.onCreated(created);
+      await props.onCreated(res.workItem);
       props.onClose();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to create work item";

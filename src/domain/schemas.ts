@@ -324,24 +324,27 @@ export const UsageSummarySchema = z.object({
 });
 export type UsageSummary = z.infer<typeof UsageSummarySchema>;
 
-export const UsageReportInputSchema = z
-  .object({
-    runId: z.string().trim().min(1).max(160),
-    runtime: z.string().trim().min(1).max(60),
-    model: z.string().trim().min(1).max(120).nullable().optional(),
-    effort: z.string().trim().min(1).max(60).nullable().optional(),
-    turnsDelta: z.number().int().min(0).max(1_000_000).default(0),
-    inputTokens: z.number().int().min(0).max(1_000_000_000).default(0),
-    outputTokens: z.number().int().min(0).max(1_000_000_000).default(0),
-    cachedTokens: z.number().int().min(0).max(1_000_000_000).default(0),
-    costUsdDelta: z.number().finite().min(0).max(100_000).default(0),
-    costSource: CostSourceSchema,
-    reviewFocus: z.string().trim().min(1).max(60).nullable().optional(),
-  })
-  .refine((v) => v.costSource !== "unpriced" || v.costUsdDelta === 0, {
+export const UsageReportInputBaseSchema = z.object({
+  runId: z.string().trim().min(1).max(160),
+  runtime: z.string().trim().min(1).max(60),
+  model: z.string().trim().min(1).max(120).nullable().optional(),
+  effort: z.string().trim().min(1).max(60).nullable().optional(),
+  turnsDelta: z.number().int().min(0).max(1_000_000).default(0),
+  inputTokens: z.number().int().min(0).max(1_000_000_000).default(0),
+  outputTokens: z.number().int().min(0).max(1_000_000_000).default(0),
+  cachedTokens: z.number().int().min(0).max(1_000_000_000).default(0),
+  costUsdDelta: z.number().finite().min(0).max(100_000).default(0),
+  costSource: CostSourceSchema,
+  reviewFocus: z.string().trim().min(1).max(60).nullable().optional(),
+});
+
+export const UsageReportInputSchema = UsageReportInputBaseSchema.refine(
+  (v) => v.costSource !== "unpriced" || v.costUsdDelta === 0,
+  {
     message: "costUsdDelta must be 0 when costSource is 'unpriced'",
     path: ["costUsdDelta"],
-  });
+  }
+);
 export type UsageReportInput = z.infer<typeof UsageReportInputSchema>;
 
 export const UsageReportResponseSchema = z.object({

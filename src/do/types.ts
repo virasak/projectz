@@ -614,6 +614,7 @@ export interface DecideApprovalGateInput {
   actorRole?: ActorRole;
   decision: "approved" | "rejected";
   decisionNote?: string;
+  expectedWorkItemId?: string;
 }
 
 export interface DeclareBlockerInput {

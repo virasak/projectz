@@ -2,6 +2,13 @@ import { Hono } from "hono";
 import { ZodError, z } from "zod";
 import packageJson from "../../package.json";
 import { authenticateRequest, requireScope } from "../auth/middleware";
+import {
+  PublicItemCommandSchema,
+  PublicProjectCommandSchema,
+  authorizeWorkItemCommand,
+  extractCommandType,
+  isInternalCommandType,
+} from "../domain/commands";
 import { normalizeReleaseVersion } from "../domain/release-version";
 import {
   AckRoleMessageInputSchema,
@@ -161,6 +168,26 @@ async function parseOptionalJsonBody<T>(
   } catch {
     // Intentionally not logged: malformed client JSON is returned as 400 BAD_REQUEST.
     throw new DomainError("BAD_REQUEST", "Request body must be valid JSON");
+  }
+  return schema.parse(raw);
+}
+
+async function parsePublicCommandBody<T>(
+  request: Request,
+  schema: z.ZodType<T>
+): Promise<T> {
+  let raw: unknown;
+  try {
+    raw = await request.json();
+  } catch {
+    throw new DomainError("BAD_REQUEST", "Request body must be valid JSON");
+  }
+  const commandType = extractCommandType(raw);
+  if (isInternalCommandType(commandType)) {
+    throw new DomainError(
+      "FORBIDDEN",
+      `Command '${commandType}' is restricted to internal system callers`
+    );
   }
   return schema.parse(raw);
 }
@@ -612,6 +639,24 @@ export function createApp(): Hono<AppBindings> {
     );
   });
 
+  app.post("/api/v1/projects/:projectId/commands", async (c) => {
+    const actor = c.get("actor");
+    const command = await parsePublicCommandBody(c.req.raw, PublicProjectCommandSchema);
+    authorizeWorkItemCommand(actor, command);
+    const project = await getProjectById(c.env.DB, c.req.param("projectId"));
+    const stub = c.env.PROJECT_COORDINATOR.getByName(project.id);
+    const result = await stub.executeProjectCommand({
+      projectId: project.id,
+      projectKey: project.key,
+      defaultBudget: project.defaultBudget,
+      trustBoundaryGlobs: project.trustBoundaryGlobs,
+      actorId: actor.id,
+      actorRole: actor.role,
+      command,
+    });
+    return c.json(result, 201);
+  });
+
   app.get("/api/v1/projects/:projectId/ready-tasks", async (c) => {
     requireScope(c.get("actor"), "tasks:read");
     const projectId = c.req.param("projectId");
@@ -910,6 +955,23 @@ export function createApp(): Hono<AppBindings> {
       workItem,
       permalink: buildWorkItemPermalink(c.env, workItem.itemKey),
     });
+  });
+
+  app.post("/api/v1/work-items/:id/commands", async (c) => {
+    const actor = c.get("actor");
+    const command = await parsePublicCommandBody(c.req.raw, PublicItemCommandSchema);
+    authorizeWorkItemCommand(actor, command);
+    const existing = await getWorkItemByIdOrKey(c.env.DB, c.req.param("id"));
+    const permalink = buildWorkItemPermalink(c.env, existing.itemKey);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(existing.projectId);
+    const result = await stub.executeItemCommand({
+      workItemId: existing.id,
+      actorId: actor.id,
+      actorRole: actor.role,
+      command,
+      permalink,
+    });
+    return c.json(result, 200);
   });
 
   app.get("/api/v1/work-items/:id/context", async (c) => {
