@@ -3,6 +3,7 @@ import { WORK_ITEM_STATUS_META } from "../../../src/domain/state-machine";
 import {
   fetchWorkItemDetail,
   sendWorkItemCommand,
+  updateWorkItem,
   type WorkItemBudget,
   type WorkItemDetail,
   type WorkItemStatus,
@@ -37,7 +38,12 @@ export type WorkItemDialogEvent =
   | { type: "RESET_QUARANTINE" }
   | { type: "RESUME_EXTERNAL" }
   | { type: "DECLARE_BLOCKER"; reason: string }
-  | { type: "CHANGE_STATUS"; status: WorkItemStatus }
+  | {
+      type: "CHANGE_STATUS";
+      status: WorkItemStatus;
+      expectedStatus: WorkItemStatus;
+      reason?: string;
+    }
   | { type: "APPROVE_SPEC" }
   | { type: "REQUEST_SPEC_CHANGES"; reason: string };
 
@@ -185,15 +191,21 @@ const workItemDialogSetup = setup({
     }),
     changeStatus: createAsyncLogic({
       schemas: {
-        input: types<{ workItemId: string; status: WorkItemStatus }>(),
+        input: types<{
+          workItemId: string;
+          status: WorkItemStatus;
+          expectedStatus: WorkItemStatus;
+          reason?: string;
+        }>(),
         output: types<{ status: WorkItemStatus }>(),
       },
       run: async ({ input }): Promise<{ status: WorkItemStatus }> => {
-        const res = await sendWorkItemCommand(input.workItemId, {
-          type: "change_status",
-          toStatus: input.status,
+        const updated = await updateWorkItem(input.workItemId, {
+          status: input.status,
+          expectedStatus: input.expectedStatus,
+          ...(input.reason !== undefined ? { reason: input.reason } : {}),
         });
-        return { status: res.status };
+        return { status: updated.status };
       },
     }),
   },
@@ -616,6 +628,8 @@ export const workItemDialogMachine = workItemDialogSetup.createMachine({
           return {
             workItemId: context.detail?.workItem.id ?? context.workItemId ?? "",
             status: event.status,
+            expectedStatus: event.expectedStatus,
+            ...(event.reason !== undefined ? { reason: event.reason } : {}),
           };
         },
         onDone: ({ context, event }, enq) => {
