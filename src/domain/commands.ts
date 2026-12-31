@@ -73,6 +73,7 @@ export const ChangeStatusCommandSchema = z.object({
 export const ApproveSpecCommandSchema = z.object({
   type: z.literal("approve_spec"),
   expectedStatus: WorkItemStatusSchema.optional(),
+  reason: ReasonSchema.optional(),
 });
 
 export const RequestSpecChangesCommandSchema = z.object({

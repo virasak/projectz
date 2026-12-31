@@ -3393,6 +3393,149 @@ describe("ProjectCoordinatorDO", () => {
     });
   });
 
+  it("stores an optional UPDATE_STATUS reason and rejects a reason without a status change", async () => {
+    const project = await seedProject({ key: "REASON" });
+    const human = await seedActor({
+      id: "human-reason",
+      displayName: "Human Reason",
+      role: "human",
+      scopes: ["*"],
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "chore",
+      title: "Reasoned move",
+      specMarkdown: "spec",
+      acceptanceCriteria: ["done"],
+      createdBy: human.actor.id,
+      status: "ready",
+    });
+
+    const withReason = await stub.updateWorkItem({
+      workItemId: item.id,
+      actorId: human.actor.id,
+      actorRole: "human",
+      status: "backlog",
+      expectedStatus: "ready",
+      reason: "operator note",
+    });
+    expect(withReason.status).toBe("backlog");
+
+    const reasonedEvent = await env.DB.prepare(
+      `SELECT payload_json FROM project_events
+       WHERE project_id = ? AND work_item_id = ? AND event_type = 'work_item_transitioned'
+       ORDER BY seq DESC LIMIT 1`
+    )
+      .bind(project.id, item.id)
+      .first<{ payload_json: string }>();
+    expect(JSON.parse(reasonedEvent?.payload_json ?? "{}")).toMatchObject({
+      kind: "work_item_transitioned",
+      fromStatus: "ready",
+      toStatus: "backlog",
+      reason: "operator note",
+    });
+    const reasonedSnapshot = await runInDurableObject(stub, async (_instance, state) => {
+      const row = state.storage.sql
+        .exec("SELECT snapshot_json FROM work_item_state WHERE work_item_id = ?", item.id)
+        .one() as { snapshot_json: string };
+      return JSON.parse(row.snapshot_json) as { context: { lastTransitionReason: string | null } };
+    });
+    expect(reasonedSnapshot.context.lastTransitionReason).toBe("operator note");
+
+    await stub.updateWorkItem({
+      workItemId: item.id,
+      actorId: human.actor.id,
+      actorRole: "human",
+      status: "blocked",
+      expectedStatus: "backlog",
+    });
+    const omittedEvent = await env.DB.prepare(
+      `SELECT payload_json FROM project_events
+       WHERE project_id = ? AND work_item_id = ? AND event_type = 'work_item_transitioned'
+       ORDER BY seq DESC LIMIT 1`
+    )
+      .bind(project.id, item.id)
+      .first<{ payload_json: string }>();
+    expect(JSON.parse(omittedEvent?.payload_json ?? "{}")).toMatchObject({
+      fromStatus: "backlog",
+      toStatus: "blocked",
+      reason: "work_item_updated",
+    });
+    const omittedSnapshot = await runInDurableObject(stub, async (_instance, state) => {
+      const row = state.storage.sql
+        .exec("SELECT snapshot_json FROM work_item_state WHERE work_item_id = ?", item.id)
+        .one() as { snapshot_json: string };
+      return JSON.parse(row.snapshot_json) as { context: { lastTransitionReason: string | null } };
+    });
+    expect(omittedSnapshot.context.lastTransitionReason).toBeNull();
+
+    const specItem = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "chore",
+      title: "Approve with reason",
+      specMarkdown: "spec",
+      acceptanceCriteria: ["done"],
+      createdBy: human.actor.id,
+      status: "awaiting_spec_approval",
+    });
+    const approved = await stub.updateWorkItem({
+      workItemId: specItem.id,
+      actorId: human.actor.id,
+      actorRole: "human",
+      status: "ready",
+      expectedStatus: "awaiting_spec_approval",
+      reason: "spec looks good",
+    });
+    expect(approved.status).toBe("ready");
+    const approvedEvent = await env.DB.prepare(
+      `SELECT payload_json FROM project_events
+       WHERE project_id = ? AND work_item_id = ? AND event_type = 'work_item_transitioned'
+       ORDER BY seq DESC LIMIT 1`
+    )
+      .bind(project.id, specItem.id)
+      .first<{ payload_json: string }>();
+    expect(JSON.parse(approvedEvent?.payload_json ?? "{}")).toMatchObject({
+      fromStatus: "awaiting_spec_approval",
+      toStatus: "ready",
+      reason: "spec looks good",
+    });
+
+    await expectRpcReject(
+      stub.updateWorkItem({
+        workItemId: item.id,
+        actorId: human.actor.id,
+        actorRole: "human",
+        reason: "metadata only",
+        priority: 2,
+      }),
+      /reason requires a status change/
+    );
+    await expectRpcReject(
+      stub.updateWorkItem({
+        workItemId: item.id,
+        actorId: human.actor.id,
+        actorRole: "human",
+        status: "blocked",
+        expectedStatus: "blocked",
+        reason: "same status",
+      }),
+      /reason requires a status change/
+    );
+    await expectRpcReject(
+      stub.updateWorkItem({
+        workItemId: item.id,
+        actorId: human.actor.id,
+        actorRole: "human",
+        specChangeReason: "Clarify the spec",
+        reason: "also a reason",
+      }),
+      /reason cannot be combined with specChangeReason/
+    );
+  });
+
   it("returns chronological lifecycle-only trajectoryEvents unaffected by >100 noisy events", async () => {
     const project = await seedProject({ key: "NOISE" });
     const human = await seedActor({

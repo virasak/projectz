@@ -950,6 +950,7 @@ export function createApp(): Hono<AppBindings> {
       expectedStatus: input.expectedStatus,
       leaseTtlSeconds: input.leaseTtlSeconds,
       specChangeReason: input.specChangeReason,
+      reason: input.reason,
     });
     return c.json({
       workItem,

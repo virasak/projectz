@@ -1870,13 +1870,13 @@ describe("workItemDialogMachine", () => {
       statesSeen.push(String(s.value));
     });
 
-    actor.send({ type: "CHANGE_STATUS", status: "blocked" });
+    actor.send({ type: "CHANGE_STATUS", status: "blocked", expectedStatus: "ready" });
     const snap = await waitFor(actor, (s) => s.matches("ready") && getFetchCount() === 2);
     sub.unsubscribe();
 
     expect(changeStatus).toHaveBeenCalledWith(
       expect.objectContaining({
-        input: { workItemId: "wi-1", status: "blocked" },
+        input: { workItemId: "wi-1", status: "blocked", expectedStatus: "ready" },
       }),
       expect.anything()
     );
@@ -1899,7 +1899,7 @@ describe("workItemDialogMachine", () => {
     actor.send({ type: "OPEN", workItemId: "wi-1" });
     await waitFor(actor, (s) => s.matches("ready"));
 
-    actor.send({ type: "CHANGE_STATUS", status: "canceled" });
+    actor.send({ type: "CHANGE_STATUS", status: "canceled", expectedStatus: "ready" });
     await waitFor(actor, (s) => s.matches("updatingStatus"));
     const snap = await waitFor(actor, (s) => s.matches("ready"));
 

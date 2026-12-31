@@ -100,6 +100,7 @@ export function expandCommandToMachineEvent(
         type: "UPDATE_STATUS",
         toStatus: "ready",
         nowMs: facts.nowMs,
+        reason: command.reason,
         specComplete: facts.specComplete,
         unfinishedBlockersCount: facts.unfinishedBlockersCount,
         actorRole: caller.actorRole,
@@ -431,6 +432,22 @@ export function splitUpdateWorkItemPatch(
     ...(input.expectedStatus !== undefined ? { expectedStatus: input.expectedStatus } : {}),
   };
 
+  const trimmedReason = input.reason?.trim();
+  if (input.reason !== undefined) {
+    if (input.specChangeReason !== undefined) {
+      throw new DomainError("BAD_REQUEST", "reason cannot be combined with specChangeReason");
+    }
+    if (trimmedReason === undefined || trimmedReason.length === 0 || trimmedReason.length > 2000) {
+      throw new DomainError(
+        "BAD_REQUEST",
+        "reason must be a non-empty string of at most 2000 characters"
+      );
+    }
+    if (input.status === undefined || input.status === currentStatus) {
+      throw new DomainError("BAD_REQUEST", "reason requires a status change");
+    }
+  }
+
   if (input.specChangeReason !== undefined) {
     if (input.status !== undefined) {
       throw new DomainError(
@@ -472,6 +489,9 @@ export function splitUpdateWorkItemPatch(
       command: {
         type: "approve_spec",
         ...(input.expectedStatus !== undefined ? { expectedStatus: input.expectedStatus } : {}),
+        ...(trimmedReason !== undefined && trimmedReason.length > 0
+          ? { reason: trimmedReason }
+          : {}),
       },
     };
   }
@@ -486,7 +506,9 @@ export function splitUpdateWorkItemPatch(
         ...(input.leaseTtlSeconds !== undefined
           ? { leaseTtlSeconds: input.leaseTtlSeconds }
           : {}),
-        ...(input.reason !== undefined ? { reason: input.reason } : {}),
+        ...(trimmedReason !== undefined && trimmedReason.length > 0
+          ? { reason: trimmedReason }
+          : {}),
       },
     };
   }
@@ -675,6 +697,7 @@ export async function dispatchItemCommand(
       const workItem = await handlers.updateWorkItem({
         status: "ready",
         expectedStatus: "awaiting_spec_approval",
+        ...(command.reason !== undefined ? { reason: command.reason } : {}),
       });
       return { command: command.type, workItemId, status: workItem.status, workItem, permalink };
     }

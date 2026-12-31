@@ -3485,6 +3485,166 @@ describe("BoardView", () => {
     expect(findButtonByText(readonlyHost, "New Work Item")).toBeUndefined();
   });
 
+  it("asks for an optional reason before a board status drop and PATCHes only after confirm", async () => {
+    const project = makeProject();
+    const item = makeWorkItem({ id: "wi-board", itemKey: "CORE-9", title: "Board move", status: "ready" });
+    const board: ProjectBoard = {
+      project,
+      countsByStatus: makeCountsByStatus({ ready: 1 }),
+      items: [item],
+      verdictsByWorkItemId: {},
+      usageByWorkItemId: {},
+    };
+    const patches: Array<Record<string, unknown>> = [];
+    let failNext = false;
+    const fetchMock = vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (String(input).endsWith("/api/v1/work-items/wi-board") && method === "PATCH") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        patches.push(body);
+        if (failNext) {
+          failNext = false;
+          return Promise.resolve(
+            jsonResponse({ error: { message: "conflict" } }, 409)
+          );
+        }
+        return Promise.resolve(
+          jsonResponse({
+            workItem: { ...item, status: body.status },
+            permalink: "http://localhost/tickets/CORE-9",
+          })
+        );
+      }
+      return Promise.resolve(jsonResponse({}));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const onMutated = vi.fn();
+    const host = mountSolid(() => (
+      <BoardView
+        board={board}
+        viewMode="board"
+        onViewModeChange={vi.fn()}
+        canWriteTasks={true}
+        onSelectWorkItem={vi.fn()}
+        onOpenNewItem={vi.fn()}
+        onMutated={onMutated}
+      />
+    ));
+
+    const originalElementFromPoint = document.elementFromPoint?.bind(document);
+    const dropOn = (status: string) => {
+      document.elementFromPoint = () =>
+        document.querySelector(`[data-drop-target-status="${status}"]`);
+      const card = host.querySelector('[data-item-key="CORE-9"]') as HTMLElement;
+      card.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 0,
+          clientY: 0,
+          pointerId: 1,
+          button: 0,
+          pointerType: "mouse",
+        })
+      );
+      window.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          clientX: 40,
+          clientY: 24,
+          pointerId: 1,
+          pointerType: "mouse",
+        })
+      );
+      flush();
+      window.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          clientX: 40,
+          clientY: 24,
+          pointerId: 1,
+          pointerType: "mouse",
+        })
+      );
+      flush();
+    };
+
+    try {
+      dropOn("blocked");
+      expect(document.body.textContent).toContain("Move CORE-9 to Blocked?");
+      expect(patches).toHaveLength(0);
+      expect(host.querySelector('[data-item-key="CORE-9"]')?.getAttribute("data-status")).toBe(
+        "ready"
+      );
+
+      findButtonByText(document.body, "Cancel")?.click();
+      flush();
+      expect(document.body.textContent).not.toContain("Move CORE-9 to Blocked?");
+      expect(patches).toHaveLength(0);
+      expect(host.querySelector('[data-item-key="CORE-9"]')?.getAttribute("data-status")).toBe(
+        "ready"
+      );
+
+      dropOn("blocked");
+      const blankReason = document.body.querySelector(
+        'textarea[aria-label="Reason (optional)"]'
+      ) as HTMLTextAreaElement;
+      setInputValue(blankReason, "   ");
+      flush();
+      findButtonByText(document.body, "Move to Blocked")?.click();
+      await vi.waitFor(() => {
+        expect(patches).toHaveLength(1);
+        expect(onMutated).toHaveBeenCalledWith("Moved CORE-9 to Blocked");
+      });
+      expect(patches[0]).toEqual({ status: "blocked", expectedStatus: "ready" });
+
+      dropOn("backlog");
+      const typedReason = document.body.querySelector(
+        'textarea[aria-label="Reason (optional)"]'
+      ) as HTMLTextAreaElement;
+      setInputValue(typedReason, "  lane handoff  ");
+      flush();
+      findButtonByText(document.body, "Move to Backlog")?.click();
+      await vi.waitFor(() => {
+        expect(patches).toHaveLength(2);
+        expect(onMutated).toHaveBeenCalledWith("Moved CORE-9 to Backlog");
+      });
+      expect(patches[1]).toEqual({
+        status: "backlog",
+        expectedStatus: "ready",
+        reason: "lane handoff",
+      });
+
+      failNext = true;
+      dropOn("canceled");
+      const failedReason = document.body.querySelector(
+        'textarea[aria-label="Reason (optional)"]'
+      ) as HTMLTextAreaElement;
+      setInputValue(failedReason, "keep me");
+      flush();
+      findButtonByText(document.body, "Cancel Work Item")?.click();
+      await vi.waitFor(() => {
+        expect(patches).toHaveLength(3);
+        expect(findButtonByText(document.body, "Cancel Work Item")?.disabled).toBe(false);
+      });
+      expect(document.body.textContent).toContain("Move CORE-9 to Canceled?");
+      expect(
+        (
+          document.body.querySelector(
+            'textarea[aria-label="Reason (optional)"]'
+          ) as HTMLTextAreaElement
+        ).value
+      ).toBe("keep me");
+      expect(host.querySelector('[data-item-key="CORE-9"]')?.getAttribute("data-status")).toBe(
+        "ready"
+      );
+    } finally {
+      if (originalElementFromPoint) {
+        document.elementFromPoint = originalElementFromPoint;
+      }
+    }
+  });
+
   it("renders mobile column jump strip for all columns, ignores touch pointer drags, and renders responsive list table markers", () => {
     const project = makeProject();
     const items: WorkItemRecord[] = [
@@ -5879,25 +6039,22 @@ describe("View state management", () => {
     const fetchMock = vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = (init?.method ?? "GET").toUpperCase();
-      if (url.endsWith("/api/v1/work-items/wi-1/commands") && method === "POST") {
+      if (url.endsWith("/api/v1/work-items/wi-1") && method === "PATCH") {
         const body = JSON.parse(String(init?.body ?? "{}")) as {
-          type?: string;
-          toStatus?: WorkItemStatus;
+          status?: WorkItemStatus;
         };
-        if (body.type === "change_status" && body.toStatus === "canceled") {
+        if (body.status === "canceled") {
           currentDetail = withServerAllowedActions(makeWorkItemDetail(canceledItem));
+        } else if (body.status === "blocked") {
+          currentDetail = withServerAllowedActions(
+            makeWorkItemDetail({ ...readyItem, status: "blocked" })
+          );
         }
         return Promise.resolve(
-          new Response(
-            JSON.stringify({
-              command: "change_status",
-              workItemId: "wi-1",
-              status: currentDetail.workItem.status,
-              workItem: currentDetail.workItem,
-              permalink: "http://localhost/tickets/CORE-1",
-            }),
-            { status: 200, headers: { "Content-Type": "application/json" } }
-          )
+          jsonResponse({
+            workItem: currentDetail.workItem,
+            permalink: "http://localhost/tickets/CORE-1",
+          })
         );
       }
       return Promise.resolve(
@@ -5946,31 +6103,95 @@ describe("View state management", () => {
     flush();
 
     await vi.waitFor(() => {
-      const alert = moveSection?.querySelector('[role="alert"]');
-      expect(alert?.textContent).toContain("Move to Canceled?");
+      expect(document.body.textContent).toContain("Move CORE-1 to Canceled?");
+      expect(document.body.textContent).toContain(
+        "Terminal states cannot be reverted from the board or detail view."
+      );
     });
 
-    const cmdCallsBeforeConfirm = fetchMock.mock.calls.filter(
-      ([input, init]) =>
-        String(input).endsWith("/api/v1/work-items/wi-1/commands") &&
-        ((init as RequestInit | undefined)?.method ?? "GET").toUpperCase() === "POST"
-    );
-    expect(cmdCallsBeforeConfirm).toHaveLength(0);
+    const patchCalls = () =>
+      fetchMock.mock.calls.filter(
+        ([input, init]) =>
+          String(input).endsWith("/api/v1/work-items/wi-1") &&
+          ((init as RequestInit | undefined)?.method ?? "GET").toUpperCase() === "PATCH"
+      );
+    expect(patchCalls()).toHaveLength(0);
+    expect(trigger.textContent).toContain("Ready");
 
-    const confirmBtn = findButtonByText(moveSection as HTMLElement, "Confirm");
-    expect(confirmBtn).toBeDefined();
-    confirmBtn?.click();
+    findButtonByText(document.body, "Cancel")?.click();
+    flush();
+    expect(document.body.textContent).not.toContain("Move CORE-1 to Canceled?");
+    expect(patchCalls()).toHaveLength(0);
+    expect(
+      (document.body.querySelector('[aria-label="Change work item status"]') as HTMLElement)
+        .textContent
+    ).toContain("Ready");
+
+    trigger.click();
+    flush();
+    const blockedOption = await vi.waitFor(() => {
+      const option = Array.from(document.body.querySelectorAll('[role="option"]')).find((el) =>
+        (el.textContent ?? "").includes("Blocked")
+      ) as HTMLElement | undefined;
+      expect(option).toBeDefined();
+      return option;
+    });
+    blockedOption?.click();
+    flush();
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("Move to Blocked");
+    });
+    findButtonByText(document.body, "Move to Blocked")?.click();
 
     await vi.waitFor(() => {
-      const cmdCalls = fetchMock.mock.calls.filter(
-        ([input, init]) =>
-          String(input).endsWith("/api/v1/work-items/wi-1/commands") &&
-          ((init as RequestInit | undefined)?.method ?? "GET").toUpperCase() === "POST"
-      );
-      expect(cmdCalls).toHaveLength(1);
-      const body = JSON.parse(String((cmdCalls[0]?.[1] as RequestInit | undefined)?.body ?? "{}"));
-      expect(body).toEqual({ type: "change_status", toStatus: "canceled" });
+      expect(patchCalls()).toHaveLength(1);
     });
+    expect(JSON.parse(String((patchCalls()[0]?.[1] as RequestInit | undefined)?.body ?? "{}"))).toEqual(
+      { status: "blocked", expectedStatus: "ready" }
+    );
+
+    await vi.waitFor(() => {
+      expect(onMutated).toHaveBeenCalledWith("Moved CORE-1 to Blocked");
+      expect(
+        document.body.querySelector('[aria-label="Change work item status"]')?.textContent
+      ).toContain("Blocked");
+    });
+
+    const recoveredTrigger = document.body.querySelector(
+      '[aria-label="Change work item status"]'
+    ) as HTMLButtonElement;
+    recoveredTrigger.click();
+    flush();
+    const canceledAgain = await vi.waitFor(() => {
+      const option = Array.from(document.body.querySelectorAll('[role="option"]')).find((el) =>
+        (el.textContent ?? "").includes("Canceled")
+      ) as HTMLElement | undefined;
+      expect(option).toBeDefined();
+      return option;
+    });
+    canceledAgain?.click();
+    flush();
+    const reasonField = (await vi.waitFor(() => {
+      const field = document.body.querySelector(
+        'textarea[aria-label="Reason (optional)"]'
+      ) as HTMLTextAreaElement | null;
+      expect(field).not.toBeNull();
+      return field;
+    })) as HTMLTextAreaElement;
+    setInputValue(reasonField, "  operator note  ");
+    flush();
+    findButtonByText(document.body, "Cancel Work Item")?.click();
+
+    await vi.waitFor(() => {
+      expect(patchCalls()).toHaveLength(2);
+    });
+    expect(JSON.parse(String((patchCalls()[1]?.[1] as RequestInit | undefined)?.body ?? "{}"))).toEqual(
+      {
+        status: "canceled",
+        expectedStatus: "blocked",
+        reason: "operator note",
+      }
+    );
 
     await vi.waitFor(() => {
       expect(onMutated).toHaveBeenCalledWith("Moved CORE-1 to Canceled");
@@ -10354,6 +10575,7 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
         onMaxCostChange={vi.fn()}
         onResetQuarantine={vi.fn()}
         onSaveMetadata={vi.fn()}
+        onRequestStatusChange={vi.fn()}
         onLaneDraftChange={vi.fn()}
         onLabelsDraftChange={vi.fn()}
         onApplyLane={vi.fn()}
@@ -10518,6 +10740,7 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
         onMaxCostChange={vi.fn()}
         onResetQuarantine={vi.fn()}
         onSaveMetadata={vi.fn()}
+        onRequestStatusChange={vi.fn()}
         onLaneDraftChange={vi.fn()}
         onLabelsDraftChange={vi.fn()}
         onApplyLane={vi.fn()}
