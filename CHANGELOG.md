@@ -2,6 +2,27 @@
 
 All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-builder`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and portable skills).
 
+## v0.13.0 (2026-12-31)
+
+Minor release driving work-item state transitions through typed command endpoints, supporting direct creation of items in `awaiting_spec_approval`, and hardening multipart media upload and VCS webhook body size limits (922/922 tests across 56 suites, 14 lifecycle states, 13 D1 migrations, 21 D1 tables, 11 DO SQLite tables, 86 REST routes, 26 MCP tools).
+
+### Added
+
+- **Typed work-item command bus (`#156`, PROJZ-112).** Introduces `src/domain/commands.ts` and `src/do/commands.ts` along with `POST /api/v1/projects/:projectId/commands` and `POST /api/v1/work-items/:id/commands` (86 REST routes total) so the control plane, `ProjectCoordinatorDO`, and Web UI (`web/src/api.ts`, `ticketPageMachine`, `workItemDialogMachine`, `BoardView`, `DagView`, `InboxView`, and `TicketDetailView`) drive work-item state transitions through typed, authorized commands while rejecting internal-only commands with `403 FORBIDDEN`. Includes `change_status` reason forwarding, explicit spec approve/request-changes commands, and 1,500+ lines of unit and coordinator tests in `test/commands.test.ts`.
+- **Create work items directly in `awaiting_spec_approval` (`#153`, PROJZ-111).** Allows creating work items directly in `awaiting_spec_approval` from the API and Web UI (`NewWorkItemDialog`, `QuickWorkItemDialog`), with matching board/lifecycle support, notifications, and updated `docs/manual/chapters/03-board.html` and `skills/projectz-pm/SKILL.md`.
+
+### Fixed
+
+- **Bounded multipart media uploads (`#155`).** Extracts shared streaming byte-limit helpers into `src/lib/http.ts` and bounds multipart upload request bodies before calling `formData()` in `src/api/routes.ts` so oversized uploads are rejected with `413` before unbounded buffering (`test/media-upload-limit.test.ts`).
+- **Bounded VCS webhook payload buffering (`#152`).** Enforces the body size limit before buffering incoming webhook payloads in `src/vcs/webhook.ts` (`test/vcs-webhook-limit.test.ts`).
+- **`WorkItemDialog` busy guard (`#154`).** Includes `requestingSpecChanges` in the `WorkItemDialog` `actionBusy` guard so concurrent actions cannot fire while a spec change request is in flight.
+
+### Upgrade notes
+
+- No new D1 or `ProjectCoordinatorDO` migrations since `v0.12.0` (remains at 13 D1 migrations, 21 D1 tables, and 11 DO SQLite tables).
+- REST route count increases from 84 to 86 with `POST /api/v1/projects/:projectId/commands` and `POST /api/v1/work-items/:id/commands`.
+- No UI screenshot PNGs under `docs/manual/assets/` or `docs/slides/assets/` were recaptured during this release cut.
+
 ## v0.12.0 (2026-12-31)
 
 Minor release adding human approval of autonomous PM specs (`awaiting_spec_approval`), force-stopping active agent jobs from the Telemetry UI, the interactive `/statechart` view for `workItemMachine`, and CLI usage docs for running supported coding agents (881/881 tests across 54 suites, 14 lifecycle states, 13 D1 migrations, 21 D1 tables, 11 DO SQLite tables, 84 REST routes, 26 MCP tools).
