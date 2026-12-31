@@ -63,7 +63,7 @@ import type {
 } from "../domain/worker-protocol";
 import { DomainError } from "../lib/errors";
 import { parseJsonWithSchema } from "../lib/json";
-import { logWarn } from "../lib/logger";
+import { logError, logWarn } from "../lib/logger";
 import { buildWorkItemPermalink } from "../lib/urls";
 import { classifyBoardEventForNotification } from "../domain/notifications";
 import { dispatchOptionalWebhook } from "../services/alerts";
@@ -4489,35 +4489,45 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
 
-    await flushD1SyncOutboxImpl(this.d1OutboxDeps(), nowMs);
-    await expireWorkItemLeases(
-      {
-        ...this.coreWorkflowDeps(),
-        scheduleReadyWebhook: (payload) => this.scheduleReadyWebhook(payload),
-        notifyPmWorkersBacklog: (projectId, workItemIds, reason) =>
-          this.notifyPmWorkersBacklog(projectId, workItemIds, reason),
-      },
-      nowMs,
-      nowIso
-    );
-    await expireTimedOutWorkers(this.workerRegistryDeps(), nowMs, nowIso);
-    await expireReviewLeases(this.reviewDeps(), nowMs);
-    const self = this;
-    flushPendingWorkerLogPrunes(
-      this.ctx,
-      {
-        get logsSincePrune() {
-          return self.logsSincePrune;
+    try {
+      try {
+        await flushD1SyncOutboxImpl(this.d1OutboxDeps(), nowMs);
+      } catch (error) {
+        logError("do_alarm_outbox_flush_failed", {
+          projectId: resolveProjectIdSyncImpl(this.ctx.storage.sql),
+          error,
+        });
+      }
+      await expireWorkItemLeases(
+        {
+          ...this.coreWorkflowDeps(),
+          scheduleReadyWebhook: (payload) => this.scheduleReadyWebhook(payload),
+          notifyPmWorkersBacklog: (projectId, workItemIds, reason) =>
+            this.notifyPmWorkersBacklog(projectId, workItemIds, reason),
         },
-        set logsSincePrune(value: number) {
-          self.logsSincePrune = value;
+        nowMs,
+        nowIso
+      );
+      await expireTimedOutWorkers(this.workerRegistryDeps(), nowMs, nowIso);
+      await expireReviewLeases(this.reviewDeps(), nowMs);
+      const self = this;
+      flushPendingWorkerLogPrunes(
+        this.ctx,
+        {
+          get logsSincePrune() {
+            return self.logsSincePrune;
+          },
+          set logsSincePrune(value: number) {
+            self.logsSincePrune = value;
+          },
+          pendingLogPruneClients: this.pendingLogPruneClients,
+          pendingLogPruneProjects: this.pendingLogPruneProjects,
         },
-        pendingLogPruneClients: this.pendingLogPruneClients,
-        pendingLogPruneProjects: this.pendingLogPruneProjects,
-      },
-      () => resolveProjectIdSyncImpl(this.ctx.storage.sql)
-    );
-    await runRetentionSweepImpl(this.ctx, this.env, nowMs);
-    await this.rescheduleAlarm();
+        () => resolveProjectIdSyncImpl(this.ctx.storage.sql)
+      );
+      await runRetentionSweepImpl(this.ctx, this.env, nowMs);
+    } finally {
+      await this.rescheduleAlarm();
+    }
   }
 }
