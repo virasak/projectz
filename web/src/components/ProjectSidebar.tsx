@@ -304,8 +304,8 @@ export function ProjectSidebar<T extends string>(props: ProjectSidebarProps<T>) 
           "bg-surface text-text-primary",
           props.isDesktop
             ? cx(
-                "relative shrink-0 border-r border-border-subtle transition-[width] duration-200 ease-out",
-                props.open ? "w-60 overflow-x-clip" : "w-14 overflow-x-hidden"
+                "relative shrink-0 overflow-x-clip border-r border-border-subtle transition-[width] duration-200 ease-out",
+                props.open ? "w-60" : "w-14"
               )
             : cx(
                 "fixed inset-y-0 left-0 z-70 w-64 max-w-[85vw] border-r border-border-subtle shadow-2xl",
