@@ -9,11 +9,24 @@ import { executableStartupMethods } from "./process";
 import type { AgentSpawnContext, AgentSpawnHandle, CodingAgentAdapter } from "./types";
 
 export const ACP_PROTOCOL_VERSION = 1;
+export const ACP_HANDSHAKE_TIMEOUT_MS = 30_000;
 const ACP_CLIENT_INFO = { name: "projectz-worker", version: "1.0.0" } as const;
 const ACP_CLOSE_GRACE_MS = 2_000;
 const ACP_SIGTERM_GRACE_MS = 2_000;
 const ACP_SIGKILL_GRACE_MS = 1_000;
 const JSONRPC_METHOD_NOT_FOUND = -32601;
+
+export class AcpRequestTimeoutError extends Error {
+  readonly method: string;
+  readonly timeoutMs: number;
+
+  constructor(method: string, timeoutMs: number) {
+    super(`ACP '${method}' request timed out after ${timeoutMs}ms`);
+    this.name = "AcpRequestTimeoutError";
+    this.method = method;
+    this.timeoutMs = timeoutMs;
+  }
+}
 
 export interface AcpHttpHeader {
   name: string;
@@ -30,6 +43,7 @@ export interface AcpHttpMcpServer {
 interface PendingRpcCall {
   resolve: (result: unknown) => void;
   reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout> | null;
 }
 
 function readNonEmptyString(value: unknown): string | null {
@@ -163,7 +177,11 @@ function hasAgentHttpMcpCapability(initResult: unknown): boolean {
   return mcpCapabilities.http === true;
 }
 
-function spawnAcpProcess(context: AgentSpawnContext): AgentSpawnHandle {
+export function spawnAcpProcess(
+  context: AgentSpawnContext,
+  options?: { handshakeTimeoutMs?: number }
+): AgentSpawnHandle {
+  const handshakeTimeoutMs = options?.handshakeTimeoutMs ?? ACP_HANDSHAKE_TIMEOUT_MS;
   const child = spawn(context.command.bin, context.command.args, {
     cwd: context.cwd,
     env: context.env,
@@ -215,14 +233,32 @@ function spawnAcpProcess(context: AgentSpawnContext): AgentSpawnHandle {
     }
   };
 
+  const clearPendingTimer = (entry: PendingRpcCall): void => {
+    if (entry.timer !== null) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+  };
+
+  const clearAllPendingTimers = (): void => {
+    for (const entry of pending.values()) {
+      clearPendingTimer(entry);
+    }
+  };
+
   const rejectAllPending = (reason: Error): void => {
     for (const entry of pending.values()) {
+      clearPendingTimer(entry);
       entry.reject(reason);
     }
     pending.clear();
   };
 
-  const sendRequest = (method: string, params?: Record<string, unknown>): Promise<unknown> => {
+  const sendRequest = (
+    method: string,
+    params?: Record<string, unknown>,
+    timeoutMs?: number
+  ): Promise<unknown> => {
     if (childExited) {
       return Promise.reject(new Error(`ACP agent exited before sending '${method}'`));
     }
@@ -237,8 +273,27 @@ function spawnAcpProcess(context: AgentSpawnContext): AgentSpawnHandle {
       message.params = params;
     }
     return new Promise<unknown>((resolve, reject) => {
-      pending.set(id, { resolve, reject });
+      const entry: PendingRpcCall = { resolve, reject, timer: null };
+      if (timeoutMs !== undefined && timeoutMs > 0) {
+        entry.timer = setTimeout(() => {
+          const current = pending.get(id);
+          if (!current) {
+            return;
+          }
+          current.timer = null;
+          pending.delete(id);
+          context.logger.warn("acp_request_timeout", {
+            ...baseLogFields,
+            method,
+            timeoutMs,
+          });
+          current.reject(new AcpRequestTimeoutError(method, timeoutMs));
+        }, timeoutMs);
+        entry.timer.unref();
+      }
+      pending.set(id, entry);
       if (!writeMessage(message)) {
+        clearPendingTimer(entry);
         pending.delete(id);
         reject(new Error(`ACP agent stdin is not writable for '${method}'`));
       }
@@ -317,6 +372,7 @@ function spawnAcpProcess(context: AgentSpawnContext): AgentSpawnHandle {
       if (!call) {
         return;
       }
+      clearPendingTimer(call);
       pending.delete(numericId);
       if (Object.hasOwn(parsed, "error") && parsed.error !== undefined) {
         call.reject(new Error(formatJsonRpcErrorMessage(parsed.error)));
@@ -375,6 +431,7 @@ function spawnAcpProcess(context: AgentSpawnContext): AgentSpawnHandle {
         return;
       }
       settled = true;
+      clearAllPendingTimers();
       clearTimers();
       flushStdout();
       flushStderr();
@@ -460,14 +517,18 @@ function spawnAcpProcess(context: AgentSpawnContext): AgentSpawnHandle {
     });
 
     const runProtocol = async (): Promise<void> => {
-      const initResult = await sendRequest("initialize", {
-        protocolVersion: ACP_PROTOCOL_VERSION,
-        clientCapabilities: {
-          fs: { readTextFile: false, writeTextFile: false },
-          terminal: false,
+      const initResult = await sendRequest(
+        "initialize",
+        {
+          protocolVersion: ACP_PROTOCOL_VERSION,
+          clientCapabilities: {
+            fs: { readTextFile: false, writeTextFile: false },
+            terminal: false,
+          },
+          clientInfo: ACP_CLIENT_INFO,
         },
-        clientInfo: ACP_CLIENT_INFO,
-      });
+        handshakeTimeoutMs
+      );
 
       const supportsHttp = hasAgentHttpMcpCapability(initResult);
       const mcpServers = buildAcpMcpServers(
@@ -480,10 +541,14 @@ function spawnAcpProcess(context: AgentSpawnContext): AgentSpawnHandle {
         supportsHttp
       );
 
-      const newSessionResult = await sendRequest("session/new", {
-        cwd: context.cwd,
-        mcpServers,
-      });
+      const newSessionResult = await sendRequest(
+        "session/new",
+        {
+          cwd: context.cwd,
+          mcpServers,
+        },
+        handshakeTimeoutMs
+      );
 
       const resolvedSessionId = isRecord(newSessionResult)
         ? readNonEmptyString(newSessionResult.sessionId)
@@ -501,11 +566,18 @@ function spawnAcpProcess(context: AgentSpawnContext): AgentSpawnHandle {
 
       if (context.model) {
         try {
-          await sendRequest("session/set_model", {
-            sessionId,
-            modelId: context.model,
-          });
+          await sendRequest(
+            "session/set_model",
+            {
+              sessionId,
+              modelId: context.model,
+            },
+            handshakeTimeoutMs
+          );
         } catch (error) {
+          if (error instanceof AcpRequestTimeoutError) {
+            throw error;
+          }
           context.logger.warn("acp_set_model_failed", {
             ...baseLogFields,
             sessionId,
