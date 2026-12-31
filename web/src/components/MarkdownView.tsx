@@ -798,6 +798,16 @@ const MARKDOWN_ROOT_CLASSES = [
   "[&_hr]:my-4 [&_hr]:border-0 [&_hr]:border-t [&_hr]:border-border-subtle",
 ].join(" ");
 
+const INLINE_MARKDOWN_ROOT_CLASSES = [
+  "[&_a]:font-medium [&_a]:text-accent [&_a]:underline [&_a]:underline-offset-2 hover:[&_a]:opacity-85",
+  "[&_code]:rounded [&_code]:border [&_code]:border-border-subtle [&_code]:bg-surface-muted [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[0.84em] [&_code]:text-text-primary",
+].join(" ");
+
+export function InlineMarkdown(props: { text: string; class?: string }) {
+  const nodes = createMemo(() => renderInline(props.text, "inline", 0));
+  return <span class={combineClass(INLINE_MARKDOWN_ROOT_CLASSES, props.class)}>{nodes()}</span>;
+}
+
 export function MarkdownView(props: MarkdownViewProps) {
   const blocks = createMemo(() => {
     const normalized = props.markdown.replace(/\r\n?/g, "\n");

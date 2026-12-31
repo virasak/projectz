@@ -5186,6 +5186,128 @@ describe("View state management", () => {
     expect(emptyHost.querySelector("[data-inbox-pane]")).toBeNull();
   });
 
+  it("InboxView renders spec markdown and acceptance criteria markdown in detail panes", async () => {
+    const gateItem = makeWorkItem({
+      id: "wi-gate-md",
+      itemKey: "CORE-10",
+      status: "awaiting_human_approval",
+      title: "Gate item with markdown criteria",
+      acceptanceCriteria: [
+        "Verify `npm run check` passes and **all** [docs](https://example.com) match",
+      ],
+    });
+    const specItem = makeWorkItem({
+      id: "wi-spec-md",
+      itemKey: "CORE-11",
+      status: "awaiting_spec_approval",
+      title: "Spec item with markdown",
+      specMarkdown: [
+        "# Overview",
+        "",
+        "Implement **markdown** rendering with `MarkdownView`.",
+        "",
+        "- First bullet",
+      ].join("\n"),
+      acceptanceCriteria: [
+        "Render `specMarkdown` as **formatted** HTML",
+        "Render [links](https://example.com/spec) safely",
+      ],
+    });
+
+    const project = makeProject();
+    const gateDetail = makeWorkItemDetail(gateItem, project);
+    const specDetail = makeWorkItemDetail(specItem, project);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((input: string | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/work-items/wi-gate-md")) {
+          return Promise.resolve(
+            new Response(JSON.stringify(gateDetail), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            })
+          );
+        }
+        if (url.endsWith("/api/v1/work-items/wi-spec-md")) {
+          return Promise.resolve(
+            new Response(JSON.stringify(specDetail), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            })
+          );
+        }
+        return Promise.reject(new Error(`Unexpected fetch URL: ${url}`));
+      })
+    );
+
+    const inbox: ProjectInbox = {
+      projectId: "proj-1",
+      trustBoundaryGlobs: [],
+      pendingGates: [
+        {
+          id: "gate-md",
+          workItemId: "wi-gate-md",
+          itemKey: "CORE-10",
+          workItemTitle: "Gate item with markdown criteria",
+          gateType: "trust_boundary",
+          status: "pending",
+          reason: "Touched auth",
+          requestedBy: "builder-1",
+          createdAt: "2026-04-01T00:00:00.000Z",
+          decidedAt: null,
+          decidedBy: null,
+          decisionNote: null,
+        },
+      ],
+      quarantinedItems: [],
+      awaitingSpecApprovalItems: [specItem],
+      verdictsByWorkItemId: {},
+    };
+
+    const host = mountSolid(() => (
+      <InboxView inbox={inbox} refreshNonce={0} onSelectWorkItem={vi.fn()} onMutated={vi.fn()} />
+    ));
+
+    await vi.waitFor(() => {
+      expect(
+        host.querySelector('article[data-kind="approval"] tbody th[scope="row"]')
+      ).not.toBeNull();
+    });
+
+    const gateCriterionCell = host.querySelector(
+      'article[data-kind="approval"] tbody th[scope="row"]'
+    );
+    expect(gateCriterionCell?.querySelector("code")?.textContent).toBe("npm run check");
+    expect(gateCriterionCell?.querySelector("strong")?.textContent).toBe("all");
+    expect(gateCriterionCell?.querySelector('a[href="https://example.com"]')?.textContent).toBe(
+      "docs"
+    );
+
+    selectInboxOption(host, "CORE-11");
+    await vi.waitFor(() => {
+      expect(host.querySelector('article[data-kind="spec-approval"]')).not.toBeNull();
+    });
+
+    const specArticle = host.querySelector('article[data-kind="spec-approval"]');
+    expect(specArticle).not.toBeNull();
+    expect(
+      Array.from(specArticle?.querySelectorAll("h2") ?? []).map((el) => el.textContent)
+    ).toContain("Overview");
+    expect(specArticle?.innerHTML).toContain("<strong>markdown</strong>");
+    expect(specArticle?.innerHTML).toContain("<code>MarkdownView</code>");
+    expect(specArticle?.innerHTML).not.toContain("# Overview");
+
+    const criteriaItems = specArticle?.querySelectorAll("ul > li") ?? [];
+    const criteriaHtml = Array.from(criteriaItems)
+      .map((el) => el.innerHTML)
+      .join("\n");
+    expect(criteriaHtml).toContain("<code>specMarkdown</code>");
+    expect(criteriaHtml).toContain("<strong>formatted</strong>");
+    expect(criteriaHtml).toContain('href="https://example.com/spec"');
+  });
+
   it("InboxView maintains independent per-gate notes and per-item quarantine budget drafts", () => {
     const inbox: ProjectInbox = {
       projectId: "proj-1",
