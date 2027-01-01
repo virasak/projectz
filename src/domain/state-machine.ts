@@ -406,10 +406,16 @@ export type WorkItemMachineEvent =
       toStatus: WorkItemStatus;
       incrementFixRound?: boolean;
       reason?: string;
+    }
+  | {
+      type: "CI_PASSED";
+      headSha: string;
+      nowMs?: number;
     };
 
 export type WorkItemEmittedEvent =
   | { type: "RESCHEDULE_ALARM" }
+  | { type: "CHECK_PR_MERGEABLE" }
   | { type: "SUPERSEDE_PENDING_GATES"; reason: string }
   | { type: "QUARANTINED"; reason: string; reasons?: string[] }
   | { type: "READY_NOTIFICATION"; reason?: string }
@@ -1104,9 +1110,11 @@ export const workItemMachine = createMachine({
       CANCEL: types<EventPayloadSchema<"CANCEL">>(),
       UPDATE_STATUS: types<EventPayloadSchema<"UPDATE_STATUS">>(),
       WEBHOOK_TRANSITION: types<EventPayloadSchema<"WEBHOOK_TRANSITION">>(),
+      CI_PASSED: types<EventPayloadSchema<"CI_PASSED">>(),
     },
     emitted: {
       RESCHEDULE_ALARM: types<void>(),
+      CHECK_PR_MERGEABLE: types<void>(),
       SUPERSEDE_PENDING_GATES: types<EmittedPayloadSchema<"SUPERSEDE_PENDING_GATES">>(),
       QUARANTINED: types<EmittedPayloadSchema<"QUARANTINED">>(),
       READY_NOTIFICATION: types<EmittedPayloadSchema<"READY_NOTIFICATION">>(),
@@ -2053,7 +2061,19 @@ export const workItemMachine = createMachine({
                         const shouldConsume =
                           event.consumedReviewLeaseId !== undefined ||
                           (event.focus !== undefined && event.actorRole === "human");
+                        const nowMs = event.nowMs ?? Date.now();
                         if (!shouldConsume) {
+                          if (!isAdvisoryOrErrorVerdict(event) && event.verdict === "pass") {
+                            const hasUnexpired = context.activeReviewLeases.some(
+                              (lease) => lease.expiresAtMs > nowMs
+                            );
+                            if (!hasUnexpired) {
+                              return {
+                                target: ".unclaimed",
+                                reenter: true,
+                              };
+                            }
+                          }
                           return {};
                         }
                         const nextLeases =
@@ -2068,16 +2088,29 @@ export const workItemMachine = createMachine({
                                     lease.reviewedSha === event.reviewedSha
                                   )
                               );
-                        const nowMs = event.nowMs ?? Date.now();
                         const hasUnexpired = nextLeases.some(
                           (lease) => lease.expiresAtMs > nowMs
                         );
                         enq.emit({ type: "RESCHEDULE_ALARM" });
                         return {
                           target: hasUnexpired ? ".claimed" : ".unclaimed",
+                          reenter: !hasUnexpired,
                           context: {
                             activeReviewLeases: nextLeases,
                           },
+                        };
+                      },
+                    },
+                    CI_PASSED: {
+                      meta: { targetStatuses: ["in_review"] },
+                      to: ({ context, event }) => {
+                        const nowMs = event.nowMs ?? Date.now();
+                        const hasUnexpired = context.activeReviewLeases.some(
+                          (lease) => lease.expiresAtMs > nowMs
+                        );
+                        return {
+                          target: hasUnexpired ? ".claimed" : ".unclaimed",
+                          reenter: true,
                         };
                       },
                     },
@@ -2124,6 +2157,9 @@ export const workItemMachine = createMachine({
                   states: {
                     unclaimed: {
                       meta: WORK_ITEM_STATUS_META.in_review,
+                      entry: (_, enq) => {
+                        enq.emit({ type: "CHECK_PR_MERGEABLE" });
+                      },
                     },
                     claimed: {
                       tags: ["hasActiveLease"],
@@ -3205,6 +3241,13 @@ export function explainTransitionRejection(
         message: `Transition from '${status}' to '${targetStatus}' is not allowed`,
       };
     }
+
+    case "CI_PASSED": {
+      return {
+        code: "INVALID_TRANSITION",
+        message: `Cannot record CI pass when work item is '${status}'`,
+      };
+    }
   }
 }
 
@@ -3237,6 +3280,7 @@ const EVENT_LABELS: Record<WorkItemMachineEvent["type"], string> = {
   CANCEL: "Cancel Work Item",
   UPDATE_STATUS: "Update Status",
   WEBHOOK_TRANSITION: "Webhook Transition",
+  CI_PASSED: "CI Passed",
 };
 
 function targetKeyToStatus(key: string): WorkItemStatus | null {
@@ -3485,6 +3529,12 @@ function buildSampleWorkItemEvent(
       return {
         type: "WEBHOOK_TRANSITION",
         toStatus: status,
+      };
+    case "CI_PASSED":
+      return {
+        type: "CI_PASSED",
+        headSha: "",
+        nowMs,
       };
   }
 }

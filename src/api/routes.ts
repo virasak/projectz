@@ -134,7 +134,7 @@ import {
   testProjectVcsConnection,
 } from "../vcs/settings";
 import { handleProjectVcsWebhook, listProjectWebhookDeliveries } from "../vcs/webhook";
-import { maybeMergeWorkItemPullRequest, reconcileStaleOpenPrLinks } from "../workflows/reconcile";
+import { reconcileStaleOpenPrLinks } from "../workflows/reconcile";
 
 type AppBindings = {
   Bindings: Env;
@@ -972,20 +972,6 @@ export function createApp(): Hono<AppBindings> {
       command,
       permalink,
     });
-    if (
-      ((result.command === "submit_review_verdict" &&
-        command.type === "submit_review_verdict" &&
-        command.verdict === "pass") ||
-        (result.command === "decide_approval_gate" &&
-          command.type === "decide_approval_gate" &&
-          command.decision === "approved")) &&
-      result.status === "in_review"
-    ) {
-      const mergeResult = await maybeMergeWorkItemPullRequest(c.env, existing.id);
-      if (mergeResult.merged) {
-        return c.json({ ...result, status: "done" }, 200);
-      }
-    }
     return c.json(result, 200);
   });
 
@@ -1185,12 +1171,6 @@ export function createApp(): Hono<AppBindings> {
       findings: input.findings,
       reviewLeaseId: input.reviewLeaseId,
     });
-    if (result.verdict.verdict === "pass" && result.status === "in_review") {
-      const mergeResult = await maybeMergeWorkItemPullRequest(c.env, workItemId);
-      if (mergeResult.merged) {
-        return c.json({ ...result, status: "done" }, 201);
-      }
-    }
     return c.json(result, 201);
   });
 
@@ -1437,12 +1417,6 @@ export function createApp(): Hono<AppBindings> {
       decision: input.decision,
       decisionNote: input.decisionNote,
     });
-    if (input.decision === "approved" && result.status === "in_review") {
-      const mergeResult = await maybeMergeWorkItemPullRequest(c.env, result.gate.workItemId);
-      if (mergeResult.merged) {
-        return c.json({ ...result, status: "done" });
-      }
-    }
     return c.json(result);
   });
 

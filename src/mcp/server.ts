@@ -73,7 +73,6 @@ import {
   listReadyTasks,
   searchWorkItems,
 } from "../services/work-items";
-import { maybeMergeWorkItemPullRequest } from "../workflows/reconcile";
 
 function toWorkItemSummary(item: WorkItemRecord, env: { APP_BASE_URL?: string }) {
   return {
@@ -598,7 +597,7 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
       executeMcpTool(actor, "reviews:write", async () => {
         const workItem = await getWorkItemById(env.DB, args.workItemId);
         const stub = env.PROJECT_COORDINATOR.getByName(workItem.projectId);
-        const result = await stub.submitReviewVerdict({
+        return stub.submitReviewVerdict({
           workItemId: args.workItemId,
           actorId: actor.id,
           actorRole: actor.role,
@@ -615,13 +614,6 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
           findings: args.findings,
           reviewLeaseId: args.reviewLeaseId,
         });
-        if (result.verdict.verdict === "pass" && result.status === "in_review") {
-          const mergeResult = await maybeMergeWorkItemPullRequest(env, args.workItemId);
-          if (mergeResult.merged) {
-            return { ...result, status: "done" as const };
-          }
-        }
-        return result;
       })
   );
 

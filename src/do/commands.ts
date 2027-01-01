@@ -335,6 +335,13 @@ export function expandCommandToMachineEvent(
         type: "REVIEW_LEASE_EXPIRED",
         nowMs: facts.nowMs,
       };
+
+    case "ci_passed":
+      return {
+        type: "CI_PASSED",
+        headSha: command.headSha,
+        nowMs: facts.nowMs,
+      };
   }
 }
 
@@ -651,6 +658,9 @@ export interface ItemCommandHandlers {
   expireReviewLease(
     command: Extract<InternalWorkItemCommand, { type: "expire_review_lease" }>
   ): Promise<{ releasedCount: number }>;
+  ciPassed(
+    command: Extract<InternalWorkItemCommand, { type: "ci_passed" }>
+  ): Promise<{ status: WorkItemStatus; merged: boolean }>;
 }
 
 export async function dispatchItemCommand(
@@ -836,6 +846,11 @@ export async function dispatchItemCommand(
 
     case "expire_review_lease": {
       const result = await handlers.expireReviewLease(command);
+      return { command: command.type, workItemId, ...result };
+    }
+
+    case "ci_passed": {
+      const result = await handlers.ciPassed(command);
       return { command: command.type, workItemId, ...result };
     }
   }

@@ -291,14 +291,14 @@ describe("StatechartView", () => {
     expect(webhookBtn?.getAttribute("aria-pressed")).toBe("false");
 
     const beforeSummary = host.querySelector('[data-statechart-summary="true"]')?.textContent ?? "";
-    expect(beforeSummary).toContain("56/178");
+    expect(beforeSummary).toContain("57/179");
 
     adminBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     flush();
 
     expect(adminBtn?.getAttribute("aria-pressed")).toBe("true");
     const afterSummary = host.querySelector('[data-statechart-summary="true"]')?.textContent ?? "";
-    expect(afterSummary).toContain("119/178");
+    expect(afterSummary).toContain("120/179");
   });
 
   it("highlights initialStatus node and opens its detail panel on load, and handles null safely", () => {

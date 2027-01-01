@@ -766,7 +766,8 @@ async function reconcileCheckEvent(
   repo: ProjectRepositoryRecord,
   message: Extract<VcsQueueMessage, { kind: "check_run_event" | "check_suite_event" }>,
   installationId: number,
-  client: VcsClient | null
+  client: VcsClient | null,
+  hasCustomVcsClient = false
 ): Promise<ReconcileResult> {
   const links = await findPrLinksForCheck(env.DB, repo.id, message.headSha, message.prNumbers);
   if (links.length === 0) {
@@ -989,14 +990,21 @@ async function reconcileCheckEvent(
     }
 
     if (!settled && ciStatus === "success") {
-      const mergeResult = await maybeBackendMergePullRequest({
-        env,
-        repo,
-        workItem,
-        prLink: updatedLink,
-        installationId,
-        client,
+      const ciRes = await stub.notifyCiPassed({
+        workItemId: workItem.id,
+        headSha: message.headSha,
+        skipAutoMergeEffect: hasCustomVcsClient,
       });
+      const mergeResult = hasCustomVcsClient
+        ? await maybeBackendMergePullRequest({
+            env,
+            repo,
+            workItem,
+            prLink: updatedLink,
+            installationId,
+            client,
+          })
+        : { merged: ciRes.merged, unlockedWorkItemIds: [] };
       if (mergeResult.merged) {
         commentStatus = "done";
         iterationResult = {
@@ -1344,7 +1352,14 @@ export async function reconcileVcsEvent(
       return reconcilePullRequestEvent(env, repo, message, installationId, client);
     case "check_run_event":
     case "check_suite_event":
-      return reconcileCheckEvent(env, repo, message, installationId, client);
+      return reconcileCheckEvent(
+        env,
+        repo,
+        message,
+        installationId,
+        client,
+        Boolean(options?.vcsClient)
+      );
     case "pull_request_review_event":
       return reconcilePullRequestReviewEvent(env, repo, message, installationId, client);
     case "issue_comment_event":
