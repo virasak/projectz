@@ -12,7 +12,7 @@ Docs site (GitHub Pages): https://virasak.github.io/projectz/ with a landing pag
 | :--- | :--- | :--- | :--- |
 | API, MCP, and SPA gateway | Workers + Static Assets | `src/index.ts`, `src/api/routes.ts` | Serves `/api/v1/*`, Streamable HTTP `/mcp`, `/webhooks/projects/:projectId/:provider`, `/ws/projects/:projectId`, `/ws/projects/:projectId/worker`, and `web/dist` |
 | Lease and DAG coordinator | SQLite Durable Object (`ProjectCoordinatorDO`) | `src/do/ProjectCoordinatorDO.ts`, `src/do/*.ts` | One DO instance per `projectId` for atomic task claims, monotonic fencing tokens, cycle detection, alarm-based lease expiry, budget quarantine, `worker_clients`, `worker_dispatch_state`, `worker_logs`, `review_leases`, and hibernatable WebSockets |
-| Relational database | Cloudflare D1 (`DB`) | `migrations/`, `src/services/work-items.ts`, `src/services/device-auth.ts`, `src/services/push-subscriptions.ts`, `src/vcs/settings.ts` | Stores projects, repositories, encrypted per-project VCS settings, work items (nullable `spec_feedback` from `migrations/0013_spec_feedback.sql`), dependencies, checkpoints, PR links, review findings, review leases, approval gates, webhook delivery IDs, actors (with Ed25519 public key fingerprints), `worker_device_enrollments`, `push_subscriptions`, and `agent_usage_events` (nullable `effort` from `migrations/0012_usage_effort.sql`) |
+| Relational database | Cloudflare D1 (`DB`) | `migrations/`, `src/services/work-items.ts`, `src/services/device-auth.ts`, `src/services/push-subscriptions.ts`, `src/vcs/settings.ts` | Stores projects, repositories, encrypted per-project VCS settings, work items (nullable `spec_feedback` from `migrations/0013_spec_feedback.sql`), dependencies, checkpoints, PR links, review findings, review leases, approval gates, webhook delivery IDs, `vcs_reconcile_effects` (`migrations/0014_vcs_reconcile_effects.sql`), actors (with Ed25519 public key fingerprints), `worker_device_enrollments`, `push_subscriptions`, and `agent_usage_events` (nullable `effort` from `migrations/0012_usage_effort.sql`) |
 | Artifact store | Cloudflare R2 (`ARTIFACTS_BUCKET`) | `src/services/artifacts.ts` | Stores immutable `VerificationPacket` and execution log blobs under `artifacts/<workItemId>/<prefix>-<ulid>.json` and streams reads through `GET /api/v1/artifacts/*` |
 | Async webhook pipeline | Queues (`VCS_EVENTS_QUEUE`) + Workflows (`PrReconciliationWorkflow`) | `src/vcs/webhook.ts`, `src/vcs/providers/` (`github`, `gitlab`, `gitea`), `src/workflows/PrReconciliationWorkflow.ts`, `src/workflows/reconcile.ts` | Verifies per-project webhook signatures, deduplicates `(project_id, provider, delivery_id)`, and reconciles PR/MR, review, and CI check events |
 | Human-on-the-loop UI | Solid 2 + Vite SPA | `web/src/` | Collapsible left sidebar with footer controls, mobile bottom nav & installable PWA (`web/public/manifest.webmanifest`, `sw.js` `agent-pm-shell-v5` with hybrid Web Push + foreground WebSocket toast notifications), Execution Board (7 Kanban columns & List view, status/lane filters, state-machine-driven drag-and-drop, compact key/priority/status/title cards and rows under 640px), UI Project Creation (`+ New Project`), Dependency DAG view, Approval Inbox, Telemetry & Budget dashboard (token/model/effort breakdown, worker roster defaulting to online daemons, logs in a right-hand drawer), Project Settings (VCS & repositories), Full-Detail Ticket Page and inspector (shared Overview, Reviews, Media, Activity, and State tabs, with State Trajectory), Global Admin Role Token Management (`/admin`), and RFC 8628 device approval (`/device`) |
@@ -578,7 +578,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 - [Onboarding a project](docs/onboarding-project.md) runbook for registering a repository (`github`, `gitlab`, `gitea`, or `forgejo`), provisioning agent tokens, and verifying Remote MCP on a live deployment.
 - [Glossary of terms](docs/glossary.md) for human operators and coding agents (14 states, fencing tokens, DAG rules, scopes, review leases, token/model/effort usage events, device auth, worker logs, and error codes).
 - [Interactive slide deck](docs/slides/index.html) walking through architecture, 26 MCP tools, worker/reviewer daemons, `/admin` role token management, `/device` approval, PWA mobile UX, and every Web UI view across 16 slides.
-- [Changelog](CHANGELOG.md) summarizing release milestones from `v0.0.1` through `v0.15.0`.
+- [Changelog](CHANGELOG.md) summarizing release milestones from `v0.0.1` through `v0.15.1`.
 
 ## Scripts and repository layout
 
@@ -612,7 +612,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── preview.yml
 │   └── release-cli.yml
 ├── AGENTS.md                   Project verification gate and architecture invariants
-├── CHANGELOG.md                Release history (`v0.0.1` through `v0.15.0`)
+├── CHANGELOG.md                Release history (`v0.0.1` through `v0.15.1`)
 ├── biome.json                  Biome formatter and lint configuration
 ├── docs/
 │   ├── getting-started.md     Local setup, MCP onboarding, and deployment guide
@@ -633,7 +633,8 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── 0010_review_leases.sql
 │   ├── 0011_push_subscriptions.sql
 │   ├── 0012_usage_effort.sql
-│   └── 0013_spec_feedback.sql
+│   ├── 0013_spec_feedback.sql
+│   └── 0014_vcs_reconcile_effects.sql
 ├── scripts/
 │   ├── build-docs.mjs          Static site builder & link/anchor/statechart parity verifier
 │   ├── copy-manual.mjs         Builds/copies multi-page manual and slides into web/dist/
