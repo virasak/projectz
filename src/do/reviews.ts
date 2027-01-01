@@ -26,6 +26,7 @@ import {
 } from "../domain/worker-protocol";
 import { DomainError } from "../lib/errors";
 import { listCandidateReviewItems } from "../services/work-items";
+import { maybeMergeWorkItemPullRequest } from "../workflows/reconcile";
 import type { CommandCaller, ResolvedCommandFacts } from "./commands";
 import {
   ActiveReviewLeaseKeyRowSchema,
@@ -566,12 +567,13 @@ export async function releaseReview(
     const workItemRaw = workItemRows[0];
     let itemKey: string | null = null;
     let lane: string | null = null;
+    let shouldCheckPrMergeable = false;
     if (workItemRaw) {
       const row = deps.getWorkItemRowSync(input.workItemId);
       itemKey = row.item_key;
       lane = row.lane ?? null;
       if (row.status === "in_review") {
-        const { actor } = deps.hydrateActorFromRow(row);
+        const { actor, emitted } = deps.hydrateActorFromRow(row);
         deps.applyCommand(
           actor,
           { type: "release_review", leaseId: input.leaseId, reason: input.reason },
@@ -579,6 +581,7 @@ export async function releaseReview(
           { nowMs }
         );
         deps.persistActorRowSync(input.workItemId, actor, nowIso);
+        shouldCheckPrMergeable = emitted.some((e) => e.type === "CHECK_PR_MERGEABLE");
       } else if (effectiveRole !== "human" && lease.actor_id !== input.actorId) {
         throw new DomainError("FORBIDDEN", "Review lease is held by a different actor");
       }
@@ -598,6 +601,7 @@ export async function releaseReview(
       actorId: lease.actor_id,
       itemKey,
       lane,
+      shouldCheckPrMergeable,
     };
   });
 
@@ -612,6 +616,9 @@ export async function releaseReview(
       { workItemId: input.workItemId }
     );
     await deps.rescheduleAlarm();
+    if (txResult.shouldCheckPrMergeable) {
+      await maybeMergeWorkItemPullRequest(deps.env, input.workItemId);
+    }
     await deps.emitProjectEvent(
       {
         kind: "review_lease_released",
@@ -741,6 +748,7 @@ export async function submitReviewVerdict(
       quarantineReason: quarantinedEvent?.reason ?? null,
       deletedReviewLease,
       exitedInReview,
+      shouldCheckPrMergeable: emitted.some((e) => e.type === "CHECK_PR_MERGEABLE"),
     };
   });
 
@@ -885,6 +893,14 @@ export async function submitReviewVerdict(
     await deps.notifyReviewersReady(txResult.projectId, [input.workItemId], "review_error_retry");
   }
 
+  let finalStatus = txResult.nextStatus;
+  if (txResult.shouldCheckPrMergeable) {
+    const mergeResult = await maybeMergeWorkItemPullRequest(deps.env, input.workItemId);
+    if (mergeResult.merged) {
+      finalStatus = "done";
+    }
+  }
+
   return {
     verdict: {
       id: verdictId,
@@ -902,7 +918,7 @@ export async function submitReviewVerdict(
       errorMessage: input.errorMessage ?? null,
       createdAt: nowIso,
     },
-    status: txResult.nextStatus,
+    status: finalStatus,
     fixRoundsUsed: txResult.nextFixRounds,
     findingIds,
   };

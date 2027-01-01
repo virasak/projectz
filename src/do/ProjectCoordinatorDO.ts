@@ -67,6 +67,7 @@ import { logError, logWarn } from "../lib/logger";
 import { buildWorkItemPermalink } from "../lib/urls";
 import { classifyBoardEventForNotification } from "../domain/notifications";
 import { dispatchOptionalWebhook } from "../services/alerts";
+import { maybeMergeWorkItemPullRequest } from "../workflows/reconcile";
 import { putImmutableJsonArtifact, putImmutableJsonStringArtifact } from "../services/artifacts";
 import { dispatchPushForProjectEvent } from "../services/push-subscriptions";
 import { getVapidConfig } from "../services/web-push";
@@ -3862,6 +3863,50 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     };
   }
 
+  async notifyCiPassed(input: {
+    workItemId: string;
+    headSha: string;
+    skipAutoMergeEffect?: boolean;
+  }): Promise<{ status: WorkItemStatus; merged: boolean }> {
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    const txResult = this.ctx.storage.transactionSync(() => {
+      const row = this.getWorkItemRowSync(input.workItemId);
+      const { actor, emitted } = this.hydrateActorFromRow(row);
+      const currentStatus = getWorkItemStatus(actor.getSnapshot());
+      if (currentStatus !== "in_review") {
+        return {
+          status: currentStatus,
+          shouldCheckPrMergeable: false,
+        };
+      }
+      const nextSnap = applyWorkItemCommand(
+        actor,
+        { type: "ci_passed", headSha: input.headSha },
+        { actorId: "system", actorRole: "human" },
+        { nowMs }
+      );
+      this.persistActorRowSync(input.workItemId, actor, nowIso);
+      return {
+        status: getWorkItemStatus(nextSnap),
+        shouldCheckPrMergeable: emitted.some((e) => e.type === "CHECK_PR_MERGEABLE"),
+      };
+    });
+
+    if (!input.skipAutoMergeEffect && txResult.shouldCheckPrMergeable) {
+      const mergeResult = await maybeMergeWorkItemPullRequest(this.env, input.workItemId);
+      if (mergeResult.merged) {
+        return { status: "done", merged: true };
+      }
+    }
+
+    return {
+      status: txResult.status,
+      merged: false,
+    };
+  }
+
   async transitionFromWebhook(
     input: TransitionFromWebhookInput
   ): Promise<{ status: WorkItemStatus }> {
@@ -4479,6 +4524,12 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         throw new DomainError(
           "FORBIDDEN",
           "Command 'expire_review_lease' is restricted to internal system callers"
+        );
+      },
+      ciPassed: () => {
+        throw new DomainError(
+          "FORBIDDEN",
+          "Command 'ci_passed' is restricted to internal system callers"
         );
       },
     });

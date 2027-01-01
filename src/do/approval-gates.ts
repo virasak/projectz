@@ -8,6 +8,7 @@ import type { ActorRole, ApprovalGateRecord, BoardEvent, WorkItemStatus } from "
 import { generateUlid } from "../domain/ulid";
 import { DomainError } from "../lib/errors";
 import { logWarn } from "../lib/logger";
+import { maybeMergeWorkItemPullRequest } from "../workflows/reconcile";
 import type { CommandCaller, ResolvedCommandFacts } from "./commands";
 import { assertReviewLeaseSync } from "./reviews";
 import {
@@ -441,7 +442,7 @@ export async function decideApprovalGate(
       const otherPendingCount = CountRowSchema.parse(pendingRow).cnt;
 
       const row = deps.getWorkItemRowSync(gateRow.work_item_id);
-      const { actor } = deps.hydrateActorFromRow(row);
+      const { actor, emitted } = deps.hydrateActorFromRow(row);
       const currentStatus = getWorkItemStatus(actor.getSnapshot());
       let nextStatus = currentStatus;
 
@@ -479,6 +480,7 @@ export async function decideApprovalGate(
         projectId: row.project_id,
         nextStatus,
         changed,
+        shouldCheckPrMergeable: emitted.some((e) => e.type === "CHECK_PR_MERGEABLE"),
       };
     });
 
@@ -526,6 +528,14 @@ export async function decideApprovalGate(
       );
     }
 
+    let finalStatus = txResult.nextStatus;
+    if (txResult.shouldCheckPrMergeable) {
+      const mergeResult = await maybeMergeWorkItemPullRequest(deps.env, gateRow.work_item_id);
+      if (mergeResult.merged) {
+        finalStatus = "done";
+      }
+    }
+
     return {
       gate: {
         id: gateRow.id,
@@ -539,7 +549,7 @@ export async function decideApprovalGate(
         createdAt: gateRow.created_at,
         decidedAt: nowIso,
       },
-      status: txResult.nextStatus,
+      status: finalStatus,
     };
   });
 }

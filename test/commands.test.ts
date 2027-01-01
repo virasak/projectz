@@ -165,6 +165,7 @@ const ALL_INTERNAL_COMMANDS: Array<Record<string, unknown>> = [
   { type: "force_stop_lease", reason: "Operator stop" },
   { type: "expire_lease", nowMs: NOW_MS },
   { type: "expire_review_lease", nowMs: NOW_MS },
+  { type: "ci_passed", headSha: "sha-ci-1" },
 ];
 
 function commandByType(type: WorkItemCommandType): WorkItemCommand {
@@ -216,7 +217,7 @@ describe("work item command schemas and guards", () => {
   it("parses all 25 public commands and 5 internal commands with strict boundary discrimination", () => {
     expect(ALL_PUBLIC_PROJECT_COMMANDS).toHaveLength(1);
     expect(ALL_PUBLIC_ITEM_COMMANDS).toHaveLength(24);
-    expect(ALL_INTERNAL_COMMANDS).toHaveLength(5);
+    expect(ALL_INTERNAL_COMMANDS).toHaveLength(6);
 
     for (const cmd of ALL_PUBLIC_PROJECT_COMMANDS) {
       expect(PublicProjectCommandSchema.safeParse(cmd).success).toBe(true);
@@ -282,7 +283,7 @@ describe("work item command schemas and guards", () => {
 
   it("enforces per-command scopes, human-only roles, record_usage roles, and internal-only access", () => {
     const allTypes = Object.keys(COMMAND_AUTH_POLICIES) as WorkItemCommandType[];
-    expect(allTypes).toHaveLength(30);
+    expect(allTypes).toHaveLength(31);
 
     for (const type of allTypes) {
       const policy = COMMAND_AUTH_POLICIES[type];

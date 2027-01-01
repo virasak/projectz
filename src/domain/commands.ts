@@ -219,6 +219,11 @@ export const ExpireReviewLeaseCommandSchema = z.object({
   nowMs: z.number().int().nonnegative().optional(),
 });
 
+export const CiPassedCommandSchema = z.object({
+  type: z.literal("ci_passed"),
+  headSha: z.string().min(1),
+});
+
 function enforceRecordUsageUnpricedCost(
   cmd: { type: string; costSource?: string; costUsdDelta?: number },
   ctx: z.RefinementCtx
@@ -269,6 +274,7 @@ const INTERNAL_COMMAND_SCHEMAS = [
   ForceStopLeaseCommandSchema,
   ExpireLeaseCommandSchema,
   ExpireReviewLeaseCommandSchema,
+  CiPassedCommandSchema,
 ] as const;
 
 export const PublicProjectCommandSchema = z.discriminatedUnion("type", [
@@ -487,6 +493,12 @@ export const COMMAND_AUTH_POLICIES: Record<WorkItemCommandType, CommandAuthPolic
     allowSystemOnly: true,
   },
   expire_review_lease: {
+    target: "item",
+    requiredScope: null,
+    humanOnly: false,
+    allowSystemOnly: true,
+  },
+  ci_passed: {
     target: "item",
     requiredScope: null,
     humanOnly: false,
@@ -751,6 +763,12 @@ export const WorkItemCommandResponseSchema = z.discriminatedUnion("command", [
     command: z.literal("expire_review_lease"),
     workItemId: z.string(),
     releasedCount: z.number().int().min(0),
+  }),
+  z.object({
+    command: z.literal("ci_passed"),
+    workItemId: z.string(),
+    status: WorkItemStatusSchema,
+    merged: z.boolean(),
   }),
 ]);
 export type WorkItemCommandResponse = z.infer<typeof WorkItemCommandResponseSchema>;
