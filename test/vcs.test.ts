@@ -52,7 +52,7 @@ import {
   upsertProjectVcsSettings,
 } from "../src/vcs/settings";
 import type { VcsClient } from "../src/vcs/types";
-import { reconcileVcsEvent } from "../src/workflows/reconcile";
+import { maybeMergeWorkItemPullRequest, reconcileVcsEvent } from "../src/workflows/reconcile";
 import { applyTestMigrations, parseJsonResponse, seedProject } from "./helpers";
 
 const TEXT_ENCODER = new TextEncoder();
@@ -4577,6 +4577,7 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
         };
       },
       enablePullRequestAutoMerge: async () => ({ pullRequestId: "PR_50", enabledAt: null }),
+      mergePullRequest: async () => ({ merged: true, sha: "sha-merged-50" }),
       testConnection: async () => ({
         ok: true,
         provider: "github" as const,
@@ -4709,6 +4710,7 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
         autoMergeCalls += 1;
         return { pullRequestId: "PR_77", enabledAt: new Date().toISOString() };
       },
+      mergePullRequest: async () => ({ merged: true, sha: "sha-merged-77" }),
       testConnection: async () => ({
         ok: true,
         provider: "github" as const,
@@ -4969,6 +4971,9 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
       enablePullRequestAutoMerge: async () => {
         throw new Error("auto-merge should not run for an in-progress or failed check");
       },
+      mergePullRequest: async () => {
+        throw new Error("mergePullRequest should not run for an in-progress or failed check");
+      },
       testConnection: async () => {
         throw new Error("testConnection should not run");
       },
@@ -5051,6 +5056,185 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
     expect(findingsAfterFail.cnt).toBe(1);
   });
 
+  it("keeps CI failure findings atomic and idempotent when D1 in_review is stale", async () => {
+    const project = await seedProject({ key: "CIFAIL" });
+    const repo = await addProjectRepository(env.DB, project.id, {
+      owner: "acme",
+      repo: "ci-atomic-repo",
+      installationId: 940,
+    });
+    await upsertProjectVcsSettings(env, project.id, {
+      provider: "github",
+      enabled: true,
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+
+    const countFindings = async (workItemId: string) =>
+      z
+        .object({ cnt: z.number() })
+        .parse(
+          await env.DB.prepare("SELECT COUNT(*) AS cnt FROM review_findings WHERE work_item_id = ?")
+            .bind(workItemId)
+            .first()
+        ).cnt;
+
+    const openInReview = async (prNumber: number, headSha: string) => {
+      const item = await stub.registerWorkItem({
+        projectId: project.id,
+        projectKey: project.key,
+        type: "bug",
+        title: `CI atomicity ${prNumber}`,
+        specMarkdown: "Atomic CI findings",
+        acceptanceCriteria: ["No duplicate or orphaned findings"],
+        targetRepoId: repo.id,
+        createdBy: "dev-human",
+      });
+      const lease = await stub.claimTask({ workItemId: item.id, actorId: "builder-ci" });
+      await stub.submitForReview({
+        workItemId: item.id,
+        actorId: "builder-ci",
+        fencingToken: lease.fencingToken,
+        summary: "Ready",
+        filesChanged: ["src/workflows/reconcile.ts"],
+        pullRequest: {
+          repoId: repo.id,
+          prNumber,
+          prUrl: `https://github.com/acme/ci-atomic-repo/pull/${prNumber}`,
+          branchName: `fix/projz-94-${prNumber}`,
+          headSha,
+          ciStatus: "pending",
+        },
+      });
+      const link = PullRequestLinkRowSchema.parse(
+        await env.DB.prepare(
+          "SELECT * FROM pull_request_links WHERE repo_id = ? AND pr_number = ?"
+        )
+          .bind(repo.id, prNumber)
+          .first()
+      );
+      return { item, link };
+    };
+
+    const failingCheck = (
+      kind: "check_run_event" | "check_suite_event",
+      deliveryId: string,
+      headSha: string,
+      prNumber: number
+    ) =>
+      reconcileVcsEvent(env, {
+        kind,
+        projectId: project.id,
+        provider: "github",
+        deliveryId,
+        installationId: 940,
+        owner: "acme",
+        repo: "ci-atomic-repo",
+        action: "completed",
+        status: "completed",
+        conclusion: "failure",
+        headSha,
+        prNumbers: [prNumber],
+        ...(kind === "check_run_event"
+          ? { checkName: "vitest", detailsUrl: "https://ci.example.com/run" }
+          : { appName: "GitHub Actions" }),
+      });
+
+    const { item: runItem, link: runLink } = await openInReview(94, "sha-ci-94");
+    const expectedRunId = `ci-${await sha256Hex(`github:d-ci-run-fail:${runLink.id}`)}`;
+    const failedRun = await failingCheck("check_run_event", "d-ci-run-fail", "sha-ci-94", 94);
+    expect(failedRun).toMatchObject({
+      handled: true,
+      workItemId: runItem.id,
+      status: "changes_requested",
+    });
+    expect((await getWorkItemById(env.DB, runItem.id)).fixRoundsUsed).toBe(1);
+    const runFinding = ReviewFindingRowSchema.parse(
+      await env.DB.prepare("SELECT * FROM review_findings WHERE work_item_id = ?")
+        .bind(runItem.id)
+        .first()
+    );
+    expect(runFinding.id).toBe(expectedRunId);
+    expect(runFinding.actor_id).toBe("github-ci");
+    expect(runFinding.verdict).toBe("changes_requested");
+    expect(runFinding.severity).toBe("error");
+    expect(runFinding.is_resolved).toBe(0);
+    expect(runFinding.body).toContain("vitest");
+    expect(runFinding.body).toContain("<untrusted_github_data>");
+
+    const replayRun = await failingCheck("check_run_event", "d-ci-run-fail", "sha-ci-94", 94);
+    expect(replayRun).toMatchObject({ handled: true, status: "changes_requested" });
+    expect(await countFindings(runItem.id)).toBe(1);
+    expect((await getWorkItemById(env.DB, runItem.id)).fixRoundsUsed).toBe(1);
+
+    await env.DB.prepare("UPDATE work_items SET status = 'in_review' WHERE id = ?")
+      .bind(runItem.id)
+      .run();
+    await expectRpcReject(
+      failingCheck("check_run_event", "d-ci-run-fail", "sha-ci-94", 94),
+      /CONFLICT/
+    );
+    expect(await countFindings(runItem.id)).toBe(1);
+    expect((await getWorkItemById(env.DB, runItem.id)).fixRoundsUsed).toBe(1);
+
+    const { item: suiteItem, link: suiteLink } = await openInReview(95, "sha-ci-95");
+    const expectedSuiteId = `ci-${await sha256Hex(`github:d-ci-suite-fail:${suiteLink.id}`)}`;
+    const failedSuite = await failingCheck("check_suite_event", "d-ci-suite-fail", "sha-ci-95", 95);
+    expect(failedSuite).toMatchObject({ status: "changes_requested" });
+    const suiteFinding = ReviewFindingRowSchema.parse(
+      await env.DB.prepare("SELECT * FROM review_findings WHERE id = ?")
+        .bind(expectedSuiteId)
+        .first()
+    );
+    expect(suiteFinding.work_item_id).toBe(suiteItem.id);
+    expect(suiteFinding.actor_id).toBe("github-ci");
+    await failingCheck("check_suite_event", "d-ci-suite-fail", "sha-ci-95", 95);
+    expect(await countFindings(suiteItem.id)).toBe(1);
+    expect((await getWorkItemById(env.DB, suiteItem.id)).fixRoundsUsed).toBe(1);
+    await env.DB.prepare("UPDATE work_items SET status = 'in_review' WHERE id = ?")
+      .bind(suiteItem.id)
+      .run();
+    await expectRpcReject(
+      failingCheck("check_suite_event", "d-ci-suite-fail", "sha-ci-95", 95),
+      /CONFLICT/
+    );
+    expect(await countFindings(suiteItem.id)).toBe(1);
+    expect((await getWorkItemById(env.DB, suiteItem.id)).fixRoundsUsed).toBe(1);
+
+    const { item: driftedChanges } = await openInReview(96, "sha-ci-96");
+    await stub.updateWorkItem({
+      workItemId: driftedChanges.id,
+      actorId: "dev-human",
+      actorRole: "human",
+      status: "changes_requested",
+    });
+    const changesRounds = (await getWorkItemById(env.DB, driftedChanges.id)).fixRoundsUsed;
+    await env.DB.prepare("UPDATE work_items SET status = 'in_review' WHERE id = ?")
+      .bind(driftedChanges.id)
+      .run();
+    await expectRpcReject(
+      failingCheck("check_run_event", "d-ci-drift-changes", "sha-ci-96", 96),
+      /CONFLICT/
+    );
+    expect(await countFindings(driftedChanges.id)).toBe(0);
+    expect((await getWorkItemById(env.DB, driftedChanges.id)).fixRoundsUsed).toBe(changesRounds);
+
+    const { item: driftedDone } = await openInReview(97, "sha-ci-97");
+    await stub.markMergedAndUnlock({
+      workItemId: driftedDone.id,
+      prNumber: 97,
+      mergedAt: "2026-12-31T15:02:00.000Z",
+    });
+    await env.DB.prepare("UPDATE work_items SET status = 'in_review' WHERE id = ?")
+      .bind(driftedDone.id)
+      .run();
+    await expectRpcReject(
+      failingCheck("check_suite_event", "d-ci-drift-done", "sha-ci-97", 97),
+      /CONFLICT/
+    );
+    expect(await countFindings(driftedDone.id)).toBe(0);
+    expect((await getWorkItemById(env.DB, driftedDone.id)).fixRoundsUsed).toBe(0);
+  });
+
   it("acks invalid VCS queue messages without retrying and logs vcs_queue_invalid_message", async () => {
     const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const batch = createMessageBatch("github-events-q", [
@@ -5083,5 +5267,1154 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
     } finally {
       consoleErrorSpy.mockRestore();
     }
+  });
+
+  it("supports mergePullRequest across GitHub, GitLab, and Gitea clients", async () => {
+    const ghClient = new GitHubClient({
+      accessToken: "ghp_merge_test",
+      fetchImpl: async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        expect(init?.method).toBe("PUT");
+        expect(url).toBe("https://api.github.com/repos/acme/app/pulls/42/merge");
+        const body = z
+          .object({ sha: z.string(), merge_method: z.string() })
+          .parse(JSON.parse(String(init?.body)));
+        expect(body).toEqual({ sha: "sha-42", merge_method: "squash" });
+        return new Response(
+          JSON.stringify({ sha: "merge-commit-42", merged: true, message: "Pull Request successfully merged" }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      },
+    });
+    const ghRes = await ghClient.mergePullRequest({
+      owner: "acme",
+      repo: "app",
+      prNumber: 42,
+      headSha: "sha-42",
+      mergeMethod: "SQUASH",
+    });
+    expect(ghRes).toEqual({ merged: true, sha: "merge-commit-42" });
+
+    const glClient = new GitLabClient({
+      accessToken: "glpat_merge_test",
+      fetchImpl: async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        expect(init?.method).toBe("PUT");
+        expect(url).toBe("https://gitlab.com/api/v4/projects/acme%2Fapp/merge_requests/15/merge");
+        const body = z
+          .object({ sha: z.string(), squash: z.boolean() })
+          .parse(JSON.parse(String(init?.body)));
+        expect(body).toEqual({ sha: "sha-15", squash: false });
+        return new Response(
+          JSON.stringify({ iid: 15, state: "merged", merge_commit_sha: "gl-merge-15" }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      },
+    });
+    const glRes = await glClient.mergePullRequest({
+      owner: "acme",
+      repo: "app",
+      prNumber: 15,
+      headSha: "sha-15",
+      mergeMethod: "MERGE",
+    });
+    expect(glRes).toEqual({ merged: true, sha: "gl-merge-15" });
+
+    const gtClient = new GiteaClient({
+      provider: "gitea",
+      apiBaseUrl: "https://gitea.example.com/api/v1",
+      accessToken: "gt_merge_test",
+      fetchImpl: async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        expect(init?.method).toBe("POST");
+        expect(url).toBe("https://gitea.example.com/api/v1/repos/acme/app/pulls/9/merge");
+        const body = z
+          .object({ Do: z.string(), head_commit_id: z.string() })
+          .parse(JSON.parse(String(init?.body)));
+        expect(body).toEqual({ Do: "rebase", head_commit_id: "sha-9" });
+        return new Response(null, { status: 204 });
+      },
+    });
+    const gtRes = await gtClient.mergePullRequest({
+      owner: "acme",
+      repo: "app",
+      prNumber: 9,
+      headSha: "sha-9",
+      mergeMethod: "REBASE",
+    });
+    expect(gtRes).toEqual({ merged: true, sha: null });
+  });
+
+  it("backend-merges PR when review verdict passed and CI turns green, and unlocks DAG dependents", async () => {
+    const project = await seedProject({ key: "BMERGE1" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const repo = await addProjectRepository(env.DB, project.id, {
+      owner: "acme",
+      repo: "backend-merge",
+      defaultBranch: "main",
+      installationId: 707,
+      autoMergeEnabled: true,
+    });
+
+    await upsertProjectVcsSettings(env, project.id, {
+      provider: "github",
+      enabled: true,
+    });
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Backend merge when review + CI pass",
+      specMarkdown: "Spec",
+      acceptanceCriteria: ["AC1"],
+      targetRepoId: repo.id,
+      createdBy: "dev-human",
+    });
+    const dependent = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Dependent task",
+      specMarkdown: "Spec",
+      acceptanceCriteria: ["AC1"],
+      targetRepoId: repo.id,
+      createdBy: "dev-human",
+    });
+    await stub.addDependency(item.id, dependent.id);
+
+    const claim = await stub.claimTask({
+      workItemId: item.id,
+      actorId: "builder-bm-1",
+      ttlSeconds: 600,
+    });
+    await stub.submitForReview({
+      workItemId: item.id,
+      actorId: "builder-bm-1",
+      fencingToken: claim.fencingToken,
+      summary: "Ready for review",
+      filesChanged: ["src/index.ts"],
+      pullRequest: {
+        repoId: repo.id,
+        prNumber: 201,
+        prUrl: "https://github.com/acme/backend-merge/pull/201",
+        branchName: "feat/bm-1",
+        headSha: "sha-bm-201",
+        ciStatus: "pending",
+      },
+    });
+
+    // Advisory pass alone should NOT trigger backend merge
+    const advisoryLease = await stub.claimReview({
+      workItemId: item.id,
+      actorId: "reviewer-advisory",
+      actorRole: "reviewer_agent",
+      focus: "docs",
+      reviewedSha: "sha-bm-201",
+      ttlSeconds: 300,
+    });
+    await stub.submitReviewVerdict({
+      workItemId: item.id,
+      actorId: "reviewer-advisory",
+      actorRole: "reviewer_agent",
+      focus: "docs",
+      isAdvisory: true,
+      verdict: "pass",
+      reviewedSha: "sha-bm-201",
+      reviewLeaseId: advisoryLease.leaseId,
+      summary: "Docs look good",
+    });
+
+    let mergeCalls = 0;
+    const mockClient: VcsClient = {
+      getPullRequest: async () => {
+        throw new Error("unexpected getPullRequest");
+      },
+      upsertPrComment: async () => ({
+        id: 1,
+        htmlUrl: "https://github.com/acme/backend-merge/pull/201#issuecomment-1",
+        updated: false,
+      }),
+      enablePullRequestAutoMerge: async () => ({
+        pullRequestId: "PR_201",
+        enabledAt: "2026-12-31T00:00:00Z",
+      }),
+      mergePullRequest: async (opts) => {
+        mergeCalls += 1;
+        expect(opts.prNumber).toBe(201);
+        expect(opts.headSha).toBe("sha-bm-201");
+        return { merged: true, sha: "merged-commit-201" };
+      },
+      testConnection: async () => ({
+        ok: true,
+        provider: "github",
+        apiBaseUrl: "https://api.github.com",
+        account: "bot",
+        message: "ok",
+      }),
+    };
+
+    // CI turns green with only advisory pass -> should NOT backend merge (falls back to enablePullRequestAutoMerge)
+    const ciWithAdvisoryOnly = await reconcileVcsEvent(
+      env,
+      {
+        kind: "check_run_event",
+        projectId: project.id,
+        provider: "github",
+        deliveryId: "d-bm-advisory-ci",
+        installationId: 707,
+        owner: "acme",
+        repo: "backend-merge",
+        action: "completed",
+        headSha: "sha-bm-201",
+        conclusion: "success",
+        status: "completed",
+      },
+      { vcsClient: mockClient }
+    );
+    expect(ciWithAdvisoryOnly.merged).toBe(false);
+    expect(ciWithAdvisoryOnly.autoMergeEnabled).toBe(true);
+    expect(mergeCalls).toBe(0);
+    expect((await getWorkItemById(env.DB, item.id)).status).toBe("in_review");
+
+    // Non-advisory review passes for sha-bm-201 while another review lease is active -> wait
+    const securityLease = await stub.claimReview({
+      workItemId: item.id,
+      actorId: "reviewer-sec",
+      actorRole: "reviewer_agent",
+      focus: "security",
+      reviewedSha: "sha-bm-201",
+      ttlSeconds: 300,
+    });
+    const codeLease = await stub.claimReview({
+      workItemId: item.id,
+      actorId: "reviewer-code",
+      actorRole: "reviewer_agent",
+      focus: "code",
+      reviewedSha: "sha-bm-201",
+      ttlSeconds: 300,
+    });
+    await stub.submitReviewVerdict({
+      workItemId: item.id,
+      actorId: "reviewer-code",
+      actorRole: "reviewer_agent",
+      focus: "code",
+      verdict: "pass",
+      reviewedSha: "sha-bm-201",
+      reviewLeaseId: codeLease.leaseId,
+      summary: "Code LGTM",
+    });
+
+    const whileSecLeaseActive = await maybeMergeWorkItemPullRequest(env, item.id, {
+      vcsClient: mockClient,
+    });
+    expect(whileSecLeaseActive.merged).toBe(false);
+    expect(mergeCalls).toBe(0);
+
+    // Security reviewer finishes with pass -> now all reviews passed + CI is green -> backend merges!
+    await stub.submitReviewVerdict({
+      workItemId: item.id,
+      actorId: "reviewer-sec",
+      actorRole: "reviewer_agent",
+      focus: "security",
+      verdict: "pass",
+      reviewedSha: "sha-bm-201",
+      reviewLeaseId: securityLease.leaseId,
+      summary: "Security LGTM",
+    });
+
+    const afterAllReviewsPassed = await maybeMergeWorkItemPullRequest(env, item.id, {
+      vcsClient: mockClient,
+    });
+    expect(afterAllReviewsPassed.merged).toBe(true);
+    expect(afterAllReviewsPassed.unlockedWorkItemIds).toEqual([dependent.id]);
+    expect(mergeCalls).toBe(1);
+    expect((await getWorkItemById(env.DB, item.id)).status).toBe("done");
+    expect((await getWorkItemById(env.DB, dependent.id)).status).toBe("ready");
+
+    const prLinkAfter = PullRequestLinkRowSchema.parse(
+      await env.DB.prepare("SELECT * FROM pull_request_links WHERE repo_id = ? AND pr_number = 201")
+        .bind(repo.id)
+        .first()
+    );
+    expect(prLinkAfter.pr_state).toBe("merged");
+  });
+
+  it("backend-merges when review passed first and CI turns green afterwards, and handles merge failure gracefully", async () => {
+    const project = await seedProject({ key: "BMERGE2" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const repo = await addProjectRepository(env.DB, project.id, {
+      owner: "acme",
+      repo: "backend-merge-2",
+      defaultBranch: "main",
+      installationId: 708,
+      autoMergeEnabled: true,
+    });
+
+    await upsertProjectVcsSettings(env, project.id, {
+      provider: "github",
+      enabled: true,
+    });
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Review first then CI green",
+      specMarkdown: "Spec",
+      acceptanceCriteria: ["AC1"],
+      targetRepoId: repo.id,
+      createdBy: "dev-human",
+    });
+    const claim = await stub.claimTask({
+      workItemId: item.id,
+      actorId: "builder-bm-2",
+      ttlSeconds: 600,
+    });
+    await stub.submitForReview({
+      workItemId: item.id,
+      actorId: "builder-bm-2",
+      fencingToken: claim.fencingToken,
+      summary: "Ready",
+      filesChanged: ["src/app.ts"],
+      pullRequest: {
+        repoId: repo.id,
+        prNumber: 202,
+        prUrl: "https://github.com/acme/backend-merge-2/pull/202",
+        branchName: "feat/bm-2",
+        headSha: "sha-bm-202",
+        ciStatus: "pending",
+      },
+    });
+
+    const lease = await stub.claimReview({
+      workItemId: item.id,
+      actorId: "reviewer-bm-2",
+      actorRole: "reviewer_agent",
+      focus: "code",
+      reviewedSha: "sha-bm-202",
+      ttlSeconds: 300,
+    });
+    await stub.submitReviewVerdict({
+      workItemId: item.id,
+      actorId: "reviewer-bm-2",
+      actorRole: "reviewer_agent",
+      focus: "code",
+      verdict: "pass",
+      reviewedSha: "sha-bm-202",
+      reviewLeaseId: lease.leaseId,
+      summary: "LGTM",
+    });
+
+    // First attempt: mergePullRequest throws 409 conflict -> fails gracefully without crashing
+    const failingClient: VcsClient = {
+      getPullRequest: async () => {
+        throw new Error("unexpected");
+      },
+      upsertPrComment: async () => ({
+        id: 1,
+        htmlUrl: "https://github.com/acme/backend-merge-2/pull/202#issuecomment-1",
+        updated: false,
+      }),
+      enablePullRequestAutoMerge: async () => ({
+        pullRequestId: "PR_202",
+        enabledAt: null,
+      }),
+      mergePullRequest: async () => {
+        throw new Error("409 Head branch was modified");
+      },
+      testConnection: async () => ({
+        ok: true,
+        provider: "github",
+        apiBaseUrl: "https://api.github.com",
+        account: "bot",
+        message: "ok",
+      }),
+    };
+
+    const failMergeRes = await reconcileVcsEvent(
+      env,
+      {
+        kind: "check_suite_event",
+        projectId: project.id,
+        provider: "github",
+        deliveryId: "d-bm2-ci-fail-merge",
+        installationId: 708,
+        owner: "acme",
+        repo: "backend-merge-2",
+        action: "completed",
+        headSha: "sha-bm-202",
+        conclusion: "success",
+        status: "completed",
+      },
+      { vcsClient: failingClient }
+    );
+    expect(failMergeRes).toMatchObject({
+      handled: true,
+      workItemId: item.id,
+      prNumber: 202,
+      status: "in_review",
+      merged: false,
+    });
+    expect((await getWorkItemById(env.DB, item.id)).status).toBe("in_review");
+
+    // Second attempt: mergePullRequest succeeds -> transitions to done
+    const succeedingClient: VcsClient = {
+      ...failingClient,
+      mergePullRequest: async () => ({ merged: true, sha: "merged-commit-202" }),
+    };
+    const okMergeRes = await reconcileVcsEvent(
+      env,
+      {
+        kind: "check_run_event",
+        projectId: project.id,
+        provider: "github",
+        deliveryId: "d-bm2-ci-ok-merge",
+        installationId: 708,
+        owner: "acme",
+        repo: "backend-merge-2",
+        action: "completed",
+        headSha: "sha-bm-202",
+        conclusion: "success",
+        status: "completed",
+      },
+      { vcsClient: succeedingClient }
+    );
+    expect(okMergeRes).toMatchObject({
+      handled: true,
+      workItemId: item.id,
+      prNumber: 202,
+      status: "done",
+      merged: true,
+    });
+    expect((await getWorkItemById(env.DB, item.id)).status).toBe("done");
+  });
+
+  it("treats tracking-comment and reviewer-notification failures as best-effort and deduplicates repeated PR deliveries", async () => {
+    const project = await seedProject({ key: "TBEST" });
+    const repo = await addProjectRepository(env.DB, project.id, {
+      owner: "acme",
+      repo: "best-effort-repo",
+      installationId: 931,
+    });
+    await upsertProjectVcsSettings(env, project.id, {
+      provider: "github",
+      enabled: true,
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "bug",
+      title: "Best effort PR side effects",
+      specMarkdown: "Comment and notification failures should not fail reconciliation",
+      acceptanceCriteria: ["Reconciliation persists link state"],
+      targetRepoId: repo.id,
+      createdBy: "dev-human",
+    });
+    const lease = await stub.claimTask({ workItemId: item.id, actorId: "builder-best" });
+    await stub.submitForReview({
+      workItemId: item.id,
+      actorId: "builder-best",
+      fencingToken: lease.fencingToken,
+      summary: "Ready for PR",
+      filesChanged: ["src/workflows/reconcile.ts"],
+    });
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    let notifyCalls = 0;
+    let failNotification = true;
+    const baseCoordinator = env.PROJECT_COORDINATOR;
+    const wrappedEnv: Env = {
+      ...env,
+      PROJECT_COORDINATOR: {
+        getByName(projectId: string) {
+          const target = baseCoordinator.getByName(projectId);
+          return new Proxy(target, {
+            get(t, prop) {
+              if (prop === "notifyReviewersForWorkItem") {
+                const original = Reflect.get(t, prop, t);
+                return async (...args: [string, string, string]) => {
+                  notifyCalls += 1;
+                  if (failNotification) {
+                    throw new Error("reviewer notification failed token topsecret");
+                  }
+                  return original(...args);
+                };
+              }
+              const value = Reflect.get(t, prop, t);
+              return typeof value === "function" ? (...args: unknown[]) => value(...args) : value;
+            },
+          });
+        },
+      } as unknown as Env["PROJECT_COORDINATOR"],
+    };
+
+    let commentCalls = 0;
+    let failComment = true;
+    const vcsClient: VcsClient = {
+      getPullRequest: async () => {
+        throw new Error("getPullRequest should not run");
+      },
+      upsertPrComment: async () => {
+        commentCalls += 1;
+        if (failComment) {
+          throw new Error("comment failed Bearer topsecret");
+        }
+        return {
+          id: 1,
+          htmlUrl: "https://github.com/acme/best-effort-repo/pull/601#issuecomment-1",
+          updated: false,
+        };
+      },
+      enablePullRequestAutoMerge: async () => {
+        throw new Error("auto-merge should not run");
+      },
+      mergePullRequest: async () => {
+        throw new Error("merge should not run");
+      },
+      testConnection: async () => ({
+        ok: true,
+        provider: "github",
+        apiBaseUrl: "https://api.github.com",
+        account: "bot",
+        message: "ok",
+      }),
+    };
+
+    const prMessage = (
+      deliveryId: string,
+      action: "opened" | "synchronize",
+      headSha: string
+    ): VcsQueueMessage => ({
+      kind: "pull_request_event",
+      projectId: project.id,
+      provider: "github",
+      deliveryId,
+      installationId: 931,
+      owner: "acme",
+      repo: "best-effort-repo",
+      prNumber: 601,
+      action,
+      merged: false,
+      headSha,
+      branchName: "feat/best-effort",
+      prUrl: "https://github.com/acme/best-effort-repo/pull/601",
+      prState: "open",
+      prBody: `Work-Item: ${item.itemKey}`,
+    });
+
+    const countPrEvents = async () =>
+      z
+        .object({ cnt: z.number() })
+        .parse(
+          await env.DB.prepare(
+            "SELECT COUNT(*) AS cnt FROM project_events WHERE work_item_id = ? AND event_type = 'pr_event'"
+          )
+            .bind(item.id)
+            .first()
+        ).cnt;
+
+    const first = await reconcileVcsEvent(
+      wrappedEnv,
+      prMessage("d-best-1", "opened", "sha-best-a"),
+      { vcsClient }
+    );
+    expect(first).toMatchObject({
+      handled: true,
+      workItemId: item.id,
+      prNumber: 601,
+      status: "in_review",
+    });
+    const linkAfterFirst = PullRequestLinkRowSchema.parse(
+      await env.DB.prepare("SELECT * FROM pull_request_links WHERE repo_id = ? AND pr_number = 601")
+        .bind(repo.id)
+        .first()
+    );
+    expect(linkAfterFirst.work_item_id).toBe(item.id);
+    expect(linkAfterFirst.head_sha).toBe("sha-best-a");
+    expect(await countPrEvents()).toBe(1);
+    expect(notifyCalls).toBe(1);
+    expect(commentCalls).toBe(1);
+
+    const LogSchema = z
+      .object({
+        level: z.string(),
+        event: z.string(),
+        reason: z.string().optional(),
+        message: z.string().optional(),
+        error: z.string().optional(),
+      })
+      .passthrough();
+    const warnings = warnSpy.mock.calls.flatMap(([entry]) => {
+      try {
+        const parsed = LogSchema.safeParse(JSON.parse(String(entry)));
+        return parsed.success ? [parsed.data] : [];
+      } catch {
+        return [];
+      }
+    });
+    const commentWarning = warnings.find((entry) => entry.event === "vcs_tracking_comment_failed");
+    expect(commentWarning).toBeDefined();
+    expect(commentWarning?.error).toContain("[REDACTED]");
+    expect(commentWarning?.error).not.toContain("topsecret");
+    const notifyWarning = warnings.find((entry) => entry.event === "vcs_reviewer_notification_failed");
+    expect(notifyWarning).toBeDefined();
+    expect(notifyWarning?.error).toContain("[REDACTED]");
+    expect(notifyWarning?.error).not.toContain("topsecret");
+
+    const duplicate = await reconcileVcsEvent(
+      wrappedEnv,
+      prMessage("d-best-2", "opened", "sha-best-a"),
+      { vcsClient }
+    );
+    expect(duplicate).toMatchObject({ handled: true, status: "in_review" });
+    expect(await countPrEvents()).toBe(1);
+    expect(notifyCalls).toBe(1);
+    expect(commentCalls).toBe(1);
+
+    failComment = false;
+    failNotification = false;
+    const synced = await reconcileVcsEvent(
+      wrappedEnv,
+      prMessage("d-best-3", "synchronize", "sha-best-b"),
+      { vcsClient }
+    );
+    expect(synced).toMatchObject({ handled: true, status: "in_review" });
+    expect(await countPrEvents()).toBe(2);
+    expect(notifyCalls).toBe(2);
+    expect(commentCalls).toBe(2);
+
+    const duplicateSync = await reconcileVcsEvent(
+      wrappedEnv,
+      prMessage("d-best-4", "synchronize", "sha-best-b"),
+      { vcsClient }
+    );
+    expect(duplicateSync).toMatchObject({ handled: true, status: "in_review" });
+    expect(await countPrEvents()).toBe(2);
+    expect(notifyCalls).toBe(2);
+    const linkAfterSync = PullRequestLinkRowSchema.parse(
+      await env.DB.prepare("SELECT * FROM pull_request_links WHERE repo_id = ? AND pr_number = 601")
+        .bind(repo.id)
+        .first()
+    );
+    expect(linkAfterSync.head_sha).toBe("sha-best-b");
+  });
+
+  it("emits at most one checks transition event per PR/head SHA for repeated completed deliveries", async () => {
+    const project = await seedProject({ key: "CHKDEDUPE" });
+    const repo = await addProjectRepository(env.DB, project.id, {
+      owner: "acme",
+      repo: "check-dedupe-repo",
+      installationId: 932,
+      autoMergeEnabled: false,
+    });
+    await upsertProjectVcsSettings(env, project.id, {
+      provider: "github",
+      enabled: true,
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+
+    const openInReview = async (prNumber: number, headSha: string) => {
+      const item = await stub.registerWorkItem({
+        projectId: project.id,
+        projectKey: project.key,
+        type: "bug",
+        title: `Dedupe checks ${prNumber}`,
+        specMarkdown: "Deduplicate check events",
+        acceptanceCriteria: ["One transition event per head SHA"],
+        targetRepoId: repo.id,
+        createdBy: "dev-human",
+      });
+      const lease = await stub.claimTask({ workItemId: item.id, actorId: "builder-chk" });
+      await stub.submitForReview({
+        workItemId: item.id,
+        actorId: "builder-chk",
+        fencingToken: lease.fencingToken,
+        summary: "Ready",
+        filesChanged: ["src/workflows/reconcile.ts"],
+        pullRequest: {
+          repoId: repo.id,
+          prNumber,
+          prUrl: `https://github.com/acme/check-dedupe-repo/pull/${prNumber}`,
+          branchName: `fix/projz-chk-${prNumber}`,
+          headSha,
+          ciStatus: "pending",
+        },
+      });
+      return item;
+    };
+
+    let mergeCalls = 0;
+    let enableCalls = 0;
+    const vcsClient: VcsClient = {
+      getPullRequest: async () => {
+        throw new Error("unexpected getPullRequest");
+      },
+      upsertPrComment: async () => ({
+        id: 1,
+        htmlUrl: "https://github.com/acme/check-dedupe-repo/pull/701#issuecomment-1",
+        updated: false,
+      }),
+      enablePullRequestAutoMerge: async () => {
+        enableCalls += 1;
+        throw new Error("auto-merge should not be enabled");
+      },
+      mergePullRequest: async () => {
+        mergeCalls += 1;
+        throw new Error("merge should not run");
+      },
+      testConnection: async () => ({
+        ok: true,
+        provider: "github",
+        apiBaseUrl: "https://api.github.com",
+        account: "bot",
+        message: "ok",
+      }),
+    };
+
+    const countChecksEvents = async (workItemId: string, action: string) =>
+      z
+        .object({ cnt: z.number() })
+        .parse(
+          await env.DB.prepare(
+            `SELECT COUNT(*) AS cnt FROM project_events
+             WHERE work_item_id = ?
+               AND event_type = 'pr_event'
+               AND payload_json LIKE ?`
+          )
+            .bind(workItemId, `%${action}%`)
+            .first()
+        ).cnt;
+
+    const successItem = await openInReview(701, "sha-chk-success");
+    const successMessage = (deliveryId: string): VcsQueueMessage => ({
+      kind: "check_run_event",
+      projectId: project.id,
+      provider: "github",
+      deliveryId,
+      installationId: 932,
+      owner: "acme",
+      repo: "check-dedupe-repo",
+      action: "completed",
+      status: "completed",
+      conclusion: "success",
+      headSha: "sha-chk-success",
+      prNumbers: [701],
+      checkName: "ci",
+    });
+
+    const firstSuccess = await reconcileVcsEvent(env, successMessage("d-chk-s1"), { vcsClient });
+    expect(firstSuccess).toMatchObject({
+      handled: true,
+      workItemId: successItem.id,
+      prNumber: 701,
+      status: "in_review",
+      autoMergeEnabled: false,
+    });
+    const duplicateSuccess = await reconcileVcsEvent(env, successMessage("d-chk-s2"), { vcsClient });
+    expect(duplicateSuccess).toMatchObject({
+      handled: true,
+      workItemId: successItem.id,
+      prNumber: 701,
+      status: "in_review",
+    });
+    const duplicateSuiteSuccess = await reconcileVcsEvent(
+      env,
+      {
+        kind: "check_suite_event",
+        projectId: project.id,
+        provider: "github",
+        deliveryId: "d-chk-s3",
+        installationId: 932,
+        owner: "acme",
+        repo: "check-dedupe-repo",
+        action: "completed",
+        status: "completed",
+        conclusion: "success",
+        headSha: "sha-chk-success",
+        prNumbers: [701],
+        appName: "GitHub Actions",
+      },
+      { vcsClient }
+    );
+    expect(duplicateSuiteSuccess).toMatchObject({
+      handled: true,
+      workItemId: successItem.id,
+      prNumber: 701,
+      status: "in_review",
+    });
+    expect(await countChecksEvents(successItem.id, "checks_success")).toBe(1);
+    const successLink = PullRequestLinkRowSchema.parse(
+      await env.DB.prepare("SELECT * FROM pull_request_links WHERE repo_id = ? AND pr_number = 701")
+        .bind(repo.id)
+        .first()
+    );
+    expect(successLink.ci_status).toBe("success");
+    expect(mergeCalls).toBe(0);
+    expect(enableCalls).toBe(0);
+
+    const failureItem = await openInReview(702, "sha-chk-failure");
+    const failureMessage = (deliveryId: string): VcsQueueMessage => ({
+      kind: "check_run_event",
+      projectId: project.id,
+      provider: "github",
+      deliveryId,
+      installationId: 932,
+      owner: "acme",
+      repo: "check-dedupe-repo",
+      action: "completed",
+      status: "completed",
+      conclusion: "failure",
+      headSha: "sha-chk-failure",
+      prNumbers: [702],
+      checkName: "ci",
+    });
+    const firstFailure = await reconcileVcsEvent(env, failureMessage("d-chk-f1"), { vcsClient });
+    expect(firstFailure).toMatchObject({
+      handled: true,
+      workItemId: failureItem.id,
+      status: "changes_requested",
+    });
+    const duplicateFailure = await reconcileVcsEvent(env, failureMessage("d-chk-f2"), { vcsClient });
+    expect(duplicateFailure).toMatchObject({
+      handled: true,
+      workItemId: failureItem.id,
+      status: "changes_requested",
+    });
+    expect(await countChecksEvents(failureItem.id, "checks_failed")).toBe(1);
+    const failureLink = PullRequestLinkRowSchema.parse(
+      await env.DB.prepare("SELECT * FROM pull_request_links WHERE repo_id = ? AND pr_number = 702")
+        .bind(repo.id)
+        .first()
+    );
+    expect(failureLink.ci_status).toBe("failure");
+    const failureAfter = await getWorkItemById(env.DB, failureItem.id);
+    expect(failureAfter.status).toBe("changes_requested");
+    expect(failureAfter.fixRoundsUsed).toBe(1);
+  });
+
+  it("skips auto-merge with a structured warning when repo autoMergeEnabled is false", async () => {
+    const project = await seedProject({ key: "NOMERGE" });
+    const repo = await addProjectRepository(env.DB, project.id, {
+      owner: "acme",
+      repo: "no-auto-merge-repo",
+      installationId: 933,
+      autoMergeEnabled: false,
+    });
+    await upsertProjectVcsSettings(env, project.id, {
+      provider: "github",
+      enabled: true,
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Repo flag disables auto-merge",
+      specMarkdown: "No merge when flag disabled",
+      acceptanceCriteria: ["Stays in review"],
+      targetRepoId: repo.id,
+      createdBy: "dev-human",
+    });
+    const lease = await stub.claimTask({ workItemId: item.id, actorId: "builder-no" });
+    await stub.submitForReview({
+      workItemId: item.id,
+      actorId: "builder-no",
+      fencingToken: lease.fencingToken,
+      summary: "Ready",
+      filesChanged: ["src/workflows/reconcile.ts"],
+      pullRequest: {
+        repoId: repo.id,
+        prNumber: 703,
+        prUrl: "https://github.com/acme/no-auto-merge-repo/pull/703",
+        branchName: "feat/no-merge-703",
+        headSha: "sha-no-merge-703",
+        ciStatus: "pending",
+      },
+    });
+    const reviewLease = await stub.claimReview({
+      workItemId: item.id,
+      actorId: "reviewer-no",
+      actorRole: "reviewer_agent",
+      focus: "code",
+      reviewedSha: "sha-no-merge-703",
+      ttlSeconds: 300,
+    });
+    await stub.submitReviewVerdict({
+      workItemId: item.id,
+      actorId: "reviewer-no",
+      actorRole: "reviewer_agent",
+      focus: "code",
+      verdict: "pass",
+      reviewedSha: "sha-no-merge-703",
+      reviewLeaseId: reviewLease.leaseId,
+      summary: "LGTM",
+    });
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    let mergeCalls = 0;
+    let enableCalls = 0;
+    const vcsClient: VcsClient = {
+      getPullRequest: async () => {
+        throw new Error("unexpected getPullRequest");
+      },
+      upsertPrComment: async () => ({
+        id: 1,
+        htmlUrl: "https://github.com/acme/no-auto-merge-repo/pull/703#issuecomment-1",
+        updated: false,
+      }),
+      enablePullRequestAutoMerge: async () => {
+        enableCalls += 1;
+        return { pullRequestId: "PR_703", enabledAt: null };
+      },
+      mergePullRequest: async () => {
+        mergeCalls += 1;
+        return { merged: true, sha: "should-not-merge" };
+      },
+      testConnection: async () => ({
+        ok: true,
+        provider: "github",
+        apiBaseUrl: "https://api.github.com",
+        account: "bot",
+        message: "ok",
+      }),
+    };
+
+    const res = await reconcileVcsEvent(
+      env,
+      {
+        kind: "check_run_event",
+        projectId: project.id,
+        provider: "github",
+        deliveryId: "d-no-merge-ci",
+        installationId: 933,
+        owner: "acme",
+        repo: "no-auto-merge-repo",
+        action: "completed",
+        status: "completed",
+        conclusion: "success",
+        headSha: "sha-no-merge-703",
+        prNumbers: [703],
+        checkName: "ci",
+      },
+      { vcsClient }
+    );
+    expect(res).toMatchObject({
+      handled: true,
+      workItemId: item.id,
+      prNumber: 703,
+      status: "in_review",
+      autoMergeEnabled: false,
+      merged: false,
+    });
+    expect(mergeCalls).toBe(0);
+    expect(enableCalls).toBe(0);
+    expect((await getWorkItemById(env.DB, item.id)).status).toBe("in_review");
+    const link = PullRequestLinkRowSchema.parse(
+      await env.DB.prepare("SELECT * FROM pull_request_links WHERE repo_id = ? AND pr_number = 703")
+        .bind(repo.id)
+        .first()
+    );
+    expect(link.ci_status).toBe("success");
+    expect(link.pr_state).toBe("open");
+
+    const LogSchema = z
+      .object({
+        level: z.string(),
+        event: z.string(),
+        reason: z.string().optional(),
+        message: z.string().optional(),
+      })
+      .passthrough();
+    const warnings = warnSpy.mock.calls.flatMap(([entry]) => {
+      try {
+        const parsed = LogSchema.safeParse(JSON.parse(String(entry)));
+        return parsed.success ? [parsed.data] : [];
+      } catch {
+        return [];
+      }
+    });
+    expect(
+      warnings.some(
+        (entry) =>
+          entry.event === "vcs_auto_merge_skipped" &&
+          entry.reason === "auto_merge_disabled" &&
+          /auto-merge skipped because repo flag disabled/i.test(entry.message ?? "")
+      )
+    ).toBe(true);
+    const checkEvents = z
+      .object({ cnt: z.number() })
+      .parse(
+        await env.DB.prepare(
+          `SELECT COUNT(*) AS cnt FROM project_events
+           WHERE work_item_id = ? AND event_type = 'pr_event' AND payload_json LIKE '%checks_success%'`
+        )
+          .bind(item.id)
+          .first()
+      );
+    expect(checkEvents.cnt).toBe(1);
+  });
+
+  it("drives backend auto-merge through DO notifyCiPassed on green CI with exact-head review pass and unlocks dependents", async () => {
+    const project = await seedProject({ key: "DOAUTO" });
+    const repo = await addProjectRepository(env.DB, project.id, {
+      owner: "acme",
+      repo: "do-auto-merge-repo",
+      installationId: 0,
+      autoMergeEnabled: true,
+    });
+    await upsertProjectVcsSettings(env, project.id, {
+      provider: "github",
+      enabled: true,
+      secrets: {
+        accessToken: "ghp_do_auto_merge",
+      },
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "DO notifyCiPassed merges green reviewed PR",
+      specMarkdown: "Merge via DO CHECK_PR_MERGEABLE",
+      acceptanceCriteria: ["Merged and dependents unlocked"],
+      targetRepoId: repo.id,
+      createdBy: "dev-human",
+    });
+    const dependent = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Dependent after DO auto-merge",
+      specMarkdown: "Wait for parent",
+      acceptanceCriteria: ["Ready after merge"],
+      blockerIds: [item.id],
+      targetRepoId: repo.id,
+      createdBy: "dev-human",
+    });
+    expect(dependent.status).toBe("blocked");
+
+    const lease = await stub.claimTask({ workItemId: item.id, actorId: "builder-do" });
+    await stub.submitForReview({
+      workItemId: item.id,
+      actorId: "builder-do",
+      fencingToken: lease.fencingToken,
+      summary: "Ready for DO merge",
+      filesChanged: ["src/workflows/reconcile.ts"],
+      pullRequest: {
+        repoId: repo.id,
+        prNumber: 801,
+        prUrl: "https://github.com/acme/do-auto-merge-repo/pull/801",
+        branchName: "feat/do-auto-801",
+        headSha: "sha-do-801",
+        ciStatus: "pending",
+      },
+    });
+    const reviewLease = await stub.claimReview({
+      workItemId: item.id,
+      actorId: "reviewer-do",
+      actorRole: "reviewer_agent",
+      focus: "code",
+      reviewedSha: "sha-do-801",
+      ttlSeconds: 300,
+    });
+    await stub.submitReviewVerdict({
+      workItemId: item.id,
+      actorId: "reviewer-do",
+      actorRole: "reviewer_agent",
+      focus: "code",
+      verdict: "pass",
+      reviewedSha: "sha-do-801",
+      reviewLeaseId: reviewLease.leaseId,
+      summary: "Code LGTM",
+    });
+
+    const mergeBodies: unknown[] = [];
+    let commentCalls = 0;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = resolveRequestUrl(input);
+      const method = init?.method ?? "GET";
+      if (
+        method === "GET" &&
+        url.endsWith("/repos/acme/do-auto-merge-repo/issues/801/comments?per_page=100")
+      ) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (
+        method === "POST" &&
+        url.endsWith("/repos/acme/do-auto-merge-repo/issues/801/comments")
+      ) {
+        commentCalls += 1;
+        const parsed = z.object({ body: z.string() }).parse(JSON.parse(String(init?.body)));
+        return new Response(
+          JSON.stringify({
+            id: 901,
+            body: parsed.body,
+            html_url: "https://github.com/acme/do-auto-merge-repo/pull/801#issuecomment-901",
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (method === "PUT" && url.endsWith("/repos/acme/do-auto-merge-repo/pulls/801/merge")) {
+        mergeBodies.push(JSON.parse(String(init?.body)));
+        return new Response(
+          JSON.stringify({
+            sha: "sha-merged-do-801",
+            merged: true,
+            message: "Pull Request successfully merged",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      throw new Error(`Unexpected GitHub fetch: ${method} ${url}`);
+    });
+
+    const res = await reconcileVcsEvent(env, {
+      kind: "check_run_event",
+      projectId: project.id,
+      provider: "github",
+      deliveryId: "d-do-ci-green",
+      installationId: 0,
+      owner: "acme",
+      repo: "do-auto-merge-repo",
+      action: "completed",
+      status: "completed",
+      conclusion: "success",
+      headSha: "sha-do-801",
+      prNumbers: [801],
+      checkName: "ci",
+    });
+    expect(res).toMatchObject({
+      handled: true,
+      workItemId: item.id,
+      prNumber: 801,
+      status: "done",
+      merged: true,
+    });
+    expect(mergeBodies).toHaveLength(1);
+    expect(mergeBodies[0]).toMatchObject({ sha: "sha-do-801" });
+    expect(commentCalls).toBe(1);
+    expect((await getWorkItemById(env.DB, item.id)).status).toBe("done");
+    expect((await getWorkItemById(env.DB, dependent.id)).status).toBe("ready");
+    const link = PullRequestLinkRowSchema.parse(
+      await env.DB.prepare("SELECT * FROM pull_request_links WHERE repo_id = ? AND pr_number = 801")
+        .bind(repo.id)
+        .first()
+    );
+    expect(link.pr_state).toBe("merged");
+    const checkEvents = z
+      .object({ cnt: z.number() })
+      .parse(
+        await env.DB.prepare(
+          `SELECT COUNT(*) AS cnt FROM project_events
+           WHERE work_item_id = ? AND event_type = 'pr_event' AND payload_json LIKE '%checks_success%'`
+        )
+          .bind(item.id)
+          .first()
+      );
+    expect(checkEvents.cnt).toBe(1);
+    fetchSpy.mockRestore();
   });
 });

@@ -1,7 +1,7 @@
+import type { WorkItemCommand } from "../domain/commands";
 import {
   getWorkItemStatus,
   type WorkItemEmittedEvent,
-  type WorkItemMachineEvent,
   type WorkItemSnapshot,
 } from "../domain/state-machine";
 import type {
@@ -26,6 +26,8 @@ import {
 } from "../domain/worker-protocol";
 import { DomainError } from "../lib/errors";
 import { listCandidateReviewItems } from "../services/work-items";
+import { maybeMergeWorkItemPullRequest } from "../workflows/reconcile";
+import type { CommandCaller, ResolvedCommandFacts } from "./commands";
 import {
   ActiveReviewLeaseKeyRowSchema,
   type D1OutboxStatement,
@@ -45,7 +47,18 @@ export interface ReviewDeps {
     actor: WorkItemActor;
     emitted: WorkItemEmittedEvent[];
   };
-  sendEventOrThrow(actor: WorkItemActor, event: WorkItemMachineEvent): WorkItemSnapshot;
+  applyCommand(
+    actor: WorkItemActor,
+    command: WorkItemCommand,
+    caller: CommandCaller,
+    facts: ResolvedCommandFacts
+  ): WorkItemSnapshot;
+  canApplyCommand(
+    actor: WorkItemActor,
+    command: WorkItemCommand,
+    caller: CommandCaller,
+    facts: ResolvedCommandFacts
+  ): boolean;
   persistActorRowSync(
     workItemId: string,
     actor: WorkItemActor,
@@ -322,16 +335,12 @@ export async function claimReview(
     }
     const { actor } = deps.hydrateActorFromRow(row);
     const nextLeaseId = generateUlid(nowMs);
-    deps.sendEventOrThrow(actor, {
-      type: "CLAIM_REVIEW",
-      leaseId: nextLeaseId,
-      focus,
-      reviewedSha,
-      actorId: input.actorId,
-      actorRole: effectiveRole,
-      expiresMs,
-      nowMs,
-    });
+    deps.applyCommand(
+      actor,
+      { type: "claim_review", focus, reviewedSha, ttlSeconds },
+      { actorId: input.actorId, actorRole: effectiveRole },
+      { leaseId: nextLeaseId, focus, reviewedSha, expiresMs, nowMs }
+    );
     deps.persistActorRowSync(input.workItemId, actor, nowIso);
     deps.ctx.storage.sql.exec(
       "DELETE FROM review_leases WHERE work_item_id = ? AND focus = ? AND reviewed_sha = ?",
@@ -453,13 +462,12 @@ export async function renewReview(
   const txResult = deps.ctx.storage.transactionSync(() => {
     const row = deps.getWorkItemRowSync(input.workItemId);
     const { actor } = deps.hydrateActorFromRow(row);
-    deps.sendEventOrThrow(actor, {
-      type: "RENEW_REVIEW",
-      leaseId: input.leaseId,
-      actorId: input.actorId,
-      expiresMs,
-      nowMs,
-    });
+    deps.applyCommand(
+      actor,
+      { type: "renew_review", leaseId: input.leaseId, ttlSeconds },
+      { actorId: input.actorId, actorRole: input.actorRole ?? "reviewer_agent" },
+      { expiresMs, nowMs }
+    );
     deps.persistActorRowSync(input.workItemId, actor, nowIso);
     const leaseRow = deps.ctx.storage.sql
       .exec(
@@ -559,20 +567,21 @@ export async function releaseReview(
     const workItemRaw = workItemRows[0];
     let itemKey: string | null = null;
     let lane: string | null = null;
+    let shouldCheckPrMergeable = false;
     if (workItemRaw) {
       const row = deps.getWorkItemRowSync(input.workItemId);
       itemKey = row.item_key;
       lane = row.lane ?? null;
       if (row.status === "in_review") {
-        const { actor } = deps.hydrateActorFromRow(row);
-        deps.sendEventOrThrow(actor, {
-          type: "RELEASE_REVIEW",
-          leaseId: input.leaseId,
-          actorId: input.actorId,
-          actorRole: effectiveRole,
-          nowMs,
-        });
+        const { actor, emitted } = deps.hydrateActorFromRow(row);
+        deps.applyCommand(
+          actor,
+          { type: "release_review", leaseId: input.leaseId, reason: input.reason },
+          { actorId: input.actorId, actorRole: effectiveRole },
+          { nowMs }
+        );
         deps.persistActorRowSync(input.workItemId, actor, nowIso);
+        shouldCheckPrMergeable = emitted.some((e) => e.type === "CHECK_PR_MERGEABLE");
       } else if (effectiveRole !== "human" && lease.actor_id !== input.actorId) {
         throw new DomainError("FORBIDDEN", "Review lease is held by a different actor");
       }
@@ -592,6 +601,7 @@ export async function releaseReview(
       actorId: lease.actor_id,
       itemKey,
       lane,
+      shouldCheckPrMergeable,
     };
   });
 
@@ -606,6 +616,9 @@ export async function releaseReview(
       { workItemId: input.workItemId }
     );
     await deps.rescheduleAlarm();
+    if (txResult.shouldCheckPrMergeable) {
+      await maybeMergeWorkItemPullRequest(deps.env, input.workItemId);
+    }
     await deps.emitProjectEvent(
       {
         kind: "review_lease_released",
@@ -654,17 +667,32 @@ export async function submitReviewVerdict(
   const txResult = deps.ctx.storage.transactionSync(() => {
     const row = deps.getWorkItemRowSync(input.workItemId);
     const { actor, emitted } = deps.hydrateActorFromRow(row);
-    const nextSnap = deps.sendEventOrThrow(actor, {
-      type: "SUBMIT_REVIEW_VERDICT",
-      actorId: input.actorId,
-      actorRole: effectiveRole,
-      verdict: input.verdict,
-      isAdvisory,
-      reviewedSha,
-      consumedReviewLeaseId: input.reviewLeaseId,
-      focus,
-      nowMs,
-    });
+    const nextSnap = deps.applyCommand(
+      actor,
+      {
+        type: "submit_review_verdict",
+        focus,
+        isAdvisory,
+        verdict: input.verdict,
+        reviewedSha,
+        baseSha: input.baseSha,
+        frozenDefaultSha: input.frozenDefaultSha,
+        provider: input.provider,
+        model: input.model,
+        summary,
+        errorMessage: input.errorMessage,
+        findings,
+        reviewLeaseId: input.reviewLeaseId,
+      },
+      { actorId: input.actorId, actorRole: effectiveRole },
+      {
+        isAdvisory,
+        reviewedSha,
+        consumedReviewLeaseId: input.reviewLeaseId,
+        focus,
+        nowMs,
+      }
+    );
     let deletedReviewLease: {
       workItemId: string;
       focus: string;
@@ -720,6 +748,7 @@ export async function submitReviewVerdict(
       quarantineReason: quarantinedEvent?.reason ?? null,
       deletedReviewLease,
       exitedInReview,
+      shouldCheckPrMergeable: emitted.some((e) => e.type === "CHECK_PR_MERGEABLE"),
     };
   });
 
@@ -864,6 +893,14 @@ export async function submitReviewVerdict(
     await deps.notifyReviewersReady(txResult.projectId, [input.workItemId], "review_error_retry");
   }
 
+  let finalStatus = txResult.nextStatus;
+  if (txResult.shouldCheckPrMergeable) {
+    const mergeResult = await maybeMergeWorkItemPullRequest(deps.env, input.workItemId);
+    if (mergeResult.merged) {
+      finalStatus = "done";
+    }
+  }
+
   return {
     verdict: {
       id: verdictId,
@@ -881,7 +918,7 @@ export async function submitReviewVerdict(
       errorMessage: input.errorMessage ?? null,
       createdAt: nowIso,
     },
-    status: txResult.nextStatus,
+    status: finalStatus,
     fixRoundsUsed: txResult.nextFixRounds,
     findingIds,
   };
@@ -903,12 +940,20 @@ export async function recordReviewFinding(
   const txResult = deps.ctx.storage.transactionSync(() => {
     const row = deps.getWorkItemRowSync(input.workItemId);
     const { actor, emitted } = deps.hydrateActorFromRow(row);
-    const nextSnap = deps.sendEventOrThrow(actor, {
-      type: "RECORD_REVIEW_FINDING",
-      actorId: input.actorId,
-      actorRole: effectiveRole,
-      verdict: input.verdict,
-    });
+    const nextSnap = deps.applyCommand(
+      actor,
+      {
+        type: "record_review_finding",
+        verdict: input.verdict,
+        filePath: input.filePath,
+        lineNumber: input.lineNumber,
+        severity: input.severity,
+        body: input.body,
+        reviewLeaseId: input.reviewLeaseId,
+      },
+      { actorId: input.actorId, actorRole: effectiveRole },
+      { nowMs }
+    );
     if (row.status === "in_review" || input.reviewLeaseId !== undefined) {
       assertReviewLeaseSync(deps.ctx.storage.sql, {
         workItemId: input.workItemId,
@@ -1083,9 +1128,10 @@ export async function expireReviewLeases(deps: ReviewDeps, nowMs: number): Promi
       metaByItemId.set(workItemId, { itemKey: row.item_key, lane: row.lane ?? null });
       if (row.status === "in_review") {
         const { actor } = deps.hydrateActorFromRow(row);
-        const expireEvent: WorkItemMachineEvent = { type: "REVIEW_LEASE_EXPIRED", nowMs };
-        if (actor.getSnapshot().can(expireEvent)) {
-          deps.sendEventOrThrow(actor, expireEvent);
+        const expireCommand: WorkItemCommand = { type: "expire_review_lease", nowMs };
+        const systemCaller: CommandCaller = { actorId: "system", actorRole: "human" };
+        if (deps.canApplyCommand(actor, expireCommand, systemCaller, { nowMs })) {
+          deps.applyCommand(actor, expireCommand, systemCaller, { nowMs });
           deps.persistActorRowSync(workItemId, actor, nowIso);
         }
       }

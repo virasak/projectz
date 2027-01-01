@@ -1,9 +1,8 @@
 import { createMemo, createSignal, createStore, createUniqueId, For, Show } from "solid-js";
 import {
-  addDependency,
   type DagNode,
   type ProjectDag,
-  removeDependency,
+  sendWorkItemCommand,
   type WorkItemStatus,
 } from "../api";
 import {
@@ -284,7 +283,10 @@ export function DagView(props: DagViewProps) {
       draft.error = null;
     });
     try {
-      await addDependency(curBlocked, curBlocker);
+      await sendWorkItemCommand(curBlocked, {
+        type: "add_dependency",
+        blockerId: curBlocker,
+      });
       const blockerKey = nodeById().get(curBlocker)?.itemKey ?? curBlocker;
       const blockedKey = nodeById().get(curBlocked)?.itemKey ?? curBlocked;
       setEdgeForm((draft) => {
@@ -314,7 +316,10 @@ export function DagView(props: DagViewProps) {
       draft.error = null;
     });
     try {
-      await removeDependency(targetBlockedId, targetBlockerId);
+      await sendWorkItemCommand(targetBlockedId, {
+        type: "remove_dependency",
+        blockerId: targetBlockerId,
+      });
       const blockerKey = nodeById().get(targetBlockerId)?.itemKey ?? targetBlockerId;
       const blockedKey = nodeById().get(targetBlockedId)?.itemKey ?? targetBlockedId;
       await props.onMutated(`Removed dependency ${blockerKey} -> ${blockedKey}`);

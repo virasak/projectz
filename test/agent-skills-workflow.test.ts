@@ -607,6 +607,91 @@ describe("Agent Skills Workflow Integration (Phases 1-3)", () => {
     expect(searched.items[0]?.pullRequests).toEqual([]);
   });
 
+  it("escapes SQL LIKE wildcards in search_work_items", async () => {
+    const project = await seedProject({ key: "SRCH" });
+    const keyProject = await seedProject({ key: "OAUTH" });
+    const pm = await seedActor({
+      id: "like-pm",
+      displayName: "PM",
+      role: "triage_agent",
+      scopes: ["tasks:read", "tasks:create", "tasks:write"],
+    });
+
+    async function create(
+      projectId: string,
+      input: { title: string; specMarkdown: string; labels?: string[] }
+    ) {
+      return callMcpTool(
+        "create_work_item",
+        {
+          projectId,
+          type: "bug",
+          title: input.title,
+          specMarkdown: input.specMarkdown,
+          acceptanceCriteria: ["Covered"],
+          ...(input.labels ? { labels: input.labels } : {}),
+        },
+        McpCreateWorkItemOutputSchema,
+        pm.token
+      );
+    }
+
+    await create(project.id, { title: "foo_bar", specMarkdown: "underscore title" });
+    await create(project.id, { title: "fooxbar", specMarkdown: "single char decoy" });
+    await create(project.id, { title: "100% done", specMarkdown: "percent complete" });
+    await create(project.id, { title: "1000 done", specMarkdown: "no percent" });
+    await create(project.id, { title: "path a\\b here", specMarkdown: "backslash path" });
+    await create(project.id, { title: "path ab here", specMarkdown: "no backslash" });
+    await create(project.id, {
+      title: "prefix \\_literal suffix",
+      specMarkdown: "backslash underscore",
+    });
+    await create(project.id, {
+      title: "OAuth login screen",
+      specMarkdown: "title channel only",
+      labels: ["ui"],
+    });
+    await create(project.id, {
+      title: "spec channel item",
+      specMarkdown: "configure OAuth provider",
+      labels: ["ui"],
+    });
+    await create(project.id, {
+      title: "label channel item",
+      specMarkdown: "no token here",
+      labels: ["OAuth"],
+    });
+    const keyItem = await create(keyProject.id, {
+      title: "key channel item",
+      specMarkdown: "plain text",
+      labels: ["ui"],
+    });
+
+    async function titles(projectId: string, query: string): Promise<string[]> {
+      const searched = await callMcpTool(
+        "search_work_items",
+        { projectId, query },
+        McpSearchWorkItemsOutputSchema,
+        pm.token
+      );
+      return searched.items.map((item) => item.title).sort();
+    }
+
+    expect(await titles(project.id, "foo_bar")).toEqual(["foo_bar"]);
+    expect(await titles(project.id, "  FOO_BAR  ")).toEqual(["foo_bar"]);
+    expect(await titles(project.id, "%")).toEqual(["100% done"]);
+    expect(await titles(project.id, "100%")).toEqual(["100% done"]);
+    expect(await titles(project.id, "a\\b")).toEqual(["path a\\b here"]);
+    expect(await titles(project.id, "\\_")).toEqual(["prefix \\_literal suffix"]);
+    expect(await titles(project.id, "OAuth")).toEqual([
+      "OAuth login screen",
+      "label channel item",
+      "spec channel item",
+    ]);
+    expect(keyItem.itemKey).toBe("OAUTH-1");
+    expect(await titles(keyProject.id, "oauth")).toEqual(["key channel item"]);
+  });
+
   it("guards specifying -> ready until spec and acceptance criteria are both present", async () => {
     const project = await seedProject({ key: "SPC" });
     const pm = await seedActor({

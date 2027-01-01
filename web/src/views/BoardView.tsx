@@ -30,13 +30,12 @@ import {
   STATUS_PILL_CLASSES,
   StatusBadge,
 } from "../components/StatusBadge";
+import { statusMovePatch, StatusMoveDialog } from "../components/ticket/StatusMoveDialog";
 import { Button } from "../components/ui/Button";
 import { cx } from "../components/ui/classes";
-import { Dialog, DialogClose } from "../components/ui/Dialog";
 import { Label, TextInput } from "../components/ui/Field";
 import {
   ArrowDown,
-  ArrowRight,
   ArrowUp,
   ArrowUpDown,
   GripVertical,
@@ -130,9 +129,9 @@ interface BoardDndState {
   drag: ActiveDragState | null;
   dropTarget: DropTargetHit | null;
   movingItemId: string | null;
-  pendingTerminalMove: {
-    item: WorkItemRecord;
-    toStatus: "done" | "canceled";
+  pendingStatusMove: {
+    itemId: string;
+    toStatus: WorkItemStatus;
   } | null;
 }
 
@@ -204,12 +203,28 @@ export function BoardView(props: BoardViewProps) {
     drag: null,
     dropTarget: null,
     movingItemId: null,
-    pendingTerminalMove: null,
+    pendingStatusMove: null,
   });
 
   let pendingDrag: PendingPointerDrag | null = null;
   let suppressClick = false;
+  let suppressClickTimer: number | null = null;
   let cleanupListeners: (() => void) | null = null;
+
+  const clearSuppressClickTimer = () => {
+    if (suppressClickTimer !== null) {
+      window.clearTimeout(suppressClickTimer);
+      suppressClickTimer = null;
+    }
+  };
+
+  const scheduleSuppressClickReset = () => {
+    clearSuppressClickTimer();
+    suppressClickTimer = window.setTimeout(() => {
+      suppressClickTimer = null;
+      suppressClick = false;
+    }, 0);
+  };
   const columnRefs = new Map<string, HTMLElement>();
   const [activeColumnId, setActiveColumnId] = createSignal<string>(KANBAN_COLUMNS[0]?.id ?? "");
   const [boardContainerEl, setBoardContainerEl] = createSignal<HTMLDivElement | null>(null);
@@ -278,6 +293,7 @@ export function BoardView(props: BoardViewProps) {
   onCleanup(() => {
     cleanupListeners?.();
     cleanupListeners = null;
+    clearSuppressClickTimer();
   });
 
   const laneOptions = createMemo<SelectOption[]>(() => {
@@ -357,14 +373,33 @@ export function BoardView(props: BoardViewProps) {
     return item && ds ? { item, ds } : null;
   });
 
-  const executeStatusMove = async (item: WorkItemRecord, targetStatus: WorkItemStatus) => {
+  const pendingStatusMove = createMemo(() => {
+    const pending = dnd.pendingStatusMove;
+    if (!pending) {
+      return null;
+    }
+    const item = props.board.items.find((entry) => entry.id === pending.itemId) ?? null;
+    return item ? { item, toStatus: pending.toStatus } : null;
+  });
+
+  const executeStatusMove = async (reason: string | undefined) => {
+    const pending = dnd.pendingStatusMove;
+    const item = pending
+      ? (props.board.items.find((entry) => entry.id === pending.itemId) ?? null)
+      : null;
+    if (!pending || !item || dnd.movingItemId !== null) {
+      return;
+    }
     setDnd((draft) => {
       draft.movingItemId = item.id;
     });
     try {
-      const updated = await updateWorkItem(item.id, { status: targetStatus });
+      const updated = await updateWorkItem(
+        item.id,
+        statusMovePatch(pending.toStatus, item.status, reason)
+      );
       setDnd((draft) => {
-        draft.pendingTerminalMove = null;
+        draft.pendingStatusMove = null;
       });
       props.onMutated(`Moved ${updated.itemKey} to ${formatStatusLabel(updated.status)}`);
     } catch (error) {
@@ -384,7 +419,7 @@ export function BoardView(props: BoardViewProps) {
       draft.dropTarget = null;
     });
 
-    if (!props.canWriteTasks || dnd.movingItemId !== null) {
+    if (!props.canWriteTasks || dnd.movingItemId !== null || dnd.pendingStatusMove !== null) {
       return;
     }
 
@@ -400,14 +435,9 @@ export function BoardView(props: BoardViewProps) {
       return;
     }
 
-    if (isTerminalWorkItemStatus(targetStatus)) {
-      setDnd((draft) => {
-        draft.pendingTerminalMove = { item, toStatus: targetStatus };
-      });
-      return;
-    }
-
-    void executeStatusMove(item, targetStatus);
+    setDnd((draft) => {
+      draft.pendingStatusMove = { itemId: item.id, toStatus: targetStatus };
+    });
   };
 
   const handleCardPointerDown = (event: PointerEvent, itemId: string, isDraggable: boolean) => {
@@ -439,9 +469,7 @@ export function BoardView(props: BoardViewProps) {
         draft.drag = null;
         draft.dropTarget = null;
       });
-      window.setTimeout(() => {
-        suppressClick = false;
-      }, 0);
+      scheduleSuppressClickReset();
     };
 
     const handleWindowPointerMove = (moveEvent: PointerEvent) => {
@@ -459,6 +487,7 @@ export function BoardView(props: BoardViewProps) {
           return;
         }
         pending.active = true;
+        clearSuppressClickTimer();
         suppressClick = true;
         window.getSelection()?.removeAllRanges();
       }
@@ -524,9 +553,7 @@ export function BoardView(props: BoardViewProps) {
         draft.drag = null;
         draft.dropTarget = null;
       });
-      window.setTimeout(() => {
-        suppressClick = false;
-      }, 0);
+      scheduleSuppressClickReset();
 
       if (currentItem && hitTarget) {
         handleDropOnStatus(currentItem, hitTarget.status);
@@ -934,6 +961,7 @@ export function BoardView(props: BoardViewProps) {
                                   onClick={() => {
                                     if (suppressClick) {
                                       suppressClick = false;
+                                      clearSuppressClickTimer();
                                       return;
                                     }
                                     props.onSelectWorkItem(item().id);
@@ -1342,60 +1370,19 @@ export function BoardView(props: BoardViewProps) {
         )}
       </Show>
 
-      <Dialog
-        open={dnd.pendingTerminalMove !== null}
+      <StatusMoveDialog
+        item={pendingStatusMove()?.item ?? null}
+        targetStatus={pendingStatusMove()?.toStatus ?? null}
+        pending={dnd.movingItemId !== null}
         onOpenChange={(open) => {
           if (!open && dnd.movingItemId === null) {
             setDnd((draft) => {
-              draft.pendingTerminalMove = null;
+              draft.pendingStatusMove = null;
             });
           }
         }}
-        class="max-w-lg"
-        title={(() => {
-          const pending = dnd.pendingTerminalMove;
-          return pending
-            ? `Move ${pending.item.itemKey} to ${formatStatusLabel(pending.toStatus)}?`
-            : "";
-        })()}
-        description="Terminal states cannot be reverted from the board or detail view."
-        footer={
-          <Show when={dnd.pendingTerminalMove}>
-            {(pending) => (
-              <>
-                <DialogClose disabled={dnd.movingItemId !== null}>Cancel</DialogClose>
-                <Button
-                  type="button"
-                  variant={pending().toStatus === "canceled" ? "danger" : "approve"}
-                  disabled={dnd.movingItemId !== null}
-                  onClick={() => void executeStatusMove(pending().item, pending().toStatus)}
-                >
-                  {dnd.movingItemId !== null
-                    ? "Updating…"
-                    : pending().toStatus === "done"
-                      ? "Mark as Done"
-                      : "Cancel Work Item"}
-                </Button>
-              </>
-            )}
-          </Show>
-        }
-      >
-        <Show when={dnd.pendingTerminalMove}>
-          {(pending) => (
-            <div class="flex flex-col gap-3">
-              <p class="m-0 text-sm text-text-primary">
-                <strong class="font-mono">{pending().item.itemKey}</strong> · {pending().item.title}
-              </p>
-              <div class="flex flex-wrap items-center gap-2 rounded-lg border border-border-subtle bg-canvas p-3">
-                <StatusBadge status={pending().item.status} />
-                <ArrowRight class="size-4 text-text-muted" aria-hidden="true" />
-                <StatusBadge status={pending().toStatus} />
-              </div>
-            </div>
-          )}
-        </Show>
-      </Dialog>
+        onConfirm={(reason) => void executeStatusMove(reason)}
+      />
     </section>
   );
 }

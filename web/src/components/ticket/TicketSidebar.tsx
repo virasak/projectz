@@ -52,6 +52,8 @@ export interface TicketSidebarProps {
   onMaxCostChange: (value: string) => void;
   onResetQuarantine: () => void;
   onSaveMetadata: (patch: UpdateWorkItemPayload) => void;
+  onRequestStatusChange: (status: WorkItemStatus) => void;
+  statusChangeLocked?: boolean;
   onLaneDraftChange: (value: string) => void;
   onLabelsDraftChange: (value: string) => void;
   onApplyLane: () => void;
@@ -169,9 +171,17 @@ export function TicketSidebar(props: TicketSidebarProps) {
               disabled={props.statusSelectDisabled}
               options={props.statusOptions}
               onValueChange={(next) => {
-                if (props.canWriteTasks && isWorkItemStatus(next) && next !== item().status) {
-                  props.onSaveMetadata({ status: next });
+                if (
+                  props.statusChangeLocked === true ||
+                  props.actionBusy ||
+                  !props.canWriteTasks ||
+                  !isWorkItemStatus(next) ||
+                  next === item().status ||
+                  !props.otherAllowedTargets.includes(next)
+                ) {
+                  return;
                 }
+                props.onRequestStatusChange(next);
               }}
             />
             <Show

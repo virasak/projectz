@@ -2,6 +2,13 @@ import { DurableObject } from "cloudflare:workers";
 import { createActor } from "xstate";
 import { restoreActor } from "xstate/persist";
 import { z } from "zod";
+import type {
+  ProjectCommandResponse,
+  PublicItemCommand,
+  PublicProjectCommand,
+  WorkItemCommand,
+  WorkItemCommandResponse,
+} from "../domain/commands";
 import { type DagEdge, wouldCreateCycle } from "../domain/dag";
 import { formatBoardEventLine } from "../domain/event-lines";
 import { getTrustBoundaryMatches } from "../domain/glob";
@@ -14,12 +21,10 @@ import {
 import {
   type ActiveReviewLeaseContext,
   createSnapshotFromWorkItem,
-  explainTransitionRejection,
   getWorkItemStatus,
   isSpecComplete,
   reconcilePersistedSnapshot,
   type WorkItemEmittedEvent,
-  type WorkItemMachineEvent,
   type WorkItemSnapshot,
   workItemMachine,
 } from "../domain/state-machine";
@@ -32,6 +37,7 @@ import {
   type CostSource,
   DECLARE_BLOCKER_EVENT_CAUSE,
   type ExternalWaitInfo,
+  FORCE_STOP_EVENT_CAUSE,
   type ProjectEventRecord,
   type ReviewFinding,
   type ReviewVerdictRecord,
@@ -47,17 +53,21 @@ import type {
   ReleaseReviewResponse,
   RenewReviewResponse,
   ReviewTasksResponse,
+  StopWorkerJobResponse,
   WorkerClientsResponse,
   WorkerLogKind,
   WorkerLogLevel,
   WorkerLogStream,
   WorkerLogsResponse,
+  WorkerServerToClientMessage,
 } from "../domain/worker-protocol";
 import { DomainError } from "../lib/errors";
 import { parseJsonWithSchema } from "../lib/json";
-import { logWarn } from "../lib/logger";
+import { logError, logWarn } from "../lib/logger";
+import { buildWorkItemPermalink } from "../lib/urls";
 import { classifyBoardEventForNotification } from "../domain/notifications";
 import { dispatchOptionalWebhook } from "../services/alerts";
+import { maybeMergeWorkItemPullRequest } from "../workflows/reconcile";
 import { putImmutableJsonArtifact, putImmutableJsonStringArtifact } from "../services/artifacts";
 import { dispatchPushForProjectEvent } from "../services/push-subscriptions";
 import { getVapidConfig } from "../services/web-push";
@@ -70,6 +80,16 @@ import {
   supersedePendingGatesOutboxStatement,
   supersedePendingGatesSync,
 } from "./approval-gates";
+import {
+  applyWorkItemCommand,
+  canApplyWorkItemCommand,
+  type CommandCaller,
+  dispatchItemCommand,
+  dispatchProjectCommand,
+  explainCommandRejection,
+  type ResolvedCommandFacts,
+  splitUpdateWorkItemPatch,
+} from "./commands";
 import {
   type D1OutboxDeps,
   flushD1SyncOutbox as flushD1SyncOutboxImpl,
@@ -106,6 +126,8 @@ import {
   type DeclareBlockerInput,
   DoDagEdgeRowSchema,
   DoUsageEventIdRowSchema,
+  DoWorkerClientRowSchema,
+  DoWorkerJobStopRowSchema,
   type DoWorkItemRow,
   DoWorkItemRowSchema,
   type LeaseSnapshot,
@@ -115,6 +137,7 @@ import {
   parseBudget,
   parseExternalWait,
   parseGlobs,
+  parseWorkerActiveJobs,
   parseWsAttachment,
   type RecordProjectEventInput,
   type RecordReviewFindingInput,
@@ -178,6 +201,7 @@ export type {
   SubmitReviewVerdictInput,
   TransitionFromWebhookInput,
   UpdateWorkItemInput,
+  WebhookReviewFindingInput,
   VerificationPacketInput,
 } from "./types";
 
@@ -264,8 +288,18 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       env: this.env,
       getWorkItemRowSync: (workItemId: string) => this.getWorkItemRowSync(workItemId),
       hydrateActorFromRow: (row: DoWorkItemRow) => this.hydrateActorFromRow(row),
-      sendEventOrThrow: (actor: WorkItemActor, event: WorkItemMachineEvent) =>
-        this.sendEventOrThrow(actor, event),
+      applyCommand: (
+        actor: WorkItemActor,
+        command: WorkItemCommand,
+        caller: CommandCaller,
+        facts: ResolvedCommandFacts
+      ) => applyWorkItemCommand(actor, command, caller, facts),
+      canApplyCommand: (
+        actor: WorkItemActor,
+        command: WorkItemCommand,
+        caller: CommandCaller,
+        facts: ResolvedCommandFacts
+      ) => canApplyWorkItemCommand(actor, command, caller, facts),
       persistActorRowSync: (
         workItemId: string,
         actor: WorkItemActor,
@@ -476,16 +510,6 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     return { actor, emitted };
   }
 
-  private sendEventOrThrow(actor: WorkItemActor, event: WorkItemMachineEvent): WorkItemSnapshot {
-    const current = actor.getSnapshot();
-    if (!current.can(event)) {
-      const rejection = explainTransitionRejection(current, event);
-      throw new DomainError(rejection.code, rejection.message);
-    }
-    actor.send(event);
-    return actor.getSnapshot();
-  }
-
   private persistActorRowSync(
     workItemId: string,
     actor: WorkItemActor,
@@ -577,12 +601,14 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
       if (unfinishedCount === 0) {
         const { actor: depActor } = this.hydrateActorFromRow(candidate);
-        const depEvent: WorkItemMachineEvent = {
-          type: "DEPENDENCY_REMOVED",
+        const depCommand: WorkItemCommand = { type: "remove_dependency", blockerId };
+        const systemCaller: CommandCaller = { actorId: "system", actorRole: "human" };
+        const depFacts: ResolvedCommandFacts = {
           unfinishedBlockersCount: 0,
+          nowMs: Date.now(),
         };
-        if (depActor.getSnapshot().can(depEvent)) {
-          this.sendEventOrThrow(depActor, depEvent);
+        if (canApplyWorkItemCommand(depActor, depCommand, systemCaller, depFacts)) {
+          applyWorkItemCommand(depActor, depCommand, systemCaller, depFacts);
           this.persistActorRowSync(candidateId, depActor, nowIso);
           unlockedWorkItemIds.push(candidateId);
         }
@@ -1009,6 +1035,300 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
   }): Promise<WorkerClientsResponse> {
     return resumeWorkerDispatchImpl(this.workerRegistryDeps(), input);
   }
+  async stopWorkerJob(input: {
+    projectId: string;
+    clientId: string;
+    runId: string;
+    actorId: string;
+    actorRole: ActorRole;
+    reason?: string;
+  }): Promise<StopWorkerJobResponse> {
+    const effectiveRole = await this.resolveActorRole(input.actorId, input.actorRole);
+    if (effectiveRole !== "human") {
+      throw new DomainError("FORBIDDEN", "Only a human actor can force-stop a worker job.");
+    }
+
+    const reason = input.reason?.trim() || null;
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const sockets = this.ctx.getWebSockets(`worker:${input.clientId}`);
+
+    const txResult = this.ctx.storage.transactionSync(() => {
+      const workerRaw = this.ctx.storage.sql
+        .exec(
+          "SELECT * FROM worker_clients WHERE client_id = ? AND project_id = ? LIMIT 1",
+          input.clientId,
+          input.projectId
+        )
+        .toArray()[0];
+      if (!workerRaw) {
+        throw new DomainError(
+          "NOT_FOUND",
+          `Worker client '${input.clientId}' not found in project '${input.projectId}'`
+        );
+      }
+      const workerRow = DoWorkerClientRowSchema.parse(workerRaw);
+      if (workerRow.status === "disconnected" || sockets.length === 0) {
+        throw new DomainError(
+          "CONFLICT",
+          `Worker client '${input.clientId}' is not connected`
+        );
+      }
+
+      const activeJobs = parseWorkerActiveJobs(workerRow.active_jobs_json, workerRow.client_id);
+      const job = activeJobs.find((entry) => entry.runId === input.runId);
+      if (!job) {
+        throw new DomainError(
+          "CONFLICT",
+          `Job '${input.runId}' is not active on worker '${input.clientId}'`
+        );
+      }
+
+      const existingStopRaw = this.ctx.storage.sql
+        .exec(
+          "SELECT * FROM worker_job_stops WHERE client_id = ? AND run_id = ? LIMIT 1",
+          input.clientId,
+          input.runId
+        )
+        .toArray()[0];
+      if (existingStopRaw) {
+        DoWorkerJobStopRowSchema.parse(existingStopRaw);
+        throw new DomainError("CONFLICT", "Stop already requested for this job");
+      }
+
+      const workItemRaw = this.ctx.storage.sql
+        .exec("SELECT * FROM work_item_state WHERE work_item_id = ? LIMIT 1", job.workItemId)
+        .toArray()[0];
+      const workItemRow = workItemRaw ? DoWorkItemRowSchema.parse(workItemRaw) : null;
+      const lane = workItemRow?.lane ?? workerRow.lane ?? null;
+
+      this.ctx.storage.sql.exec(
+        `INSERT INTO worker_job_stops (
+          client_id, run_id, project_id, client_name, work_item_id, item_key,
+          actor_id, reason, lane, requested_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        input.clientId,
+        input.runId,
+        input.projectId,
+        workerRow.client_name,
+        job.workItemId,
+        job.itemKey,
+        input.actorId,
+        reason,
+        lane,
+        nowIso
+      );
+
+      let previousStatus: WorkItemStatus | null = workItemRow?.status ?? null;
+      let nextStatus: WorkItemStatus | null = workItemRow?.status ?? null;
+      let transitionedToBacklog = false;
+      let releasedReviewLease: {
+        leaseId: string;
+        focus: string;
+        reviewedSha: string;
+        actorId: string;
+      } | null = null;
+
+      if (workItemRow) {
+        if (workerRow.role === "reviewer" && workItemRow.status === "in_review") {
+          const clauses = ["work_item_id = ?", "actor_id = ?"];
+          const params: Array<string> = [job.workItemId, workerRow.actor_id];
+          if (job.focus) {
+            clauses.push("focus = ?");
+            params.push(job.focus);
+          }
+          if (job.reviewedSha) {
+            clauses.push("reviewed_sha = ?");
+            params.push(job.reviewedSha);
+          }
+          const leaseRaw = this.ctx.storage.sql
+            .exec(`SELECT * FROM review_leases WHERE ${clauses.join(" AND ")} LIMIT 1`, ...params)
+            .toArray()[0];
+          if (leaseRaw) {
+            const lease = ReviewLeaseRowSchema.parse(leaseRaw);
+            const { actor } = this.hydrateActorFromRow(workItemRow);
+            applyWorkItemCommand(
+              actor,
+              { type: "release_review", leaseId: lease.lease_id },
+              { actorId: input.actorId, actorRole: effectiveRole },
+              { nowMs }
+            );
+            this.persistActorRowSync(job.workItemId, actor, nowIso);
+            this.ctx.storage.sql.exec(
+              "DELETE FROM review_leases WHERE lease_id = ? AND work_item_id = ?",
+              lease.lease_id,
+              job.workItemId
+            );
+            releasedReviewLease = {
+              leaseId: lease.lease_id,
+              focus: lease.focus,
+              reviewedSha: lease.reviewed_sha,
+              actorId: lease.actor_id,
+            };
+          }
+        } else if (
+          workerRow.role !== "reviewer" &&
+          workItemRow.active_lease_actor_id === workerRow.actor_id &&
+          (job.fencingToken === null ||
+            workItemRow.active_fencing_token === job.fencingToken) &&
+          (workItemRow.status === "leased" ||
+            workItemRow.status === "in_progress" ||
+            (workItemRow.status === "specifying" &&
+              workItemRow.lease_expires_at !== null &&
+              workItemRow.lease_expires_at > nowMs))
+        ) {
+          previousStatus = workItemRow.status;
+          const { actor } = this.hydrateActorFromRow(workItemRow);
+          applyWorkItemCommand(
+            actor,
+            { type: "force_stop_lease", reason: reason ?? undefined },
+            { actorId: input.actorId, actorRole: effectiveRole },
+            { nowMs }
+          );
+          this.persistActorRowSync(job.workItemId, actor, nowIso);
+          nextStatus = "backlog";
+          transitionedToBacklog = true;
+        }
+      }
+
+      return {
+        clientName: workerRow.client_name,
+        role: workerRow.role,
+        job,
+        lane,
+        previousStatus,
+        nextStatus,
+        transitionedToBacklog,
+        releasedReviewLease,
+      };
+    });
+
+    const d1Statements: D1OutboxStatement[] = [];
+    if (txResult.transitionedToBacklog) {
+      d1Statements.push({
+        sql: `UPDATE work_items
+              SET status = 'backlog',
+                  active_lease_actor_id = NULL,
+                  lease_expires_at = NULL,
+                  updated_at = ?
+              WHERE id = ?`,
+        params: [nowIso, txResult.job.workItemId],
+      });
+    }
+    if (txResult.releasedReviewLease) {
+      d1Statements.push({
+        sql: "DELETE FROM review_leases WHERE lease_id = ? AND work_item_id = ?",
+        params: [txResult.releasedReviewLease.leaseId, txResult.job.workItemId],
+      });
+    }
+    if (d1Statements.length > 0) {
+      await this.syncD1Statements(d1Statements, { workItemId: txResult.job.workItemId });
+    }
+
+    await this.rescheduleAlarm();
+
+    const targetSocket = sockets[sockets.length - 1];
+    if (targetSocket) {
+      const stopMsg: WorkerServerToClientMessage = {
+        kind: "stop_job",
+        projectId: input.projectId,
+        clientId: input.clientId,
+        runId: input.runId,
+        workItemId: txResult.job.workItemId,
+        itemKey: txResult.job.itemKey,
+        reason,
+        requestedBy: input.actorId,
+        timestamp: nowIso,
+      };
+      try {
+        targetSocket.send(JSON.stringify(stopMsg));
+      } catch (error) {
+        logWarn("worker_stop_job_send_failed", {
+          projectId: input.projectId,
+          clientId: input.clientId,
+          runId: input.runId,
+          error,
+        });
+      }
+    }
+
+    await this.emitProjectEvent(
+      {
+        kind: "worker_job_stop_requested",
+        projectId: input.projectId,
+        clientId: input.clientId,
+        clientName: txResult.clientName,
+        runId: input.runId,
+        workItemId: txResult.job.workItemId,
+        itemKey: txResult.job.itemKey,
+        actorId: input.actorId,
+        reason,
+        lane: txResult.lane,
+        timestamp: nowIso,
+      },
+      { lane: txResult.lane, workItemId: txResult.job.workItemId, itemKey: txResult.job.itemKey }
+    );
+
+    if (txResult.transitionedToBacklog && txResult.previousStatus) {
+      await this.emitProjectEvent(
+        {
+          kind: "work_item_transitioned",
+          projectId: input.projectId,
+          workItemId: txResult.job.workItemId,
+          fromStatus: txResult.previousStatus,
+          toStatus: "backlog",
+          reason: reason ?? undefined,
+          cause: FORCE_STOP_EVENT_CAUSE,
+          timestamp: nowIso,
+        },
+        { lane: txResult.lane, workItemId: txResult.job.workItemId, itemKey: txResult.job.itemKey }
+      );
+    }
+
+    if (txResult.releasedReviewLease) {
+      await this.emitProjectEvent(
+        {
+          kind: "review_lease_released",
+          projectId: input.projectId,
+          workItemId: txResult.job.workItemId,
+          leaseId: txResult.releasedReviewLease.leaseId,
+          focus: txResult.releasedReviewLease.focus,
+          reviewedSha: txResult.releasedReviewLease.reviewedSha,
+          actorId: txResult.releasedReviewLease.actorId,
+          reason: "operator_force_stop",
+          itemKey: txResult.job.itemKey,
+          lane: txResult.lane,
+          timestamp: nowIso,
+        },
+        {
+          lane: txResult.lane,
+          workItemId: txResult.job.workItemId,
+          itemKey: txResult.job.itemKey,
+          source: "reviewer",
+        }
+      );
+      await this.notifyReviewersReady(
+        input.projectId,
+        [txResult.job.workItemId],
+        "operator_force_stop"
+      );
+    }
+
+    return {
+      requested: true,
+      clientId: input.clientId,
+      runId: input.runId,
+      workItemId: txResult.job.workItemId,
+      itemKey: txResult.job.itemKey,
+      role: txResult.role,
+      previousStatus: txResult.previousStatus,
+      nextStatus: txResult.nextStatus,
+      releasedReviewLeaseId: txResult.releasedReviewLease?.leaseId ?? null,
+      reason,
+      requestedBy: input.actorId,
+      timestamp: nowIso,
+    };
+  }
   listWorkerLogs(options: {
     projectId: string;
     clientId?: string;
@@ -1143,11 +1463,19 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       }
 
       const itemKey = input.itemKey ?? this.allocateItemKeySync(input.projectKey ?? "TASK");
-      const initialStatus: "backlog" | "specifying" | "ready" | "blocked" = hasUnfinishedBlocker
-        ? "blocked"
-        : (input.status ?? "ready");
+      const initialStatus:
+        | "backlog"
+        | "specifying"
+        | "awaiting_spec_approval"
+        | "ready"
+        | "blocked" =
+        input.status === "awaiting_spec_approval"
+          ? "awaiting_spec_approval"
+          : hasUnfinishedBlocker
+            ? "blocked"
+            : (input.status ?? "ready");
       if (
-        initialStatus === "ready" &&
+        (initialStatus === "ready" || initialStatus === "awaiting_spec_approval") &&
         !isSpecComplete({
           specMarkdown: input.specMarkdown,
           acceptanceCriteria: input.acceptanceCriteria,
@@ -1155,7 +1483,9 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       ) {
         throw new DomainError(
           "BAD_REQUEST",
-          "Work item needs a non-empty spec and at least one acceptance criterion to be created as ready; create it as backlog or specifying instead"
+          initialStatus === "awaiting_spec_approval"
+            ? "Work item needs a non-empty spec and at least one acceptance criterion to be created as awaiting_spec_approval; create it as backlog or specifying instead"
+            : "Work item needs a non-empty spec and at least one acceptance criterion to be created as ready; create it as backlog or specifying instead"
         );
       }
 
@@ -1388,39 +1718,28 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       let transitionReason: string | null = null;
       let specFeedback: string | null | undefined;
 
-      if (input.specChangeReason !== undefined) {
-        if (input.status !== undefined) {
-          throw new DomainError(
-            "BAD_REQUEST",
-            "specChangeReason cannot be combined with a status update"
-          );
-        }
-        const reason = input.specChangeReason.trim();
-        if (reason.length === 0) {
-          throw new DomainError("BAD_REQUEST", "Spec change feedback is required.");
-        }
+      const split = splitUpdateWorkItemPatch(input, row.status);
+      const caller: CommandCaller = { actorId: input.actorId, actorRole: input.actorRole };
+
+      if (split.command.type === "request_spec_changes") {
         const { actor } = this.hydrateActorFromRow(row);
-        const nextSnap = this.sendEventOrThrow(actor, {
-          type: "REQUEST_SPEC_CHANGES",
-          actorRole: input.actorRole,
-          reason,
-        });
+        const nextSnap = applyWorkItemCommand(actor, split.command, caller, { nowMs });
         nextStatus = getWorkItemStatus(nextSnap);
         this.persistActorRowSync(input.workItemId, actor, nowIso, {
           priority: nextPriority,
           lane: nextLane,
           isBrief: nextIsBrief,
         });
-        specFeedback = reason;
-        transitionReason = reason;
-      } else if (input.status !== undefined && input.status !== row.status) {
+        specFeedback = split.command.reason;
+        transitionReason = split.command.reason;
+      } else if (split.command.type === "approve_spec" || split.command.type === "change_status") {
         const { actor, emitted } = this.hydrateActorFromRow(row);
         const expiresMs =
-          input.status === "specifying"
-            ? nowMs + (input.leaseTtlSeconds ?? DEFAULT_SPECIFYING_LEASE_TTL_SECONDS) * 1000
+          split.command.type === "change_status" && split.command.toStatus === "specifying"
+            ? nowMs + (split.command.leaseTtlSeconds ?? DEFAULT_SPECIFYING_LEASE_TTL_SECONDS) * 1000
             : undefined;
         let unfinishedBlockersCount = 0;
-        if (row.status === "awaiting_spec_approval" && input.status === "ready") {
+        if (split.command.type === "approve_spec") {
           const unfinishedRow = this.ctx.storage.sql
             .exec(
               `SELECT COUNT(*) AS cnt
@@ -1432,17 +1751,14 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
             .one();
           unfinishedBlockersCount = CountRowSchema.parse(unfinishedRow).cnt;
         }
-        const nextSnap = this.sendEventOrThrow(actor, {
-          type: "UPDATE_STATUS",
-          toStatus: input.status,
+        const nextSnap = applyWorkItemCommand(actor, split.command, caller, {
           nowMs,
           specComplete,
           unfinishedBlockersCount,
-          actorRole: input.actorRole,
-          actorId: input.actorId,
           ...(expiresMs !== undefined ? { expiresMs } : {}),
         });
         nextStatus = getWorkItemStatus(nextSnap);
+        transitionReason = nextSnap.context.lastTransitionReason;
         if (
           nextStatus !== row.status &&
           (nextStatus === "ready" || nextStatus === "awaiting_spec_approval")
@@ -1485,19 +1801,10 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         if (nextStatus === "done" && row.status !== "done") {
           unlockedWorkItemIds = this.unlockEligibleDependentsSync(input.workItemId, nowIso);
         }
-      } else if (
-        row.status === "specifying" &&
-        input.status === "specifying" &&
-        input.leaseTtlSeconds !== undefined
-      ) {
-        const expiresMs = nowMs + input.leaseTtlSeconds * 1000;
+      } else if (split.command.type === "renew_specifying_lease") {
+        const expiresMs = nowMs + split.command.ttlSeconds * 1000;
         const { actor } = this.hydrateActorFromRow(row);
-        this.sendEventOrThrow(actor, {
-          type: "RENEW_SPECIFYING_LEASE",
-          actorId: input.actorId,
-          expiresMs,
-          nowMs,
-        });
+        applyWorkItemCommand(actor, split.command, caller, { expiresMs, nowMs });
         this.persistActorRowSync(input.workItemId, actor, nowIso, {
           priority: nextPriority,
           lane: nextLane,
@@ -1822,13 +2129,19 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     const txResult = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
       const { actor } = this.hydrateActorFromRow(row);
-      const nextSnap = this.sendEventOrThrow(actor, {
-        type: "PAUSE_FOR_EXTERNAL",
-        actorId: input.actorId,
-        fencingToken: input.fencingToken,
-        externalWait,
-        nowMs,
-      });
+      const nextSnap = applyWorkItemCommand(
+        actor,
+        {
+          type: "pause_for_external",
+          fencingToken: input.fencingToken,
+          externalRef: input.externalRef,
+          checkCommand: input.checkCommand,
+          remainingWork: input.remainingWork,
+          gitHeadSha: input.gitHeadSha,
+        },
+        { actorId: input.actorId, actorRole: "builder_agent" },
+        { externalWait, nowMs }
+      );
       this.persistActorRowSync(input.workItemId, actor, nowIso);
 
       return {
@@ -1888,10 +2201,12 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       const row = this.getWorkItemRowSync(input.workItemId);
       const { actor } = this.hydrateActorFromRow(row);
       const externalRef = actor.getSnapshot().context.externalWait?.externalRef ?? "external";
-      const nextSnap = this.sendEventOrThrow(actor, {
-        type: "RESUME_FROM_EXTERNAL",
-        reason: input.reason,
-      });
+      const nextSnap = applyWorkItemCommand(
+        actor,
+        { type: "resume_from_external", outcome: input.outcome, reason: input.reason },
+        { actorId: input.actorId, actorRole: "builder_agent" },
+        { nowMs: Date.now() }
+      );
       this.persistActorRowSync(input.workItemId, actor, nowIso);
 
       return {
@@ -1991,13 +2306,15 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
       let nextStatus = blockedRow.status;
       const { actor } = this.hydrateActorFromRow(blockedRow);
-      const depEvent: WorkItemMachineEvent = {
-        type: "DEPENDENCY_ADDED",
+      const depCommand: WorkItemCommand = { type: "add_dependency", blockerId };
+      const systemCaller: CommandCaller = { actorId: "system", actorRole: "human" };
+      const depFacts: ResolvedCommandFacts = {
         blockerStatus: blockerRow.status,
         blockerId,
+        nowMs: Date.now(),
       };
-      if (actor.getSnapshot().can(depEvent)) {
-        const nextSnap = this.sendEventOrThrow(actor, depEvent);
+      if (canApplyWorkItemCommand(actor, depCommand, systemCaller, depFacts)) {
+        const nextSnap = applyWorkItemCommand(actor, depCommand, systemCaller, depFacts);
         this.persistActorRowSync(blockedId, actor, nowIso);
         nextStatus = getWorkItemStatus(nextSnap);
       }
@@ -2101,12 +2418,14 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       let nextStatus = blockedRow.status;
       let unlocked = false;
       const { actor } = this.hydrateActorFromRow(blockedRow);
-      const depRemovedEvent: WorkItemMachineEvent = {
-        type: "DEPENDENCY_REMOVED",
+      const depRemovedCommand: WorkItemCommand = { type: "remove_dependency", blockerId };
+      const systemCaller: CommandCaller = { actorId: "system", actorRole: "human" };
+      const depRemovedFacts: ResolvedCommandFacts = {
         unfinishedBlockersCount: unfinishedCount,
+        nowMs: Date.now(),
       };
-      if (actor.getSnapshot().can(depRemovedEvent)) {
-        const nextSnap = this.sendEventOrThrow(actor, depRemovedEvent);
+      if (canApplyWorkItemCommand(actor, depRemovedCommand, systemCaller, depRemovedFacts)) {
+        const nextSnap = applyWorkItemCommand(actor, depRemovedCommand, systemCaller, depRemovedFacts);
         this.persistActorRowSync(blockedId, actor, nowIso);
         nextStatus = getWorkItemStatus(nextSnap);
         unlocked = nextStatus !== blockedRow.status;
@@ -2213,13 +2532,12 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       const unfinishedBlockersCount = CountRowSchema.parse(unfinishedRow).cnt;
 
       const { actor, emitted } = this.hydrateActorFromRow(row);
-      const nextSnap = this.sendEventOrThrow(actor, {
-        type: "CLAIM_TASK",
-        actorId: input.actorId,
-        expiresMs,
-        nowMs,
-        unfinishedBlockersCount,
-      });
+      const nextSnap = applyWorkItemCommand(
+        actor,
+        { type: "claim_task", ttlSeconds },
+        { actorId: input.actorId, actorRole: "builder_agent" },
+        { expiresMs, nowMs, unfinishedBlockersCount }
+      );
       this.persistActorRowSync(input.workItemId, actor, nowIso);
 
       const nextStatus = getWorkItemStatus(nextSnap);
@@ -2362,13 +2680,12 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     const projectId = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
       const { actor } = this.hydrateActorFromRow(row);
-      this.sendEventOrThrow(actor, {
-        type: "RENEW_LEASE",
-        actorId: input.actorId,
-        fencingToken: input.fencingToken,
-        expiresMs,
-        nowMs,
-      });
+      applyWorkItemCommand(
+        actor,
+        { type: "renew_lease", fencingToken: input.fencingToken, ttlSeconds },
+        { actorId: input.actorId, actorRole: "builder_agent" },
+        { expiresMs, nowMs }
+      );
       this.persistActorRowSync(input.workItemId, actor, nowIso);
       return row.project_id;
     });
@@ -2422,17 +2739,34 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     if (!artifactR2Key && input.artifactPayloadJson !== undefined) {
       const preRow = this.getWorkItemRowSync(input.workItemId);
       const { actor: preActor } = this.hydrateActorFromRow(preRow);
-      const preSnap = preActor.getSnapshot();
-      const checkpointPreEvent: WorkItemMachineEvent = {
-        type: "SAVE_CHECKPOINT",
-        actorId: input.actorId,
+      const checkpointCommand: WorkItemCommand = {
+        type: "save_checkpoint",
         fencingToken: input.fencingToken,
+        summary: input.summary,
+        decisions,
+        filesTouched,
+        gitBranch: input.gitBranch,
+        gitHeadSha: input.gitHeadSha,
+        nextStep: input.nextStep,
+        turnsUsedDelta,
+        costUsdDelta,
+      };
+      const checkpointCaller: CommandCaller = {
+        actorId: input.actorId,
+        actorRole: input.actorRole ?? "builder_agent",
+      };
+      const checkpointPreFacts: ResolvedCommandFacts = {
         turnsUsedDelta,
         costUsdDelta,
         nowMs: Date.now(),
       };
-      if (!preSnap.can(checkpointPreEvent)) {
-        const rejection = explainTransitionRejection(preSnap, checkpointPreEvent);
+      if (!canApplyWorkItemCommand(preActor, checkpointCommand, checkpointCaller, checkpointPreFacts)) {
+        const rejection = explainCommandRejection(
+          preActor,
+          checkpointCommand,
+          checkpointCaller,
+          checkpointPreFacts
+        );
         throw new DomainError(rejection.code, rejection.message);
       }
       const stored = await putImmutableJsonStringArtifact(
@@ -2469,14 +2803,23 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       txResult = this.ctx.storage.transactionSync(() => {
         const row = this.getWorkItemRowSync(input.workItemId);
         const { actor, emitted } = this.hydrateActorFromRow(row);
-        const nextSnap = this.sendEventOrThrow(actor, {
-          type: "SAVE_CHECKPOINT",
-          actorId: input.actorId,
-          fencingToken: input.fencingToken,
-          turnsUsedDelta,
-          costUsdDelta,
-          nowMs,
-        });
+        const nextSnap = applyWorkItemCommand(
+          actor,
+          {
+            type: "save_checkpoint",
+            fencingToken: input.fencingToken,
+            summary: input.summary,
+            decisions,
+            filesTouched,
+            gitBranch: input.gitBranch,
+            gitHeadSha: input.gitHeadSha,
+            nextStep: input.nextStep,
+            turnsUsedDelta,
+            costUsdDelta,
+          },
+          { actorId: input.actorId, actorRole: usageRole },
+          { turnsUsedDelta, costUsdDelta, nowMs }
+        );
         this.persistActorRowSync(input.workItemId, actor, nowIso);
 
         if (usageEventId && usageRunId) {
@@ -2772,13 +3115,25 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       }
 
       const { actor, emitted } = this.hydrateActorFromRow(row);
-      const nextSnap = this.sendEventOrThrow(actor, {
-        type: "RECORD_USAGE",
-        actorId: input.actorId,
-        actorRole: input.actorRole,
-        turnsDelta: validated.turnsDelta,
-        costUsdDelta: validated.costUsdDelta,
-      });
+      const nextSnap = applyWorkItemCommand(
+        actor,
+        {
+          type: "record_usage",
+          runId: validated.runId,
+          runtime: validated.runtime,
+          model,
+          effort,
+          turnsDelta: validated.turnsDelta,
+          inputTokens: validated.inputTokens,
+          outputTokens: validated.outputTokens,
+          cachedTokens: validated.cachedTokens,
+          costUsdDelta: validated.costUsdDelta,
+          costSource: validated.costSource,
+          reviewFocus,
+        },
+        { actorId: input.actorId, actorRole: input.actorRole },
+        { nowMs }
+      );
       const nextStatus = getWorkItemStatus(nextSnap);
       const clearedReviewLeases = row.status === "in_review" && nextStatus !== "in_review";
       if (clearedReviewLeases) {
@@ -2992,17 +3347,28 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       : null;
 
     const { actor: preActor } = this.hydrateActorFromRow(preRow);
-    const preSnap = preActor.getSnapshot();
-    const submitPreEvent: WorkItemMachineEvent = {
-      type: "SUBMIT_FOR_REVIEW",
-      actorId: input.actorId,
+    const submitCommand: WorkItemCommand = {
+      type: "submit_for_review",
       fencingToken: input.fencingToken,
+      summary: input.summary,
+      filesChanged: combinedFiles,
+    };
+    const submitCaller: CommandCaller = {
+      actorId: input.actorId,
+      actorRole: "builder_agent",
+    };
+    const submitPreFacts: ResolvedCommandFacts = {
       filesChanged: combinedFiles,
       trustBoundaryGlobs: d1Globs ?? parseGlobs(preRow.trust_boundary_globs_json),
       nowMs: Date.now(),
     };
-    if (!preSnap.can(submitPreEvent)) {
-      const rejection = explainTransitionRejection(preSnap, submitPreEvent);
+    if (!canApplyWorkItemCommand(preActor, submitCommand, submitCaller, submitPreFacts)) {
+      const rejection = explainCommandRejection(
+        preActor,
+        submitCommand,
+        submitCaller,
+        submitPreFacts
+      );
       throw new DomainError(rejection.code, rejection.message);
     }
 
@@ -3060,14 +3426,12 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         const row = this.getWorkItemRowSync(input.workItemId);
         const globs = d1Globs ?? parseGlobs(row.trust_boundary_globs_json);
         const { actor } = this.hydrateActorFromRow(row);
-        const nextSnap = this.sendEventOrThrow(actor, {
-          type: "SUBMIT_FOR_REVIEW",
-          actorId: input.actorId,
-          fencingToken: input.fencingToken,
-          filesChanged: combinedFiles,
-          trustBoundaryGlobs: globs,
-          nowMs,
-        });
+        const nextSnap = applyWorkItemCommand(
+          actor,
+          submitCommand,
+          submitCaller,
+          { filesChanged: combinedFiles, trustBoundaryGlobs: globs, nowMs }
+        );
         this.persistActorRowSync(input.workItemId, actor, nowIso);
 
         const nextStatus = getWorkItemStatus(nextSnap);
@@ -3212,13 +3576,16 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     const txResult = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
       const { actor } = this.hydrateActorFromRow(row);
-      const nextSnap = this.sendEventOrThrow(actor, {
-        type: "DECLARE_BLOCKER",
-        actorId: input.actorId,
-        fencingToken: input.fencingToken,
-        nowMs,
-        reason: input.reason,
-      });
+      const nextSnap = applyWorkItemCommand(
+        actor,
+        {
+          type: "declare_blocker",
+          fencingToken: input.fencingToken,
+          reason: input.reason,
+        },
+        { actorId: input.actorId, actorRole: "builder_agent" },
+        { nowMs }
+      );
       this.persistActorRowSync(input.workItemId, actor, nowIso);
 
       return {
@@ -3273,11 +3640,12 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     const txResult = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
       const { actor, emitted } = this.hydrateActorFromRow(row);
-      const nextSnap = this.sendEventOrThrow(actor, {
-        type: "RESET_QUARANTINE",
-        actorRole: effectiveRole,
-        budgetOverride: input.budgetOverride,
-      });
+      const nextSnap = applyWorkItemCommand(
+        actor,
+        { type: "reset_quarantine", budgetOverride: input.budgetOverride },
+        { actorId: input.actorId, actorRole: effectiveRole },
+        { nowMs: Date.now() }
+      );
       this.persistActorRowSync(input.workItemId, actor, nowIso);
 
       const supersedeEvent = emitted.find(
@@ -3385,8 +3753,15 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
             input.workItemId
           );
         }
-        if (actor.getSnapshot().can({ type: "MARK_MERGED" })) {
-          this.sendEventOrThrow(actor, { type: "MARK_MERGED" });
+        const markMergedCommand: WorkItemCommand = {
+          type: "mark_merged",
+          prNumber: input.prNumber,
+          mergedAt: input.mergedAt,
+        };
+        const systemCaller: CommandCaller = { actorId: "system", actorRole: "human" };
+        const markMergedFacts: ResolvedCommandFacts = { nowMs: Date.now() };
+        if (canApplyWorkItemCommand(actor, markMergedCommand, systemCaller, markMergedFacts)) {
+          applyWorkItemCommand(actor, markMergedCommand, systemCaller, markMergedFacts);
           this.persistActorRowSync(input.workItemId, actor, input.mergedAt);
         } else {
           const doneSnapshot = createSnapshotFromWorkItem({
@@ -3488,6 +3863,50 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     };
   }
 
+  async notifyCiPassed(input: {
+    workItemId: string;
+    headSha: string;
+    skipAutoMergeEffect?: boolean;
+  }): Promise<{ status: WorkItemStatus; merged: boolean }> {
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    const txResult = this.ctx.storage.transactionSync(() => {
+      const row = this.getWorkItemRowSync(input.workItemId);
+      const { actor, emitted } = this.hydrateActorFromRow(row);
+      const currentStatus = getWorkItemStatus(actor.getSnapshot());
+      if (currentStatus !== "in_review") {
+        return {
+          status: currentStatus,
+          shouldCheckPrMergeable: false,
+        };
+      }
+      const nextSnap = applyWorkItemCommand(
+        actor,
+        { type: "ci_passed", headSha: input.headSha },
+        { actorId: "system", actorRole: "human" },
+        { nowMs }
+      );
+      this.persistActorRowSync(input.workItemId, actor, nowIso);
+      return {
+        status: getWorkItemStatus(nextSnap),
+        shouldCheckPrMergeable: emitted.some((e) => e.type === "CHECK_PR_MERGEABLE"),
+      };
+    });
+
+    if (!input.skipAutoMergeEffect && txResult.shouldCheckPrMergeable) {
+      const mergeResult = await maybeMergeWorkItemPullRequest(this.env, input.workItemId);
+      if (mergeResult.merged) {
+        return { status: "done", merged: true };
+      }
+    }
+
+    return {
+      status: txResult.status,
+      merged: false,
+    };
+  }
+
   async transitionFromWebhook(
     input: TransitionFromWebhookInput
   ): Promise<{ status: WorkItemStatus }> {
@@ -3495,13 +3914,24 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
 
     const txResult = this.ctx.storage.transactionSync(() => {
       const row = this.getWorkItemRowSync(input.workItemId);
+      if (input.expectedStatus !== undefined && row.status !== input.expectedStatus) {
+        throw new DomainError(
+          "CONFLICT",
+          `Work item '${row.item_key}' is in status '${row.status}', expected '${input.expectedStatus}'`
+        );
+      }
       const { actor, emitted } = this.hydrateActorFromRow(row);
-      const nextSnap = this.sendEventOrThrow(actor, {
-        type: "WEBHOOK_TRANSITION",
-        toStatus: input.toStatus,
-        incrementFixRound: input.incrementFixRound,
-        reason: input.reason,
-      });
+      const nextSnap = applyWorkItemCommand(
+        actor,
+        {
+          type: "webhook_transition",
+          toStatus: input.toStatus,
+          reason: input.reason,
+          incrementFixRound: input.incrementFixRound,
+        },
+        { actorId: "system", actorRole: "human" },
+        { nowMs: Date.now() }
+      );
       this.persistActorRowSync(input.workItemId, actor, nowIso);
 
       const targetStatus = getWorkItemStatus(nextSnap);
@@ -3572,6 +4002,26 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       );
     }
 
+    if (input.reviewFinding) {
+      statements.push({
+        sql: `INSERT OR IGNORE INTO review_findings (
+          id, work_item_id, actor_id, verdict, file_path, line_number,
+          severity, body, is_resolved, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+        params: [
+          input.reviewFinding.id,
+          input.workItemId,
+          input.reviewFinding.actorId,
+          input.reviewFinding.verdict,
+          input.reviewFinding.filePath ?? null,
+          input.reviewFinding.lineNumber ?? null,
+          input.reviewFinding.severity,
+          input.reviewFinding.body,
+          input.reviewFinding.createdAt ?? nowIso,
+        ],
+      });
+    }
+
     await this.syncD1Statements(statements, { workItemId: input.workItemId });
     await this.rescheduleAlarm();
 
@@ -3639,6 +4089,452 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     return { status: txResult.targetStatus };
   }
 
+  private async claimSpecifying(input: {
+    workItemId: string;
+    actorId: string;
+    actorRole: ActorRole;
+    ttlSeconds?: number;
+  }): Promise<WorkItemRecord> {
+    const ttlSeconds = clampTtlSeconds(input.ttlSeconds);
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const expiresMs = nowMs + ttlSeconds * 1000;
+
+    const txResult = this.ctx.storage.transactionSync(() => {
+      const row = this.getWorkItemRowSync(input.workItemId);
+      if (row.status !== "specifying") {
+        return { delegated: true as const };
+      }
+      const { actor } = this.hydrateActorFromRow(row);
+      applyWorkItemCommand(
+        actor,
+        { type: "claim_specifying", ttlSeconds },
+        { actorId: input.actorId, actorRole: input.actorRole },
+        { expiresMs, nowMs }
+      );
+      this.persistActorRowSync(input.workItemId, actor, nowIso);
+      const doRow = this.getWorkItemRowSync(input.workItemId);
+      return {
+        delegated: false as const,
+        projectId: row.project_id,
+        itemKey: row.item_key,
+        lane: row.lane ?? null,
+        doRow,
+      };
+    });
+
+    if (txResult.delegated) {
+      return this.updateWorkItem({
+        workItemId: input.workItemId,
+        actorId: input.actorId,
+        actorRole: input.actorRole,
+        status: "specifying",
+        leaseTtlSeconds: ttlSeconds,
+      });
+    }
+
+    let priorRaw: unknown = null;
+    try {
+      priorRaw = await this.enqueueD1Sync(() =>
+        this.env.DB.prepare("SELECT * FROM work_items WHERE id = ? LIMIT 1")
+          .bind(input.workItemId)
+          .first()
+      );
+    } catch (error) {
+      logWarn("work_item_pre_sync_read_failed", {
+        workItemId: input.workItemId,
+        error,
+      });
+      priorRaw = null;
+    }
+
+    const leaseExpiresIso =
+      txResult.doRow.lease_expires_at !== null
+        ? new Date(txResult.doRow.lease_expires_at).toISOString()
+        : null;
+
+    const syncRes = await this.syncD1Statements(
+      [
+        {
+          sql: "UPDATE work_items SET active_lease_actor_id = ?, lease_expires_at = ?, updated_at = ? WHERE id = ?",
+          params: [txResult.doRow.active_lease_actor_id, leaseExpiresIso, nowIso, input.workItemId],
+        },
+      ],
+      { workItemId: input.workItemId }
+    );
+
+    let updatedRaw: unknown = null;
+    let d1ReadFailed = false;
+    try {
+      updatedRaw = await this.enqueueD1Sync(() =>
+        this.env.DB.prepare("SELECT * FROM work_items WHERE id = ? LIMIT 1")
+          .bind(input.workItemId)
+          .first()
+      );
+    } catch (error) {
+      logWarn("work_item_post_sync_read_failed", {
+        workItemId: input.workItemId,
+        synced: syncRes.synced,
+        error,
+      });
+      d1ReadFailed = true;
+      updatedRaw = null;
+    }
+
+    if (syncRes.synced && !d1ReadFailed && !updatedRaw) {
+      throw new DomainError("NOT_FOUND", `Work item '${input.workItemId}' not found`);
+    }
+
+    const priorRecord =
+      typeof priorRaw === "object" && priorRaw !== null
+        ? {
+            ...priorRaw,
+            active_lease_actor_id: txResult.doRow.active_lease_actor_id,
+            lease_expires_at: leaseExpiresIso,
+            status: txResult.doRow.status,
+            updated_at: nowIso,
+          }
+        : null;
+    const workItem: WorkItemRecord = updatedRaw
+      ? {
+          ...mapWorkItemRow(
+            syncRes.synced
+              ? updatedRaw
+              : {
+                  ...updatedRaw,
+                  active_lease_actor_id: txResult.doRow.active_lease_actor_id,
+                  lease_expires_at: leaseExpiresIso,
+                  updated_at: nowIso,
+                }
+          ),
+          reviewLeases: [],
+        }
+      : priorRecord
+        ? {
+            ...mapWorkItemRow(priorRecord),
+            reviewLeases: [],
+          }
+        : {
+            id: txResult.doRow.work_item_id,
+            projectId: txResult.doRow.project_id,
+            itemKey: txResult.doRow.item_key,
+            parentId: null,
+            type: txResult.doRow.type,
+            title: "",
+            specMarkdown: "",
+            acceptanceCriteria: [],
+            status: txResult.doRow.status,
+            priority: txResult.doRow.priority,
+            targetRepoId: null,
+            labels: [],
+            lane: txResult.lane,
+            isBrief: (txResult.doRow.is_brief ?? 0) === 1,
+            externalWait: parseExternalWait(
+              txResult.doRow.external_wait_json,
+              txResult.doRow.work_item_id
+            ),
+            budget: parseBudget(txResult.doRow.budget_json),
+            attemptsUsed: txResult.doRow.attempts_used,
+            fixRoundsUsed: txResult.doRow.fix_rounds_used,
+            turnsUsed: txResult.doRow.turns_used,
+            costUsdUsed: txResult.doRow.cost_usd_used,
+            activeLeaseActorId: txResult.doRow.active_lease_actor_id,
+            activeFencingToken: txResult.doRow.active_fencing_token,
+            leaseExpiresAt: leaseExpiresIso,
+            reviewLeases: [],
+            specFeedback: null,
+            createdBy: "",
+            createdAt: txResult.doRow.created_at,
+            updatedAt: nowIso,
+          };
+
+    await this.rescheduleAlarm();
+
+    await this.emitProjectEvent(
+      {
+        kind: "work_item_updated",
+        projectId: txResult.projectId,
+        workItemId: input.workItemId,
+        itemKey: txResult.itemKey,
+        status: txResult.doRow.status,
+        lane: txResult.lane,
+        timestamp: nowIso,
+      },
+      { lane: txResult.lane, itemKey: txResult.itemKey, fromStatus: txResult.doRow.status }
+    );
+
+    return workItem;
+  }
+
+  async executeProjectCommand(input: {
+    projectId: string;
+    projectKey: string;
+    defaultBudget: WorkItemBudget;
+    trustBoundaryGlobs: string[];
+    actorId: string;
+    actorRole: ActorRole;
+    command: PublicProjectCommand;
+  }): Promise<ProjectCommandResponse> {
+    return dispatchProjectCommand(input.command, {
+      createWorkItem: async (command) => {
+        const workItem = await this.registerWorkItem({
+          projectId: input.projectId,
+          projectKey: input.projectKey,
+          parentId: command.parentId,
+          type: command.itemType,
+          title: command.title,
+          specMarkdown: command.specMarkdown,
+          acceptanceCriteria: command.acceptanceCriteria ?? [],
+          status: command.status,
+          priority: command.priority,
+          targetRepoId: command.targetRepoId,
+          labels: command.labels,
+          lane: command.lane,
+          isBrief: command.isBrief,
+          budget: { ...input.defaultBudget, ...command.budget },
+          trustBoundaryGlobs: input.trustBoundaryGlobs,
+          blockerIds: command.blockerIds,
+          createdBy: input.actorId,
+        });
+        return {
+          workItem,
+          permalink: buildWorkItemPermalink(this.env, workItem.itemKey),
+        };
+      },
+    });
+  }
+
+  async executeItemCommand(input: {
+    workItemId: string;
+    actorId: string;
+    actorRole: ActorRole;
+    command: PublicItemCommand;
+    permalink: string;
+  }): Promise<WorkItemCommandResponse> {
+    const { workItemId, actorId, actorRole, permalink } = input;
+    return dispatchItemCommand(input.command, {
+      workItemId,
+      permalink,
+      updateWorkItem: (patch) =>
+        this.updateWorkItem({
+          workItemId,
+          actorId,
+          actorRole,
+          ...patch,
+        }),
+      claimSpecifying: (command) =>
+        this.claimSpecifying({
+          workItemId,
+          actorId,
+          actorRole,
+          ttlSeconds: command.ttlSeconds,
+        }),
+      claimTask: (command) =>
+        this.claimTask({
+          workItemId,
+          actorId,
+          ttlSeconds: command.ttlSeconds,
+        }),
+      renewLease: (command) =>
+        this.renewLease({
+          workItemId,
+          actorId,
+          fencingToken: command.fencingToken,
+          ttlSeconds: command.ttlSeconds,
+        }),
+      saveCheckpoint: (command) =>
+        this.saveCheckpoint({
+          workItemId,
+          actorId,
+          actorRole,
+          fencingToken: command.fencingToken,
+          summary: command.summary,
+          decisions: command.decisions,
+          filesTouched: command.filesTouched,
+          gitBranch: command.gitBranch,
+          gitHeadSha: command.gitHeadSha,
+          nextStep: command.nextStep,
+          turnsUsedDelta: command.turnsUsedDelta,
+          costUsdDelta: command.costUsdDelta,
+          artifactPayloadJson:
+            command.artifactPayload !== undefined
+              ? JSON.stringify(command.artifactPayload)
+              : undefined,
+        }),
+      recordUsage: (command) =>
+        this.recordUsage({
+          workItemId,
+          actorId,
+          actorRole,
+          runId: command.runId,
+          runtime: command.runtime,
+          model: command.model,
+          effort: command.effort,
+          turnsDelta: command.turnsDelta,
+          inputTokens: command.inputTokens,
+          outputTokens: command.outputTokens,
+          cachedTokens: command.cachedTokens,
+          costUsdDelta: command.costUsdDelta,
+          costSource: command.costSource,
+          reviewFocus: command.reviewFocus,
+          source: "daemon",
+        }),
+      pauseForExternal: (command) =>
+        this.pauseForExternal({
+          workItemId,
+          actorId,
+          fencingToken: command.fencingToken,
+          externalRef: command.externalRef,
+          checkCommand: command.checkCommand,
+          remainingWork: command.remainingWork,
+          gitHeadSha: command.gitHeadSha,
+        }),
+      resumeFromExternal: (command) =>
+        this.resumeFromExternal({
+          workItemId,
+          actorId,
+          outcome: command.outcome,
+          reason: command.reason,
+        }),
+      submitForReview: (command) =>
+        this.submitForReview({
+          workItemId,
+          actorId,
+          fencingToken: command.fencingToken,
+          summary: command.summary,
+          filesChanged: command.filesChanged,
+          verificationPacket: command.verificationPacket,
+          pullRequest: command.pullRequest,
+        }),
+      claimReview: (command) =>
+        this.claimReview({
+          workItemId,
+          actorId,
+          actorRole,
+          focus: command.focus,
+          reviewedSha: command.reviewedSha,
+          ttlSeconds: command.ttlSeconds,
+        }),
+      renewReview: (command) =>
+        this.renewReview({
+          workItemId,
+          actorId,
+          actorRole,
+          leaseId: command.leaseId,
+          ttlSeconds: command.ttlSeconds,
+        }),
+      releaseReview: (command) =>
+        this.releaseReview({
+          workItemId,
+          actorId,
+          actorRole,
+          leaseId: command.leaseId,
+          reason: command.reason,
+        }),
+      recordReviewFinding: (command) =>
+        this.recordReviewFinding({
+          workItemId,
+          actorId,
+          actorRole,
+          verdict: command.verdict,
+          filePath: command.filePath,
+          lineNumber: command.lineNumber,
+          severity: command.severity,
+          body: command.body,
+          reviewLeaseId: command.reviewLeaseId,
+        }),
+      submitReviewVerdict: (command) =>
+        this.submitReviewVerdict({
+          workItemId,
+          actorId,
+          actorRole,
+          focus: command.focus,
+          isAdvisory: command.isAdvisory,
+          verdict: command.verdict,
+          reviewedSha: command.reviewedSha,
+          baseSha: command.baseSha,
+          frozenDefaultSha: command.frozenDefaultSha,
+          provider: command.provider,
+          model: command.model,
+          summary: command.summary,
+          errorMessage: command.errorMessage,
+          findings: command.findings,
+          reviewLeaseId: command.reviewLeaseId,
+        }),
+      requestHumanApproval: (command) =>
+        this.requestHumanApproval({
+          workItemId,
+          actorId,
+          actorRole,
+          fencingToken: command.fencingToken,
+          gateType: command.gateType,
+          reason: command.reason,
+          reviewLeaseId: command.reviewLeaseId,
+        }),
+      decideApprovalGate: (command) =>
+        this.decideApprovalGate({
+          gateId: command.gateId,
+          actorId,
+          actorRole,
+          decision: command.decision,
+          decisionNote: command.decisionNote,
+          expectedWorkItemId: workItemId,
+        }),
+      declareBlocker: (command) =>
+        this.declareBlocker({
+          workItemId,
+          actorId,
+          fencingToken: command.fencingToken,
+          reason: command.reason,
+        }),
+      resetQuarantine: (command) =>
+        this.resetQuarantine({
+          workItemId,
+          actorId,
+          actorRole,
+          budgetOverride: command.budgetOverride,
+        }),
+      addDependency: (command) => this.addDependency(command.blockerId, workItemId),
+      removeDependency: (command) => this.removeDependency(command.blockerId, workItemId),
+      markMerged: () => {
+        throw new DomainError(
+          "FORBIDDEN",
+          "Command 'mark_merged' is restricted to internal system callers"
+        );
+      },
+      webhookTransition: () => {
+        throw new DomainError(
+          "FORBIDDEN",
+          "Command 'webhook_transition' is restricted to internal system callers"
+        );
+      },
+      forceStopLease: () => {
+        throw new DomainError(
+          "FORBIDDEN",
+          "Command 'force_stop_lease' is restricted to internal system callers"
+        );
+      },
+      expireLease: () => {
+        throw new DomainError(
+          "FORBIDDEN",
+          "Command 'expire_lease' is restricted to internal system callers"
+        );
+      },
+      expireReviewLease: () => {
+        throw new DomainError(
+          "FORBIDDEN",
+          "Command 'expire_review_lease' is restricted to internal system callers"
+        );
+      },
+      ciPassed: () => {
+        throw new DomainError(
+          "FORBIDDEN",
+          "Command 'ci_passed' is restricted to internal system callers"
+        );
+      },
+    });
+  }
+
   async getLeaseSnapshot(workItemId: string): Promise<LeaseSnapshot | null> {
     const rows = this.ctx.storage.sql
       .exec("SELECT * FROM work_item_state WHERE work_item_id = ? LIMIT 1", workItemId)
@@ -3671,35 +4567,45 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
 
-    await flushD1SyncOutboxImpl(this.d1OutboxDeps(), nowMs);
-    await expireWorkItemLeases(
-      {
-        ...this.coreWorkflowDeps(),
-        scheduleReadyWebhook: (payload) => this.scheduleReadyWebhook(payload),
-        notifyPmWorkersBacklog: (projectId, workItemIds, reason) =>
-          this.notifyPmWorkersBacklog(projectId, workItemIds, reason),
-      },
-      nowMs,
-      nowIso
-    );
-    await expireTimedOutWorkers(this.workerRegistryDeps(), nowMs, nowIso);
-    await expireReviewLeases(this.reviewDeps(), nowMs);
-    const self = this;
-    flushPendingWorkerLogPrunes(
-      this.ctx,
-      {
-        get logsSincePrune() {
-          return self.logsSincePrune;
+    try {
+      try {
+        await flushD1SyncOutboxImpl(this.d1OutboxDeps(), nowMs);
+      } catch (error) {
+        logError("do_alarm_outbox_flush_failed", {
+          projectId: resolveProjectIdSyncImpl(this.ctx.storage.sql),
+          error,
+        });
+      }
+      await expireWorkItemLeases(
+        {
+          ...this.coreWorkflowDeps(),
+          scheduleReadyWebhook: (payload) => this.scheduleReadyWebhook(payload),
+          notifyPmWorkersBacklog: (projectId, workItemIds, reason) =>
+            this.notifyPmWorkersBacklog(projectId, workItemIds, reason),
         },
-        set logsSincePrune(value: number) {
-          self.logsSincePrune = value;
+        nowMs,
+        nowIso
+      );
+      await expireTimedOutWorkers(this.workerRegistryDeps(), nowMs, nowIso);
+      await expireReviewLeases(this.reviewDeps(), nowMs);
+      const self = this;
+      flushPendingWorkerLogPrunes(
+        this.ctx,
+        {
+          get logsSincePrune() {
+            return self.logsSincePrune;
+          },
+          set logsSincePrune(value: number) {
+            self.logsSincePrune = value;
+          },
+          pendingLogPruneClients: this.pendingLogPruneClients,
+          pendingLogPruneProjects: this.pendingLogPruneProjects,
         },
-        pendingLogPruneClients: this.pendingLogPruneClients,
-        pendingLogPruneProjects: this.pendingLogPruneProjects,
-      },
-      () => resolveProjectIdSyncImpl(this.ctx.storage.sql)
-    );
-    await runRetentionSweepImpl(this.ctx, this.env, nowMs);
-    await this.rescheduleAlarm();
+        () => resolveProjectIdSyncImpl(this.ctx.storage.sql)
+      );
+      await runRetentionSweepImpl(this.ctx, this.env, nowMs);
+    } finally {
+      await this.rescheduleAlarm();
+    }
   }
 }

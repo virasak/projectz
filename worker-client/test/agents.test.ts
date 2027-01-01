@@ -1051,6 +1051,15 @@ describe("acpAdapter", () => {
       bin: "opencode",
       args: ["acp", "--foo"],
     });
+    expect(
+      acpAdapter.buildCommand(
+        { agentBin: "/usr/local/bin/opencode", agentArgs: [] },
+        context
+      )
+    ).toEqual({
+      bin: "/usr/local/bin/opencode",
+      args: ["acp"],
+    });
     // Non-opencode bins are passed through unchanged (they speak ACP directly).
     expect(
       acpAdapter.buildCommand({ agentBin: "/usr/local/bin/my-acp", agentArgs: ["--fast"] }, context)

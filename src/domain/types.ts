@@ -124,6 +124,8 @@ export interface BootReport {
 
 /** Marks a `work_item_transitioned` event written by `declareBlocker`. DAG, webhook, and status-edit transitions omit it. */
 export const DECLARE_BLOCKER_EVENT_CAUSE = "declare_blocker" as const;
+/** Marks a `work_item_transitioned` event written when a human force stops an active worker job. */
+export const FORCE_STOP_EVENT_CAUSE = "force_stop" as const;
 
 export type BoardEvent =
   | {
@@ -141,8 +143,8 @@ export type BoardEvent =
       fromStatus: WorkItemStatus;
       toStatus: WorkItemStatus;
       reason?: string;
-      /** Set only by `declareBlocker`. Absent on DAG, webhook, and `UPDATE_STATUS` transitions. */
-      cause?: typeof DECLARE_BLOCKER_EVENT_CAUSE;
+      /** Set by `declareBlocker` or force-stop lease transitions. Absent on DAG, webhook, and `UPDATE_STATUS` transitions. */
+      cause?: typeof DECLARE_BLOCKER_EVENT_CAUSE | typeof FORCE_STOP_EVENT_CAUSE;
       /** Set when a companion event (`work_item_updated`, `items_unlocked`) owns the notification. */
       suppressNotification?: boolean;
       timestamp: string;
@@ -448,6 +450,32 @@ export type BoardEvent =
       paused: boolean;
       actorId: string;
       reason?: string | null;
+      timestamp: string;
+    }
+  | {
+      kind: "worker_job_stop_requested";
+      projectId: string;
+      clientId: string;
+      clientName: string;
+      runId: string;
+      workItemId: string;
+      itemKey: string;
+      actorId: string;
+      reason?: string | null;
+      lane?: string | null;
+      timestamp: string;
+    }
+  | {
+      kind: "worker_job_stopped";
+      projectId: string;
+      clientId: string;
+      clientName: string;
+      runId: string;
+      workItemId: string;
+      itemKey: string;
+      actorId: string;
+      reason?: string | null;
+      lane?: string | null;
       timestamp: string;
     };
 

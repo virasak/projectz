@@ -17,6 +17,7 @@ import {
   ReleaseReviewResponseSchema,
   RenewReviewResponseSchema,
   ReviewTasksResponseSchema,
+  StopWorkerJobResponseSchema,
   WORKER_HEARTBEAT_TIMEOUT_MS,
   WORKER_LOG_RETENTION_PER_CLIENT,
   WorkerClientsResponseSchema,
@@ -4367,6 +4368,727 @@ describe("Worker dispatch pause and resume", () => {
       expect(updated?.runtime).toBe("codex");
       expect(updated?.model).toBe("gpt-5");
       expect(updated?.effort).toBeNull();
+    } finally {
+      for (const s of sockets) {
+        await s.closeAndWait(1000, "test_cleanup");
+      }
+      await stub.listWorkerClients({ projectId: project.id });
+    }
+  });
+});
+
+describe("Force-stop worker job", () => {
+  beforeEach(async () => {
+    await applyTestMigrations();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("enforces human role, scopes, Zod validation, and precondition errors without WS frames or mutations", async () => {
+    const project = await seedProject({ key: "FSTOP1" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+
+    const human = await seedActor({
+      id: "fstop1-human",
+      displayName: "Operator",
+      role: "human",
+      scopes: [...ROLE_DEFAULT_SCOPES.human],
+    });
+    const builder = await seedActor({
+      id: "fstop1-builder",
+      displayName: "Builder",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "tasks:write", "projects:write"],
+    });
+    const reviewer = await seedActor({
+      id: "fstop1-reviewer",
+      displayName: "Reviewer",
+      role: "reviewer_agent",
+      scopes: ["tasks:read", "reviews:write", "projects:write"],
+    });
+    const triage = await seedActor({
+      id: "fstop1-triage",
+      displayName: "Triage",
+      role: "triage_agent",
+      scopes: ["tasks:read", "tasks:write", "projects:write"],
+    });
+    const system = await seedActor({
+      id: "fstop1-system",
+      displayName: "System",
+      role: "system",
+      scopes: ["*"],
+    });
+
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Protected item",
+      specMarkdown: "Do not mutate on invalid stop",
+      acceptanceCriteria: ["Stays leased"],
+      budget: project.defaultBudget,
+      trustBoundaryGlobs: project.trustBoundaryGlobs,
+      createdBy: human.actor.id,
+    });
+    const lease = await stub.claimTask({
+      workItemId: item.id,
+      actorId: builder.actor.id,
+    });
+
+    const sockets: TrackedSocket[] = [];
+    try {
+      const workerWs = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-fstop-auth&name=AuthBuilder&runtime=codex`,
+        { Authorization: `Bearer ${builder.token}` },
+        sockets
+      );
+      await workerWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg) => msg.kind === "worker_registered",
+        "worker_registered"
+      );
+
+      workerWs.ws.send(
+        JSON.stringify({
+          kind: "worker_status",
+          status: "busy",
+          activeJobs: [
+            {
+              runId: "run-auth-1",
+              workItemId: item.id,
+              itemKey: item.itemKey,
+              startedAt: new Date().toISOString(),
+              fencingToken: lease.fencingToken,
+              pid: 4242,
+              branch: "feat/fstop1-1",
+            },
+          ],
+        })
+      );
+      await workerWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        () => false,
+        "settle",
+        100
+      ).catch(() => undefined);
+
+      // Non-human roles forbidden even with projects:write / *
+      for (const actor of [builder, reviewer, triage, system]) {
+        const res = await postJson(
+          `/api/v1/projects/${project.id}/worker-jobs/stop`,
+          actor.token,
+          { clientId: "wrk-fstop-auth", runId: "run-auth-1", reason: "nope" }
+        );
+        expect(res.status).toBe(403);
+      }
+
+      // Malformed JSON
+      const badJsonRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/worker-jobs/stop`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${human.token}`,
+          },
+          body: "{not-json",
+        }
+      );
+      expect(badJsonRes.status).toBe(400);
+
+      // Missing fields
+      const missingFieldsRes = await postJson(
+        `/api/v1/projects/${project.id}/worker-jobs/stop`,
+        human.token,
+        { clientId: "wrk-fstop-auth" }
+      );
+      expect(missingFieldsRes.status).toBe(400);
+
+      // Reason > 300 chars
+      const longReasonRes = await postJson(
+        `/api/v1/projects/${project.id}/worker-jobs/stop`,
+        human.token,
+        { clientId: "wrk-fstop-auth", runId: "run-auth-1", reason: "x".repeat(301) }
+      );
+      expect(longReasonRes.status).toBe(400);
+
+      // Unknown clientId -> 404
+      const unknownClientRes = await postJson(
+        `/api/v1/projects/${project.id}/worker-jobs/stop`,
+        human.token,
+        { clientId: "wrk-does-not-exist", runId: "run-auth-1" }
+      );
+      expect(unknownClientRes.status).toBe(404);
+
+      // Missing runId on connected worker -> 409
+      const missingRunRes = await postJson(
+        `/api/v1/projects/${project.id}/worker-jobs/stop`,
+        human.token,
+        { clientId: "wrk-fstop-auth", runId: "run-missing" }
+      );
+      expect(missingRunRes.status).toBe(409);
+
+      // Disconnected worker -> 409
+      const discWs = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-fstop-disc&name=DiscBuilder&runtime=codex`,
+        { Authorization: `Bearer ${builder.token}` },
+        sockets
+      );
+      await discWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg) => msg.kind === "worker_registered",
+        "disc registered"
+      );
+      await discWs.closeAndWait(1000, "bye");
+      await stub.listWorkerClients({ projectId: project.id, includeDisconnected: true });
+
+      const discRes = await postJson(
+        `/api/v1/projects/${project.id}/worker-jobs/stop`,
+        human.token,
+        { clientId: "wrk-fstop-disc", runId: "run-auth-1" }
+      );
+      expect(discRes.status).toBe(409);
+
+      // No stop_job frames sent and item remains leased
+      expect(parseWorkerMessages(workerWs).filter((m) => m.kind === "stop_job")).toHaveLength(0);
+      const itemRes = await SELF.fetch(`https://example.com/api/v1/work-items/${item.id}`, {
+        headers: { Authorization: `Bearer ${human.token}` },
+      });
+      const itemBody = await itemRes.json<{ workItem: { status: string; activeLeaseActorId: string | null } }>();
+      expect(itemBody.workItem.status).toBe("leased");
+      expect(itemBody.workItem.activeLeaseActorId).toBe(builder.actor.id);
+    } finally {
+      for (const s of sockets) {
+        await s.closeAndWait(1000, "test_cleanup");
+      }
+      await stub.listWorkerClients({ projectId: project.id });
+    }
+  });
+
+  it("stops leased and in_progress builder jobs, sends targeted WS frame only, suppresses backlog_ready, deduplicates, and emits worker_job_stopped", async () => {
+    const project = await seedProject({ key: "FSTOPB" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+
+    const human = await seedActor({
+      id: "fstopb-human",
+      displayName: "Operator B",
+      role: "human",
+      scopes: [...ROLE_DEFAULT_SCOPES.human],
+    });
+    const builder = await seedActor({
+      id: "fstopb-builder",
+      displayName: "Builder B",
+      role: "builder_agent",
+      scopes: [...ROLE_DEFAULT_SCOPES.builder_agent],
+    });
+    const pm = await seedActor({
+      id: "fstopb-pm",
+      displayName: "PM B",
+      role: "triage_agent",
+      scopes: [...ROLE_DEFAULT_SCOPES.triage_agent],
+    });
+
+    const leasedItem = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Leased hung job",
+      specMarkdown: "Hung right after claim",
+      acceptanceCriteria: ["Stopped cleanly"],
+      budget: project.defaultBudget,
+      trustBoundaryGlobs: project.trustBoundaryGlobs,
+      createdBy: human.actor.id,
+    });
+    const leasedClaim = await stub.claimTask({
+      workItemId: leasedItem.id,
+      actorId: builder.actor.id,
+    });
+
+    const inProgItem = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "In-progress hung job",
+      specMarkdown: "Hung after checkpoint",
+      acceptanceCriteria: ["Preserves checkpoint"],
+      budget: project.defaultBudget,
+      trustBoundaryGlobs: project.trustBoundaryGlobs,
+      createdBy: human.actor.id,
+    });
+    const expiredClaim = await stub.claimTask({
+      workItemId: inProgItem.id,
+      actorId: builder.actor.id,
+      ttlSeconds: 30,
+    });
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.sql.exec(
+        "UPDATE work_item_state SET lease_expires_at = ? WHERE work_item_id = ?",
+        Date.now() - 1000,
+        inProgItem.id
+      );
+    });
+    expect(expiredClaim.fencingToken).toBe(1);
+    const inProgClaim = await stub.claimTask({
+      workItemId: inProgItem.id,
+      actorId: builder.actor.id,
+    });
+    expect(inProgClaim.fencingToken).toBe(2);
+    await stub.saveCheckpoint({
+      workItemId: inProgItem.id,
+      actorId: builder.actor.id,
+      fencingToken: inProgClaim.fencingToken,
+      summary: "Partial work before hang",
+      nextStep: "Finish tests",
+    });
+
+    const sockets: TrackedSocket[] = [];
+    try {
+      const viewer = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}`,
+        { Authorization: `Bearer ${human.token}` },
+        sockets
+      );
+      const targetWs = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-fstop-target&name=TargetBuilder&runtime=codex`,
+        { Authorization: `Bearer ${builder.token}` },
+        sockets
+      );
+      const bystanderWs = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-fstop-other&name=OtherBuilder&runtime=codex`,
+        { Authorization: `Bearer ${builder.token}` },
+        sockets
+      );
+      const pmWs = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-fstop-pm&name=PmListener&role=pm&runtime=codex`,
+        { Authorization: `Bearer ${pm.token}` },
+        sockets
+      );
+
+      for (const s of [targetWs, bystanderWs, pmWs]) {
+        await s.waitForJson(
+          WorkerServerToClientMessageSchema,
+          (msg) => msg.kind === "worker_registered",
+          "worker_registered"
+        );
+      }
+
+      const startedAt = new Date().toISOString();
+      const jobLeased = {
+        runId: "run-leased-1",
+        workItemId: leasedItem.id,
+        itemKey: leasedItem.itemKey,
+        startedAt,
+        fencingToken: leasedClaim.fencingToken,
+        pid: 1001,
+        branch: "feat/fstopb-1",
+      };
+      const jobInProg = {
+        runId: "run-inprog-2",
+        workItemId: inProgItem.id,
+        itemKey: inProgItem.itemKey,
+        startedAt,
+        fencingToken: inProgClaim.fencingToken,
+        pid: 1002,
+        branch: "feat/fstopb-2",
+      };
+      targetWs.ws.send(
+        JSON.stringify({
+          kind: "worker_status",
+          status: "busy",
+          activeJobs: [jobLeased, jobInProg],
+        })
+      );
+      await viewer.waitForJson(
+        ViewerBoardEventSchema,
+        (ev) =>
+          ev.kind === "worker_status_updated" &&
+          ev.clientId === "wrk-fstop-target" &&
+          ev.activeJobCount === 2,
+        "target busy 2 jobs"
+      );
+
+      // Stop leased job
+      const stopLeasedRes = await postJson(
+        `/api/v1/projects/${project.id}/worker-jobs/stop`,
+        human.token,
+        {
+          clientId: "wrk-fstop-target",
+          runId: "run-leased-1",
+          reason: "stuck cloning",
+        }
+      );
+      expect(stopLeasedRes.status).toBe(200);
+      const stopLeasedBody = await parseJsonResponse(stopLeasedRes, StopWorkerJobResponseSchema);
+      expect(stopLeasedBody.requested).toBe(true);
+      expect(stopLeasedBody.previousStatus).toBe("leased");
+      expect(stopLeasedBody.nextStatus).toBe("backlog");
+      expect(stopLeasedBody.reason).toBe("stuck cloning");
+      expect(stopLeasedBody.requestedBy).toBe(human.actor.id);
+      expect(stopLeasedBody.releasedReviewLeaseId).toBeNull();
+
+      const stopMsg1 = await targetWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "stop_job" }> =>
+          msg.kind === "stop_job" && msg.runId === "run-leased-1",
+        "stop_job leased"
+      );
+      expect(stopMsg1.workItemId).toBe(leasedItem.id);
+      expect(stopMsg1.reason).toBe("stuck cloning");
+      expect(stopMsg1.requestedBy).toBe(human.actor.id);
+
+      const stopRequestedEv = await viewer.waitForJson(
+        ViewerBoardEventSchema,
+        (ev) => ev.kind === "worker_job_stop_requested" && ev["runId"] === "run-leased-1",
+        "worker_job_stop_requested"
+      );
+      expect(stopRequestedEv["actorId"]).toBe(human.actor.id);
+      expect(stopRequestedEv.reason).toBe("stuck cloning");
+
+      const transEv1 = await viewer.waitForJson(
+        ViewerBoardEventSchema,
+        (ev) =>
+          ev.kind === "work_item_transitioned" &&
+          ev["workItemId"] === leasedItem.id &&
+          ev["toStatus"] === "backlog",
+        "transitioned leased->backlog"
+      );
+      expect(transEv1["fromStatus"]).toBe("leased");
+      expect(transEv1["cause"]).toBe("force_stop");
+      expect(transEv1.reason).toBe("stuck cloning");
+
+      // Repeating stop returns 409 with no duplicate WS frame or events
+      const dupRes = await postJson(
+        `/api/v1/projects/${project.id}/worker-jobs/stop`,
+        human.token,
+        {
+          clientId: "wrk-fstop-target",
+          runId: "run-leased-1",
+          reason: "again",
+        }
+      );
+      expect(dupRes.status).toBe(409);
+
+      // Stop in_progress job
+      const stopInProgRes = await postJson(
+        `/api/v1/projects/${project.id}/worker-jobs/stop`,
+        human.token,
+        {
+          clientId: "wrk-fstop-target",
+          runId: "run-inprog-2",
+          reason: "looping tool calls",
+        }
+      );
+      expect(stopInProgRes.status).toBe(200);
+      const stopInProgBody = await parseJsonResponse(stopInProgRes, StopWorkerJobResponseSchema);
+      expect(stopInProgBody.previousStatus).toBe("in_progress");
+      expect(stopInProgBody.nextStatus).toBe("backlog");
+
+      await targetWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg) => msg.kind === "stop_job" && msg.runId === "run-inprog-2",
+        "stop_job in_progress"
+      );
+
+      // Verify bystander received 0 stop_job frames, PM received 0 backlog_ready frames
+      expect(parseWorkerMessages(targetWs).filter((m) => m.kind === "stop_job")).toHaveLength(2);
+      expect(parseWorkerMessages(bystanderWs).filter((m) => m.kind === "stop_job")).toHaveLength(0);
+      expect(parseWorkerMessages(pmWs).filter((m) => m.kind === "backlog_ready")).toHaveLength(0);
+
+      // Check D1 work item state: backlog, lease cleared, attemptsUsed & checkpoint preserved
+      const inProgDetailRes = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${inProgItem.id}`,
+        { headers: { Authorization: `Bearer ${human.token}` } }
+      );
+      const inProgDetail = await inProgDetailRes.json<{
+        workItem: {
+          status: string;
+          activeLeaseActorId: string | null;
+          leaseExpiresAt: string | null;
+          attemptsUsed: number;
+        };
+        checkpoints: Array<{ summary: string }>;
+      }>();
+      expect(inProgDetail.workItem.status).toBe("backlog");
+      expect(inProgDetail.workItem.activeLeaseActorId).toBeNull();
+      expect(inProgDetail.workItem.leaseExpiresAt).toBeNull();
+      expect(inProgDetail.workItem.attemptsUsed).toBe(1);
+      expect(inProgDetail.checkpoints).toHaveLength(1);
+      expect(inProgDetail.checkpoints[0]?.summary).toBe("Partial work before hang");
+
+      // Subsequent worker_status omitting run-leased-1 emits worker_job_stopped ONLY for run-leased-1
+      targetWs.ws.send(
+        JSON.stringify({
+          kind: "worker_status",
+          status: "busy",
+          activeJobs: [jobInProg],
+        })
+      );
+      const stoppedEv1 = await viewer.waitForJson(
+        ViewerBoardEventSchema,
+        (ev) => ev.kind === "worker_job_stopped" && ev["runId"] === "run-leased-1",
+        "worker_job_stopped run-leased-1"
+      );
+      expect(stoppedEv1["workItemId"]).toBe(leasedItem.id);
+      expect(stoppedEv1["actorId"]).toBe(human.actor.id);
+
+      // Disconnecting while run-inprog-2 still pending clears worker_job_stops and emits worker_job_stopped
+      await targetWs.closeAndWait(1000, "operator_killed");
+      await viewer.waitForJson(
+        ViewerBoardEventSchema,
+        (ev) => ev.kind === "worker_job_stopped" && ev["runId"] === "run-inprog-2",
+        "worker_job_stopped on disconnect"
+      );
+      await runInDurableObject(stub, async (_instance, state) => {
+        const count = state.storage.sql
+          .exec("SELECT COUNT(*) AS cnt FROM worker_job_stops WHERE client_id = ?", "wrk-fstop-target")
+          .one();
+        expect(ReviewLeaseCountRowSchema.parse(count).cnt).toBe(0);
+      });
+    } finally {
+      for (const s of sockets) {
+        await s.closeAndWait(1000, "test_cleanup");
+      }
+      await stub.listWorkerClients({ projectId: project.id });
+    }
+  });
+
+  it("stops PM job in specifying.claimed and reviewer job in in_review", async () => {
+    const project = await seedProject({ key: "FSTOPS" });
+    const repo = await addProjectRepository(env.DB, project.id, {
+      owner: "acme",
+      repo: "fstop-repo",
+      installationId: 77,
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+
+    const human = await seedActor({
+      id: "fstops-human",
+      displayName: "Operator S",
+      role: "human",
+      scopes: [...ROLE_DEFAULT_SCOPES.human],
+    });
+    const pm = await seedActor({
+      id: "fstops-pm",
+      displayName: "PM S",
+      role: "triage_agent",
+      scopes: [...ROLE_DEFAULT_SCOPES.triage_agent],
+    });
+    const builder = await seedActor({
+      id: "fstops-builder",
+      displayName: "Builder S",
+      role: "builder_agent",
+      scopes: [...ROLE_DEFAULT_SCOPES.builder_agent],
+    });
+    const reviewer1 = await seedActor({
+      id: "fstops-reviewer-1",
+      displayName: "Reviewer 1",
+      role: "reviewer_agent",
+      scopes: [...ROLE_DEFAULT_SCOPES.reviewer_agent],
+    });
+    const reviewer2 = await seedActor({
+      id: "fstops-reviewer-2",
+      displayName: "Reviewer 2",
+      role: "reviewer_agent",
+      scopes: [...ROLE_DEFAULT_SCOPES.reviewer_agent],
+    });
+
+    // PM specifying.claimed item
+    const specItem = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Specifying item",
+      specMarkdown: "",
+      acceptanceCriteria: [],
+      status: "backlog",
+      budget: project.defaultBudget,
+      trustBoundaryGlobs: project.trustBoundaryGlobs,
+      createdBy: human.actor.id,
+    });
+    await stub.updateWorkItem({
+      workItemId: specItem.id,
+      actorId: pm.actor.id,
+      actorRole: pm.actor.role,
+      status: "specifying",
+      expectedStatus: "backlog",
+      leaseTtlSeconds: 900,
+    });
+
+    // Reviewer in_review item
+    const reviewItem = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Review item",
+      specMarkdown: "Ready for review",
+      acceptanceCriteria: ["Reviewed"],
+      targetRepoId: repo.id,
+      budget: project.defaultBudget,
+      trustBoundaryGlobs: project.trustBoundaryGlobs,
+      createdBy: human.actor.id,
+    });
+    const bLease = await stub.claimTask({
+      workItemId: reviewItem.id,
+      actorId: builder.actor.id,
+    });
+    await stub.submitForReview({
+      workItemId: reviewItem.id,
+      actorId: builder.actor.id,
+      fencingToken: bLease.fencingToken,
+      summary: "PR ready",
+      filesChanged: ["src/index.ts"],
+      pullRequest: {
+        repoId: repo.id,
+        prNumber: 9,
+        prUrl: "https://github.com/acme/fstop-repo/pull/9",
+        branchName: "feat/fstops-2",
+        headSha: "revsha9999",
+        ciStatus: "success",
+      },
+    });
+    const rLease = await stub.claimReview({
+      workItemId: reviewItem.id,
+      actorId: reviewer1.actor.id,
+      actorRole: reviewer1.actor.role,
+      focus: "code",
+      reviewedSha: "revsha9999",
+    });
+
+    const sockets: TrackedSocket[] = [];
+    try {
+      const viewer = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}`,
+        { Authorization: `Bearer ${human.token}` },
+        sockets
+      );
+      const pmWs = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-fstops-pm&name=PmWorker&role=pm&runtime=codex`,
+        { Authorization: `Bearer ${pm.token}` },
+        sockets
+      );
+      const revWs = await openTrackedWs(
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-fstops-rev&name=RevWorker&role=reviewer&reviewFocus=code&runtime=codex`,
+        { Authorization: `Bearer ${reviewer1.token}` },
+        sockets
+      );
+      await pmWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg) => msg.kind === "worker_registered",
+        "pm registered"
+      );
+      await revWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg) => msg.kind === "worker_registered",
+        "rev registered"
+      );
+
+      const nowIso = new Date().toISOString();
+      pmWs.ws.send(
+        JSON.stringify({
+          kind: "worker_status",
+          status: "busy",
+          activeJobs: [
+            {
+              runId: "run-pm-1",
+              workItemId: specItem.id,
+              itemKey: specItem.itemKey,
+              startedAt: nowIso,
+              fencingToken: null,
+              pid: 2001,
+              branch: null,
+            },
+          ],
+        })
+      );
+      revWs.ws.send(
+        JSON.stringify({
+          kind: "worker_status",
+          status: "busy",
+          activeJobs: [
+            {
+              runId: "run-rev-1",
+              workItemId: reviewItem.id,
+              itemKey: reviewItem.itemKey,
+              startedAt: nowIso,
+              fencingToken: null,
+              pid: 3001,
+              branch: "feat/fstops-2",
+              focus: "code",
+              reviewedSha: "revsha9999",
+            },
+          ],
+        })
+      );
+      await viewer.waitForJson(
+        ViewerBoardEventSchema,
+        (ev) => ev.kind === "worker_status_updated" && ev.clientId === "wrk-fstops-pm",
+        "pm busy"
+      );
+      await viewer.waitForJson(
+        ViewerBoardEventSchema,
+        (ev) => ev.kind === "worker_status_updated" && ev.clientId === "wrk-fstops-rev",
+        "rev busy"
+      );
+
+      // Stop PM job -> backlog, lease cleared
+      const stopPmRes = await postJson(
+        `/api/v1/projects/${project.id}/worker-jobs/stop`,
+        human.token,
+        { clientId: "wrk-fstops-pm", runId: "run-pm-1", reason: "pm stalled" }
+      );
+      expect(stopPmRes.status).toBe(200);
+      const stopPmBody = await parseJsonResponse(stopPmRes, StopWorkerJobResponseSchema);
+      expect(stopPmBody.previousStatus).toBe("specifying");
+      expect(stopPmBody.nextStatus).toBe("backlog");
+
+      const specDetailRes = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${specItem.id}`,
+        { headers: { Authorization: `Bearer ${human.token}` } }
+      );
+      const specDetail = await specDetailRes.json<{
+        workItem: {
+          status: string;
+          activeLeaseActorId: string | null;
+          leaseExpiresAt: string | null;
+          attemptsUsed: number;
+        };
+      }>();
+      expect(specDetail.workItem.status).toBe("backlog");
+      expect(specDetail.workItem.activeLeaseActorId).toBeNull();
+      expect(specDetail.workItem.leaseExpiresAt).toBeNull();
+      expect(specDetail.workItem.attemptsUsed).toBe(0);
+
+      // Stop Reviewer job -> review lease released with operator_force_stop, stays in_review, claimable by reviewer2
+      const stopRevRes = await postJson(
+        `/api/v1/projects/${project.id}/worker-jobs/stop`,
+        human.token,
+        { clientId: "wrk-fstops-rev", runId: "run-rev-1", reason: "reviewer hung" }
+      );
+      expect(stopRevRes.status).toBe(200);
+      const stopRevBody = await parseJsonResponse(stopRevRes, StopWorkerJobResponseSchema);
+      expect(stopRevBody.previousStatus).toBe("in_review");
+      expect(stopRevBody.nextStatus).toBe("in_review");
+      expect(stopRevBody.releasedReviewLeaseId).toBe(rLease.leaseId);
+
+      const relEv = await viewer.waitForJson(
+        ViewerBoardEventSchema,
+        (ev) => ev.kind === "review_lease_released" && ev["leaseId"] === rLease.leaseId,
+        "review_lease_released"
+      );
+      expect(relEv.reason).toBe("operator_force_stop");
+
+      await assertReviewLeaseCount(stub, reviewItem.id, 0);
+
+      const claimByRev2 = await postJson(
+        `/api/v1/work-items/${reviewItem.id}/claim-review`,
+        reviewer2.token,
+        { focus: "code", reviewedSha: "revsha9999" }
+      );
+      expect(claimByRev2.status).toBe(200);
+      const claim2Body = await parseJsonResponse(claimByRev2, ClaimReviewResponseSchema);
+      expect(claim2Body.actorId).toBe(reviewer2.actor.id);
     } finally {
       for (const s of sockets) {
         await s.closeAndWait(1000, "test_cleanup");

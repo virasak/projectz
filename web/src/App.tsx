@@ -19,6 +19,7 @@ import {
   PushNotificationPayloadSchema,
   type WorkerLogEntry,
   type WorkItemDetail,
+  type WorkItemStatus,
 } from "./api";
 import { AppHeader } from "./components/app/AppHeader";
 import { AppSidebarFooter } from "./components/app/AppSidebarFooter";
@@ -94,6 +95,7 @@ import {
   type BoardViewMode,
   buildAdminPath,
   buildDevicePath,
+  buildStatechartPath,
   buildTicketPath,
   buildWorkspaceUrl,
 } from "./router";
@@ -103,6 +105,9 @@ const AdminTokensView = lazy(() => import("./views/AdminTokensView"), {
 });
 const DeviceApprovalView = lazy(() => import("./views/DeviceApprovalView"), {
   export: "DeviceApprovalView",
+});
+const StatechartView = lazy(() => import("./views/StatechartView"), {
+  export: "StatechartView",
 });
 const TicketDetailView = lazy(() => import("./views/TicketDetailView"), {
   export: "TicketDetailView",
@@ -395,7 +400,12 @@ export function App() {
       return;
     }
     setMobileDrawerOpen(false);
-    if (nextRoute.kind === "ticket" || nextRoute.kind === "admin" || nextRoute.kind === "device") {
+    if (
+      nextRoute.kind === "ticket" ||
+      nextRoute.kind === "admin" ||
+      nextRoute.kind === "device" ||
+      nextRoute.kind === "statechart"
+    ) {
       send({ type: "CLOSE_WORK_ITEM" });
       return;
     }
@@ -480,6 +490,9 @@ export function App() {
     if (currentRoute.kind === "device") {
       return "Authorize Worker Device | Agent PM Control Plane";
     }
+    if (currentRoute.kind === "statechart") {
+      return "Full Statechart | Agent PM Control Plane";
+    }
     const ticketMeta = loadedTicket();
     if (
       ticketMeta &&
@@ -543,6 +556,19 @@ export function App() {
 
   const navigateToDevice = (code: string | null, options?: { replace?: boolean }) => {
     const targetUrl = buildDevicePath(code);
+    closeMobileDrawer({ restoreFocus: true });
+    send({ type: "CLOSE_WORK_ITEM" });
+    navigate(targetUrl, options);
+    if (!options?.replace) {
+      window.scrollTo(0, 0);
+    }
+  };
+
+  const navigateToStatechart = (
+    status?: WorkItemStatus | null,
+    options?: { replace?: boolean }
+  ) => {
+    const targetUrl = buildStatechartPath(status);
     closeMobileDrawer({ restoreFocus: true });
     send({ type: "CLOSE_WORK_ITEM" });
     navigate(targetUrl, options);
@@ -714,6 +740,7 @@ export function App() {
 
       <AppHeader
         inert={isMobileDrawerOpen() || undefined}
+        isDesktop={isDesktop()}
         sidebarVisible={sidebarVisible()}
         sidebarId={sidebarId}
         onToggleRef={(el) => {
@@ -769,13 +796,17 @@ export function App() {
               canReadActors={canReadActors()}
               isAdminRoute={route().kind === "admin"}
               onNavigateAdmin={() => navigateToAdmin()}
+              isStatechartRoute={route().kind === "statechart"}
+              onNavigateStatechart={() => navigateToStatechart()}
               onManualClick={() => closeMobileDrawer({ restoreFocus: true })}
+              collapsed={isDesktop() && !desktopSidebarOpen()}
               devMode={devMode()}
               seeding={seeding()}
               onSeedDemo={() => send({ type: "SEED_DEMO" })}
               theme={theme()}
               onThemeChange={setTheme}
               actor={actor()}
+              controlPlaneVersion={controlPlaneVersion()}
             />
           }
         />
@@ -905,6 +936,7 @@ export function App() {
                       backHref={backHref()}
                       onNavigateWorkspace={() => navigateToWorkspace()}
                       onNavigateTicket={navigateToTicket}
+                      onNavigateStatechart={(status) => navigateToStatechart(status)}
                       onTicketLoaded={handleTicketLoaded}
                       onMutated={handleMutationSuccess}
                     />
@@ -942,6 +974,23 @@ export function App() {
                   </Loading>
                 </ViewErrorBoundary>
               </Show>
+            </Match>
+
+            <Match when={route().kind === "statechart"}>
+              <ViewErrorBoundary label="Full Statechart">
+                <Loading fallback={renderViewLoadingFallback("Full Statechart")}>
+                  <StatechartView
+                    initialStatus={(() => {
+                      const r = route();
+                      return r.kind === "statechart" ? r.status : null;
+                    })()}
+                    backHref={backHref()}
+                    backLabel={adminBackLabel()}
+                    onNavigateBack={() => navigateToWorkspace()}
+                    onStatusSelect={(status) => navigateToStatechart(status, { replace: true })}
+                  />
+                </Loading>
+              </ViewErrorBoundary>
             </Match>
 
             <Match when={route().kind === "device"}>
@@ -995,6 +1044,7 @@ export function App() {
           onClose={() => send({ type: "CLOSE_WORK_ITEM" })}
           onSelectWorkItem={(id) => send({ type: "OPEN_WORK_ITEM", workItemId: id })}
           onOpenFullPage={(itemKey) => navigateToTicket(itemKey)}
+          onNavigateStatechart={(status) => navigateToStatechart(status)}
           onMutated={handleMutationSuccess}
         />
       </ViewErrorBoundary>

@@ -1,7 +1,12 @@
 import { z } from "zod";
 import { WORK_ITEM_STATUS_META } from "./state-machine";
 import { GateTypeSchema, ReviewGateVerdictSchema, WorkItemStatusSchema } from "./schemas";
-import { DECLARE_BLOCKER_EVENT_CAUSE, type BoardEvent, type WorkItemStatus } from "./types";
+import {
+  DECLARE_BLOCKER_EVENT_CAUSE,
+  FORCE_STOP_EVENT_CAUSE,
+  type BoardEvent,
+  type WorkItemStatus,
+} from "./types";
 import {
   WorkerAgentRuntimeSchema,
   WorkerClientRoleSchema,
@@ -336,6 +341,22 @@ export function classifyBoardEventForNotification(
   const telemetryUrl = buildProjectTabUrl(projectKey, "telemetry");
 
   switch (event.kind) {
+    case "work_item_created": {
+      if (event.status !== "awaiting_spec_approval") {
+        return null;
+      }
+      const copy = attentionCopy(displayKey, event.status, null);
+      return {
+        category: "attention",
+        urgency: "high",
+        title: copy.title,
+        body: copy.body,
+        tag: `projz:${key}:attention`,
+        url: buildTicketUrl(itemKey, boardUrl),
+        requireInteraction: true,
+      };
+    }
+
     case "approval_requested":
       return {
         category: "attention",
@@ -562,6 +583,38 @@ export function classifyBoardEventForNotification(
         requireInteraction: false,
       };
 
+    case "worker_job_stop_requested":
+      return {
+        category: "worker",
+        urgency: "normal",
+        title: truncateText(`${displayKey} stop requested`, MAX_PUSH_TITLE_CHARS),
+        body: truncateText(
+          event.reason?.trim()
+            ? `${event.clientName} stop requested by ${event.actorId}: ${event.reason}`
+            : `${event.clientName} stop requested by ${event.actorId}.`,
+          MAX_PUSH_BODY_CHARS
+        ),
+        tag: `projz:${buildTagPart(projectKey)}:worker-stop-${buildTagPart(event.runId)}`,
+        url: telemetryUrl,
+        requireInteraction: false,
+      };
+
+    case "worker_job_stopped":
+      return {
+        category: "worker",
+        urgency: "low",
+        title: truncateText(`${displayKey} worker stopped`, MAX_PUSH_TITLE_CHARS),
+        body: truncateText(
+          event.reason?.trim()
+            ? `${event.clientName} stopped: ${event.reason}`
+            : `${event.clientName} stopped.`,
+          MAX_PUSH_BODY_CHARS
+        ),
+        tag: `projz:${buildTagPart(projectKey)}:worker-stop-${buildTagPart(event.runId)}`,
+        url: telemetryUrl,
+        requireInteraction: false,
+      };
+
     case "worker_disconnected":
       return {
         category: "worker",
@@ -611,6 +664,14 @@ export function classifyBoardEventForNotification(
 
 export const NotifiableDomainEventSchema = z.discriminatedUnion("kind", [
   z.object({
+    kind: z.literal("work_item_created"),
+    projectId: z.string(),
+    workItemId: z.string(),
+    itemKey: z.string(),
+    status: WorkItemStatusSchema,
+    timestamp: z.string(),
+  }),
+  z.object({
     kind: z.literal("approval_requested"),
     projectId: z.string(),
     workItemId: z.string(),
@@ -633,7 +694,9 @@ export const NotifiableDomainEventSchema = z.discriminatedUnion("kind", [
     fromStatus: WorkItemStatusSchema,
     toStatus: WorkItemStatusSchema,
     reason: z.string().optional(),
-    cause: z.literal(DECLARE_BLOCKER_EVENT_CAUSE).optional(),
+    cause: z
+      .union([z.literal(DECLARE_BLOCKER_EVENT_CAUSE), z.literal(FORCE_STOP_EVENT_CAUSE)])
+      .optional(),
     suppressNotification: z.boolean().optional(),
     timestamp: z.string(),
   }),
@@ -712,6 +775,32 @@ export const NotifiableDomainEventSchema = z.discriminatedUnion("kind", [
     paused: z.boolean(),
     actorId: z.string(),
     reason: z.string().nullable().optional(),
+    timestamp: z.string(),
+  }),
+  z.object({
+    kind: z.literal("worker_job_stop_requested"),
+    projectId: z.string(),
+    clientId: z.string(),
+    clientName: z.string(),
+    runId: z.string(),
+    workItemId: z.string(),
+    itemKey: z.string(),
+    actorId: z.string(),
+    reason: z.string().nullable().optional(),
+    lane: z.string().nullable().optional(),
+    timestamp: z.string(),
+  }),
+  z.object({
+    kind: z.literal("worker_job_stopped"),
+    projectId: z.string(),
+    clientId: z.string(),
+    clientName: z.string(),
+    runId: z.string(),
+    workItemId: z.string(),
+    itemKey: z.string(),
+    actorId: z.string(),
+    reason: z.string().nullable().optional(),
+    lane: z.string().nullable().optional(),
     timestamp: z.string(),
   }),
   z.object({

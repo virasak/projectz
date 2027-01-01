@@ -69,6 +69,20 @@ export function initializeProjectCoordinatorSchema(sql: SqlStorage): void {
       ON worker_clients(last_heartbeat_ms)
       WHERE status != 'disconnected';
 
+    CREATE TABLE IF NOT EXISTS worker_job_stops (
+      client_id TEXT NOT NULL,
+      run_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      client_name TEXT NOT NULL,
+      work_item_id TEXT NOT NULL,
+      item_key TEXT NOT NULL,
+      actor_id TEXT NOT NULL,
+      reason TEXT,
+      lane TEXT,
+      requested_at TEXT NOT NULL,
+      PRIMARY KEY (client_id, run_id)
+    );
+
     CREATE TABLE IF NOT EXISTS worker_dispatch_state (
       project_id TEXT PRIMARY KEY,
       paused INTEGER NOT NULL DEFAULT 0,
@@ -163,6 +177,22 @@ export function initializeProjectCoordinatorSchema(sql: SqlStorage): void {
 
     CREATE INDEX IF NOT EXISTS idx_do_d1_sync_outbox_next_retry
       ON d1_sync_outbox(next_retry_at_ms, id);
+
+    CREATE TABLE IF NOT EXISTS d1_sync_outbox_dead_letter (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      original_outbox_id INTEGER NOT NULL,
+      work_item_id TEXT,
+      statements_json TEXT NOT NULL,
+      broadcast_json TEXT,
+      attempts INTEGER NOT NULL,
+      reason TEXT NOT NULL,
+      last_error TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      dead_lettered_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_do_d1_sync_outbox_dead_letter_at
+      ON d1_sync_outbox_dead_letter(dead_lettered_at);
 
     CREATE TABLE IF NOT EXISTS approval_gates (
       id TEXT PRIMARY KEY,

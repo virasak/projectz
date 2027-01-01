@@ -1,12 +1,18 @@
 import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { ApprovalGateRowSchema, ReviewFindingRowSchema } from "../src/domain/schemas";
 import { generateUlid } from "../src/domain/ulid";
+import { WorkerServerToClientMessageSchema } from "../src/domain/worker-protocol";
+import { D1_OUTBOX_DEAD_LETTER_RETENTION_MS, D1_OUTBOX_MAX_ATTEMPTS } from "../src/do/types";
 import {
   addProjectRepository,
+  getApprovalInbox,
   getProjectBoard,
   getProjectTelemetry,
+  getWorkItemById,
   getWorkItemDetail,
+  listBacklogTasks,
   listReadyTasks,
 } from "../src/services/work-items";
 import { applyTestMigrations, seedActor, seedProject } from "./helpers";
@@ -841,6 +847,524 @@ describe("ProjectCoordinatorDO", () => {
         }
       });
     }
+  });
+
+  it("dead-letters malformed statements_json, flushes the trailing row, and still expires leases", async () => {
+    const project = await seedProject({ key: "OBMAL" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "bug",
+      title: "Outbox before flush",
+      specMarkdown: "Malformed statements must not starve the alarm",
+      acceptanceCriteria: ["Lease expires"],
+      createdBy: "dev-human",
+    });
+    await stub.claimTask({ workItemId: item.id, actorId: "builder-obmal" });
+    const createdAt = new Date().toISOString();
+    const dueAt = Date.now() - 1_000;
+    const futureAt = Date.now() + 120_000;
+    const validStatements = JSON.stringify([
+      {
+        sql: "UPDATE work_items SET title = ? WHERE id = ?",
+        params: ["flushed-after-malformed", item.id],
+      },
+    ]);
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const insert = (statementsJson: string, nextRetryAtMs: number, attempts: number) => {
+        state.storage.sql.exec(
+          `INSERT INTO d1_sync_outbox (
+            work_item_id, statements_json, broadcast_json, attempts,
+            next_retry_at_ms, last_error, created_at
+          ) VALUES (?, ?, NULL, ?, ?, NULL, ?)`,
+          item.id,
+          statementsJson,
+          attempts,
+          nextRetryAtMs,
+          createdAt
+        );
+      };
+      insert("not-json", dueAt, 2);
+      insert('[{"sql":"SELECT 1"}]', dueAt, 4);
+      insert(validStatements, dueAt, 0);
+      insert(JSON.stringify([{ sql: "SELECT 1", params: [] }]), futureAt, 0);
+      state.storage.sql.exec(
+        "UPDATE work_item_state SET lease_expires_at = ? WHERE work_item_id = ?",
+        Date.now() - 1_000,
+        item.id
+      );
+      const setAlarmSpy = vi.spyOn(state.storage, "setAlarm");
+      try {
+        await instance.alarm();
+        expect(setAlarmSpy).toHaveBeenCalled();
+      } finally {
+        setAlarmSpy.mockRestore();
+      }
+
+      const deadLetters = state.storage.sql
+        .exec(
+          `SELECT original_outbox_id, reason, attempts, last_error, statements_json
+           FROM d1_sync_outbox_dead_letter
+           ORDER BY original_outbox_id ASC`
+        )
+        .toArray()
+        .map((row) =>
+          z
+            .object({
+              original_outbox_id: z.number().int(),
+              reason: z.string(),
+              attempts: z.number().int(),
+              last_error: z.string(),
+              statements_json: z.string(),
+            })
+            .parse(row)
+        );
+      expect(deadLetters).toHaveLength(2);
+      expect(deadLetters[0]).toMatchObject({
+        reason: "malformed_statements_json",
+        attempts: 3,
+        statements_json: "not-json",
+      });
+      expect(deadLetters[0]?.last_error).toContain("Invalid JSON stored in d1_sync_outbox.statements_json");
+      expect(deadLetters[1]).toMatchObject({
+        reason: "malformed_statements_json",
+        attempts: 5,
+        statements_json: '[{"sql":"SELECT 1"}]',
+      });
+      expect(deadLetters[1]?.last_error).toContain(
+        "Invalid schema stored in d1_sync_outbox.statements_json"
+      );
+
+      const remaining = state.storage.sql
+        .exec("SELECT statements_json FROM d1_sync_outbox ORDER BY id ASC")
+        .toArray()
+        .map((row) => z.object({ statements_json: z.string() }).parse(row).statements_json);
+      expect(remaining).not.toContain("not-json");
+      expect(remaining).not.toContain('[{"sql":"SELECT 1"}]');
+      expect(remaining).toContain(JSON.stringify([{ sql: "SELECT 1", params: [] }]));
+    });
+
+    const snap = await stub.getLeaseSnapshot(item.id);
+    expect(snap?.status).toBe("ready");
+    expect(snap?.activeLeaseActorId).toBeNull();
+    const title = await env.DB.prepare("SELECT title FROM work_items WHERE id = ?")
+      .bind(item.id)
+      .first<{ title: string }>();
+    expect(title?.title).toBe("flushed-after-malformed");
+  });
+
+  it("executes D1 once for malformed broadcast_json and still flushes the trailing row", async () => {
+    const project = await seedProject({ key: "OBCST" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "bug",
+      title: "Broadcast before flush",
+      specMarkdown: "Bad broadcast must not roll back D1",
+      acceptanceCriteria: ["Trailing row flushes"],
+      createdBy: "dev-human",
+    });
+    const createdAt = new Date().toISOString();
+    const dueAt = Date.now() - 1_000;
+    const statementsFor = (title: string) =>
+      JSON.stringify([
+        {
+          sql: "UPDATE work_items SET title = ? WHERE id = ?",
+          params: [title, item.id],
+        },
+      ]);
+    const executed: string[] = [];
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const insert = (statementsJson: string, broadcastJson: string | null) => {
+        state.storage.sql.exec(
+          `INSERT INTO d1_sync_outbox (
+            work_item_id, statements_json, broadcast_json, attempts,
+            next_retry_at_ms, last_error, created_at
+          ) VALUES (?, ?, ?, 0, ?, NULL, ?)`,
+          item.id,
+          statementsJson,
+          broadcastJson,
+          dueAt,
+          createdAt
+        );
+      };
+      insert(statementsFor("title-bad-json"), "{");
+      insert(statementsFor("title-bad-shape"), "[]");
+      insert(statementsFor("title-trailing"), JSON.stringify({ kind: "ok" }));
+
+      const db = (instance as unknown as { env: Env }).env.DB;
+      const origPrepare = db.prepare.bind(db);
+      const prepareSpy = vi.spyOn(db, "prepare").mockImplementation((query: string) => {
+        const stmt = origPrepare(query);
+        const origBind = stmt.bind.bind(stmt);
+        const wrappedBind: typeof stmt.bind = (...params) => {
+          const bound = origBind(...params);
+          const origRun = bound.run.bind(bound);
+          const wrappedRun: typeof bound.run = async () => {
+            executed.push(query);
+            return origRun();
+          };
+          bound.run = wrappedRun;
+          return bound;
+        };
+        stmt.bind = wrappedBind;
+        return stmt;
+      });
+      const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        await instance.alarm();
+        const events = consoleErrorSpy.mock.calls.flatMap((call) => {
+          const raw = call[0];
+          if (typeof raw !== "string") {
+            return [];
+          }
+          const parsed = z.object({ event: z.string() }).safeParse(JSON.parse(raw));
+          return parsed.success ? [parsed.data.event] : [];
+        });
+        expect(events.filter((event) => event === "d1_outbox_broadcast_malformed")).toHaveLength(2);
+      } finally {
+        prepareSpy.mockRestore();
+        consoleErrorSpy.mockRestore();
+      }
+
+      const deadLetters = state.storage.sql
+        .exec(
+          `SELECT reason, attempts, last_error
+           FROM d1_sync_outbox_dead_letter
+           ORDER BY id ASC`
+        )
+        .toArray()
+        .map((row) =>
+          z
+            .object({
+              reason: z.string(),
+              attempts: z.number().int(),
+              last_error: z.string(),
+            })
+            .parse(row)
+        );
+      expect(deadLetters.map((row) => row.reason)).toEqual([
+        "malformed_broadcast_json",
+        "malformed_broadcast_json",
+      ]);
+      expect(deadLetters.map((row) => row.attempts)).toEqual([1, 1]);
+      expect(deadLetters[0]?.last_error).toContain(
+        "Invalid JSON stored in d1_sync_outbox.broadcast_json"
+      );
+      expect(deadLetters[1]?.last_error).toContain(
+        "Invalid schema stored in d1_sync_outbox.broadcast_json"
+      );
+      expect(
+        state.storage.sql.exec("SELECT id FROM d1_sync_outbox").toArray()
+      ).toHaveLength(0);
+    });
+
+    expect(executed.filter((sql) => sql.includes("UPDATE work_items SET title"))).toHaveLength(3);
+    const title = await env.DB.prepare("SELECT title FROM work_items WHERE id = ?")
+      .bind(item.id)
+      .first<{ title: string }>();
+    expect(title?.title).toBe("title-trailing");
+  });
+
+  it("backs off below D1_OUTBOX_MAX_ATTEMPTS and dead-letters at the cap without blocking trailing rows", async () => {
+    const project = await seedProject({ key: "OBMAX" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "bug",
+      title: "Before max attempts",
+      specMarkdown: "Cap permanent D1 failures",
+      acceptanceCriteria: ["FIFO until the cap"],
+      createdBy: "dev-human",
+    });
+    const createdAt = new Date().toISOString();
+    const dueAt = Date.now() - 1_000;
+    const failingSql = "UPDATE work_items SET title = 'should-not-apply' WHERE id = ? -- FAIL_FOREVER";
+    const trailingSql = "UPDATE work_items SET title = ? WHERE id = ?";
+
+    await runInDurableObject(stub, async (instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO d1_sync_outbox (
+          work_item_id, statements_json, broadcast_json, attempts,
+          next_retry_at_ms, last_error, created_at
+        ) VALUES (?, ?, NULL, ?, ?, NULL, ?)`,
+        item.id,
+        JSON.stringify([{ sql: failingSql, params: [item.id] }]),
+        D1_OUTBOX_MAX_ATTEMPTS - 2,
+        dueAt,
+        createdAt
+      );
+      state.storage.sql.exec(
+        `INSERT INTO d1_sync_outbox (
+          work_item_id, statements_json, broadcast_json, attempts,
+          next_retry_at_ms, last_error, created_at
+        ) VALUES (?, ?, NULL, 0, ?, NULL, ?)`,
+        item.id,
+        JSON.stringify([{ sql: trailingSql, params: ["unblocked-after-cap", item.id] }]),
+        dueAt,
+        createdAt
+      );
+
+      const db = (instance as unknown as { env: Env }).env.DB;
+      const origPrepare = db.prepare.bind(db);
+      const prepareSpy = vi.spyOn(db, "prepare").mockImplementation((query: string) => {
+        const stmt = origPrepare(query);
+        if (!query.includes("FAIL_FOREVER")) {
+          return stmt;
+        }
+        const origBind = stmt.bind.bind(stmt);
+        const wrappedBind: typeof stmt.bind = (...params) => {
+          const bound = origBind(...params);
+          bound.run = (async () => {
+            throw new Error("permanent sql failure");
+          }) as typeof bound.run;
+          return bound;
+        };
+        stmt.bind = wrappedBind;
+        return stmt;
+      });
+      try {
+        await instance.alarm();
+        const afterBackoff = state.storage.sql
+          .exec(
+            "SELECT id, attempts, last_error, next_retry_at_ms FROM d1_sync_outbox ORDER BY id ASC"
+          )
+          .toArray()
+          .map((row) =>
+            z
+              .object({
+                id: z.number().int(),
+                attempts: z.number().int(),
+                last_error: z.string().nullable(),
+                next_retry_at_ms: z.number(),
+              })
+              .parse(row)
+          );
+        expect(afterBackoff).toHaveLength(2);
+        expect(afterBackoff[0]?.attempts).toBe(D1_OUTBOX_MAX_ATTEMPTS - 1);
+        expect(afterBackoff[0]?.last_error).toContain("permanent sql failure");
+        expect(afterBackoff[0]?.next_retry_at_ms).toBeGreaterThan(Date.now() - 1_000);
+        expect(afterBackoff[1]?.attempts).toBe(0);
+
+        const headId = afterBackoff[0]?.id;
+        state.storage.sql.exec(
+          "UPDATE d1_sync_outbox SET attempts = ?, next_retry_at_ms = ? WHERE id = ?",
+          D1_OUTBOX_MAX_ATTEMPTS - 1,
+          Date.now() - 1_000,
+          headId
+        );
+        await instance.alarm();
+
+        const deadLetters = state.storage.sql
+          .exec(
+            "SELECT reason, attempts, last_error FROM d1_sync_outbox_dead_letter ORDER BY id ASC"
+          )
+          .toArray()
+          .map((row) =>
+            z
+              .object({
+                reason: z.string(),
+                attempts: z.number().int(),
+                last_error: z.string(),
+              })
+              .parse(row)
+          );
+        expect(deadLetters).toEqual([
+          {
+            reason: "max_attempts_exceeded",
+            attempts: D1_OUTBOX_MAX_ATTEMPTS,
+            last_error: "permanent sql failure",
+          },
+        ]);
+        expect(state.storage.sql.exec("SELECT id FROM d1_sync_outbox").toArray()).toHaveLength(0);
+      } finally {
+        prepareSpy.mockRestore();
+      }
+    });
+
+    const title = await env.DB.prepare("SELECT title FROM work_items WHERE id = ?")
+      .bind(item.id)
+      .first<{ title: string }>();
+    expect(title?.title).toBe("unblocked-after-cap");
+  });
+
+  it("isolates schema-invalid outbox rows and continues the alarm when flush throws", async () => {
+    const project = await seedProject({ key: "OBROW" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "bug",
+      title: "Schema invalid row",
+      specMarkdown: "Invalid rows are isolated",
+      acceptanceCriteria: ["Alarm continues"],
+      createdBy: "dev-human",
+    });
+    const createdAt = "2020-01-01T00:00:00.000Z";
+
+    await runInDurableObject(stub, async (instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO d1_sync_outbox (
+          work_item_id, statements_json, broadcast_json, attempts,
+          next_retry_at_ms, last_error, created_at
+        ) VALUES (?, '[]', NULL, 'nope', ?, NULL, ?)`,
+        item.id,
+        Date.now() - 1_000,
+        createdAt
+      );
+      state.storage.sql.exec(
+        `INSERT INTO d1_sync_outbox (
+          work_item_id, statements_json, broadcast_json, attempts,
+          next_retry_at_ms, last_error, created_at
+        ) VALUES (?, ?, NULL, 0, ?, NULL, ?)`,
+        item.id,
+        JSON.stringify([
+          {
+            sql: "UPDATE work_items SET title = ? WHERE id = ?",
+            params: ["after-invalid-row", item.id],
+          },
+        ]),
+        Date.now() - 1_000,
+        createdAt
+      );
+      const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        await instance.alarm();
+        const deadLetters = state.storage.sql
+          .exec(
+            `SELECT reason, attempts, statements_json, created_at, last_error
+             FROM d1_sync_outbox_dead_letter ORDER BY id ASC`
+          )
+          .toArray()
+          .map((row) =>
+            z
+              .object({
+                reason: z.string(),
+                attempts: z.number().int(),
+                statements_json: z.string(),
+                created_at: z.string(),
+                last_error: z.string(),
+              })
+              .parse(row)
+          );
+        expect(deadLetters).toEqual([
+          {
+            reason: "malformed_outbox_row",
+            attempts: 1,
+            statements_json: "[]",
+            created_at: createdAt,
+            last_error: expect.any(String),
+          },
+        ]);
+        expect(deadLetters[0]?.last_error.length).toBeGreaterThan(0);
+        expect(state.storage.sql.exec("SELECT id FROM d1_sync_outbox").toArray()).toHaveLength(0);
+      } finally {
+        consoleErrorSpy.mockRestore();
+      }
+    });
+
+    expect(
+      (await env.DB.prepare("SELECT title FROM work_items WHERE id = ?").bind(item.id).first<{
+        title: string;
+      }>())?.title
+    ).toBe("after-invalid-row");
+
+    await stub.claimTask({ workItemId: item.id, actorId: "builder-obrow-2" });
+    await runInDurableObject(stub, async (instance, state) => {
+      state.storage.sql.exec(
+        "UPDATE work_item_state SET lease_expires_at = ? WHERE work_item_id = ?",
+        Date.now() - 1_000,
+        item.id
+      );
+      state.storage.sql.exec(
+        `INSERT INTO d1_sync_outbox (
+          work_item_id, statements_json, broadcast_json, attempts,
+          next_retry_at_ms, last_error, created_at
+        ) VALUES (?, '[]', NULL, 0, ?, NULL, ?)`,
+        item.id,
+        Date.now() + 60_000,
+        createdAt
+      );
+      let thrown = false;
+      const origExec = state.storage.sql.exec.bind(state.storage.sql);
+      const execSpy = vi.spyOn(state.storage.sql, "exec").mockImplementation((query, ...args) => {
+        if (!thrown && query.includes("SELECT * FROM d1_sync_outbox")) {
+          thrown = true;
+          throw new Error("outbox read exploded");
+        }
+        return origExec(query, ...args);
+      });
+      const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const setAlarmSpy = vi.spyOn(state.storage, "setAlarm");
+      try {
+        await expect(instance.alarm()).resolves.toBeUndefined();
+        const logged = consoleErrorSpy.mock.calls
+          .map((call) => call[0])
+          .filter((raw): raw is string => typeof raw === "string")
+          .map((raw) => z.object({ event: z.string(), error: z.object({ message: z.string() }) }).parse(JSON.parse(raw)));
+        const flushFailure = logged.find((entry) => entry.event === "do_alarm_outbox_flush_failed");
+        expect(flushFailure?.error.message).toContain("outbox read exploded");
+        expect(setAlarmSpy).toHaveBeenCalled();
+      } finally {
+        execSpy.mockRestore();
+        consoleErrorSpy.mockRestore();
+        setAlarmSpy.mockRestore();
+      }
+    });
+
+    const snap = await stub.getLeaseSnapshot(item.id);
+    expect(snap?.status).toBe("ready");
+    expect(snap?.activeLeaseActorId).toBeNull();
+  });
+
+  it("prunes d1_sync_outbox_dead_letter rows older than D1_OUTBOX_DEAD_LETTER_RETENTION_MS", async () => {
+    const project = await seedProject({ key: "OBRET" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "chore",
+      title: "Retention host",
+      specMarkdown: "Give the DO a project id",
+      acceptanceCriteria: ["Old dead letters expire"],
+      createdBy: "dev-human",
+    });
+    const nowMs = Date.now();
+    const oldIso = new Date(nowMs - D1_OUTBOX_DEAD_LETTER_RETENTION_MS - 86_400_000).toISOString();
+    const recentIso = new Date(nowMs - 86_400_000).toISOString();
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const insert = (originalId: number, deadLetteredAt: string) => {
+        state.storage.sql.exec(
+          `INSERT INTO d1_sync_outbox_dead_letter (
+            original_outbox_id, work_item_id, statements_json, broadcast_json,
+            attempts, reason, last_error, created_at, dead_lettered_at
+          ) VALUES (?, NULL, '[]', NULL, 1, 'malformed_statements_json', 'err', ?, ?)`,
+          originalId,
+          deadLetteredAt,
+          deadLetteredAt
+        );
+      };
+      insert(11, oldIso);
+      insert(22, recentIso);
+      await state.storage.delete("last_retention_sweep_at");
+      await state.storage.setAlarm(nowMs + 10_000);
+    });
+
+    await runDurableObjectAlarm(stub);
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const remaining = state.storage.sql
+        .exec("SELECT original_outbox_id FROM d1_sync_outbox_dead_letter ORDER BY original_outbox_id ASC")
+        .toArray()
+        .map((row) => z.object({ original_outbox_id: z.number().int() }).parse(row).original_outbox_id);
+      expect(remaining).toEqual([22]);
+    });
   });
 
   it("leaves approval_gates pending in D1 when decideApprovalGate fails inside the DO", async () => {
@@ -3390,6 +3914,149 @@ describe("ProjectCoordinatorDO", () => {
     });
   });
 
+  it("stores an optional UPDATE_STATUS reason and rejects a reason without a status change", async () => {
+    const project = await seedProject({ key: "REASON" });
+    const human = await seedActor({
+      id: "human-reason",
+      displayName: "Human Reason",
+      role: "human",
+      scopes: ["*"],
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "chore",
+      title: "Reasoned move",
+      specMarkdown: "spec",
+      acceptanceCriteria: ["done"],
+      createdBy: human.actor.id,
+      status: "ready",
+    });
+
+    const withReason = await stub.updateWorkItem({
+      workItemId: item.id,
+      actorId: human.actor.id,
+      actorRole: "human",
+      status: "backlog",
+      expectedStatus: "ready",
+      reason: "operator note",
+    });
+    expect(withReason.status).toBe("backlog");
+
+    const reasonedEvent = await env.DB.prepare(
+      `SELECT payload_json FROM project_events
+       WHERE project_id = ? AND work_item_id = ? AND event_type = 'work_item_transitioned'
+       ORDER BY seq DESC LIMIT 1`
+    )
+      .bind(project.id, item.id)
+      .first<{ payload_json: string }>();
+    expect(JSON.parse(reasonedEvent?.payload_json ?? "{}")).toMatchObject({
+      kind: "work_item_transitioned",
+      fromStatus: "ready",
+      toStatus: "backlog",
+      reason: "operator note",
+    });
+    const reasonedSnapshot = await runInDurableObject(stub, async (_instance, state) => {
+      const row = state.storage.sql
+        .exec("SELECT snapshot_json FROM work_item_state WHERE work_item_id = ?", item.id)
+        .one() as { snapshot_json: string };
+      return JSON.parse(row.snapshot_json) as { context: { lastTransitionReason: string | null } };
+    });
+    expect(reasonedSnapshot.context.lastTransitionReason).toBe("operator note");
+
+    await stub.updateWorkItem({
+      workItemId: item.id,
+      actorId: human.actor.id,
+      actorRole: "human",
+      status: "blocked",
+      expectedStatus: "backlog",
+    });
+    const omittedEvent = await env.DB.prepare(
+      `SELECT payload_json FROM project_events
+       WHERE project_id = ? AND work_item_id = ? AND event_type = 'work_item_transitioned'
+       ORDER BY seq DESC LIMIT 1`
+    )
+      .bind(project.id, item.id)
+      .first<{ payload_json: string }>();
+    expect(JSON.parse(omittedEvent?.payload_json ?? "{}")).toMatchObject({
+      fromStatus: "backlog",
+      toStatus: "blocked",
+      reason: "work_item_updated",
+    });
+    const omittedSnapshot = await runInDurableObject(stub, async (_instance, state) => {
+      const row = state.storage.sql
+        .exec("SELECT snapshot_json FROM work_item_state WHERE work_item_id = ?", item.id)
+        .one() as { snapshot_json: string };
+      return JSON.parse(row.snapshot_json) as { context: { lastTransitionReason: string | null } };
+    });
+    expect(omittedSnapshot.context.lastTransitionReason).toBeNull();
+
+    const specItem = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "chore",
+      title: "Approve with reason",
+      specMarkdown: "spec",
+      acceptanceCriteria: ["done"],
+      createdBy: human.actor.id,
+      status: "awaiting_spec_approval",
+    });
+    const approved = await stub.updateWorkItem({
+      workItemId: specItem.id,
+      actorId: human.actor.id,
+      actorRole: "human",
+      status: "ready",
+      expectedStatus: "awaiting_spec_approval",
+      reason: "spec looks good",
+    });
+    expect(approved.status).toBe("ready");
+    const approvedEvent = await env.DB.prepare(
+      `SELECT payload_json FROM project_events
+       WHERE project_id = ? AND work_item_id = ? AND event_type = 'work_item_transitioned'
+       ORDER BY seq DESC LIMIT 1`
+    )
+      .bind(project.id, specItem.id)
+      .first<{ payload_json: string }>();
+    expect(JSON.parse(approvedEvent?.payload_json ?? "{}")).toMatchObject({
+      fromStatus: "awaiting_spec_approval",
+      toStatus: "ready",
+      reason: "spec looks good",
+    });
+
+    await expectRpcReject(
+      stub.updateWorkItem({
+        workItemId: item.id,
+        actorId: human.actor.id,
+        actorRole: "human",
+        reason: "metadata only",
+        priority: 2,
+      }),
+      /reason requires a status change/
+    );
+    await expectRpcReject(
+      stub.updateWorkItem({
+        workItemId: item.id,
+        actorId: human.actor.id,
+        actorRole: "human",
+        status: "blocked",
+        expectedStatus: "blocked",
+        reason: "same status",
+      }),
+      /reason requires a status change/
+    );
+    await expectRpcReject(
+      stub.updateWorkItem({
+        workItemId: item.id,
+        actorId: human.actor.id,
+        actorRole: "human",
+        specChangeReason: "Clarify the spec",
+        reason: "also a reason",
+      }),
+      /reason cannot be combined with specChangeReason/
+    );
+  });
+
   it("returns chronological lifecycle-only trajectoryEvents unaffected by >100 noisy events", async () => {
     const project = await seedProject({ key: "NOISE" });
     const human = await seedActor({
@@ -3618,5 +4285,448 @@ describe("ProjectCoordinatorDO", () => {
     expect(approved.specFeedback).toBeNull();
     const readyAfter = await listReadyTasks(env.DB, { projectId: project.id });
     expect(readyAfter.map((entry) => entry.id)).toContain(approvedItem.id);
+  });
+
+  it("creates work items directly in awaiting_spec_approval with spec guards, blockers, and no worker pushes", async () => {
+    const project = await seedProject({ key: "DIRECTSPEC" });
+    const pm = await seedActor({
+      id: "pm-direct-spec",
+      displayName: "PM Direct Spec",
+      role: "triage_agent",
+      scopes: ["tasks:create", "tasks:read", "tasks:write"],
+    });
+    const human = await seedActor({
+      id: "human-direct-spec",
+      displayName: "Human Direct Spec",
+      role: "human",
+      scopes: ["*"],
+    });
+    const builder = await seedActor({
+      id: "builder-direct-spec",
+      displayName: "Builder Direct Spec",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "tasks:write"],
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+
+    type WorkerSocketCapture = {
+      ws: WebSocket;
+      messages: unknown[];
+    };
+    const openWorker = async (url: string, token: string): Promise<WorkerSocketCapture> => {
+      const res = await SELF.fetch(url, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Upgrade: "websocket",
+          Connection: "Upgrade",
+        },
+      });
+      expect(res.status).toBe(101);
+      const ws = res.webSocket;
+      if (!ws) {
+        throw new Error("Expected WebSocket upgrade response");
+      }
+      const messages: unknown[] = [];
+      let wake: (() => void) | null = null;
+      ws.addEventListener("message", (event) => {
+        if (typeof event.data === "string") {
+          messages.push(JSON.parse(event.data));
+        }
+        wake?.();
+      });
+      ws.accept();
+      const deadline = Date.now() + 2000;
+      while (
+        !messages.some(
+          (message) =>
+            WorkerServerToClientMessageSchema.safeParse(message).success &&
+            WorkerServerToClientMessageSchema.parse(message).kind === "worker_registered"
+        )
+      ) {
+        if (Date.now() > deadline) {
+          throw new Error("Timed out waiting for worker_registered");
+        }
+        await new Promise<void>((resolve) => {
+          wake = resolve;
+          setTimeout(resolve, 25);
+        });
+      }
+      return { ws, messages };
+    };
+
+    const buildWorker = await openWorker(
+      `https://example.com/ws/projects/${project.id}/worker?clientId=direct-spec-builder&name=DirectBuilder&role=builder&lane=platform&runtime=claude`,
+      builder.token
+    );
+    const pmWorker = await openWorker(
+      `https://example.com/ws/projects/${project.id}/worker?clientId=direct-spec-pm&name=DirectPM&role=pm&lane=platform&runtime=claude`,
+      pm.token
+    );
+
+    try {
+      const createRes = await SELF.fetch(
+        `https://example.com/api/v1/projects/${project.id}/work-items`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${pm.token}`,
+          },
+          body: JSON.stringify({
+            type: "feature",
+            title: "Direct spec approval item",
+            specMarkdown: "Complete spec ready for human sign-off",
+            acceptanceCriteria: ["Human reviews the spec"],
+            status: "awaiting_spec_approval",
+            lane: "platform",
+          }),
+        }
+      );
+      expect(createRes.status).toBe(201);
+      const createdBody = z
+        .object({ workItem: z.object({ id: z.string(), status: z.string() }) })
+        .parse(await createRes.json());
+      expect(createdBody.workItem.status).toBe("awaiting_spec_approval");
+      const createdId = createdBody.workItem.id;
+
+      const d1Row = await env.DB.prepare("SELECT status FROM work_items WHERE id = ?")
+        .bind(createdId)
+        .first<{ status: string }>();
+      expect(d1Row?.status).toBe("awaiting_spec_approval");
+      const doRow = await runInDurableObject(stub, (_instance, state) =>
+        z
+          .object({ status: z.string() })
+          .parse(
+            state.storage.sql
+              .exec("SELECT status FROM work_item_state WHERE work_item_id = ?", createdId)
+              .toArray()[0]
+          )
+      );
+      expect(doRow.status).toBe("awaiting_spec_approval");
+
+      const inbox = await getApprovalInbox(env.DB, project.id);
+      expect(inbox.awaitingSpecApprovalItems.map((item) => item.id)).toContain(createdId);
+      expect(
+        (await listReadyTasks(env.DB, { projectId: project.id })).map((item) => item.id)
+      ).not.toContain(createdId);
+      expect(
+        (await listBacklogTasks(env.DB, { projectId: project.id })).map((item) => item.id)
+      ).not.toContain(createdId);
+
+      const humanCreated = await stub.registerWorkItem({
+        projectId: project.id,
+        projectKey: project.key,
+        type: "feature",
+        title: "Human direct spec approval item",
+        specMarkdown: "Human-provided complete spec",
+        acceptanceCriteria: ["Human approves"],
+        status: "awaiting_spec_approval",
+        lane: "platform",
+        createdBy: human.actor.id,
+      });
+      expect(humanCreated.status).toBe("awaiting_spec_approval");
+
+      await expectRpcReject(
+        stub.registerWorkItem({
+          projectId: project.id,
+          projectKey: project.key,
+          type: "feature",
+          title: "Missing spec",
+          specMarkdown: "   ",
+          acceptanceCriteria: ["Has criterion"],
+          status: "awaiting_spec_approval",
+          createdBy: pm.actor.id,
+        }),
+        /created as awaiting_spec_approval; create it as backlog or specifying instead/
+      );
+      await expectRpcReject(
+        stub.registerWorkItem({
+          projectId: project.id,
+          projectKey: project.key,
+          type: "feature",
+          title: "Missing criteria",
+          specMarkdown: "Complete spec",
+          acceptanceCriteria: [],
+          status: "awaiting_spec_approval",
+          createdBy: human.actor.id,
+        }),
+        /created as awaiting_spec_approval; create it as backlog or specifying instead/
+      );
+
+      const blocker = await stub.registerWorkItem({
+        projectId: project.id,
+        projectKey: project.key,
+        type: "chore",
+        title: "Unfinished blocker for direct spec",
+        specMarkdown: "Still running",
+        acceptanceCriteria: ["Eventually done"],
+        status: "backlog",
+        createdBy: human.actor.id,
+      });
+      const withBlocker = await stub.registerWorkItem({
+        projectId: project.id,
+        projectKey: project.key,
+        type: "feature",
+        title: "Direct spec with unfinished blocker",
+        specMarkdown: "Spec should stay awaiting approval",
+        acceptanceCriteria: ["Blocked until done"],
+        status: "awaiting_spec_approval",
+        blockerIds: [blocker.id],
+        createdBy: pm.actor.id,
+      });
+      expect(withBlocker.status).toBe("awaiting_spec_approval");
+      await expectRpcReject(
+        stub.updateWorkItem({
+          workItemId: withBlocker.id,
+          actorId: human.actor.id,
+          actorRole: "human",
+          status: "ready",
+        }),
+        /Cannot approve a spec while unfinished blockers remain/
+      );
+
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      for (const socket of [buildWorker, pmWorker]) {
+        const pushesForCreated = socket.messages.flatMap((message) => {
+          const parsed = WorkerServerToClientMessageSchema.safeParse(message);
+          if (!parsed.success) {
+            return [];
+          }
+          if (parsed.data.kind === "ticket_ready") {
+            return parsed.data.ticket.workItemId === createdId ? [parsed.data.kind] : [];
+          }
+          if (parsed.data.kind === "backlog_ready") {
+            return parsed.data.ticket.workItemId === createdId ? [parsed.data.kind] : [];
+          }
+          return [];
+        });
+        expect(pushesForCreated).toEqual([]);
+      }
+    } finally {
+      buildWorker.ws.close(1000, "done");
+      pmWorker.ws.close(1000, "done");
+    }
+  });
+
+  it("guards transitionFromWebhook with expectedStatus and inserts review findings atomically", async () => {
+    const project = await seedProject({ key: "WHFIND" });
+    const human = await seedActor({
+      id: "whfind-human",
+      displayName: "Webhook Human",
+      role: "human",
+      scopes: ["tasks:read", "tasks:write", "approvals:decide"],
+    });
+    const builder = await seedActor({
+      id: "whfind-builder",
+      displayName: "Webhook Builder",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "tasks:write"],
+    });
+    const reviewer = await seedActor({
+      id: "whfind-reviewer",
+      displayName: "Webhook Reviewer",
+      role: "reviewer_agent",
+      scopes: ["tasks:read", "reviews:write"],
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+
+    const countFindings = async (workItemId: string) => {
+      const row = z
+        .object({ cnt: z.number() })
+        .parse(
+          await env.DB.prepare(
+            "SELECT COUNT(*) AS cnt FROM review_findings WHERE work_item_id = ?"
+          )
+            .bind(workItemId)
+            .first()
+        );
+      return row.cnt;
+    };
+
+    const moveToInReview = async (title: string, budget?: { maxFixRounds: number }) => {
+      const item = await stub.registerWorkItem({
+        projectId: project.id,
+        projectKey: project.key,
+        type: "bug",
+        title,
+        specMarkdown: "CI finding atomicity",
+        acceptanceCriteria: ["No orphaned findings"],
+        createdBy: human.actor.id,
+        ...(budget ? { budget } : {}),
+      });
+      const lease = await stub.claimTask({ workItemId: item.id, actorId: builder.actor.id });
+      const submitted = await stub.submitForReview({
+        workItemId: item.id,
+        actorId: builder.actor.id,
+        fencingToken: lease.fencingToken,
+        summary: "Ready for CI",
+        filesChanged: ["src/workflows/reconcile.ts"],
+      });
+      expect(submitted.status).toBe("in_review");
+      return item;
+    };
+
+    const finding = {
+      id: "ci-deterministic-finding",
+      actorId: "github-ci",
+      verdict: "changes_requested" as const,
+      severity: "error" as const,
+      body: "CI check failed",
+      createdAt: "2026-12-31T15:00:00.000Z",
+    };
+
+    const successItem = await moveToInReview("Successful CI finding");
+    const transitioned = await stub.transitionFromWebhook({
+      workItemId: successItem.id,
+      expectedStatus: "in_review",
+      toStatus: "changes_requested",
+      reason: "CI check failed",
+      incrementFixRound: true,
+      reviewFinding: finding,
+    });
+    expect(transitioned.status).toBe("changes_requested");
+    const afterSuccess = await getWorkItemById(env.DB, successItem.id);
+    expect(afterSuccess.status).toBe("changes_requested");
+    expect(afterSuccess.fixRoundsUsed).toBe(1);
+    const inserted = ReviewFindingRowSchema.parse(
+      await env.DB.prepare("SELECT * FROM review_findings WHERE work_item_id = ?")
+        .bind(successItem.id)
+        .first()
+    );
+    expect(inserted.id).toBe(finding.id);
+    expect(inserted.actor_id).toBe("github-ci");
+    expect(inserted.verdict).toBe("changes_requested");
+    expect(inserted.severity).toBe("error");
+    expect(inserted.body).toBe("CI check failed");
+    expect(inserted.is_resolved).toBe(0);
+    expect(inserted.created_at).toBe(finding.createdAt);
+
+    await stub.transitionFromWebhook({
+      workItemId: successItem.id,
+      expectedStatus: "changes_requested",
+      toStatus: "changes_requested",
+      reason: "Replay the same CI finding",
+      reviewFinding: finding,
+    });
+    expect(await countFindings(successItem.id)).toBe(1);
+    expect((await getWorkItemById(env.DB, successItem.id)).fixRoundsUsed).toBe(1);
+
+    const selfItem = await moveToInReview("Already changes requested");
+    await stub.transitionFromWebhook({
+      workItemId: selfItem.id,
+      toStatus: "changes_requested",
+      reason: "Review requested changes",
+      incrementFixRound: true,
+    });
+    expect((await getWorkItemById(env.DB, selfItem.id)).fixRoundsUsed).toBe(1);
+    await expectRpcReject(
+      stub.transitionFromWebhook({
+        workItemId: selfItem.id,
+        expectedStatus: "in_review",
+        toStatus: "changes_requested",
+        reason: "Stale CI failure",
+        incrementFixRound: true,
+        reviewFinding: { ...finding, id: "ci-should-not-insert-self" },
+      }),
+      /CONFLICT/
+    );
+    expect((await getWorkItemById(env.DB, selfItem.id)).fixRoundsUsed).toBe(1);
+    expect(await countFindings(selfItem.id)).toBe(0);
+
+    const approvalItem = await moveToInReview("Awaiting approval");
+    const reviewLease = await stub.claimReview({
+      workItemId: approvalItem.id,
+      actorId: reviewer.actor.id,
+      actorRole: "reviewer_agent",
+      focus: "code",
+      reviewedSha: "sha-approval",
+    });
+    await stub.requestHumanApproval({
+      workItemId: approvalItem.id,
+      actorId: reviewer.actor.id,
+      actorRole: "reviewer_agent",
+      gateType: "production_action",
+      reason: "Needs a human",
+      reviewLeaseId: reviewLease.leaseId,
+    });
+    const pendingBefore = ApprovalGateRowSchema.parse(
+      await env.DB.prepare(
+        "SELECT * FROM approval_gates WHERE work_item_id = ? AND status = 'pending'"
+      )
+        .bind(approvalItem.id)
+        .first()
+    );
+    await expectRpcReject(
+      stub.transitionFromWebhook({
+        workItemId: approvalItem.id,
+        expectedStatus: "in_review",
+        toStatus: "changes_requested",
+        reason: "Stale CI should not supersede the gate",
+        incrementFixRound: true,
+        reviewFinding: { ...finding, id: "ci-should-not-supersede" },
+      }),
+      /CONFLICT/
+    );
+    expect((await getWorkItemById(env.DB, approvalItem.id)).status).toBe(
+      "awaiting_human_approval"
+    );
+    expect((await getWorkItemById(env.DB, approvalItem.id)).fixRoundsUsed).toBe(0);
+    const pendingAfter = ApprovalGateRowSchema.parse(
+      await env.DB.prepare("SELECT * FROM approval_gates WHERE id = ?")
+        .bind(pendingBefore.id)
+        .first()
+    );
+    expect(pendingAfter.status).toBe("pending");
+    expect(pendingAfter.decided_by).toBeNull();
+    expect(await countFindings(approvalItem.id)).toBe(0);
+
+    const doneItem = await moveToInReview("Already done");
+    await stub.markMergedAndUnlock({
+      workItemId: doneItem.id,
+      prNumber: 94,
+      mergedAt: "2026-12-31T15:01:00.000Z",
+    });
+    expect((await getWorkItemById(env.DB, doneItem.id)).status).toBe("done");
+    await expectRpcReject(
+      stub.transitionFromWebhook({
+        workItemId: doneItem.id,
+        expectedStatus: "in_review",
+        toStatus: "changes_requested",
+        reason: "Stale CI after merge",
+        incrementFixRound: true,
+        reviewFinding: { ...finding, id: "ci-should-not-insert-done" },
+      }),
+      /CONFLICT/
+    );
+    expect((await getWorkItemById(env.DB, doneItem.id)).status).toBe("done");
+    expect((await getWorkItemById(env.DB, doneItem.id)).fixRoundsUsed).toBe(0);
+    expect(await countFindings(doneItem.id)).toBe(0);
+
+    const invalidItem = await moveToInReview("Invalid webhook target");
+    await expectRpcReject(
+      stub.transitionFromWebhook({
+        workItemId: invalidItem.id,
+        expectedStatus: "in_review",
+        toStatus: "blocked",
+        reason: "Not a legal CI transition",
+        reviewFinding: { ...finding, id: "ci-should-not-insert-invalid" },
+      }),
+      /INVALID_TRANSITION/
+    );
+    expect((await getWorkItemById(env.DB, invalidItem.id)).status).toBe("in_review");
+    expect(await countFindings(invalidItem.id)).toBe(0);
+
+    const quarantineItem = await moveToInReview("Exhausted fix rounds", { maxFixRounds: 1 });
+    const quarantined = await stub.transitionFromWebhook({
+      workItemId: quarantineItem.id,
+      expectedStatus: "in_review",
+      toStatus: "changes_requested",
+      reason: "CI failed on the last fix round",
+      incrementFixRound: true,
+      reviewFinding: { ...finding, id: "ci-quarantine-finding" },
+    });
+    expect(quarantined.status).toBe("quarantined");
+    expect((await getWorkItemById(env.DB, quarantineItem.id)).fixRoundsUsed).toBe(1);
+    expect(await countFindings(quarantineItem.id)).toBe(1);
   });
 });

@@ -4,10 +4,13 @@ import {
   VcsWebhookDeliverySchema,
 } from "../domain/schemas";
 import { parseDomainError } from "../lib/errors";
+import { parseContentLength, readStreamWithByteLimit } from "../lib/http";
 import { logError, logInfo } from "../lib/logger";
 import { getVcsProviderAdapter, verifyVcsWebhook } from "./registry";
 import { getResolvedProjectVcsConfig } from "./settings";
 import type { ResolvedProjectVcsConfig } from "./types";
+
+export const MAX_WEBHOOK_BYTES = 5 * 1024 * 1024;
 
 const WebhookDeliveryRowSchema = z.object({
   provider: z.string().min(1),
@@ -66,6 +69,19 @@ export async function handleProjectVcsWebhook(
     );
   }
 
+  const contentLength = parseContentLength(request.headers.get("Content-Length"));
+  if (contentLength !== null && contentLength > MAX_WEBHOOK_BYTES) {
+    return jsonResponse(
+      {
+        error: {
+          code: "PAYLOAD_TOO_LARGE",
+          message: `Webhook payload exceeds ${MAX_WEBHOOK_BYTES} byte limit`,
+        },
+      },
+      413
+    );
+  }
+
   let integration: ResolvedProjectVcsConfig;
   try {
     integration = await getResolvedProjectVcsConfig(env, projectId, {
@@ -95,7 +111,36 @@ export async function handleProjectVcsWebhook(
     );
   }
 
-  const rawBody = await request.arrayBuffer();
+  if (
+    integration.provider === "none" ||
+    !integration.enabled ||
+    integration.provider !== adapter.id
+  ) {
+    return jsonResponse(
+      {
+        error: {
+          code: "NOT_FOUND",
+          message: `VCS provider '${adapter.id}' is not enabled for project '${projectId}'`,
+        },
+      },
+      404
+    );
+  }
+
+  let rawBody: ArrayBuffer;
+  try {
+    rawBody = await readStreamWithByteLimit(request.body, MAX_WEBHOOK_BYTES, "Webhook payload");
+  } catch (error) {
+    const domainError = parseDomainError(error);
+    if (domainError?.code === "PAYLOAD_TOO_LARGE") {
+      return jsonResponse(
+        { error: { code: domainError.code, message: domainError.detailMessage } },
+        domainError.statusCode
+      );
+    }
+    throw error;
+  }
+
   const verifyResult = await verifyVcsWebhook({
     provider: adapter.id,
     request,

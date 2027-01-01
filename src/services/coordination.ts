@@ -326,8 +326,11 @@ export async function pollLaneEvents(
           `INSERT INTO role_cursors (project_id, role_id, last_seq, updated_at)
            VALUES (?, ?, ?, ?)
            ON CONFLICT(project_id, role_id) DO UPDATE SET
-             last_seq = excluded.last_seq,
-             updated_at = excluded.updated_at`
+             last_seq = MAX(role_cursors.last_seq, excluded.last_seq),
+             updated_at = CASE
+               WHEN excluded.last_seq > role_cursors.last_seq THEN excluded.updated_at
+               ELSE role_cursors.updated_at
+             END`
         )
         .bind(options.projectId, options.roleId, nextCursor, nowIso)
         .run();

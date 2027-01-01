@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { sha256Hex } from "../auth/crypto";
+import type { RecordProjectEventInput } from "../do/types";
 import {
   formatGitHubChecksLine,
   formatGitHubIssueCommentLine,
@@ -59,6 +61,74 @@ function sanitizeErrorMessage(error: unknown): string {
   return redacted.length > 240 ? `${redacted.slice(0, 237)}...` : redacted;
 }
 
+async function claimReconcileEffect(
+  db: D1Database,
+  input: {
+    projectId: string;
+    provider: string;
+    effectKey: string;
+    nowIso: string;
+  }
+): Promise<boolean> {
+  const res = await db
+    .prepare(
+      `INSERT OR IGNORE INTO vcs_reconcile_effects (
+        project_id, provider, effect_key, created_at
+      ) VALUES (?, ?, ?, ?)`
+    )
+    .bind(input.projectId, input.provider, input.effectKey, input.nowIso)
+    .run();
+  return (res.meta?.changes ?? 0) > 0;
+}
+
+async function releaseReconcileEffect(
+  db: D1Database,
+  input: { projectId: string; provider: string; effectKey: string }
+): Promise<void> {
+  await db
+    .prepare(
+      "DELETE FROM vcs_reconcile_effects WHERE project_id = ? AND provider = ? AND effect_key = ?"
+    )
+    .bind(input.projectId, input.provider, input.effectKey)
+    .run();
+}
+
+async function recordReconcileEventOnce(params: {
+  env: Env;
+  projectId: string;
+  provider: ActiveVcsProviderId;
+  effectKey: string;
+  nowIso: string;
+  stub: { recordProjectEvent: (input: RecordProjectEventInput) => Promise<unknown> };
+  event: RecordProjectEventInput;
+}): Promise<boolean> {
+  const effect = {
+    projectId: params.projectId,
+    provider: params.provider,
+    effectKey: params.effectKey,
+  };
+  const claimed = await claimReconcileEffect(params.env.DB, {
+    ...effect,
+    nowIso: params.nowIso,
+  });
+  if (!claimed) {
+    logInfo("vcs_reconcile_effect_duplicate_skipped", {
+      ...effect,
+      workItemId: params.event.workItemId ?? null,
+      eventType: params.event.eventType,
+    });
+    return false;
+  }
+
+  try {
+    await params.stub.recordProjectEvent(params.event);
+    return true;
+  } catch (error) {
+    await releaseReconcileEffect(params.env.DB, effect);
+    throw error;
+  }
+}
+
 export type ReconcileStaleOpenPrLinksOptions = {
   projectId?: string;
   minAgeSeconds?: number;
@@ -90,6 +160,7 @@ export type ReconcileResult = {
   prNumber?: number;
   status?: WorkItemStatus;
   autoMergeEnabled?: boolean;
+  merged?: boolean;
 };
 
 type PullRequestLinkRow = z.infer<typeof PullRequestLinkRowSchema>;
@@ -237,7 +308,10 @@ async function maybeEnableAutoMerge(params: {
   installationId: number;
   client: VcsClient | null;
 }): Promise<boolean> {
-  if (!params.repo.autoMergeEnabled || !params.client) {
+  if (!params.repo.autoMergeEnabled) {
+    return false;
+  }
+  if (!params.client) {
     return false;
   }
   if (params.prLink.pr_state !== "open" || params.prLink.ci_status !== "success") {
@@ -249,17 +323,302 @@ async function maybeEnableAutoMerge(params: {
 
   const pendingGates = await countPendingApprovalGates(params.env.DB, params.workItem.id);
   if (pendingGates > 0) {
+    logWarn("vcs_auto_merge_skipped", {
+      reason: "pending_approval_gates",
+      message: "Auto-merge skipped because pending approval gates remain",
+      projectId: params.repo.projectId,
+      repoId: params.repo.id,
+      workItemId: params.workItem.id,
+      prNumber: params.prLink.pr_number,
+      headSha: params.prLink.head_sha,
+      pendingGates,
+    });
     return false;
   }
 
-  await params.client.enablePullRequestAutoMerge({
-    owner: params.repo.owner,
-    repo: params.repo.repo,
-    prNumber: params.prLink.pr_number,
-    installationId: params.installationId,
-  });
+  try {
+    await params.client.enablePullRequestAutoMerge({
+      owner: params.repo.owner,
+      repo: params.repo.repo,
+      prNumber: params.prLink.pr_number,
+      installationId: params.installationId,
+    });
+  } catch (error) {
+    logWarn("vcs_auto_merge_enable_failed", {
+      projectId: params.repo.projectId,
+      repoId: params.repo.id,
+      workItemId: params.workItem.id,
+      prNumber: params.prLink.pr_number,
+      headSha: params.prLink.head_sha,
+      error: sanitizeErrorMessage(error),
+    });
+    return false;
+  }
 
   return true;
+}
+
+async function hasPassedReviewForSha(
+  db: D1Database,
+  workItemId: string,
+  headSha: string
+): Promise<boolean> {
+  const passRow = await db
+    .prepare(
+      `SELECT 1 AS ok FROM review_verdicts
+       WHERE work_item_id = ? AND reviewed_sha = ? AND is_advisory = 0 AND verdict = 'pass'
+       LIMIT 1`
+    )
+    .bind(workItemId, headSha)
+    .first();
+  if (!passRow) {
+    return false;
+  }
+
+  const blockRow = await db
+    .prepare(
+      `SELECT 1 AS blocked FROM review_verdicts
+       WHERE work_item_id = ? AND reviewed_sha = ? AND is_advisory = 0 AND verdict = 'block'
+       LIMIT 1`
+    )
+    .bind(workItemId, headSha)
+    .first();
+  if (blockRow) {
+    return false;
+  }
+
+  const nowMs = Date.now();
+  const activeLeaseRow = await db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM review_leases
+       WHERE work_item_id = ? AND reviewed_sha = ? AND expires_at_ms > ?`
+    )
+    .bind(workItemId, headSha, nowMs)
+    .first();
+  const activeLeases = activeLeaseRow ? CountRowSchema.parse(activeLeaseRow).cnt : 0;
+  return activeLeases === 0;
+}
+
+async function maybeBackendMergePullRequest(params: {
+  env: Env;
+  repo: ProjectRepositoryRecord;
+  workItem: WorkItemRecord;
+  prLink: PullRequestLinkRow;
+  installationId: number;
+  client: VcsClient | null;
+}): Promise<{ merged: boolean; unlockedWorkItemIds: string[] }> {
+  if (!params.repo.autoMergeEnabled) {
+    if (
+      params.workItem.status === "in_review" &&
+      params.prLink.pr_state === "open" &&
+      params.prLink.ci_status === "success"
+    ) {
+      logWarn("vcs_auto_merge_skipped", {
+        reason: "auto_merge_disabled",
+        message: "auto-merge skipped because repo flag disabled (autoMergeEnabled=false)",
+        projectId: params.repo.projectId,
+        repoId: params.repo.id,
+        workItemId: params.workItem.id,
+        prNumber: params.prLink.pr_number,
+        headSha: params.prLink.head_sha,
+        autoMergeEnabled: false,
+      });
+    }
+    return { merged: false, unlockedWorkItemIds: [] };
+  }
+  if (!params.client) {
+    return { merged: false, unlockedWorkItemIds: [] };
+  }
+  if (params.prLink.pr_state !== "open" || params.prLink.ci_status !== "success") {
+    return { merged: false, unlockedWorkItemIds: [] };
+  }
+  if (params.workItem.status !== "in_review") {
+    return { merged: false, unlockedWorkItemIds: [] };
+  }
+
+  const pendingGates = await countPendingApprovalGates(params.env.DB, params.workItem.id);
+  if (pendingGates > 0) {
+    return { merged: false, unlockedWorkItemIds: [] };
+  }
+
+  const passedReview = await hasPassedReviewForSha(
+    params.env.DB,
+    params.workItem.id,
+    params.prLink.head_sha
+  );
+  if (!passedReview) {
+    return { merged: false, unlockedWorkItemIds: [] };
+  }
+
+  const nowIso = new Date().toISOString();
+  try {
+    const mergeRes = await params.client.mergePullRequest({
+      owner: params.repo.owner,
+      repo: params.repo.repo,
+      prNumber: params.prLink.pr_number,
+      headSha: params.prLink.head_sha,
+      installationId: params.installationId,
+    });
+    if (!mergeRes.merged) {
+      return { merged: false, unlockedWorkItemIds: [] };
+    }
+
+    const stub = params.env.PROJECT_COORDINATOR.getByName(params.workItem.projectId);
+    const markRes = await stub.markMergedAndUnlock({
+      workItemId: params.workItem.id,
+      prNumber: params.prLink.pr_number,
+      mergedAt: nowIso,
+    });
+
+    await stub.recordProjectEvent({
+      projectId: params.workItem.projectId,
+      lane: params.workItem.lane,
+      source: "pr",
+      workItemId: params.workItem.id,
+      eventType: "pr_event",
+      eventLine: formatGitHubPrMergedLine(params.prLink.pr_number, params.prLink.head_sha),
+      payload: {
+        prNumber: params.prLink.pr_number,
+        action: "merged",
+        mergedByBackend: true,
+        headSha: params.prLink.head_sha,
+        mergeCommitSha: mergeRes.sha,
+      },
+      timestamp: nowIso,
+    });
+
+    logInfo("vcs_backend_pr_merged", {
+      projectId: params.workItem.projectId,
+      workItemId: params.workItem.id,
+      prNumber: params.prLink.pr_number,
+      headSha: params.prLink.head_sha,
+      mergeCommitSha: mergeRes.sha,
+    });
+
+    return { merged: true, unlockedWorkItemIds: markRes.unlockedWorkItemIds };
+  } catch (error) {
+    logWarn("vcs_backend_merge_failed", {
+      projectId: params.workItem.projectId,
+      workItemId: params.workItem.id,
+      prNumber: params.prLink.pr_number,
+      headSha: params.prLink.head_sha,
+      error: sanitizeErrorMessage(error),
+    });
+    return { merged: false, unlockedWorkItemIds: [] };
+  }
+}
+
+/** Attempts a backend PR merge when the work item has passed review, has green CI, and has no pending gates. */
+export async function maybeMergeWorkItemPullRequest(
+  env: Env,
+  workItemId: string,
+  options?: ReconcileOptions
+): Promise<{ merged: boolean; unlockedWorkItemIds: string[] }> {
+  const workItem = await getWorkItemById(env.DB, workItemId);
+  if (workItem.status !== "in_review") {
+    return { merged: false, unlockedWorkItemIds: [] };
+  }
+
+  const rawLink = await env.DB.prepare(
+    `SELECT
+       l.*,
+       r.project_id AS repo_project_id,
+       r.provider AS repo_provider,
+       r.github_owner AS repo_owner,
+       r.github_repo AS repo_name,
+       r.default_branch AS repo_default_branch,
+       r.installation_id AS repo_installation_id,
+       r.auto_merge_enabled AS repo_auto_merge_enabled,
+       ? AS item_key
+     FROM pull_request_links l
+     INNER JOIN project_repositories r ON r.id = l.repo_id
+     WHERE l.work_item_id = ? AND l.pr_state = 'open' AND l.ci_status = 'success' AND r.auto_merge_enabled = 1
+     ORDER BY l.last_synced_at DESC
+     LIMIT 1`
+  )
+    .bind(workItem.itemKey, workItemId)
+    .first();
+
+  if (!rawLink) {
+    if (workItem.status === "in_review") {
+      const disabledLink = await env.DB.prepare(
+        `SELECT l.pr_number, l.head_sha, r.id AS repo_id
+         FROM pull_request_links l
+         INNER JOIN project_repositories r ON r.id = l.repo_id
+         WHERE l.work_item_id = ?
+           AND l.pr_state = 'open'
+           AND l.ci_status = 'success'
+           AND r.auto_merge_enabled = 0
+         ORDER BY l.last_synced_at DESC
+         LIMIT 1`
+      )
+        .bind(workItemId)
+        .first();
+      if (disabledLink) {
+        const parsed = z
+          .object({ pr_number: z.number(), head_sha: z.string(), repo_id: z.string() })
+          .parse(disabledLink);
+        logWarn("vcs_auto_merge_skipped", {
+          reason: "auto_merge_disabled",
+          message: "auto-merge skipped because repo flag disabled (autoMergeEnabled=false)",
+          projectId: workItem.projectId,
+          repoId: parsed.repo_id,
+          workItemId: workItem.id,
+          prNumber: parsed.pr_number,
+          headSha: parsed.head_sha,
+          autoMergeEnabled: false,
+        });
+      }
+    }
+    return { merged: false, unlockedWorkItemIds: [] };
+  }
+
+  const row = StaleOpenPrLinkRowSchema.parse(rawLink);
+  const providerParse = ActiveVcsProviderIdSchema.safeParse(row.repo_provider ?? "github");
+  if (!providerParse.success) {
+    return { merged: false, unlockedWorkItemIds: [] };
+  }
+
+  const repo: ProjectRepositoryRecord = {
+    id: row.repo_id,
+    projectId: row.repo_project_id,
+    provider: providerParse.data,
+    owner: row.repo_owner,
+    repo: row.repo_name,
+    defaultBranch: row.repo_default_branch,
+    installationId: row.repo_installation_id,
+    autoMergeEnabled: row.repo_auto_merge_enabled === 1,
+  };
+
+  if (repo.projectId !== workItem.projectId) {
+    return { merged: false, unlockedWorkItemIds: [] };
+  }
+
+  const integration = await getResolvedProjectVcsConfig(env, workItem.projectId);
+  const installationId =
+    repo.installationId > 0
+      ? repo.installationId
+      : integration.provider === "github"
+        ? (integration.config.defaultInstallationId ?? 0)
+        : 0;
+
+  const client = options?.vcsClient
+    ? options.vcsClient
+    : createOptionalClient({
+        integration,
+        options,
+        allowLocalHttp: env.DEV_BYPASS_AUTH === "true",
+        installationId,
+      });
+
+  return maybeBackendMergePullRequest({
+    env,
+    repo,
+    workItem,
+    prLink: row,
+    installationId,
+    client,
+  });
 }
 
 function buildTrackingCommentBody(params: {
@@ -303,6 +662,7 @@ async function upsertTrackingComment(params: {
   headSha: string;
   ciStatus: string;
   verificationR2Key: string | null;
+  deliveryId?: string;
 }): Promise<void> {
   if (!params.client) {
     return;
@@ -315,13 +675,24 @@ async function upsertTrackingComment(params: {
     ciStatus: params.ciStatus,
     verificationR2Key: params.verificationR2Key,
   });
-  await params.client.upsertPrComment({
-    owner: params.owner,
-    repo: params.repo,
-    prNumber: params.prNumber,
-    body,
-    installationId: params.installationId,
-  });
+  try {
+    await params.client.upsertPrComment({
+      owner: params.owner,
+      repo: params.repo,
+      prNumber: params.prNumber,
+      body,
+      installationId: params.installationId,
+    });
+  } catch (error) {
+    logWarn("vcs_tracking_comment_failed", {
+      projectId: params.workItem.projectId,
+      workItemId: params.workItem.id,
+      prNumber: params.prNumber,
+      headSha: params.headSha,
+      deliveryId: params.deliveryId,
+      error: sanitizeErrorMessage(error),
+    });
+  }
 }
 
 async function reconcilePullRequestEvent(
@@ -396,78 +767,103 @@ async function reconcilePullRequestEvent(
     };
   }
 
-  const upsertResult = await env.DB.prepare(
-    `INSERT INTO pull_request_links (
-      id, work_item_id, repo_id, pr_number, pr_url, branch_name, head_sha,
-      pr_state, ci_status, verification_r2_key, last_synced_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?)
-    ON CONFLICT(repo_id, pr_number) DO UPDATE SET
-      work_item_id = excluded.work_item_id,
-      pr_url = excluded.pr_url,
-      branch_name = excluded.branch_name,
-      head_sha = excluded.head_sha,
-      pr_state = excluded.pr_state,
-      ci_status = CASE
-        WHEN pull_request_links.head_sha != excluded.head_sha THEN 'pending'
-        ELSE pull_request_links.ci_status
-      END,
-      last_synced_at = excluded.last_synced_at
-    WHERE pull_request_links.pr_state != 'merged'`
-  )
-    .bind(
-      generateUlid(),
-      workItem.id,
-      repo.id,
-      message.prNumber,
-      message.prUrl,
-      message.branchName,
-      message.headSha,
-      prState,
-      nowIso
-    )
-    .run();
-
-  if (upsertResult.meta?.changes === 0 && prState !== "merged") {
-    logInfo("vcs_reconcile_ignored_merged_pr_event", {
-      projectId: repo.projectId,
-      repoId: repo.id,
-      prNumber: message.prNumber,
-      workItemId: workItem.id,
-      deliveryId: message.deliveryId,
-      action: message.action,
-      incomingHeadSha: message.headSha,
-      mergedHeadSha: existingLink?.head_sha ?? null,
-    });
-    return {
-      handled: false,
-      reason: "pr_already_merged",
-      workItemId: workItem.id,
-      prNumber: message.prNumber,
-      status: workItem.status,
-    };
-  }
+  const linkChanged =
+    !existingLink ||
+    existingLink.work_item_id !== workItem.id ||
+    existingLink.head_sha !== message.headSha ||
+    existingLink.pr_state !== prState;
+  const stateTransitionKey = `${existingLink?.pr_state ?? "none"}:${existingLink?.head_sha ?? "none"}->${prState}:${message.headSha}`;
+  const prEventEffectKey = `pr_sync:${repo.id}:${message.prNumber}:${stateTransitionKey}`;
+  const prNotifyEffectKey = `pr_notify:${repo.id}:${message.prNumber}:${stateTransitionKey}`;
 
   const stub = env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+  const upsertPrLink = async () =>
+    env.DB.prepare(
+      `INSERT INTO pull_request_links (
+        id, work_item_id, repo_id, pr_number, pr_url, branch_name, head_sha,
+        pr_state, ci_status, verification_r2_key, last_synced_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, ?)
+      ON CONFLICT(repo_id, pr_number) DO UPDATE SET
+        work_item_id = excluded.work_item_id,
+        pr_url = excluded.pr_url,
+        branch_name = excluded.branch_name,
+        head_sha = excluded.head_sha,
+        pr_state = excluded.pr_state,
+        ci_status = CASE
+          WHEN pull_request_links.head_sha != excluded.head_sha THEN 'pending'
+          ELSE pull_request_links.ci_status
+        END,
+        last_synced_at = excluded.last_synced_at
+      WHERE pull_request_links.pr_state != 'merged'`
+    )
+      .bind(
+        generateUlid(),
+        workItem.id,
+        repo.id,
+        message.prNumber,
+        message.prUrl,
+        message.branchName,
+        message.headSha,
+        prState,
+        nowIso
+      )
+      .run();
+
+  const ensureUpsertNotMerged = (upsertResult: D1Result) => {
+    if (upsertResult.meta?.changes === 0 && prState !== "merged") {
+      logInfo("vcs_reconcile_ignored_merged_pr_event", {
+        projectId: repo.projectId,
+        repoId: repo.id,
+        prNumber: message.prNumber,
+        workItemId: workItem.id,
+        deliveryId: message.deliveryId,
+        action: message.action,
+        incomingHeadSha: message.headSha,
+        mergedHeadSha: existingLink?.head_sha ?? null,
+      });
+      return {
+        handled: false,
+        reason: "pr_already_merged",
+        workItemId: workItem.id,
+        prNumber: message.prNumber,
+        status: workItem.status,
+      } satisfies ReconcileResult;
+    }
+    return null;
+  };
 
   if (message.action === "closed" && message.merged) {
+    const upsertResult = await upsertPrLink();
+    const mergedGuard = ensureUpsertNotMerged(upsertResult);
+    if (mergedGuard) {
+      return mergedGuard;
+    }
     const mergedResult = await stub.markMergedAndUnlock({
       workItemId: workItem.id,
       prNumber: message.prNumber,
       mergedAt: message.mergedAt ?? nowIso,
     });
-    await stub.recordProjectEvent({
+    await recordReconcileEventOnce({
+      env,
       projectId: workItem.projectId,
-      lane: workItem.lane,
-      source: "pr",
-      workItemId: workItem.id,
-      eventType: "pr_event",
-      eventLine: formatGitHubPrMergedLine(message.prNumber, message.headSha),
-      payload: {
-        prNumber: message.prNumber,
-        action: "merged",
-        headSha: message.headSha,
+      provider: message.provider,
+      effectKey: `pr_merged:${repo.id}:${message.prNumber}:${message.headSha}`,
+      nowIso: message.mergedAt ?? nowIso,
+      stub,
+      event: {
+        projectId: workItem.projectId,
+        lane: workItem.lane,
+        source: "pr",
+        workItemId: workItem.id,
+        eventType: "pr_event",
+        eventLine: formatGitHubPrMergedLine(message.prNumber, message.headSha),
+        payload: {
+          prNumber: message.prNumber,
+          action: "merged",
+          headSha: message.headSha,
+        },
+        timestamp: message.mergedAt ?? nowIso,
       },
-      timestamp: message.mergedAt ?? nowIso,
     });
     return {
       handled: true,
@@ -478,63 +874,147 @@ async function reconcilePullRequestEvent(
   }
 
   if (message.action === "closed") {
-    await stub.recordProjectEvent({
-      projectId: workItem.projectId,
-      lane: workItem.lane,
-      source: "pr",
+    if (linkChanged) {
+      await recordReconcileEventOnce({
+        env,
+        projectId: workItem.projectId,
+        provider: message.provider,
+        effectKey: prEventEffectKey,
+        nowIso,
+        stub,
+        event: {
+          projectId: workItem.projectId,
+          lane: workItem.lane,
+          source: "pr",
+          workItemId: workItem.id,
+          eventType: "pr_event",
+          eventLine: formatGitHubPrClosedLine(message.prNumber),
+          payload: {
+            prNumber: message.prNumber,
+            action: "closed",
+            headSha: message.headSha,
+          },
+          timestamp: nowIso,
+        },
+      });
+    }
+    const upsertResult = await upsertPrLink();
+    const mergedGuard = ensureUpsertNotMerged(upsertResult);
+    if (mergedGuard) {
+      return mergedGuard;
+    }
+    return {
+      handled: true,
       workItemId: workItem.id,
-      eventType: "pr_event",
-      eventLine: formatGitHubPrClosedLine(message.prNumber),
-      payload: {
-        prNumber: message.prNumber,
-        action: "closed",
-        headSha: message.headSha,
-      },
-      timestamp: nowIso,
-    });
-  } else if (
+      prNumber: message.prNumber,
+      status: workItem.status,
+    };
+  }
+
+  if (
     message.action === "opened" ||
     message.action === "reopened" ||
     message.action === "synchronize"
   ) {
-    await stub.recordProjectEvent({
-      projectId: workItem.projectId,
-      lane: workItem.lane,
-      source: "pr",
-      workItemId: workItem.id,
-      eventType: "pr_event",
-      eventLine: formatGitHubPrSyncedLine(message.prNumber, message.action, message.headSha),
-      payload: {
-        prNumber: message.prNumber,
-        action: message.action,
-        headSha: message.headSha,
-      },
-      timestamp: nowIso,
-    });
-
-    if (client) {
-      const syncedLink = await findPrLinkByNumber(env.DB, repo.id, message.prNumber);
-      await upsertTrackingComment({
+    if (linkChanged) {
+      await recordReconcileEventOnce({
         env,
-        client,
-        owner: message.owner,
-        repo: message.repo,
-        installationId,
-        workItem,
-        prNumber: message.prNumber,
-        headSha: message.headSha,
-        ciStatus: syncedLink?.ci_status ?? "pending",
-        verificationR2Key: syncedLink?.verification_r2_key ?? null,
+        projectId: workItem.projectId,
+        provider: message.provider,
+        effectKey: prEventEffectKey,
+        nowIso,
+        stub,
+        event: {
+          projectId: workItem.projectId,
+          lane: workItem.lane,
+          source: "pr",
+          workItemId: workItem.id,
+          eventType: "pr_event",
+          eventLine: formatGitHubPrSyncedLine(message.prNumber, message.action, message.headSha),
+          payload: {
+            prNumber: message.prNumber,
+            action: message.action,
+            headSha: message.headSha,
+          },
+          timestamp: nowIso,
+        },
       });
     }
 
-    if (workItem.status === "in_review") {
-      await stub.notifyReviewersForWorkItem(
-        workItem.projectId,
-        workItem.id,
-        `pr_${message.action}`
-      );
+    const upsertResult = await upsertPrLink();
+    const mergedGuard = ensureUpsertNotMerged(upsertResult);
+    if (mergedGuard) {
+      return mergedGuard;
     }
+
+    if (linkChanged) {
+      if (client) {
+        const syncedLink = await findPrLinkByNumber(env.DB, repo.id, message.prNumber);
+        await upsertTrackingComment({
+          env,
+          client,
+          owner: message.owner,
+          repo: message.repo,
+          installationId,
+          workItem,
+          prNumber: message.prNumber,
+          headSha: message.headSha,
+          ciStatus: syncedLink?.ci_status ?? "pending",
+          verificationR2Key: syncedLink?.verification_r2_key ?? null,
+          deliveryId: message.deliveryId,
+        });
+      }
+
+      if (workItem.status === "in_review") {
+        const notifyEffect = {
+          projectId: workItem.projectId,
+          provider: message.provider,
+          effectKey: prNotifyEffectKey,
+        };
+        const claimedNotification = await claimReconcileEffect(env.DB, {
+          ...notifyEffect,
+          nowIso,
+        });
+        if (claimedNotification) {
+          try {
+            await stub.notifyReviewersForWorkItem(
+              workItem.projectId,
+              workItem.id,
+              `pr_${message.action}`
+            );
+          } catch (error) {
+            logWarn("vcs_reviewer_notification_failed", {
+              projectId: workItem.projectId,
+              workItemId: workItem.id,
+              prNumber: message.prNumber,
+              headSha: message.headSha,
+              deliveryId: message.deliveryId,
+              reason: `pr_${message.action}`,
+              error: sanitizeErrorMessage(error),
+            });
+          }
+        } else {
+          logInfo("vcs_reconcile_effect_duplicate_skipped", {
+            ...notifyEffect,
+            workItemId: workItem.id,
+            effectType: "reviewer_notification",
+          });
+        }
+      }
+    }
+
+    return {
+      handled: true,
+      workItemId: workItem.id,
+      prNumber: message.prNumber,
+      status: workItem.status,
+    };
+  }
+
+  const upsertResult = await upsertPrLink();
+  const mergedGuard = ensureUpsertNotMerged(upsertResult);
+  if (mergedGuard) {
+    return mergedGuard;
   }
 
   return {
@@ -550,7 +1030,8 @@ async function reconcileCheckEvent(
   repo: ProjectRepositoryRecord,
   message: Extract<VcsQueueMessage, { kind: "check_run_event" | "check_suite_event" }>,
   installationId: number,
-  client: VcsClient | null
+  client: VcsClient | null,
+  hasCustomVcsClient = false
 ): Promise<ReconcileResult> {
   const links = await findPrLinksForCheck(env.DB, repo.id, message.headSha, message.prNumbers);
   if (links.length === 0) {
@@ -636,6 +1117,7 @@ async function reconcileCheckEvent(
         headSha: message.headSha,
         ciStatus: "pending",
         verificationR2Key: link.verification_r2_key,
+        deliveryId: message.deliveryId,
       });
       lastResult = {
         handled: true,
@@ -659,6 +1141,18 @@ async function reconcileCheckEvent(
   const ciStatus = mapCheckConclusion(message.conclusion);
   let handledAny = false;
   for (const { link, workItem } of matchingLinks) {
+    const isCiStatusTransition = link.ci_status !== ciStatus;
+    const effectKey = `checks_${ciStatus}:${link.id}:${message.headSha}`;
+    const effect = {
+      projectId: workItem.projectId,
+      provider: message.provider,
+      effectKey,
+    };
+    const shouldEmitTransitionEvent = ciStatus === "success" || ciStatus === "failure";
+    const claimedTransitionEvent = shouldEmitTransitionEvent
+      ? await claimReconcileEffect(env.DB, { ...effect, nowIso })
+      : false;
+
     const updateRes = await env.DB.prepare(
       "UPDATE pull_request_links SET ci_status = ?, last_synced_at = ? WHERE id = ? AND (head_sha = ? OR TRIM(head_sha) = '' OR ? = '')"
     )
@@ -666,6 +1160,9 @@ async function reconcileCheckEvent(
       .run();
 
     if (updateRes.meta?.changes === 0) {
+      if (claimedTransitionEvent) {
+        await releaseReconcileEffect(env.DB, effect);
+      }
       logInfo("vcs_reconcile_stale_check_sha", {
         projectId: repo.projectId,
         repoId: repo.id,
@@ -697,20 +1194,34 @@ async function reconcileCheckEvent(
     let settled = false;
 
     if (ciStatus === "success" || ciStatus === "failure") {
-      await stub.recordProjectEvent({
-        projectId: workItem.projectId,
-        lane: workItem.lane,
-        source: "pr",
-        workItemId: workItem.id,
-        eventType: "pr_event",
-        eventLine: formatGitHubChecksLine(link.pr_number, ciStatus, message.headSha),
-        payload: {
-          prNumber: link.pr_number,
-          action: ciStatus === "success" ? "checks_success" : "checks_failed",
-          headSha: message.headSha,
-        },
-        timestamp: nowIso,
-      });
+      if (claimedTransitionEvent) {
+        try {
+          await stub.recordProjectEvent({
+            projectId: workItem.projectId,
+            lane: workItem.lane,
+            source: "pr",
+            workItemId: workItem.id,
+            eventType: "pr_event",
+            eventLine: formatGitHubChecksLine(link.pr_number, ciStatus, message.headSha),
+            payload: {
+              prNumber: link.pr_number,
+              action: ciStatus === "success" ? "checks_success" : "checks_failed",
+              headSha: message.headSha,
+            },
+            timestamp: nowIso,
+          });
+        } catch (error) {
+          await releaseReconcileEffect(env.DB, effect);
+          throw error;
+        }
+      } else if (shouldEmitTransitionEvent) {
+        logInfo("vcs_reconcile_effect_duplicate_skipped", {
+          ...effect,
+          workItemId: workItem.id,
+          eventType: "pr_event",
+          ciStatusTransition: isCiStatusTransition,
+        });
+      }
 
       if (workItem.status === "awaiting_external") {
         const resumed = await stub.resumeFromExternal({
@@ -743,20 +1254,22 @@ async function reconcileCheckEvent(
       const fencedBody = fenceUntrustedGitHubText(
         `${providerLabel} check '${checkLabel}' concluded with '${message.conclusion ?? "failure"}' at ${message.headSha}.${detailsSuffix}`
       );
-
-      await env.DB.prepare(
-        `INSERT INTO review_findings (
-          id, work_item_id, actor_id, verdict, file_path, line_number, severity, body, is_resolved, created_at
-        ) VALUES (?, ?, ?, 'changes_requested', NULL, NULL, 'error', ?, 0, ?)`
-      )
-        .bind(generateUlid(), workItem.id, `${message.provider}-ci`, fencedBody, nowIso)
-        .run();
+      const findingId = `ci-${await sha256Hex(`${message.provider}:${message.deliveryId}:${link.id}`)}`;
 
       const transitioned = await stub.transitionFromWebhook({
         workItemId: workItem.id,
+        expectedStatus: "in_review",
         toStatus: "changes_requested",
         reason: `CI check '${checkLabel}' failed (${message.conclusion ?? "failure"})`,
         incrementFixRound: true,
+        reviewFinding: {
+          id: findingId,
+          actorId: `${message.provider}-ci`,
+          verdict: "changes_requested",
+          severity: "error",
+          body: fencedBody,
+          createdAt: nowIso,
+        },
       });
 
       commentStatus = transitioned.status;
@@ -771,21 +1284,49 @@ async function reconcileCheckEvent(
     }
 
     if (!settled && ciStatus === "success") {
-      const autoMergeEnabled = await maybeEnableAutoMerge({
-        env,
-        repo,
-        workItem,
-        prLink: updatedLink,
-        installationId,
-        client,
-      });
-      iterationResult = {
-        handled: true,
+      const ciRes = await stub.notifyCiPassed({
         workItemId: workItem.id,
-        prNumber: link.pr_number,
-        status: workItem.status,
-        autoMergeEnabled,
-      };
+        headSha: message.headSha,
+        skipAutoMergeEffect: hasCustomVcsClient,
+      });
+      const mergeResult = hasCustomVcsClient
+        ? await maybeBackendMergePullRequest({
+            env,
+            repo,
+            workItem,
+            prLink: updatedLink,
+            installationId,
+            client,
+          })
+        : { merged: ciRes.merged, unlockedWorkItemIds: [] };
+      if (mergeResult.merged) {
+        commentStatus = "done";
+        iterationResult = {
+          handled: true,
+          workItemId: workItem.id,
+          prNumber: link.pr_number,
+          status: "done",
+          autoMergeEnabled: false,
+          merged: true,
+        };
+      } else {
+        const autoMergeEnabled = await maybeEnableAutoMerge({
+          env,
+          repo,
+          workItem,
+          prLink: updatedLink,
+          installationId,
+          client,
+        });
+        iterationResult = {
+          handled: true,
+          workItemId: workItem.id,
+          prNumber: link.pr_number,
+          status: workItem.status,
+          autoMergeEnabled,
+          merged: false,
+        };
+      }
     }
 
     await upsertTrackingComment({
@@ -799,6 +1340,7 @@ async function reconcileCheckEvent(
       headSha: message.headSha,
       ciStatus,
       verificationR2Key: link.verification_r2_key,
+      deliveryId: message.deliveryId,
     });
     lastResult = iterationResult;
   }
@@ -920,6 +1462,25 @@ async function reconcilePullRequestReviewEvent(
 
   if (reviewState === "approved") {
     // Fail closed: external VCS approvals cannot satisfy human approval gates without an explicit verified identity mapping.
+    const mergeResult = await maybeBackendMergePullRequest({
+      env,
+      repo,
+      workItem,
+      prLink: link,
+      installationId,
+      client,
+    });
+    if (mergeResult.merged) {
+      return {
+        handled: true,
+        workItemId: workItem.id,
+        prNumber: message.prNumber,
+        status: "done",
+        autoMergeEnabled: false,
+        merged: true,
+      };
+    }
+
     const autoMergeEnabled = await maybeEnableAutoMerge({
       env,
       repo,
@@ -935,6 +1496,7 @@ async function reconcilePullRequestReviewEvent(
       prNumber: message.prNumber,
       status: workItem.status,
       autoMergeEnabled,
+      merged: false,
     };
   }
 
@@ -1085,7 +1647,14 @@ export async function reconcileVcsEvent(
       return reconcilePullRequestEvent(env, repo, message, installationId, client);
     case "check_run_event":
     case "check_suite_event":
-      return reconcileCheckEvent(env, repo, message, installationId, client);
+      return reconcileCheckEvent(
+        env,
+        repo,
+        message,
+        installationId,
+        client,
+        Boolean(options?.vcsClient)
+      );
     case "pull_request_review_event":
       return reconcilePullRequestReviewEvent(env, repo, message, installationId, client);
     case "issue_comment_event":

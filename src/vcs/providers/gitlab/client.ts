@@ -252,6 +252,34 @@ export class GitLabClient implements VcsClient {
     };
   }
 
+  /** Merges a GitLab merge request immediately via the REST API. */
+  async mergePullRequest(opts: {
+    owner: string;
+    repo: string;
+    prNumber: number;
+    headSha?: string;
+    mergeMethod?: VcsMergeMethod;
+  }): Promise<{ merged: boolean; sha: string | null }> {
+    const effectiveMethod = opts.mergeMethod ?? this.mergeMethod ?? "SQUASH";
+    const projectPath = encodeProjectPath(opts.owner, opts.repo);
+    const result = await this.requestJson({
+      method: "PUT",
+      path: `/projects/${projectPath}/merge_requests/${opts.prNumber}/merge`,
+      body: {
+        ...(opts.headSha ? { sha: opts.headSha } : {}),
+        squash: effectiveMethod === "SQUASH",
+      },
+      schema: MergeRequestMergeResponseSchema,
+    });
+    const mergeCommitSha =
+      typeof result.merge_commit_sha === "string" ? result.merge_commit_sha : null;
+    const state = typeof result.state === "string" ? result.state : null;
+    return {
+      merged: state === null || state === "merged",
+      sha: mergeCommitSha,
+    };
+  }
+
   /** Tests the configured GitLab access token by fetching `/user`. */
   async testConnection(): Promise<VcsConnectionTestResult> {
     try {

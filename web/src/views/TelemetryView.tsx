@@ -5,6 +5,8 @@ import {
   type ProjectTelemetry,
   pauseProjectWorkers,
   resumeProjectWorkers,
+  stopProjectWorkerJob,
+  type WorkerActiveJob,
   type WorkerClientRecord,
   type WorkerClientRole,
   type WorkerClientStatus,
@@ -179,6 +181,8 @@ function WorkerRosterTable(props: {
   controlPlaneVersion?: string | null;
   selectedClientId: string | null;
   logsDrawerOpen: boolean;
+  canWriteProjects?: boolean;
+  onRequestStopJob?: (worker: WorkerClientRecord, job: WorkerActiveJob) => void;
   onInspectLogs: (clientId: string) => void;
   onSelectWorkItem: (workItemId: string) => void;
 }) {
@@ -328,14 +332,32 @@ function WorkerRosterTable(props: {
                                 ? `${job.itemKey} (${job.focus})`
                                 : job.itemKey;
                               return (
-                                <button
-                                  type="button"
-                                  class="cursor-pointer rounded border border-accent/40 bg-accent-soft px-2 py-0.5 font-mono text-xs font-medium text-accent transition-colors hover:border-accent forced-colors:border-[Highlight]"
-                                  aria-label={`${jobLabel} — inspect work item`}
-                                  onClick={() => props.onSelectWorkItem(job.workItemId)}
-                                >
-                                  {jobLabel}
-                                </button>
+                                <div class="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    class="cursor-pointer rounded border border-accent/40 bg-accent-soft px-2 py-0.5 font-mono text-xs font-medium text-accent transition-colors hover:border-accent forced-colors:border-[Highlight]"
+                                    aria-label={`${jobLabel} — inspect work item`}
+                                    onClick={() => props.onSelectWorkItem(job.workItemId)}
+                                  >
+                                    {jobLabel}
+                                  </button>
+                                  <Show
+                                    when={
+                                      props.canWriteProjects === true && worker.connected === true
+                                    }
+                                  >
+                                    <Button
+                                      size="sm"
+                                      variant="danger"
+                                      class="h-6 px-1.5 text-[11px]"
+                                      data-action="stop-worker-job"
+                                      aria-label={`Stop ${jobLabel} on ${worker.clientName}`}
+                                      onClick={() => props.onRequestStopJob?.(worker, job)}
+                                    >
+                                      Stop
+                                    </Button>
+                                  </Show>
+                                </div>
                               );
                             }}
                           </For>
@@ -434,6 +456,8 @@ function WorkerFilterPanel(props: {
   controlPlaneVersion?: string | null;
   selectedClientId: string | null;
   logsDrawerOpen: boolean;
+  canWriteProjects?: boolean;
+  onRequestStopJob?: (worker: WorkerClientRecord, job: WorkerActiveJob) => void;
   onViewOffline: () => void;
   onInspectLogs: (clientId: string) => void;
   onSelectWorkItem: (workItemId: string) => void;
@@ -469,6 +493,8 @@ function WorkerFilterPanel(props: {
           controlPlaneVersion={props.controlPlaneVersion}
           selectedClientId={props.selectedClientId}
           logsDrawerOpen={props.logsDrawerOpen}
+          canWriteProjects={props.canWriteProjects}
+          onRequestStopJob={props.onRequestStopJob}
           onInspectLogs={props.onInspectLogs}
           onSelectWorkItem={props.onSelectWorkItem}
         />
@@ -490,6 +516,13 @@ export function TelemetryView(props: TelemetryViewProps) {
   const [dispatchBusy, setDispatchBusy] = createSignal(false);
   const [dispatchError, setDispatchError] = createSignal<string | null>(null);
   const [pauseReason, setPauseReason] = createSignal("");
+  const [stopTarget, setStopTarget] = createSignal<{
+    worker: WorkerClientRecord;
+    job: WorkerActiveJob;
+  } | null>(null);
+  const [stopReason, setStopReason] = createSignal("");
+  const [stopBusy, setStopBusy] = createSignal(false);
+  const [stopError, setStopError] = createSignal<string | null>(null);
 
   const canWriteProjects = () => props.canWriteProjects === true;
   const dispatchPaused = () => props.workerClients?.dispatchPaused === true;
@@ -505,6 +538,10 @@ export function TelemetryView(props: TelemetryViewProps) {
       setWorkerStatusFilter("online");
       setDispatchError(null);
       setPauseReason("");
+      setStopTarget(null);
+      setStopReason("");
+      setStopBusy(false);
+      setStopError(null);
     }
   );
 
@@ -545,6 +582,49 @@ export function TelemetryView(props: TelemetryViewProps) {
       );
     } finally {
       setDispatchBusy(false);
+    }
+  };
+
+  const openStopJobDialog = (worker: WorkerClientRecord, job: WorkerActiveJob) => {
+    setStopReason("");
+    setStopError(null);
+    setStopTarget({ worker, job });
+  };
+
+  const closeStopJobDialog = () => {
+    if (stopBusy()) {
+      return;
+    }
+    setStopTarget(null);
+    setStopReason("");
+    setStopError(null);
+  };
+
+  const handleConfirmStopJob = async () => {
+    const projectId = props.projectId;
+    const target = stopTarget();
+    if (!projectId || !target || stopBusy()) {
+      return;
+    }
+    setStopBusy(true);
+    setStopError(null);
+    try {
+      const trimmedReason = stopReason().trim();
+      await stopProjectWorkerJob(projectId, {
+        clientId: target.worker.clientId,
+        runId: target.job.runId,
+        ...(trimmedReason ? { reason: trimmedReason } : {}),
+      });
+      setStopTarget(null);
+      setStopReason("");
+      setStopError(null);
+      props.onMutated?.(
+        `Stop requested for ${target.job.itemKey} on ${target.worker.clientName}.`
+      );
+    } catch (error) {
+      setStopError(error instanceof Error ? error.message : "Failed to force stop worker job.");
+    } finally {
+      setStopBusy(false);
     }
   };
 
@@ -964,6 +1044,8 @@ export function TelemetryView(props: TelemetryViewProps) {
                   controlPlaneVersion={props.controlPlaneVersion}
                   selectedClientId={selectedClientId()}
                   logsDrawerOpen={logsDrawerOpen()}
+                  canWriteProjects={canWriteProjects()}
+                  onRequestStopJob={openStopJobDialog}
                   onViewOffline={() => setWorkerStatusFilter("offline")}
                   onInspectLogs={openWorkerLogs}
                   onSelectWorkItem={props.onSelectWorkItem}
@@ -984,6 +1066,8 @@ export function TelemetryView(props: TelemetryViewProps) {
                   controlPlaneVersion={props.controlPlaneVersion}
                   selectedClientId={selectedClientId()}
                   logsDrawerOpen={logsDrawerOpen()}
+                  canWriteProjects={canWriteProjects()}
+                  onRequestStopJob={openStopJobDialog}
                   onViewOffline={() => setWorkerStatusFilter("offline")}
                   onInspectLogs={openWorkerLogs}
                   onSelectWorkItem={props.onSelectWorkItem}
@@ -1004,6 +1088,8 @@ export function TelemetryView(props: TelemetryViewProps) {
                   controlPlaneVersion={props.controlPlaneVersion}
                   selectedClientId={selectedClientId()}
                   logsDrawerOpen={logsDrawerOpen()}
+                  canWriteProjects={canWriteProjects()}
+                  onRequestStopJob={openStopJobDialog}
                   onViewOffline={() => setWorkerStatusFilter("offline")}
                   onInspectLogs={openWorkerLogs}
                   onSelectWorkItem={props.onSelectWorkItem}
@@ -1012,6 +1098,82 @@ export function TelemetryView(props: TelemetryViewProps) {
             </TabsPanel>
           </Tabs>
         </div>
+
+        <Dialog
+          open={stopTarget() !== null}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen && !stopBusy()) {
+              closeStopJobDialog();
+            }
+          }}
+          title={stopTarget() ? `Force stop ${stopTarget()?.job.itemKey}?` : "Force stop job?"}
+          description={
+            stopTarget() ? (
+              <>
+                Terminates the running process group for{" "}
+                <span class="font-mono font-medium text-text-primary">
+                  {stopTarget()?.job.itemKey}
+                </span>{" "}
+                on{" "}
+                <span class="font-medium text-text-primary">
+                  {stopTarget()?.worker.clientName}
+                </span>{" "}
+                and releases the lease without crashing the worker daemon.
+              </>
+            ) : undefined
+          }
+          footer={
+            <>
+              <Button disabled={stopBusy()} onClick={closeStopJobDialog}>
+                Cancel
+              </Button>
+              <Button
+                variant="danger"
+                data-action="confirm-stop-worker-job"
+                disabled={stopBusy()}
+                onClick={handleConfirmStopJob}
+              >
+                {stopBusy() ? "Stopping…" : "Force Stop"}
+              </Button>
+            </>
+          }
+        >
+          <Show when={stopTarget()}>
+            {(target) => (
+              <div class="flex flex-col gap-3">
+                <p class="m-0 text-xs text-text-secondary">
+                  Active run <span class="font-mono text-text-primary">{target().job.runId}</span>{" "}
+                  for <span class="font-mono text-text-primary">{target().job.itemKey}</span> on{" "}
+                  <span class="font-medium text-text-primary">{target().worker.clientName}</span>{" "}
+                  will be aborted. The worker stays connected for future tasks.
+                </p>
+                <label class="flex flex-col gap-1.5 text-xs font-medium text-text-secondary">
+                  <span>Reason (optional)</span>
+                  <input
+                    type="text"
+                    aria-label="Stop reason (optional)"
+                    placeholder="Reason (optional)"
+                    maxlength={300}
+                    value={stopReason()}
+                    disabled={stopBusy()}
+                    onInput={(e) => setStopReason(e.currentTarget.value)}
+                    class="h-9 w-full rounded-md border border-border-subtle bg-surface px-2.5 text-sm text-text-primary placeholder:text-text-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50"
+                  />
+                </label>
+                <Show when={stopError()}>
+                  {(msg) => (
+                    <div
+                      role="alert"
+                      class="rounded-lg border border-status-quarantine-fg/40 bg-status-quarantine-bg px-3 py-2 text-xs font-medium text-status-quarantine-fg"
+                    >
+                      {msg()}
+                    </div>
+                  )}
+                </Show>
+              </div>
+            )}
+          </Show>
+        </Dialog>
 
         <Show when={props.projectId}>
           {(projectId) => (

@@ -113,6 +113,22 @@ function findButtonByText(root: ParentNode, text: string): HTMLButtonElement | u
   );
 }
 
+function inboxOptions(root: ParentNode): HTMLElement[] {
+  return Array.from(root.querySelectorAll('[data-inbox-pane="list"] [role="option"]'));
+}
+
+function selectInboxOption(root: ParentNode, label: string): HTMLElement {
+  const option = inboxOptions(root).find((element) => (element.textContent ?? "").includes(label));
+  if (!option) {
+    throw new Error(`missing inbox option ${label}`);
+  }
+  option.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  option.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+  option.click();
+  flush();
+  return option;
+}
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -1372,6 +1388,458 @@ describe("TelemetryView", () => {
     expect(resumeCall).toBeDefined();
     expect(String(resumeCall?.[0])).toBe(`/api/v1/projects/${project.id}/workers/resume`);
     expect(resumeCall?.[1]?.method).toBe("POST");
+  });
+
+  it("shows Stop button only for connected workers when canWriteProjects is true", () => {
+    const project = makeProject();
+    const item = makeWorkItem({ id: "wi-10", itemKey: "CORE-10" });
+    const telemetry: ProjectTelemetry = {
+      projectId: project.id,
+      totalWorkItems: 1,
+      countsByStatus: makeCountsByStatus({ in_progress: 1 }),
+      totals: {
+        attemptsUsed: 0,
+        fixRoundsUsed: 0,
+        turnsUsed: 0,
+        costUsdUsed: 0,
+        runCount: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedTokens: 0,
+        unpricedRunCount: 0,
+        costSources: { reported: 0, estimated: 0, unpriced: 0 },
+      },
+      activeLeases: 1,
+      pendingApprovals: 0,
+      openPullRequests: 0,
+      actorRoleBreakdown: [],
+      modelUsageBreakdown: [],
+      modelsByWorkItemId: {},
+      usageByWorkItemId: {},
+      items: [item],
+    };
+    const workers: WorkerClientsResponse = {
+      projectId: project.id,
+      connectedCount: 1,
+      idleCount: 0,
+      busyCount: 1,
+      drainingCount: 0,
+      dispatchPaused: false,
+      dispatchPausedAt: null,
+      dispatchPausedBy: null,
+      dispatchPausedReason: null,
+      workers: [
+        {
+          clientId: "wc-on",
+          projectId: project.id,
+          clientName: "Builder Alpha",
+          actorId: "builder-alpha",
+          actorDisplayName: "Builder Alpha",
+          role: "builder",
+          reviewFocus: null,
+          isAdvisory: false,
+          runtime: "codex",
+          model: null,
+          effort: null,
+          lane: null,
+          status: "busy",
+          connected: true,
+          maxConcurrency: 1,
+          activeJobs: [
+            {
+              runId: "run-10",
+              workItemId: "wi-10",
+              itemKey: "CORE-10",
+              startedAt: "2026-04-01T12:00:00.000Z",
+              fencingToken: 1,
+              pid: 4242,
+              branch: "feat/core-10",
+            },
+          ],
+          completedCount: 1,
+          failedCount: 0,
+          lastHeartbeatAt: "2026-04-01T12:01:00.000Z",
+          connectedAt: "2026-04-01T11:50:00.000Z",
+          disconnectedAt: null,
+          hostname: "alpha.local",
+          version: "2.0.0",
+        },
+        {
+          clientId: "wc-off",
+          projectId: project.id,
+          clientName: "Builder Ghost",
+          actorId: "builder-ghost",
+          actorDisplayName: "Builder Ghost",
+          role: "builder",
+          reviewFocus: null,
+          isAdvisory: false,
+          runtime: "claude",
+          model: null,
+          effort: null,
+          lane: null,
+          status: "disconnected",
+          connected: false,
+          maxConcurrency: 1,
+          activeJobs: [
+            {
+              runId: "run-off",
+              workItemId: "wi-10",
+              itemKey: "CORE-10",
+              startedAt: "2026-04-01T11:00:00.000Z",
+              fencingToken: 1,
+              pid: 9999,
+              branch: "feat/core-10",
+            },
+          ],
+          completedCount: 0,
+          failedCount: 1,
+          lastHeartbeatAt: "2026-04-01T11:01:00.000Z",
+          connectedAt: "2026-04-01T10:50:00.000Z",
+          disconnectedAt: "2026-04-01T11:02:00.000Z",
+          hostname: "ghost.local",
+          version: "2.0.0",
+        },
+      ],
+    };
+
+    const writerHost = mountSolid(() => (
+      <TelemetryView
+        telemetry={telemetry}
+        fallbackItems={[item]}
+        workerClients={workers}
+        projectId={project.id}
+        projectKey={project.key}
+        canWriteProjects={true}
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+    const onlineStopBtns = writerHost.querySelectorAll('button[data-action="stop-worker-job"]');
+    expect(onlineStopBtns.length).toBe(1);
+    expect(onlineStopBtns[0]?.getAttribute("aria-label")).toBe("Stop CORE-10 on Builder Alpha");
+
+    const allTab = Array.from(writerHost.querySelectorAll('button[role="tab"]')).find((tab) =>
+      (tab.textContent ?? "").includes("All")
+    ) as HTMLButtonElement | undefined;
+    expect(allTab).toBeDefined();
+    allTab?.click();
+    flush();
+
+    const allStopBtns = writerHost.querySelectorAll('button[data-action="stop-worker-job"]');
+    expect(allStopBtns.length).toBe(1);
+    expect(allStopBtns[0]?.getAttribute("aria-label")).toBe("Stop CORE-10 on Builder Alpha");
+
+    const viewerHost = mountSolid(() => (
+      <TelemetryView
+        telemetry={telemetry}
+        fallbackItems={[item]}
+        workerClients={workers}
+        projectId={project.id}
+        projectKey={project.key}
+        canWriteProjects={false}
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+    expect(viewerHost.querySelector('button[data-action="stop-worker-job"]')).toBeNull();
+  });
+
+  it("opens force-stop confirmation dialog, cancels without fetching, and confirms with reason and pending state", async () => {
+    const project = makeProject();
+    const item = makeWorkItem({ id: "wi-11", itemKey: "CORE-11" });
+    const telemetry: ProjectTelemetry = {
+      projectId: project.id,
+      totalWorkItems: 1,
+      countsByStatus: makeCountsByStatus({ in_progress: 1 }),
+      totals: {
+        attemptsUsed: 0,
+        fixRoundsUsed: 0,
+        turnsUsed: 0,
+        costUsdUsed: 0,
+        runCount: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedTokens: 0,
+        unpricedRunCount: 0,
+        costSources: { reported: 0, estimated: 0, unpriced: 0 },
+      },
+      activeLeases: 1,
+      pendingApprovals: 0,
+      openPullRequests: 0,
+      actorRoleBreakdown: [],
+      modelUsageBreakdown: [],
+      modelsByWorkItemId: {},
+      usageByWorkItemId: {},
+      items: [item],
+    };
+    const workers: WorkerClientsResponse = {
+      projectId: project.id,
+      connectedCount: 1,
+      idleCount: 0,
+      busyCount: 1,
+      drainingCount: 0,
+      dispatchPaused: false,
+      dispatchPausedAt: null,
+      dispatchPausedBy: null,
+      dispatchPausedReason: null,
+      workers: [
+        {
+          clientId: "wc-stop",
+          projectId: project.id,
+          clientName: "Builder Omega",
+          actorId: "builder-omega",
+          actorDisplayName: "Builder Omega",
+          role: "builder",
+          reviewFocus: null,
+          isAdvisory: false,
+          runtime: "claude",
+          model: null,
+          effort: null,
+          lane: null,
+          status: "busy",
+          connected: true,
+          maxConcurrency: 1,
+          activeJobs: [
+            {
+              runId: "run-11",
+              workItemId: "wi-11",
+              itemKey: "CORE-11",
+              startedAt: "2026-04-01T12:00:00.000Z",
+              fencingToken: 2,
+              pid: 5150,
+              branch: "feat/core-11",
+            },
+          ],
+          completedCount: 0,
+          failedCount: 0,
+          lastHeartbeatAt: "2026-04-01T12:01:00.000Z",
+          connectedAt: "2026-04-01T11:55:00.000Z",
+          disconnectedAt: null,
+          hostname: "omega.local",
+          version: "2.0.0",
+        },
+      ],
+    };
+
+    let resolveStop!: (response: Response) => void;
+    const fetchMock = vi.fn().mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveStop = resolve;
+        })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const onMutated = vi.fn();
+    const host = mountSolid(() => (
+      <TelemetryView
+        telemetry={telemetry}
+        fallbackItems={[item]}
+        workerClients={workers}
+        projectId={project.id}
+        projectKey={project.key}
+        canWriteProjects={true}
+        onMutated={onMutated}
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+
+    const stopBtn = host.querySelector(
+      'button[data-action="stop-worker-job"]'
+    ) as HTMLButtonElement;
+    stopBtn.click();
+    flush();
+
+    const getOpenDialog = () =>
+      Array.from(document.body.querySelectorAll('[role="dialog"]')).find(
+        (el) => !el.hasAttribute("data-closed")
+      ) as HTMLElement | undefined;
+
+    let dialog = getOpenDialog();
+    expect(dialog).toBeDefined();
+    expect(dialog?.textContent).toContain("Force stop CORE-11?");
+    expect(dialog?.textContent).toContain("Builder Omega");
+
+    const cancelBtn = Array.from(dialog?.querySelectorAll("button") ?? []).find(
+      (btn) => (btn.textContent ?? "").trim() === "Cancel"
+    );
+    expect(cancelBtn).toBeDefined();
+    cancelBtn?.click();
+    flush();
+
+    expect(getOpenDialog()).toBeUndefined();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    stopBtn.click();
+    flush();
+    dialog = getOpenDialog();
+    expect(dialog).toBeDefined();
+
+    const reasonInput = dialog?.querySelector(
+      'input[aria-label="Stop reason (optional)"]'
+    ) as HTMLInputElement;
+    reasonInput.value = "  Stuck in loop  ";
+    reasonInput.dispatchEvent(new Event("input", { bubbles: true }));
+    flush();
+
+    const confirmBtn = dialog?.querySelector(
+      'button[data-action="confirm-stop-worker-job"]'
+    ) as HTMLButtonElement;
+    confirmBtn.click();
+    flush();
+
+    expect(confirmBtn.textContent).toContain("Stopping…");
+    expect(confirmBtn.disabled).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+      `/api/v1/projects/${project.id}/worker-jobs/stop`
+    );
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe("POST");
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+      clientId: "wc-stop",
+      runId: "run-11",
+      reason: "Stuck in loop",
+    });
+
+    resolveStop(
+      new Response(
+        JSON.stringify({
+          requested: true,
+          clientId: "wc-stop",
+          runId: "run-11",
+          workItemId: "wi-11",
+          itemKey: "CORE-11",
+          role: "builder",
+          previousStatus: "in_progress",
+          nextStatus: "ready",
+          releasedReviewLeaseId: null,
+          reason: "Stuck in loop",
+          requestedBy: "human-ops",
+          timestamp: "2026-04-01T12:02:00.000Z",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+
+    await vi.waitFor(() => {
+      expect(onMutated).toHaveBeenCalledWith("Stop requested for CORE-11 on Builder Omega.");
+    });
+    flush();
+    expect(getOpenDialog()).toBeUndefined();
+  });
+
+  it("displays an error alert inside the force-stop dialog when the request rejects", async () => {
+    const project = makeProject();
+    const item = makeWorkItem({ id: "wi-12", itemKey: "CORE-12" });
+    const telemetry: ProjectTelemetry = {
+      projectId: project.id,
+      totalWorkItems: 1,
+      countsByStatus: makeCountsByStatus({ in_progress: 1 }),
+      totals: {
+        attemptsUsed: 0,
+        fixRoundsUsed: 0,
+        turnsUsed: 0,
+        costUsdUsed: 0,
+        runCount: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedTokens: 0,
+        unpricedRunCount: 0,
+        costSources: { reported: 0, estimated: 0, unpriced: 0 },
+      },
+      activeLeases: 1,
+      pendingApprovals: 0,
+      openPullRequests: 0,
+      actorRoleBreakdown: [],
+      modelUsageBreakdown: [],
+      modelsByWorkItemId: {},
+      usageByWorkItemId: {},
+      items: [item],
+    };
+    const workers: WorkerClientsResponse = {
+      projectId: project.id,
+      connectedCount: 1,
+      idleCount: 0,
+      busyCount: 1,
+      drainingCount: 0,
+      dispatchPaused: false,
+      dispatchPausedAt: null,
+      dispatchPausedBy: null,
+      dispatchPausedReason: null,
+      workers: [
+        {
+          clientId: "wc-err",
+          projectId: project.id,
+          clientName: "Builder Delta",
+          actorId: "builder-delta",
+          actorDisplayName: "Builder Delta",
+          role: "builder",
+          reviewFocus: null,
+          isAdvisory: false,
+          runtime: "codex",
+          model: null,
+          effort: null,
+          lane: null,
+          status: "busy",
+          connected: true,
+          maxConcurrency: 1,
+          activeJobs: [
+            {
+              runId: "run-12",
+              workItemId: "wi-12",
+              itemKey: "CORE-12",
+              startedAt: "2026-04-01T12:00:00.000Z",
+              fencingToken: 3,
+              pid: 6161,
+              branch: "feat/core-12",
+            },
+          ],
+          completedCount: 0,
+          failedCount: 0,
+          lastHeartbeatAt: "2026-04-01T12:01:00.000Z",
+          connectedAt: "2026-04-01T11:55:00.000Z",
+          disconnectedAt: null,
+          hostname: "delta.local",
+          version: "2.0.0",
+        },
+      ],
+    };
+
+    const fetchMock = vi.fn().mockRejectedValue(new Error("Worker disconnected before stop"));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const onMutated = vi.fn();
+    const host = mountSolid(() => (
+      <TelemetryView
+        telemetry={telemetry}
+        fallbackItems={[item]}
+        workerClients={workers}
+        projectId={project.id}
+        projectKey={project.key}
+        canWriteProjects={true}
+        onMutated={onMutated}
+        onSelectWorkItem={vi.fn()}
+      />
+    ));
+
+    (host.querySelector('button[data-action="stop-worker-job"]') as HTMLButtonElement).click();
+    flush();
+
+    const getOpenDialog = () =>
+      Array.from(document.body.querySelectorAll('[role="dialog"]')).find(
+        (el) => !el.hasAttribute("data-closed")
+      ) as HTMLElement | undefined;
+
+    const confirmBtn = getOpenDialog()?.querySelector(
+      'button[data-action="confirm-stop-worker-job"]'
+    ) as HTMLButtonElement;
+    confirmBtn.click();
+
+    await vi.waitFor(() => {
+      const alert = getOpenDialog()?.querySelector('[role="alert"]');
+      expect(alert?.textContent).toContain("Worker disconnected before stop");
+    });
+
+    expect(getOpenDialog()).toBeDefined();
+    expect(onMutated).not.toHaveBeenCalled();
   });
 
   it("filters online and offline empty states and resets the online tab when the project changes", () => {
@@ -3017,6 +3485,166 @@ describe("BoardView", () => {
     expect(findButtonByText(readonlyHost, "New Work Item")).toBeUndefined();
   });
 
+  it("asks for an optional reason before a board status drop and PATCHes only after confirm", async () => {
+    const project = makeProject();
+    const item = makeWorkItem({ id: "wi-board", itemKey: "CORE-9", title: "Board move", status: "ready" });
+    const board: ProjectBoard = {
+      project,
+      countsByStatus: makeCountsByStatus({ ready: 1 }),
+      items: [item],
+      verdictsByWorkItemId: {},
+      usageByWorkItemId: {},
+    };
+    const patches: Array<Record<string, unknown>> = [];
+    let failNext = false;
+    const fetchMock = vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (String(input).endsWith("/api/v1/work-items/wi-board") && method === "PATCH") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        patches.push(body);
+        if (failNext) {
+          failNext = false;
+          return Promise.resolve(
+            jsonResponse({ error: { message: "conflict" } }, 409)
+          );
+        }
+        return Promise.resolve(
+          jsonResponse({
+            workItem: { ...item, status: body.status },
+            permalink: "http://localhost/tickets/CORE-9",
+          })
+        );
+      }
+      return Promise.resolve(jsonResponse({}));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const onMutated = vi.fn();
+    const host = mountSolid(() => (
+      <BoardView
+        board={board}
+        viewMode="board"
+        onViewModeChange={vi.fn()}
+        canWriteTasks={true}
+        onSelectWorkItem={vi.fn()}
+        onOpenNewItem={vi.fn()}
+        onMutated={onMutated}
+      />
+    ));
+
+    const originalElementFromPoint = document.elementFromPoint?.bind(document);
+    const dropOn = (status: string) => {
+      document.elementFromPoint = () =>
+        document.querySelector(`[data-drop-target-status="${status}"]`);
+      const card = host.querySelector('[data-item-key="CORE-9"]') as HTMLElement;
+      card.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          cancelable: true,
+          clientX: 0,
+          clientY: 0,
+          pointerId: 1,
+          button: 0,
+          pointerType: "mouse",
+        })
+      );
+      window.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          clientX: 40,
+          clientY: 24,
+          pointerId: 1,
+          pointerType: "mouse",
+        })
+      );
+      flush();
+      window.dispatchEvent(
+        new PointerEvent("pointerup", {
+          bubbles: true,
+          clientX: 40,
+          clientY: 24,
+          pointerId: 1,
+          pointerType: "mouse",
+        })
+      );
+      flush();
+    };
+
+    try {
+      dropOn("blocked");
+      expect(document.body.textContent).toContain("Move CORE-9 to Blocked?");
+      expect(patches).toHaveLength(0);
+      expect(host.querySelector('[data-item-key="CORE-9"]')?.getAttribute("data-status")).toBe(
+        "ready"
+      );
+
+      findButtonByText(document.body, "Cancel")?.click();
+      flush();
+      expect(document.body.textContent).not.toContain("Move CORE-9 to Blocked?");
+      expect(patches).toHaveLength(0);
+      expect(host.querySelector('[data-item-key="CORE-9"]')?.getAttribute("data-status")).toBe(
+        "ready"
+      );
+
+      dropOn("blocked");
+      const blankReason = document.body.querySelector(
+        'textarea[aria-label="Reason (optional)"]'
+      ) as HTMLTextAreaElement;
+      setInputValue(blankReason, "   ");
+      flush();
+      findButtonByText(document.body, "Move to Blocked")?.click();
+      await vi.waitFor(() => {
+        expect(patches).toHaveLength(1);
+        expect(onMutated).toHaveBeenCalledWith("Moved CORE-9 to Blocked");
+      });
+      expect(patches[0]).toEqual({ status: "blocked", expectedStatus: "ready" });
+
+      dropOn("backlog");
+      const typedReason = document.body.querySelector(
+        'textarea[aria-label="Reason (optional)"]'
+      ) as HTMLTextAreaElement;
+      setInputValue(typedReason, "  lane handoff  ");
+      flush();
+      findButtonByText(document.body, "Move to Backlog")?.click();
+      await vi.waitFor(() => {
+        expect(patches).toHaveLength(2);
+        expect(onMutated).toHaveBeenCalledWith("Moved CORE-9 to Backlog");
+      });
+      expect(patches[1]).toEqual({
+        status: "backlog",
+        expectedStatus: "ready",
+        reason: "lane handoff",
+      });
+
+      failNext = true;
+      dropOn("canceled");
+      const failedReason = document.body.querySelector(
+        'textarea[aria-label="Reason (optional)"]'
+      ) as HTMLTextAreaElement;
+      setInputValue(failedReason, "keep me");
+      flush();
+      findButtonByText(document.body, "Cancel Work Item")?.click();
+      await vi.waitFor(() => {
+        expect(patches).toHaveLength(3);
+        expect(findButtonByText(document.body, "Cancel Work Item")?.disabled).toBe(false);
+      });
+      expect(document.body.textContent).toContain("Move CORE-9 to Canceled?");
+      expect(
+        (
+          document.body.querySelector(
+            'textarea[aria-label="Reason (optional)"]'
+          ) as HTMLTextAreaElement
+        ).value
+      ).toBe("keep me");
+      expect(host.querySelector('[data-item-key="CORE-9"]')?.getAttribute("data-status")).toBe(
+        "ready"
+      );
+    } finally {
+      if (originalElementFromPoint) {
+        document.elementFromPoint = originalElementFromPoint;
+      }
+    }
+  });
+
   it("renders mobile column jump strip for all columns, ignores touch pointer drags, and renders responsive list table markers", () => {
     const project = makeProject();
     const items: WorkItemRecord[] = [
@@ -3103,6 +3731,49 @@ describe("BoardView", () => {
     for (const cell of bodyCells) {
       expect(cell.getAttribute("data-label")).toBeTruthy();
     }
+  });
+
+  it("orders Awaiting Approval immediately after Backlog / Blocked in desktop columns and mobile strip", () => {
+    const project = makeProject();
+    const board: ProjectBoard = {
+      project,
+      countsByStatus: makeCountsByStatus(),
+      items: [],
+      verdictsByWorkItemId: {},
+      usageByWorkItemId: {},
+    };
+    const host = mountSolid(() => (
+      <BoardView
+        board={board}
+        viewMode="board"
+        onViewModeChange={vi.fn()}
+        canWriteTasks={true}
+        onSelectWorkItem={vi.fn()}
+        onOpenNewItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    const expectedTitles = [
+      "Backlog / Blocked",
+      "Awaiting Approval",
+      "Specifying",
+      "Ready",
+      "Active / Waiting",
+      "In Review",
+      "Quarantined / Done",
+    ];
+    const desktopTitles = Array.from(host.querySelectorAll("[data-column-id] h2")).map((el) =>
+      (el.textContent ?? "").trim()
+    );
+    expect(desktopTitles).toEqual(expectedTitles);
+
+    const strip = host.querySelector('nav[data-mobile-column-strip="true"]');
+    expect(strip).not.toBeNull();
+    const mobileTitles = Array.from(strip?.querySelectorAll("button") ?? []).map((button) =>
+      (button.querySelector("span")?.textContent ?? "").trim()
+    );
+    expect(mobileTitles).toEqual(expectedTitles);
   });
 
   it("renders compact mobile Kanban cards with single badges, hidden secondary fields, and full-card tap target", () => {
@@ -3345,6 +4016,206 @@ describe("BoardView", () => {
     const dagTable = dagHost.querySelector('table[data-responsive-table="true"]');
     expect(dagTable).not.toBeNull();
     expect(dagTable?.getAttribute("data-mobile-compact-list")).toBeNull();
+  });
+
+  describe("suppressClick timer cleanup", () => {
+    function mountSuppressBoard(onSelectWorkItem: (id: string) => void) {
+      const project = makeProject();
+      const item = makeWorkItem({
+        id: "wi-suppress",
+        itemKey: "CORE-110",
+        title: "Suppress click",
+        status: "ready",
+      });
+      const board: ProjectBoard = {
+        project,
+        countsByStatus: makeCountsByStatus({ ready: 1 }),
+        items: [item],
+        verdictsByWorkItemId: {},
+        usageByWorkItemId: {},
+      };
+      const host = document.createElement("div");
+      document.body.appendChild(host);
+      const dispose = render(
+        () => (
+          <BoardView
+            board={board}
+            viewMode="board"
+            onViewModeChange={vi.fn()}
+            canWriteTasks={true}
+            onSelectWorkItem={onSelectWorkItem}
+            onOpenNewItem={vi.fn()}
+            onMutated={vi.fn()}
+          />
+        ),
+        host
+      );
+      let disposed = false;
+      return {
+        host,
+        dispose: () => {
+          if (disposed) {
+            return;
+          }
+          disposed = true;
+          dispose();
+          host.remove();
+        },
+      };
+    }
+
+    function pointer(type: string, x: number, y: number): PointerEvent {
+      return new PointerEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: x,
+        clientY: y,
+        pointerId: 1,
+        button: 0,
+        pointerType: "mouse",
+      });
+    }
+
+    function card(host: ParentNode): HTMLElement {
+      const el = host.querySelector('[data-item-key="CORE-110"]');
+      if (!(el instanceof HTMLElement)) {
+        throw new Error("missing draggable card");
+      }
+      return el;
+    }
+
+    function titleButton(host: ParentNode): HTMLButtonElement {
+      const button = card(host).querySelector("button");
+      if (!(button instanceof HTMLButtonElement)) {
+        throw new Error("missing title button");
+      }
+      return button;
+    }
+
+    function activateDrag(host: ParentNode): void {
+      card(host).dispatchEvent(pointer("pointerdown", 0, 0));
+      window.dispatchEvent(pointer("pointermove", 40, 0));
+      flush();
+    }
+
+    function stubElementFromPoint(): () => void {
+      const original = document.elementFromPoint?.bind(document);
+      document.elementFromPoint = () => null;
+      return () => {
+        if (original) {
+          document.elementFromPoint = original;
+        }
+      };
+    }
+
+    function zeroDelayTimerId(setSpy: ReturnType<typeof vi.spyOn>): unknown {
+      for (let index = setSpy.mock.calls.length - 1; index >= 0; index -= 1) {
+        const delay = setSpy.mock.calls[index]?.[1];
+        const result = setSpy.mock.results[index];
+        if (delay === 0 && result?.type === "return") {
+          return result.value;
+        }
+      }
+      throw new Error("missing zero-delay suppressClick timer");
+    }
+
+    it("clears the cancelDrag timeout when BoardView unmounts before it fires", () => {
+      vi.useFakeTimers();
+      const restoreHitTest = stubElementFromPoint();
+      const clearSpy = vi.spyOn(window, "clearTimeout");
+      const setSpy = vi.spyOn(window, "setTimeout");
+      const mounted = mountSuppressBoard(vi.fn());
+      try {
+        activateDrag(mounted.host);
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        flush();
+        const timerId = zeroDelayTimerId(setSpy);
+        mounted.dispose();
+        expect(clearSpy).toHaveBeenCalledWith(timerId);
+        vi.advanceTimersByTime(0);
+      } finally {
+        mounted.dispose();
+        clearSpy.mockRestore();
+        setSpy.mockRestore();
+        restoreHitTest();
+        vi.useRealTimers();
+      }
+    });
+
+    it("clears the pointerup timeout when BoardView unmounts before it fires", () => {
+      vi.useFakeTimers();
+      const restoreHitTest = stubElementFromPoint();
+      const clearSpy = vi.spyOn(window, "clearTimeout");
+      const setSpy = vi.spyOn(window, "setTimeout");
+      const mounted = mountSuppressBoard(vi.fn());
+      try {
+        activateDrag(mounted.host);
+        window.dispatchEvent(pointer("pointerup", 40, 0));
+        flush();
+        const timerId = zeroDelayTimerId(setSpy);
+        mounted.dispose();
+        expect(clearSpy).toHaveBeenCalledWith(timerId);
+        vi.advanceTimersByTime(0);
+      } finally {
+        mounted.dispose();
+        clearSpy.mockRestore();
+        setSpy.mockRestore();
+        restoreHitTest();
+        vi.useRealTimers();
+      }
+    });
+
+    it("replaces a pending reset and clears it on click or a new drag", () => {
+      vi.useFakeTimers();
+      const restoreHitTest = stubElementFromPoint();
+      const clearSpy = vi.spyOn(window, "clearTimeout");
+      const setSpy = vi.spyOn(window, "setTimeout");
+      const onSelectWorkItem = vi.fn();
+      const mounted = mountSuppressBoard(onSelectWorkItem);
+      try {
+        activateDrag(mounted.host);
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        flush();
+        const firstId = zeroDelayTimerId(setSpy);
+
+        activateDrag(mounted.host);
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        flush();
+        expect(clearSpy).toHaveBeenCalledWith(firstId);
+        const secondId = zeroDelayTimerId(setSpy);
+        expect(secondId).not.toBe(firstId);
+
+        titleButton(mounted.host).click();
+        flush();
+        expect(onSelectWorkItem).not.toHaveBeenCalled();
+        expect(clearSpy).toHaveBeenCalledWith(secondId);
+        vi.advanceTimersByTime(0);
+        expect(onSelectWorkItem).not.toHaveBeenCalled();
+
+        activateDrag(mounted.host);
+        window.dispatchEvent(pointer("pointerup", 40, 0));
+        flush();
+        const thirdId = zeroDelayTimerId(setSpy);
+        activateDrag(mounted.host);
+        expect(clearSpy).toHaveBeenCalledWith(thirdId);
+        vi.advanceTimersByTime(0);
+        titleButton(mounted.host).click();
+        expect(onSelectWorkItem).not.toHaveBeenCalled();
+
+        window.dispatchEvent(pointer("pointerup", 80, 0));
+        flush();
+        vi.advanceTimersByTime(0);
+        titleButton(mounted.host).click();
+        expect(onSelectWorkItem).toHaveBeenCalledTimes(1);
+        expect(onSelectWorkItem).toHaveBeenCalledWith("wi-suppress");
+      } finally {
+        mounted.dispose();
+        clearSpy.mockRestore();
+        setSpy.mockRestore();
+        restoreHitTest();
+        vi.useRealTimers();
+      }
+    });
   });
 });
 
@@ -3612,10 +4483,17 @@ describe("Dialog state management", () => {
     ];
     const createdItem = makeWorkItem({ id: "wi-11", itemKey: "CORE-11", title: "New task" });
     const fetchMock = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ workItem: createdItem }), {
-        status: 201,
-        headers: { "Content-Type": "application/json" },
-      })
+      new Response(
+        JSON.stringify({
+          command: "create_work_item",
+          workItem: createdItem,
+          permalink: "http://localhost/tickets/CORE-11",
+        }),
+        {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        }
+      )
     );
     vi.stubGlobal("fetch", fetchMock);
 
@@ -3653,16 +4531,120 @@ describe("Dialog state management", () => {
     });
     expect(onClose).toHaveBeenCalled();
 
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/projects/proj-1/commands",
+      expect.objectContaining({ method: "POST" })
+    );
     const reqInit = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
     expect(reqInit).toBeDefined();
     const bodyJson = JSON.parse(String(reqInit?.body ?? "{}")) as {
+      type: string;
+      itemType: string;
       title: string;
       blockerIds: string[];
     };
+    expect(bodyJson.type).toBe("create_work_item");
+    expect(bodyJson.itemType).toBe("feature");
     expect(bodyJson.title).toBe("Implement new dashboard");
     expect(bodyJson.blockerIds).toEqual(["wi-10"]);
     expect(titleInput.value).toBe("");
     expect(specTextarea.value).toBe("");
+  });
+
+  it("NewWorkItemDialog offers direct awaiting_spec_approval creation and validates missing acceptance criteria", async () => {
+    const createdItem = makeWorkItem({
+      id: "wi-12",
+      itemKey: "CORE-12",
+      title: "Direct spec approval task",
+      status: "awaiting_spec_approval",
+    });
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          command: "create_work_item",
+          workItem: createdItem,
+          permalink: "http://localhost/tickets/CORE-12",
+        }),
+        {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        }
+      )
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const onCreated = vi.fn();
+    const onClose = vi.fn();
+    mountSolid(() => (
+      <NewWorkItemDialog
+        open={true}
+        projectId="proj-1"
+        repositories={[]}
+        existingItems={[]}
+        onClose={onClose}
+        onCreated={onCreated}
+      />
+    ));
+
+    const titleInput = document.body.querySelector(
+      'textarea[name="title"], input[name="title"]'
+    ) as HTMLInputElement;
+    const specTextarea = document.body.querySelector(
+      'textarea[name="specMarkdown"]'
+    ) as HTMLTextAreaElement;
+    const criteriaTextarea = document.body.querySelector(
+      'textarea[name="acceptanceCriteria"]'
+    ) as HTMLTextAreaElement;
+    setInputValue(titleInput, "Direct spec approval task");
+    setInputValue(specTextarea, "Complete spec ready for human review");
+    flush();
+
+    const statusLabel = Array.from(document.body.querySelectorAll("label")).find(
+      (el) => (el.textContent ?? "").trim() === "Initial Status"
+    );
+    const triggerId = statusLabel?.getAttribute("for");
+    const trigger = triggerId ? document.getElementById(triggerId) : null;
+    expect(trigger).not.toBeNull();
+    (trigger as HTMLElement).click();
+    flush();
+    const option = await vi.waitFor(() => {
+      const found = Array.from(document.body.querySelectorAll('[role="option"]')).find((el) =>
+        (el.textContent ?? "").includes("Awaiting Spec Approval")
+      );
+      expect(found).toBeDefined();
+      return found as HTMLElement;
+    });
+    option.click();
+    flush();
+
+    const form = document.body.querySelector("form") as HTMLFormElement;
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    flush();
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
+      "Awaiting Spec Approval requires at least one acceptance criterion."
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    setInputValue(criteriaTextarea, "Human reviews the spec");
+    flush();
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => {
+      expect(onCreated).toHaveBeenCalledWith(createdItem);
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/projects/proj-1/commands",
+      expect.objectContaining({ method: "POST" })
+    );
+    const reqInit = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
+    const bodyJson = JSON.parse(String(reqInit?.body ?? "{}")) as {
+      type?: string;
+      status?: string;
+      acceptanceCriteria?: string[];
+    };
+    expect(bodyJson.type).toBe("create_work_item");
+    expect(bodyJson.status).toBe("awaiting_spec_approval");
+    expect(bodyJson.acceptanceCriteria).toEqual(["Human reviews the spec"]);
   });
 
   it("ActorTokenDialog populates from props and resets when switching edited actor", () => {
@@ -4218,6 +5200,314 @@ describe("View state management", () => {
     expect(onSelectWorkItem).toHaveBeenLastCalledWith("wi-1");
   });
 
+  it("InboxView uses an email-style list on the left and mounts only the selected item", () => {
+    const specItem = makeWorkItem({
+      id: "wi-spec",
+      itemKey: "CORE-S",
+      title: "Spec waiting",
+      status: "awaiting_spec_approval",
+      specMarkdown: "Ship the inbox split.\nSecond line stays out of the snippet.",
+      acceptanceCriteria: ["List is on the left"],
+    });
+    const inbox: ProjectInbox = {
+      projectId: "proj-1",
+      trustBoundaryGlobs: [],
+      pendingGates: [
+        {
+          id: "gate-1",
+          workItemId: "wi-1",
+          itemKey: "CORE-1",
+          workItemTitle: "First gated item",
+          gateType: "trust_boundary",
+          status: "pending",
+          reason: "Touched auth",
+          requestedBy: "builder-1",
+          decidedBy: null,
+          decisionNote: null,
+          decidedAt: null,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        },
+        {
+          id: "gate-1b",
+          workItemId: "wi-1",
+          itemKey: "CORE-1",
+          workItemTitle: "First gated item",
+          gateType: "budget_override",
+          status: "pending",
+          reason: "Second gate reason stays off the row",
+          requestedBy: "builder-1",
+          decidedBy: null,
+          decisionNote: null,
+          decidedAt: null,
+          createdAt: "2026-01-01T00:00:01.000Z",
+        },
+        {
+          id: "gate-2",
+          workItemId: "wi-2",
+          itemKey: "CORE-2",
+          workItemTitle: "Second gated item",
+          gateType: "trust_boundary",
+          status: "pending",
+          reason: "Touched migrations",
+          requestedBy: "builder-2",
+          decidedBy: null,
+          decisionNote: null,
+          decidedAt: null,
+          createdAt: "2026-01-01T00:00:02.000Z",
+        },
+      ],
+      awaitingSpecApprovalItems: [specItem],
+      quarantinedItems: [
+        makeWorkItem({
+          id: "wi-3",
+          itemKey: "CORE-3",
+          title: "Quarantined item",
+          status: "quarantined",
+        }),
+      ],
+      verdictsByWorkItemId: {},
+    };
+
+    const onSelectWorkItem = vi.fn();
+    const host = mountSolid(() => (
+      <InboxView
+        inbox={inbox}
+        refreshNonce={-1}
+        onSelectWorkItem={onSelectWorkItem}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    const panes = host.querySelectorAll("[data-inbox-pane]");
+    expect(Array.from(panes).map((pane) => pane.getAttribute("data-inbox-pane"))).toEqual([
+      "list",
+      "reading",
+    ]);
+    expect(panes[0]?.parentElement?.className).toContain(
+      "lg:grid-cols-[minmax(16rem,22rem)_minmax(0,1fr)]"
+    );
+    expect(panes[0]?.className).toContain("lg:max-h-[calc(100dvh-8rem)]");
+    expect(panes[1]?.className).toContain("max-lg:hidden");
+    expect(host.querySelector('[role="listbox"]')?.getAttribute("aria-label")).toBe(
+      "Approval inbox"
+    );
+
+    const options = () => inboxOptions(host);
+    expect(options().map((option) => option.textContent)).toEqual([
+      expect.stringContaining("CORE-1"),
+      expect.stringContaining("CORE-2"),
+      expect.stringContaining("CORE-S"),
+      expect.stringContaining("CORE-3"),
+    ]);
+    expect(options()[0]?.textContent).toContain("trust_boundary");
+    expect(options()[0]?.textContent).toContain("budget_override");
+    expect(options()[0]?.textContent).toContain("Touched auth");
+    expect(options()[0]?.textContent).not.toContain("Second gate reason");
+    expect(options()[2]?.textContent).toContain("Spec");
+    expect(options()[2]?.textContent).toContain("Ship the inbox split.");
+    expect(options()[3]?.textContent).toContain("Quarantine");
+    expect(options()[3]?.textContent).toContain("Quarantined");
+
+    expect(options()[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(options()[0]?.tabIndex).toBe(0);
+    expect(
+      options()
+        .slice(1)
+        .every((option) => option.getAttribute("aria-selected") === "false")
+    ).toBe(true);
+    expect(
+      options()
+        .slice(1)
+        .every((option) => option.tabIndex === -1)
+    ).toBe(true);
+    expect(host.querySelectorAll('article[data-kind="approval"]')).toHaveLength(2);
+    expect(host.querySelector('[data-kind="spec-approval"]')).toBeNull();
+    expect(findButtonByText(host, "Open ticket")).toBeDefined();
+    expect(
+      Array.from(host.querySelectorAll("button")).filter((button) =>
+        (button.textContent ?? "").includes("Open ticket")
+      )
+    ).toHaveLength(1);
+
+    const pressArrow = (key: "ArrowDown" | "ArrowUp") => {
+      const selected = options().find((option) => option.getAttribute("aria-selected") === "true");
+      selected?.focus();
+      selected?.dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })
+      );
+      flush();
+    };
+
+    pressArrow("ArrowDown");
+    expect(options()[1]?.getAttribute("aria-selected")).toBe("true");
+    expect(options()[0]?.getAttribute("aria-selected")).toBe("false");
+    expect(options()[1]?.tabIndex).toBe(0);
+    expect(host.querySelectorAll('article[data-kind="approval"]')).toHaveLength(1);
+    expect(host.textContent).toContain("Touched migrations");
+
+    pressArrow("ArrowDown");
+    pressArrow("ArrowDown");
+    expect(options()[3]?.getAttribute("aria-selected")).toBe("true");
+    pressArrow("ArrowDown");
+    expect(options()[3]?.getAttribute("aria-selected")).toBe("true");
+    pressArrow("ArrowUp");
+    expect(options()[2]?.getAttribute("aria-selected")).toBe("true");
+
+    selectInboxOption(host, "CORE-S");
+    expect(host.querySelector('[data-kind="spec-approval"]')).not.toBeNull();
+    expect(host.querySelector('[data-action="inbox-back"]')).not.toBeNull();
+    expect(panes[0]?.className).toContain("max-lg:hidden");
+
+    findButtonByText(host, "Back to inbox")?.click();
+    flush();
+    expect(panes[0]?.className).not.toContain("max-lg:hidden");
+    expect(document.activeElement).toBe(options()[2]);
+    expect(options()[2]?.getAttribute("aria-selected")).toBe("true");
+
+    findButtonByText(host, "Open ticket")?.click();
+    expect(onSelectWorkItem).toHaveBeenCalledWith("wi-spec");
+
+    const emptyHost = mountSolid(() => (
+      <InboxView
+        inbox={{
+          projectId: "proj-1",
+          trustBoundaryGlobs: [],
+          pendingGates: [],
+          quarantinedItems: [],
+          awaitingSpecApprovalItems: [],
+          verdictsByWorkItemId: {},
+        }}
+        refreshNonce={-1}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+    expect(emptyHost.textContent).toContain("Inbox Clear");
+    expect(emptyHost.querySelector("[data-inbox-pane]")).toBeNull();
+  });
+
+  it("InboxView renders spec markdown and acceptance criteria markdown in detail panes", async () => {
+    const gateItem = makeWorkItem({
+      id: "wi-gate-md",
+      itemKey: "CORE-10",
+      status: "awaiting_human_approval",
+      title: "Gate item with markdown criteria",
+      acceptanceCriteria: [
+        "Verify `npm run check` passes and **all** [docs](https://example.com) match",
+      ],
+    });
+    const specItem = makeWorkItem({
+      id: "wi-spec-md",
+      itemKey: "CORE-11",
+      status: "awaiting_spec_approval",
+      title: "Spec item with markdown",
+      specMarkdown: [
+        "# Overview",
+        "",
+        "Implement **markdown** rendering with `MarkdownView`.",
+        "",
+        "- First bullet",
+      ].join("\n"),
+      acceptanceCriteria: [
+        "Render `specMarkdown` as **formatted** HTML",
+        "Render [links](https://example.com/spec) safely",
+      ],
+    });
+
+    const project = makeProject();
+    const gateDetail = makeWorkItemDetail(gateItem, project);
+    const specDetail = makeWorkItemDetail(specItem, project);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((input: string | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/work-items/wi-gate-md")) {
+          return Promise.resolve(
+            new Response(JSON.stringify(gateDetail), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            })
+          );
+        }
+        if (url.endsWith("/api/v1/work-items/wi-spec-md")) {
+          return Promise.resolve(
+            new Response(JSON.stringify(specDetail), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            })
+          );
+        }
+        return Promise.reject(new Error(`Unexpected fetch URL: ${url}`));
+      })
+    );
+
+    const inbox: ProjectInbox = {
+      projectId: "proj-1",
+      trustBoundaryGlobs: [],
+      pendingGates: [
+        {
+          id: "gate-md",
+          workItemId: "wi-gate-md",
+          itemKey: "CORE-10",
+          workItemTitle: "Gate item with markdown criteria",
+          gateType: "trust_boundary",
+          status: "pending",
+          reason: "Touched auth",
+          requestedBy: "builder-1",
+          createdAt: "2026-04-01T00:00:00.000Z",
+          decidedAt: null,
+          decidedBy: null,
+          decisionNote: null,
+        },
+      ],
+      quarantinedItems: [],
+      awaitingSpecApprovalItems: [specItem],
+      verdictsByWorkItemId: {},
+    };
+
+    const host = mountSolid(() => (
+      <InboxView inbox={inbox} refreshNonce={0} onSelectWorkItem={vi.fn()} onMutated={vi.fn()} />
+    ));
+
+    await vi.waitFor(() => {
+      expect(
+        host.querySelector('article[data-kind="approval"] tbody th[scope="row"]')
+      ).not.toBeNull();
+    });
+
+    const gateCriterionCell = host.querySelector(
+      'article[data-kind="approval"] tbody th[scope="row"]'
+    );
+    expect(gateCriterionCell?.querySelector("code")?.textContent).toBe("npm run check");
+    expect(gateCriterionCell?.querySelector("strong")?.textContent).toBe("all");
+    expect(gateCriterionCell?.querySelector('a[href="https://example.com"]')?.textContent).toBe(
+      "docs"
+    );
+
+    selectInboxOption(host, "CORE-11");
+    await vi.waitFor(() => {
+      expect(host.querySelector('article[data-kind="spec-approval"]')).not.toBeNull();
+    });
+
+    const specArticle = host.querySelector('article[data-kind="spec-approval"]');
+    expect(specArticle).not.toBeNull();
+    expect(
+      Array.from(specArticle?.querySelectorAll("h2") ?? []).map((el) => el.textContent)
+    ).toContain("Overview");
+    expect(specArticle?.innerHTML).toContain("<strong>markdown</strong>");
+    expect(specArticle?.innerHTML).toContain("<code>MarkdownView</code>");
+    expect(specArticle?.innerHTML).not.toContain("# Overview");
+
+    const criteriaItems = specArticle?.querySelectorAll("ul > li") ?? [];
+    const criteriaHtml = Array.from(criteriaItems)
+      .map((el) => el.innerHTML)
+      .join("\n");
+    expect(criteriaHtml).toContain("<code>specMarkdown</code>");
+    expect(criteriaHtml).toContain("<strong>formatted</strong>");
+    expect(criteriaHtml).toContain('href="https://example.com/spec"');
+  });
+
   it("InboxView maintains independent per-gate notes and per-item quarantine budget drafts", () => {
     const inbox: ProjectInbox = {
       projectId: "proj-1",
@@ -4270,16 +5560,25 @@ describe("View state management", () => {
       <InboxView inbox={inbox} refreshNonce={-1} onSelectWorkItem={vi.fn()} onMutated={vi.fn()} />
     ));
 
-    const noteInputs = host.querySelectorAll(
-      'input[placeholder="Optional approval or change-request rationale"]'
-    );
-    expect(noteInputs.length).toBe(2);
-    setInputValue(noteInputs[0] as HTMLInputElement, "Note for gate 1");
-    setInputValue(noteInputs[1] as HTMLInputElement, "Note for gate 2");
+    const noteInput = () =>
+      host.querySelector(
+        'input[placeholder="Optional approval or change-request rationale"]'
+      ) as HTMLInputElement;
+    expect(noteInput()).toBeTruthy();
+    setInputValue(noteInput(), "Note for gate 1");
     flush();
-    expect((noteInputs[0] as HTMLInputElement).value).toBe("Note for gate 1");
-    expect((noteInputs[1] as HTMLInputElement).value).toBe("Note for gate 2");
+    expect(noteInput().value).toBe("Note for gate 1");
 
+    selectInboxOption(host, "CORE-2");
+    expect(noteInput()).toBeTruthy();
+    setInputValue(noteInput(), "Note for gate 2");
+    flush();
+    expect(noteInput().value).toBe("Note for gate 2");
+
+    selectInboxOption(host, "CORE-1");
+    expect(noteInput().value).toBe("Note for gate 1");
+
+    selectInboxOption(host, "CORE-3");
     const numberInputs = host.querySelectorAll('input[type="number"]');
     expect(numberInputs.length).toBe(4);
     setInputValue(numberInputs[0] as HTMLInputElement, "6");
@@ -4403,43 +5702,171 @@ describe("View state management", () => {
       <InboxView inbox={inbox} refreshNonce={0} onSelectWorkItem={vi.fn()} onMutated={vi.fn()} />
     ));
 
+    const readingPane = () => host.querySelector('[data-inbox-pane="reading"]') as HTMLElement;
+
     await vi.waitFor(() => {
-      expect(host.textContent).toContain("feat/healthy-pr");
-      expect(host.textContent).toContain("Upstream DB timeout");
-      expect(host.textContent).toContain("Quarantine detail unavailable");
+      expect(readingPane().textContent).toContain("Upstream DB timeout");
     });
 
     const failingGateCard = host.querySelector(
       'article[aria-labelledby="gate-title-gate-1"]'
     ) as HTMLElement;
-    const healthyGateCard = host.querySelector(
-      'article[aria-labelledby="gate-title-gate-2"]'
-    ) as HTMLElement;
-    const failingQuarantineCard = host.querySelector(
-      'article[aria-labelledby="quarantine-title-wi-3"]'
-    ) as HTMLElement;
+    expect(failingGateCard).not.toBeNull();
+    expect(host.querySelector('article[aria-labelledby="gate-title-gate-2"]')).toBeNull();
 
-    const failingGateAlert = failingGateCard.querySelector('[role="alert"]');
-    expect(failingGateAlert?.getAttribute("data-tone")).toBe("error");
-    expect(failingGateAlert?.textContent).toContain(
+    const failingAlerts = Array.from(readingPane().querySelectorAll('[role="alert"]'));
+    expect(failingAlerts).toHaveLength(1);
+    expect(failingAlerts[0]?.getAttribute("data-tone")).toBe("error");
+    expect(failingAlerts[0]?.textContent).toContain(
       "Failed to load ticket details: Upstream DB timeout"
     );
     expect(failingGateCard.textContent).not.toContain(
       "No R2 verification packet attached to this gate."
     );
+    expect(failingAlerts[0]?.closest("article")).toBeNull();
 
+    selectInboxOption(host, "CORE-2");
+    await vi.waitFor(() => {
+      expect(readingPane().textContent).toContain("feat/healthy-pr");
+    });
+    const healthyGateCard = host.querySelector(
+      'article[aria-labelledby="gate-title-gate-2"]'
+    ) as HTMLElement;
     expect(healthyGateCard.textContent).toContain("feat/healthy-pr");
-    expect(healthyGateCard.querySelector('[role="alert"]')).toBeNull();
+    expect(readingPane().querySelector('[role="alert"]')).toBeNull();
+    expect(host.textContent).not.toContain("Upstream DB timeout");
 
-    const failingQuarantineAlert = failingQuarantineCard.querySelector('[role="alert"]');
-    expect(failingQuarantineAlert?.getAttribute("data-tone")).toBe("error");
-    expect(failingQuarantineAlert?.textContent).toContain(
+    selectInboxOption(host, "CORE-3");
+    await vi.waitFor(() => {
+      expect(readingPane().textContent).toContain("Quarantine detail unavailable");
+    });
+    const quarantineAlerts = Array.from(readingPane().querySelectorAll('[role="alert"]'));
+    expect(quarantineAlerts).toHaveLength(1);
+    expect(quarantineAlerts[0]?.getAttribute("data-tone")).toBe("error");
+    expect(quarantineAlerts[0]?.textContent).toContain(
       "Failed to load ticket details: Quarantine detail unavailable"
     );
+    expect(quarantineAlerts[0]?.closest('[data-inbox-pane="reading"]')).toBe(readingPane());
+  });
 
-    const allAlerts = Array.from(host.querySelectorAll('[role="alert"]'));
-    expect(allAlerts.length).toBe(2);
-    expect(allAlerts.every((el) => el.closest("article") !== null)).toBe(true);
+  it("InboxView shows spec-approval detail load errors inline and gates spec actions on canDecideSpecs", async () => {
+    const project = makeProject();
+    const failingSpec = makeWorkItem({
+      id: "wi-spec-fail",
+      itemKey: "CORE-31",
+      title: "Failing spec approval",
+      status: "awaiting_spec_approval",
+      specMarkdown: "## Plan\nShip with inline error handling.",
+      acceptanceCriteria: ["Fail closed on detail errors"],
+    });
+    const healthySpec = makeWorkItem({
+      id: "wi-spec-ok",
+      itemKey: "CORE-32",
+      title: "Healthy spec approval",
+      status: "awaiting_spec_approval",
+      specMarkdown: "## Plan\nShip cleanly.",
+      acceptanceCriteria: ["Approve when complete"],
+    });
+    const healthyDetail = makeWorkItemDetail(healthySpec, project);
+    const inbox: ProjectInbox = {
+      projectId: project.id,
+      trustBoundaryGlobs: [],
+      pendingGates: [],
+      quarantinedItems: [],
+      awaitingSpecApprovalItems: [failingSpec, healthySpec],
+      verdictsByWorkItemId: {},
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((input: string | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/work-items/wi-spec-fail")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ error: { code: "INTERNAL", message: "Spec detail unavailable" } }),
+              { status: 500, headers: { "Content-Type": "application/json" } }
+            )
+          );
+        }
+        if (url.endsWith("/api/v1/work-items/wi-spec-ok")) {
+          return Promise.resolve(
+            new Response(JSON.stringify(healthyDetail), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            })
+          );
+        }
+        return Promise.reject(new Error(`Unexpected fetch URL: ${url}`));
+      })
+    );
+
+    const host = mountSolid(() => (
+      <InboxView
+        inbox={inbox}
+        refreshNonce={0}
+        canDecideSpecs={true}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    const readingPane = () => host.querySelector('[data-inbox-pane="reading"]') as HTMLElement;
+    await vi.waitFor(() => {
+      expect(readingPane().textContent).toContain("Spec detail unavailable");
+    });
+
+    const failingArticle = host.querySelector('article[data-kind="spec-approval"]') as HTMLElement;
+    expect(failingArticle).not.toBeNull();
+    expect(failingArticle.textContent).toContain("Failing spec approval");
+    const failingAlerts = Array.from(readingPane().querySelectorAll('[role="alert"]'));
+    expect(failingAlerts).toHaveLength(1);
+    expect(failingAlerts[0]?.getAttribute("data-tone")).toBe("error");
+    expect(failingAlerts[0]?.textContent).toContain(
+      "Failed to load ticket details: Spec detail unavailable"
+    );
+    expect(failingAlerts[0]?.closest('article[data-kind="spec-approval"]')).toBe(failingArticle);
+    expect(findButtonByText(failingArticle, "Approve spec")).toBeUndefined();
+    expect(findButtonByText(failingArticle, "Request changes")).toBeDefined();
+
+    selectInboxOption(host, "CORE-32");
+    await vi.waitFor(() => {
+      expect(readingPane().textContent).toContain("Approve when complete");
+    });
+    const healthyArticle = host.querySelector('article[data-kind="spec-approval"]') as HTMLElement;
+    expect(healthyArticle).not.toBeNull();
+    expect(healthyArticle.textContent).toContain("Healthy spec approval");
+    expect(healthyArticle.querySelector('[role="alert"]')).toBeNull();
+    expect(findButtonByText(healthyArticle, "Approve spec")).toBeDefined();
+    expect(findButtonByText(healthyArticle, "Request changes")).toBeDefined();
+    expect(host.textContent).not.toContain("Spec detail unavailable");
+
+    cleanupAll();
+    const readOnlyHost = mountSolid(() => (
+      <InboxView
+        inbox={{ ...inbox, awaitingSpecApprovalItems: [healthySpec] }}
+        refreshNonce={-1}
+        canDecideSpecs={false}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+    expect(findButtonByText(readOnlyHost, "Approve spec")).toBeUndefined();
+    expect(findButtonByText(readOnlyHost, "Request changes")).toBeUndefined();
+    expect(readOnlyHost.querySelector('[data-spec-approval="actions"]')).toBeNull();
+
+    cleanupAll();
+    const defaultHost = mountSolid(() => (
+      <InboxView
+        inbox={{ ...inbox, awaitingSpecApprovalItems: [healthySpec] }}
+        refreshNonce={-1}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+    expect(findButtonByText(defaultHost, "Approve spec")).toBeUndefined();
+    expect(findButtonByText(defaultHost, "Request changes")).toBeUndefined();
+    expect(defaultHost.querySelector('[data-spec-approval="actions"]')).toBeNull();
   });
 
   it("InboxView aborts in-flight detail and packet requests on refreshNonce change and unmount without showing abort alerts", async () => {
@@ -4677,10 +6104,12 @@ describe("View state management", () => {
 
     const fetchMock = vi.fn().mockImplementation((input: string | URL) => {
       const url = String(input);
-      if (url.endsWith("/api/v1/approval-gates/gate-1/decide")) {
+      if (url.endsWith("/api/v1/work-items/wi-1/commands")) {
         return Promise.resolve(
           new Response(
             JSON.stringify({
+              command: "decide_approval_gate",
+              workItemId: "wi-1",
               gate: {
                 ...inbox.pendingGates[0],
                 status: "approved",
@@ -4703,13 +6132,18 @@ describe("View state management", () => {
       <InboxView inbox={inbox} refreshNonce={-1} onSelectWorkItem={vi.fn()} onMutated={onMutated} />
     ));
 
-    const noteInputs = host.querySelectorAll(
-      'input[placeholder="Optional approval or change-request rationale"]'
-    );
-    expect(noteInputs.length).toBe(2);
-    setInputValue(noteInputs[0] as HTMLInputElement, "Looks good");
-    setInputValue(noteInputs[1] as HTMLInputElement, "Needs follow-up");
+    const noteInput = () =>
+      host.querySelector(
+        'input[placeholder="Optional approval or change-request rationale"]'
+      ) as HTMLInputElement;
+    expect(noteInput()).toBeTruthy();
+    setInputValue(noteInput(), "Looks good");
     flush();
+    selectInboxOption(host, "CORE-2");
+    setInputValue(noteInput(), "Needs follow-up");
+    flush();
+    selectInboxOption(host, "CORE-1");
+    expect(noteInput().value).toBe("Looks good");
 
     const firstGateCard = host.querySelector(
       'article[aria-labelledby="gate-title-gate-1"]'
@@ -4724,17 +6158,20 @@ describe("View state management", () => {
     flush();
 
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/v1/approval-gates/gate-1/decide",
+      "/api/v1/work-items/wi-1/commands",
       expect.objectContaining({
         method: "POST",
         body: JSON.stringify({
+          type: "decide_approval_gate",
+          gateId: "gate-1",
           decision: "approved",
           decisionNote: "Looks good",
         }),
       })
     );
-    expect((noteInputs[0] as HTMLInputElement).value).toBe("");
-    expect((noteInputs[1] as HTMLInputElement).value).toBe("Needs follow-up");
+    expect(noteInput().value).toBe("");
+    selectInboxOption(host, "CORE-2");
+    expect(noteInput().value).toBe("Needs follow-up");
   });
 
   it("TicketDetailView toggles rendered/raw spec mode and enters/cancels content edit mode", async () => {
@@ -5045,18 +6482,21 @@ describe("View state management", () => {
       const url = String(input);
       const method = (init?.method ?? "GET").toUpperCase();
       if (url.endsWith("/api/v1/work-items/wi-1") && method === "PATCH") {
-        const body = JSON.parse(String(init?.body ?? "{}")) as { status?: WorkItemStatus };
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          status?: WorkItemStatus;
+        };
         if (body.status === "canceled") {
           currentDetail = withServerAllowedActions(makeWorkItemDetail(canceledItem));
+        } else if (body.status === "blocked") {
+          currentDetail = withServerAllowedActions(
+            makeWorkItemDetail({ ...readyItem, status: "blocked" })
+          );
         }
         return Promise.resolve(
-          new Response(
-            JSON.stringify({
-              workItem: currentDetail.workItem,
-              permalink: "http://localhost/tickets/CORE-1",
-            }),
-            { status: 200, headers: { "Content-Type": "application/json" } }
-          )
+          jsonResponse({
+            workItem: currentDetail.workItem,
+            permalink: "http://localhost/tickets/CORE-1",
+          })
         );
       }
       return Promise.resolve(
@@ -5105,33 +6545,95 @@ describe("View state management", () => {
     flush();
 
     await vi.waitFor(() => {
-      const alert = moveSection?.querySelector('[role="alert"]');
-      expect(alert?.textContent).toContain("Move to Canceled?");
+      expect(document.body.textContent).toContain("Move CORE-1 to Canceled?");
+      expect(document.body.textContent).toContain(
+        "Terminal states cannot be reverted from the board or detail view."
+      );
     });
 
-    const patchCallsBeforeConfirm = fetchMock.mock.calls.filter(
-      ([input, init]) =>
-        String(input).endsWith("/api/v1/work-items/wi-1") &&
-        ((init as RequestInit | undefined)?.method ?? "GET").toUpperCase() === "PATCH"
-    );
-    expect(patchCallsBeforeConfirm).toHaveLength(0);
-
-    const confirmBtn = findButtonByText(moveSection as HTMLElement, "Confirm");
-    expect(confirmBtn).toBeDefined();
-    confirmBtn?.click();
-
-    await vi.waitFor(() => {
-      const patchCalls = fetchMock.mock.calls.filter(
+    const patchCalls = () =>
+      fetchMock.mock.calls.filter(
         ([input, init]) =>
           String(input).endsWith("/api/v1/work-items/wi-1") &&
           ((init as RequestInit | undefined)?.method ?? "GET").toUpperCase() === "PATCH"
       );
-      expect(patchCalls).toHaveLength(1);
-      const body = JSON.parse(
-        String((patchCalls[0]?.[1] as RequestInit | undefined)?.body ?? "{}")
-      );
-      expect(body).toEqual({ status: "canceled" });
+    expect(patchCalls()).toHaveLength(0);
+    expect(trigger.textContent).toContain("Ready");
+
+    findButtonByText(document.body, "Cancel")?.click();
+    flush();
+    expect(document.body.textContent).not.toContain("Move CORE-1 to Canceled?");
+    expect(patchCalls()).toHaveLength(0);
+    expect(
+      (document.body.querySelector('[aria-label="Change work item status"]') as HTMLElement)
+        .textContent
+    ).toContain("Ready");
+
+    trigger.click();
+    flush();
+    const blockedOption = await vi.waitFor(() => {
+      const option = Array.from(document.body.querySelectorAll('[role="option"]')).find((el) =>
+        (el.textContent ?? "").includes("Blocked")
+      ) as HTMLElement | undefined;
+      expect(option).toBeDefined();
+      return option;
     });
+    blockedOption?.click();
+    flush();
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("Move to Blocked");
+    });
+    findButtonByText(document.body, "Move to Blocked")?.click();
+
+    await vi.waitFor(() => {
+      expect(patchCalls()).toHaveLength(1);
+    });
+    expect(JSON.parse(String((patchCalls()[0]?.[1] as RequestInit | undefined)?.body ?? "{}"))).toEqual(
+      { status: "blocked", expectedStatus: "ready" }
+    );
+
+    await vi.waitFor(() => {
+      expect(onMutated).toHaveBeenCalledWith("Moved CORE-1 to Blocked");
+      expect(
+        document.body.querySelector('[aria-label="Change work item status"]')?.textContent
+      ).toContain("Blocked");
+    });
+
+    const recoveredTrigger = document.body.querySelector(
+      '[aria-label="Change work item status"]'
+    ) as HTMLButtonElement;
+    recoveredTrigger.click();
+    flush();
+    const canceledAgain = await vi.waitFor(() => {
+      const option = Array.from(document.body.querySelectorAll('[role="option"]')).find((el) =>
+        (el.textContent ?? "").includes("Canceled")
+      ) as HTMLElement | undefined;
+      expect(option).toBeDefined();
+      return option;
+    });
+    canceledAgain?.click();
+    flush();
+    const reasonField = (await vi.waitFor(() => {
+      const field = document.body.querySelector(
+        'textarea[aria-label="Reason (optional)"]'
+      ) as HTMLTextAreaElement | null;
+      expect(field).not.toBeNull();
+      return field;
+    })) as HTMLTextAreaElement;
+    setInputValue(reasonField, "  operator note  ");
+    flush();
+    findButtonByText(document.body, "Cancel Work Item")?.click();
+
+    await vi.waitFor(() => {
+      expect(patchCalls()).toHaveLength(2);
+    });
+    expect(JSON.parse(String((patchCalls()[1]?.[1] as RequestInit | undefined)?.body ?? "{}"))).toEqual(
+      {
+        status: "canceled",
+        expectedStatus: "blocked",
+        reason: "operator note",
+      }
+    );
 
     await vi.waitFor(() => {
       expect(onMutated).toHaveBeenCalledWith("Moved CORE-1 to Canceled");
@@ -5520,20 +7022,26 @@ describe("App collapsible project sidebar", () => {
     ]);
 
     const toggleButton = header?.querySelector(
-      'button[aria-label="Hide navigation sidebar"]'
+      'button[aria-label="Collapse navigation sidebar"]'
     ) as HTMLButtonElement | null;
     expect(toggleButton).not.toBeNull();
     expect(toggleButton?.getAttribute("aria-expanded")).toBe("true");
     expect(toggleButton?.getAttribute("aria-controls")).toBe(sidebar?.id);
+    expect(toggleButton?.getAttribute("title")).toBe("Collapse navigation sidebar");
 
     toggleButton?.click();
     flush();
 
-    expect(sidebar?.getAttribute("data-state")).toBe("closed");
-    expect(sidebar?.getAttribute("aria-hidden")).toBe("true");
-    expect(sidebar?.className).toContain("w-0");
+    expect(sidebar?.getAttribute("data-state")).toBe("collapsed");
+    expect(sidebar?.getAttribute("aria-hidden")).toBeNull();
+    expect(sidebar?.hasAttribute("inert")).toBe(false);
+    expect(sidebar?.className).toContain("w-14");
+    expect(sidebar?.className).toContain("border-r");
+    expect(sidebar?.className).not.toContain("w-0");
+    expect(sidebar?.className).not.toContain("invisible");
     expect(toggleButton?.getAttribute("aria-expanded")).toBe("false");
-    expect(toggleButton?.getAttribute("aria-label")).toBe("Show navigation sidebar");
+    expect(toggleButton?.getAttribute("aria-label")).toBe("Expand navigation sidebar");
+    expect(toggleButton?.getAttribute("title")).toBe("Expand navigation sidebar");
     expect(storage.getItem(SIDEBAR_OPEN_STORAGE_KEY)).toBe("false");
 
     cleanupAll();
@@ -5543,16 +7051,18 @@ describe("App collapsible project sidebar", () => {
     });
     const remountedSidebar = remounted.querySelector("aside");
     const remountedToggle = remounted.querySelector(
-      'header button[aria-label="Show navigation sidebar"]'
+      'header button[aria-label="Expand navigation sidebar"]'
     ) as HTMLButtonElement | null;
-    expect(remountedSidebar?.getAttribute("data-state")).toBe("closed");
+    expect(remountedSidebar?.getAttribute("data-state")).toBe("collapsed");
+    expect(remountedSidebar?.className).toContain("w-14");
     expect(remountedToggle?.getAttribute("aria-expanded")).toBe("false");
 
     remountedToggle?.click();
     flush();
     expect(remountedSidebar?.getAttribute("data-state")).toBe("open");
+    expect(remountedSidebar?.className).toContain("w-60");
     expect(remountedToggle?.getAttribute("aria-expanded")).toBe("true");
-    expect(remountedToggle?.getAttribute("aria-label")).toBe("Hide navigation sidebar");
+    expect(remountedToggle?.getAttribute("aria-label")).toBe("Collapse navigation sidebar");
     expect(storage.getItem(SIDEBAR_OPEN_STORAGE_KEY)).toBe("true");
 
     window.dispatchEvent(
@@ -5562,7 +7072,7 @@ describe("App collapsible project sidebar", () => {
       })
     );
     flush();
-    expect(remountedSidebar?.getAttribute("data-state")).toBe("closed");
+    expect(remountedSidebar?.getAttribute("data-state")).toBe("collapsed");
 
     window.dispatchEvent(
       new StorageEvent("storage", {
@@ -5572,6 +7082,181 @@ describe("App collapsible project sidebar", () => {
     );
     flush();
     expect(remountedSidebar?.getAttribute("data-state")).toBe("open");
+  });
+
+  it("keeps a clickable desktop icon rail with badges, footer controls, and theme cycle", async () => {
+    const storage = stubMemoryLocalStorage();
+    const media = stubMatchMedia(true);
+    stubWorkspaceApi({
+      devMode: true,
+      pendingGateCount: 2,
+      quarantinedCount: 1,
+      actor: makeActorUser({ displayName: "Jane Operator", role: "human", scopes: ["*"] }),
+    });
+    window.history.replaceState(null, "", "/?project=CORE&tab=board");
+
+    const host = mountSolid(() => <App />);
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("CORE-1");
+    });
+
+    const expandedInbox = Array.from(host.querySelectorAll('aside [role="tab"]')).find((el) =>
+      (el.textContent ?? "").includes("Approval Inbox")
+    );
+    expect(expandedInbox?.textContent).toContain("3");
+    expect(expandedInbox?.textContent).not.toContain("9+");
+    expect(expandedInbox?.querySelector(".sr-only")).toBeNull();
+
+    const toggle = host.querySelector(
+      'header button[aria-label="Collapse navigation sidebar"]'
+    ) as HTMLButtonElement;
+    toggle.click();
+    flush();
+
+    const sidebar = host.querySelector("aside");
+    expect(sidebar?.getAttribute("data-sidebar-mode")).toBe("desktop");
+    expect(sidebar?.getAttribute("data-state")).toBe("collapsed");
+    expect(sidebar?.className).toContain("w-14");
+    expect(sidebar?.className).toContain("overflow-x-clip");
+    expect(sidebar?.className).not.toContain("overflow-x-hidden");
+    expect(sidebar?.getAttribute("aria-hidden")).toBeNull();
+    expect(sidebar?.hasAttribute("inert")).toBe(false);
+    expect(sidebar?.className).not.toContain("invisible");
+    expect(sidebar?.className).not.toContain("pointer-events-none");
+
+    const heading = sidebar?.querySelector("div.sr-only");
+    expect(heading?.textContent).toContain("CORE Workspace");
+
+    const expectedTabs = [
+      "Get Started",
+      "Board",
+      "Dependency DAG",
+      "Approval Inbox",
+      "Coordination",
+      "Telemetry",
+      "Settings",
+    ];
+    const tabs = Array.from(sidebar?.querySelectorAll('[role="tab"]') ?? []);
+    expect(tabs.map((tab) => tab.getAttribute("title"))).toEqual(expectedTabs);
+    for (const [index, tab] of tabs.entries()) {
+      const label = expectedTabs[index] ?? "";
+      expect(tab.querySelector(".sr-only")?.textContent).toContain(label);
+      expect(tab.querySelector("svg")).not.toBeNull();
+      expect(tab.className).toContain("justify-center");
+      expect(tab.className).toContain("min-h-9");
+      expect(tab.className).toContain("w-full");
+    }
+
+    const getStarted = tabs[0];
+    expect(getStarted?.textContent).toContain("3/5");
+    expect(getStarted?.querySelectorAll(".sr-only").length).toBeGreaterThan(1);
+    expect(getStarted?.querySelector(".absolute.size-2")).not.toBeNull();
+
+    const inbox = tabs[3];
+    const inboxBadge = inbox?.querySelector(".absolute.rounded-full");
+    expect(inboxBadge?.textContent?.trim()).toBe("3");
+    expect(inbox?.textContent).not.toContain("9+");
+
+    const telemetry = tabs[5] as HTMLElement;
+    telemetry.focus();
+    telemetry.click();
+    flush();
+    await vi.waitFor(() => {
+      expect(window.location.search).toContain("tab=telemetry");
+    });
+    expect(sidebar?.getAttribute("data-state")).toBe("collapsed");
+    expect(document.activeElement).not.toBe(toggle);
+    expect(telemetry.getAttribute("aria-selected")).toBe("true");
+
+    const footer = sidebar?.querySelector('[data-sidebar-footer="true"]') as HTMLElement;
+    const workers = footer.querySelector(
+      'button[aria-label*="view in Telemetry"]'
+    ) as HTMLButtonElement;
+    expect(workers.className).toContain("justify-center");
+    expect(workers.querySelector(".sr-only")).not.toBeNull();
+
+    const notifications = footer.querySelector(
+      'button[aria-label="Notifications"]'
+    ) as HTMLButtonElement;
+    expect(notifications.querySelector(".sr-only")?.textContent).toBe("Notifications");
+
+    const admin = footer.querySelector('a[href="/admin"]') as HTMLAnchorElement;
+    expect(admin.querySelector(".sr-only")?.textContent).toBe("Admin");
+    const statechart = footer.querySelector('a[href="/statechart"]') as HTMLAnchorElement;
+    expect(statechart.querySelector(".sr-only")?.textContent).toBe("Statechart");
+    const manual = footer.querySelector('a[href="/manual/"]') as HTMLAnchorElement;
+    expect(manual.getAttribute("target")).toBe("_blank");
+    expect(manual.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(manual.textContent).toContain("opens in a new tab");
+    expect(manual.querySelector(".sr-only")?.textContent).toContain("Manual");
+
+    const demo = footer.querySelector('button[aria-label="Load Demo Data"]') as HTMLButtonElement;
+    expect(demo.querySelector("svg")).not.toBeNull();
+    expect(demo.querySelector(".sr-only")?.textContent).toBe("Load Demo Data");
+
+    const themeButton = footer.querySelector(
+      'button[aria-label="Color theme, System"]'
+    ) as HTMLButtonElement;
+    expect(themeButton.querySelector("svg")).not.toBeNull();
+    expect(footer.querySelector('[role="radio"]')).toBeNull();
+
+    themeButton.click();
+    flush();
+    expect(storage.getItem("agent-pm-theme")).toBe("light");
+    expect(footer.querySelector('button[aria-label="Color theme, Light"]')).not.toBeNull();
+
+    (footer.querySelector('button[aria-label="Color theme, Light"]') as HTMLButtonElement).click();
+    flush();
+    expect(storage.getItem("agent-pm-theme")).toBe("dark");
+    expect(document.documentElement.dataset.theme).toBe("dark");
+
+    (footer.querySelector('button[aria-label="Color theme, Dark"]') as HTMLButtonElement).click();
+    flush();
+    expect(storage.getItem("agent-pm-theme")).toBeNull();
+    expect(footer.querySelector('button[aria-label="Color theme, System"]')).not.toBeNull();
+
+    const account = footer.querySelector('[role="img"]') as HTMLElement;
+    expect(account.getAttribute("aria-label")).toBe("Jane Operator (human)");
+    expect(account.getAttribute("title")).toBe("Jane Operator (human)");
+    expect(account.textContent?.trim()).toBe("J");
+    expect(account.tagName).toBe("DIV");
+
+    media.setMatches(false);
+    flush();
+    expect(sidebar?.getAttribute("data-sidebar-mode")).toBe("mobile");
+    expect(sidebar?.getAttribute("data-state")).toBe("closed");
+    expect(sidebar?.getAttribute("aria-hidden")).toBe("true");
+    expect(sidebar?.hasAttribute("inert")).toBe(true);
+    expect(host.querySelector('[data-sidebar-backdrop="true"]')).toBeNull();
+    expect(
+      host.querySelector('header button[aria-label="Show navigation sidebar"]')
+    ).not.toBeNull();
+
+    media.setMatches(true);
+    flush();
+    expect(sidebar?.getAttribute("data-state")).toBe("collapsed");
+    expect(
+      host.querySelector('header button[aria-label="Expand navigation sidebar"]')
+    ).not.toBeNull();
+  });
+
+  it("shows 9+ on the collapsed inbox icon when the count exceeds 9", async () => {
+    const storage = stubMemoryLocalStorage();
+    storage.setItem(SIDEBAR_OPEN_STORAGE_KEY, "false");
+    stubMatchMedia(true);
+    stubWorkspaceApi({ pendingGateCount: 10, quarantinedCount: 0 });
+    window.history.replaceState(null, "", "/?project=CORE&tab=board");
+
+    const host = mountSolid(() => <App />);
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("CORE-1");
+    });
+
+    const inbox = Array.from(host.querySelectorAll('aside [role="tab"]')).find(
+      (el) => el.getAttribute("title") === "Approval Inbox"
+    );
+    expect(inbox?.querySelector(".absolute.rounded-full")?.textContent?.trim()).toBe("9+");
+    expect(host.querySelector("aside")?.getAttribute("data-state")).toBe("collapsed");
   });
 
   it("keeps header right side limited to WebSocket status and renders utility controls, theme toggle, and account in sidebar footer", async () => {
@@ -5667,7 +7352,7 @@ describe("App collapsible project sidebar", () => {
     expect(sidebarFooter).not.toBeNull();
 
     const footerStack = sidebarFooter.firstElementChild as HTMLElement;
-    expect(footerStack.children.length).toBe(7);
+    expect(footerStack.children.length).toBe(8);
 
     const workersBtn = footerStack.children[0] as HTMLButtonElement;
     expect(workersBtn.tagName).toBe("BUTTON");
@@ -5687,7 +7372,14 @@ describe("App collapsible project sidebar", () => {
     expect(adminLink.getAttribute("aria-current")).toBeNull();
     expect(adminLink.textContent).toContain("Admin");
 
-    const manualLink = footerStack.children[3] as HTMLAnchorElement;
+    const statechartLink = footerStack.children[3] as HTMLAnchorElement;
+    expect(statechartLink.tagName).toBe("A");
+    expect(statechartLink.getAttribute("href")).toBe("/statechart");
+    expect(statechartLink.getAttribute("data-touch-target")).toBe("true");
+    expect(statechartLink.getAttribute("aria-current")).toBeNull();
+    expect(statechartLink.textContent).toContain("Statechart");
+
+    const manualLink = footerStack.children[4] as HTMLAnchorElement;
     expect(manualLink.tagName).toBe("A");
     expect(manualLink.getAttribute("href")).toBe("/manual/");
     expect(manualLink.getAttribute("target")).toBe("_blank");
@@ -5695,11 +7387,11 @@ describe("App collapsible project sidebar", () => {
     expect(manualLink.getAttribute("data-touch-target")).toBe("true");
     expect(manualLink.textContent).toContain("Manual");
 
-    const demoBtn = footerStack.children[4] as HTMLButtonElement;
+    const demoBtn = footerStack.children[5] as HTMLButtonElement;
     expect(demoBtn.tagName).toBe("BUTTON");
     expect(demoBtn.textContent).toContain("Load Demo Data");
 
-    const themeControl = footerStack.children[5] as HTMLElement;
+    const themeControl = footerStack.children[6] as HTMLElement;
     expect(themeControl.getAttribute("aria-label")).toBe("Color theme");
     expect(themeControl.className).toContain("flex");
     expect(themeControl.className).toContain("w-full");
@@ -5713,7 +7405,7 @@ describe("App collapsible project sidebar", () => {
       expect(radio.className).toContain("min-w-0");
     }
 
-    const accountRow = footerStack.children[6] as HTMLElement;
+    const accountRow = footerStack.children[7] as HTMLElement;
     expect(accountRow.getAttribute("title")).toBe("Jane Operator (human)");
     expect(accountRow.textContent).toContain("Jane Operator");
     expect(accountRow.textContent).toContain("human");
@@ -6433,7 +8125,7 @@ describe("App collapsible project sidebar", () => {
     });
 
     const toggleButton = host.querySelector(
-      'header button[aria-label="Hide navigation sidebar"]'
+      'header button[aria-label="Collapse navigation sidebar"]'
     ) as HTMLButtonElement | null;
     const telemetryTab = Array.from(host.querySelectorAll('aside [role="tab"]')).find((el) =>
       (el.textContent ?? "").includes("Telemetry")
@@ -6459,7 +8151,7 @@ describe("App collapsible project sidebar", () => {
 
     expect(host.querySelector("aside")).not.toBeNull();
     expect(
-      host.querySelector('header button[aria-label="Hide navigation sidebar"]')
+      host.querySelector('header button[aria-label="Collapse navigation sidebar"]')
     ).not.toBeNull();
 
     const dagTab = Array.from(host.querySelectorAll('aside [role="tab"]')).find((el) =>
@@ -6497,7 +8189,7 @@ describe("App collapsible project sidebar", () => {
     expect(host.querySelector("aside")).not.toBeNull();
     expect(host.querySelector("aside")?.getAttribute("data-state")).toBe("open");
     expect(
-      host.querySelector('header button[aria-label="Hide navigation sidebar"]')
+      host.querySelector('header button[aria-label="Collapse navigation sidebar"]')
     ).not.toBeNull();
 
     const activeAdminLink = host.querySelector(
@@ -7223,10 +8915,17 @@ describe("QuickWorkItemDialog", () => {
         status: "backlog",
       });
       const fetchMock = vi.fn().mockResolvedValue(
-        new Response(JSON.stringify({ workItem: createdItem }), {
-          status: 201,
-          headers: { "Content-Type": "application/json" },
-        })
+        new Response(
+          JSON.stringify({
+            command: "create_work_item",
+            workItem: createdItem,
+            permalink: "http://localhost/tickets/CORE-99",
+          }),
+          {
+            status: 201,
+            headers: { "Content-Type": "application/json" },
+          }
+        )
       );
       vi.stubGlobal("fetch", fetchMock);
 
@@ -7256,12 +8955,13 @@ describe("QuickWorkItemDialog", () => {
       expect(onClose).toHaveBeenCalledTimes(1);
 
       expect(fetchMock).toHaveBeenCalledWith(
-        "/api/v1/projects/proj-1/work-items",
+        "/api/v1/projects/proj-1/commands",
         expect.objectContaining({ method: "POST" })
       );
       const reqInit = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
       expect(JSON.parse(String(reqInit?.body ?? "{}"))).toEqual({
-        type: testCase.expectedType,
+        type: "create_work_item",
+        itemType: testCase.expectedType,
         title: `Quick ${testCase.preset}`,
         specMarkdown: `Short description for ${testCase.preset}`,
         acceptanceCriteria: [],
@@ -7544,10 +9244,10 @@ describe("Verdict visibility in InboxView and BoardView", () => {
       <InboxView inbox={inbox} refreshNonce={-1} onSelectWorkItem={vi.fn()} onMutated={vi.fn()} />
     ));
 
-    const gateCards = Array.from(host.querySelectorAll('article[data-kind="approval"]'));
-    expect(gateCards).toHaveLength(2);
+    const gateCards = () => Array.from(host.querySelectorAll('article[data-kind="approval"]'));
+    expect(gateCards()).toHaveLength(1);
 
-    const reviewedGate = gateCards[0] as HTMLElement;
+    const reviewedGate = gateCards()[0] as HTMLElement;
     const reviewedGateText = reviewedGate.textContent ?? "";
     expect(reviewedGateText).toContain("Latest Reviewer Verdicts");
     expect(reviewedGateText).toContain("security: BLOCK");
@@ -7559,14 +9259,18 @@ describe("Verdict visibility in InboxView and BoardView", () => {
       reviewedGateText.indexOf("Approve Gate")
     );
 
-    const unreviewedGate = gateCards[1] as HTMLElement;
+    selectInboxOption(host, "CORE-2");
+    const unreviewedGate = gateCards()[0] as HTMLElement;
     expect(unreviewedGate.textContent).toContain("Latest Reviewer Verdicts");
     expect(unreviewedGate.textContent).toContain("No reviewer verdicts recorded yet");
+    expect(unreviewedGate.textContent).not.toContain("security: BLOCK");
 
-    const quarantineCards = Array.from(host.querySelectorAll('article[data-kind="quarantine"]'));
-    expect(quarantineCards).toHaveLength(2);
+    selectInboxOption(host, "CORE-3");
+    const quarantineCards = () =>
+      Array.from(host.querySelectorAll('article[data-kind="quarantine"]'));
+    expect(quarantineCards()).toHaveLength(1);
 
-    const reviewedQuarantine = quarantineCards[0] as HTMLElement;
+    const reviewedQuarantine = quarantineCards()[0] as HTMLElement;
     const reviewedQuarantineText = reviewedQuarantine.textContent ?? "";
     expect(reviewedQuarantineText).toContain("Latest Reviewer Verdicts");
     expect(reviewedQuarantineText).toContain("code: ERROR");
@@ -7577,9 +9281,11 @@ describe("Verdict visibility in InboxView and BoardView", () => {
       reviewedQuarantineText.indexOf("Reset Quarantine Budget")
     );
 
-    const unreviewedQuarantine = quarantineCards[1] as HTMLElement;
+    selectInboxOption(host, "CORE-4");
+    const unreviewedQuarantine = quarantineCards()[0] as HTMLElement;
     expect(unreviewedQuarantine.textContent).toContain("Latest Reviewer Verdicts");
     expect(unreviewedQuarantine.textContent).toContain("No reviewer verdicts recorded yet");
+    expect(unreviewedQuarantine.textContent).not.toContain("code: ERROR");
   });
 
   it("BoardView renders compact verdict pills only for reviewed items in Kanban and Verdicts column in List view", () => {
@@ -8391,7 +10097,16 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
     expect(findButtonByText(readOnlyHost, "Reset Quarantine Budget")).toBeUndefined();
     expect(readOnlyHost.textContent).not.toContain("Decision Note");
     expect(readOnlyHost.textContent).not.toContain("New Max Agent Turns");
-    expect(findButtonByText(readOnlyHost, "Inspect Full Context")).toBeDefined();
+    expect(findButtonByText(readOnlyHost, "Open ticket")).toBeDefined();
+    expect(findButtonByText(readOnlyHost, "Inspect Full Context")).toBeUndefined();
+    selectInboxOption(readOnlyHost, "CORE-Q");
+    expect(findButtonByText(readOnlyHost, "Reset Quarantine Budget")).toBeUndefined();
+    expect(readOnlyHost.textContent).not.toContain("New Max Agent Turns");
+    expect(
+      Array.from(readOnlyHost.querySelectorAll("button")).filter((button) =>
+        (button.textContent ?? "").includes("Open ticket")
+      )
+    ).toHaveLength(1);
 
     cleanupAll();
     const authorizedHost = mountSolid(() => (
@@ -8401,7 +10116,10 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
     expect(authorizedHost.querySelector('[data-scope-note="approvals:decide"]')).toBeNull();
     expect(findButtonByText(authorizedHost, "Approve Gate")).toBeDefined();
     expect(findButtonByText(authorizedHost, "Request Changes")).toBeDefined();
+    expect(findButtonByText(authorizedHost, "Reset Quarantine Budget")).toBeUndefined();
+    selectInboxOption(authorizedHost, "CORE-Q");
     expect(findButtonByText(authorizedHost, "Reset Quarantine Budget")).toBeDefined();
+    expect(findButtonByText(authorizedHost, "Approve Gate")).toBeUndefined();
   });
 
   it("ProjectSettingsView gates VCS and repository mutations when canWriteProjects is false", () => {
@@ -9300,6 +11018,7 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
         onMaxCostChange={vi.fn()}
         onResetQuarantine={vi.fn()}
         onSaveMetadata={vi.fn()}
+        onRequestStatusChange={vi.fn()}
         onLaneDraftChange={vi.fn()}
         onLabelsDraftChange={vi.fn()}
         onApplyLane={vi.fn()}
@@ -9464,6 +11183,7 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
         onMaxCostChange={vi.fn()}
         onResetQuarantine={vi.fn()}
         onSaveMetadata={vi.fn()}
+        onRequestStatusChange={vi.fn()}
         onLaneDraftChange={vi.fn()}
         onLabelsDraftChange={vi.fn()}
         onApplyLane={vi.fn()}
@@ -9530,6 +11250,222 @@ describe("PROJZ-26 scope gating and WorkItemDialog unification", () => {
     flush();
     expect(document.body.textContent).toContain("Must be a whole number between 1 and 100.");
     expect(dialogBtn.disabled).toBe(true);
+  });
+
+  it("keeps mutation controls disabled and ignores duplicate submits while requestingSpecChanges is in flight", async () => {
+    const item = makeWorkItem({
+      id: "wi-spec-busy",
+      itemKey: "CORE-SPEC-1",
+      title: "Spec approval item",
+      status: "awaiting_spec_approval",
+      specMarkdown: "## Summary\nDocument rollback notes clearly.",
+      acceptanceCriteria: ["Includes rollback verification steps"],
+      specFeedback: null,
+    });
+    let currentDetail = withServerAllowedActions(makeWorkItemDetail(item));
+    const patchCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const patchResolvers: Array<(response: Response) => void> = [];
+    const onMutated = vi.fn();
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (url.endsWith(`/api/v1/work-items/${item.id}/commands`) && method === "POST") {
+          const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+          patchCalls.push({ url, body });
+          return new Promise<Response>((resolve) => {
+            patchResolvers.push(resolve);
+          });
+        }
+        return Promise.resolve(jsonResponse(currentDetail));
+      })
+    );
+
+    mountSolid(() => (
+      <WorkItemDialog
+        workItemId={item.id}
+        currentActor={makeActorUser({ role: "human", scopes: ["tasks:write"] })}
+        canWriteTasks={true}
+        canApproveGates={true}
+        refreshNonce={0}
+        onClose={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+        onMutated={onMutated}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(findButtonByText(document.body, "Approve spec")).toBeDefined();
+      expect(
+        document.body.querySelector('textarea[aria-label="Request changes note"]')
+      ).not.toBeNull();
+      expect(findButtonByText(document.body, "Request changes")).toBeDefined();
+      expect(
+        document.body.querySelector('button[aria-label="Change work item status"]')
+      ).not.toBeNull();
+    });
+
+    const approveBtn = findButtonByText(document.body, "Approve spec") as HTMLButtonElement;
+    const noteTextarea = document.body.querySelector(
+      'textarea[aria-label="Request changes note"]'
+    ) as HTMLTextAreaElement;
+    const requestBtn = findButtonByText(document.body, "Request changes") as HTMLButtonElement;
+    const statusBtn = document.body.querySelector(
+      'button[aria-label="Change work item status"]'
+    ) as HTMLButtonElement;
+
+    expect(approveBtn.disabled).toBe(false);
+    expect(noteTextarea.disabled).toBe(false);
+    expect(statusBtn.disabled).toBe(false);
+    expect(requestBtn.disabled).toBe(true);
+
+    setInputValue(noteTextarea, "Needs clearer rollback notes");
+    flush();
+    expect(requestBtn.disabled).toBe(false);
+
+    requestBtn.click();
+    flush();
+
+    await vi.waitFor(() => {
+      expect(patchCalls).toHaveLength(1);
+    });
+    expect(patchCalls[0]?.body).toEqual({
+      type: "request_spec_changes",
+      reason: "Needs clearer rollback notes",
+    });
+
+    expect(approveBtn.disabled).toBe(true);
+    expect(noteTextarea.disabled).toBe(true);
+    expect(requestBtn.disabled).toBe(true);
+    expect(statusBtn.disabled).toBe(true);
+
+    requestBtn.click();
+    approveBtn.click();
+    flush();
+    expect(patchCalls).toHaveLength(1);
+
+    const updatedItem = {
+      ...item,
+      status: "backlog" as const,
+      specFeedback: "Needs clearer rollback notes",
+    };
+    currentDetail = withServerAllowedActions(makeWorkItemDetail(updatedItem));
+    patchResolvers[0]?.(
+      jsonResponse({
+        command: "request_spec_changes",
+        workItemId: item.id,
+        status: updatedItem.status,
+        workItem: updatedItem,
+        permalink: `http://localhost/tickets/${item.itemKey}`,
+      })
+    );
+
+    await vi.waitFor(() => {
+      expect(onMutated).toHaveBeenCalledWith(`Requested spec changes on ${item.itemKey}`);
+      expect(document.body.textContent).toContain("Needs clearer rollback notes");
+      const recoveredStatusBtn = document.body.querySelector(
+        'button[aria-label="Change work item status"]'
+      ) as HTMLButtonElement | null;
+      expect(recoveredStatusBtn).not.toBeNull();
+      expect(recoveredStatusBtn?.disabled).toBe(false);
+    });
+    expect(patchCalls).toHaveLength(1);
+  });
+});
+
+describe("spec approval commands", () => {
+  it("TicketDetailView and WorkItemDialog dispatch approve_spec instead of change_status", async () => {
+    const item = makeWorkItem({
+      id: "wi-approve",
+      itemKey: "CORE-APPROVE",
+      title: "Spec ready for approval",
+      status: "awaiting_spec_approval",
+      specMarkdown: "## Summary\nShip the command dispatcher.",
+      acceptanceCriteria: ["Approve sends approve_spec"],
+      specFeedback: null,
+    });
+    const detail = withServerAllowedActions(makeWorkItemDetail(item));
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (url.endsWith(`/api/v1/work-items/${item.id}/commands`) && method === "POST") {
+          const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+          calls.push({ url, body });
+          return Promise.resolve(
+            jsonResponse({
+              command: body.type,
+              workItemId: item.id,
+              status: "ready",
+              workItem: { ...item, status: "ready" },
+              permalink: `http://localhost/tickets/${item.itemKey}`,
+            })
+          );
+        }
+        return Promise.resolve(jsonResponse(detail));
+      })
+    );
+
+    const pageHost = mountSolid(() => (
+      <TicketDetailView
+        idOrKey={item.itemKey}
+        canWriteTasks={true}
+        canApproveGates={true}
+        refreshNonce={0}
+        backLabel="Back"
+        backHref="/"
+        onNavigateWorkspace={vi.fn()}
+        onNavigateTicket={vi.fn()}
+        onTicketLoaded={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    await vi.waitFor(() => {
+      expect(findButtonByText(pageHost, "Approve spec")).toBeDefined();
+    });
+    findButtonByText(pageHost, "Approve spec")?.click();
+    await vi.waitFor(() => {
+      expect(calls).toContainEqual({
+        url: `/api/v1/work-items/${item.id}/commands`,
+        body: { type: "approve_spec" },
+      });
+    });
+    expect(calls.some((call) => call.body.type === "change_status")).toBe(false);
+
+    cleanupAll();
+    calls.length = 0;
+
+    mountSolid(() => (
+      <WorkItemDialog
+        workItemId={item.id}
+        currentActor={makeActorUser({ role: "human", scopes: ["tasks:write"] })}
+        canWriteTasks={true}
+        canApproveGates={true}
+        refreshNonce={0}
+        onClose={vi.fn()}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+    await vi.waitFor(() => {
+      expect(findButtonByText(document.body, "Approve spec")).toBeDefined();
+    });
+    findButtonByText(document.body, "Approve spec")?.click();
+    await vi.waitFor(() => {
+      expect(calls).toContainEqual({
+        url: `/api/v1/work-items/${item.id}/commands`,
+        body: { type: "approve_spec" },
+      });
+    });
+    expect(calls.some((call) => call.body.type === "change_status")).toBe(false);
   });
 });
 
@@ -11116,7 +13052,7 @@ describe("PROJZ-70 detail view tabs", () => {
       "fetch",
       vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
-        if (url.endsWith("/block") && init?.method === "POST") {
+        if (url.endsWith("/commands") && init?.method === "POST") {
           posted.push(JSON.parse(String(init.body)));
           current = withServerAllowedActions(
             makeWorkItemDetail(
@@ -11137,10 +13073,17 @@ describe("PROJZ-70 detail view tabs", () => {
             ),
           ];
           return Promise.resolve(
-            new Response(JSON.stringify({ status: "blocked" }), {
-              status: 200,
-              headers: { "Content-Type": "application/json" },
-            })
+            new Response(
+              JSON.stringify({
+                command: "declare_blocker",
+                workItemId: current.workItem.id,
+                status: "blocked",
+              }),
+              {
+                status: 200,
+                headers: { "Content-Type": "application/json" },
+              }
+            )
           );
         }
         return Promise.resolve(
@@ -11163,7 +13106,13 @@ describe("PROJZ-70 detail view tabs", () => {
         "Need a production credential"
       );
     });
-    expect(posted).toEqual([{ fencingToken: 4, reason: "Need a production credential" }]);
+    expect(posted).toEqual([
+      {
+        type: "declare_blocker",
+        fencingToken: 4,
+        reason: "Need a production credential",
+      },
+    ]);
     expect(submitTicket.querySelector('[data-declare-blocker="form"]')).toBeNull();
   });
 });
@@ -11475,5 +13424,248 @@ describe("VCS sync health", () => {
         calls.filter((call) => call.url.includes("/vcs/webhook-deliveries?limit=20"))
       ).toHaveLength(getsBefore + 1);
     });
+  });
+});
+
+describe("PROJZ-112 command endpoint payloads", () => {
+  it("InboxView emits approve_spec and reset_quarantine commands", async () => {
+    const specItem = makeWorkItem({
+      id: "wi-spec-1",
+      itemKey: "CORE-20",
+      title: "Spec awaiting approval",
+      status: "awaiting_spec_approval",
+      specMarkdown: "## Plan\nShip it.",
+      acceptanceCriteria: ["Passes checks"],
+    });
+    const quarantinedItem = makeWorkItem({
+      id: "wi-q-1",
+      itemKey: "CORE-21",
+      title: "Quarantined item",
+      status: "quarantined",
+      budget: {
+        maxAttempts: 3,
+        maxFixRounds: 2,
+        maxAgentTurns: 10,
+        maxCostUsd: 5,
+      },
+      attemptsUsed: 3,
+      fixRoundsUsed: 0,
+      turnsUsed: 10,
+      costUsdUsed: 1.5,
+    });
+    const inbox: ProjectInbox = {
+      projectId: "proj-1",
+      pendingGates: [],
+      quarantinedItems: [quarantinedItem],
+      awaitingSpecApprovalItems: [specItem],
+      verdictsByWorkItemId: {},
+    };
+    const posted: Array<{ url: string; body: Record<string, unknown> }> = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+        if (method === "POST" && url.endsWith("/commands")) {
+          const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+          posted.push({ url, body });
+          if (body.type === "approve_spec") {
+            return Promise.resolve(
+              jsonResponse({
+                command: "approve_spec",
+                workItemId: specItem.id,
+                status: "ready",
+                workItem: { ...specItem, status: "ready" },
+                permalink: `http://localhost/tickets/${specItem.itemKey}`,
+              })
+            );
+          }
+          if (body.type === "reset_quarantine") {
+            return Promise.resolve(
+              jsonResponse({
+                command: "reset_quarantine",
+                workItemId: quarantinedItem.id,
+                status: "ready",
+                budget: { ...quarantinedItem.budget, maxAttempts: 4 },
+              })
+            );
+          }
+        }
+        return Promise.resolve(jsonResponse(makeWorkItemDetail(specItem)));
+      })
+    );
+
+    const onMutated = vi.fn();
+    const host = mountSolid(() => (
+      <InboxView
+        inbox={inbox}
+        refreshNonce={0}
+        canApproveGates={true}
+        canDecideSpecs={true}
+        onSelectWorkItem={vi.fn()}
+        onMutated={onMutated}
+      />
+    ));
+    flush();
+
+    const approveSpecBtn = await vi.waitFor(() => {
+      const btn = findButtonByText(host, "Approve spec");
+      expect(btn).toBeDefined();
+      return btn as HTMLButtonElement;
+    });
+    approveSpecBtn.click();
+    await vi.waitFor(() => {
+      expect(onMutated).toHaveBeenCalledWith(`Approved spec for ${specItem.itemKey}`);
+    });
+
+    selectInboxOption(host, quarantinedItem.itemKey);
+    const resetBtn = findButtonByText(host, "Reset Quarantine Budget");
+    expect(resetBtn).toBeDefined();
+    resetBtn?.click();
+    await vi.waitFor(() => {
+      expect(onMutated).toHaveBeenCalledWith(
+        `Reset quarantine budget and requeued ${quarantinedItem.itemKey}`
+      );
+    });
+
+    expect(posted).toEqual([
+      { url: `/api/v1/work-items/${specItem.id}/commands`, body: { type: "approve_spec" } },
+      {
+        url: `/api/v1/work-items/${quarantinedItem.id}/commands`,
+        body: { type: "reset_quarantine", budgetOverride: { maxAttempts: 5 } },
+      },
+    ]);
+  });
+
+  it("DagView emits add_dependency and remove_dependency commands", async () => {
+    const dag: ProjectDag = {
+      projectId: "proj-1",
+      nodes: [
+        {
+          id: "wi-1",
+          itemKey: "CORE-1",
+          title: "Blocker item",
+          status: "ready",
+          priority: 1,
+          type: "feature",
+        },
+        {
+          id: "wi-2",
+          itemKey: "CORE-2",
+          title: "Blocked item",
+          status: "blocked",
+          priority: 1,
+          type: "feature",
+        },
+        {
+          id: "wi-3",
+          itemKey: "CORE-3",
+          title: "Third item",
+          status: "ready",
+          priority: 2,
+          type: "feature",
+        },
+      ],
+      edges: [{ blockerId: "wi-1", blockedId: "wi-2" }],
+      metrics: {
+        layers: { "wi-1": 0, "wi-2": 1, "wi-3": 0 },
+        criticalPathIds: ["wi-1", "wi-2"],
+        unlockImpact: { "wi-1": 1, "wi-2": 0, "wi-3": 0 },
+      },
+    };
+    const posted: Array<{ url: string; body: Record<string, unknown> }> = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        posted.push({ url, body });
+        if (body.type === "add_dependency") {
+          return Promise.resolve(
+            jsonResponse({
+              command: "add_dependency",
+              workItemId: "wi-3",
+              added: true,
+              blockedStatus: "blocked",
+            })
+          );
+        }
+        return Promise.resolve(
+          jsonResponse({
+            command: "remove_dependency",
+            workItemId: "wi-2",
+            removed: true,
+            unlocked: true,
+            status: "ready",
+          })
+        );
+      })
+    );
+
+    const onMutated = vi.fn();
+    const host = mountSolid(() => (
+      <DagView dag={dag} canWriteTasks={true} onSelectWorkItem={vi.fn()} onMutated={onMutated} />
+    ));
+    flush();
+
+    const removeBtn = host.querySelector(
+      'button[aria-label="Remove blocker CORE-1 from CORE-2"]'
+    ) as HTMLButtonElement | null;
+    expect(removeBtn).not.toBeNull();
+    removeBtn?.click();
+    await vi.waitFor(() => {
+      expect(onMutated).toHaveBeenCalledWith("Removed dependency CORE-1 -> CORE-2");
+    });
+
+    const selectOption = async (labelText: string, optionText: string) => {
+      const label = Array.from(host.querySelectorAll("label")).find(
+        (el) => (el.textContent ?? "").trim() === labelText
+      );
+      const triggerId = label?.getAttribute("for");
+      const trigger = triggerId ? document.getElementById(triggerId) : null;
+      expect(trigger).not.toBeNull();
+      const triggerEl = trigger as HTMLElement;
+      triggerEl.click();
+      flush();
+      const option = await vi.waitFor(() => {
+        const controlledId = triggerEl.getAttribute("aria-controls");
+        const listbox = controlledId ? document.getElementById(controlledId) : null;
+        const container =
+          listbox ?? Array.from(document.body.querySelectorAll('[role="listbox"]')).at(-1) ?? null;
+        expect(container).not.toBeNull();
+        const found = Array.from((container as Element).querySelectorAll('[role="option"]')).find(
+          (el) => (el.textContent ?? "").includes(optionText)
+        );
+        expect(found).toBeDefined();
+        return found as HTMLElement;
+      });
+      option.click();
+      flush();
+      await vi.waitFor(() => {
+        expect(triggerEl.textContent ?? "").toContain(optionText);
+      });
+    };
+
+    await selectOption("Blocker (must finish first)", "CORE-1");
+    await selectOption("Blocked Item", "CORE-3");
+    const addBtn = findButtonByText(host, "Add Dependency");
+    expect(addBtn).toBeDefined();
+    addBtn?.click();
+    await vi.waitFor(() => {
+      expect(onMutated).toHaveBeenCalledWith("Added dependency CORE-1 -> CORE-3");
+    });
+
+    expect(posted).toEqual([
+      {
+        url: "/api/v1/work-items/wi-2/commands",
+        body: { type: "remove_dependency", blockerId: "wi-1" },
+      },
+      {
+        url: "/api/v1/work-items/wi-3/commands",
+        body: { type: "add_dependency", blockerId: "wi-1" },
+      },
+    ]);
   });
 });

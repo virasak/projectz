@@ -218,6 +218,14 @@ export interface VcsClient {
     mergeMethod?: VcsMergeMethod;
     installationId?: number;
   }): Promise<{ pullRequestId: string; enabledAt: string | null }>;
+  mergePullRequest(opts: {
+    owner: string;
+    repo: string;
+    prNumber: number;
+    headSha?: string;
+    mergeMethod?: VcsMergeMethod;
+    installationId?: number;
+  }): Promise<{ merged: boolean; sha: string | null }>;
   testConnection(): Promise<VcsConnectionTestResult>;
 }
 

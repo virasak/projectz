@@ -208,7 +208,7 @@ export interface WorkItemMachineContext {
   lastBlockedReviewSha: string | null;
   externalWait: ExternalWaitInfo | null;
   trustBoundaryGlobs: string[];
-  initialStatus: "backlog" | "specifying" | "ready" | "blocked";
+  initialStatus: "backlog" | "specifying" | "awaiting_spec_approval" | "ready" | "blocked";
   lastTransitionReason: string | null;
 }
 
@@ -230,7 +230,7 @@ export const WorkItemMachineContextSchema = z.object({
   lastBlockedReviewSha: z.string().nullable().default(null),
   externalWait: ExternalWaitInfoSchema.nullable().default(null),
   trustBoundaryGlobs: z.array(z.string()),
-  initialStatus: z.enum(["backlog", "specifying", "ready", "blocked"]),
+  initialStatus: z.enum(["backlog", "specifying", "awaiting_spec_approval", "ready", "blocked"]),
   lastTransitionReason: z.string().nullable(),
 });
 
@@ -241,7 +241,7 @@ export interface WorkItemMachineInput {
   type: WorkItemType;
   budget: WorkItemBudget;
   trustBoundaryGlobs?: string[];
-  initialStatus?: "backlog" | "specifying" | "ready" | "blocked";
+  initialStatus?: "backlog" | "specifying" | "awaiting_spec_approval" | "ready" | "blocked";
 }
 
 export type WorkItemMachineEvent =
@@ -370,6 +370,13 @@ export type WorkItemMachineEvent =
       nowMs: number;
       reason?: string;
     }
+  | {
+      type: "FORCE_STOP_LEASE";
+      actorId: string;
+      actorRole: ActorRole;
+      nowMs: number;
+      reason?: string;
+    }
   | { type: "LEASE_EXPIRED"; nowMs: number }
   | {
       type: "RESET_QUARANTINE";
@@ -399,10 +406,16 @@ export type WorkItemMachineEvent =
       toStatus: WorkItemStatus;
       incrementFixRound?: boolean;
       reason?: string;
+    }
+  | {
+      type: "CI_PASSED";
+      headSha: string;
+      nowMs?: number;
     };
 
 export type WorkItemEmittedEvent =
   | { type: "RESCHEDULE_ALARM" }
+  | { type: "CHECK_PR_MERGEABLE" }
   | { type: "SUPERSEDE_PENDING_GATES"; reason: string }
   | { type: "QUARANTINED"; reason: string; reasons?: string[] }
   | { type: "READY_NOTIFICATION"; reason?: string }
@@ -469,7 +482,7 @@ export interface WorkItemHydrationData {
   lastBlockedReviewSha?: string | null;
   externalWait?: ExternalWaitInfo | null;
   trustBoundaryGlobs?: string[];
-  initialStatus?: "backlog" | "specifying" | "ready" | "blocked";
+  initialStatus?: "backlog" | "specifying" | "awaiting_spec_approval" | "ready" | "blocked";
   lastTransitionReason?: string | null;
 }
 
@@ -1090,15 +1103,18 @@ export const workItemMachine = createMachine({
       REQUEST_SPEC_CHANGES: types<EventPayloadSchema<"REQUEST_SPEC_CHANGES">>(),
       DECIDE_APPROVAL_GATE: types<EventPayloadSchema<"DECIDE_APPROVAL_GATE">>(),
       DECLARE_BLOCKER: types<EventPayloadSchema<"DECLARE_BLOCKER">>(),
+      FORCE_STOP_LEASE: types<EventPayloadSchema<"FORCE_STOP_LEASE">>(),
       LEASE_EXPIRED: types<EventPayloadSchema<"LEASE_EXPIRED">>(),
       RESET_QUARANTINE: types<EventPayloadSchema<"RESET_QUARANTINE">>(),
       MARK_MERGED: types<void>(),
       CANCEL: types<EventPayloadSchema<"CANCEL">>(),
       UPDATE_STATUS: types<EventPayloadSchema<"UPDATE_STATUS">>(),
       WEBHOOK_TRANSITION: types<EventPayloadSchema<"WEBHOOK_TRANSITION">>(),
+      CI_PASSED: types<EventPayloadSchema<"CI_PASSED">>(),
     },
     emitted: {
       RESCHEDULE_ALARM: types<void>(),
+      CHECK_PR_MERGEABLE: types<void>(),
       SUPERSEDE_PENDING_GATES: types<EmittedPayloadSchema<"SUPERSEDE_PENDING_GATES">>(),
       QUARANTINED: types<EmittedPayloadSchema<"QUARANTINED">>(),
       READY_NOTIFICATION: types<EmittedPayloadSchema<"READY_NOTIFICATION">>(),
@@ -1212,6 +1228,9 @@ export const workItemMachine = createMachine({
                 }
                 if (context.initialStatus === "specifying") {
                   return { target: "specifying" };
+                }
+                if (context.initialStatus === "awaiting_spec_approval") {
+                  return { target: "awaiting_spec_approval" };
                 }
                 if (context.initialStatus === "blocked") {
                   return { target: "blocked" };
@@ -1399,6 +1418,20 @@ export const workItemMachine = createMachine({
                   tags: ["hasActiveLease"],
                   meta: WORK_ITEM_STATUS_META.specifying,
                   on: {
+                    FORCE_STOP_LEASE: {
+                      meta: { targetStatuses: ["backlog"] },
+                      to: ({ event }) => {
+                        if (event.actorRole !== "human") {
+                          return;
+                        }
+                        return {
+                          target: "#workItem.running.lifecycle.backlog",
+                          context: {
+                            lastTransitionReason: event.reason?.trim() || "force_stop",
+                          },
+                        };
+                      },
+                    },
                     LEASE_EXPIRED: {
                       meta: { targetStatuses: ["backlog"] },
                       to: ({ context, event }, enq) => {
@@ -1650,6 +1683,20 @@ export const workItemMachine = createMachine({
                       target: "blocked",
                       context: {
                         lastTransitionReason: event.reason ?? null,
+                      },
+                    };
+                  },
+                },
+                FORCE_STOP_LEASE: {
+                  meta: { targetStatuses: ["backlog"] },
+                  to: ({ event }) => {
+                    if (event.actorRole !== "human") {
+                      return;
+                    }
+                    return {
+                      target: "#workItem.running.lifecycle.backlog",
+                      context: {
+                        lastTransitionReason: event.reason?.trim() || "force_stop",
                       },
                     };
                   },
@@ -2014,7 +2061,19 @@ export const workItemMachine = createMachine({
                         const shouldConsume =
                           event.consumedReviewLeaseId !== undefined ||
                           (event.focus !== undefined && event.actorRole === "human");
+                        const nowMs = event.nowMs ?? Date.now();
                         if (!shouldConsume) {
+                          if (!isAdvisoryOrErrorVerdict(event) && event.verdict === "pass") {
+                            const hasUnexpired = context.activeReviewLeases.some(
+                              (lease) => lease.expiresAtMs > nowMs
+                            );
+                            if (!hasUnexpired) {
+                              return {
+                                target: ".unclaimed",
+                                reenter: true,
+                              };
+                            }
+                          }
                           return {};
                         }
                         const nextLeases =
@@ -2029,16 +2088,29 @@ export const workItemMachine = createMachine({
                                     lease.reviewedSha === event.reviewedSha
                                   )
                               );
-                        const nowMs = event.nowMs ?? Date.now();
                         const hasUnexpired = nextLeases.some(
                           (lease) => lease.expiresAtMs > nowMs
                         );
                         enq.emit({ type: "RESCHEDULE_ALARM" });
                         return {
                           target: hasUnexpired ? ".claimed" : ".unclaimed",
+                          reenter: !hasUnexpired,
                           context: {
                             activeReviewLeases: nextLeases,
                           },
+                        };
+                      },
+                    },
+                    CI_PASSED: {
+                      meta: { targetStatuses: ["in_review"] },
+                      to: ({ context, event }) => {
+                        const nowMs = event.nowMs ?? Date.now();
+                        const hasUnexpired = context.activeReviewLeases.some(
+                          (lease) => lease.expiresAtMs > nowMs
+                        );
+                        return {
+                          target: hasUnexpired ? ".claimed" : ".unclaimed",
+                          reenter: true,
                         };
                       },
                     },
@@ -2085,6 +2157,9 @@ export const workItemMachine = createMachine({
                   states: {
                     unclaimed: {
                       meta: WORK_ITEM_STATUS_META.in_review,
+                      entry: (_, enq) => {
+                        enq.emit({ type: "CHECK_PR_MERGEABLE" });
+                      },
                     },
                     claimed: {
                       tags: ["hasActiveLease"],
@@ -2548,7 +2623,10 @@ export function createSnapshotFromWorkItem(data: WorkItemHydrationData): WorkIte
     externalWait: data.externalWait ?? null,
     trustBoundaryGlobs: data.trustBoundaryGlobs ?? [],
     initialStatus:
-      data.status === "backlog" || data.status === "specifying" || data.status === "blocked"
+      data.status === "backlog" ||
+      data.status === "specifying" ||
+      data.status === "awaiting_spec_approval" ||
+      data.status === "blocked"
         ? data.status
         : (data.initialStatus ?? "ready"),
     lastTransitionReason: data.lastTransitionReason ?? null,
@@ -2998,6 +3076,18 @@ export function explainTransitionRejection(
       }
       return explainLeaseFailure(ctx, event.actorId, event.fencingToken, event.nowMs);
 
+    case "FORCE_STOP_LEASE":
+      if (event.actorRole !== "human") {
+        return {
+          code: "FORBIDDEN",
+          message: "Only human actors can force stop an active lease",
+        };
+      }
+      return {
+        code: "INVALID_TRANSITION",
+        message: `Cannot force stop lease when work item is '${status}'`,
+      };
+
     case "LEASE_EXPIRED":
       if (status !== "leased" && status !== "in_progress" && status !== "specifying") {
         return {
@@ -3151,6 +3241,13 @@ export function explainTransitionRejection(
         message: `Transition from '${status}' to '${targetStatus}' is not allowed`,
       };
     }
+
+    case "CI_PASSED": {
+      return {
+        code: "INVALID_TRANSITION",
+        message: `Cannot record CI pass when work item is '${status}'`,
+      };
+    }
   }
 }
 
@@ -3176,12 +3273,14 @@ const EVENT_LABELS: Record<WorkItemMachineEvent["type"], string> = {
   REQUEST_SPEC_CHANGES: "Request Spec Changes",
   DECIDE_APPROVAL_GATE: "Decide Approval Gate",
   DECLARE_BLOCKER: "Declare Blocker",
+  FORCE_STOP_LEASE: "Force Stop Lease",
   LEASE_EXPIRED: "Expire Lease",
   RESET_QUARANTINE: "Reset Quarantine",
   MARK_MERGED: "Mark Merged",
   CANCEL: "Cancel Work Item",
   UPDATE_STATUS: "Update Status",
   WEBHOOK_TRANSITION: "Webhook Transition",
+  CI_PASSED: "CI Passed",
 };
 
 function targetKeyToStatus(key: string): WorkItemStatus | null {
@@ -3208,6 +3307,17 @@ function targetKeyToStatus(key: string): WorkItemStatus | null {
 
 function isWorkItemEventType(eventType: string): eventType is WorkItemMachineEvent["type"] {
   return Object.prototype.hasOwnProperty.call(EVENT_LABELS, eventType);
+}
+
+/** Returns the human-readable label for a work item machine event type. */
+export function getWorkItemEventLabel(eventType: string): string {
+  if (eventType === "") {
+    return "Always (eventless)";
+  }
+  if (isWorkItemEventType(eventType)) {
+    return EVENT_LABELS[eventType];
+  }
+  return eventType;
 }
 
 function buildSampleWorkItemEvent(
@@ -3388,6 +3498,13 @@ function buildSampleWorkItemEvent(
         fencingToken: ctx.activeFencingToken,
         nowMs,
       };
+    case "FORCE_STOP_LEASE":
+      return {
+        type: "FORCE_STOP_LEASE",
+        actorId,
+        actorRole: "human",
+        nowMs,
+      };
     case "LEASE_EXPIRED":
       return {
         type: "LEASE_EXPIRED",
@@ -3412,6 +3529,12 @@ function buildSampleWorkItemEvent(
       return {
         type: "WEBHOOK_TRANSITION",
         toStatus: status,
+      };
+    case "CI_PASSED":
+      return {
+        type: "CI_PASSED",
+        headSha: "",
+        nowMs,
       };
   }
 }
@@ -3522,6 +3645,7 @@ const HUMAN_ONLY_EVENTS: ReadonlySet<WorkItemMachineEvent["type"]> = new Set([
   "DECIDE_APPROVAL_GATE",
   "RESET_QUARANTINE",
   "REQUEST_SPEC_CHANGES",
+  "FORCE_STOP_LEASE",
 ]);
 
 /** Events that require the `tasks:write` scope when initiated from the UI. */

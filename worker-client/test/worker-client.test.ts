@@ -56,6 +56,7 @@ import {
   type WorkerWebSocketLike,
 } from "../src/index";
 import { redactLogDetails, shouldUseColor } from "../src/logger";
+import { sanitizeWorktreeDirName } from "../src/spawner";
 
 const execFileAsync = promisify(execFile);
 
@@ -91,6 +92,10 @@ class FakeWebSocket implements WorkerWebSocketLike {
 
   emitServerMessage(msg: WorkerServerToClientMessage): void {
     this.emit("message", { data: JSON.stringify(msg) });
+  }
+
+  emitRawMessage(data: string): void {
+    this.emit("message", { data });
   }
 
   emitUnexpectedClose(code = 1006, reason = "network_lost"): void {
@@ -1101,7 +1106,7 @@ describe("worker-client API and WebSocket clients", () => {
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
 
     expect(receivedMessages).toHaveLength(1);
@@ -1456,7 +1461,7 @@ describe("worker-client API and WebSocket clients", () => {
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
 
     vi.advanceTimersByTime(500);
@@ -1544,7 +1549,7 @@ describe("worker-client API and WebSocket clients", () => {
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
 
     vi.advanceTimersByTime(1500);
@@ -1628,7 +1633,7 @@ describe("worker-client API and WebSocket clients", () => {
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
     sockets[3]?.emitUnexpectedClose(1006, "dropped");
     vi.advanceTimersByTime(99);
@@ -1683,7 +1688,7 @@ describe("worker-client API and WebSocket clients", () => {
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
 
     vi.advanceTimersByTime(500);
@@ -1711,7 +1716,7 @@ describe("worker-client API and WebSocket clients", () => {
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
 
     wsClient.close();
@@ -1721,6 +1726,49 @@ describe("worker-client API and WebSocket clients", () => {
     ).toHaveLength(warnCountBeforeClose);
     expect(closeEvents).toHaveLength(1);
     expect(sockets).toHaveLength(2);
+  });
+
+  it("logs invalid JSON and invalid message frames as distinct warnings", () => {
+    const sockets: FakeWebSocket[] = [];
+    const received: WorkerServerToClientMessage[] = [];
+    const { logger, entries } = createSilentLogger();
+
+    const wsClient = new WorkerWebSocketClient({
+      baseUrl: "https://projectz.example.com",
+      projectId: "proj_1",
+      clientId: "wrk-1",
+      name: "worker-one",
+      hostname: "host-one",
+      runtime: "agy",
+      maxConcurrency: 1,
+      logger,
+      statusSupplier: () => ({ status: "idle", activeJobs: [] }),
+      onMessage: (msg) => received.push(msg),
+      webSocketFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+    });
+
+    wsClient.connect();
+    const socket = sockets[0];
+    if (!socket) {
+      throw new Error("Expected socket");
+    }
+    socket.emitOpen();
+    socket.emitRawMessage("{not-json");
+    socket.emitRawMessage(JSON.stringify({ kind: "not_a_real_kind" }));
+    socket.emitServerMessage({
+      kind: "pong",
+      serverTime: "2026-12-07T15:00:00.500Z",
+      clientId: "wrk-1",
+    });
+
+    expect(received.map((msg) => msg.kind)).toEqual(["pong"]);
+    expect(entries.filter((entry) => entry.event === "worker_ws_invalid_json")).toHaveLength(1);
+    expect(entries.filter((entry) => entry.event === "worker_ws_invalid_message")).toHaveLength(1);
+    wsClient.close();
   });
 });
 
@@ -1891,7 +1939,7 @@ describe("WorkerClientRunner", () => {
         makeTicket({ workItemId: "wi_4", itemKey: "PROJ-4", priority: 4 }),
       ],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
 
     await vi.advanceTimersByTimeAsync(0);
@@ -1989,7 +2037,7 @@ describe("WorkerClientRunner", () => {
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
 
     const emptySummary = await emptyRun;
@@ -2052,7 +2100,7 @@ describe("WorkerClientRunner", () => {
         makeTicket({ workItemId: "wi_second", itemKey: "PROJ-2", priority: 2 }),
       ],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
     await flushMicrotasks();
 
@@ -2112,7 +2160,7 @@ describe("WorkerClientRunner", () => {
       reviewFocus: null,
       readyTickets: [makeTicket({ workItemId: "wi_dry", itemKey: "PROJ-9" })],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
 
     const drySummary = await dryRunPromise;
@@ -2265,7 +2313,7 @@ describe("WorkerClientRunner", () => {
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
 
     await vi.advanceTimersByTimeAsync(1_000);
@@ -2351,7 +2399,7 @@ describe("WorkerClientRunner", () => {
       reviewFocus: null,
       readyTickets: [makeTicket()],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
     await vi.advanceTimersByTimeAsync(10);
 
@@ -2743,7 +2791,7 @@ describe("WorkerClientRunner", () => {
       reviewFocus: "code",
       readyTickets: [],
       reviewTickets: [failTicket, sepTicket],
-        backlogTickets: [],
+      backlogTickets: [],
     });
     await vi.advanceTimersByTimeAsync(10);
 
@@ -2858,7 +2906,7 @@ describe("WorkerClientRunner", () => {
       reviewFocus: "code",
       readyTickets: [],
       reviewTickets: [makeReviewTicket()],
-        backlogTickets: [],
+      backlogTickets: [],
     });
     expect(await dryPromise).toEqual({ completedCount: 1, failedCount: 0 });
     const dryReviewEvent = dryEntries.find((e) => e.event === "worker_dry_run_review_ticket");
@@ -2900,7 +2948,7 @@ describe("WorkerClientRunner", () => {
       reviewFocus: "code",
       readyTickets: [],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
     expect(await emptyPromise).toEqual({ completedCount: 0, failedCount: 0 });
 
@@ -3595,6 +3643,389 @@ describe("WorkerClientRunner", () => {
     expect(sockets[0]?.readyState).toBe(1);
     await runner.stop();
     await runPromise;
+  });
+
+  it("handles stop_job with SIGTERM -> SIGKILL escalation, truthful status, logs, and continues claiming", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const { logger, entries } = createSilentLogger();
+    const claimedIds: string[] = [];
+    const signalsByItem: Array<{ itemKey: string; signal: NodeJS.Signals }> = [];
+    const resolvers = new Map<string, (exit: SpawnedAgentExit) => void>();
+
+    const runner = new WorkerClientRunner(makeConfig({ maxConcurrency: 1 }), {
+      stopKillGraceMs: 40,
+      api: {
+        async resolveProject() {
+          return { id: "proj_1", key: "PROJ", name: "Project Z" };
+        },
+        async listReadyTasks() {
+          return [];
+        },
+        async claimTask(workItemId) {
+          claimedIds.push(workItemId);
+          return {
+            ok: true,
+            leaseId: `lease-${workItemId}`,
+            fencingToken: claimedIds.length,
+            expiresAt: "2026-12-31T04:00:00.000Z",
+            recommendedBranch: `feat/${workItemId}`,
+          };
+        },
+        async renewLease() {
+          return { fencingToken: 1, expiresAt: "2026-12-31T04:00:00.000Z" };
+        },
+      },
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      spawner: {
+        async prepareWorktree(_cfg, branch) {
+          return `/tmp/wt/${branch}`;
+        },
+        spawnAgent(options) {
+          const completion = new Promise<SpawnedAgentExit>((resolve) => {
+            resolvers.set(options.ticket.workItemId, resolve);
+          });
+          return {
+            runId: options.runId,
+            workItemId: options.ticket.workItemId,
+            itemKey: options.ticket.itemKey,
+            branch: options.branch,
+            pid: options.ticket.workItemId === "wi_1" ? 1001 : 1002,
+            completion,
+            terminate(signal = "SIGTERM") {
+              signalsByItem.push({ itemKey: options.ticket.itemKey, signal });
+              if (signal === "SIGKILL") {
+                resolvers.get(options.ticket.workItemId)?.({
+                  exitCode: null,
+                  signal: "SIGKILL",
+                });
+              }
+            },
+          };
+        },
+      },
+      logger,
+    });
+
+    const runPromise = runner.start();
+    await flushMicrotasks();
+    const socket = sockets[0];
+    expect(socket).toBeDefined();
+    socket?.emitOpen();
+    socket?.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: "wrk-test-1",
+      actorId: "actor-1",
+      serverTime: "2026-12-31T03:00:00.000Z",
+      heartbeatIntervalMs: 30_000,
+      heartbeatTimeoutMs: 90_000,
+      role: "builder",
+      reviewFocus: null,
+      readyTickets: [
+        makeTicket({ workItemId: "wi_1", itemKey: "PROJ-1", priority: 1 }),
+        makeTicket({ workItemId: "wi_2", itemKey: "PROJ-2", priority: 2 }),
+      ],
+      reviewTickets: [],
+      backlogTickets: [],
+    });
+    await flushMicrotasks();
+
+    expect(claimedIds).toEqual(["wi_1"]);
+    const startedLog = entries.find((e) => e.event === "worker_job_started");
+    const runId = startedLog?.fields?.runId;
+    expect(typeof runId).toBe("string");
+
+    socket?.emitServerMessage({
+      kind: "stop_job",
+      projectId: "proj_1",
+      clientId: "wrk-test-1",
+      runId: String(runId),
+      workItemId: "wi_1",
+      itemKey: "PROJ-1",
+      reason: "operator_requested",
+      requestedBy: "human-1",
+      timestamp: "2026-12-31T03:00:00.000Z",
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await flushMicrotasks();
+
+    expect(signalsByItem).toEqual([
+      { itemKey: "PROJ-1", signal: "SIGTERM" },
+      { itemKey: "PROJ-1", signal: "SIGKILL" },
+    ]);
+    expect(entries).toContainEqual(
+      expect.objectContaining({
+        level: "info",
+        event: "worker_job_stop_requested",
+        fields: expect.objectContaining({
+          clientId: "wrk-test-1",
+          runId,
+          workItemId: "wi_1",
+          itemKey: "PROJ-1",
+          requestedBy: "human-1",
+          reason: "operator_requested",
+        }),
+      })
+    );
+    expect(entries).toContainEqual(
+      expect.objectContaining({
+        level: "info",
+        event: "worker_job_stopped",
+        fields: expect.objectContaining({
+          clientId: "wrk-test-1",
+          runId,
+          workItemId: "wi_1",
+          itemKey: "PROJ-1",
+          reason: "operator_requested",
+        }),
+      })
+    );
+
+    const statusFrames = socket
+      ?.parsedSentMessages()
+      .filter(
+        (m): m is Extract<WorkerClientToServerMessage, { kind: "worker_status" }> =>
+          m.kind === "worker_status"
+      );
+    const idleAfterStop = statusFrames?.find(
+      (f) => f.status === "idle" && f.activeJobs.length === 0
+    );
+    expect(idleAfterStop).toBeDefined();
+    expect(idleAfterStop?.failedCount).toBe(0);
+    expect(idleAfterStop?.completedCount).toBe(0);
+
+    // Daemon stayed connected and claimed the next ready item.
+    expect(socket?.readyState).toBe(1);
+    expect(socket?.closedCalls).toEqual([]);
+    expect(claimedIds).toEqual(["wi_1", "wi_2"]);
+
+    resolvers.get("wi_2")?.({ exitCode: 0, signal: null });
+    await flushMicrotasks();
+
+    await runner.stop();
+    const summary = await runPromise;
+    expect(summary).toEqual({ completedCount: 1, failedCount: 0 });
+  });
+
+  it("ignores stop_job with stale or unknown runId without crashing or disconnecting", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const { logger, entries } = createSilentLogger();
+    const runner = new WorkerClientRunner(makeConfig(), {
+      api: {
+        async resolveProject() {
+          return { id: "proj_1", key: "PROJ", name: "Project Z" };
+        },
+        async listReadyTasks() {
+          return [];
+        },
+        async claimTask() {
+          throw new Error("unexpected claim");
+        },
+        async renewLease() {
+          throw new Error("unexpected renew");
+        },
+      },
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      logger,
+    });
+
+    const runPromise = runner.start();
+    await flushMicrotasks();
+    const socket = sockets[0];
+    socket?.emitOpen();
+    socket?.emitServerMessage({
+      kind: "stop_job",
+      projectId: "proj_1",
+      clientId: "wrk-test-1",
+      runId: "unknown-run-id",
+      workItemId: "wi_stale",
+      itemKey: "PROJ-99",
+      reason: "late_stop",
+      requestedBy: "human-1",
+      timestamp: "2026-12-31T03:00:00.000Z",
+    });
+    await flushMicrotasks();
+
+    expect(entries).toContainEqual(
+      expect.objectContaining({
+        level: "warn",
+        event: "worker_stop_job_ignored",
+        fields: {
+          clientId: "wrk-test-1",
+          runId: "unknown-run-id",
+          workItemId: "wi_stale",
+          itemKey: "PROJ-99",
+        },
+      })
+    );
+    expect(socket?.readyState).toBe(1);
+    expect(socket?.closedCalls).toEqual([]);
+
+    await runner.stop();
+    await runPromise;
+  });
+
+  it("releases reviewer lease with reason operator_force_stop on stop_job", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const { logger, entries } = createSilentLogger();
+    const releaseCalls: Array<{ workItemId: string; leaseId: string; reason?: string }> = [];
+    const cleanup = vi.fn(async () => {});
+    let resolveExit: ((exit: SpawnedAgentExit) => void) | null = null;
+
+    const runner = new WorkerClientRunner(makeReviewerConfig(), {
+      stopKillGraceMs: 200,
+      api: {
+        async resolveProject() {
+          return { id: "proj_1", key: "PROJ", name: "Project Z" };
+        },
+        async listReadyTasks() {
+          return [];
+        },
+        async claimTask() {
+          throw new Error("unexpected claimTask");
+        },
+        async renewLease() {
+          throw new Error("unexpected renewLease");
+        },
+        async claimReview(workItemId) {
+          return {
+            ok: true,
+            lease: {
+              leaseId: "rev-lease-1",
+              workItemId,
+              focus: "code",
+              reviewedSha: "1111111111111111111111111111111111111111",
+              actorId: "actor-1",
+              expiresAt: "2026-12-31T04:00:00.000Z",
+            },
+          };
+        },
+        async renewReview() {
+          return {
+            leaseId: "rev-lease-1",
+            expiresAt: "2026-12-31T04:00:00.000Z",
+          };
+        },
+        async releaseReview(workItemId, leaseId, reason) {
+          releaseCalls.push({ workItemId, leaseId, reason });
+          return { released: true };
+        },
+      },
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      spawner: {
+        async prepareReviewWorktree() {
+          return {
+            cwd: "/tmp/wt/rev-1",
+            reviewedSha: "1111111111111111111111111111111111111111",
+            baseSha: "0000000000000000000000000000000000000000",
+            frozenDefaultSha: "0000000000000000000000000000000000000000",
+            cleanup,
+          };
+        },
+        spawnAgent(options) {
+          return {
+            runId: options.runId,
+            workItemId: options.ticket.workItemId,
+            itemKey: options.ticket.itemKey,
+            branch: options.branch,
+            pid: 2002,
+            completion: new Promise<SpawnedAgentExit>((resolve) => {
+              resolveExit = resolve;
+            }),
+            terminate(signal = "SIGTERM") {
+              resolveExit?.({ exitCode: null, signal });
+            },
+          };
+        },
+      },
+      logger,
+    });
+
+    const runPromise = runner.start();
+    await flushMicrotasks();
+    const socket = sockets[0];
+    socket?.emitOpen();
+    socket?.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: "rev-test-1",
+      actorId: "actor-1",
+      serverTime: "2026-12-31T03:00:00.000Z",
+      heartbeatIntervalMs: 30_000,
+      heartbeatTimeoutMs: 90_000,
+      role: "reviewer",
+      reviewFocus: "code",
+      readyTickets: [],
+      reviewTickets: [makeReviewTicket({ workItemId: "wi_rev_1", itemKey: "PROJ-101" })],
+      backlogTickets: [],
+    });
+    await flushMicrotasks();
+
+    const startedLog = entries.find((e) => e.event === "worker_review_job_started");
+    const runId = startedLog?.fields?.runId;
+    expect(typeof runId).toBe("string");
+
+    socket?.emitServerMessage({
+      kind: "stop_job",
+      projectId: "proj_1",
+      clientId: "rev-test-1",
+      runId: String(runId),
+      workItemId: "wi_rev_1",
+      itemKey: "PROJ-101",
+      reason: "review_cancelled",
+      requestedBy: "human-2",
+      timestamp: "2026-12-31T03:00:00.000Z",
+    });
+    await flushMicrotasks();
+
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(releaseCalls).toEqual([
+      {
+        workItemId: "wi_rev_1",
+        leaseId: "rev-lease-1",
+        reason: "operator_force_stop",
+      },
+    ]);
+    expect(entries).toContainEqual(
+      expect.objectContaining({
+        level: "info",
+        event: "worker_job_stopped",
+      })
+    );
+
+    await runner.stop();
+    const summary = await runPromise;
+    expect(summary).toEqual({ completedCount: 0, failedCount: 0 });
+  });
+});
+
+describe("sanitizeWorktreeDirName", () => {
+  it("rejects dot-only segments and strips leading and trailing dots and hyphens", () => {
+    expect(sanitizeWorktreeDirName(".")).toBe("worktree");
+    expect(sanitizeWorktreeDirName("..")).toBe("worktree");
+    expect(sanitizeWorktreeDirName("...")).toBe("worktree");
+    expect(sanitizeWorktreeDirName("./.")).toBe("worktree");
+    expect(sanitizeWorktreeDirName(".-.")).toBe("worktree");
+    expect(sanitizeWorktreeDirName("-.-")).toBe("worktree");
+    expect(sanitizeWorktreeDirName("--..--")).toBe("worktree");
+    expect(sanitizeWorktreeDirName("")).toBe("worktree");
+    expect(sanitizeWorktreeDirName("../escape")).toBe("escape");
+    expect(sanitizeWorktreeDirName("feat/proj-7")).toBe("feat-proj-7");
+    expect(sanitizeWorktreeDirName("release/v1.2.3")).toBe("release-v1.2.3");
+    expect(sanitizeWorktreeDirName("foo/..bar")).toBe("foo-..bar");
   });
 });
 
@@ -4629,7 +5060,7 @@ describe("worker log formatting, redaction, forwarding, and lifecycle streaming"
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
     expect(client.isReady()).toBe(true);
     expect(client.sendLogs([])).toBe(false);
@@ -4732,7 +5163,7 @@ describe("worker log formatting, redaction, forwarding, and lifecycle streaming"
       reviewFocus: null,
       readyTickets: [makeTicket({ workItemId: "wi_50", itemKey: "PROJ-50" })],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
 
     const summary = await runPromise;
@@ -4988,9 +5419,14 @@ describe("POSIX process-group isolation and SIGKILL shutdown escalation", () => 
 
     // Missing pid: falls back to child.kill
     childKillCalls.length = 0;
-    signalSpawnedProcess({ pid: undefined, kill: fakeChild.kill }, "SIGTERM", "linux", (pid, sig) => {
-      killCalls.push({ pid, signal: sig });
-    });
+    signalSpawnedProcess(
+      { pid: undefined, kill: fakeChild.kill },
+      "SIGTERM",
+      "linux",
+      (pid, sig) => {
+        killCalls.push({ pid, signal: sig });
+      }
+    );
     expect(killCalls).toEqual([]);
     expect(childKillCalls).toEqual(["SIGTERM"]);
 
@@ -5189,7 +5625,7 @@ describe("POSIX process-group isolation and SIGKILL shutdown escalation", () => 
           reviewFocus: null,
           readyTickets: [makeTicket()],
           reviewTickets: [],
-        backlogTickets: [],
+          backlogTickets: [],
         });
 
         const pidDeadline = Date.now() + 3_000;
@@ -5298,7 +5734,7 @@ describe("POSIX process-group isolation and SIGKILL shutdown escalation", () => 
       reviewFocus: null,
       readyTickets: [makeTicket()],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
     await vi.advanceTimersByTimeAsync(10);
 
@@ -5421,6 +5857,41 @@ describe("POSIX process-group isolation and SIGKILL shutdown escalation", () => 
 
     const summary = await runner.start();
     expect(summary).toEqual({ completedCount: 1, failedCount: 0 });
+    expect(sockets).toHaveLength(0);
+    await expect(runner.stop("late_shutdown")).resolves.toBeUndefined();
+  });
+
+  it("rejects start() and resolves stop() when listBacklogTasks rejects in PM --dry-run", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const { logger } = createSilentLogger();
+
+    const runner = new WorkerClientRunner(makeConfigWithArgs(["--role", "pm", "--dry-run"]), {
+      api: {
+        async resolveProject() {
+          return { id: "proj_1", key: "PROJ", name: "Project Z" };
+        },
+        async listReadyTasks() {
+          return [];
+        },
+        async listBacklogTasks() {
+          throw new Error("backlog lookup failed");
+        },
+        async claimTask() {
+          throw new Error("Should not claim in PM dry-run mode");
+        },
+        async renewLease() {
+          throw new Error("Should not renew in PM dry-run mode");
+        },
+      },
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      logger,
+    });
+
+    await expect(runner.start()).rejects.toThrow("backlog lookup failed");
     expect(sockets).toHaveLength(0);
     await expect(runner.stop("late_shutdown")).resolves.toBeUndefined();
   });
@@ -5633,12 +6104,7 @@ describe("console worker logger", () => {
   });
 
   it("renders agent_stdout and agent_stderr as raw redacted lines without trailing space when empty", () => {
-    const emptyStdout = formatConsoleLogLine(
-      "info",
-      "agent_stdout",
-      { line: "" },
-      plainOptions
-    );
+    const emptyStdout = formatConsoleLogLine("info", "agent_stdout", { line: "" }, plainOptions);
     const emptyStderrWithKey = formatConsoleLogLine(
       "error",
       "agent_stderr",
@@ -5660,9 +6126,7 @@ describe("console worker logger", () => {
 
     expect(emptyStdout).toBe("04:07:09 STDOUT");
     expect(emptyStderrWithKey).toBe("04:07:09 STDERR PROJ-9");
-    expect(redactedStdout).toBe(
-      "04:07:09 STDOUT auth Bearer [REDACTED] and [REDACTED] [REDACTED]"
-    );
+    expect(redactedStdout).toBe("04:07:09 STDOUT auth Bearer [REDACTED] and [REDACTED] [REDACTED]");
     expect(redactedStderr).toBe("04:07:09 STDERR api_key=[REDACTED]");
   });
 
@@ -5717,10 +6181,7 @@ describe("console worker logger", () => {
       plainOptions
     );
     expect(fromEmptyObject).toBe(
-      [
-        "04:07:09 ERROR  worker_server_error",
-        '  {"name":"","message":"","stack":""}',
-      ].join("\n")
+      ["04:07:09 ERROR  worker_server_error", '  {"name":"","message":"","stack":""}'].join("\n")
     );
 
     const fromPlainObject = formatConsoleLogLine(

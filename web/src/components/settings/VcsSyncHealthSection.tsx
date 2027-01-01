@@ -8,6 +8,7 @@ import {
   type VcsProviderMetadata,
   type VcsWebhookDelivery,
 } from "../../api";
+import { isAbortError } from "../../lib/errors";
 import { formatTimestamp } from "../../lib/format";
 import { buildTicketPath } from "../../router";
 import { BANNER_TONE_CLASSES, getProviderPillClass, PILL_BASE } from "../StatusBadge";
@@ -53,10 +54,6 @@ export function formatReconcileOutcome(outcome: ReconcileStalePrsOutcome): strin
       return _exhaustive;
     }
   }
-}
-
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
 }
 
 function errorMessage(error: unknown, fallback: string): string {

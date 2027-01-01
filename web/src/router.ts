@@ -1,3 +1,5 @@
+import { resolveInitialStatechartStatus } from "../../src/domain/statechart-graph";
+import type { WorkItemStatus } from "../../src/domain/types";
 import type { ActiveTab } from "./machines/workspaceMachine";
 
 export type BoardViewMode = "board" | "list";
@@ -11,11 +13,13 @@ export type AppRoute =
     }
   | { kind: "ticket"; idOrKey: string }
   | { kind: "admin" }
-  | { kind: "device"; code: string | null };
+  | { kind: "device"; code: string | null }
+  | { kind: "statechart"; status: WorkItemStatus | null };
 
 const TICKET_PATH_RE = /^\/tickets\/([^/]+)\/?$/;
 const ADMIN_PATH_RE = /^\/admin(?:\/tokens)?\/?$/;
 const DEVICE_PATH_RE = /^\/(?:device|setup\/worker)\/?$/;
+const STATECHART_PATH_RE = /^\/statechart\/?$/;
 
 function parseTab(value: string | null): ActiveTab | null {
   switch (value) {
@@ -60,6 +64,12 @@ export function parseLocation(pathname: string, search: string): AppRoute {
     const rawCode = params.get("code")?.trim() ?? "";
     return { kind: "device", code: rawCode.length > 0 ? rawCode : null };
   }
+  if (STATECHART_PATH_RE.test(pathname)) {
+    return {
+      kind: "statechart",
+      status: resolveInitialStatechartStatus(params.get("status")),
+    };
+  }
   if (ADMIN_PATH_RE.test(pathname) || params.get("tab") === "admin") {
     return { kind: "admin" };
   }
@@ -76,6 +86,10 @@ export function buildAdminPath(): string {
 
 export function buildManualPath(): string {
   return "/manual/";
+}
+
+export function buildStatechartPath(status?: WorkItemStatus | null): string {
+  return status ? `/statechart?status=${encodeURIComponent(status)}` : "/statechart";
 }
 
 export function buildDevicePath(code?: string | null): string {

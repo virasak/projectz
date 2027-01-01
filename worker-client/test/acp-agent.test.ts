@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  AcpRequestTimeoutError,
+  spawnAcpProcess,
+} from "../src/agents/acp";
+import {
+  createUsageStreamParser,
+  signalSpawnedProcess,
   spawnAgentProcess,
   type WorkerClientConfig,
   type WorkerLogger,
@@ -27,10 +33,7 @@ function createTestLogger() {
   return { events, logger };
 }
 
-function spawnFakeAcp(
-  script: string,
-  overrides: Partial<WorkerClientConfig> = {}
-) {
+function spawnFakeAcp(script: string, overrides: Partial<WorkerClientConfig> = {}) {
   const { events, logger } = createTestLogger();
   const config: WorkerClientConfig = {
     url: "https://example.test",
@@ -82,6 +85,77 @@ function spawnFakeAcp(
     logger,
   });
 
+  return { handle, events };
+}
+
+function attachTestLineStream(
+  stream: NodeJS.ReadableStream | null,
+  onLine: (line: string) => void
+): () => void {
+  if (!stream) {
+    return () => {};
+  }
+  let buffer = "";
+  stream.setEncoding("utf8");
+  const onData = (chunk: string): void => {
+    buffer += chunk;
+    let newline = buffer.indexOf("\n");
+    while (newline !== -1) {
+      let line = buffer.slice(0, newline);
+      buffer = buffer.slice(newline + 1);
+      if (line.endsWith("\r")) {
+        line = line.slice(0, -1);
+      }
+      if (line.length > 0) {
+        onLine(line);
+      }
+      newline = buffer.indexOf("\n");
+    }
+  };
+  stream.on("data", onData);
+  return () => {
+    stream.off("data", onData);
+    if (buffer.length > 0) {
+      onLine(buffer);
+      buffer = "";
+    }
+  };
+}
+
+function spawnAcpWithHandshakeTimeout(
+  script: string,
+  options: { handshakeTimeoutMs: number; model?: string | null }
+) {
+  const { events, logger } = createTestLogger();
+  const model = options.model === undefined ? "acp-model-1" : options.model;
+  const usageParser = createUsageStreamParser({
+    runId: "run_acp_timeout",
+    runtime: "acp",
+    model,
+  });
+  const handle = spawnAcpProcess(
+    {
+      runId: "run_acp_timeout",
+      command: { bin: process.execPath, args: ["-e", script] },
+      cwd: process.cwd(),
+      env: process.env,
+      prompt: "Implement ACP support",
+      workItemId: "wi_acp_1",
+      itemKey: "PROJZ-99",
+      mcpServer: "projectz-builder",
+      mcpUrl: "https://example.test/mcp",
+      authToken: "secret-token",
+      devActorId: "dev-actor-42",
+      model,
+      effort: null,
+      reviewFocus: null,
+      usageParser,
+      logger,
+      signalProcessGroup: (child, signal) => signalSpawnedProcess(child, signal),
+      attachLineStream: attachTestLineStream,
+    },
+    { handshakeTimeoutMs: options.handshakeTimeoutMs }
+  );
   return { handle, events };
 }
 
@@ -314,7 +388,10 @@ rl.on("line", (line) => {
     const result = await handle.completion;
 
     expect(result.exitCode).toBe(0);
-    expect(events.some((e) => e.level === "warn" && e.event === "acp_set_model_failed")).toBe(true);
+    const warn = events.find((e) => e.level === "warn" && e.event === "acp_set_model_failed");
+    expect(warn?.fields?.note).toBe(
+      "ACP server does not support session/set_model; continuing with server/default model"
+    );
   });
 
   it("maps non-end_turn stopReasons to exit code 1", async () => {
@@ -400,7 +477,10 @@ rl.on("line", (line) => {
     const { handle, events } = spawnFakeAcp(script, { model: undefined });
 
     await new Promise<void>((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error("Timed out waiting for PROMPT_STARTED")), 5_000);
+      const timeout = setTimeout(
+        () => reject(new Error("Timed out waiting for PROMPT_STARTED")),
+        5_000
+      );
       const timer = setInterval(() => {
         if (events.some((e) => e.event === "agent_stderr" && e.fields?.line === "PROMPT_STARTED")) {
           clearInterval(timer);
@@ -462,5 +542,266 @@ rl.on("line", (line) => {
     expect(result.exitCode).toBe(0);
     expect(elapsedMs).toBeGreaterThanOrEqual(1_800);
     expect(elapsedMs).toBeLessThan(8_000);
+  });
+
+  function requirePid(pid: number | null): number {
+    if (pid === null) {
+      throw new Error("expected ACP child pid");
+    }
+    return pid;
+  }
+
+  function expectProcessGone(pid: number): void {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      expect((error as NodeJS.ErrnoException).code).toBe("ESRCH");
+      return;
+    }
+    throw new Error(`expected pid ${pid} to be gone (ESRCH)`);
+  }
+
+  const IGNORE_SIGTERM_PRELUDE = `
+process.on("SIGTERM", () => {});
+setInterval(() => {}, 60_000);
+${LINE_READER_PRELUDE}
+`;
+
+  it("escalates to SIGKILL when the child ignores SIGTERM after session/prompt completion", {
+    timeout: 20_000,
+  }, async () => {
+    const script = `
+${IGNORE_SIGTERM_PRELUDE}
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+  } else if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess_ignore_term" } });
+  } else if (msg.method === "session/prompt") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`;
+    const { handle, events } = spawnFakeAcp(script, { model: undefined });
+    const result = await handle.completion;
+
+    expect(result.exitCode).toBe(0);
+    expect(result.signal).toBeNull();
+    expect(result.error).toBeUndefined();
+    expectProcessGone(requirePid(handle.pid));
+    expect(events.some((event) => event.level === "warn" && event.event === "acp_force_kill")).toBe(
+      true
+    );
+    expect(events.some((event) => event.event === "acp_kill_timeout")).toBe(false);
+  });
+
+  it("escalates to SIGKILL and preserves the protocol error when runProtocol rejects", {
+    timeout: 20_000,
+  }, async () => {
+    const script = `
+${IGNORE_SIGTERM_PRELUDE}
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      error: { code: -32000, message: "init failed" },
+    });
+  }
+});
+`;
+    const { handle, events } = spawnFakeAcp(script, { model: undefined });
+    const result = await handle.completion;
+
+    expect(result.signal).toBe("SIGKILL");
+    expect(result.error?.message).toContain("init failed");
+    expectProcessGone(requirePid(handle.pid));
+    expect(events.some((event) => event.level === "warn" && event.event === "acp_force_kill")).toBe(
+      true
+    );
+    expect(events.some((event) => event.event === "acp_kill_timeout")).toBe(false);
+  });
+
+  it("terminate(SIGKILL) still reaches the child while SIGTERM escalation is in progress", {
+    timeout: 20_000,
+  }, async () => {
+    const script = `
+${IGNORE_SIGTERM_PRELUDE}
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+  } else if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess_force_kill" } });
+  } else if (msg.method === "session/prompt") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    process.stderr.write("PROMPT_DONE\\n");
+  }
+});
+`;
+    const { handle, events } = spawnFakeAcp(script, { model: undefined });
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(
+        () => reject(new Error("Timed out waiting for PROMPT_DONE")),
+        5_000
+      );
+      const timer = setInterval(() => {
+        if (
+          events.some(
+            (event) => event.event === "agent_stderr" && event.fields?.line === "PROMPT_DONE"
+          )
+        ) {
+          clearInterval(timer);
+          clearTimeout(timeout);
+          resolve();
+        }
+      }, 20);
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    const pid = requirePid(handle.pid);
+    expect(() => process.kill(pid, 0)).not.toThrow();
+    const started = Date.now();
+    handle.terminate("SIGKILL");
+    const result = await handle.completion;
+
+    expect(Date.now() - started).toBeLessThan(1_500);
+    expect(result.exitCode).toBe(0);
+    expect(result.signal).toBeNull();
+    expectProcessGone(pid);
+  });
+
+  it("times out a hung initialize, including non-JSON stdout noise, and stops the child", async () => {
+    const handshakeTimeoutMs = 200;
+    const script = `
+${LINE_READER_PRELUDE}
+setInterval(() => {}, 10_000);
+process.stdout.write("still waiting for interactive auth\\n");
+setInterval(() => {
+  process.stdout.write("still waiting for interactive auth\\n");
+}, 20);
+rl.on("line", () => {});
+`;
+    const { handle, events } = spawnAcpWithHandshakeTimeout(script, { handshakeTimeoutMs });
+    const result = await handle.completion;
+
+    expect(result.error).toBeInstanceOf(AcpRequestTimeoutError);
+    expect(result.error?.message).toBe(
+      `ACP 'initialize' request timed out after ${handshakeTimeoutMs}ms`
+    );
+    expect(
+      events.some(
+        (event) =>
+          event.level === "warn" &&
+          event.event === "acp_request_timeout" &&
+          event.fields?.method === "initialize" &&
+          event.fields?.timeoutMs === handshakeTimeoutMs
+      )
+    ).toBe(true);
+    expect(
+      events.some(
+        (event) =>
+          event.event === "agent_stdout" &&
+          event.fields?.line === "still waiting for interactive auth"
+      )
+    ).toBe(true);
+    expectProcessGone(requirePid(handle.pid));
+  });
+
+  it("times out a hung session/new and stops the child", async () => {
+    const handshakeTimeoutMs = 200;
+    const script = `
+${LINE_READER_PRELUDE}
+setInterval(() => {}, 10_000);
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+  }
+});
+`;
+    const { handle, events } = spawnAcpWithHandshakeTimeout(script, { handshakeTimeoutMs });
+    const result = await handle.completion;
+
+    expect(result.error).toBeInstanceOf(AcpRequestTimeoutError);
+    expect(result.error?.message).toBe(
+      `ACP 'session/new' request timed out after ${handshakeTimeoutMs}ms`
+    );
+    expect(
+      events.some(
+        (event) =>
+          event.level === "warn" &&
+          event.event === "acp_request_timeout" &&
+          event.fields?.method === "session/new" &&
+          event.fields?.timeoutMs === handshakeTimeoutMs
+      )
+    ).toBe(true);
+    expectProcessGone(requirePid(handle.pid));
+  });
+
+  it("times out a hung session/set_model without calling session/prompt and stops the child", async () => {
+    const handshakeTimeoutMs = 200;
+    const script = `
+${LINE_READER_PRELUDE}
+setInterval(() => {}, 10_000);
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+    return;
+  }
+  if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess_model_hang" } });
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    process.stderr.write("PROMPT_CALLED\\n");
+  }
+});
+`;
+    const { handle, events } = spawnAcpWithHandshakeTimeout(script, { handshakeTimeoutMs });
+    const result = await handle.completion;
+
+    expect(result.error).toBeInstanceOf(AcpRequestTimeoutError);
+    expect(result.error?.message).toBe(
+      `ACP 'session/set_model' request timed out after ${handshakeTimeoutMs}ms`
+    );
+    expect(events.some((event) => event.event === "acp_set_model_failed")).toBe(false);
+    expect(
+      events.some((event) => event.event === "agent_stderr" && event.fields?.line === "PROMPT_CALLED")
+    ).toBe(false);
+    expectProcessGone(requirePid(handle.pid));
+  });
+
+  it("lets session/prompt run longer than the handshake timeout", async () => {
+    const handshakeTimeoutMs = 200;
+    const script = `
+${LINE_READER_PRELUDE}
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+  } else if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess_slow_prompt" } });
+  } else if (msg.method === "session/prompt") {
+    setTimeout(() => {
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    }, ${handshakeTimeoutMs + 250});
+  }
+});
+`;
+    const { handle, events } = spawnAcpWithHandshakeTimeout(script, {
+      handshakeTimeoutMs,
+      model: null,
+    });
+    const started = Date.now();
+    const result = await handle.completion;
+
+    expect(result.exitCode).toBe(0);
+    expect(result.error).toBeUndefined();
+    expect(Date.now() - started).toBeGreaterThan(handshakeTimeoutMs);
+    expect(events.some((event) => event.event === "acp_request_timeout")).toBe(false);
   });
 });

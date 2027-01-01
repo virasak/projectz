@@ -2,6 +2,13 @@ import { Hono } from "hono";
 import { ZodError, z } from "zod";
 import packageJson from "../../package.json";
 import { authenticateRequest, requireScope } from "../auth/middleware";
+import {
+  PublicItemCommandSchema,
+  PublicProjectCommandSchema,
+  authorizeWorkItemCommand,
+  extractCommandType,
+  isInternalCommandType,
+} from "../domain/commands";
 import { normalizeReleaseVersion } from "../domain/release-version";
 import {
   AckRoleMessageInputSchema,
@@ -44,19 +51,16 @@ import {
 import {
   DEFAULT_REVIEW_FOCUS,
   PauseWorkerDispatchInputSchema,
+  StopWorkerJobInputSchema,
   WorkerLogsQuerySchema,
 } from "../domain/worker-protocol";
 import type { AuthenticatedActor } from "../domain/types";
 import { DomainError, parseDomainError } from "../lib/errors";
+import { parseContentLength, readStreamWithByteLimit } from "../lib/http";
 import { logError } from "../lib/logger";
 import { buildWorkItemPermalink } from "../lib/urls";
 import { handleMcpRequest } from "../mcp/server";
-import {
-  MAX_MEDIA_BYTES,
-  getArtifactObject,
-  getPublicMediaObject,
-  readStreamWithByteLimit,
-} from "../services/artifacts";
+import { MAX_MEDIA_BYTES, getArtifactObject, getPublicMediaObject } from "../services/artifacts";
 import {
   ackRoleMessage,
   buildBootReport,
@@ -168,15 +172,27 @@ async function parseOptionalJsonBody<T>(
   return schema.parse(raw);
 }
 
-const MULTIPART_OVERHEAD_BYTES = 256 * 1024;
-
-function parseContentLength(raw: string | undefined): number | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!/^\d+$/.test(trimmed)) return null;
-  const parsed = Number(trimmed);
-  return Number.isSafeInteger(parsed) ? parsed : Number.MAX_SAFE_INTEGER;
+async function parsePublicCommandBody<T>(
+  request: Request,
+  schema: z.ZodType<T>
+): Promise<T> {
+  let raw: unknown;
+  try {
+    raw = await request.json();
+  } catch {
+    throw new DomainError("BAD_REQUEST", "Request body must be valid JSON");
+  }
+  const commandType = extractCommandType(raw);
+  if (isInternalCommandType(commandType)) {
+    throw new DomainError(
+      "FORBIDDEN",
+      `Command '${commandType}' is restricted to internal system callers`
+    );
+  }
+  return schema.parse(raw);
 }
+
+const MULTIPART_OVERHEAD_BYTES = 256 * 1024;
 
 export const CONTROL_PLANE_VERSION = normalizeReleaseVersion(packageJson.version);
 
@@ -623,6 +639,24 @@ export function createApp(): Hono<AppBindings> {
     );
   });
 
+  app.post("/api/v1/projects/:projectId/commands", async (c) => {
+    const actor = c.get("actor");
+    const command = await parsePublicCommandBody(c.req.raw, PublicProjectCommandSchema);
+    authorizeWorkItemCommand(actor, command);
+    const project = await getProjectById(c.env.DB, c.req.param("projectId"));
+    const stub = c.env.PROJECT_COORDINATOR.getByName(project.id);
+    const result = await stub.executeProjectCommand({
+      projectId: project.id,
+      projectKey: project.key,
+      defaultBudget: project.defaultBudget,
+      trustBoundaryGlobs: project.trustBoundaryGlobs,
+      actorId: actor.id,
+      actorRole: actor.role,
+      command,
+    });
+    return c.json(result, 201);
+  });
+
   app.get("/api/v1/projects/:projectId/ready-tasks", async (c) => {
     requireScope(c.get("actor"), "tasks:read");
     const projectId = c.req.param("projectId");
@@ -833,6 +867,24 @@ export function createApp(): Hono<AppBindings> {
     );
   });
 
+  app.post("/api/v1/projects/:projectId/worker-jobs/stop", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "projects:write");
+    const input = await parseJsonBody(c.req.raw, StopWorkerJobInputSchema);
+    const project = await getProjectById(c.env.DB, c.req.param("projectId"));
+    const stub = c.env.PROJECT_COORDINATOR.getByName(project.id);
+    return c.json(
+      await stub.stopWorkerJob({
+        projectId: project.id,
+        clientId: input.clientId,
+        runId: input.runId,
+        actorId: actor.id,
+        actorRole: actor.role,
+        reason: input.reason,
+      })
+    );
+  });
+
   app.get("/api/v1/projects/:projectId/worker-logs", async (c) => {
     requireScope(c.get("actor"), "tasks:read");
     const parsed = WorkerLogsQuerySchema.safeParse(c.req.query());
@@ -898,11 +950,29 @@ export function createApp(): Hono<AppBindings> {
       expectedStatus: input.expectedStatus,
       leaseTtlSeconds: input.leaseTtlSeconds,
       specChangeReason: input.specChangeReason,
+      reason: input.reason,
     });
     return c.json({
       workItem,
       permalink: buildWorkItemPermalink(c.env, workItem.itemKey),
     });
+  });
+
+  app.post("/api/v1/work-items/:id/commands", async (c) => {
+    const actor = c.get("actor");
+    const command = await parsePublicCommandBody(c.req.raw, PublicItemCommandSchema);
+    authorizeWorkItemCommand(actor, command);
+    const existing = await getWorkItemByIdOrKey(c.env.DB, c.req.param("id"));
+    const permalink = buildWorkItemPermalink(c.env, existing.itemKey);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(existing.projectId);
+    const result = await stub.executeItemCommand({
+      workItemId: existing.id,
+      actorId: actor.id,
+      actorRole: actor.role,
+      command,
+      permalink,
+    });
+    return c.json(result, 200);
   });
 
   app.get("/api/v1/work-items/:id/context", async (c) => {
@@ -1205,10 +1275,20 @@ export function createApp(): Hono<AppBindings> {
     let mediaMimeType: string;
 
     if (contentType.toLowerCase().includes("multipart/form-data")) {
-      if (contentLength !== null && contentLength > MAX_MEDIA_BYTES + MULTIPART_OVERHEAD_BYTES) {
+      const maxMultipartBytes = MAX_MEDIA_BYTES + MULTIPART_OVERHEAD_BYTES;
+      if (contentLength !== null && contentLength > maxMultipartBytes) {
         throw new DomainError("PAYLOAD_TOO_LARGE", "Media upload exceeds 5 MiB limit");
       }
-      const form = await c.req.raw.formData();
+      const boundedBody = await readStreamWithByteLimit(
+        c.req.raw.body,
+        maxMultipartBytes,
+        "Media payload"
+      );
+      const form = await new Request(c.req.raw.url, {
+        method: c.req.raw.method,
+        headers: { "Content-Type": contentType },
+        body: boundedBody,
+      }).formData();
       const fileEntry = form.get("file");
       if (!fileEntry || typeof fileEntry === "string") {
         throw new DomainError("BAD_REQUEST", "Multipart field 'file' is required");
@@ -1235,7 +1315,7 @@ export function createApp(): Hono<AppBindings> {
           `Media payload exceeds 5 MiB limit (${file.size} bytes)`
         );
       }
-      bytes = await readStreamWithByteLimit(file.stream(), MAX_MEDIA_BYTES);
+      bytes = await readStreamWithByteLimit(file.stream(), MAX_MEDIA_BYTES, "Media payload");
       mediaMimeType = file.type || "application/octet-stream";
     } else {
       const labelQuery = c.req.query("label")?.trim();
@@ -1256,7 +1336,7 @@ export function createApp(): Hono<AppBindings> {
           `Media payload exceeds 5 MiB limit (${contentLength} bytes)`
         );
       }
-      bytes = await readStreamWithByteLimit(c.req.raw.body, MAX_MEDIA_BYTES);
+      bytes = await readStreamWithByteLimit(c.req.raw.body, MAX_MEDIA_BYTES, "Media payload");
       mediaMimeType = contentType || "application/octet-stream";
     }
 

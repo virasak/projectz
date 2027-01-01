@@ -20,7 +20,13 @@ import {
   toActiveReviewLeaseContext,
   WORK_ITEM_STATUS_META,
 } from "../../../src/domain/state-machine";
-import { type AuthenticatedActor, getTrustBoundaryMatches, type WorkItemDetail } from "../api";
+import type { WorkItemStatus } from "../../../src/domain/types";
+import {
+  type AuthenticatedActor,
+  getTrustBoundaryMatches,
+  updateWorkItem,
+  type WorkItemDetail,
+} from "../api";
 import { StatechartInspector } from "../components/StatechartInspector";
 import {
   BANNER_TONE_CLASSES,
@@ -49,6 +55,7 @@ import { TicketHistoryAndGates } from "../components/ticket/TicketHistoryAndGate
 import { TicketMediaSection } from "../components/ticket/TicketMediaSection";
 import { TicketPendingGatesSection } from "../components/ticket/TicketPendingGatesSection";
 import { TicketPullRequestsAndReviews } from "../components/ticket/TicketPullRequestsAndReviews";
+import { statusMovePatch, StatusMoveDialog } from "../components/ticket/StatusMoveDialog";
 import { TicketSidebar } from "../components/ticket/TicketSidebar";
 import { TicketSpecSection } from "../components/ticket/TicketSpecSection";
 import { TicketUsageSection } from "../components/ticket/TicketUsageSection";
@@ -80,6 +87,7 @@ export interface TicketDetailViewProps {
   backHref: string;
   onNavigateWorkspace: () => void;
   onNavigateTicket: (itemKey: string, options?: { replace?: boolean }) => void;
+  onNavigateStatechart?: (status: WorkItemStatus) => void;
   onTicketLoaded: (detail: WorkItemDetail) => void;
   onMutated: (message: string) => Promise<void> | void;
 }
@@ -110,6 +118,8 @@ export function TicketDetailView(props: TicketDetailViewProps) {
   const serverLane = createMemo(() => detail()?.workItem.lane ?? "");
   const serverLabels = createMemo(() => detail()?.workItem.labels.join(", ") ?? "");
   const metadataKey = createMemo(() => `${loadedItemId()}\0${serverLane()}\0${serverLabels()}`);
+  const [statusMoveTarget, setStatusMoveTarget] = createSignal<WorkItemStatus | null>(null);
+  const [statusMoveBusy, setStatusMoveBusy] = createSignal(false);
   const [metadataDraft, setMetadataDraft] = createKeyedStore<TicketMetadataDraftState>(
     metadataKey,
     () => ({
@@ -134,7 +144,9 @@ export function TicketDetailView(props: TicketDetailViewProps) {
     snapshot.matches("submittingGateDecision") ||
     snapshot.matches("resettingQuarantine") ||
     snapshot.matches("resumingExternal") ||
-    snapshot.matches("declaringBlocker");
+    snapshot.matches("declaringBlocker") ||
+    snapshot.matches("approvingSpec") ||
+    snapshot.matches("requestingSpecChanges");
 
   let pendingContentSave = false;
   let loadedWorkItemId: string | null = null;
@@ -331,6 +343,30 @@ export function TicketDetailView(props: TicketDetailViewProps) {
       showRequestSpecChanges: isActionEnabled(caps.actions, "REQUEST_SPEC_CHANGES"),
     };
   });
+
+  const confirmStatusMove = async (reason: string | undefined) => {
+    const target = statusMoveTarget();
+    const current = detail()?.workItem;
+    if (!target || !current || statusMoveBusy()) {
+      return;
+    }
+    setStatusMoveBusy(true);
+    try {
+      const updated = await updateWorkItem(
+        current.id,
+        statusMovePatch(target, current.status, reason)
+      );
+      setStatusMoveTarget(null);
+      void props.onMutated(`Updated ${updated.itemKey}`);
+      send({ type: "REFRESH", idOrKey: updated.itemKey });
+    } catch (error) {
+      toast.error("Update failed", {
+        description: error instanceof Error ? error.message : "Failed to update ticket metadata",
+      });
+    } finally {
+      setStatusMoveBusy(false);
+    }
+  };
 
   const titleInvalid = () => editor.touched.title && editor.title.trim().length === 0;
   const specInvalid = () => editor.touched.spec && editor.spec.trim().length === 0;
@@ -692,11 +728,9 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                         showApprove={d().showApproveSpec}
                         showRequestChanges={d().showRequestSpecChanges}
                         actionBusy={actionBusy()}
-                        onApprove={() =>
-                          send({ type: "SAVE_METADATA", patch: { status: "ready" } })
-                        }
+                        onApprove={() => send({ type: "APPROVE_SPEC" })}
                         onRequestChanges={(reason) =>
-                          send({ type: "SAVE_METADATA", patch: { specChangeReason: reason } })
+                          send({ type: "REQUEST_SPEC_CHANGES", reason })
                         }
                       />
 
@@ -858,7 +892,11 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                         nowMs={nowMs()}
                       />
 
-                      <StatechartInspector detail={d().detail} nowMs={nowMs()} />
+                      <StatechartInspector
+                        detail={d().detail}
+                        nowMs={nowMs()}
+                        onNavigateStatechart={props.onNavigateStatechart}
+                      />
                     </Show>
                   </TabsPanel>
                 </Tabs>
@@ -869,10 +907,20 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                   statusOptions={d().statusOptions}
                   otherAllowedTargets={d().otherAllowedTargets}
                   hasActiveLease={d().hasActiveLease}
-                  statusSelectDisabled={d().statusSelectDisabled}
+                  statusSelectDisabled={d().statusSelectDisabled || statusMoveBusy()}
                   canWriteTasks={canWriteTasks()}
                   canApproveGates={canApproveGates()}
-                  actionBusy={actionBusy()}
+                  actionBusy={actionBusy() || statusMoveBusy()}
+                  statusChangeLocked={statusMoveTarget() !== null || statusMoveBusy()}
+                  onRequestStatusChange={(status) => {
+                    if (statusMoveTarget() !== null || statusMoveBusy()) {
+                      return;
+                    }
+                    if (!d().otherAllowedTargets.includes(status)) {
+                      return;
+                    }
+                    setStatusMoveTarget(status);
+                  }}
                   maxAttemptsInput={maxAttemptsInput()}
                   maxFixRoundsInput={maxFixRoundsInput()}
                   maxTurnsInput={maxTurnsInput()}
@@ -899,6 +947,26 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                   onApplyLabels={handleApplyLabels}
                   onCopyPermalink={(currentDetail) => void handleCopyPermalink(currentDetail)}
                   onTicketLinkClick={handleTicketLinkClick}
+                />
+                <StatusMoveDialog
+                  item={
+                    statusMoveTarget()
+                      ? {
+                          id: d().item.id,
+                          itemKey: d().item.itemKey,
+                          title: d().item.title,
+                          status: d().item.status,
+                        }
+                      : null
+                  }
+                  targetStatus={statusMoveTarget()}
+                  pending={statusMoveBusy()}
+                  onOpenChange={(open) => {
+                    if (!open && !statusMoveBusy()) {
+                      setStatusMoveTarget(null);
+                    }
+                  }}
+                  onConfirm={(reason) => void confirmStatusMove(reason)}
                 />
               </div>
             </div>

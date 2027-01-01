@@ -372,6 +372,26 @@ export function formatBoardEventLine(
         eventLine: `workers:${action} ${event.actorId}${reasonPart}`,
       };
     }
+    case "worker_job_stop_requested": {
+      const reasonPart = event.reason?.trim() ? ` ${quoteEventText(event.reason)}` : "";
+      return {
+        source: options?.source ?? "worker-client",
+        lane: event.lane ?? fallbackLane,
+        workItemId: event.workItemId,
+        eventType: event.kind,
+        eventLine: `worker-client:${event.clientName} stop-requested ${event.itemKey} run=${event.runId} by=${event.actorId}${reasonPart}`,
+      };
+    }
+    case "worker_job_stopped": {
+      const reasonPart = event.reason?.trim() ? ` ${quoteEventText(event.reason)}` : "";
+      return {
+        source: options?.source ?? "worker-client",
+        lane: event.lane ?? fallbackLane,
+        workItemId: event.workItemId,
+        eventType: event.kind,
+        eventLine: `worker-client:${event.clientName} stopped ${event.itemKey} run=${event.runId} by=${event.actorId}${reasonPart}`,
+      };
+    }
     default: {
       const _exhaustive: never = event;
       return _exhaustive;

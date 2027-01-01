@@ -33,6 +33,7 @@ export {
   type ClaimBacklogTaskOutcome,
   type ClaimReviewOutcome,
   type ClaimTaskOutcome,
+  DEFAULT_REQUEST_TIMEOUT_MS,
   ProjectzApiClient,
   type ProjectzApiClientOptions,
   ProjectzApiError,

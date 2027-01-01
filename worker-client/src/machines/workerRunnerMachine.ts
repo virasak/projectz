@@ -64,6 +64,7 @@ export type WorkerRunnerMachineEvent =
   | { type: "PROJECT_RESOLVED"; project: ResolvedProject }
   | { type: "PROJECT_RESOLVE_FAILED" }
   | { type: "DRY_RUN_PM_TICKETS"; tickets: readonly WorkerBacklogTicket[] }
+  | { type: "DRY_RUN_PM_FAILED" }
   | {
       type: "SERVER_REGISTERED";
       readyTickets: readonly WorkerReadyTicket[];
@@ -95,7 +96,7 @@ export type WorkerRunnerMachineEvent =
   | { type: "CLAIM_DRAINED"; key: string }
   | { type: "JOB_STARTED"; key: string; job: WorkerActiveJob }
   | { type: "JOB_PID_UPDATED"; key: string; pid: number }
-  | { type: "JOB_FINISHED"; key: string; succeeded: boolean; nowMs: number }
+  | { type: "JOB_FINISHED"; key: string; outcome: "succeeded" | "failed" | "stopped"; nowMs: number }
   | { type: "STOP"; reason: string }
   | { type: "STOP_GRACE_TIMEOUT" }
   | { type: "STOP_KILL_TIMEOUT" }
@@ -406,11 +407,12 @@ function handleJobFinishedWhileDraining(
 ): { target?: string; context: Partial<WorkerRunnerMachineContext> } {
   const activeJobs = withoutKey(context.activeJobs, event.key);
   const remainingCount = Object.keys(activeJobs).length;
-  const completedCount = context.completedCount + (event.succeeded ? 1 : 0);
-  const failedCount = context.failedCount + (event.succeeded ? 0 : 1);
-  const cooldownUntil = event.succeeded
-    ? context.cooldownUntil
-    : withCooldown(context.cooldownUntil, event.key, event.nowMs, context.cooldownMs);
+  const completedCount = context.completedCount + (event.outcome === "succeeded" ? 1 : 0);
+  const failedCount = context.failedCount + (event.outcome === "failed" ? 1 : 0);
+  const cooldownUntil =
+    event.outcome === "failed"
+      ? withCooldown(context.cooldownUntil, event.key, event.nowMs, context.cooldownMs)
+      : context.cooldownUntil;
 
   enq.emit({
     type: "SEND_STATUS",
@@ -478,6 +480,7 @@ export const workerRunnerMachine = createMachine({
       PROJECT_RESOLVED: types<EventPayload<"PROJECT_RESOLVED">>(),
       PROJECT_RESOLVE_FAILED: types<void>(),
       DRY_RUN_PM_TICKETS: types<EventPayload<"DRY_RUN_PM_TICKETS">>(),
+      DRY_RUN_PM_FAILED: types<void>(),
       SERVER_REGISTERED: types<EventPayload<"SERVER_REGISTERED">>(),
       READY_SNAPSHOT: types<EventPayload<"READY_SNAPSHOT">>(),
       TICKET_READY: types<EventPayload<"TICKET_READY">>(),
@@ -647,6 +650,18 @@ export const workerRunnerMachine = createMachine({
               onceDispatched,
               stopRequested: true,
               stopReason: "dry_run_completed",
+            },
+          };
+        },
+        DRY_RUN_PM_FAILED: ({ context }, enq) => {
+          const reason = context.stopReason ?? "dry_run_failed";
+          enq.emit({ type: "FINALIZE_STOP", reason });
+          return {
+            target: "#workerRunner.draining.finalizing",
+            context: {
+              stopRequested: true,
+              stopReason: reason,
+              queue: [],
             },
           };
         },
@@ -959,11 +974,12 @@ export const workerRunnerMachine = createMachine({
         JOB_FINISHED: ({ context, event }, enq) => {
           const activeJobs = withoutKey(context.activeJobs, event.key);
           const remainingCount = Object.keys(activeJobs).length;
-          const completedCount = context.completedCount + (event.succeeded ? 1 : 0);
-          const failedCount = context.failedCount + (event.succeeded ? 0 : 1);
-          const cooldownUntil = event.succeeded
-            ? context.cooldownUntil
-            : withCooldown(context.cooldownUntil, event.key, event.nowMs, context.cooldownMs);
+          const completedCount = context.completedCount + (event.outcome === "succeeded" ? 1 : 0);
+          const failedCount = context.failedCount + (event.outcome === "failed" ? 1 : 0);
+          const cooldownUntil =
+            event.outcome === "failed"
+              ? withCooldown(context.cooldownUntil, event.key, event.nowMs, context.cooldownMs)
+              : context.cooldownUntil;
           enq.emit({
             type: "SEND_STATUS",
             status: deriveHeartbeatStatus({ draining: false, activeJobCount: remainingCount }),

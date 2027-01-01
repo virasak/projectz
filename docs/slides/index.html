@@ -1593,7 +1593,7 @@
                 <div class="cover-stat">
                   <span class="cover-stat-val">21</span>
                   <span class="cover-stat-label">D1 tables</span>
-                  <span class="cover-stat-sub">Across 13 migrations (<code>0001</code>-<code>0013</code>) plus 10 <code>ProjectCoordinatorDO</code> SQLite tables</span>
+                  <span class="cover-stat-sub">Across 14 migrations (<code>0001</code>-<code>0014</code>) plus 12 <code>ProjectCoordinatorDO</code> SQLite tables</span>
                 </div>
                 <div class="cover-stat">
                   <span class="cover-stat-val">10</span>
@@ -1601,9 +1601,9 @@
                   <span class="cover-stat-sub">7 workspace tabs (Get Started, Board/List, DAG, Inbox, Coordination, Telemetry, Settings) + Ticket, Admin &amp; Device pages</span>
                 </div>
                 <div class="cover-stat">
-                  <span class="cover-stat-val">846/846</span>
+                  <span class="cover-stat-val">981/981</span>
                   <span class="cover-stat-label">Passing tests</span>
-                  <span class="cover-stat-sub"><code>304/304</code> workerd tests (26 suites), <code>297/297</code> worker-client tests (13 suites), <code>245/245</code> Solid 2 web tests (13 suites)</span>
+                  <span class="cover-stat-sub"><code>373/373</code> workerd tests (29 suites), <code>323/323</code> worker-client tests (14 suites), <code>285/285</code> Solid 2 web tests (15 suites)</span>
                 </div>
               </div>
             </div>
@@ -1808,7 +1808,7 @@
                   <g>
                     <rect x="646" y="30" width="454" height="114" rx="10" fill="var(--bg-slide)" stroke="var(--accent)" stroke-width="1.5" />
                     <text x="664" y="54" font-size="14.5" font-weight="700" fill="var(--text-primary)">ProjectCoordinatorDO</text>
-                    <text x="842" y="54" font-size="11" font-family="var(--font-mono)" fill="var(--accent)">10 SQLite tables per projectId</text>
+                    <text x="842" y="54" font-size="11" font-family="var(--font-mono)" fill="var(--accent)">11 SQLite tables per projectId</text>
                     <text x="664" y="73" font-size="11" fill="var(--text-secondary)">XState v6 transitions inside ctx.storage.transactionSync</text>
                     <rect x="664" y="85" width="122" height="22" rx="5" fill="var(--accent-soft)" />
                     <text x="672" y="100" font-size="10.2" font-weight="600" fill="var(--accent)">Leases + Fencing</text>
@@ -1818,13 +1818,13 @@
                     <text x="907" y="100" font-size="10.2" font-weight="600" fill="var(--active-fg)">worker_clients</text>
                     <rect x="1006" y="85" width="80" height="22" rx="5" fill="var(--done-bg)" />
                     <text x="1015" y="100" font-size="10.2" font-weight="600" fill="var(--done-fg)">WS Push</text>
-                    <text x="664" y="129" font-size="8.4" font-family="var(--font-mono)" fill="var(--text-muted)">work_item_state · dag_edges · counters · worker_clients · worker_dispatch_state · review_leases · worker_logs · agent_usage_events · d1_sync_outbox · approval_gates</text>
+                    <text x="664" y="129" font-size="8.0" font-family="var(--font-mono)" fill="var(--text-muted)">work_item_state · dag_edges · counters · worker_clients · worker_job_stops · worker_dispatch_state · review_leases · worker_logs · agent_usage_events · d1_sync_outbox · d1_sync_outbox_dead_letter · approval_gates</text>
                   </g>
 
                   <g>
                     <rect x="646" y="158" width="218" height="102" rx="10" fill="var(--bg-slide)" stroke="var(--border-strong)" stroke-width="1.3" />
                     <text x="662" y="182" font-size="13.5" font-weight="700" fill="var(--text-primary)">Cloudflare D1 (DB)</text>
-                    <text x="662" y="201" font-size="11" fill="var(--text-secondary)">21 tables across 13 migrations</text>
+                    <text x="662" y="201" font-size="11" fill="var(--text-secondary)">22 tables across 14 migrations</text>
                     <text x="662" y="220" font-size="10" font-family="var(--font-mono)" fill="var(--text-muted)">work_items · review_verdicts</text>
                     <text x="662" y="236" font-size="10" font-family="var(--font-mono)" fill="var(--text-muted)">project_vcs_integrations · actors</text>
                     <text x="662" y="250" font-size="10" fill="var(--text-muted)">Mirrored by DO on every commit</text>
@@ -1876,7 +1876,7 @@
 
               <div class="arch-footer">
                 <div class="arch-note">
-                  <strong>Coordinated writes.</strong> <code>ProjectCoordinatorDO</code> maintains 10 SQLite tables including <code>worker_clients</code>, <code>worker_dispatch_state</code>, <code>review_leases</code>, <code>worker_logs</code>, <code>agent_usage_events</code>, <code>d1_sync_outbox</code>, and <code>approval_gates</code>, running XState v6 transitions before mirroring to 21 D1 tables across 13 migrations (<code>0001</code>-<code>0013</code>, including token/model/effort tracking and <code>spec_feedback</code>).
+                  <strong>Coordinated writes.</strong> <code>ProjectCoordinatorDO</code> maintains 12 SQLite tables including <code>worker_clients</code>, <code>worker_job_stops</code>, <code>worker_dispatch_state</code>, <code>review_leases</code>, <code>worker_logs</code>, <code>agent_usage_events</code>, <code>d1_sync_outbox</code>, <code>d1_sync_outbox_dead_letter</code>, and <code>approval_gates</code>, running XState v6 transitions before mirroring to 22 D1 tables across 14 migrations (<code>0001</code>-<code>0014</code>, including token/model/effort tracking, <code>spec_feedback</code>, and <code>vcs_reconcile_effects</code>).
                 </div>
                 <div class="arch-note">
                   <strong>Artifacts and media.</strong> Verification packets and checkpoint logs upload to R2 under <code>artifacts/&lt;workItemId&gt;/</code>, while screenshots serve publicly from <code>/media/*</code>.
@@ -2655,7 +2655,7 @@ projectz-reviewer --project CORE --focus security --advisory</pre>
         </section>
 
         <!-- SLIDE 15: VERIFICATION, SECURITY & QUICKSTART -->
-        <section class="slide" data-slide="15" data-tag="Verification" data-title="Verification, security, and quickstart" data-desc="846 passing tests across workerd, Node, and Solid 2 jsdom, npm run check gate, Access cookie CSRF guard, PWA shell, and local setup commands." aria-label="Slide 15 of 16">
+        <section class="slide" data-slide="15" data-tag="Verification" data-title="Verification, security, and quickstart" data-desc="981 passing tests across workerd, Node, and Solid 2 jsdom, npm run check gate, Access cookie CSRF guard, PWA shell, and local setup commands." aria-label="Slide 15 of 16">
           <header class="slide-head">
             <div class="slide-head-left">
               <div class="eyebrow-row">
@@ -2672,7 +2672,7 @@ projectz-reviewer --project CORE --focus security --advisory</pre>
                 <h3>Verification receipts</h3>
                 <ul class="receipt-list">
                   <li>
-                    <strong>846/846 passing tests.</strong> Runs <code>304/304</code> workerd Vitest tests (26 suites), <code>297/297</code> Node worker-client tests (13 suites), and <code>245/245</code> Solid 2 jsdom component tests (13 suites, <code>vitest.web.config.ts</code>).
+                    <strong>981/981 passing tests.</strong> Runs <code>373/373</code> workerd Vitest tests (29 suites), <code>323/323</code> Node worker-client tests (14 suites), and <code>285/285</code> Solid 2 jsdom component tests (15 suites, <code>vitest.web.config.ts</code>).
                   </li>
                   <li>
                     <strong>Multi-agent soak test.</strong> Races concurrent builder, reviewer, and human actors across a multi-item DAG with zero split-brain leases and exact D1 and DO parity.
@@ -2681,7 +2681,7 @@ projectz-reviewer --project CORE --focus security --advisory</pre>
                     <strong>Full npm run check gate.</strong> Executes <code>lint</code> (<code>biome lint .</code>), <code>typecheck</code> (TS <code>7.1.2</code>), <code>test</code>, <code>test:worker</code>, <code>test:web</code>, <code>build:worker</code>, and <code>dry-run</code>.
                   </li>
                   <li>
-                    <strong>PWA &amp; mobile UX (v0.1.0–v0.11.0).</strong> Installable manifest with shortcuts, <code>agent-pm-shell-v5</code> offline 503 fallback, hybrid Web Push + foreground toast notifications, collapsible sidebar, bottom-sheet dialogs, compact Board and List under 640px, DAG Fit/100% zoom, and <code>RESUME_SYNC</code> reconnect.
+                    <strong>PWA &amp; mobile UX (v0.1.0–v0.15.1).</strong> Installable manifest with shortcuts, <code>agent-pm-shell-v5</code> offline 503 fallback, hybrid Web Push + foreground toast notifications, collapsible sidebar, bottom-sheet dialogs, compact Board and List under 640px, DAG Fit/100% zoom, interactive <code>/statechart</code> view, and <code>RESUME_SYNC</code> reconnect.
                   </li>
                 </ul>
               </section>

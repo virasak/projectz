@@ -257,6 +257,32 @@ export class GiteaClient implements VcsClient {
     };
   }
 
+  /** Merges a Gitea/Forgejo pull request immediately via the REST API. */
+  async mergePullRequest(opts: {
+    owner: string;
+    repo: string;
+    prNumber: number;
+    headSha?: string;
+    mergeMethod?: VcsMergeMethod;
+  }): Promise<{ merged: boolean; sha: string | null }> {
+    const mergeMethod = opts.mergeMethod ?? this.defaultMergeMethod;
+    const doMethod = GITEA_MERGE_METHOD_MAP[mergeMethod];
+    const response = await this.request({
+      method: "POST",
+      path: `/repos/${encodeURIComponent(opts.owner)}/${encodeURIComponent(opts.repo)}/pulls/${opts.prNumber}/merge`,
+      body: {
+        Do: doMethod,
+        ...(opts.headSha ? { head_commit_id: opts.headSha } : {}),
+      },
+    });
+    await response.arrayBuffer();
+
+    return {
+      merged: true,
+      sha: null,
+    };
+  }
+
   /** Verifies credentials and connectivity against `GET /user`. */
   async testConnection(): Promise<VcsConnectionTestResult> {
     try {

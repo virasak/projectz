@@ -63,12 +63,69 @@ async function insertRoleMessage(input: {
 }
 
 async function readCursor(projectId: string, roleId: string): Promise<number> {
+  const row = await readCursorRow(projectId, roleId);
+  return row?.last_seq ?? 0;
+}
+
+async function readCursorRow(
+  projectId: string,
+  roleId: string
+): Promise<{ last_seq: number; updated_at: string } | null> {
   const row = await env.DB.prepare(
-    "SELECT last_seq FROM role_cursors WHERE project_id = ? AND role_id = ? LIMIT 1"
+    "SELECT last_seq, updated_at FROM role_cursors WHERE project_id = ? AND role_id = ? LIMIT 1"
   )
     .bind(projectId, roleId)
-    .first<{ last_seq: number }>();
-  return row?.last_seq ?? 0;
+    .first<{ last_seq: number; updated_at: string }>();
+  return row ?? null;
+}
+
+function bindMethod<T extends object>(target: T, value: unknown): unknown {
+  return typeof value === "function" ? value.bind(target) : value;
+}
+
+/** Runs `beforeRun` once, immediately before the first role_cursors upsert. */
+function withCursorInsertHook(db: D1Database, beforeRun: () => Promise<void>): D1Database {
+  let hooked = false;
+  return new Proxy(db, {
+    get(target, prop, receiver) {
+      if (prop !== "prepare") {
+        return bindMethod(target, Reflect.get(target, prop, receiver));
+      }
+      return (query: string) => {
+        const statement = target.prepare(query);
+        if (!query.includes("INSERT INTO role_cursors")) {
+          return statement;
+        }
+        return new Proxy(statement, {
+          get(stmtTarget, stmtProp, stmtReceiver) {
+            if (stmtProp !== "bind") {
+              return bindMethod(stmtTarget, Reflect.get(stmtTarget, stmtProp, stmtReceiver));
+            }
+            return (...bindArgs: Parameters<typeof statement.bind>) => {
+              const bound = stmtTarget.bind(...bindArgs);
+              return new Proxy(bound, {
+                get(boundTarget, boundProp, boundReceiver) {
+                  if (boundProp !== "run") {
+                    return bindMethod(
+                      boundTarget,
+                      Reflect.get(boundTarget, boundProp, boundReceiver)
+                    );
+                  }
+                  return async () => {
+                    if (!hooked) {
+                      hooked = true;
+                      await beforeRun();
+                    }
+                    return boundTarget.run();
+                  };
+                },
+              });
+            };
+          },
+        });
+      };
+    },
+  });
 }
 
 describe("pollLaneEvents", () => {
@@ -302,6 +359,69 @@ describe("pollLaneEvents", () => {
     expect(result.events.map((ev) => ev.seq)).toEqual(expectedUnreadSeqs);
     expect(result.cursor).toBe(125);
     expect(await readCursor(project.id, "pm")).toBe(125);
+  });
+
+  it("keeps a higher last_seq when a stale cursor upsert commits later, then advances on a newer seq", async () => {
+    const earlier = new Date("2026-06-01T00:00:00.000Z");
+    const staleWriteAt = new Date("2026-06-01T00:00:05.000Z");
+    const advancedAt = new Date("2026-06-01T00:00:10.000Z");
+    const project = await seedProject({ key: "RACE1" });
+    for (const seq of [1, 2, 3, 4]) {
+      await insertProjectEvent({ projectId: project.id, seq, lane: null });
+    }
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(staleWriteAt);
+      const racedDb = withCursorInsertHook(env.DB, async () => {
+        vi.setSystemTime(earlier);
+        const ahead = await pollLaneEvents(env.DB, {
+          projectId: project.id,
+          roleId: "pm",
+        });
+        expect(ahead.cursor).toBe(4);
+        expect(await readCursorRow(project.id, "pm")).toEqual({
+          last_seq: 4,
+          updated_at: earlier.toISOString(),
+        });
+        vi.setSystemTime(staleWriteAt);
+      });
+
+      const stale = await pollLaneEvents(racedDb, {
+        projectId: project.id,
+        roleId: "pm",
+        limit: 2,
+      });
+      expect(stale.events.map((ev) => ev.seq)).toEqual([1, 2]);
+      expect(stale.cursor).toBe(2);
+
+      expect(await readCursorRow(project.id, "pm")).toEqual({
+        last_seq: 4,
+        updated_at: earlier.toISOString(),
+      });
+
+      const replay = await pollLaneEvents(env.DB, {
+        projectId: project.id,
+        roleId: "pm",
+      });
+      expect(replay.events).toEqual([]);
+      expect(replay.cursor).toBe(4);
+
+      await insertProjectEvent({ projectId: project.id, seq: 5, lane: null });
+      vi.setSystemTime(advancedAt);
+      const advanced = await pollLaneEvents(env.DB, {
+        projectId: project.id,
+        roleId: "pm",
+      });
+      expect(advanced.events.map((ev) => ev.seq)).toEqual([5]);
+      expect(advanced.cursor).toBe(5);
+      expect(await readCursorRow(project.id, "pm")).toEqual({
+        last_seq: 5,
+        updated_at: advancedAt.toISOString(),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

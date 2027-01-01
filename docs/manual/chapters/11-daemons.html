@@ -84,7 +84,7 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
           <tr>
             <th scope="row"><code>--runtime &lt;name&gt;</code></th>
             <td><code>PROJECTZ_RUNTIME</code></td>
-            <td>Selects <code>agy</code> (default), <code>claude</code>, <code>codex</code> (defaults to <code>--full-auto</code> unless overridden via <code>--agent-arg</code>), <code>grok</code> (defaults to <code>--always-approve --output-format stream-json</code> unless overridden via <code>--agent-arg</code>), <code>acp</code> (speaks JSON-RPC 2.0 over stdio via <code>--agent-bin</code> / <code>--agent-arg</code>), or <code>custom</code> (paired with <code>--custom-cmd</code>, <code>--model</code>, and <code>--effort</code>; note <code>--effort</code> applies to <code>agy</code> and <code>grok</code> and is ignored with a warning on other runtimes).</td>
+            <td>Selects <code>agy</code> (default), <code>claude</code>, <code>codex</code> (defaults to <code>--full-auto</code> unless overridden via <code>--agent-arg</code>), <code>grok</code> (defaults to <code>--always-approve --output-format stream-json</code> unless overridden via <code>--agent-arg</code>), <code>acp</code> (JSON-RPC 2.0 over stdio, default <code>opencode acp</code>; <code>session/set_model</code> method-not-found is a non-fatal warning), or <code>custom</code> (paired with <code>--custom-cmd</code>, <code>--model</code>, and <code>--effort</code>; note <code>--effort</code> applies to <code>agy</code> and <code>grok</code> and is ignored with a warning on other runtimes).</td>
           </tr>
           <tr>
             <th scope="row"><code>--mcp-server &lt;name&gt;</code></th>

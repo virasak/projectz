@@ -156,6 +156,42 @@ export const PauseWorkerDispatchInputSchema = z.object({
 });
 export type PauseWorkerDispatchInput = z.infer<typeof PauseWorkerDispatchInputSchema>;
 
+export const StopWorkerJobInputSchema = z.object({
+  clientId: z.string().trim().min(1).max(80),
+  runId: z.string().trim().min(1).max(120),
+  reason: z.string().trim().min(1).max(300).optional(),
+});
+export type StopWorkerJobInput = z.infer<typeof StopWorkerJobInputSchema>;
+
+export const StopWorkerJobResponseSchema = z.object({
+  requested: z.literal(true),
+  clientId: z.string(),
+  runId: z.string(),
+  workItemId: z.string(),
+  itemKey: z.string(),
+  role: WorkerClientRoleSchema,
+  previousStatus: z.string().nullable(),
+  nextStatus: z.string().nullable(),
+  releasedReviewLeaseId: z.string().nullable(),
+  reason: z.string().nullable(),
+  requestedBy: z.string(),
+  timestamp: z.string(),
+});
+export type StopWorkerJobResponse = z.infer<typeof StopWorkerJobResponseSchema>;
+
+export const WorkerStopJobMessageSchema = z.object({
+  kind: z.literal("stop_job"),
+  projectId: z.string(),
+  clientId: z.string(),
+  runId: z.string(),
+  workItemId: z.string(),
+  itemKey: z.string(),
+  reason: z.string().nullable(),
+  requestedBy: z.string(),
+  timestamp: z.string(),
+});
+export type WorkerStopJobMessage = z.infer<typeof WorkerStopJobMessageSchema>;
+
 export const WorkerReadyTicketSchema = z.object({
   workItemId: z.string(),
   itemKey: z.string(),
@@ -361,5 +397,6 @@ export const WorkerServerToClientMessageSchema = z.discriminatedUnion("kind", [
     code: z.string(),
     message: z.string(),
   }),
+  WorkerStopJobMessageSchema,
 ]);
 export type WorkerServerToClientMessage = z.infer<typeof WorkerServerToClientMessageSchema>;

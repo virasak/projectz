@@ -2,11 +2,114 @@
 
 All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-builder`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and portable skills).
 
-## Unreleased
+## v0.15.1 (2027-01-01)
+
+Patch release deduplicating VCS reconciliation side effects, displaying the control-plane app version in the sidebar footer, and cleaning up Board drag-and-drop and worker-client edge cases (981/981 tests across 58 suites, 14 lifecycle states, 14 D1 migrations, 22 D1 tables, 12 DO SQLite tables, 86 REST routes, 26 MCP tools).
 
 ### Added
 
-- **Human spec approval (`PROJZ-83`).** Adds lifecycle status `awaiting_spec_approval` between `specifying` and `ready`. A non-human PM submits a finished spec for human approval. A human with `tasks:write` approves it to `ready` or requests changes back to `backlog` with one `specFeedback` note (`migrations/0013_spec_feedback.sql`). The status shares the existing Awaiting Approval column and Approval Inbox. MCP tool count stays 26. D1 table count stays 21.
+- **Sidebar footer app version (`#183`).** Displays the current control-plane release version in `AppSidebarFooter` (`web/src/components/app/AppSidebarFooter.tsx`, `web/src/App.tsx`).
+
+### Fixed
+
+- **VCS reconciliation effect deduplication (`#184`).** Adds `migrations/0014_vcs_reconcile_effects.sql` (`vcs_reconcile_effects` table; 14 D1 migrations, 22 D1 tables) and updates `src/workflows/reconcile.ts` so webhook reconciliation events are deduplicated and VCS side effects run best-effort without failing state convergence.
+- **BoardView unmount timer cleanup (`#176`).** Clears pending `suppressClick` timeouts when `BoardView` unmounts (`web/src/views/BoardView.tsx`).
+- **Worker-client JSON parsing and stop_job cleanup (`#174`).** Reuses `parseJsonWithSchema` across `worker-client/src/*` and drops redundant `stop_job` checks.
+
+### Upgrade Notes
+
+- Apply D1 migration `0014_vcs_reconcile_effects.sql` (automated by the `v*` release workflow). It adds the `vcs_reconcile_effects` table (`(project_id, provider, effect_key)` primary key), bringing D1 to 22 tables across 14 migrations (`ProjectCoordinatorDO` SQLite remains at 12 tables).
+
+## v0.15.0 (2027-01-01)
+
+Minor release adding automatic backend PR merging after a clean review pass and green CI, manual `workflow_dispatch` preview deployments, Markdown rendering in the Approval Inbox detail pane, and sticky collapsed desktop sidebar layout fixes (969/969 tests across 58 suites, 14 lifecycle states, 13 D1 migrations, 21 D1 tables, 12 DO SQLite tables, 86 REST routes, 26 MCP tools).
+
+### Added
+
+- **Backend PR merge after review pass and green CI (`#181`).** Adds `mergePullRequest` across the GitHub, GitLab, and Gitea/Forgejo VCS clients (`src/vcs/providers/*/client.ts`) and triggers backend PR merge via the `in_review.unclaimed` XState entry effect and `ReconcileWorkflow` (`src/workflows/reconcile.ts`, `src/do/ProjectCoordinatorDO.ts`, `src/do/reviews.ts`, `src/do/approval-gates.ts`, `src/domain/commands.ts`, `src/do/commands.ts`) once required reviews pass and CI checks are green.
+
+### Changed
+
+- **Manual preview deployment workflow (`#180`).** Moves preview Worker deployment out of `ci.yml` into `.github/workflows/preview.yml` triggered manually via `workflow_dispatch`.
+
+### Fixed
+
+- **Markdown rendering in Approval Inbox (`#178`).** Renders Markdown in the Approval Inbox detail pane (`InboxView`, `MarkdownView`).
+- **Sticky collapsed desktop sidebar (`#177`).** Uses `overflow-x-clip` in `ProjectSidebar` so the collapsed desktop sidebar icon rail stays sticky while scrolling.
+
+### Upgrade notes
+
+- No new D1 or `ProjectCoordinatorDO` migrations since `v0.14.0` (remains at 13 D1 migrations, 21 D1 tables, and 12 DO SQLite tables).
+- No UI screenshot PNGs under `docs/manual/assets/` or `docs/slides/assets/` were recaptured during this release cut.
+
+## v0.14.0 (2026-12-31)
+
+Minor release introducing the redesigned email-style Approval Inbox, collapsed desktop sidebar icon rail, optional reason dialog for direct status changes, `d1_sync_outbox_dead_letter` isolation, atomic CI review-finding inserts, and timeout/security hardening across the Worker, Web SPA, and `worker-client` daemons (965/965 tests across 58 suites, 14 lifecycle states, 13 D1 migrations, 21 D1 tables, 12 DO SQLite tables, 86 REST routes, 26 MCP tools).
+
+### Changed
+
+- **Email-layout Approval Inbox (`#159`, PROJZ-113).** Refreshes `InboxView` into a split-pane email-style approval inbox for reviewing pending human gates and spec approvals.
+- **Desktop icon rail for collapsed sidebar (`#160`, PROJZ-114).** Keeps a compact icon rail visible when the desktop sidebar is collapsed (`ProjectSidebar`, `AppSidebarFooter`, `AppHeader`).
+- **Optional reason prompt on direct status moves (`#162`, PROJZ-115).** Adds `StatusMoveDialog` to collect an optional reason before executing a direct status change from the board or ticket detail views.
+- **Shared Web and VCS helpers (`#164`, PROJZ-109; `#173`, PROJZ-96).** Shares `isAbortError` and `formatTimestamp` across Web UI views/components and switches `src/vcs/settings.ts` to the shared `parseJsonWithSchema` validator.
+
+### Fixed
+
+- **DO outbox dead-letter isolation (`#166`).** Adds the `d1_sync_outbox_dead_letter` SQLite table in `ProjectCoordinatorDO` (12 DO SQLite tables total) so malformed `d1_sync_outbox` rows are quarantined instead of starving alarms.
+- **Atomic CI review findings on webhook transitions (`#168`).** Inserts CI review findings atomically with webhook-driven state transitions inside `ProjectCoordinatorDO`.
+- **Monotonic role cursor `seq` under concurrent polls (`#167`, PROJZ-93).** Keeps role cursor sequence numbers monotonic when concurrent `poll_lane_events` requests race.
+- **SQL `LIKE` wildcard escaping in `searchWorkItems` (`#172`, PROJZ-95).** Escapes SQL `LIKE` wildcards when searching work items in `src/services/work-items.ts`.
+- **Cloudflare Access JWKS refetch cooldown (`#165`, PROJZ-92).** Adds a cooldown on Cloudflare Access JWKS refetches in `src/auth/cf-access.ts`.
+- **Stale response guards in Admin and Device views (`#171`, PROJZ-107).** Ignores out-of-order stale loader responses in `AdminTokensView` and `DeviceApprovalView`.
+- **Worker-client timeouts and safety fixes (`#158`, PROJZ-97; `#161`, PROJZ-102; `#163`, PROJZ-98; `#169`, PROJZ-99; `#170`, PROJZ-101).** Waits for ACP child exit before settling, times out ACP JSON-RPC handshake calls and `ProjectzApiClient` requests (`worker-client/test/api-client-timeout.test.ts`), rejects dot segments in worktree directory names, and stops the runner when PM dry-run listing fails.
+
+### Upgrade notes
+
+- No new D1 migrations since `v0.13.0` (remains at 13 D1 migrations and 21 D1 tables).
+- `ProjectCoordinatorDO` SQLite grows from 11 to 12 tables with `d1_sync_outbox_dead_letter` (created automatically via `CREATE TABLE IF NOT EXISTS` on DO initialization).
+- Upgrade CLIs together with the control plane to pick up `ProjectzApiClient` and ACP handshake timeouts, worktree path hardening, and PM dry-run failure handling.
+- No UI screenshot PNGs under `docs/manual/assets/` or `docs/slides/assets/` were recaptured during this release cut.
+
+## v0.13.0 (2026-12-31)
+
+Minor release driving work-item state transitions through typed command endpoints, supporting direct creation of items in `awaiting_spec_approval`, and hardening multipart media upload and VCS webhook body size limits (922/922 tests across 56 suites, 14 lifecycle states, 13 D1 migrations, 21 D1 tables, 11 DO SQLite tables, 86 REST routes, 26 MCP tools).
+
+### Added
+
+- **Typed work-item command bus (`#156`, PROJZ-112).** Introduces `src/domain/commands.ts` and `src/do/commands.ts` along with `POST /api/v1/projects/:projectId/commands` and `POST /api/v1/work-items/:id/commands` (86 REST routes total) so the control plane, `ProjectCoordinatorDO`, and Web UI (`web/src/api.ts`, `ticketPageMachine`, `workItemDialogMachine`, `BoardView`, `DagView`, `InboxView`, and `TicketDetailView`) drive work-item state transitions through typed, authorized commands while rejecting internal-only commands with `403 FORBIDDEN`. Includes `change_status` reason forwarding, explicit spec approve/request-changes commands, and 1,500+ lines of unit and coordinator tests in `test/commands.test.ts`.
+- **Create work items directly in `awaiting_spec_approval` (`#153`, PROJZ-111).** Allows creating work items directly in `awaiting_spec_approval` from the API and Web UI (`NewWorkItemDialog`, `QuickWorkItemDialog`), with matching board/lifecycle support, notifications, and updated `docs/manual/chapters/03-board.html` and `skills/projectz-pm/SKILL.md`.
+
+### Fixed
+
+- **Bounded multipart media uploads (`#155`).** Extracts shared streaming byte-limit helpers into `src/lib/http.ts` and bounds multipart upload request bodies before calling `formData()` in `src/api/routes.ts` so oversized uploads are rejected with `413` before unbounded buffering (`test/media-upload-limit.test.ts`).
+- **Bounded VCS webhook payload buffering (`#152`).** Enforces the body size limit before buffering incoming webhook payloads in `src/vcs/webhook.ts` (`test/vcs-webhook-limit.test.ts`).
+- **`WorkItemDialog` busy guard (`#154`).** Includes `requestingSpecChanges` in the `WorkItemDialog` `actionBusy` guard so concurrent actions cannot fire while a spec change request is in flight.
+
+### Upgrade notes
+
+- No new D1 or `ProjectCoordinatorDO` migrations since `v0.12.0` (remains at 13 D1 migrations, 21 D1 tables, and 11 DO SQLite tables).
+- REST route count increases from 84 to 86 with `POST /api/v1/projects/:projectId/commands` and `POST /api/v1/work-items/:id/commands`.
+- No UI screenshot PNGs under `docs/manual/assets/` or `docs/slides/assets/` were recaptured during this release cut.
+
+## v0.12.0 (2026-12-31)
+
+Minor release adding human approval of autonomous PM specs (`awaiting_spec_approval`), force-stopping active agent jobs from the Telemetry UI, the interactive `/statechart` view for `workItemMachine`, and CLI usage docs for running supported coding agents (881/881 tests across 54 suites, 14 lifecycle states, 13 D1 migrations, 21 D1 tables, 11 DO SQLite tables, 84 REST routes, 26 MCP tools).
+
+### Added
+
+- **Human spec approval (`#146`, PROJZ-83).** Adds lifecycle status `awaiting_spec_approval` (14 states total) between `specifying` and `ready`. A non-human PM submits a finished spec for human approval. A human with `tasks:write` approves it to `ready` or requests changes back to `backlog` with one `specFeedback` note (`migrations/0013_spec_feedback.sql`). The status shares the existing Awaiting Approval column and Approval Inbox. MCP tool count stays 26. D1 table count stays 21.
+- **Force stop active agent job from Telemetry UI (`#149`).** Adds `POST /api/v1/projects/:projectId/worker-jobs/stop` (84 REST routes total), the `worker_job_stops` DO SQLite table (11 DO tables total), worker stop-command protocol frames, and **Force Stop** controls in `TelemetryView` so operators can terminate a running agent job from the control plane.
+- **Interactive `/statechart` page (`#150`).** Adds `src/domain/statechart-graph.ts`, `web/src/components/statechart/layout.ts`, `StatechartDetailPanel.tsx`, and `StatechartView.tsx` at `/statechart` to visualize the full `workItemMachine` statechart with interactive node/transition inspection, reachable from the sidebar footer.
+
+### Changed
+
+- **CLI coding agent documentation (`#147`, PROJZ-84).** Adds a Projectz CLI section to `README.md` and updates `docs/manual/chapters/11-daemons.html` documenting how to run supported coding agents (`agy`, `claude`, `codex`, `grok`, `acp`, and `custom`).
+
+### Upgrade notes
+
+- Apply D1 migration `0013_spec_feedback.sql` (automated by the `v*` release workflow). It adds nullable `spec_feedback` on `work_items`. D1 table count stays at 21 across 13 migrations; `ProjectCoordinatorDO` SQLite grows to 11 tables with `worker_job_stops`.
+- Upgrade CLIs together with the control plane so daemons handle remote job force-stop frames and PM workers submit specs through `awaiting_spec_approval`.
+- No UI screenshot PNGs under `docs/manual/assets/` or `docs/slides/assets/` were recaptured during this release cut.
 
 ## v0.11.0 (2026-12-31)
 

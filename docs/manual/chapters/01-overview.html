@@ -10,13 +10,13 @@
   <div id="sec-system-architecture" data-toc-section data-keywords="workers hono projectcoordinatordo d1 r2 queues prreconciliationworkflow websocket webhooks github gitlab gitea forgejo worker_clients review_leases admin tokens cf_authorization">
     <h3>System Architecture</h3>
     <p>
-      Human operators use an installable Solid 2, <code>@ui-sdk/solid</code>, Tailwind CSS v4, and XState v6 PWA spanning seven workspace tabs (<code>Get Started</code>, <code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code>, <code>Coordination</code>, <code>Telemetry</code>, and <code>Settings</code>), direct ticket permalinks at <code>/tickets/:itemKey</code>, global role token management at <code>/admin</code>, and worker device enrollment approval at <code>/device</code> (and <code>/setup/worker</code>), authenticating via Cloudflare Access <code>Cf-Access-Jwt-Assertion</code> or <code>CF_Authorization</code> cookie with same-origin CSRF checks. Autonomous agents call 26 tools over Streamable HTTP at <code>/mcp</code>, builder and reviewer CLI daemons (installed via GitHub Releases or built from <code>worker-client/</code>) stream push updates and batched <code>worker_logs</code> over <code>/ws/projects/:projectId/worker</code>, and project-scoped webhooks at <code>/webhooks/projects/:projectId/:provider</code> reconcile GitHub, GitLab, Gitea, and Forgejo events through <code>VCS_EVENTS_QUEUE</code> and <code>PrReconciliationWorkflow</code>. State persists across 21 Cloudflare D1 tables (migrations <code>0001</code> through <code>0012</code>), 10 <code>ProjectCoordinatorDO</code> SQLite tables, and Cloudflare R2.
+      Human operators use an installable Solid 2, <code>@ui-sdk/solid</code>, Tailwind CSS v4, and XState v6 PWA spanning seven workspace tabs (<code>Get Started</code>, <code>Board</code>, <code>Dependency DAG</code>, <code>Approval Inbox</code>, <code>Coordination</code>, <code>Telemetry</code>, and <code>Settings</code>), direct ticket permalinks at <code>/tickets/:itemKey</code>, global role token management at <code>/admin</code>, and worker device enrollment approval at <code>/device</code> (and <code>/setup/worker</code>), authenticating via Cloudflare Access <code>Cf-Access-Jwt-Assertion</code> or <code>CF_Authorization</code> cookie with same-origin CSRF checks. Autonomous agents call 26 tools over Streamable HTTP at <code>/mcp</code>, builder and reviewer CLI daemons (installed via GitHub Releases or built from <code>worker-client/</code>) stream push updates and batched <code>worker_logs</code> over <code>/ws/projects/:projectId/worker</code>, and project-scoped webhooks at <code>/webhooks/projects/:projectId/:provider</code> reconcile GitHub, GitLab, Gitea, and Forgejo events through <code>VCS_EVENTS_QUEUE</code> and <code>PrReconciliationWorkflow</code>. State persists across 22 Cloudflare D1 tables (migrations <code>0001</code> through <code>0014</code>), 12 <code>ProjectCoordinatorDO</code> SQLite tables, and Cloudflare R2.
     </p>
 
     <div class="diagram-card">
       <div class="diagram-header">
         <span class="diagram-title">Figure 1.1 · Edge Control Plane Architecture</span>
-        <span class="diagram-subtitle">Single-writer ProjectCoordinatorDO backed by 21 D1 tables (13 migrations), 10 DO tables, R2, Queues, and Workflows</span>
+        <span class="diagram-subtitle">Single-writer ProjectCoordinatorDO backed by 22 D1 tables (14 migrations), 12 DO tables, R2, Queues, and Workflows</span>
       </div>
       <div class="diagram-svg-wrap">
         <svg class="diagram-svg" viewBox="0 0 960 440" role="img" aria-label="Agent PM Control Plane system architecture diagram">
@@ -74,7 +74,7 @@
           <!-- Column 3: ProjectCoordinatorDO & Async Pipeline -->
           <rect x="542" y="34" width="222" height="226" rx="12" fill="var(--status-ready-bg)" stroke="var(--status-ready-fg)" stroke-width="2" />
           <text x="558" y="62" font-size="13.5" font-weight="700" fill="var(--status-ready-fg)">ProjectCoordinatorDO</text>
-          <text x="558" y="82" font-size="11" fill="var(--text-primary)">10 SQLite tables per project</text>
+          <text x="558" y="82" font-size="11" fill="var(--text-primary)">11 SQLite tables per project</text>
           <text x="558" y="106" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-secondary)">• work_item_state, dag_edges</text>
           <text x="558" y="126" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-secondary)">• counters, worker_clients</text>
           <text x="558" y="146" font-size="10.5" font-family="var(--font-mono)" fill="var(--text-secondary)">• review_leases, worker_logs</text>
@@ -95,8 +95,8 @@
           <rect x="804" y="48" width="140" height="134" rx="10" fill="var(--bg-surface)" stroke="var(--border-strong)" stroke-width="1.6" />
           <text x="818" y="76" font-size="12.5" font-weight="700" fill="var(--text-primary)">Cloudflare D1</text>
           <text x="818" y="96" font-size="10.5" font-family="var(--font-mono)" fill="var(--accent)">DB (agent-pm-db)</text>
-          <text x="818" y="118" font-size="10.5" fill="var(--text-secondary)">21 tables across</text>
-          <text x="818" y="134" font-size="10.5" fill="var(--text-secondary)">migrations 0001-0012</text>
+          <text x="818" y="118" font-size="10.5" fill="var(--text-secondary)">22 tables across</text>
+          <text x="818" y="134" font-size="10.5" fill="var(--text-secondary)">migrations 0001-0014</text>
           <text x="818" y="152" font-size="10.5" fill="var(--text-secondary)">AES-256-GCM VCS &amp;</text>
           <text x="818" y="167" font-size="10.5" fill="var(--text-secondary)">token prefix metadata</text>
 

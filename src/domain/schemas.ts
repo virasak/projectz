@@ -324,24 +324,27 @@ export const UsageSummarySchema = z.object({
 });
 export type UsageSummary = z.infer<typeof UsageSummarySchema>;
 
-export const UsageReportInputSchema = z
-  .object({
-    runId: z.string().trim().min(1).max(160),
-    runtime: z.string().trim().min(1).max(60),
-    model: z.string().trim().min(1).max(120).nullable().optional(),
-    effort: z.string().trim().min(1).max(60).nullable().optional(),
-    turnsDelta: z.number().int().min(0).max(1_000_000).default(0),
-    inputTokens: z.number().int().min(0).max(1_000_000_000).default(0),
-    outputTokens: z.number().int().min(0).max(1_000_000_000).default(0),
-    cachedTokens: z.number().int().min(0).max(1_000_000_000).default(0),
-    costUsdDelta: z.number().finite().min(0).max(100_000).default(0),
-    costSource: CostSourceSchema,
-    reviewFocus: z.string().trim().min(1).max(60).nullable().optional(),
-  })
-  .refine((v) => v.costSource !== "unpriced" || v.costUsdDelta === 0, {
+export const UsageReportInputBaseSchema = z.object({
+  runId: z.string().trim().min(1).max(160),
+  runtime: z.string().trim().min(1).max(60),
+  model: z.string().trim().min(1).max(120).nullable().optional(),
+  effort: z.string().trim().min(1).max(60).nullable().optional(),
+  turnsDelta: z.number().int().min(0).max(1_000_000).default(0),
+  inputTokens: z.number().int().min(0).max(1_000_000_000).default(0),
+  outputTokens: z.number().int().min(0).max(1_000_000_000).default(0),
+  cachedTokens: z.number().int().min(0).max(1_000_000_000).default(0),
+  costUsdDelta: z.number().finite().min(0).max(100_000).default(0),
+  costSource: CostSourceSchema,
+  reviewFocus: z.string().trim().min(1).max(60).nullable().optional(),
+});
+
+export const UsageReportInputSchema = UsageReportInputBaseSchema.refine(
+  (v) => v.costSource !== "unpriced" || v.costUsdDelta === 0,
+  {
     message: "costUsdDelta must be 0 when costSource is 'unpriced'",
     path: ["costUsdDelta"],
-  });
+  }
+);
 export type UsageReportInput = z.infer<typeof UsageReportInputSchema>;
 
 export const UsageReportResponseSchema = z.object({
@@ -697,6 +700,8 @@ export const BOARD_EVENT_KINDS = [
   "worker_status_updated",
   "worker_event",
   "worker_dispatch_updated",
+  "worker_job_stop_requested",
+  "worker_job_stopped",
 ] as const satisfies readonly BoardEvent["kind"][];
 
 export const BoardEventKindSchema = z.enum(BOARD_EVENT_KINDS);
@@ -930,7 +935,7 @@ export const CreateWorkItemInputSchema = z.object({
   title: z.string().trim().min(1).max(240),
   specMarkdown: z.string().min(1),
   acceptanceCriteria: z.array(z.string().trim().min(1)).optional(),
-  status: z.enum(["backlog", "specifying", "ready"]).optional(),
+  status: z.enum(["backlog", "specifying", "awaiting_spec_approval", "ready"]).optional(),
   priority: z.number().int().min(0).max(4).optional(),
   targetRepoId: z.string().min(1).nullable().optional(),
   labels: z.array(z.string().trim().min(1)).optional(),
@@ -956,6 +961,7 @@ export const UpdateWorkItemInputSchema = z.object({
   expectedStatus: WorkItemStatusSchema.optional(),
   leaseTtlSeconds: z.number().int().min(30).max(3600).optional(),
   specChangeReason: z.string().optional(),
+  reason: z.string().trim().min(1).max(2000).optional(),
 });
 
 export const McpUpdateWorkItemInputSchema = UpdateWorkItemInputSchema.extend({
@@ -2074,6 +2080,14 @@ export const VcsWebhookDeliverySchema = z.object({
   receivedAt: z.string().min(1),
 });
 export type VcsWebhookDelivery = z.infer<typeof VcsWebhookDeliverySchema>;
+
+export const VcsReconcileEffectRowSchema = z.object({
+  project_id: z.string().min(1),
+  provider: z.string().min(1),
+  effect_key: z.string().min(1),
+  created_at: z.string().min(1),
+});
+export type VcsReconcileEffectRow = z.infer<typeof VcsReconcileEffectRowSchema>;
 
 export const VcsWebhookDeliveriesResponseSchema = z.object({
   deliveries: z.array(VcsWebhookDeliverySchema),

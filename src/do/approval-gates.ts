@@ -1,13 +1,15 @@
+import type { WorkItemCommand } from "../domain/commands";
 import {
   getWorkItemStatus,
   type WorkItemEmittedEvent,
-  type WorkItemMachineEvent,
   type WorkItemSnapshot,
 } from "../domain/state-machine";
 import type { ActorRole, ApprovalGateRecord, BoardEvent, WorkItemStatus } from "../domain/types";
 import { generateUlid } from "../domain/ulid";
 import { DomainError } from "../lib/errors";
 import { logWarn } from "../lib/logger";
+import { maybeMergeWorkItemPullRequest } from "../workflows/reconcile";
+import type { CommandCaller, ResolvedCommandFacts } from "./commands";
 import { assertReviewLeaseSync } from "./reviews";
 import {
   CountRowSchema,
@@ -30,7 +32,18 @@ export interface ApprovalGateDeps {
     actor: WorkItemActor;
     emitted: WorkItemEmittedEvent[];
   };
-  sendEventOrThrow(actor: WorkItemActor, event: WorkItemMachineEvent): WorkItemSnapshot;
+  applyCommand(
+    actor: WorkItemActor,
+    command: WorkItemCommand,
+    caller: CommandCaller,
+    facts: ResolvedCommandFacts
+  ): WorkItemSnapshot;
+  canApplyCommand(
+    actor: WorkItemActor,
+    command: WorkItemCommand,
+    caller: CommandCaller,
+    facts: ResolvedCommandFacts
+  ): boolean;
   persistActorRowSync(
     workItemId: string,
     actor: WorkItemActor,
@@ -111,7 +124,8 @@ export function hasPendingApprovalGateOutboxSync(sql: SqlStorage, workItemId: st
 
 export async function hydrateApprovalGatesFromD1IfSafe(
   deps: ApprovalGateDeps,
-  gateId: string
+  gateId: string,
+  expectedWorkItemId?: string
 ): Promise<void> {
   const localRows = deps.ctx.storage.sql
     .exec("SELECT * FROM approval_gates WHERE id = ? LIMIT 1", gateId)
@@ -119,6 +133,9 @@ export async function hydrateApprovalGatesFromD1IfSafe(
   const localRow = localRows[0];
   if (localRow) {
     const parsedLocal = GateLookupSchema.parse(localRow);
+    if (expectedWorkItemId !== undefined && parsedLocal.work_item_id !== expectedWorkItemId) {
+      throw new DomainError("NOT_FOUND", `Approval gate '${gateId}' not found`);
+    }
     if (hasPendingApprovalGateOutboxSync(deps.ctx.storage.sql, parsedLocal.work_item_id)) {
       return;
     }
@@ -160,6 +177,9 @@ export async function hydrateApprovalGatesFromD1IfSafe(
     throw new DomainError("NOT_FOUND", `Approval gate '${gateId}' not found`);
   }
   const parsedGate = GateLookupSchema.parse(rawGate);
+  if (expectedWorkItemId !== undefined && parsedGate.work_item_id !== expectedWorkItemId) {
+    throw new DomainError("NOT_FOUND", `Approval gate '${gateId}' not found`);
+  }
   if (hasPendingApprovalGateOutboxSync(deps.ctx.storage.sql, parsedGate.work_item_id)) {
     throw new DomainError("CONFLICT", "Approval gate state is syncing to D1; retry shortly");
   }
@@ -248,14 +268,18 @@ export async function requestHumanApproval(
       hasValidReviewLease = true;
       shouldConsumeReviewLease = input.reviewLeaseId !== undefined;
     }
-    const nextSnap = deps.sendEventOrThrow(actor, {
-      type: "REQUEST_HUMAN_APPROVAL",
-      actorId: input.actorId,
-      actorRole: effectiveRole,
-      fencingToken: input.fencingToken,
-      hasValidReviewLease,
-      nowMs,
-    });
+    const nextSnap = deps.applyCommand(
+      actor,
+      {
+        type: "request_human_approval",
+        fencingToken: input.fencingToken,
+        gateType: input.gateType,
+        reason: input.reason,
+        reviewLeaseId: input.reviewLeaseId,
+      },
+      { actorId: input.actorId, actorRole: effectiveRole },
+      { hasValidReviewLease, nowMs }
+    );
     const nextStatus = getWorkItemStatus(nextSnap);
     const exitedInReview = row.status === "in_review" && nextStatus !== "in_review";
     if (exitedInReview) {
@@ -381,9 +405,10 @@ export async function decideApprovalGate(
   }
 
   return deps.enqueueGateDecision(async () => {
-    await hydrateApprovalGatesFromD1IfSafe(deps, input.gateId);
+    await hydrateApprovalGatesFromD1IfSafe(deps, input.gateId, input.expectedWorkItemId);
 
-    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
 
     const txResult = deps.ctx.storage.transactionSync(() => {
       const localRows = deps.ctx.storage.sql
@@ -394,6 +419,12 @@ export async function decideApprovalGate(
         throw new DomainError("NOT_FOUND", `Approval gate '${input.gateId}' not found`);
       }
       const gateRow = GateLookupSchema.parse(rawGate);
+      if (
+        input.expectedWorkItemId !== undefined &&
+        gateRow.work_item_id !== input.expectedWorkItemId
+      ) {
+        throw new DomainError("NOT_FOUND", `Approval gate '${input.gateId}' not found`);
+      }
       if (gateRow.status !== "pending") {
         throw new DomainError(
           "CONFLICT",
@@ -411,17 +442,22 @@ export async function decideApprovalGate(
       const otherPendingCount = CountRowSchema.parse(pendingRow).cnt;
 
       const row = deps.getWorkItemRowSync(gateRow.work_item_id);
-      const { actor } = deps.hydrateActorFromRow(row);
+      const { actor, emitted } = deps.hydrateActorFromRow(row);
       const currentStatus = getWorkItemStatus(actor.getSnapshot());
       let nextStatus = currentStatus;
 
       if (currentStatus === "awaiting_human_approval") {
-        const nextSnap = deps.sendEventOrThrow(actor, {
-          type: "DECIDE_APPROVAL_GATE",
-          actorRole: effectiveRole,
-          decision: input.decision,
-          remainingPendingGates: otherPendingCount,
-        });
+        const nextSnap = deps.applyCommand(
+          actor,
+          {
+            type: "decide_approval_gate",
+            gateId: input.gateId,
+            decision: input.decision,
+            decisionNote: input.decisionNote,
+          },
+          { actorId: input.actorId, actorRole: effectiveRole },
+          { remainingPendingGates: otherPendingCount, nowMs }
+        );
         deps.persistActorRowSync(gateRow.work_item_id, actor, nowIso);
         nextStatus = getWorkItemStatus(nextSnap);
       }
@@ -444,6 +480,7 @@ export async function decideApprovalGate(
         projectId: row.project_id,
         nextStatus,
         changed,
+        shouldCheckPrMergeable: emitted.some((e) => e.type === "CHECK_PR_MERGEABLE"),
       };
     });
 
@@ -491,6 +528,14 @@ export async function decideApprovalGate(
       );
     }
 
+    let finalStatus = txResult.nextStatus;
+    if (txResult.shouldCheckPrMergeable) {
+      const mergeResult = await maybeMergeWorkItemPullRequest(deps.env, gateRow.work_item_id);
+      if (mergeResult.merged) {
+        finalStatus = "done";
+      }
+    }
+
     return {
       gate: {
         id: gateRow.id,
@@ -504,7 +549,7 @@ export async function decideApprovalGate(
         createdAt: gateRow.created_at,
         decidedAt: nowIso,
       },
-      status: txResult.nextStatus,
+      status: finalStatus,
     };
   });
 }

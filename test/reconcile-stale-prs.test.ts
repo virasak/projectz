@@ -44,6 +44,10 @@ function makeMockVcsClient(
       pullRequestId: "PR_1",
       enabledAt: null,
     }),
+    mergePullRequest: async () => ({
+      merged: true,
+      sha: "merged-sha-1",
+    }),
     testConnection: async () => ({
       ok: true,
       provider: "github",

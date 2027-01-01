@@ -5,7 +5,6 @@ import {
   getWorkItemCapabilities,
   isActionEnabled,
   isSpecComplete,
-  isTerminalWorkItemStatus,
   toActiveReviewLeaseContext,
   WORK_ITEM_STATUS_META,
 } from "../../../src/domain/state-machine";
@@ -62,6 +61,7 @@ import {
   groupReviewFindings,
 } from "./ticket/helpers";
 import { declaredBlockerReason } from "./ticket/declareBlocker";
+import { StatusMoveDialog } from "./ticket/StatusMoveDialog";
 import { TicketDeclareBlockerSection } from "./ticket/TicketDeclareBlockerSection";
 import { TicketSpecApprovalSection } from "./ticket/TicketSpecApprovalSection";
 import { TicketMediaSection } from "./ticket/TicketMediaSection";
@@ -84,6 +84,7 @@ interface WorkItemDialogProps {
   onClose: () => void;
   onSelectWorkItem: (id: string) => void;
   onOpenFullPage?: (itemKey: string) => void;
+  onNavigateStatechart?: (status: WorkItemStatus) => void;
   onMutated: (message: string) => Promise<void> | void;
 }
 
@@ -95,9 +96,7 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
     (): SpecViewMode => (props.workItemId === null ? "rendered" : "rendered")
   );
   const [activeTab, setActiveTab] = createSignal<DetailTabId>("overview");
-  const [pendingTerminalStatus, setPendingTerminalStatus] = createSignal<WorkItemStatus | null>(
-    null
-  );
+  const [pendingStatus, setPendingStatus] = createSignal<WorkItemStatus | null>(null);
 
   const detail = () => snapshot.context.detail;
   const nowMs = createNowClock(() =>
@@ -118,11 +117,13 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
     snapshot.matches("resettingQuarantine") ||
     snapshot.matches("resumingExternal") ||
     snapshot.matches("declaringBlocker") ||
+    snapshot.matches("requestingSpecChanges") ||
+    snapshot.matches("approvingSpec") ||
     snapshot.matches("updatingStatus");
 
   onSettled(() => {
     const subMutated = actorRef.on("MUTATED", (event) => {
-      setPendingTerminalStatus(null);
+      setPendingStatus(null);
       void props.onMutated(event.message);
     });
     const subError = actorRef.on("NOTIFY_ERROR", (event) => {
@@ -138,7 +139,7 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
     () => props.workItemId,
     (id) => {
       setActiveTab("overview");
-      setPendingTerminalStatus(null);
+      setPendingStatus(null);
       send({ type: "OPEN", workItemId: id });
     }
   );
@@ -233,27 +234,28 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
   });
 
   const handleStatusSelect = (nextValue: string) => {
-    if (!canMoveStatus() || actionBusy()) {
+    if (!canMoveStatus() || actionBusy() || pendingStatus() !== null) {
       return;
     }
     const target = statusTargetList().find((status) => status === nextValue);
     if (!target) {
       return;
     }
-    if (isTerminalWorkItemStatus(target)) {
-      setPendingTerminalStatus(target);
-      return;
-    }
-    setPendingTerminalStatus(null);
-    send({ type: "CHANGE_STATUS", status: target });
+    setPendingStatus(target);
   };
 
-  const confirmTerminalStatus = () => {
-    const target = pendingTerminalStatus();
-    if (!canMoveStatus() || !target || actionBusy()) {
+  const confirmStatusMove = (reason: string | undefined) => {
+    const target = pendingStatus();
+    const current = item();
+    if (!canMoveStatus() || !target || !current || actionBusy()) {
       return;
     }
-    send({ type: "CHANGE_STATUS", status: target });
+    send({
+      type: "CHANGE_STATUS",
+      status: target,
+      expectedStatus: current.status,
+      ...(reason !== undefined ? { reason } : {}),
+    });
   };
 
   const handleCopyLink = async () => {
@@ -512,7 +514,7 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                         "REQUEST_SPEC_CHANGES"
                       )}
                       actionBusy={actionBusy()}
-                      onApprove={() => send({ type: "CHANGE_STATUS", status: "ready" })}
+                      onApprove={() => send({ type: "APPROVE_SPEC" })}
                       onRequestChanges={(reason) => send({ type: "REQUEST_SPEC_CHANGES", reason })}
                     />
 
@@ -618,44 +620,28 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                             onValueChange={handleStatusSelect}
                           />
                         </div>
-                        <Show when={pendingTerminalStatus()}>
-                          {(pending) => (
-                            <div
-                              class="flex flex-col gap-2.5 rounded-md border border-status-approval-fg/30 bg-status-approval-bg/30 p-3 sm:flex-row sm:items-center sm:justify-between"
-                              role="alert"
-                            >
-                              <p class="m-0 text-xs text-text-primary">
-                                Move to <strong>{WORK_ITEM_STATUS_META[pending()].label}</strong>?
-                                Terminal states cannot be reverted.
-                              </p>
-                              <div class="flex flex-wrap items-center gap-2">
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  disabled={actionBusy()}
-                                  onClick={() => setPendingTerminalStatus(null)}
-                                >
-                                  Cancel
-                                </Button>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant={
-                                    WORK_ITEM_STATUS_META[pending()].tone === "danger"
-                                      ? "danger"
-                                      : "approve"
-                                  }
-                                  disabled={actionBusy()}
-                                  onClick={confirmTerminalStatus}
-                                >
-                                  {actionBusy() ? "Updating…" : "Confirm"}
-                                </Button>
-                              </div>
-                            </div>
-                          )}
-                        </Show>
                       </section>
                     </Show>
+                    <StatusMoveDialog
+                      item={
+                        pendingStatus() && it()
+                          ? {
+                              id: it().id,
+                              itemKey: it().itemKey,
+                              title: it().title,
+                              status: it().status,
+                            }
+                          : null
+                      }
+                      targetStatus={pendingStatus()}
+                      pending={actionBusy()}
+                      onOpenChange={(open) => {
+                        if (!open && !actionBusy()) {
+                          setPendingStatus(null);
+                        }
+                      }}
+                      onConfirm={confirmStatusMove}
+                    />
 
                     <section class="flex flex-col gap-2">
                       <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1183,7 +1169,17 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
 
                 <TabsPanel value="state" keepMounted class="flex flex-col gap-4">
                   <Show when={activeTab() === "state"}>
-                    <StatechartInspector detail={currentDetail()} nowMs={nowMs()} />
+                    <StatechartInspector
+                      detail={currentDetail()}
+                      nowMs={nowMs()}
+                      onNavigateStatechart={(status) => {
+                        if (!props.onNavigateStatechart) {
+                          return;
+                        }
+                        props.onClose();
+                        props.onNavigateStatechart(status);
+                      }}
+                    />
                   </Show>
                 </TabsPanel>
               </Tabs>

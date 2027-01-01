@@ -15,6 +15,7 @@ import type {
   CostSource,
   ExternalWaitInfo,
   GateType,
+  ReviewFinding,
   ReviewGateVerdict,
   ReviewSeverity,
   ReviewVerdict,
@@ -113,6 +114,22 @@ export const D1OutboxStatementSchema = z.object({
 
 export const D1OutboxStatementsSchema = z.array(D1OutboxStatementSchema);
 
+export const D1_OUTBOX_MAX_ATTEMPTS = 20;
+export const D1_OUTBOX_DEAD_LETTER_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
+export const D1OutboxDeadLetterReasonSchema = z.enum([
+  "malformed_outbox_row",
+  "malformed_statements_json",
+  "malformed_broadcast_json",
+  "max_attempts_exceeded",
+]);
+
+export type D1OutboxDeadLetterReason = z.infer<typeof D1OutboxDeadLetterReasonSchema>;
+
+export const D1OutboxRowIdSchema = z.object({
+  id: z.number().int(),
+});
+
 export const D1OutboxRowSchema = z.object({
   id: z.number().int(),
   work_item_id: z.string().nullable(),
@@ -209,6 +226,20 @@ export const DoWorkerDispatchStateRowSchema = z.object({
   paused_reason: z.string().nullable(),
   updated_at: z.string(),
 });
+
+export const DoWorkerJobStopRowSchema = z.object({
+  client_id: z.string(),
+  run_id: z.string(),
+  project_id: z.string(),
+  client_name: z.string(),
+  work_item_id: z.string(),
+  item_key: z.string(),
+  actor_id: z.string(),
+  reason: z.string().nullable(),
+  lane: z.string().nullable(),
+  requested_at: z.string(),
+});
+export type DoWorkerJobStopRow = z.infer<typeof DoWorkerJobStopRowSchema>;
 
 export const PragmaColumnRowSchema = z.object({
   name: z.string(),
@@ -411,7 +442,7 @@ export interface RegisterWorkItemInput {
   title: string;
   specMarkdown: string;
   acceptanceCriteria: string[];
-  status?: "backlog" | "specifying" | "ready";
+  status?: "backlog" | "specifying" | "awaiting_spec_approval" | "ready";
   priority?: number;
   targetRepoId?: string | null;
   labels?: string[];
@@ -438,6 +469,8 @@ export interface UpdateWorkItemInput {
   expectedStatus?: WorkItemStatus;
   leaseTtlSeconds?: number;
   specChangeReason?: string;
+  /** Forwarded onto `change_status` so the machine records `lastTransitionReason`. */
+  reason?: string;
 }
 
 export interface PauseForExternalInput {
@@ -600,6 +633,7 @@ export interface DecideApprovalGateInput {
   actorRole?: ActorRole;
   decision: "approved" | "rejected";
   decisionNote?: string;
+  expectedWorkItemId?: string;
 }
 
 export interface DeclareBlockerInput {
@@ -622,11 +656,24 @@ export interface MarkMergedInput {
   mergedAt: string;
 }
 
+export interface WebhookReviewFindingInput {
+  id: string;
+  actorId: string;
+  verdict: ReviewFinding["verdict"];
+  filePath?: string | null;
+  lineNumber?: number | null;
+  severity: ReviewFinding["severity"];
+  body: string;
+  createdAt?: string;
+}
+
 export interface TransitionFromWebhookInput {
   workItemId: string;
   toStatus: WorkItemStatus;
   reason: string;
   incrementFixRound?: boolean;
+  expectedStatus?: WorkItemStatus;
+  reviewFinding?: WebhookReviewFindingInput;
 }
 
 export interface LeaseSnapshot {

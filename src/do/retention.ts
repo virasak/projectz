@@ -1,15 +1,17 @@
+import type { WorkItemCommand } from "../domain/commands";
 import {
   getWorkItemStatus,
   type WorkItemEmittedEvent,
-  type WorkItemMachineEvent,
   type WorkItemSnapshot,
 } from "../domain/state-machine";
 import type { BoardEvent, WorkItemStatus } from "../domain/types";
 import { WORKER_HEARTBEAT_TIMEOUT_MS } from "../domain/worker-protocol";
 import { logError } from "../lib/logger";
+import type { CommandCaller, ResolvedCommandFacts } from "./commands";
 import {
   ALARM_COALESCE_WINDOW_MS,
   type D1OutboxStatement,
+  D1_OUTBOX_DEAD_LETTER_RETENTION_MS,
   DEVICE_ENROLLMENT_RETENTION_MS,
   DISCONNECTED_WORKER_RETENTION_MS,
   type DoWorkItemRow,
@@ -30,7 +32,18 @@ export interface LeaseExpiryDeps {
     actor: WorkItemActor;
     emitted: WorkItemEmittedEvent[];
   };
-  sendEventOrThrow(actor: WorkItemActor, event: WorkItemMachineEvent): WorkItemSnapshot;
+  applyCommand(
+    actor: WorkItemActor,
+    command: WorkItemCommand,
+    caller: CommandCaller,
+    facts: ResolvedCommandFacts
+  ): WorkItemSnapshot;
+  canApplyCommand(
+    actor: WorkItemActor,
+    command: WorkItemCommand,
+    caller: CommandCaller,
+    facts: ResolvedCommandFacts
+  ): boolean;
   persistActorRowSync(
     workItemId: string,
     actor: WorkItemActor,
@@ -84,12 +97,13 @@ export async function expireWorkItemLeases(
     for (const raw of rows) {
       const row = DoWorkItemRowSchema.parse(raw);
       const { actor } = deps.hydrateActorFromRow(row);
-      const expireEvent: WorkItemMachineEvent = { type: "LEASE_EXPIRED", nowMs };
-      if (!actor.getSnapshot().can(expireEvent)) {
+      const expireCommand: WorkItemCommand = { type: "expire_lease", nowMs };
+      const systemCaller: CommandCaller = { actorId: "system", actorRole: "human" };
+      if (!deps.canApplyCommand(actor, expireCommand, systemCaller, { nowMs })) {
         continue;
       }
       const priorFencingToken = row.active_fencing_token;
-      const nextSnap = deps.sendEventOrThrow(actor, expireEvent);
+      const nextSnap = deps.applyCommand(actor, expireCommand, systemCaller, { nowMs });
       deps.persistActorRowSync(row.work_item_id, actor, nowIso);
 
       updates.push({
@@ -278,6 +292,7 @@ export async function runRetentionSweep(
 
   const projectId = resolveProjectIdSync(ctx.storage.sql);
   const workerCutoffIso = new Date(nowMs - DISCONNECTED_WORKER_RETENTION_MS).toISOString();
+  const deadLetterCutoffIso = new Date(nowMs - D1_OUTBOX_DEAD_LETTER_RETENTION_MS).toISOString();
   ctx.storage.transactionSync(() => {
     ctx.storage.sql.exec(
       `DELETE FROM worker_clients
@@ -285,6 +300,10 @@ export async function runRetentionSweep(
          AND disconnected_at IS NOT NULL
          AND disconnected_at < ?`,
       workerCutoffIso
+    );
+    ctx.storage.sql.exec(
+      "DELETE FROM d1_sync_outbox_dead_letter WHERE dead_lettered_at < ?",
+      deadLetterCutoffIso
     );
   });
 

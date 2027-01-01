@@ -1,5 +1,19 @@
 import { z } from "zod";
 import {
+  COMMAND_AUTH_POLICIES,
+  type CommandAuthPolicy,
+  type InternalWorkItemCommand,
+  type ProjectCommandResponse,
+  ProjectCommandResponseSchema,
+  type PublicItemCommand,
+  type PublicProjectCommand,
+  type PublicWorkItemCommand,
+  type WorkItemCommand,
+  type WorkItemCommandResponse,
+  WorkItemCommandResponseSchema,
+  type WorkItemCommandType,
+} from "../../src/domain/commands";
+import {
   type CreatePushSubscriptionInput,
   CreatePushSubscriptionInputSchema,
   classifyBoardEventForNotification,
@@ -197,7 +211,6 @@ import {
   WorkItemBudgetSchema,
   type WorkItemMediaRecord,
   WorkItemMediaRecordSchema,
-  McpDeclareBlockerOutputSchema,
   type WorkItemModelUsageTag,
   WorkItemModelUsageTagSchema,
   type WorkItemRecord,
@@ -210,6 +223,10 @@ import {
 import {
   type PauseWorkerDispatchInput,
   PauseWorkerDispatchInputSchema,
+  type StopWorkerJobInput,
+  StopWorkerJobInputSchema,
+  type StopWorkerJobResponse,
+  StopWorkerJobResponseSchema,
 } from "../../src/domain/worker-protocol";
 
 export { getTrustBoundaryMatches } from "../../src/domain/glob";
@@ -228,6 +245,7 @@ export type {
   ApproveDeviceEnrollmentResponse,
   AuthenticatedActor,
   BoardEventKind,
+  CommandAuthPolicy,
   CostSource,
   CostSourceBreakdown,
   CreateActorInput as CreateActorPayload,
@@ -245,6 +263,7 @@ export type {
   GiteaProjectConfig,
   GitHubProjectConfig,
   GitLabProjectConfig,
+  InternalWorkItemCommand,
   ModelUsageTelemetry,
   NotifiableDomainEvent,
   NotificationCategory,
@@ -253,12 +272,16 @@ export type {
   NotificationPreferences,
   NotificationUrgency,
   PauseWorkerDispatchInput,
+  ProjectCommandResponse,
   ProjectEventRecord,
   ProjectRecord,
   ProjectRepositoryRecord,
   ProjectTelemetry,
   ProjectTelemetryTotals,
   ProjectVcsSettings,
+  PublicItemCommand,
+  PublicProjectCommand,
+  PublicWorkItemCommand,
   PullRequestLinkRecord,
   PushNotificationPayload,
   PushSubscriptionListResponse,
@@ -275,6 +298,8 @@ export type {
   RoleMessageStatus,
   ScopeGroupMetadata,
   ScopeOptionMetadata,
+  StopWorkerJobInput,
+  StopWorkerJobResponse,
   TestPushNotificationInput,
   TestPushNotificationResponse,
   TestPushNotificationResult,
@@ -302,6 +327,9 @@ export type {
   WorkerLogsResponse,
   WorkerReviewTicket,
   WorkItemBudget,
+  WorkItemCommand,
+  WorkItemCommandResponse,
+  WorkItemCommandType,
   WorkItemMediaRecord,
   WorkItemModelUsageTag,
   WorkItemRecord,
@@ -325,6 +353,7 @@ export {
   AuthenticatedActorSchema,
   BOARD_EVENT_KINDS,
   BoardEventKindSchema,
+  COMMAND_AUTH_POLICIES,
   CostSourceBreakdownSchema,
   CostSourceSchema,
   CreateActorInputSchema,
@@ -359,6 +388,7 @@ export {
   NotificationUrgencySchema,
   normalizeUserCode,
   PauseWorkerDispatchInputSchema,
+  ProjectCommandResponseSchema,
   ProjectEventRecordSchema,
   ProjectRecordSchema,
   ProjectRepositoryRecordSchema,
@@ -381,6 +411,8 @@ export {
   RoleMessageStatusSchema,
   SCOPE_GROUPS,
   sanitizeNotificationUrl,
+  StopWorkerJobInputSchema,
+  StopWorkerJobResponseSchema,
   TestPushNotificationInputSchema,
   TestPushNotificationResponseSchema,
   TestPushNotificationResultSchema,
@@ -409,6 +441,7 @@ export {
   WorkerReviewTicketSchema,
   WorkItemBudgetPartialSchema,
   WorkItemBudgetSchema,
+  WorkItemCommandResponseSchema,
   WorkItemMediaRecordSchema,
   WorkItemModelUsageTagSchema,
   WorkItemRecordSchema,
@@ -964,6 +997,23 @@ export async function resumeProjectWorkers(projectId: string): Promise<WorkerCli
   );
 }
 
+/** Requests a force stop for a running job on a connected worker client. */
+export async function stopProjectWorkerJob(
+  projectId: string,
+  input: StopWorkerJobInput
+): Promise<StopWorkerJobResponse> {
+  const validated = StopWorkerJobInputSchema.parse(input);
+  return requestJson(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/worker-jobs/stop`,
+    StopWorkerJobResponseSchema,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(validated),
+    }
+  );
+}
+
 export interface WorkerLogsQueryParams {
   clientId?: string;
   workItemId?: string;
@@ -1025,25 +1075,126 @@ export async function fetchVerificationPacket(
   );
 }
 
-export type CreateWorkItemPayload = z.input<typeof CreateWorkItemInputSchema>;
+function isCommandResponseFor<C extends PublicItemCommand>(
+  res: WorkItemCommandResponse,
+  commandType: C["type"]
+): res is Extract<WorkItemCommandResponse, { command: C["type"] }> {
+  return res.command === commandType;
+}
 
-const CreateWorkItemResponseSchema = z.object({
-  workItem: WorkItemRecordSchema,
-});
+/** Sends a typed public project command to the server and validates the response schema. */
+export async function sendProjectCommand(
+  projectId: string,
+  command: PublicProjectCommand
+): Promise<ProjectCommandResponse> {
+  const res = await requestJson(
+    `/api/v1/projects/${encodeURIComponent(projectId)}/commands`,
+    ProjectCommandResponseSchema,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(command),
+    }
+  );
+  if (res.command !== command.type) {
+    throw new ApiError(
+      502,
+      "COMMAND_MISMATCH",
+      `Expected response for command '${command.type}' but received '${res.command}'`
+    );
+  }
+  return res;
+}
+
+/** Sends a typed public work-item command and returns the narrowed response for that command. */
+export async function sendWorkItemCommand<C extends PublicItemCommand>(
+  workItemId: string,
+  command: C
+): Promise<Extract<WorkItemCommandResponse, { command: C["type"] }>> {
+  const res = await requestJson(
+    `/api/v1/work-items/${encodeURIComponent(workItemId)}/commands`,
+    WorkItemCommandResponseSchema,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(command),
+    }
+  );
+  if (!isCommandResponseFor<C>(res, command.type)) {
+    throw new ApiError(
+      502,
+      "COMMAND_MISMATCH",
+      `Expected response for command '${command.type}' but received '${res.command}'`
+    );
+  }
+  return res;
+}
+
+export type CreateWorkItemPayload = z.input<typeof CreateWorkItemInputSchema>;
 
 export async function createWorkItem(
   projectId: string,
   payload: CreateWorkItemPayload
 ): Promise<WorkItemRecord> {
-  const res = await requestJson(
-    `/api/v1/projects/${encodeURIComponent(projectId)}/work-items`,
-    CreateWorkItemResponseSchema,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    }
-  );
+  const { type: itemType, ...rest } = payload;
+  const res = await sendProjectCommand(projectId, {
+    type: "create_work_item",
+    ...rest,
+    itemType,
+  });
+  return res.workItem;
+}
+
+export type UpdateWorkItemMetadataPatch = Omit<
+  Extract<PublicItemCommand, { type: "update_work_item_metadata" }>,
+  "type"
+>;
+
+export async function updateWorkItemMetadata(
+  workItemId: string,
+  patch: UpdateWorkItemMetadataPatch
+): Promise<WorkItemRecord> {
+  const res = await sendWorkItemCommand(workItemId, {
+    type: "update_work_item_metadata",
+    ...patch,
+  });
+  return res.workItem;
+}
+
+export async function changeWorkItemStatus(
+  workItemId: string,
+  toStatus: WorkItemStatus,
+  options?: Omit<Extract<PublicItemCommand, { type: "change_status" }>, "type" | "toStatus">
+): Promise<WorkItemRecord> {
+  const res = await sendWorkItemCommand(workItemId, {
+    type: "change_status",
+    toStatus,
+    ...options,
+  });
+  return res.workItem;
+}
+
+export async function approveSpec(
+  workItemId: string,
+  options?: Omit<Extract<PublicItemCommand, { type: "approve_spec" }>, "type">
+): Promise<WorkItemRecord> {
+  const res = await sendWorkItemCommand(workItemId, {
+    type: "approve_spec",
+    ...options,
+  });
+  return res.workItem;
+}
+
+export async function requestSpecChanges(
+  workItemId: string,
+  reason: string,
+  options?: Omit<Extract<PublicItemCommand, { type: "request_spec_changes" }>, "type" | "reason">
+): Promise<WorkItemRecord> {
+  const res = await sendWorkItemCommand(workItemId, {
+    type: "request_spec_changes",
+    reason,
+    ...options,
+  });
   return res.workItem;
 }
 
@@ -1054,6 +1205,7 @@ export const UpdateWorkItemResponseSchema = z.object({
   permalink: z.string().optional(),
 });
 
+/** Legacy PATCH helper retained for backwards compatibility; prefer sendWorkItemCommand helpers. */
 export async function updateWorkItem(
   workItemId: string,
   payload: UpdateWorkItemPayload
@@ -1070,31 +1222,12 @@ export async function updateWorkItem(
   return res.workItem;
 }
 
-const DependencyMutationSchema = z.object({
-  added: z.boolean().optional(),
-  removed: z.boolean().optional(),
-});
-
 export async function addDependency(blockedId: string, blockerId: string): Promise<void> {
-  await requestJson(
-    `/api/v1/work-items/${encodeURIComponent(blockedId)}/dependencies`,
-    DependencyMutationSchema,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ blockerId }),
-    }
-  );
+  await sendWorkItemCommand(blockedId, { type: "add_dependency", blockerId });
 }
 
 export async function removeDependency(blockedId: string, blockerId: string): Promise<void> {
-  await requestJson(
-    `/api/v1/work-items/${encodeURIComponent(blockedId)}/dependencies/${encodeURIComponent(blockerId)}`,
-    DependencyMutationSchema,
-    {
-      method: "DELETE",
-    }
-  );
+  await sendWorkItemCommand(blockedId, { type: "remove_dependency", blockerId });
 }
 
 const DecideGateResponseSchema = z.object({
@@ -1102,6 +1235,23 @@ const DecideGateResponseSchema = z.object({
   status: WorkItemStatusSchema,
 });
 
+export async function decideApprovalGateCommand(
+  workItemId: string,
+  gateId: string,
+  decision: "approved" | "rejected",
+  decisionNote?: string
+): Promise<{ gate: ApprovalGateRecord; status: WorkItemStatus }> {
+  const trimmedNote = decisionNote?.trim();
+  const res = await sendWorkItemCommand(workItemId, {
+    type: "decide_approval_gate",
+    gateId,
+    decision,
+    decisionNote: trimmedNote && trimmedNote.length > 0 ? trimmedNote : undefined,
+  });
+  return { gate: res.gate, status: res.status };
+}
+
+/** Legacy gate decision helper retained when workItemId is unavailable; prefer decideApprovalGateCommand. */
 export async function decideApprovalGate(
   gateId: string,
   decision: "approved" | "rejected",
@@ -1122,60 +1272,37 @@ export async function decideApprovalGate(
   );
 }
 
-const ResetQuarantineResponseSchema = z.object({
-  status: WorkItemStatusSchema,
-  budget: WorkItemBudgetSchema,
-});
-
 export async function resetQuarantine(
   workItemId: string,
   budgetOverride?: Partial<WorkItemBudget>
 ): Promise<{ status: WorkItemStatus; budget: WorkItemBudget }> {
-  return requestJson(
-    `/api/v1/work-items/${encodeURIComponent(workItemId)}/reset-quarantine`,
-    ResetQuarantineResponseSchema,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        budgetOverride,
-      }),
-    }
-  );
+  const res = await sendWorkItemCommand(workItemId, {
+    type: "reset_quarantine",
+    budgetOverride,
+  });
+  return { status: res.status, budget: res.budget };
 }
-
-const ResumeFromExternalResponseSchema = z.object({
-  status: WorkItemStatusSchema,
-});
 
 export async function resumeFromExternal(
   workItemId: string,
   input?: { outcome?: string; reason?: string }
 ): Promise<{ status: WorkItemStatus }> {
-  return requestJson(
-    `/api/v1/work-items/${encodeURIComponent(workItemId)}/resume-external`,
-    ResumeFromExternalResponseSchema,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input ?? {}),
-    }
-  );
+  const res = await sendWorkItemCommand(workItemId, {
+    type: "resume_from_external",
+    ...input,
+  });
+  return { status: res.status };
 }
 
 export async function declareBlocker(
   workItemId: string,
   input: { fencingToken: number; reason: string }
 ): Promise<{ status: WorkItemStatus }> {
-  return requestJson(
-    `/api/v1/work-items/${encodeURIComponent(workItemId)}/block`,
-    McpDeclareBlockerOutputSchema,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    }
-  );
+  const res = await sendWorkItemCommand(workItemId, {
+    type: "declare_blocker",
+    ...input,
+  });
+  return { status: res.status };
 }
 
 export const ActorsListResponseSchema = z.object({
@@ -1192,9 +1319,16 @@ export const ActorMutationResponseSchema = z.object({
 });
 
 /** Lists control-plane actors, optionally filtered by role. */
-export async function fetchActors(role?: ActorRole): Promise<ActorRecord[]> {
+export async function fetchActors(
+  role?: ActorRole,
+  options?: { signal?: AbortSignal }
+): Promise<ActorRecord[]> {
   const path = role ? `/api/v1/actors?role=${encodeURIComponent(role)}` : "/api/v1/actors";
-  const res = await requestJson(path, ActorsListResponseSchema);
+  const res = await requestJson(
+    path,
+    ActorsListResponseSchema,
+    options?.signal ? { signal: options.signal } : undefined
+  );
   return res.actors;
 }
 
@@ -1253,20 +1387,29 @@ export async function revokeActorToken(actorId: string): Promise<ActorRecord> {
 
 /** Lists worker-client device authorization requests, optionally filtered by status. */
 export async function fetchDeviceEnrollments(
-  status?: DeviceEnrollmentStatus
+  status?: DeviceEnrollmentStatus,
+  options?: { signal?: AbortSignal }
 ): Promise<DeviceEnrollmentSummary[]> {
   const path = status
     ? `/api/v1/device-auth/requests?status=${encodeURIComponent(status)}`
     : "/api/v1/device-auth/requests";
-  const res = await requestJson(path, DeviceEnrollmentsListResponseSchema);
+  const res = await requestJson(
+    path,
+    DeviceEnrollmentsListResponseSchema,
+    options?.signal ? { signal: options.signal } : undefined
+  );
   return res.enrollments;
 }
 
 /** Fetches a single worker-client device authorization request by user code. */
-export async function fetchDeviceEnrollment(code: string): Promise<DeviceEnrollmentSummary> {
+export async function fetchDeviceEnrollment(
+  code: string,
+  options?: { signal?: AbortSignal }
+): Promise<DeviceEnrollmentSummary> {
   const res = await requestJson(
     `/api/v1/device-auth/requests/${encodeURIComponent(code)}`,
-    DeviceEnrollmentDetailResponseSchema
+    DeviceEnrollmentDetailResponseSchema,
+    options?.signal ? { signal: options.signal } : undefined
   );
   return res.enrollment;
 }

@@ -110,6 +110,7 @@ function makeJobInput(overrides: Partial<WorkerJobMachineInput> = {}): WorkerJob
     fencingToken: overrides.fencingToken ?? 7,
     reviewLeaseId: overrides.reviewLeaseId ?? null,
     branch: overrides.branch ?? "feat/projz-1",
+    stopKillGraceMs: overrides.stopKillGraceMs,
   };
 }
 
@@ -678,6 +679,198 @@ describe("workerJobMachine", () => {
       isUnhandled(failed, transition(workerJobMachine, failed, { type: "LEASE_RENEW_FAILED", status: 500, code: null }))
     ).toBe(true);
   });
+
+  it("handles FORCE_STOP from running, SIGKILL escalation, idempotency, and stopped exit", () => {
+    const [s0] = initialTransition(
+      workerJobMachine,
+      makeJobInput({ stopKillGraceMs: 2_500 })
+    );
+    const [prep] = transition(workerJobMachine, s0, { type: "CLAIM_SUCCEEDED" });
+    const [running] = transition(workerJobMachine, prep, { type: "WORKTREE_PREPARED" });
+    const [spawned] = transition(workerJobMachine, running, { type: "AGENT_SPAWNED", pid: 4321 });
+
+    const [stopping, stopEffects] = transition(workerJobMachine, spawned, {
+      type: "FORCE_STOP",
+      reason: "operator_abort",
+    });
+    expect(stopping.value).toBe("running");
+    expect(stopping.context.leaseStatus).toBe("released_externally");
+    expect(stopping.context.leaseRenewTimerActive).toBe(false);
+    expect(stopping.context.forceStopped).toBe(true);
+    expect(stopping.context.stopReason).toBe("operator_abort");
+    expect(stopping.context.outcome).toBe("stopped");
+    expect(stopping.context.forceStopKillTimerActive).toBe(true);
+    expect(emittedEvents<WorkerJobEmittedEvent>(stopEffects)).toEqual([
+      { type: "CLEAR_LEASE_RENEW_TIMER" },
+      { type: "TERMINATE_AGENT", signal: "SIGTERM" },
+      { type: "SCHEDULE_FORCE_STOP_KILL", delayMs: 2_500 },
+    ]);
+
+    // Duplicate FORCE_STOP is an idempotent no-op.
+    const duplicate = transition(workerJobMachine, stopping, {
+      type: "FORCE_STOP",
+      reason: "second_request",
+    });
+    expect(isUnhandled(stopping, duplicate)).toBe(true);
+
+    // Timeout escalates to SIGKILL and clears forceStopKillTimerActive.
+    const [killed, killEffects] = transition(workerJobMachine, stopping, {
+      type: "FORCE_STOP_KILL_TIMEOUT",
+    });
+    expect(killed.context.forceStopKillTimerActive).toBe(false);
+    expect(emittedEvents<WorkerJobEmittedEvent>(killEffects)).toEqual([
+      { type: "TERMINATE_AGENT", signal: "SIGKILL" },
+    ]);
+
+    // Duplicate timeout is ignored once kill timer is inactive.
+    expect(
+      isUnhandled(killed, transition(workerJobMachine, killed, { type: "FORCE_STOP_KILL_TIMEOUT" }))
+    ).toBe(true);
+
+    // AGENT_EXITED after FORCE_STOP (even with exitCode 0) finishes as stopped and clears active kill timer.
+    const [fin, finEffects] = transition(workerJobMachine, stopping, {
+      type: "AGENT_EXITED",
+      exitCode: 0,
+      signal: "SIGTERM",
+      error: null,
+    });
+    expect(fin.value).toBe("finalizing");
+    expect(fin.context.outcome).toBe("stopped");
+    expect(fin.context.forceStopKillTimerActive).toBe(false);
+    expect(fin.context.backlogReleasePending).toBe(false);
+    expect(emittedEvents<WorkerJobEmittedEvent>(finEffects)).toEqual([
+      {
+        type: "LOG_AGENT_EXIT",
+        succeeded: false,
+        exitCode: 0,
+        signal: "SIGTERM",
+        error: null,
+      },
+      { type: "CLEAR_FORCE_STOP_KILL_TIMER" },
+    ]);
+
+    const [stopped, doneEffects] = transition(workerJobMachine, fin, { type: "FINALIZE_COMPLETE" });
+    expect(stopped.value).toBe("stopped");
+    expect(stopped.context.outcome).toBe("stopped");
+    expect(emittedEvents<WorkerJobEmittedEvent>(doneEffects)).toEqual([
+      { type: "JOB_FINISHED", outcome: "stopped" },
+    ]);
+
+    // FORCE_STOP in final state is ignored.
+    expect(
+      isUnhandled(stopped, transition(workerJobMachine, stopped, { type: "FORCE_STOP" }))
+    ).toBe(true);
+
+    // JOB_ERROR after FORCE_STOP preserves outcome: "stopped".
+    const [errFin] = transition(workerJobMachine, stopping, {
+      type: "JOB_ERROR",
+      error: "process crashed",
+    });
+    expect(errFin.value).toBe("finalizing");
+    expect(errFin.context.outcome).toBe("stopped");
+  });
+
+  it("handles FORCE_STOP for reviewer (operator_force_stop) and PM (skips RELEASE_BACKLOG_TASK)", () => {
+    const [rev0] = initialTransition(
+      workerJobMachine,
+      makeJobInput({ role: "reviewer", fencingToken: null, reviewLeaseId: "rl-9" })
+    );
+    const [revPrep] = transition(workerJobMachine, rev0, { type: "CLAIM_SUCCEEDED" });
+    const [revRun] = transition(workerJobMachine, revPrep, {
+      type: "WORKTREE_PREPARED",
+      hasReviewWorktree: true,
+    });
+    const [revSpawn] = transition(workerJobMachine, revRun, { type: "AGENT_SPAWNED", pid: 77 });
+    const [revStop] = transition(workerJobMachine, revSpawn, {
+      type: "FORCE_STOP",
+      reason: "bad review",
+    });
+    const [revFin, revFinEffects] = transition(workerJobMachine, revStop, {
+      type: "AGENT_EXITED",
+      exitCode: null,
+      signal: "SIGTERM",
+      error: null,
+    });
+    expect(revFin.value).toBe("finalizing");
+    expect(revFin.context.outcome).toBe("stopped");
+    expect(emittedEvents<WorkerJobEmittedEvent>(revFinEffects)).toContainEqual({
+      type: "CLEANUP_REVIEW_WORKTREE",
+    });
+    expect(emittedEvents<WorkerJobEmittedEvent>(revFinEffects)).toContainEqual({
+      type: "RELEASE_REVIEW_LEASE",
+      reason: "operator_force_stop",
+    });
+
+    const [pm0] = initialTransition(
+      workerJobMachine,
+      makeJobInput({ role: "pm", preClaimed: true, fencingToken: null })
+    );
+    const [pmPrep] = transition(workerJobMachine, pm0, { type: "CLAIM_SUCCEEDED" });
+    const [pmRun] = transition(workerJobMachine, pmPrep, { type: "WORKTREE_PREPARED" });
+    const [pmSpawn] = transition(workerJobMachine, pmRun, { type: "AGENT_SPAWNED", pid: 88 });
+    const [pmStop] = transition(workerJobMachine, pmSpawn, {
+      type: "FORCE_STOP",
+      reason: "operator stop pm",
+    });
+    const [pmFin, pmFinEffects] = transition(workerJobMachine, pmStop, {
+      type: "AGENT_EXITED",
+      exitCode: null,
+      signal: "SIGTERM",
+      error: null,
+    });
+    expect(pmFin.value).toBe("finalizing");
+    expect(pmFin.context.backlogReleasePending).toBe(false);
+    expect(
+      emittedEvents<WorkerJobEmittedEvent>(pmFinEffects).some(
+        (e) => e.type === "RELEASE_BACKLOG_TASK"
+      )
+    ).toBe(false);
+    const [pmDone, pmDoneEffects] = transition(workerJobMachine, pmFin, {
+      type: "FINALIZE_COMPLETE",
+    });
+    expect(pmDone.value).toBe("stopped");
+    expect(emittedEvents<WorkerJobEmittedEvent>(pmDoneEffects)).toEqual([
+      { type: "JOB_FINISHED", outcome: "stopped" },
+    ]);
+  });
+
+  it("handles FORCE_STOP during claiming and preparing", () => {
+    const [revClaiming] = initialTransition(
+      workerJobMachine,
+      makeJobInput({ role: "reviewer", fencingToken: null, reviewLeaseId: "rl-claim" })
+    );
+    const [fromClaim, fromClaimEffects] = transition(workerJobMachine, revClaiming, {
+      type: "FORCE_STOP",
+      reason: "cancel during claim",
+    });
+    expect(fromClaim.value).toBe("finalizing");
+    expect(fromClaim.context.leaseStatus).toBe("released_externally");
+    expect(fromClaim.context.forceStopped).toBe(true);
+    expect(fromClaim.context.stopReason).toBe("cancel during claim");
+    expect(fromClaim.context.outcome).toBe("stopped");
+    expect(emittedEvents<WorkerJobEmittedEvent>(fromClaimEffects)).toEqual([
+      { type: "RELEASE_REVIEW_LEASE", reason: "operator_force_stop" },
+    ]);
+
+    const [pm0] = initialTransition(
+      workerJobMachine,
+      makeJobInput({ role: "pm", preClaimed: true, fencingToken: null })
+    );
+    const [pmPrep] = transition(workerJobMachine, pm0, { type: "CLAIM_SUCCEEDED" });
+    const [fromPrep, fromPrepEffects] = transition(workerJobMachine, pmPrep, {
+      type: "FORCE_STOP",
+      reason: "cancel during prep",
+    });
+    expect(fromPrep.value).toBe("finalizing");
+    expect(fromPrep.context.leaseStatus).toBe("released_externally");
+    expect(fromPrep.context.leaseRenewTimerActive).toBe(false);
+    expect(fromPrep.context.forceStopped).toBe(true);
+    expect(fromPrep.context.outcome).toBe("stopped");
+    expect(fromPrep.context.backlogReleasePending).toBe(false);
+    expect(emittedEvents<WorkerJobEmittedEvent>(fromPrepEffects)).toEqual([
+      { type: "CLEAR_LEASE_RENEW_TIMER" },
+    ]);
+  });
 });
 
 describe("workerRunnerMachine helpers", () => {
@@ -782,6 +975,77 @@ describe("workerRunnerMachine", () => {
       entry: { key: "high" },
     });
     expect(emitted[1]).toEqual({ type: "FINALIZE_STOP", reason: "dry_run_completed" });
+  });
+
+  it("handles DRY_RUN_PM_FAILED with default and preserved stopReason", () => {
+    const [s0] = initialTransition(
+      workerRunnerMachine,
+      makeRunnerInput({
+        role: "pm",
+        dryRun: true,
+        supportsListBacklogTasks: true,
+      })
+    );
+    const [resolving] = transition(workerRunnerMachine, s0, { type: "START" });
+    const [dryPm] = transition(workerRunnerMachine, resolving, {
+      type: "PROJECT_RESOLVED",
+      project: PROJECT,
+    });
+    expect(dryPm.value).toBe("dry_run_pm");
+
+    const queued = {
+      ...dryPm,
+      context: {
+        ...dryPm.context,
+        queue: [
+          {
+            role: "pm" as const,
+            key: "stale",
+            priority: 1,
+            ticket: makeBacklogTicket({ workItemId: "stale" }),
+          },
+        ],
+        failedCount: 0,
+      },
+    };
+    const [failedDefault, defaultEffects] = transition(workerRunnerMachine, queued, {
+      type: "DRY_RUN_PM_FAILED",
+    });
+    expect(failedDefault.value).toEqual({ draining: "finalizing" });
+    expect(failedDefault.context.stopRequested).toBe(true);
+    expect(failedDefault.context.stopReason).toBe("dry_run_failed");
+    expect(failedDefault.context.queue).toEqual([]);
+    expect(failedDefault.context.failedCount).toBe(0);
+    expect(emittedEvents<WorkerRunnerEmittedEvent>(defaultEffects)).toEqual([
+      { type: "FINALIZE_STOP", reason: "dry_run_failed" },
+    ]);
+
+    const [stopped, finishEffects] = transition(workerRunnerMachine, failedDefault, {
+      type: "FINALIZE_DONE",
+    });
+    expect(stopped.value).toBe("stopped");
+    expect(emittedEvents<WorkerRunnerEmittedEvent>(finishEffects)).toEqual([
+      { type: "FINISH_RUN" },
+    ]);
+
+    const preserved = {
+      ...dryPm,
+      context: {
+        ...dryPm.context,
+        stopReason: "operator_abort",
+      },
+    };
+    const [failedPreserved, preservedEffects] = transition(workerRunnerMachine, preserved, {
+      type: "DRY_RUN_PM_FAILED",
+    });
+    expect(failedPreserved.value).toEqual({ draining: "finalizing" });
+    expect(failedPreserved.context.stopRequested).toBe(true);
+    expect(failedPreserved.context.stopReason).toBe("operator_abort");
+    expect(failedPreserved.context.queue).toEqual([]);
+    expect(failedPreserved.context.failedCount).toBe(0);
+    expect(emittedEvents<WorkerRunnerEmittedEvent>(preservedEffects)).toEqual([
+      { type: "FINALIZE_STOP", reason: "operator_abort" },
+    ]);
   });
 
   it("filters, deduplicates, sorts by priority, and prunes expired cooldowns", () => {
@@ -1131,7 +1395,7 @@ describe("workerRunnerMachine", () => {
     const [finFromGrace, graceEffects] = transition(workerRunnerMachine, grace, {
       type: "JOB_FINISHED",
       key: "a",
-      succeeded: false,
+      outcome: "failed",
       nowMs: 5_000,
     });
     expect(finFromGrace.value).toEqual({ draining: "finalizing" });
@@ -1147,7 +1411,7 @@ describe("workerRunnerMachine", () => {
     const [finFromTerm, termEffects] = transition(workerRunnerMachine, sigterm, {
       type: "JOB_FINISHED",
       key: "a",
-      succeeded: true,
+      outcome: "succeeded",
       nowMs: 5_000,
     });
     expect(finFromTerm.value).toEqual({ draining: "finalizing" });
@@ -1156,6 +1420,30 @@ describe("workerRunnerMachine", () => {
       { type: "SEND_STATUS", status: "idle" },
       { type: "CLEAR_STOP_TIMER" },
       { type: "FINALIZE_STOP", reason: "shutdown" },
+    ]);
+  });
+
+  it("handles JOB_FINISHED with outcome stopped without incrementing counts or applying cooldown", () => {
+    const { snapshot: s0 } = startActiveRunner({ cooldownMs: 15_000 });
+    const [busy] = transition(workerRunnerMachine, s0, {
+      type: "JOB_STARTED",
+      key: "a",
+      job: makeActiveJob("a"),
+    });
+    const [idle, effects] = transition(workerRunnerMachine, busy, {
+      type: "JOB_FINISHED",
+      key: "a",
+      outcome: "stopped",
+      nowMs: 5_000,
+    });
+    expect(idle.value).toEqual({ active: "idle" });
+    expect(idle.context.activeJobs).toEqual({});
+    expect(idle.context.completedCount).toBe(0);
+    expect(idle.context.failedCount).toBe(0);
+    expect(idle.context.cooldownUntil).toEqual({});
+    expect(emittedEvents<WorkerRunnerEmittedEvent>(effects)).toEqual([
+      { type: "SEND_STATUS", status: "idle" },
+      { type: "REQUEST_DRAIN" },
     ]);
   });
 });

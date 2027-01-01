@@ -108,6 +108,11 @@
           <td>Sorted by priority then key. Shows queued items and dependency-blocked tasks.</td>
         </tr>
         <tr>
+          <th scope="row">Awaiting Approval</th>
+          <td><code>awaiting_human_approval</code>, <code>awaiting_spec_approval</code></td>
+          <td>Paused on a trust-boundary or manual gate, or on a spec written by a non-human PM that a human must approve.</td>
+        </tr>
+        <tr>
           <th scope="row">Specifying</th>
           <td><code>specifying</code></td>
           <td>Items being refined before execution. Moving to <code>ready</code> requires non-empty <code>specMarkdown</code> and <code>acceptanceCriteria</code>.</td>
@@ -126,11 +131,6 @@
           <th scope="row">In Review</th>
           <td><code>in_review</code></td>
           <td>Awaits independent review findings, SHA-bound verdicts, or PR merge.</td>
-        </tr>
-        <tr>
-          <th scope="row">Awaiting Approval</th>
-          <td><code>awaiting_human_approval</code>, <code>awaiting_spec_approval</code></td>
-          <td>Paused on a trust-boundary or manual gate, or on a spec written by a non-human PM that a human must approve.</td>
         </tr>
         <tr>
           <th scope="row">Quarantined / Done</th>

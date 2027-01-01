@@ -1,8 +1,8 @@
 import { createMemo, createStore, createUniqueId, For, Show } from "solid-js";
 import {
-  createWorkItem,
   formatProviderDisplayName,
   type ProjectRepositoryRecord,
+  sendProjectCommand,
   type WorkItemRecord,
   type WorkItemType,
 } from "../api";
@@ -37,7 +37,7 @@ interface NewWorkItemFormState {
   title: string;
   type: WorkItemType;
   priority: number;
-  status: "ready" | "specifying" | "backlog";
+  status: "ready" | "awaiting_spec_approval" | "specifying" | "backlog";
   targetRepoId: string;
   lane: string;
   isBrief: boolean;
@@ -50,6 +50,7 @@ interface NewWorkItemFormState {
   touched: {
     title: boolean;
     specMarkdown: boolean;
+    acceptanceCriteria: boolean;
   };
   submitError: string | null;
   submitting: boolean;
@@ -73,6 +74,7 @@ function createInitialWorkItemForm(): NewWorkItemFormState {
     touched: {
       title: false,
       specMarkdown: false,
+      acceptanceCriteria: false,
     },
     submitError: null,
     submitting: false,
@@ -99,6 +101,7 @@ const PRIORITY_OPTIONS: readonly SelectOption[] = [
 
 const INITIAL_STATUS_OPTIONS: readonly SelectOption[] = [
   { value: "ready", label: "Ready" },
+  { value: "awaiting_spec_approval", label: "Awaiting Spec Approval" },
   { value: "specifying", label: "Specifying" },
   { value: "backlog", label: "Backlog" },
 ];
@@ -119,6 +122,12 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
 
   const titleInvalid = () => form.touched.title && form.title.trim().length === 0;
   const specInvalid = () => form.touched.specMarkdown && form.specMarkdown.trim().length === 0;
+  const criteriaInvalid = () =>
+    form.touched.acceptanceCriteria &&
+    form.status === "awaiting_spec_approval" &&
+    form.criteriaText
+      .split("\n")
+      .every((line) => line.trim().length === 0);
 
   const resetForm = () => {
     setForm(() => createInitialWorkItemForm());
@@ -140,6 +149,7 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
     setForm((draft) => {
       draft.touched.title = true;
       draft.touched.specMarkdown = true;
+      draft.touched.acceptanceCriteria = true;
     });
 
     if (form.title.trim().length === 0 || form.specMarkdown.trim().length === 0) {
@@ -155,6 +165,15 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
       .split("\n")
       .map((line) => line.trim())
       .filter((line) => line.length > 0);
+
+    if (form.status === "awaiting_spec_approval" && acceptanceCriteria.length === 0) {
+      const msg = "Awaiting Spec Approval requires at least one acceptance criterion.";
+      setForm((draft) => {
+        draft.submitError = msg;
+      });
+      toast.error("Missing acceptance criteria", { description: msg });
+      return;
+    }
 
     const labels = form.labelsText
       .split(",")
@@ -176,8 +195,9 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
       draft.submitError = null;
     });
     try {
-      const created = await createWorkItem(props.projectId, {
-        type: form.type,
+      const res = await sendProjectCommand(props.projectId, {
+        type: "create_work_item",
+        itemType: form.type,
         title: form.title.trim(),
         specMarkdown: form.specMarkdown.trim(),
         acceptanceCriteria,
@@ -191,7 +211,7 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
         budget: Object.keys(budget).length > 0 ? budget : undefined,
       });
       resetForm();
-      await props.onCreated(created);
+      await props.onCreated(res.workItem);
       props.onClose();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to create work item";
@@ -315,7 +335,12 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
               value={form.status}
               onValueChange={(val) =>
                 setForm((draft) => {
-                  draft.status = val === "backlog" || val === "specifying" ? val : "ready";
+                  draft.status =
+                    val === "backlog" ||
+                    val === "specifying" ||
+                    val === "awaiting_spec_approval"
+                      ? val
+                      : "ready";
                 })
               }
               options={INITIAL_STATUS_OPTIONS}
@@ -362,16 +387,26 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
           </Show>
         </Field>
 
-        <Field name="acceptanceCriteria">
+        <Field name="acceptanceCriteria" invalid={criteriaInvalid() ? true : undefined}>
           <FieldLabel>Acceptance Criteria (one per line)</FieldLabel>
           <TextArea
             value={form.criteriaText}
+            onBlur={() =>
+              setForm((draft) => {
+                draft.touched.acceptanceCriteria = true;
+              })
+            }
             onValueChange={(val) =>
               setForm((draft) => {
                 draft.criteriaText = val;
               })
             }
           />
+          <Show when={criteriaInvalid()}>
+            <FieldError match>
+              Awaiting Spec Approval requires at least one acceptance criterion.
+            </FieldError>
+          </Show>
         </Field>
 
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">

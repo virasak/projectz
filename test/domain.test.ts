@@ -7,7 +7,11 @@ import { formatBoardEventLine } from "../src/domain/event-lines";
 import { fenceUntrustedGitHubText, truncateToTokenBudget } from "../src/domain/fencing";
 import { matchGlob, matchesTrustBoundary } from "../src/domain/glob";
 import { resolveRoleMessageFromRole } from "../src/domain/roles";
-import { WorkerBacklogTicketSchema } from "../src/domain/worker-protocol";
+import {
+  StopWorkerJobInputSchema,
+  StopWorkerJobResponseSchema,
+  WorkerBacklogTicketSchema,
+} from "../src/domain/worker-protocol";
 import {
   AgentUsageEventRecordSchema,
   AuthenticatedActorSchema,
@@ -15,6 +19,7 @@ import {
   BoardEventKindSchema,
   ClaimReviewInputSchema,
   ClaimReviewResponseSchema,
+  CreateWorkItemInputSchema,
   DEFAULT_REVIEW_FOCUS,
   DEFAULT_REVIEW_LEASE_TTL_SECONDS,
   DEFAULT_REVIEW_MAX_ERROR_RETRIES,
@@ -1617,7 +1622,7 @@ describe("workItemMachine xstate/graph model-based properties", () => {
   });
 
   it("validates BOARD_EVENT_KINDS, AuthenticatedActorSchema scopes, and WorkItemRecordSchema defaults", () => {
-    expect(new Set(BOARD_EVENT_KINDS).size).toBe(30);
+    expect(new Set(BOARD_EVENT_KINDS).size).toBe(32);
     for (const kind of BOARD_EVENT_KINDS) {
       expect(BoardEventKindSchema.safeParse(kind).success).toBe(true);
     }
@@ -2638,6 +2643,63 @@ describe("pm worker protocol schemas", () => {
     actor.stop();
   });
 
+  it("boots and hydrates directly in awaiting_spec_approval and validates create schema status", () => {
+    const now = 30_000;
+    const actor = createActor(workItemMachine, {
+      input: makeInput({ initialStatus: "awaiting_spec_approval" }),
+    }).start();
+    const snap = actor.getSnapshot();
+    expect(getWorkItemStatus(snap)).toBe("awaiting_spec_approval");
+    expect(getStatePath(snap).lifecyclePath).toBe("running.lifecycle.awaiting_spec_approval");
+    expect(snap.context.initialStatus).toBe("awaiting_spec_approval");
+    expect(getWorkItemCapabilities(snap, { nowMs: now }).needsHumanAttention).toBe(true);
+
+    const serialized = JSON.stringify(actor.getPersistedSnapshot());
+    const restored = restoreActor(workItemMachine, JSON.parse(serialized)).start();
+    expect(getWorkItemStatus(restored.getSnapshot())).toBe("awaiting_spec_approval");
+    expect(restored.getSnapshot().context.initialStatus).toBe("awaiting_spec_approval");
+    actor.stop();
+    restored.stop();
+
+    const hydrated = createSnapshotFromWorkItem({
+      workItemId: "wi-awaiting-spec",
+      projectId: "proj-1",
+      itemKey: "CORE-111",
+      type: "feature",
+      status: "awaiting_spec_approval",
+      budget: { ...DEFAULT_BUDGET },
+      attemptsUsed: 0,
+      fixRoundsUsed: 0,
+      turnsUsed: 0,
+      costUsdUsed: 0,
+      activeLeaseActorId: null,
+      activeFencingToken: 0,
+      leaseExpiresAt: null,
+    });
+    expect(getWorkItemStatus(hydrated)).toBe("awaiting_spec_approval");
+    expect(hydrated.context.initialStatus).toBe("awaiting_spec_approval");
+
+    const parsed = CreateWorkItemInputSchema.safeParse({
+      type: "feature",
+      title: "Direct spec review item",
+      specMarkdown: "Complete spec",
+      acceptanceCriteria: ["Human approves"],
+      status: "awaiting_spec_approval",
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.status).toBe("awaiting_spec_approval");
+    }
+    expect(
+      CreateWorkItemInputSchema.safeParse({
+        type: "feature",
+        title: "Invalid status item",
+        specMarkdown: "Complete spec",
+        status: "not_a_status",
+      }).success
+    ).toBe(false);
+  });
+
   it("models compound review.in_review.{unclaimed,claimed} with multi-focus leases", () => {
     const now = 20_000;
     const snap0 = createSnapshotFromWorkItem({
@@ -3079,5 +3141,282 @@ describe("pm worker protocol schemas", () => {
       eventLine:
         "usage:PROJZ-68 agy model=gemini-2.5-pro effort=high tokens=1200/300/50 unpriced in_review",
     });
+  });
+
+  it("validates StopWorkerJobInputSchema, StopWorkerJobResponseSchema, stop_job message, and stop event lines", () => {
+    expect(
+      StopWorkerJobInputSchema.parse({
+        clientId: "  worker-1  ",
+        runId: "  run-123  ",
+        reason: "  stuck loop  ",
+      })
+    ).toEqual({
+      clientId: "worker-1",
+      runId: "run-123",
+      reason: "stuck loop",
+    });
+    expect(
+      StopWorkerJobInputSchema.safeParse({
+        clientId: "   ",
+        runId: "run-123",
+      }).success
+    ).toBe(false);
+    expect(
+      StopWorkerJobInputSchema.safeParse({
+        clientId: "worker-1",
+        runId: "",
+      }).success
+    ).toBe(false);
+    expect(
+      StopWorkerJobInputSchema.safeParse({
+        clientId: "worker-1",
+        runId: "run-123",
+        reason: "x".repeat(301),
+      }).success
+    ).toBe(false);
+    expect(
+      StopWorkerJobInputSchema.safeParse({
+        clientId: "worker-1",
+        runId: "run-123",
+        reason: "   ",
+      }).success
+    ).toBe(false);
+
+    const parsedResponse = StopWorkerJobResponseSchema.parse({
+      requested: true,
+      clientId: "worker-1",
+      runId: "run-123",
+      workItemId: "wi-1",
+      itemKey: "PROJZ-87",
+      role: "builder",
+      previousStatus: "in_progress",
+      nextStatus: "backlog",
+      releasedReviewLeaseId: null,
+      reason: "stuck loop",
+      requestedBy: "human-1",
+      timestamp: "2026-12-31T00:00:00.000Z",
+    });
+    expect(parsedResponse.requested).toBe(true);
+
+    const stopMsg = WorkerServerToClientMessageSchema.parse({
+      kind: "stop_job",
+      projectId: "proj-1",
+      clientId: "worker-1",
+      runId: "run-123",
+      workItemId: "wi-1",
+      itemKey: "PROJZ-87",
+      reason: "stuck loop",
+      requestedBy: "human-1",
+      timestamp: "2026-12-31T00:00:00.000Z",
+    });
+    expect(stopMsg.kind).toBe("stop_job");
+
+    const requestedLine = formatBoardEventLine({
+      kind: "worker_job_stop_requested",
+      projectId: "proj-1",
+      clientId: "worker-1",
+      clientName: "Builder-1",
+      runId: "run-123",
+      workItemId: "wi-1",
+      itemKey: "PROJZ-87",
+      actorId: "human-1",
+      reason: "stuck loop",
+      lane: "backend",
+      timestamp: "2026-12-31T00:00:00.000Z",
+    });
+    expect(requestedLine).toEqual({
+      source: "worker-client",
+      lane: "backend",
+      workItemId: "wi-1",
+      eventType: "worker_job_stop_requested",
+      eventLine: 'worker-client:Builder-1 stop-requested PROJZ-87 run=run-123 by=human-1 "stuck loop"',
+    });
+
+    const stoppedLine = formatBoardEventLine(
+      {
+        kind: "worker_job_stopped",
+        projectId: "proj-1",
+        clientId: "worker-1",
+        clientName: "Builder-1",
+        runId: "run-123",
+        workItemId: "wi-1",
+        itemKey: "PROJZ-87",
+        actorId: "worker-actor-1",
+        reason: null,
+        timestamp: "2026-12-31T00:00:05.000Z",
+      },
+      { lane: "fallback-lane" }
+    );
+    expect(stoppedLine).toEqual({
+      source: "worker-client",
+      lane: "fallback-lane",
+      workItemId: "wi-1",
+      eventType: "worker_job_stopped",
+      eventLine: "worker-client:Builder-1 stopped PROJZ-87 run=run-123 by=worker-actor-1",
+    });
+  });
+
+  it("handles FORCE_STOP_LEASE from leased, in_progress, and specifying.claimed and rejects invalid actors/states", () => {
+    const now = 10_000;
+
+    // 1. From leased
+    {
+      const emitted: WorkItemEmittedEvent[] = [];
+      const actor = createActor(workItemMachine, { input: makeInput() });
+      actor.on("RESCHEDULE_ALARM", (e) => emitted.push(e));
+      actor.start();
+      actor.send({
+        type: "CLAIM_TASK",
+        actorId: "builder-1",
+        expiresMs: now + 60_000,
+        nowMs: now,
+        unfinishedBlockersCount: 0,
+      });
+      emitted.length = 0;
+
+      const beforeToken = actor.getSnapshot().context.activeFencingToken;
+      const beforeAttempts = actor.getSnapshot().context.attemptsUsed;
+
+      const nonHumanEvent: WorkItemMachineEvent = {
+        type: "FORCE_STOP_LEASE",
+        actorId: "builder-1",
+        actorRole: "builder_agent",
+        nowMs: now + 100,
+      };
+      expect(actor.getSnapshot().can(nonHumanEvent)).toBe(false);
+      expect(explainTransitionRejection(actor.getSnapshot(), nonHumanEvent).code).toBe("FORBIDDEN");
+
+      actor.send({
+        type: "FORCE_STOP_LEASE",
+        actorId: "human-1",
+        actorRole: "human",
+        nowMs: now + 100,
+        reason: "  manual abort  ",
+      });
+      const snap = actor.getSnapshot();
+      expect(getWorkItemStatus(snap)).toBe("backlog");
+      expect(snap.context.activeLeaseActorId).toBeNull();
+      expect(snap.context.leaseExpiresAt).toBeNull();
+      expect(snap.context.attemptsUsed).toBe(beforeAttempts);
+      expect(snap.context.activeFencingToken).toBe(beforeToken);
+      expect(snap.context.lastTransitionReason).toBe("manual abort");
+      expect(emitted).toContainEqual({ type: "RESCHEDULE_ALARM" });
+    }
+
+    // 2. From in_progress (default reason when blank)
+    {
+      const emitted: WorkItemEmittedEvent[] = [];
+      const actor = createActor(workItemMachine, { input: makeInput() });
+      actor.on("RESCHEDULE_ALARM", (e) => emitted.push(e));
+      actor.start();
+      actor.send({
+        type: "CLAIM_TASK",
+        actorId: "builder-1",
+        expiresMs: now + 60_000,
+        nowMs: now,
+        unfinishedBlockersCount: 0,
+      });
+      actor.send({
+        type: "SAVE_CHECKPOINT",
+        actorId: "builder-1",
+        fencingToken: 1,
+        turnsUsedDelta: 1,
+        costUsdDelta: 0.1,
+        nowMs: now + 50,
+      });
+      expect(getWorkItemStatus(actor.getSnapshot())).toBe("in_progress");
+      emitted.length = 0;
+
+      const beforeToken = actor.getSnapshot().context.activeFencingToken;
+      const beforeAttempts = actor.getSnapshot().context.attemptsUsed;
+
+      actor.send({
+        type: "FORCE_STOP_LEASE",
+        actorId: "human-1",
+        actorRole: "human",
+        nowMs: now + 100,
+        reason: "   ",
+      });
+      const snap = actor.getSnapshot();
+      expect(getWorkItemStatus(snap)).toBe("backlog");
+      expect(snap.context.activeLeaseActorId).toBeNull();
+      expect(snap.context.leaseExpiresAt).toBeNull();
+      expect(snap.context.attemptsUsed).toBe(beforeAttempts);
+      expect(snap.context.activeFencingToken).toBe(beforeToken);
+      expect(snap.context.lastTransitionReason).toBe("force_stop");
+      expect(emitted).toContainEqual({ type: "RESCHEDULE_ALARM" });
+    }
+
+    // 3. From specifying.claimed
+    {
+      const emitted: WorkItemEmittedEvent[] = [];
+      const actor = createActor(workItemMachine, {
+        input: makeInput({ initialStatus: "specifying" }),
+      });
+      actor.on("RESCHEDULE_ALARM", (e) => emitted.push(e));
+      actor.start();
+      actor.send({
+        type: "CLAIM_SPECIFYING",
+        actorId: "pm-1",
+        expiresMs: now + 60_000,
+        nowMs: now,
+      });
+      emitted.length = 0;
+
+      const beforeToken = actor.getSnapshot().context.activeFencingToken;
+      const beforeAttempts = actor.getSnapshot().context.attemptsUsed;
+
+      const nonHumanEvent: WorkItemMachineEvent = {
+        type: "FORCE_STOP_LEASE",
+        actorId: "pm-1",
+        actorRole: "triage_agent",
+        nowMs: now + 100,
+      };
+      expect(actor.getSnapshot().can(nonHumanEvent)).toBe(false);
+      expect(explainTransitionRejection(actor.getSnapshot(), nonHumanEvent).code).toBe("FORBIDDEN");
+
+      actor.send({
+        type: "FORCE_STOP_LEASE",
+        actorId: "human-1",
+        actorRole: "human",
+        nowMs: now + 100,
+        reason: "stop spec",
+      });
+      const snap = actor.getSnapshot();
+      expect(getWorkItemStatus(snap)).toBe("backlog");
+      expect(snap.context.activeLeaseActorId).toBeNull();
+      expect(snap.context.leaseExpiresAt).toBeNull();
+      expect(snap.context.attemptsUsed).toBe(beforeAttempts);
+      expect(snap.context.activeFencingToken).toBe(beforeToken);
+      expect(snap.context.lastTransitionReason).toBe("stop spec");
+      expect(emitted).toContainEqual({ type: "RESCHEDULE_ALARM" });
+    }
+
+    // 4. Rejects invalid states for human actor
+    for (const status of ["ready", "backlog", "in_review", "specifying"] as const) {
+      const snap = createSnapshotFromWorkItem({
+        workItemId: `wi-${status}`,
+        projectId: "proj-1",
+        itemKey: "CORE-9",
+        type: "feature",
+        status,
+        budget: { ...DEFAULT_BUDGET },
+        attemptsUsed: 0,
+        fixRoundsUsed: 0,
+        turnsUsed: 0,
+        costUsdUsed: 0,
+        activeLeaseActorId: null,
+        activeFencingToken: 0,
+        leaseExpiresAt: null,
+      });
+      const event: WorkItemMachineEvent = {
+        type: "FORCE_STOP_LEASE",
+        actorId: "human-1",
+        actorRole: "human",
+        nowMs: now,
+      };
+      expect(snap.can(event), status).toBe(false);
+      expect(explainTransitionRejection(snap, event).code, status).toBe("INVALID_TRANSITION");
+    }
   });
 });
