@@ -49,8 +49,11 @@ import {
   hasScope,
 } from "../domain/schemas";
 import {
+  ClaimBacklogInputSchema,
   DEFAULT_REVIEW_FOCUS,
   PauseWorkerDispatchInputSchema,
+  ReleaseBacklogInputSchema,
+  RenewBacklogInputSchema,
   StopWorkerJobInputSchema,
   WorkerLogsQuerySchema,
 } from "../domain/worker-protocol";
@@ -1035,6 +1038,54 @@ export function createApp(): Hono<AppBindings> {
       ttlSeconds: input.ttlSeconds,
     });
     return c.json(renewed);
+  });
+
+  app.post("/api/v1/work-items/:id/claim-backlog", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "tasks:write");
+    const workItemId = c.req.param("id");
+    const input = await parseOptionalJsonBody(c.req.raw, ClaimBacklogInputSchema);
+    const workItem = await getWorkItemById(c.env.DB, workItemId);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+    const result = await stub.claimBacklog({
+      workItemId,
+      actorId: actor.id,
+      actorRole: actor.role,
+      ttlSeconds: input.ttlSeconds,
+    });
+    return c.json(result);
+  });
+
+  app.post("/api/v1/work-items/:id/renew-backlog", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "tasks:write");
+    const workItemId = c.req.param("id");
+    const input = await parseOptionalJsonBody(c.req.raw, RenewBacklogInputSchema);
+    const workItem = await getWorkItemById(c.env.DB, workItemId);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+    const result = await stub.renewBacklog({
+      workItemId,
+      actorId: actor.id,
+      actorRole: actor.role,
+      ttlSeconds: input.ttlSeconds,
+    });
+    return c.json(result);
+  });
+
+  app.post("/api/v1/work-items/:id/release-backlog", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "tasks:write");
+    const workItemId = c.req.param("id");
+    const input = await parseOptionalJsonBody(c.req.raw, ReleaseBacklogInputSchema);
+    const workItem = await getWorkItemById(c.env.DB, workItemId);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+    const result = await stub.releaseBacklog({
+      workItemId,
+      actorId: actor.id,
+      actorRole: actor.role,
+      reason: input.reason,
+    });
+    return c.json(result);
   });
 
   app.post("/api/v1/work-items/:id/checkpoint", async (c) => {

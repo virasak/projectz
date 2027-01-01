@@ -3231,6 +3231,97 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
       );
       expect(moveBackPush.reason).toBe("work_item_updated");
 
+      const claimBacklogRes = await postJson(
+        `/api/v1/work-items/${backendBacklog.id}/claim-backlog`,
+        pmActor.token,
+        { ttlSeconds: 120 }
+      );
+      expect(claimBacklogRes.status).toBe(200);
+      const claimedBacklog = await parseJsonResponse(
+        claimBacklogRes,
+        z.object({
+          workItemId: z.string(),
+          status: z.literal("specifying"),
+          actorId: z.string(),
+          expiresAt: z.string(),
+        })
+      );
+      expect(claimedBacklog.workItemId).toBe(backendBacklog.id);
+      expect(claimedBacklog.actorId).toBe(pmActor.actor.id);
+
+      const renewBacklogRes = await postJson(
+        `/api/v1/work-items/${backendBacklog.id}/renew-backlog`,
+        pmActor.token,
+        { ttlSeconds: 300 }
+      );
+      expect(renewBacklogRes.status).toBe(200);
+      const renewedBacklog = await parseJsonResponse(
+        renewBacklogRes,
+        z.object({
+          workItemId: z.string(),
+          expiresAt: z.string(),
+        })
+      );
+      expect(renewedBacklog.workItemId).toBe(backendBacklog.id);
+
+      const releaseBacklogStart = pmWs.messages.length;
+      const releaseBacklogRes = await postJson(
+        `/api/v1/work-items/${backendBacklog.id}/release-backlog`,
+        pmActor.token,
+        { reason: "pm_aborted" }
+      );
+      expect(releaseBacklogRes.status).toBe(200);
+      const releasedBacklog = await parseJsonResponse(
+        releaseBacklogRes,
+        z.object({ released: z.boolean() })
+      );
+      expect(releasedBacklog).toEqual({ released: true });
+
+      const releaseBacklogPush = await pmWs.waitForJson(
+        WorkerServerToClientMessageSchema,
+        (msg): msg is Extract<WorkerServerToClientMessage, { kind: "backlog_ready" }> =>
+          msg.kind === "backlog_ready" && msg.ticket.workItemId === backendBacklog.id,
+        "pm backlog_ready on release-backlog",
+        3000,
+        releaseBacklogStart
+      );
+      expect(releaseBacklogPush.reason).toBe("pm_aborted");
+
+      const secondReleaseRes = await postJson(
+        `/api/v1/work-items/${backendBacklog.id}/release-backlog`,
+        pmActor.token,
+        {}
+      );
+      expect(secondReleaseRes.status).toBe(200);
+      const secondRelease = await parseJsonResponse(
+        secondReleaseRes,
+        z.object({ released: z.boolean() })
+      );
+      expect(secondRelease).toEqual({ released: false });
+
+      const pauseRes = await postJson(
+        `/api/v1/projects/${project.id}/workers/pause`,
+        humanActor.token,
+        { reason: "pm_pause_test" }
+      );
+      expect(pauseRes.status).toBe(200);
+
+      const pausedClaimRes = await postJson(
+        `/api/v1/work-items/${backendBacklog.id}/claim-backlog`,
+        pmActor.token,
+        { ttlSeconds: 120 }
+      );
+      expect(pausedClaimRes.status).toBe(409);
+      const pausedClaimErr = await parseJsonResponse(pausedClaimRes, ErrorEnvelopeSchema);
+      expect(pausedClaimErr.error.code).toBe("CONFLICT");
+
+      const resumeRes = await postJson(
+        `/api/v1/projects/${project.id}/workers/resume`,
+        humanActor.token,
+        {}
+      );
+      expect(resumeRes.status).toBe(200);
+
       // Create >100 higher-priority unblocked backlog items directly in D1 so a newly
       // created lower-priority backlog item ranks past position 100 and still pushes backlog_ready.
       const nowIso = new Date().toISOString();

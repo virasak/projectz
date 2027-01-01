@@ -49,8 +49,11 @@ import {
 } from "../domain/types";
 import { generateUlid } from "../domain/ulid";
 import type {
+  ClaimBacklogResponse,
   ClaimReviewResponse,
+  ReleaseBacklogResponse,
   ReleaseReviewResponse,
+  RenewBacklogResponse,
   RenewReviewResponse,
   ReviewTasksResponse,
   StopWorkerJobResponse,
@@ -4264,6 +4267,177 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     );
 
     return workItem;
+  }
+
+  async claimBacklog(input: {
+    workItemId: string;
+    actorId: string;
+    actorRole?: ActorRole;
+    ttlSeconds?: number;
+  }): Promise<ClaimBacklogResponse> {
+    const effectiveRole = await this.resolveActorRole(input.actorId, input.actorRole);
+    const ttlSeconds = clampTtlSeconds(input.ttlSeconds);
+    const status = this.ctx.storage.transactionSync(() => {
+      const row = this.getWorkItemRowSync(input.workItemId);
+      if (this.isDispatchPausedSync(row.project_id)) {
+        throw new DomainError(
+          "CONFLICT",
+          "Worker dispatch is paused for this project. Resume workers to claim new backlog items."
+        );
+      }
+      return row.status;
+    });
+    let item: WorkItemRecord;
+    if (status === "specifying") {
+      item = await this.claimSpecifying({
+        workItemId: input.workItemId,
+        actorId: input.actorId,
+        actorRole: effectiveRole,
+        ttlSeconds,
+      });
+    } else if (status === "backlog") {
+      item = await this.updateWorkItem({
+        workItemId: input.workItemId,
+        actorId: input.actorId,
+        actorRole: effectiveRole,
+        expectedStatus: "backlog",
+        status: "specifying",
+        leaseTtlSeconds: ttlSeconds,
+      });
+    } else {
+      throw new DomainError(
+        "CONFLICT",
+        `Cannot claim backlog task when work item is '${status}'`
+      );
+    }
+    return {
+      workItemId: item.id,
+      status: "specifying",
+      actorId: item.activeLeaseActorId ?? input.actorId,
+      expiresAt: item.leaseExpiresAt ?? new Date(Date.now() + ttlSeconds * 1000).toISOString(),
+    };
+  }
+
+  async renewBacklog(input: {
+    workItemId: string;
+    actorId: string;
+    actorRole?: ActorRole;
+    ttlSeconds?: number;
+  }): Promise<RenewBacklogResponse> {
+    const effectiveRole = await this.resolveActorRole(input.actorId, input.actorRole);
+    const ttlSeconds = clampTtlSeconds(input.ttlSeconds);
+    const item = await this.updateWorkItem({
+      workItemId: input.workItemId,
+      actorId: input.actorId,
+      actorRole: effectiveRole,
+      expectedStatus: "specifying",
+      status: "specifying",
+      leaseTtlSeconds: ttlSeconds,
+    });
+    return {
+      workItemId: item.id,
+      expiresAt: item.leaseExpiresAt ?? new Date(Date.now() + ttlSeconds * 1000).toISOString(),
+    };
+  }
+
+  async releaseBacklog(input: {
+    workItemId: string;
+    actorId: string;
+    actorRole?: ActorRole;
+    reason?: string;
+  }): Promise<ReleaseBacklogResponse> {
+    const effectiveRole = await this.resolveActorRole(input.actorId, input.actorRole);
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    const txResult = this.ctx.storage.transactionSync(() => {
+      const row = this.getWorkItemRowSync(input.workItemId);
+      if (row.status !== "specifying") {
+        return { released: false as const };
+      }
+      if (
+        effectiveRole !== "human" &&
+        row.active_lease_actor_id !== null &&
+        row.active_lease_actor_id !== input.actorId &&
+        row.lease_expires_at !== null &&
+        row.lease_expires_at > nowMs
+      ) {
+        throw new DomainError(
+          "FORBIDDEN",
+          `Work item '${input.workItemId}' specifying lease is held by '${row.active_lease_actor_id}'`
+        );
+      }
+      const { actor } = this.hydrateActorFromRow(row);
+      applyWorkItemCommand(
+        actor,
+        {
+          type: "change_status",
+          toStatus: "backlog",
+          expectedStatus: "specifying",
+          ...(input.reason !== undefined ? { reason: input.reason } : {}),
+        },
+        { actorId: input.actorId, actorRole: effectiveRole },
+        { nowMs }
+      );
+      this.persistActorRowSync(input.workItemId, actor, nowIso);
+      return {
+        released: true as const,
+        projectId: row.project_id,
+        itemKey: row.item_key,
+        lane: row.lane ?? null,
+      };
+    });
+
+    if (!txResult.released) {
+      return { released: false };
+    }
+
+    await this.syncD1Statements(
+      [
+        {
+          sql: "UPDATE work_items SET status = 'backlog', active_lease_actor_id = NULL, lease_expires_at = NULL, updated_at = ? WHERE id = ?",
+          params: [nowIso, input.workItemId],
+        },
+      ],
+      { workItemId: input.workItemId }
+    );
+
+    await this.rescheduleAlarm();
+
+    await this.emitProjectEvent(
+      {
+        kind: "work_item_transitioned",
+        projectId: txResult.projectId,
+        workItemId: input.workItemId,
+        fromStatus: "specifying",
+        toStatus: "backlog",
+        reason: input.reason ?? "work_item_updated",
+        suppressNotification: true,
+        timestamp: nowIso,
+      },
+      { lane: txResult.lane, itemKey: txResult.itemKey }
+    );
+
+    await this.emitProjectEvent(
+      {
+        kind: "work_item_updated",
+        projectId: txResult.projectId,
+        workItemId: input.workItemId,
+        itemKey: txResult.itemKey,
+        status: "backlog",
+        lane: txResult.lane,
+        timestamp: nowIso,
+      },
+      { lane: txResult.lane, itemKey: txResult.itemKey, fromStatus: "specifying" }
+    );
+
+    await this.notifyPmWorkersBacklog(
+      txResult.projectId,
+      [input.workItemId],
+      input.reason ?? "work_item_updated"
+    );
+
+    return { released: true };
   }
 
   async executeProjectCommand(input: {

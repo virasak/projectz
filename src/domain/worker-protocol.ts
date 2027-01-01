@@ -4,6 +4,7 @@ export const WORKER_HEARTBEAT_INTERVAL_MS = 30_000;
 export const WORKER_HEARTBEAT_TIMEOUT_MS = 90_000;
 export const DEFAULT_REVIEW_FOCUS = "code";
 export const DEFAULT_REVIEW_LEASE_TTL_SECONDS = 900;
+export const DEFAULT_BACKLOG_LEASE_TTL_SECONDS = 900;
 export const DEFAULT_REVIEW_MAX_ERROR_RETRIES = 2;
 export const WORKER_LOG_MAX_BATCH_SIZE = 50;
 export const WORKER_LOG_MAX_MESSAGE_LENGTH = 4_000;
@@ -276,6 +277,40 @@ export const ReleaseReviewResponseSchema = z.object({
   released: z.boolean(),
 });
 export type ReleaseReviewResponse = z.infer<typeof ReleaseReviewResponseSchema>;
+
+export const ClaimBacklogInputSchema = z.object({
+  ttlSeconds: z.number().int().min(30).max(3600).default(DEFAULT_BACKLOG_LEASE_TTL_SECONDS),
+});
+export type ClaimBacklogInput = z.infer<typeof ClaimBacklogInputSchema>;
+
+export const ClaimBacklogResponseSchema = z.object({
+  workItemId: z.string(),
+  status: z.literal("specifying"),
+  actorId: z.string(),
+  expiresAt: z.string(),
+});
+export type ClaimBacklogResponse = z.infer<typeof ClaimBacklogResponseSchema>;
+
+export const RenewBacklogInputSchema = z.object({
+  ttlSeconds: z.number().int().min(30).max(3600).default(DEFAULT_BACKLOG_LEASE_TTL_SECONDS),
+});
+export type RenewBacklogInput = z.infer<typeof RenewBacklogInputSchema>;
+
+export const RenewBacklogResponseSchema = z.object({
+  workItemId: z.string(),
+  expiresAt: z.string(),
+});
+export type RenewBacklogResponse = z.infer<typeof RenewBacklogResponseSchema>;
+
+export const ReleaseBacklogInputSchema = z.object({
+  reason: z.string().trim().min(1).max(200).optional(),
+});
+export type ReleaseBacklogInput = z.infer<typeof ReleaseBacklogInputSchema>;
+
+export const ReleaseBacklogResponseSchema = z.object({
+  released: z.boolean(),
+});
+export type ReleaseBacklogResponse = z.infer<typeof ReleaseBacklogResponseSchema>;
 
 export const ReviewTasksResponseSchema = z.object({
   projectId: z.string(),
