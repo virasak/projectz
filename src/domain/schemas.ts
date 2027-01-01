@@ -2081,6 +2081,14 @@ export const VcsWebhookDeliverySchema = z.object({
 });
 export type VcsWebhookDelivery = z.infer<typeof VcsWebhookDeliverySchema>;
 
+export const VcsReconcileEffectRowSchema = z.object({
+  project_id: z.string().min(1),
+  provider: z.string().min(1),
+  effect_key: z.string().min(1),
+  created_at: z.string().min(1),
+});
+export type VcsReconcileEffectRow = z.infer<typeof VcsReconcileEffectRowSchema>;
+
 export const VcsWebhookDeliveriesResponseSchema = z.object({
   deliveries: z.array(VcsWebhookDeliverySchema),
 });
