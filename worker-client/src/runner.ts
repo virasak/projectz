@@ -2,15 +2,14 @@ import { randomUUID } from "node:crypto";
 import { type ExecutableEffect, initialTransition, transition } from "xstate";
 import { compareReleaseVersions } from "../../src/domain/release-version";
 import type { UsageReportInput, UsageReportResponse } from "../../src/domain/schemas";
-import {
-  type ReleaseReviewResponse,
-  type RenewReviewResponse,
-  type WorkerActiveJob,
-  type WorkerBacklogTicket,
-  type WorkerReadyTicket,
-  type WorkerReviewTicket,
-  type WorkerServerToClientMessage,
-  WorkerServerToClientMessageSchema,
+import type {
+  ReleaseReviewResponse,
+  RenewReviewResponse,
+  WorkerActiveJob,
+  WorkerBacklogTicket,
+  WorkerReadyTicket,
+  WorkerReviewTicket,
+  WorkerServerToClientMessage,
 } from "../../src/domain/worker-protocol";
 import { resolveEffectiveModelAndEffort } from "./agents/helpers";
 import { createDefaultAgentProcess } from "./agents/process";
@@ -814,47 +813,31 @@ export class WorkerClientRunner {
       }
 
       case "stop_job": {
-        try {
-          const parsed = WorkerServerToClientMessageSchema.safeParse(message);
-          if (!parsed.success || parsed.data.kind !== "stop_job") {
-            this.logger.warn("worker_stop_job_invalid", {
-              clientId: this.config.clientId,
-              error: parsed.success ? "Unexpected message kind" : parsed.error.message,
-            });
+        let targetState: JobRuntimeState | null = null;
+        for (const state of this.jobStates.values()) {
+          if (state.snapshot.context.runId === message.runId) {
+            targetState = state;
             break;
           }
-          const stopMsg = parsed.data;
-          let targetState: JobRuntimeState | null = null;
-          for (const state of this.jobStates.values()) {
-            if (state.snapshot.context.runId === stopMsg.runId) {
-              targetState = state;
-              break;
-            }
-          }
-          if (!targetState) {
-            this.logger.warn("worker_stop_job_ignored", {
-              clientId: stopMsg.clientId,
-              runId: stopMsg.runId,
-              workItemId: stopMsg.workItemId,
-              itemKey: stopMsg.itemKey,
-            });
-            break;
-          }
-          this.logger.info("worker_job_stop_requested", {
-            clientId: stopMsg.clientId,
-            runId: stopMsg.runId,
-            workItemId: stopMsg.workItemId,
-            itemKey: stopMsg.itemKey,
-            requestedBy: stopMsg.requestedBy,
-            reason: stopMsg.reason,
-          });
-          this.dispatchJobEvent(targetState, { type: "FORCE_STOP", reason: stopMsg.reason });
-        } catch (error) {
-          this.logger.warn("worker_stop_job_invalid", {
-            clientId: this.config.clientId,
-            error,
-          });
         }
+        if (!targetState) {
+          this.logger.warn("worker_stop_job_ignored", {
+            clientId: message.clientId,
+            runId: message.runId,
+            workItemId: message.workItemId,
+            itemKey: message.itemKey,
+          });
+          break;
+        }
+        this.logger.info("worker_job_stop_requested", {
+          clientId: message.clientId,
+          runId: message.runId,
+          workItemId: message.workItemId,
+          itemKey: message.itemKey,
+          requestedBy: message.requestedBy,
+          reason: message.reason,
+        });
+        this.dispatchJobEvent(targetState, { type: "FORCE_STOP", reason: message.reason });
         break;
       }
 

@@ -11,13 +11,13 @@ import {
 import path from "node:path";
 import { z } from "zod";
 import {
+  buildDeviceStartMessage,
+  buildDeviceTokenMessage,
+  computePublicKeyFingerprint,
   type DeviceAuthStartResponse,
   DeviceAuthStartResponseSchema,
   type DeviceAuthTokenSuccessResponse,
   DeviceAuthTokenSuccessResponseSchema,
-  buildDeviceStartMessage,
-  buildDeviceTokenMessage,
-  computePublicKeyFingerprint,
   decodeBase64Url,
   encodeBase64Url,
   formatUserCode,
@@ -28,6 +28,7 @@ import {
   type WorkerClientRole,
   WorkerClientRoleSchema,
 } from "../../src/domain/worker-protocol";
+import { parseJsonWithSchema } from "../../src/lib/json";
 import { renderQrTerminal } from "./qrcode";
 
 export const DEFAULT_DEVICE_KEY_FILENAME = "device-key.json";
@@ -170,6 +171,15 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function readExistingText(filePath: string, label: string): string {
+  try {
+    return readFileSync(filePath, "utf8");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Failed to read ${label} ${filePath}: ${message}`);
+  }
+}
+
 function sanitizeSlugSegment(raw: string): string {
   const cleaned = raw
     .toLowerCase()
@@ -261,20 +271,9 @@ export async function loadOrCreateDeviceKey(
   options?: { forceNew?: boolean }
 ): Promise<{ keyPair: DeviceKeyPair; created: boolean }> {
   if (!options?.forceNew && existsSync(keyFilePath)) {
-    let raw: unknown;
-    try {
-      raw = JSON.parse(readFileSync(keyFilePath, "utf8"));
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to read device key file ${keyFilePath}: ${message}`);
-    }
-    const parsed = DeviceKeyPairSchema.safeParse(raw);
-    if (!parsed.success) {
-      throw new Error(
-        `Invalid device key file ${keyFilePath}: ${parsed.error.issues.map((i) => i.message).join("; ")}`
-      );
-    }
-    return { keyPair: parsed.data, created: false };
+    const rawText = readExistingText(keyFilePath, "device key file");
+    const keyPair = parseJsonWithSchema(rawText, DeviceKeyPairSchema, keyFilePath);
+    return { keyPair, created: false };
   }
 
   const keyPair = await generateDeviceKeyPair();
@@ -301,20 +300,8 @@ export function loadPendingDeviceAuth(filePath: string): PendingDeviceAuth | und
   if (!existsSync(filePath)) {
     return undefined;
   }
-  let raw: unknown;
-  try {
-    raw = JSON.parse(readFileSync(filePath, "utf8"));
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Failed to read pending device auth session ${filePath}: ${message}`);
-  }
-  const parsed = PendingDeviceAuthSchema.safeParse(raw);
-  if (!parsed.success) {
-    throw new Error(
-      `Invalid pending device auth session ${filePath}: ${parsed.error.issues.map((i) => i.message).join("; ")}`
-    );
-  }
-  return parsed.data;
+  const rawText = readExistingText(filePath, "pending device auth session");
+  return parseJsonWithSchema(rawText, PendingDeviceAuthSchema, filePath);
 }
 
 export function clearPendingDeviceAuth(filePath: string): void {
@@ -334,13 +321,8 @@ export function saveApprovedCredentials(params: SaveApprovedCredentialsParams): 
 
   let existing: Record<string, unknown> = {};
   if (existsSync(tokensFilePath)) {
-    let parsedRaw: unknown;
-    try {
-      parsedRaw = JSON.parse(readFileSync(tokensFilePath, "utf8"));
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to read existing tokens file ${tokensFilePath}: ${message}`);
-    }
+    const rawText = readExistingText(tokensFilePath, "existing tokens file");
+    const parsedRaw = parseJsonWithSchema(rawText, z.unknown(), tokensFilePath);
     if (!isPlainObject(parsedRaw)) {
       throw new Error(`Existing tokens file ${tokensFilePath} must contain a JSON object`);
     }
@@ -393,13 +375,10 @@ async function parseErrorResponse(response: Response): Promise<{ code: string; m
     };
   }
   try {
-    const json: unknown = JSON.parse(text);
-    const parsed = DeviceAuthApiErrorBodySchema.safeParse(json);
-    if (parsed.success) {
-      return parsed.data.error;
-    }
+    return parseJsonWithSchema(text, DeviceAuthApiErrorBodySchema, "device auth error response")
+      .error;
   } catch {
-    // Non-JSON error body
+    // Non-JSON or schema-invalid error body
   }
   return {
     code: `HTTP_${response.status}`,
