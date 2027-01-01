@@ -3440,73 +3440,53 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
         "pm worker_registered"
       );
 
-      // 1. backlog -> specifying sets activeLeaseActorId and leaseExpiresAt
-      const enterRes = await SELF.fetch(
-        `https://example.com/api/v1/work-items/${itemToClear.id}`,
-        {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${pmActor.token}`,
-          },
-          body: JSON.stringify({
-            status: "specifying",
-            expectedStatus: "backlog",
-            leaseTtlSeconds: 60,
-          }),
-        }
+      // 1. Entering specifying via POST /claim-backlog sets activeLeaseActorId and leaseExpiresAt
+      const enterRes = await postJson(
+        `/api/v1/work-items/${itemToClear.id}/claim-backlog`,
+        pmActor.token,
+        { ttlSeconds: 60 }
       );
       expect(enterRes.status).toBe(200);
-      const entered = (
-        await parseJsonResponse(enterRes, z.object({ workItem: WorkItemRecordSchema }))
-      ).workItem;
+      const entered = await parseJsonResponse(
+        enterRes,
+        z.object({
+          workItemId: z.string(),
+          status: z.literal("specifying"),
+          actorId: z.string(),
+          expiresAt: z.string(),
+        })
+      );
       expect(entered.status).toBe("specifying");
-      expect(entered.activeLeaseActorId).toBe(pmActor.actor.id);
-      expect(entered.leaseExpiresAt).not.toBeNull();
-      const initialExpiryMs = Date.parse(entered.leaseExpiresAt ?? "");
+      expect(entered.actorId).toBe(pmActor.actor.id);
+      const initialExpiryMs = Date.parse(entered.expiresAt);
       expect(Number.isFinite(initialExpiryMs)).toBe(true);
 
       // 2. Renewing by a different actor fails with 409 CONFLICT
-      const conflictRenewRes = await SELF.fetch(
-        `https://example.com/api/v1/work-items/${itemToClear.id}`,
-        {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${otherPmActor.token}`,
-          },
-          body: JSON.stringify({
-            status: "specifying",
-            leaseTtlSeconds: 120,
-          }),
-        }
+      const conflictRenewRes = await postJson(
+        `/api/v1/work-items/${itemToClear.id}/renew-backlog`,
+        otherPmActor.token,
+        { ttlSeconds: 120 }
       );
       expect(conflictRenewRes.status).toBe(409);
       const conflictErr = await parseJsonResponse(conflictRenewRes, ErrorEnvelopeSchema);
       expect(conflictErr.error.code).toBe("CONFLICT");
 
-      // 3. Renewing by the owning actor extends leaseExpiresAt
-      const renewRes = await SELF.fetch(
-        `https://example.com/api/v1/work-items/${itemToClear.id}`,
-        {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${pmActor.token}`,
-          },
-          body: JSON.stringify({
-            status: "specifying",
-            leaseTtlSeconds: 600,
-          }),
-        }
+      // 3. Renewing by the owning actor extends expiresAt
+      const renewRes = await postJson(
+        `/api/v1/work-items/${itemToClear.id}/renew-backlog`,
+        pmActor.token,
+        { ttlSeconds: 600 }
       );
       expect(renewRes.status).toBe(200);
-      const renewed = (
-        await parseJsonResponse(renewRes, z.object({ workItem: WorkItemRecordSchema }))
-      ).workItem;
-      expect(renewed.status).toBe("specifying");
-      expect(renewed.activeLeaseActorId).toBe(pmActor.actor.id);
-      expect(Date.parse(renewed.leaseExpiresAt ?? "")).toBeGreaterThan(initialExpiryMs);
+      const renewed = await parseJsonResponse(
+        renewRes,
+        z.object({
+          workItemId: z.string(),
+          expiresAt: z.string(),
+        })
+      );
+      expect(renewed.workItemId).toBe(itemToClear.id);
+      expect(Date.parse(renewed.expiresAt)).toBeGreaterThan(initialExpiryMs);
 
       // 4. A human moving specifying -> ready clears activeLeaseActorId and leaseExpiresAt
       const readyRes = await SELF.fetch(
@@ -3532,20 +3512,10 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
       expect(readyItem.leaseExpiresAt).toBeNull();
 
       // 5. Specifying lease expiration via DO alarm transitions back to backlog without incrementing attemptsUsed
-      const expireEnterRes = await SELF.fetch(
-        `https://example.com/api/v1/work-items/${itemToExpire.id}`,
-        {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${pmActor.token}`,
-          },
-          body: JSON.stringify({
-            status: "specifying",
-            expectedStatus: "backlog",
-            leaseTtlSeconds: 30,
-          }),
-        }
+      const expireEnterRes = await postJson(
+        `/api/v1/work-items/${itemToExpire.id}/claim-backlog`,
+        pmActor.token,
+        { ttlSeconds: 30 }
       );
       expect(expireEnterRes.status).toBe(200);
 
@@ -3565,25 +3535,22 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
       });
 
       // Another PM actor can take over an expired specifying lease
-      const takeoverRes = await SELF.fetch(
-        `https://example.com/api/v1/work-items/${itemToExpire.id}`,
-        {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${otherPmActor.token}`,
-          },
-          body: JSON.stringify({
-            status: "specifying",
-            leaseTtlSeconds: 60,
-          }),
-        }
+      const takeoverRes = await postJson(
+        `/api/v1/work-items/${itemToExpire.id}/claim-backlog`,
+        otherPmActor.token,
+        { ttlSeconds: 60 }
       );
       expect(takeoverRes.status).toBe(200);
-      const takenOver = (
-        await parseJsonResponse(takeoverRes, z.object({ workItem: WorkItemRecordSchema }))
-      ).workItem;
-      expect(takenOver.activeLeaseActorId).toBe(otherPmActor.actor.id);
+      const takenOver = await parseJsonResponse(
+        takeoverRes,
+        z.object({
+          workItemId: z.string(),
+          status: z.literal("specifying"),
+          actorId: z.string(),
+          expiresAt: z.string(),
+        })
+      );
+      expect(takenOver.actorId).toBe(otherPmActor.actor.id);
 
       // Re-expire so DO alarm test below runs cleanly
       await env.DB.prepare("UPDATE work_items SET lease_expires_at = ? WHERE id = ?")

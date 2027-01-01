@@ -470,7 +470,6 @@ export function buildMcpServer(env: Env, actor: AuthenticatedActor): McpServer {
           isBrief: args.isBrief,
           status: args.status,
           expectedStatus: args.expectedStatus,
-          leaseTtlSeconds: args.leaseTtlSeconds,
           specChangeReason: args.specChangeReason,
           reason: args.reason,
         });

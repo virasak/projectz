@@ -39,8 +39,8 @@ import {
 } from "./worker-protocol";
 
 const ReasonSchema = z.string().trim().min(1).max(2000);
-const OptionalLeaseTtlSchema = UpdateWorkItemInputSchema.shape.leaseTtlSeconds;
 const RequiredLeaseTtlSchema = z.number().int().min(30).max(3600);
+const OptionalLeaseTtlSchema = RequiredLeaseTtlSchema.optional();
 
 const { type: workItemTypeSchema, ...createWorkItemFields } = CreateWorkItemInputSchema.shape;
 

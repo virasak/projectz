@@ -951,7 +951,6 @@ export function createApp(): Hono<AppBindings> {
       isBrief: input.isBrief,
       status: input.status,
       expectedStatus: input.expectedStatus,
-      leaseTtlSeconds: input.leaseTtlSeconds,
       specChangeReason: input.specChangeReason,
       reason: input.reason,
     });
