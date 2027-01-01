@@ -1052,10 +1052,7 @@ describe("acpAdapter", () => {
       args: ["acp", "--foo"],
     });
     expect(
-      acpAdapter.buildCommand(
-        { agentBin: "/usr/local/bin/opencode", agentArgs: [] },
-        context
-      )
+      acpAdapter.buildCommand({ agentBin: "/usr/local/bin/opencode", agentArgs: [] }, context)
     ).toEqual({
       bin: "/usr/local/bin/opencode",
       args: ["acp"],

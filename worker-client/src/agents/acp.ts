@@ -589,8 +589,7 @@ export function spawnAcpProcess(
             error: message,
             ...(methodNotFound
               ? {
-                  note:
-                    "ACP server does not support session/set_model; continuing with server/default model",
+                  note: "ACP server does not support session/set_model; continuing with server/default model",
                 }
               : {}),
           });
