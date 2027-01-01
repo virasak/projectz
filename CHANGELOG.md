@@ -2,6 +2,24 @@
 
 All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-builder`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and portable skills).
 
+## v0.15.1 (2027-01-01)
+
+Patch release deduplicating VCS reconciliation side effects, displaying the control-plane app version in the sidebar footer, and cleaning up Board drag-and-drop and worker-client edge cases (981/981 tests across 58 suites, 14 lifecycle states, 14 D1 migrations, 22 D1 tables, 12 DO SQLite tables, 86 REST routes, 26 MCP tools).
+
+### Added
+
+- **Sidebar footer app version (`#183`).** Displays the current control-plane release version in `AppSidebarFooter` (`web/src/components/app/AppSidebarFooter.tsx`, `web/src/App.tsx`).
+
+### Fixed
+
+- **VCS reconciliation effect deduplication (`#184`).** Adds `migrations/0014_vcs_reconcile_effects.sql` (`vcs_reconcile_effects` table; 14 D1 migrations, 22 D1 tables) and updates `src/workflows/reconcile.ts` so webhook reconciliation events are deduplicated and VCS side effects run best-effort without failing state convergence.
+- **BoardView unmount timer cleanup (`#176`).** Clears pending `suppressClick` timeouts when `BoardView` unmounts (`web/src/views/BoardView.tsx`).
+- **Worker-client JSON parsing and stop_job cleanup (`#174`).** Reuses `parseJsonWithSchema` across `worker-client/src/*` and drops redundant `stop_job` checks.
+
+### Upgrade Notes
+
+- Apply D1 migration `0014_vcs_reconcile_effects.sql` (automated by the `v*` release workflow). It adds the `vcs_reconcile_effects` table (`(project_id, provider, effect_key)` primary key), bringing D1 to 22 tables across 14 migrations (`ProjectCoordinatorDO` SQLite remains at 12 tables).
+
 ## v0.15.0 (2027-01-01)
 
 Minor release adding automatic backend PR merging after a clean review pass and green CI, manual `workflow_dispatch` preview deployments, Markdown rendering in the Approval Inbox detail pane, and sticky collapsed desktop sidebar layout fixes (969/969 tests across 58 suites, 14 lifecycle states, 13 D1 migrations, 21 D1 tables, 12 DO SQLite tables, 86 REST routes, 26 MCP tools).
