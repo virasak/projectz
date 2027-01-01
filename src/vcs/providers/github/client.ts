@@ -8,6 +8,7 @@ import {
 import type {
   VcsClient,
   VcsConnectionTestResult,
+  VcsMergeMethod,
   VcsPullRequestSnapshot,
 } from "../../types";
 import {
@@ -43,6 +44,12 @@ const GitHubPullRequestSchema = z.object({
     sha: z.string(),
     ref: z.string(),
   }),
+});
+
+const GitHubMergePullRequestResponseSchema = z.object({
+  sha: z.string().nullable().optional(),
+  merged: z.boolean().optional(),
+  message: z.string().optional(),
 });
 
 const IssueCommentSchema = z.object({
@@ -556,6 +563,37 @@ export class GitHubClient implements VcsClient {
     return {
       pullRequestId: pr?.id ?? pullRequestId,
       enabledAt: pr?.autoMergeRequest?.enabledAt ?? null,
+    };
+  }
+
+  /** Merges a GitHub pull request directly via the REST API. */
+  async mergePullRequest(opts: {
+    owner: string;
+    repo: string;
+    prNumber: number;
+    headSha?: string;
+    mergeMethod?: VcsMergeMethod;
+    installationId?: number;
+  }): Promise<{ merged: boolean; sha: string | null }> {
+    const installationId = this.resolveInstallationId(opts.installationId);
+    const mergeMethod = (opts.mergeMethod ?? "SQUASH").toLowerCase() as
+      | "merge"
+      | "squash"
+      | "rebase";
+    const result = await this.requestJson({
+      method: "PUT",
+      path: `/repos/${encodeURIComponent(opts.owner)}/${encodeURIComponent(opts.repo)}/pulls/${opts.prNumber}/merge`,
+      installationId,
+      body: {
+        ...(opts.headSha ? { sha: opts.headSha } : {}),
+        merge_method: mergeMethod,
+      },
+      schema: GitHubMergePullRequestResponseSchema,
+    });
+
+    return {
+      merged: Boolean(result.merged),
+      sha: result.sha ?? null,
     };
   }
 

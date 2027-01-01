@@ -52,7 +52,7 @@ import {
   upsertProjectVcsSettings,
 } from "../src/vcs/settings";
 import type { VcsClient } from "../src/vcs/types";
-import { reconcileVcsEvent } from "../src/workflows/reconcile";
+import { maybeMergeWorkItemPullRequest, reconcileVcsEvent } from "../src/workflows/reconcile";
 import { applyTestMigrations, parseJsonResponse, seedProject } from "./helpers";
 
 const TEXT_ENCODER = new TextEncoder();
@@ -4577,6 +4577,7 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
         };
       },
       enablePullRequestAutoMerge: async () => ({ pullRequestId: "PR_50", enabledAt: null }),
+      mergePullRequest: async () => ({ merged: true, sha: "sha-merged-50" }),
       testConnection: async () => ({
         ok: true,
         provider: "github" as const,
@@ -4709,6 +4710,7 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
         autoMergeCalls += 1;
         return { pullRequestId: "PR_77", enabledAt: new Date().toISOString() };
       },
+      mergePullRequest: async () => ({ merged: true, sha: "sha-merged-77" }),
       testConnection: async () => ({
         ok: true,
         provider: "github" as const,
@@ -4968,6 +4970,9 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
       },
       enablePullRequestAutoMerge: async () => {
         throw new Error("auto-merge should not run for an in-progress or failed check");
+      },
+      mergePullRequest: async () => {
+        throw new Error("mergePullRequest should not run for an in-progress or failed check");
       },
       testConnection: async () => {
         throw new Error("testConnection should not run");
@@ -5262,5 +5267,424 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
     } finally {
       consoleErrorSpy.mockRestore();
     }
+  });
+
+  it("supports mergePullRequest across GitHub, GitLab, and Gitea clients", async () => {
+    const ghClient = new GitHubClient({
+      accessToken: "ghp_merge_test",
+      fetchImpl: async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        expect(init?.method).toBe("PUT");
+        expect(url).toBe("https://api.github.com/repos/acme/app/pulls/42/merge");
+        const body = z
+          .object({ sha: z.string(), merge_method: z.string() })
+          .parse(JSON.parse(String(init?.body)));
+        expect(body).toEqual({ sha: "sha-42", merge_method: "squash" });
+        return new Response(
+          JSON.stringify({ sha: "merge-commit-42", merged: true, message: "Pull Request successfully merged" }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      },
+    });
+    const ghRes = await ghClient.mergePullRequest({
+      owner: "acme",
+      repo: "app",
+      prNumber: 42,
+      headSha: "sha-42",
+      mergeMethod: "SQUASH",
+    });
+    expect(ghRes).toEqual({ merged: true, sha: "merge-commit-42" });
+
+    const glClient = new GitLabClient({
+      accessToken: "glpat_merge_test",
+      fetchImpl: async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        expect(init?.method).toBe("PUT");
+        expect(url).toBe("https://gitlab.com/api/v4/projects/acme%2Fapp/merge_requests/15/merge");
+        const body = z
+          .object({ sha: z.string(), squash: z.boolean() })
+          .parse(JSON.parse(String(init?.body)));
+        expect(body).toEqual({ sha: "sha-15", squash: false });
+        return new Response(
+          JSON.stringify({ iid: 15, state: "merged", merge_commit_sha: "gl-merge-15" }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      },
+    });
+    const glRes = await glClient.mergePullRequest({
+      owner: "acme",
+      repo: "app",
+      prNumber: 15,
+      headSha: "sha-15",
+      mergeMethod: "MERGE",
+    });
+    expect(glRes).toEqual({ merged: true, sha: "gl-merge-15" });
+
+    const gtClient = new GiteaClient({
+      provider: "gitea",
+      apiBaseUrl: "https://gitea.example.com/api/v1",
+      accessToken: "gt_merge_test",
+      fetchImpl: async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        expect(init?.method).toBe("POST");
+        expect(url).toBe("https://gitea.example.com/api/v1/repos/acme/app/pulls/9/merge");
+        const body = z
+          .object({ Do: z.string(), head_commit_id: z.string() })
+          .parse(JSON.parse(String(init?.body)));
+        expect(body).toEqual({ Do: "rebase", head_commit_id: "sha-9" });
+        return new Response(null, { status: 204 });
+      },
+    });
+    const gtRes = await gtClient.mergePullRequest({
+      owner: "acme",
+      repo: "app",
+      prNumber: 9,
+      headSha: "sha-9",
+      mergeMethod: "REBASE",
+    });
+    expect(gtRes).toEqual({ merged: true, sha: null });
+  });
+
+  it("backend-merges PR when review verdict passed and CI turns green, and unlocks DAG dependents", async () => {
+    const project = await seedProject({ key: "BMERGE1" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const repo = await addProjectRepository(env.DB, project.id, {
+      owner: "acme",
+      repo: "backend-merge",
+      defaultBranch: "main",
+      installationId: 707,
+      autoMergeEnabled: true,
+    });
+
+    await upsertProjectVcsSettings(env, project.id, {
+      provider: "github",
+      enabled: true,
+    });
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Backend merge when review + CI pass",
+      specMarkdown: "Spec",
+      acceptanceCriteria: ["AC1"],
+      targetRepoId: repo.id,
+      createdBy: "dev-human",
+    });
+    const dependent = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Dependent task",
+      specMarkdown: "Spec",
+      acceptanceCriteria: ["AC1"],
+      targetRepoId: repo.id,
+      createdBy: "dev-human",
+    });
+    await stub.addDependency(item.id, dependent.id);
+
+    const claim = await stub.claimTask({
+      workItemId: item.id,
+      actorId: "builder-bm-1",
+      ttlSeconds: 600,
+    });
+    await stub.submitForReview({
+      workItemId: item.id,
+      actorId: "builder-bm-1",
+      fencingToken: claim.fencingToken,
+      summary: "Ready for review",
+      filesChanged: ["src/index.ts"],
+      pullRequest: {
+        repoId: repo.id,
+        prNumber: 201,
+        prUrl: "https://github.com/acme/backend-merge/pull/201",
+        branchName: "feat/bm-1",
+        headSha: "sha-bm-201",
+        ciStatus: "pending",
+      },
+    });
+
+    // Advisory pass alone should NOT trigger backend merge
+    const advisoryLease = await stub.claimReview({
+      workItemId: item.id,
+      actorId: "reviewer-advisory",
+      actorRole: "reviewer_agent",
+      focus: "docs",
+      reviewedSha: "sha-bm-201",
+      ttlSeconds: 300,
+    });
+    await stub.submitReviewVerdict({
+      workItemId: item.id,
+      actorId: "reviewer-advisory",
+      actorRole: "reviewer_agent",
+      focus: "docs",
+      isAdvisory: true,
+      verdict: "pass",
+      reviewedSha: "sha-bm-201",
+      reviewLeaseId: advisoryLease.leaseId,
+      summary: "Docs look good",
+    });
+
+    let mergeCalls = 0;
+    const mockClient: VcsClient = {
+      getPullRequest: async () => {
+        throw new Error("unexpected getPullRequest");
+      },
+      upsertPrComment: async () => ({
+        id: 1,
+        htmlUrl: "https://github.com/acme/backend-merge/pull/201#issuecomment-1",
+        updated: false,
+      }),
+      enablePullRequestAutoMerge: async () => ({
+        pullRequestId: "PR_201",
+        enabledAt: "2026-12-31T00:00:00Z",
+      }),
+      mergePullRequest: async (opts) => {
+        mergeCalls += 1;
+        expect(opts.prNumber).toBe(201);
+        expect(opts.headSha).toBe("sha-bm-201");
+        return { merged: true, sha: "merged-commit-201" };
+      },
+      testConnection: async () => ({
+        ok: true,
+        provider: "github",
+        apiBaseUrl: "https://api.github.com",
+        account: "bot",
+        message: "ok",
+      }),
+    };
+
+    // CI turns green with only advisory pass -> should NOT backend merge (falls back to enablePullRequestAutoMerge)
+    const ciWithAdvisoryOnly = await reconcileVcsEvent(
+      env,
+      {
+        kind: "check_run_event",
+        projectId: project.id,
+        provider: "github",
+        deliveryId: "d-bm-advisory-ci",
+        installationId: 707,
+        owner: "acme",
+        repo: "backend-merge",
+        action: "completed",
+        headSha: "sha-bm-201",
+        conclusion: "success",
+        status: "completed",
+      },
+      { vcsClient: mockClient }
+    );
+    expect(ciWithAdvisoryOnly.merged).toBe(false);
+    expect(ciWithAdvisoryOnly.autoMergeEnabled).toBe(true);
+    expect(mergeCalls).toBe(0);
+    expect((await getWorkItemById(env.DB, item.id)).status).toBe("in_review");
+
+    // Non-advisory review passes for sha-bm-201 while another review lease is active -> wait
+    const securityLease = await stub.claimReview({
+      workItemId: item.id,
+      actorId: "reviewer-sec",
+      actorRole: "reviewer_agent",
+      focus: "security",
+      reviewedSha: "sha-bm-201",
+      ttlSeconds: 300,
+    });
+    const codeLease = await stub.claimReview({
+      workItemId: item.id,
+      actorId: "reviewer-code",
+      actorRole: "reviewer_agent",
+      focus: "code",
+      reviewedSha: "sha-bm-201",
+      ttlSeconds: 300,
+    });
+    await stub.submitReviewVerdict({
+      workItemId: item.id,
+      actorId: "reviewer-code",
+      actorRole: "reviewer_agent",
+      focus: "code",
+      verdict: "pass",
+      reviewedSha: "sha-bm-201",
+      reviewLeaseId: codeLease.leaseId,
+      summary: "Code LGTM",
+    });
+
+    const whileSecLeaseActive = await maybeMergeWorkItemPullRequest(env, item.id, {
+      vcsClient: mockClient,
+    });
+    expect(whileSecLeaseActive.merged).toBe(false);
+    expect(mergeCalls).toBe(0);
+
+    // Security reviewer finishes with pass -> now all reviews passed + CI is green -> backend merges!
+    await stub.submitReviewVerdict({
+      workItemId: item.id,
+      actorId: "reviewer-sec",
+      actorRole: "reviewer_agent",
+      focus: "security",
+      verdict: "pass",
+      reviewedSha: "sha-bm-201",
+      reviewLeaseId: securityLease.leaseId,
+      summary: "Security LGTM",
+    });
+
+    const afterAllReviewsPassed = await maybeMergeWorkItemPullRequest(env, item.id, {
+      vcsClient: mockClient,
+    });
+    expect(afterAllReviewsPassed.merged).toBe(true);
+    expect(afterAllReviewsPassed.unlockedWorkItemIds).toEqual([dependent.id]);
+    expect(mergeCalls).toBe(1);
+    expect((await getWorkItemById(env.DB, item.id)).status).toBe("done");
+    expect((await getWorkItemById(env.DB, dependent.id)).status).toBe("ready");
+
+    const prLinkAfter = PullRequestLinkRowSchema.parse(
+      await env.DB.prepare("SELECT * FROM pull_request_links WHERE repo_id = ? AND pr_number = 201")
+        .bind(repo.id)
+        .first()
+    );
+    expect(prLinkAfter.pr_state).toBe("merged");
+  });
+
+  it("backend-merges when review passed first and CI turns green afterwards, and handles merge failure gracefully", async () => {
+    const project = await seedProject({ key: "BMERGE2" });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const repo = await addProjectRepository(env.DB, project.id, {
+      owner: "acme",
+      repo: "backend-merge-2",
+      defaultBranch: "main",
+      installationId: 708,
+      autoMergeEnabled: true,
+    });
+
+    await upsertProjectVcsSettings(env, project.id, {
+      provider: "github",
+      enabled: true,
+    });
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Review first then CI green",
+      specMarkdown: "Spec",
+      acceptanceCriteria: ["AC1"],
+      targetRepoId: repo.id,
+      createdBy: "dev-human",
+    });
+    const claim = await stub.claimTask({
+      workItemId: item.id,
+      actorId: "builder-bm-2",
+      ttlSeconds: 600,
+    });
+    await stub.submitForReview({
+      workItemId: item.id,
+      actorId: "builder-bm-2",
+      fencingToken: claim.fencingToken,
+      summary: "Ready",
+      filesChanged: ["src/app.ts"],
+      pullRequest: {
+        repoId: repo.id,
+        prNumber: 202,
+        prUrl: "https://github.com/acme/backend-merge-2/pull/202",
+        branchName: "feat/bm-2",
+        headSha: "sha-bm-202",
+        ciStatus: "pending",
+      },
+    });
+
+    const lease = await stub.claimReview({
+      workItemId: item.id,
+      actorId: "reviewer-bm-2",
+      actorRole: "reviewer_agent",
+      focus: "code",
+      reviewedSha: "sha-bm-202",
+      ttlSeconds: 300,
+    });
+    await stub.submitReviewVerdict({
+      workItemId: item.id,
+      actorId: "reviewer-bm-2",
+      actorRole: "reviewer_agent",
+      focus: "code",
+      verdict: "pass",
+      reviewedSha: "sha-bm-202",
+      reviewLeaseId: lease.leaseId,
+      summary: "LGTM",
+    });
+
+    // First attempt: mergePullRequest throws 409 conflict -> fails gracefully without crashing
+    const failingClient: VcsClient = {
+      getPullRequest: async () => {
+        throw new Error("unexpected");
+      },
+      upsertPrComment: async () => ({
+        id: 1,
+        htmlUrl: "https://github.com/acme/backend-merge-2/pull/202#issuecomment-1",
+        updated: false,
+      }),
+      enablePullRequestAutoMerge: async () => ({
+        pullRequestId: "PR_202",
+        enabledAt: null,
+      }),
+      mergePullRequest: async () => {
+        throw new Error("409 Head branch was modified");
+      },
+      testConnection: async () => ({
+        ok: true,
+        provider: "github",
+        apiBaseUrl: "https://api.github.com",
+        account: "bot",
+        message: "ok",
+      }),
+    };
+
+    const failMergeRes = await reconcileVcsEvent(
+      env,
+      {
+        kind: "check_suite_event",
+        projectId: project.id,
+        provider: "github",
+        deliveryId: "d-bm2-ci-fail-merge",
+        installationId: 708,
+        owner: "acme",
+        repo: "backend-merge-2",
+        action: "completed",
+        headSha: "sha-bm-202",
+        conclusion: "success",
+        status: "completed",
+      },
+      { vcsClient: failingClient }
+    );
+    expect(failMergeRes).toMatchObject({
+      handled: true,
+      workItemId: item.id,
+      prNumber: 202,
+      status: "in_review",
+      merged: false,
+    });
+    expect((await getWorkItemById(env.DB, item.id)).status).toBe("in_review");
+
+    // Second attempt: mergePullRequest succeeds -> transitions to done
+    const succeedingClient: VcsClient = {
+      ...failingClient,
+      mergePullRequest: async () => ({ merged: true, sha: "merged-commit-202" }),
+    };
+    const okMergeRes = await reconcileVcsEvent(
+      env,
+      {
+        kind: "check_run_event",
+        projectId: project.id,
+        provider: "github",
+        deliveryId: "d-bm2-ci-ok-merge",
+        installationId: 708,
+        owner: "acme",
+        repo: "backend-merge-2",
+        action: "completed",
+        headSha: "sha-bm-202",
+        conclusion: "success",
+        status: "completed",
+      },
+      { vcsClient: succeedingClient }
+    );
+    expect(okMergeRes).toMatchObject({
+      handled: true,
+      workItemId: item.id,
+      prNumber: 202,
+      status: "done",
+      merged: true,
+    });
+    expect((await getWorkItemById(env.DB, item.id)).status).toBe("done");
   });
 });
