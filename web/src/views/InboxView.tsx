@@ -438,6 +438,9 @@ export function InboxView(props: InboxViewProps) {
   };
 
   const requestSpecChanges = async (workItemId: string, itemKey: string, reason: string) => {
+    if (!canDecideSpecs()) {
+      return;
+    }
     const note = reason.trim();
     if (note.length === 0) {
       setInboxData((draft) => {
@@ -469,6 +472,9 @@ export function InboxView(props: InboxViewProps) {
   };
 
   const approveSpec = async (workItemId: string, itemKey: string) => {
+    if (!canDecideSpecs()) {
+      return;
+    }
     setInboxData((draft) => {
       draft.busyId = workItemId;
       draft.actionError = null;
@@ -651,7 +657,13 @@ export function InboxView(props: InboxViewProps) {
                 )}
               </Show>
 
-              <Show when={inboxData.detailErrorsById[activeId()]}>
+              <Show
+                when={
+                  specApprovalItems().some((item) => item.id === activeId())
+                    ? undefined
+                    : inboxData.detailErrorsById[activeId()]
+                }
+              >
                 {(err) => (
                   <div
                     class={cx(
@@ -1162,6 +1174,21 @@ export function InboxView(props: InboxViewProps) {
                               )}
                             </For>
                           </ul>
+                        </Show>
+                        <Show when={inboxData.detailErrorsById[item.id]}>
+                          {(err) => (
+                            <div
+                              class={cx(
+                                "flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium",
+                                BANNER_TONE_CLASSES.error
+                              )}
+                              data-tone="error"
+                              role="alert"
+                            >
+                              <AlertCircle class="size-4 shrink-0" aria-hidden="true" />
+                              <span>Failed to load ticket details: {err()}</span>
+                            </div>
+                          )}
                         </Show>
                         <TicketSpecApprovalSection
                           variant="inbox"

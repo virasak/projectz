@@ -5749,6 +5749,126 @@ describe("View state management", () => {
     expect(quarantineAlerts[0]?.closest('[data-inbox-pane="reading"]')).toBe(readingPane());
   });
 
+  it("InboxView shows spec-approval detail load errors inline and gates spec actions on canDecideSpecs", async () => {
+    const project = makeProject();
+    const failingSpec = makeWorkItem({
+      id: "wi-spec-fail",
+      itemKey: "CORE-31",
+      title: "Failing spec approval",
+      status: "awaiting_spec_approval",
+      specMarkdown: "## Plan\nShip with inline error handling.",
+      acceptanceCriteria: ["Fail closed on detail errors"],
+    });
+    const healthySpec = makeWorkItem({
+      id: "wi-spec-ok",
+      itemKey: "CORE-32",
+      title: "Healthy spec approval",
+      status: "awaiting_spec_approval",
+      specMarkdown: "## Plan\nShip cleanly.",
+      acceptanceCriteria: ["Approve when complete"],
+    });
+    const healthyDetail = makeWorkItemDetail(healthySpec, project);
+    const inbox: ProjectInbox = {
+      projectId: project.id,
+      trustBoundaryGlobs: [],
+      pendingGates: [],
+      quarantinedItems: [],
+      awaitingSpecApprovalItems: [failingSpec, healthySpec],
+      verdictsByWorkItemId: {},
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((input: string | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/work-items/wi-spec-fail")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ error: { code: "INTERNAL", message: "Spec detail unavailable" } }),
+              { status: 500, headers: { "Content-Type": "application/json" } }
+            )
+          );
+        }
+        if (url.endsWith("/api/v1/work-items/wi-spec-ok")) {
+          return Promise.resolve(
+            new Response(JSON.stringify(healthyDetail), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            })
+          );
+        }
+        return Promise.reject(new Error(`Unexpected fetch URL: ${url}`));
+      })
+    );
+
+    const host = mountSolid(() => (
+      <InboxView
+        inbox={inbox}
+        refreshNonce={0}
+        canDecideSpecs={true}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    const readingPane = () => host.querySelector('[data-inbox-pane="reading"]') as HTMLElement;
+    await vi.waitFor(() => {
+      expect(readingPane().textContent).toContain("Spec detail unavailable");
+    });
+
+    const failingArticle = host.querySelector('article[data-kind="spec-approval"]') as HTMLElement;
+    expect(failingArticle).not.toBeNull();
+    expect(failingArticle.textContent).toContain("Failing spec approval");
+    const failingAlerts = Array.from(readingPane().querySelectorAll('[role="alert"]'));
+    expect(failingAlerts).toHaveLength(1);
+    expect(failingAlerts[0]?.getAttribute("data-tone")).toBe("error");
+    expect(failingAlerts[0]?.textContent).toContain(
+      "Failed to load ticket details: Spec detail unavailable"
+    );
+    expect(failingAlerts[0]?.closest('article[data-kind="spec-approval"]')).toBe(failingArticle);
+    expect(findButtonByText(failingArticle, "Approve spec")).toBeUndefined();
+    expect(findButtonByText(failingArticle, "Request changes")).toBeDefined();
+
+    selectInboxOption(host, "CORE-32");
+    await vi.waitFor(() => {
+      expect(readingPane().textContent).toContain("Approve when complete");
+    });
+    const healthyArticle = host.querySelector('article[data-kind="spec-approval"]') as HTMLElement;
+    expect(healthyArticle).not.toBeNull();
+    expect(healthyArticle.textContent).toContain("Healthy spec approval");
+    expect(healthyArticle.querySelector('[role="alert"]')).toBeNull();
+    expect(findButtonByText(healthyArticle, "Approve spec")).toBeDefined();
+    expect(findButtonByText(healthyArticle, "Request changes")).toBeDefined();
+    expect(host.textContent).not.toContain("Spec detail unavailable");
+
+    cleanupAll();
+    const readOnlyHost = mountSolid(() => (
+      <InboxView
+        inbox={{ ...inbox, awaitingSpecApprovalItems: [healthySpec] }}
+        refreshNonce={-1}
+        canDecideSpecs={false}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+    expect(findButtonByText(readOnlyHost, "Approve spec")).toBeUndefined();
+    expect(findButtonByText(readOnlyHost, "Request changes")).toBeUndefined();
+    expect(readOnlyHost.querySelector('[data-spec-approval="actions"]')).toBeNull();
+
+    cleanupAll();
+    const defaultHost = mountSolid(() => (
+      <InboxView
+        inbox={{ ...inbox, awaitingSpecApprovalItems: [healthySpec] }}
+        refreshNonce={-1}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+    expect(findButtonByText(defaultHost, "Approve spec")).toBeUndefined();
+    expect(findButtonByText(defaultHost, "Request changes")).toBeUndefined();
+    expect(defaultHost.querySelector('[data-spec-approval="actions"]')).toBeNull();
+  });
+
   it("InboxView aborts in-flight detail and packet requests on refreshNonce change and unmount without showing abort alerts", async () => {
     const project = makeProject();
     const item = makeWorkItem({
