@@ -2,6 +2,28 @@
 
 All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-builder`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and portable skills).
 
+## v0.15.0 (2027-01-01)
+
+Minor release adding automatic backend PR merging after a clean review pass and green CI, manual `workflow_dispatch` preview deployments, Markdown rendering in the Approval Inbox detail pane, and sticky collapsed desktop sidebar layout fixes (969/969 tests across 58 suites, 14 lifecycle states, 13 D1 migrations, 21 D1 tables, 12 DO SQLite tables, 86 REST routes, 26 MCP tools).
+
+### Added
+
+- **Backend PR merge after review pass and green CI (`#181`).** Adds `mergePullRequest` across the GitHub, GitLab, and Gitea/Forgejo VCS clients (`src/vcs/providers/*/client.ts`) and triggers backend PR merge via the `in_review.unclaimed` XState entry effect and `ReconcileWorkflow` (`src/workflows/reconcile.ts`, `src/do/ProjectCoordinatorDO.ts`, `src/do/reviews.ts`, `src/do/approval-gates.ts`, `src/domain/commands.ts`, `src/do/commands.ts`) once required reviews pass and CI checks are green.
+
+### Changed
+
+- **Manual preview deployment workflow (`#180`).** Moves preview Worker deployment out of `ci.yml` into `.github/workflows/preview.yml` triggered manually via `workflow_dispatch`.
+
+### Fixed
+
+- **Markdown rendering in Approval Inbox (`#178`).** Renders Markdown in the Approval Inbox detail pane (`InboxView`, `MarkdownView`).
+- **Sticky collapsed desktop sidebar (`#177`).** Uses `overflow-x-clip` in `ProjectSidebar` so the collapsed desktop sidebar icon rail stays sticky while scrolling.
+
+### Upgrade notes
+
+- No new D1 or `ProjectCoordinatorDO` migrations since `v0.14.0` (remains at 13 D1 migrations, 21 D1 tables, and 12 DO SQLite tables).
+- No UI screenshot PNGs under `docs/manual/assets/` or `docs/slides/assets/` were recaptured during this release cut.
+
 ## v0.14.0 (2026-12-31)
 
 Minor release introducing the redesigned email-style Approval Inbox, collapsed desktop sidebar icon rail, optional reason dialog for direct status changes, `d1_sync_outbox_dead_letter` isolation, atomic CI review-finding inserts, and timeout/security hardening across the Worker, Web SPA, and `worker-client` daemons (965/965 tests across 58 suites, 14 lifecycle states, 13 D1 migrations, 21 D1 tables, 12 DO SQLite tables, 86 REST routes, 26 MCP tools).
