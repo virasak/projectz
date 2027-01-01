@@ -1,0 +1,139 @@
+name: Deploy Preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "Pull request number (optional; auto-detected from selected branch if omitted)"
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: preview-${{ inputs.pr_number || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    name: Deploy Preview to Temporary Domain
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Cloudflare credentials
+        id: cf_auth
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -n "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "### ⚠️ Cloudflare Preview Deployment Skipped" >> "$GITHUB_STEP_SUMMARY"
+            echo "Set the \`CLOUDFLARE_API_TOKEN\` (and \`CLOUDFLARE_ACCOUNT_ID\`) repository secret to enable live Cloudflare Workers preview deployments." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Resolve preview target
+        id: target
+        if: steps.cf_auth.outputs.configured == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_PR_NUMBER: ${{ inputs.pr_number }}
+        run: |
+          PR_NUMBER="${INPUT_PR_NUMBER#\#}"
+          PR_NUMBER="$(printf '%s' "$PR_NUMBER" | tr -d '[:space:]')"
+          if [ -z "$PR_NUMBER" ]; then
+            PR_NUMBER="$(gh pr list --repo "${{ github.repository }}" --head "${{ github.ref_name }}" --state open --json number --jq '.[0].number // empty')"
+          fi
+          if [ -n "$PR_NUMBER" ]; then
+            if ! printf '%s' "$PR_NUMBER" | grep -Eq '^[0-9]+$'; then
+              echo "Invalid pr_number: $PR_NUMBER" >&2
+              exit 1
+            fi
+            PREVIEW_NAME="pr-${PR_NUMBER}"
+            CHECKOUT_REF="refs/pull/${PR_NUMBER}/head"
+          else
+            SANITIZED_REF="$(printf '%s' "${{ github.ref_name }}" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9-]+/-/g; s/^-+|-+$//g' | cut -c1-40)"
+            PREVIEW_NAME="branch-${SANITIZED_REF:-preview}"
+            CHECKOUT_REF="${{ github.ref }}"
+          fi
+          APP_BASE_URL="https://${PREVIEW_NAME}-agent-pm-control-plane.virasak.workers.dev"
+          echo "pr_number=${PR_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "preview_name=${PREVIEW_NAME}" >> "$GITHUB_OUTPUT"
+          echo "checkout_ref=${CHECKOUT_REF}" >> "$GITHUB_OUTPUT"
+          echo "app_base_url=${APP_BASE_URL}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        if: steps.cf_auth.outputs.configured == 'true'
+        with:
+          ref: ${{ steps.target.outputs.checkout_ref }}
+      - name: Setup Node.js
+        if: steps.cf_auth.outputs.configured == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+      - if: steps.cf_auth.outputs.configured == 'true'
+        run: npm ci
+      - if: steps.cf_auth.outputs.configured == 'true'
+        run: npm run build:web
+      - name: Apply D1 Migrations (Preview)
+        if: steps.cf_auth.outputs.configured == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: CI=true npx wrangler d1 migrations apply agent-pm-db --remote --preview
+      - name: Deploy Worker Preview
+        id: preview
+        if: steps.cf_auth.outputs.configured == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          output="$(npx wrangler preview \
+            --name "${{ steps.target.outputs.preview_name }}" \
+            --var "APP_BASE_URL:${{ steps.target.outputs.app_base_url }}" \
+            --json)"
+          printf '%s\n' "$output"
+          node -e '
+            const fs = require("fs");
+            const raw = process.argv[1];
+            const firstBrace = raw.indexOf("{");
+            const lastBrace = raw.lastIndexOf("}");
+            if (firstBrace === -1 || lastBrace === -1) {
+              console.error("Could not find JSON in wrangler preview output");
+              process.exit(1);
+            }
+            const jsonStr = raw.substring(firstBrace, lastBrace + 1);
+            const data = JSON.parse(jsonStr);
+            const previewUrl = (data.preview && data.preview.urls && data.preview.urls[0]) ||
+                               (data.deployment && data.deployment.urls && data.deployment.urls[0]) || "";
+            const deploymentUrl = (data.deployment && data.deployment.urls && data.deployment.urls[0]) || "";
+            console.log("Extracted preview URL:", previewUrl);
+            console.log("Extracted deployment URL:", deploymentUrl);
+            if (process.env.GITHUB_OUTPUT) {
+              fs.appendFileSync(process.env.GITHUB_OUTPUT, `preview_url=${previewUrl}\n`);
+              fs.appendFileSync(process.env.GITHUB_OUTPUT, `deployment_url=${deploymentUrl}\n`);
+            }
+          ' "$output"
+      - name: Add Preview to Summary
+        if: steps.cf_auth.outputs.configured == 'true' && steps.preview.outputs.preview_url != ''
+        run: |
+          echo "### 🚀 Preview Deployment Published" >> $GITHUB_STEP_SUMMARY
+          echo "- **Temporary Domain:** [${{ steps.preview.outputs.preview_url }}](${{ steps.preview.outputs.preview_url }})" >> $GITHUB_STEP_SUMMARY
+          if [ -n "${{ steps.preview.outputs.deployment_url }}" ]; then
+            echo "- **Unique Deployment URL:** [${{ steps.preview.outputs.deployment_url }}](${{ steps.preview.outputs.deployment_url }})" >> $GITHUB_STEP_SUMMARY
+          fi
+      - name: Comment Preview URL on PR
+        if: steps.cf_auth.outputs.configured == 'true' && steps.target.outputs.pr_number != '' && steps.preview.outputs.preview_url != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          COMMENT_BODY="### 🚀 Agent PM Control Plane Preview Deployment
+
+          A temporary preview domain has been created for this pull request:
+
+          - **Temporary URL:** [${{ steps.preview.outputs.preview_url }}](${{ steps.preview.outputs.preview_url }})
+          - **Deployment URL:** [${{ steps.preview.outputs.deployment_url }}](${{ steps.preview.outputs.deployment_url }})
+
+          *This preview deployment is isolated and will be automatically cleaned up when this PR is closed.*"
+          gh pr comment "${{ steps.target.outputs.pr_number }}" --edit-last --create-if-none --body "$COMMENT_BODY"
