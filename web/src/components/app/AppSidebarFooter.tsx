@@ -1,4 +1,5 @@
 import { Show } from "solid-js";
+import { formatReleaseVersion } from "../../../../src/domain/release-version";
 import type { AuthenticatedActor } from "../../api";
 import type { ThemePreference } from "../../lib/pwa";
 import {
@@ -43,6 +44,8 @@ export interface AppSidebarFooterProps {
   theme: ThemePreference;
   onThemeChange: (next: ThemePreference) => void;
   actor: AuthenticatedActor | null;
+  /** Control plane release reported by GET /api/v1/config. */
+  controlPlaneVersion?: string | null;
   /** Desktop icon rail. Expanded desktop and the mobile drawer pass false. */
   collapsed?: boolean;
 }
@@ -71,6 +74,10 @@ export function AppSidebarFooter(props: AppSidebarFooterProps) {
   const collapsed = () => props.collapsed === true;
   const labelClass = () => (collapsed() ? "sr-only" : "min-w-0 flex-1 truncate");
   const rowLayout = () => (collapsed() ? "justify-center px-0" : "gap-2 px-2.5 text-left");
+  const version = () => {
+    const raw = props.controlPlaneVersion?.trim() ?? "";
+    return raw.length > 0 ? formatReleaseVersion(raw) : null;
+  };
 
   return (
     <div class="flex flex-col gap-2">
@@ -268,6 +275,25 @@ export function AppSidebarFooter(props: AppSidebarFooterProps) {
               </div>
             </Show>
           </Show>
+        )}
+      </Show>
+
+      <Show when={version()}>
+        {(v) => (
+          <div
+            role="note"
+            data-sidebar-version="true"
+            class={cx(
+              "flex w-full items-center font-mono tabular-nums text-text-muted",
+              collapsed()
+                ? "justify-center px-0 text-[10px]"
+                : "justify-start border-t border-border-subtle px-2.5 pt-2 text-[11px]"
+            )}
+            title={`App version ${v()}`}
+            aria-label={`App version ${v()}`}
+          >
+            <span class="min-w-0 truncate">{v()}</span>
+          </div>
         )}
       </Show>
     </div>

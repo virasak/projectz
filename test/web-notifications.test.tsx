@@ -1188,6 +1188,113 @@ describe("AppSidebarFooter", () => {
     btn?.click();
     expect(onOpenNotifications).toHaveBeenCalledTimes(1);
   });
+
+  it("renders the formatted app version at the bottom of the footer", () => {
+    const host = mountSolid(() => (
+      <AppSidebarFooter
+        hasSelectedProject={false}
+        workerSummary={formatWorkerSummary(null)}
+        onOpenTelemetry={() => {}}
+        onOpenNotifications={() => {}}
+        notificationsEnabled={false}
+        canReadActors={false}
+        isAdminRoute={false}
+        onNavigateAdmin={() => {}}
+        onManualClick={() => {}}
+        devMode={false}
+        seeding={false}
+        onSeedDemo={() => {}}
+        theme="system"
+        onThemeChange={() => {}}
+        actor={null}
+        controlPlaneVersion="0.15.0"
+      />
+    ));
+
+    const version = host.querySelector('[data-sidebar-version="true"]') as HTMLElement | null;
+    expect(version).not.toBeNull();
+    expect(version?.textContent?.trim()).toBe("v0.15.0");
+    expect(version?.getAttribute("title")).toBe("App version v0.15.0");
+    expect(version?.getAttribute("aria-label")).toBe("App version v0.15.0");
+    const footerChildren = version?.parentElement?.children;
+    expect(footerChildren?.[footerChildren.length - 1]).toBe(version);
+  });
+
+  it("keeps the version label visible and centered in the collapsed rail", () => {
+    const host = mountSolid(() => (
+      <AppSidebarFooter
+        hasSelectedProject={false}
+        workerSummary={formatWorkerSummary(null)}
+        onOpenTelemetry={() => {}}
+        onOpenNotifications={() => {}}
+        notificationsEnabled={false}
+        canReadActors={false}
+        isAdminRoute={false}
+        onNavigateAdmin={() => {}}
+        onManualClick={() => {}}
+        devMode={false}
+        seeding={false}
+        onSeedDemo={() => {}}
+        theme="system"
+        onThemeChange={() => {}}
+        actor={null}
+        controlPlaneVersion="v0.15.0"
+        collapsed
+      />
+    ));
+
+    const version = host.querySelector('[data-sidebar-version="true"]') as HTMLElement | null;
+    expect(version).not.toBeNull();
+    expect(version?.textContent?.trim()).toBe("v0.15.0");
+    expect(version?.getAttribute("aria-label")).toBe("App version v0.15.0");
+    expect(version?.className).toContain("justify-center");
+  });
+
+  it("omits the version label when the control plane version is missing or empty", () => {
+    const emptyHost = mountSolid(() => (
+      <AppSidebarFooter
+        hasSelectedProject={false}
+        workerSummary={formatWorkerSummary(null)}
+        onOpenTelemetry={() => {}}
+        onOpenNotifications={() => {}}
+        notificationsEnabled={false}
+        canReadActors={false}
+        isAdminRoute={false}
+        onNavigateAdmin={() => {}}
+        onManualClick={() => {}}
+        devMode={false}
+        seeding={false}
+        onSeedDemo={() => {}}
+        theme="system"
+        onThemeChange={() => {}}
+        actor={null}
+        controlPlaneVersion="   "
+      />
+    ));
+    expect(emptyHost.querySelector('[data-sidebar-version="true"]')).toBeNull();
+
+    const missingHost = mountSolid(() => (
+      <AppSidebarFooter
+        hasSelectedProject={false}
+        workerSummary={formatWorkerSummary(null)}
+        onOpenTelemetry={() => {}}
+        onOpenNotifications={() => {}}
+        notificationsEnabled={false}
+        canReadActors={false}
+        isAdminRoute={false}
+        onNavigateAdmin={() => {}}
+        onManualClick={() => {}}
+        devMode={false}
+        seeding={false}
+        onSeedDemo={() => {}}
+        theme="system"
+        onThemeChange={() => {}}
+        actor={null}
+        controlPlaneVersion={null}
+      />
+    ));
+    expect(missingHost.querySelector('[data-sidebar-version="true"]')).toBeNull();
+  });
 });
 
 describe("workspaceMachine BOARD_EVENT emission", () => {
