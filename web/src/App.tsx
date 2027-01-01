@@ -806,6 +806,7 @@ export function App() {
               theme={theme()}
               onThemeChange={setTheme}
               actor={actor()}
+              controlPlaneVersion={controlPlaneVersion()}
             />
           }
         />
