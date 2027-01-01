@@ -388,7 +388,10 @@ rl.on("line", (line) => {
     const result = await handle.completion;
 
     expect(result.exitCode).toBe(0);
-    expect(events.some((e) => e.level === "warn" && e.event === "acp_set_model_failed")).toBe(true);
+    const warn = events.find((e) => e.level === "warn" && e.event === "acp_set_model_failed");
+    expect(warn?.fields?.note).toBe(
+      "ACP server does not support session/set_model; continuing with server/default model"
+    );
   });
 
   it("maps non-end_turn stopReasons to exit code 1", async () => {

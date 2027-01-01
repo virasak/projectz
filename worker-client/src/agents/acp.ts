@@ -578,11 +578,20 @@ export function spawnAcpProcess(
           if (error instanceof AcpRequestTimeoutError) {
             throw error;
           }
+          const message = error instanceof Error ? error.message : String(error);
+          const methodNotFound =
+            message.includes(`JSON-RPC error ${JSONRPC_METHOD_NOT_FOUND}`) ||
+            /method not found|unsupported method|session\/set_model.*not supported/i.test(message);
           context.logger.warn("acp_set_model_failed", {
             ...baseLogFields,
             sessionId,
             model: context.model,
-            error: error instanceof Error ? error.message : String(error),
+            error: message,
+            ...(methodNotFound
+              ? {
+                  note: "ACP server does not support session/set_model; continuing with server/default model",
+                }
+              : {}),
           });
         }
       }
@@ -679,17 +688,30 @@ export function spawnAcpProcess(
   };
 }
 
+function hasAcpArg(args: readonly string[]): boolean {
+  return args.some((arg) => arg === "acp" || arg.startsWith("acp@"));
+}
+
+function isOpencodeBin(bin: string): boolean {
+  const base = bin.replace(/\\/g, "/").split("/").pop() ?? bin;
+  return base === "opencode" || base.startsWith("opencode-");
+}
+
 export const acpAdapter: CodingAgentAdapter<"acp"> = {
   id: "acp",
   supportsEffort: false,
   preservesRoleTokenEnv: false,
-  ...executableStartupMethods("acp", "acp"),
+  ...executableStartupMethods("acp", "opencode"),
 
   buildCommand(config, _context) {
-    return {
-      bin: config.agentBin ?? "acp",
-      args: [...config.agentArgs],
-    };
+    const bin = config.agentBin ?? "opencode";
+    const args = [...config.agentArgs];
+    // OpenCode's ACP mode is exposed as the `opencode acp` subcommand.
+    // Prepend "acp" for the default opencode bin when not already supplied.
+    if (isOpencodeBin(bin) && !hasAcpArg(args)) {
+      args.unshift("acp");
+    }
+    return { bin, args };
   },
 
   spawnProcess(context) {
