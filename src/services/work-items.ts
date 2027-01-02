@@ -5,6 +5,11 @@ import { formatBoardEventLine } from "../domain/event-lines";
 import { TRAJECTORY_EVENT_TYPES } from "../domain/trajectory";
 import { fenceUntrustedGitHubText, truncateToTokenBudget } from "../domain/fencing";
 import {
+  type WorkItemMergeEligibility,
+  type WorkItemMergeEligibilityPr,
+  evaluateMergeEligibility,
+} from "../domain/merge";
+import {
   ActiveVcsProviderIdSchema,
   ActorRoleSchema,
   type ActorRoleTelemetry,
@@ -31,6 +36,8 @@ import {
   ReviewVerdictRowSchema,
   StringArraySchema,
   type UsageSummary,
+  type VcsMergeMethod,
+  VcsMergeMethodSchema,
   VcsProviderIdSchema,
   WorkItemBudgetSchema,
   type WorkItemAction,
@@ -2184,6 +2191,215 @@ export async function getProjectDag(
   };
 }
 
+const CountRowSchema = z.object({
+  cnt: z.number(),
+});
+
+const VcsIntegrationMetaRowSchema = z.object({
+  provider: VcsProviderIdSchema,
+  enabled: z.number(),
+  config_json: z.string().nullable().optional(),
+});
+
+const VcsMergeMethodConfigSchema = z.object({
+  mergeMethod: VcsMergeMethodSchema.optional().default("SQUASH"),
+});
+
+const OpenPrWithRepoRowSchema = PullRequestLinkRowSchema.extend({
+  repo_project_id: z.string(),
+  repo_provider: z.string().nullable().optional(),
+  repo_owner: z.string(),
+  repo_name: z.string(),
+  repo_default_branch: z.string(),
+  repo_installation_id: z.number(),
+  repo_auto_merge_enabled: z.number(),
+});
+
+function parseDefaultMergeMethod(configJson: string | null | undefined): VcsMergeMethod {
+  if (!configJson) {
+    return "SQUASH";
+  }
+  try {
+    return parseJsonWithSchema(
+      configJson,
+      VcsMergeMethodConfigSchema,
+      "project_vcs_integrations.config_json"
+    ).mergeMethod;
+  } catch {
+    return "SQUASH";
+  }
+}
+
+/** Counts pending approval gates for a work item from D1. */
+export async function countPendingApprovalGates(
+  db: D1Database,
+  workItemId: string
+): Promise<number> {
+  const raw = await db
+    .prepare(
+      "SELECT COUNT(*) AS cnt FROM approval_gates WHERE work_item_id = ? AND status = 'pending'"
+    )
+    .bind(workItemId)
+    .first();
+  return raw ? CountRowSchema.parse(raw).cnt : 0;
+}
+
+/** Evaluates required review verdicts and active review leases for a work item head SHA from D1. */
+export async function getReviewReadinessForSha(
+  db: D1Database,
+  workItemId: string,
+  headSha: string,
+  nowMs: number = Date.now()
+): Promise<{
+  hasRequiredPassVerdictForSha: boolean;
+  hasRequiredBlockVerdictForSha: boolean;
+  activeReviewLeasesCountForSha: number;
+}> {
+  const [passRow, blockRow, activeLeaseRow] = await Promise.all([
+    db
+      .prepare(
+        `SELECT 1 AS ok FROM review_verdicts
+         WHERE work_item_id = ? AND reviewed_sha = ? AND is_advisory = 0 AND verdict = 'pass'
+         LIMIT 1`
+      )
+      .bind(workItemId, headSha)
+      .first(),
+    db
+      .prepare(
+        `SELECT 1 AS blocked FROM review_verdicts
+         WHERE work_item_id = ? AND reviewed_sha = ? AND is_advisory = 0 AND verdict = 'block'
+         LIMIT 1`
+      )
+      .bind(workItemId, headSha)
+      .first(),
+    db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM review_leases
+         WHERE work_item_id = ? AND reviewed_sha = ? AND expires_at_ms > ?`
+      )
+      .bind(workItemId, headSha, nowMs)
+      .first(),
+  ]);
+
+  return {
+    hasRequiredPassVerdictForSha: passRow !== null,
+    hasRequiredBlockVerdictForSha: blockRow !== null,
+    activeReviewLeasesCountForSha: activeLeaseRow
+      ? CountRowSchema.parse(activeLeaseRow).cnt
+      : 0,
+  };
+}
+
+/** Loads authoritative merge eligibility, linked repository, and open PR link without reading VCS secrets. */
+export async function loadWorkItemMergeEligibility(
+  db: D1Database,
+  workItem: WorkItemRecord,
+  nowMs: number = Date.now()
+): Promise<{
+  eligibility: WorkItemMergeEligibility;
+  repo: ProjectRepositoryRecord | null;
+  prLink: PullRequestLinkRecord | null;
+}> {
+  const [rawOpenPr, rawIntegration, pendingApprovalGatesCount] = await Promise.all([
+    db
+      .prepare(
+        `SELECT
+           l.id, l.work_item_id, l.repo_id, l.pr_number, l.pr_url, l.branch_name,
+           l.head_sha, l.pr_state, l.ci_status, l.verification_r2_key, l.last_synced_at,
+           r.project_id AS repo_project_id,
+           r.provider AS repo_provider,
+           r.github_owner AS repo_owner,
+           r.github_repo AS repo_name,
+           r.default_branch AS repo_default_branch,
+           r.installation_id AS repo_installation_id,
+           r.auto_merge_enabled AS repo_auto_merge_enabled
+         FROM pull_request_links l
+         INNER JOIN project_repositories r ON r.id = l.repo_id
+         WHERE l.work_item_id = ? AND l.pr_state = 'open' AND r.project_id = ?
+         ORDER BY l.last_synced_at DESC
+         LIMIT 1`
+      )
+      .bind(workItem.id, workItem.projectId)
+      .first(),
+    db
+      .prepare(
+        "SELECT provider, enabled, config_json FROM project_vcs_integrations WHERE project_id = ? LIMIT 1"
+      )
+      .bind(workItem.projectId)
+      .first(),
+    countPendingApprovalGates(db, workItem.id),
+  ]);
+
+  const integrationRow = rawIntegration
+    ? VcsIntegrationMetaRowSchema.parse(rawIntegration)
+    : null;
+  const vcsProvider = integrationRow ? integrationRow.provider : "none";
+  const vcsEnabled = integrationRow
+    ? integrationRow.provider !== "none" && integrationRow.enabled === 1
+    : false;
+  const defaultMergeMethod = parseDefaultMergeMethod(integrationRow?.config_json);
+
+  let repo: ProjectRepositoryRecord | null = null;
+  let prLink: PullRequestLinkRecord | null = null;
+  let pr: WorkItemMergeEligibilityPr | null = null;
+
+  if (rawOpenPr) {
+    const row = OpenPrWithRepoRowSchema.parse(rawOpenPr);
+    const provider =
+      row.repo_provider === undefined || row.repo_provider === null
+        ? "github"
+        : ActiveVcsProviderIdSchema.parse(row.repo_provider);
+    repo = {
+      id: row.repo_id,
+      projectId: row.repo_project_id,
+      provider,
+      owner: row.repo_owner,
+      repo: row.repo_name,
+      defaultBranch: row.repo_default_branch,
+      installationId: row.repo_installation_id,
+      autoMergeEnabled: row.repo_auto_merge_enabled === 1,
+    };
+    prLink = mapPullRequestRow(row);
+    pr = {
+      id: prLink.id,
+      repoId: prLink.repoId,
+      provider,
+      owner: repo.owner,
+      repo: repo.repo,
+      branchName: prLink.branchName,
+      defaultBranch: repo.defaultBranch,
+      prNumber: prLink.prNumber,
+      prUrl: prLink.prUrl,
+      headSha: prLink.headSha,
+      ciStatus: prLink.ciStatus,
+      lastSyncedAt: prLink.lastSyncedAt,
+      autoMergeEnabled: repo.autoMergeEnabled,
+    };
+  }
+
+  const reviewReadiness = prLink
+    ? await getReviewReadinessForSha(db, workItem.id, prLink.headSha, nowMs)
+    : {
+        hasRequiredPassVerdictForSha: false,
+        hasRequiredBlockVerdictForSha: false,
+        activeReviewLeasesCountForSha: 0,
+      };
+
+  const eligibility = evaluateMergeEligibility({
+    workItemStatus: workItem.status,
+    pr,
+    pendingApprovalGatesCount,
+    hasRequiredPassVerdictForSha: reviewReadiness.hasRequiredPassVerdictForSha,
+    hasRequiredBlockVerdictForSha: reviewReadiness.hasRequiredBlockVerdictForSha,
+    activeReviewLeasesCountForSha: reviewReadiness.activeReviewLeasesCountForSha,
+    vcsProvider,
+    vcsEnabled,
+    defaultMergeMethod,
+  });
+
+  return { eligibility, repo, prLink };
+}
+
 export interface WorkItemDetail {
   workItem: WorkItemRecord;
   permalink: string;
@@ -2213,6 +2429,7 @@ export interface WorkItemDetail {
   usageEvents: AgentUsageEventRecord[];
   /** Machine-derived actions for the current state (actor-independent; UI applies permissions). */
   allowedActions: WorkItemAction[];
+  mergeEligibility: WorkItemMergeEligibility;
   events: ProjectEventRecord[];
   trajectoryEvents: ProjectEventRecord[];
   roleMessages: RoleMessageRecord[];
@@ -2253,6 +2470,7 @@ export async function getWorkItemDetail(
     usageSummaryRes,
     usageEventsRes,
     verificationListing,
+    mergeEligibilityResult,
   ] = await Promise.all([
     getProjectById(db, workItem.projectId),
     workItem.parentId
@@ -2378,6 +2596,7 @@ export async function getWorkItemDetail(
           limit: 5,
         })
       : Promise.resolve(null),
+    loadWorkItemMergeEligibility(db, workItem, nowMs),
   ]);
 
   const parent = parentRow ? mapWorkItemSummaryRef(parentRow) : null;
@@ -2467,6 +2686,7 @@ export async function getWorkItemDetail(
     usageSummary,
     usageEvents,
     allowedActions,
+    mergeEligibility: mergeEligibilityResult.eligibility,
     events,
     trajectoryEvents,
     roleMessages,

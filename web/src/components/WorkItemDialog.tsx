@@ -65,6 +65,8 @@ import { StatusMoveDialog } from "./ticket/StatusMoveDialog";
 import { TicketDeclareBlockerSection } from "./ticket/TicketDeclareBlockerSection";
 import { TicketSpecApprovalSection } from "./ticket/TicketSpecApprovalSection";
 import { TicketMediaSection } from "./ticket/TicketMediaSection";
+import { MergePrConfirmDialog } from "./ticket/MergePrConfirmDialog";
+import { isEligibleMergePrRow, TicketMergePrSection } from "./ticket/TicketMergePrSection";
 import { TicketPendingGatesSection } from "./ticket/TicketPendingGatesSection";
 
 type SpecViewMode = "rendered" | "raw";
@@ -97,6 +99,7 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
   );
   const [activeTab, setActiveTab] = createSignal<DetailTabId>("overview");
   const [pendingStatus, setPendingStatus] = createSignal<WorkItemStatus | null>(null);
+  const [mergeConfirmOpen, setMergeConfirmOpen] = createSignal(false);
 
   const detail = () => snapshot.context.detail;
   const nowMs = createNowClock(() =>
@@ -119,11 +122,13 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
     snapshot.matches("declaringBlocker") ||
     snapshot.matches("requestingSpecChanges") ||
     snapshot.matches("approvingSpec") ||
-    snapshot.matches("updatingStatus");
+    snapshot.matches("updatingStatus") ||
+    snapshot.matches("mergingPr");
 
   onSettled(() => {
     const subMutated = actorRef.on("MUTATED", (event) => {
       setPendingStatus(null);
+      setMergeConfirmOpen(false);
       void props.onMutated(event.message);
     });
     const subError = actorRef.on("NOTIFY_ERROR", (event) => {
@@ -140,7 +145,17 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
     (id) => {
       setActiveTab("overview");
       setPendingStatus(null);
+      setMergeConfirmOpen(false);
       send({ type: "OPEN", workItemId: id });
+    }
+  );
+
+  createEffect(
+    () => detail()?.mergeEligibility?.eligible === true,
+    (eligible) => {
+      if (!eligible) {
+        setMergeConfirmOpen(false);
+      }
     }
   );
 
@@ -542,6 +557,14 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                       }
                     />
 
+                    <TicketMergePrSection
+                      eligibility={currentDetail().mergeEligibility}
+                      canApproveGates={canApproveGates()}
+                      actionBusy={actionBusy()}
+                      variant="inline"
+                      onRequestMerge={() => setMergeConfirmOpen(true)}
+                    />
+
                     <Show when={isActionEnabled(allowedActions(), "RESET_QUARANTINE")}>
                       <section class="flex flex-col gap-3 rounded-lg border border-status-quarantine-fg/30 bg-status-quarantine-bg/25 p-3.5">
                         <h2 class="m-0 text-xs font-semibold uppercase tracking-wider text-status-quarantine-fg">
@@ -641,6 +664,30 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                         }
                       }}
                       onConfirm={confirmStatusMove}
+                    />
+                    <MergePrConfirmDialog
+                      open={mergeConfirmOpen()}
+                      itemKey={it().itemKey}
+                      eligibility={currentDetail().mergeEligibility}
+                      pending={snapshot.matches("mergingPr")}
+                      onOpenChange={(open) => {
+                        if (!open && !snapshot.matches("mergingPr")) {
+                          setMergeConfirmOpen(false);
+                        }
+                      }}
+                      onConfirm={() => {
+                        const eligibility = currentDetail().mergeEligibility;
+                        const pr = eligibility?.pr;
+                        if (!eligibility?.eligible || !pr || actionBusy()) {
+                          return;
+                        }
+                        send({
+                          type: "MERGE_PR",
+                          prNumber: pr.prNumber,
+                          headSha: pr.headSha,
+                          mergeMethod: eligibility.defaultMergeMethod,
+                        });
+                      }}
                     />
 
                     <section class="flex flex-col gap-2">
@@ -901,6 +948,8 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                                   null;
                                 const prLabel = formatPrLabel(pr.prNumber, prProvider, pr.prUrl);
                                 const ciPill = formatCiStatusPill(pr.ciStatus);
+                                const isMergeEligible = () =>
+                                  isEligibleMergePrRow(currentDetail().mergeEligibility, pr);
                                 return (
                                   <li class="flex flex-col gap-1.5 rounded-lg border border-border-subtle bg-canvas p-3 text-sm">
                                     <div class="flex flex-wrap items-center gap-1.5">
@@ -936,7 +985,39 @@ export function WorkItemDialog(props: WorkItemDialogProps) {
                                       <span class={cx(PILL_NEUTRAL, "font-mono")}>
                                         {pr.headSha.slice(0, 8)}
                                       </span>
+                                      <Show when={isMergeEligible() && canApproveGates()}>
+                                        <Button
+                                          type="button"
+                                          variant="approve"
+                                          size="sm"
+                                          disabled={actionBusy()}
+                                          data-action="merge-pr-inline"
+                                          onClick={() => setMergeConfirmOpen(true)}
+                                        >
+                                          Merge PR
+                                        </Button>
+                                      </Show>
                                     </div>
+                                    <Show when={isMergeEligible() && !canApproveGates()}>
+                                      <div
+                                        class={cx(
+                                          "flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs",
+                                          BANNER_TONE_CLASSES.info
+                                        )}
+                                        role="status"
+                                        data-scope-note="approvals:decide"
+                                      >
+                                        <AlertCircle
+                                          class="size-3.5 shrink-0"
+                                          aria-hidden="true"
+                                        />
+                                        <span>
+                                          Requires a human actor with{" "}
+                                          <code class="font-mono">approvals:decide</code> scope to
+                                          merge.
+                                        </span>
+                                      </div>
+                                    </Show>
                                   </li>
                                 );
                               }}

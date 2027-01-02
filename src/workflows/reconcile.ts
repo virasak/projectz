@@ -10,6 +10,7 @@ import {
   formatGitHubPrSyncedLine,
 } from "../domain/event-lines";
 import { fenceUntrustedGitHubText } from "../domain/fencing";
+import { evaluateMergeEligibility } from "../domain/merge";
 import {
   ActiveVcsProviderIdSchema,
   PullRequestLinkRowSchema,
@@ -24,8 +25,15 @@ import type {
   WorkItemStatus,
 } from "../domain/types";
 import { generateUlid } from "../domain/ulid";
+import { sanitizeVcsErrorMessage } from "../lib/errors";
 import { logInfo, logWarn } from "../lib/logger";
-import { getWorkItemById, mapRepositoryRow, mapWorkItemRow } from "../services/work-items";
+import {
+  countPendingApprovalGates,
+  getReviewReadinessForSha,
+  getWorkItemById,
+  mapRepositoryRow,
+  mapWorkItemRow,
+} from "../services/work-items";
 import { isTrackingCommentBody } from "../vcs/comments";
 import { extractWorkItemKey } from "../vcs/parser";
 import { createVcsClient, getVcsProviderAdapter } from "../vcs/registry";
@@ -35,10 +43,6 @@ import type {
   ResolvedProjectVcsConfig,
   VcsClient,
 } from "../vcs/types";
-
-const CountRowSchema = z.object({
-  cnt: z.number(),
-});
 
 const StaleOpenPrLinkRowSchema = PullRequestLinkRowSchema.extend({
   repo_project_id: z.string(),
@@ -50,16 +54,6 @@ const StaleOpenPrLinkRowSchema = PullRequestLinkRowSchema.extend({
   repo_auto_merge_enabled: z.number(),
   item_key: z.string().nullish(),
 });
-
-function sanitizeErrorMessage(error: unknown): string {
-  const raw = error instanceof Error ? error.message : String(error);
-  const collapsed = raw.replace(/\s+/g, " ").trim();
-  const redacted = collapsed
-    .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")
-    .replace(/PRIVATE-TOKEN:\s*\S+/gi, "PRIVATE-TOKEN: [REDACTED]")
-    .replace(/\btoken\s+\S+/gi, "token [REDACTED]");
-  return redacted.length > 240 ? `${redacted.slice(0, 237)}...` : redacted;
-}
 
 async function claimReconcileEffect(
   db: D1Database,
@@ -245,14 +239,6 @@ async function findWorkItemByKey(
   return raw ? mapWorkItemRow(raw) : null;
 }
 
-async function countPendingApprovalGates(db: D1Database, workItemId: string): Promise<number> {
-  const raw = await db
-    .prepare("SELECT COUNT(*) AS cnt FROM approval_gates WHERE work_item_id = ? AND status = 'pending'")
-    .bind(workItemId)
-    .first();
-  return raw ? CountRowSchema.parse(raw).cnt : 0;
-}
-
 function mapCheckConclusion(conclusion: string | null): "success" | "failure" | "pending" {
   switch (conclusion) {
     case "success":
@@ -350,53 +336,12 @@ async function maybeEnableAutoMerge(params: {
       workItemId: params.workItem.id,
       prNumber: params.prLink.pr_number,
       headSha: params.prLink.head_sha,
-      error: sanitizeErrorMessage(error),
+      error: sanitizeVcsErrorMessage(error),
     });
     return false;
   }
 
   return true;
-}
-
-async function hasPassedReviewForSha(
-  db: D1Database,
-  workItemId: string,
-  headSha: string
-): Promise<boolean> {
-  const passRow = await db
-    .prepare(
-      `SELECT 1 AS ok FROM review_verdicts
-       WHERE work_item_id = ? AND reviewed_sha = ? AND is_advisory = 0 AND verdict = 'pass'
-       LIMIT 1`
-    )
-    .bind(workItemId, headSha)
-    .first();
-  if (!passRow) {
-    return false;
-  }
-
-  const blockRow = await db
-    .prepare(
-      `SELECT 1 AS blocked FROM review_verdicts
-       WHERE work_item_id = ? AND reviewed_sha = ? AND is_advisory = 0 AND verdict = 'block'
-       LIMIT 1`
-    )
-    .bind(workItemId, headSha)
-    .first();
-  if (blockRow) {
-    return false;
-  }
-
-  const nowMs = Date.now();
-  const activeLeaseRow = await db
-    .prepare(
-      `SELECT COUNT(*) AS cnt FROM review_leases
-       WHERE work_item_id = ? AND reviewed_sha = ? AND expires_at_ms > ?`
-    )
-    .bind(workItemId, headSha, nowMs)
-    .first();
-  const activeLeases = activeLeaseRow ? CountRowSchema.parse(activeLeaseRow).cnt : 0;
-  return activeLeases === 0;
 }
 
 async function maybeBackendMergePullRequest(params: {
@@ -436,17 +381,34 @@ async function maybeBackendMergePullRequest(params: {
     return { merged: false, unlockedWorkItemIds: [] };
   }
 
-  const pendingGates = await countPendingApprovalGates(params.env.DB, params.workItem.id);
-  if (pendingGates > 0) {
-    return { merged: false, unlockedWorkItemIds: [] };
-  }
-
-  const passedReview = await hasPassedReviewForSha(
-    params.env.DB,
-    params.workItem.id,
-    params.prLink.head_sha
-  );
-  if (!passedReview) {
+  const [pendingApprovalGatesCount, reviewReadiness] = await Promise.all([
+    countPendingApprovalGates(params.env.DB, params.workItem.id),
+    getReviewReadinessForSha(params.env.DB, params.workItem.id, params.prLink.head_sha),
+  ]);
+  const eligibility = evaluateMergeEligibility({
+    workItemStatus: params.workItem.status,
+    pr: {
+      id: params.prLink.id,
+      repoId: params.repo.id,
+      provider: params.repo.provider,
+      owner: params.repo.owner,
+      repo: params.repo.repo,
+      branchName: params.prLink.branch_name,
+      defaultBranch: params.repo.defaultBranch,
+      prNumber: params.prLink.pr_number,
+      prUrl: params.prLink.pr_url,
+      headSha: params.prLink.head_sha,
+      ciStatus: params.prLink.ci_status,
+      lastSyncedAt: params.prLink.last_synced_at,
+      autoMergeEnabled: params.repo.autoMergeEnabled,
+    },
+    pendingApprovalGatesCount,
+    ...reviewReadiness,
+    vcsProvider: params.repo.provider,
+    vcsEnabled: true,
+    defaultMergeMethod: "SQUASH",
+  });
+  if (!eligibility.eligible) {
     return { merged: false, unlockedWorkItemIds: [] };
   }
 
@@ -502,7 +464,7 @@ async function maybeBackendMergePullRequest(params: {
       workItemId: params.workItem.id,
       prNumber: params.prLink.pr_number,
       headSha: params.prLink.head_sha,
-      error: sanitizeErrorMessage(error),
+      error: sanitizeVcsErrorMessage(error),
     });
     return { merged: false, unlockedWorkItemIds: [] };
   }
@@ -690,7 +652,7 @@ async function upsertTrackingComment(params: {
       prNumber: params.prNumber,
       headSha: params.headSha,
       deliveryId: params.deliveryId,
-      error: sanitizeErrorMessage(error),
+      error: sanitizeVcsErrorMessage(error),
     });
   }
 }
@@ -990,7 +952,7 @@ async function reconcilePullRequestEvent(
               headSha: message.headSha,
               deliveryId: message.deliveryId,
               reason: `pr_${message.action}`,
-              error: sanitizeErrorMessage(error),
+              error: sanitizeVcsErrorMessage(error),
             });
           }
         } else {
@@ -1794,7 +1756,7 @@ export async function reconcileStaleOpenPrLinks(
         });
         cachedIntegration = { ok: true, config };
       } catch (err) {
-        const sanitized = sanitizeErrorMessage(err);
+        const sanitized = sanitizeVcsErrorMessage(err);
         logWarn("vcs_stale_pr_reconcile_failed", {
           projectId: repo.projectId,
           repoId: repo.id,
@@ -1852,7 +1814,7 @@ export async function reconcileStaleOpenPrLinks(
             installationId,
           });
         } catch (err) {
-          const sanitized = sanitizeErrorMessage(err);
+          const sanitized = sanitizeVcsErrorMessage(err);
           logWarn("vcs_stale_pr_reconcile_failed", {
             projectId: repo.projectId,
             repoId: repo.id,
@@ -2029,7 +1991,7 @@ export async function reconcileStaleOpenPrLinks(
         });
       }
     } catch (err) {
-      const sanitized = sanitizeErrorMessage(err);
+      const sanitized = sanitizeVcsErrorMessage(err);
       logWarn("vcs_stale_pr_reconcile_failed", {
         projectId: repo.projectId,
         repoId: repo.id,

@@ -72,3 +72,26 @@ export function parseDomainError(error: unknown): DomainError | null {
 export function httpStatusForErrorCode(code: DomainErrorCode): DomainHttpStatus {
   return ERROR_STATUS_MAP[code];
 }
+
+/** Redacts credentials, tokens, and PEM keys from VCS error messages and bounds length to 240 characters. */
+export function sanitizeVcsErrorMessage(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error);
+  const withoutPem = raw.replace(
+    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/gi,
+    "[REDACTED PRIVATE KEY]"
+  );
+  const collapsed = withoutPem.replace(/\s+/g, " ").trim();
+  const redacted = collapsed
+    .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")
+    .replace(/PRIVATE-TOKEN:\s*\S+/gi, "PRIVATE-TOKEN: [REDACTED]")
+    .replace(/\btoken\s+\S+/gi, "token [REDACTED]")
+    .replace(
+      /\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|glpat-[A-Za-z0-9_-]+)\b/g,
+      "[REDACTED]"
+    )
+    .replace(
+      /(["']?)(access_token|secret|password|authorization)\1(\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&}]+)/gi,
+      "$1$2$1$3[REDACTED]"
+    );
+  return redacted.length > 240 ? `${redacted.slice(0, 237)}...` : redacted;
+}

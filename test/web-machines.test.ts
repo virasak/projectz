@@ -48,6 +48,7 @@ import {
   type WorkItemBudget,
   type WorkItemDetail,
   WorkItemDetailSchema,
+  type WorkItemMergeEligibility,
   type WorkItemRecord,
   WorkItemRecordSchema,
 } from "../web/src/api";
@@ -1929,6 +1930,194 @@ describe("workItemDialogMachine", () => {
     expect(snap.context.error).toBeNull();
     expect(snap.context.decisionNote).toBe("");
   });
+
+  it("ignores MERGE_PR when ineligible and merges via POST /api/v1/work-items/:id/merge-pr when eligible", async () => {
+    const eligibleMerge: WorkItemMergeEligibility = {
+      eligible: true,
+      reasons: [],
+      pr: {
+        id: "pr-1",
+        repoId: "repo-1",
+        provider: "github",
+        owner: "acme",
+        repo: "projectz",
+        branchName: "feat/projz-118",
+        defaultBranch: "main",
+        prNumber: 42,
+        prUrl: "https://github.com/acme/projectz/pull/42",
+        headSha: "abcdef1234567890",
+        ciStatus: "success",
+        lastSyncedAt: "2026-01-01T00:00:00.000Z",
+        autoMergeEnabled: false,
+      },
+      vcsProvider: "github",
+      vcsEnabled: true,
+      defaultMergeMethod: "SQUASH",
+    };
+
+    const ineligibleDetail = makeWorkItemDetail({
+      workItem: makeWorkItem({ id: "wi-1", itemKey: "CORE-1", status: "in_review" }),
+      mergeEligibility: { ...eligibleMerge, eligible: false, reasons: ["ci_not_success"] },
+    });
+    const ineligibleSetup = setupDialogTest({ initialDetail: ineligibleDetail });
+    ineligibleSetup.actor.send({ type: "OPEN", workItemId: "wi-1" });
+    await waitFor(ineligibleSetup.actor, (s) => s.matches("ready"));
+    ineligibleSetup.actor.send({
+      type: "MERGE_PR",
+      prNumber: 42,
+      headSha: "abcdef1234567890",
+      mergeMethod: "SQUASH",
+    });
+    expect(ineligibleSetup.actor.getSnapshot().matches("ready")).toBe(true);
+
+    const deferred: { resolve: (res: Response) => void } = {
+      resolve: () => {
+        throw new Error("fetch was not invoked");
+      },
+    };
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          deferred.resolve = resolve;
+        })
+    );
+
+    const eligibleDetail = makeWorkItemDetail({
+      workItem: makeWorkItem({ id: "wi-1", itemKey: "CORE-1", status: "in_review" }),
+      mergeEligibility: eligibleMerge,
+    });
+    const reloadedDetail = makeWorkItemDetail({
+      workItem: makeWorkItem({ id: "wi-1", itemKey: "CORE-1", status: "done" }),
+      mergeEligibility: { ...eligibleMerge, eligible: false, reasons: ["not_in_review"] },
+    });
+
+    let fetchCount = 0;
+    const emitted: WorkItemDialogEmittedEvent[] = [];
+    const machine = workItemDialogMachine.provide({
+      actors: {
+        fetchDetail: createAsyncLogic({
+          run: async () => {
+            fetchCount += 1;
+            return fetchCount === 1 ? eligibleDetail : reloadedDetail;
+          },
+        }),
+      },
+    });
+    const actor = createActor(machine);
+    actor.on("MUTATED", (e) => emitted.push(e));
+    actor.on("NOTIFY_ERROR", (e) => emitted.push(e));
+    actor.start();
+
+    actor.send({ type: "OPEN", workItemId: "wi-1" });
+    await waitFor(actor, (s) => s.matches("ready"));
+
+    actor.send({
+      type: "MERGE_PR",
+      prNumber: 42,
+      headSha: "abcdef1234567890",
+      mergeMethod: "SQUASH",
+    });
+    await waitFor(actor, (s) => s.matches("mergingPr"));
+
+    // Duplicate MERGE_PR while busy must be ignored.
+    actor.send({
+      type: "MERGE_PR",
+      prNumber: 42,
+      headSha: "abcdef1234567890",
+      mergeMethod: "SQUASH",
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/v1/work-items/wi-1/merge-pr",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          prNumber: 42,
+          headSha: "abcdef1234567890",
+          mergeMethod: "SQUASH",
+        }),
+      })
+    );
+
+    deferred.resolve(
+      new Response(
+        JSON.stringify({
+          merged: true,
+          prNumber: 42,
+          headSha: "abcdef1234567890",
+          mergeCommitSha: "deadbeef12345678",
+          status: "done",
+          unlockedWorkItemIds: [],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+
+    await waitFor(actor, (s) => s.matches("ready") && fetchCount === 2);
+    expect(emitted).toContainEqual({
+      type: "MUTATED",
+      message: "Merged PR #42 for CORE-1",
+    });
+    expect(actor.getSnapshot().context.detail?.workItem.status).toBe("done");
+  });
+
+  it("emits redacted NOTIFY_ERROR and returns to ready when MERGE_PR fails", async () => {
+    const eligibleMerge: WorkItemMergeEligibility = {
+      eligible: true,
+      reasons: [],
+      pr: {
+        id: "pr-1",
+        repoId: "repo-1",
+        provider: "github",
+        owner: "acme",
+        repo: "projectz",
+        branchName: "feat/projz-118",
+        defaultBranch: "main",
+        prNumber: 42,
+        prUrl: "https://github.com/acme/projectz/pull/42",
+        headSha: "abcdef1234567890",
+        ciStatus: "success",
+        lastSyncedAt: "2026-01-01T00:00:00.000Z",
+        autoMergeEnabled: false,
+      },
+      vcsProvider: "github",
+      vcsEnabled: true,
+      defaultMergeMethod: "MERGE",
+    };
+    const detail = makeWorkItemDetail({
+      workItem: makeWorkItem({ id: "wi-1", itemKey: "CORE-1", status: "in_review" }),
+      mergeEligibility: eligibleMerge,
+    });
+    const emitted: WorkItemDialogEmittedEvent[] = [];
+    const machine = workItemDialogMachine.provide({
+      actors: {
+        fetchDetail: createAsyncLogic({ run: async () => detail }),
+        mergePr: createAsyncLogic({
+          run: async () => {
+            throw new Error("GitHub 403 Bearer ghp_supersecretvalue123 rejected");
+          },
+        }),
+      },
+    });
+    const actor = createActor(machine);
+    actor.on("MUTATED", (e) => emitted.push(e));
+    actor.on("NOTIFY_ERROR", (e) => emitted.push(e));
+    actor.start();
+
+    actor.send({ type: "OPEN", workItemId: "wi-1" });
+    await waitFor(actor, (s) => s.matches("ready"));
+
+    actor.send({ type: "MERGE_PR", prNumber: 42, headSha: "abcdef1234567890" });
+    const snap = await waitFor(actor, (s) => s.matches("ready") && s.context.error !== null);
+
+    expect(snap.context.error).not.toContain("ghp_supersecretvalue123");
+    expect(snap.context.error).toContain("[REDACTED]");
+    expect(emitted).toContainEqual({
+      type: "NOTIFY_ERROR",
+      title: "Merge PR failed",
+      description: snap.context.error ?? "",
+    });
+  });
 });
 
 describe("boardItems", () => {
@@ -3239,6 +3428,185 @@ describe("ticketPageMachine", () => {
       }),
       expect.anything()
     );
+  });
+
+  it("ignores MERGE_PR when ineligible, guards duplicate submit, posts payload, reloads on success, and redacts error on failure", async () => {
+    const eligibleMerge: WorkItemMergeEligibility = {
+      eligible: true,
+      reasons: [],
+      pr: {
+        id: "pr-1",
+        repoId: "repo-1",
+        provider: "github",
+        owner: "acme",
+        repo: "projectz",
+        branchName: "feat/projz-118",
+        defaultBranch: "main",
+        prNumber: 17,
+        prUrl: "https://github.com/acme/projectz/pull/17",
+        headSha: "1234567890abcdef",
+        ciStatus: "success",
+        lastSyncedAt: "2026-01-01T00:00:00.000Z",
+        autoMergeEnabled: false,
+      },
+      vcsProvider: "github",
+      vcsEnabled: true,
+      defaultMergeMethod: "REBASE",
+    };
+
+    const ineligibleDetail = makeWorkItemDetail({
+      workItem: makeWorkItem({ id: "wi-m1", itemKey: "CORE-M1", status: "in_review" }),
+      mergeEligibility: { ...eligibleMerge, eligible: false, pr: null, reasons: ["no_open_pr"] },
+    });
+    const ineligibleMachine = ticketPageMachine.provide({
+      actors: {
+        fetchTicketBundle: createAsyncLogic({
+          run: async (): Promise<TicketBundleOutput> => ({
+            detail: ineligibleDetail,
+            packetEntry: null,
+          }),
+        }),
+      },
+    });
+    const ineligibleActor = createActor(ineligibleMachine).start();
+    ineligibleActor.send({ type: "LOAD", idOrKey: "CORE-M1" });
+    await waitFor(ineligibleActor, (s) => s.matches("ready"));
+    ineligibleActor.send({
+      type: "MERGE_PR",
+      prNumber: 17,
+      headSha: "1234567890abcdef",
+      mergeMethod: "REBASE",
+    });
+    expect(ineligibleActor.getSnapshot().matches("ready")).toBe(true);
+
+    const deferred: { resolve: (res: Response) => void } = {
+      resolve: () => {
+        throw new Error("fetch was not invoked");
+      },
+    };
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          deferred.resolve = resolve;
+        })
+    );
+
+    const eligibleDetail = makeWorkItemDetail({
+      workItem: makeWorkItem({ id: "wi-m1", itemKey: "CORE-M1", status: "in_review" }),
+      mergeEligibility: eligibleMerge,
+    });
+    const reloadedDetail = makeWorkItemDetail({
+      workItem: makeWorkItem({ id: "wi-m1", itemKey: "CORE-M1", status: "done" }),
+      mergeEligibility: { ...eligibleMerge, eligible: false, reasons: ["not_in_review"] },
+    });
+
+    let fetchCount = 0;
+    const emitted: TicketPageEmittedEvent[] = [];
+    const machine = ticketPageMachine.provide({
+      actors: {
+        fetchTicketBundle: createAsyncLogic({
+          run: async (): Promise<TicketBundleOutput> => {
+            fetchCount += 1;
+            return {
+              detail: fetchCount === 1 ? eligibleDetail : reloadedDetail,
+              packetEntry: null,
+            };
+          },
+        }),
+      },
+    });
+    const actor = createActor(machine);
+    actor.on("MUTATED", (e) => emitted.push(e));
+    actor.on("NOTIFY_ERROR", (e) => emitted.push(e));
+    actor.start();
+
+    actor.send({ type: "LOAD", idOrKey: "CORE-M1" });
+    await waitFor(actor, (s) => s.matches("ready"));
+
+    actor.send({
+      type: "MERGE_PR",
+      prNumber: 17,
+      headSha: "1234567890abcdef",
+      mergeMethod: "REBASE",
+    });
+    await waitFor(actor, (s) => s.matches("mergingPr"));
+
+    actor.send({
+      type: "MERGE_PR",
+      prNumber: 17,
+      headSha: "1234567890abcdef",
+      mergeMethod: "REBASE",
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/v1/work-items/wi-m1/merge-pr",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          prNumber: 17,
+          headSha: "1234567890abcdef",
+          mergeMethod: "REBASE",
+        }),
+      })
+    );
+
+    deferred.resolve(
+      new Response(
+        JSON.stringify({
+          merged: true,
+          prNumber: 17,
+          headSha: "1234567890abcdef",
+          mergeCommitSha: "feedface12345678",
+          status: "done",
+          unlockedWorkItemIds: [],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+    await waitFor(actor, (s) => s.matches("ready") && fetchCount === 2);
+    expect(emitted).toContainEqual({
+      type: "MUTATED",
+      message: "Merged PR #17 for CORE-M1",
+    });
+
+    const failingEmitted: TicketPageEmittedEvent[] = [];
+    const failingMachine = ticketPageMachine.provide({
+      actors: {
+        fetchTicketBundle: createAsyncLogic({
+          run: async (): Promise<TicketBundleOutput> => ({
+            detail: eligibleDetail,
+            packetEntry: null,
+          }),
+        }),
+        mergePr: createAsyncLogic({
+          run: async () => {
+            throw new Error("PRIVATE-TOKEN: glpat-secret999 merge conflict");
+          },
+        }),
+      },
+    });
+    const failingActor = createActor(failingMachine);
+    failingActor.on("NOTIFY_ERROR", (e) => failingEmitted.push(e));
+    failingActor.start();
+    failingActor.send({ type: "LOAD", idOrKey: "CORE-M1" });
+    await waitFor(failingActor, (s) => s.matches("ready"));
+    failingActor.send({
+      type: "MERGE_PR",
+      prNumber: 17,
+      headSha: "1234567890abcdef",
+      mergeMethod: "REBASE",
+    });
+    const failSnap = await waitFor(
+      failingActor,
+      (s) => s.matches("ready") && s.context.error !== null
+    );
+    expect(failSnap.context.error).not.toContain("glpat-secret999");
+    expect(failSnap.context.error).toContain("[REDACTED]");
+    expect(failingEmitted).toContainEqual({
+      type: "NOTIFY_ERROR",
+      title: "Merge PR failed",
+      description: failSnap.context.error ?? "",
+    });
   });
 });
 

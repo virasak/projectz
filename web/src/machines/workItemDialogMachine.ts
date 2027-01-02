@@ -1,9 +1,13 @@
 import { assertEvent, createAsyncLogic, type SnapshotFrom, setup, types } from "xstate";
 import { WORK_ITEM_STATUS_META } from "../../../src/domain/state-machine";
+import { sanitizeVcsErrorMessage } from "../../../src/lib/errors";
 import {
   fetchWorkItemDetail,
+  type MergeWorkItemPullRequestResult,
+  mergeWorkItemPullRequest,
   sendWorkItemCommand,
   updateWorkItem,
+  type VcsMergeMethod,
   type WorkItemBudget,
   type WorkItemDetail,
   type WorkItemStatus,
@@ -45,7 +49,8 @@ export type WorkItemDialogEvent =
       reason?: string;
     }
   | { type: "APPROVE_SPEC" }
-  | { type: "REQUEST_SPEC_CHANGES"; reason: string };
+  | { type: "REQUEST_SPEC_CHANGES"; reason: string }
+  | { type: "MERGE_PR"; prNumber: number; headSha: string; mergeMethod?: VcsMergeMethod };
 
 export type WorkItemDialogEmittedEvent =
   | { type: "MUTATED"; message: string }
@@ -63,6 +68,13 @@ type EmittedSchema<TType extends WorkItemDialogEmittedEvent["type"]> = Omit<
 
 function getErrorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
+}
+
+function formatMergeError(error: unknown): string {
+  const hasMessage =
+    (error instanceof Error && error.message.trim().length > 0) ||
+    (typeof error === "string" && error.trim().length > 0);
+  return sanitizeVcsErrorMessage(hasMessage ? error : "Failed to merge pull request");
 }
 
 function validateResetInputs(
@@ -98,6 +110,7 @@ const workItemDialogSetup = setup({
       CHANGE_STATUS: types<EventSchema<"CHANGE_STATUS">>(),
       APPROVE_SPEC: types<void>(),
       REQUEST_SPEC_CHANGES: types<EventSchema<"REQUEST_SPEC_CHANGES">>(),
+      MERGE_PR: types<EventSchema<"MERGE_PR">>(),
     },
     emitted: {
       MUTATED: types<EmittedSchema<"MUTATED">>(),
@@ -207,6 +220,23 @@ const workItemDialogSetup = setup({
         });
         return { status: updated.status };
       },
+    }),
+    mergePr: createAsyncLogic({
+      schemas: {
+        input: types<{
+          workItemId: string;
+          prNumber: number;
+          headSha: string;
+          mergeMethod?: VcsMergeMethod;
+        }>(),
+        output: types<MergeWorkItemPullRequestResult>(),
+      },
+      run: async ({ input }): Promise<MergeWorkItemPullRequestResult> =>
+        mergeWorkItemPullRequest(input.workItemId, {
+          prNumber: input.prNumber,
+          headSha: input.headSha,
+          ...(input.mergeMethod !== undefined ? { mergeMethod: input.mergeMethod } : {}),
+        }),
     }),
   },
 });
@@ -431,6 +461,19 @@ export const workItemDialogMachine = workItemDialogSetup.createMachine({
             context: { error: null },
           };
         },
+        MERGE_PR: ({ context }) => {
+          if (
+            context.detail === null ||
+            context.detail.mergeEligibility?.eligible !== true ||
+            context.detail.mergeEligibility.pr === null
+          ) {
+            return;
+          }
+          return {
+            target: "mergingPr",
+            context: { error: null },
+          };
+        },
       },
     },
     submittingGateDecision: {
@@ -644,6 +687,39 @@ export const workItemDialogMachine = workItemDialogSetup.createMachine({
           enq.emit({
             type: "NOTIFY_ERROR",
             title: "Status update failed",
+            description,
+          });
+          return {
+            target: "ready",
+            context: { error: description },
+          };
+        },
+      },
+    },
+    mergingPr: {
+      invoke: {
+        src: "mergePr",
+        input: ({ context, event }) => {
+          assertEvent(event, "MERGE_PR");
+          return {
+            workItemId: context.detail?.workItem.id ?? context.workItemId ?? "",
+            prNumber: event.prNumber,
+            headSha: event.headSha,
+            ...(event.mergeMethod !== undefined ? { mergeMethod: event.mergeMethod } : {}),
+          };
+        },
+        onDone: ({ context, event }, enq) => {
+          enq.emit({
+            type: "MUTATED",
+            message: `Merged PR #${event.output.prNumber} for ${context.detail?.workItem.itemKey ?? "work item"}`,
+          });
+          return { target: "loading" };
+        },
+        onError: ({ event }, enq) => {
+          const description = formatMergeError(event.error);
+          enq.emit({
+            type: "NOTIFY_ERROR",
+            title: "Merge PR failed",
             description,
           });
           return {
