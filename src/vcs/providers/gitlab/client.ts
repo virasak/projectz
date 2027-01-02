@@ -76,6 +76,24 @@ function deriveWebBaseUrl(apiBaseUrl: string): string {
   return `${parsed.origin}${parsed.pathname}`.replace(/\/api\/v4$/, "");
 }
 
+function parseNextPageHeader(headerValue: string | null, currentPage: number): number | null {
+  if (headerValue === null) {
+    return null;
+  }
+  const trimmed = headerValue.trim();
+  if (trimmed === "") {
+    return null;
+  }
+  const nextPage = /^[1-9]\d*$/.test(trimmed) ? Number(trimmed) : Number.NaN;
+  if (!Number.isSafeInteger(nextPage) || nextPage <= currentPage) {
+    throw new GitLabApiError(
+      `Invalid GitLab x-next-page header "${trimmed}" while on page ${currentPage}`,
+      { status: 502, retryable: false }
+    );
+  }
+  return nextPage;
+}
+
 /** GitLab REST API v4 client for MR comments, auto-merge, and token verification. */
 export class GitLabClient implements VcsClient {
   private readonly accessToken: string;
@@ -102,12 +120,11 @@ export class GitLabClient implements VcsClient {
       ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
   }
 
-  private async requestJson<T>(opts: {
+  private async request(opts: {
     method: "GET" | "POST" | "PUT";
     path: string;
     body?: unknown;
-    schema: z.ZodType<T>;
-  }): Promise<T> {
+  }): Promise<Response> {
     const normalizedPath = opts.path.startsWith("/") ? opts.path : `/${opts.path}`;
     const url = `${this.apiBaseUrl}${normalizedPath}`;
     const headers: Record<string, string> = {
@@ -141,8 +158,47 @@ export class GitLabClient implements VcsClient {
       );
     }
 
+    return response;
+  }
+
+  private async requestJson<T>(opts: {
+    method: "GET" | "POST" | "PUT";
+    path: string;
+    body?: unknown;
+    schema: z.ZodType<T>;
+  }): Promise<T> {
+    const response = await this.request(opts);
     const rawJson: unknown = await response.json();
     return opts.schema.parse(rawJson);
+  }
+
+  private async findTrackingNote(
+    notesPath: string
+  ): Promise<z.infer<typeof MergeRequestNoteSchema> | null> {
+    let page = 1;
+    while (true) {
+      const response = await this.request({
+        method: "GET",
+        path: `${notesPath}?per_page=100&order_by=created_at&sort=asc&page=${page}`,
+      });
+      const rawJson: unknown = await response.json();
+      const notes = MergeRequestNoteListSchema.parse(rawJson);
+      const existing = notes.find(
+        (note) =>
+          note.system !== true &&
+          typeof note.body === "string" &&
+          isTrackingCommentBody(note.body)
+      );
+      if (existing) {
+        return existing;
+      }
+
+      const nextPage = parseNextPageHeader(response.headers.get("x-next-page"), page);
+      if (nextPage === null) {
+        return null;
+      }
+      page = nextPage;
+    }
   }
 
   /** Fetches the current state of a GitLab merge request. */
@@ -181,19 +237,8 @@ export class GitLabClient implements VcsClient {
   }): Promise<{ id: number; htmlUrl: string; updated: boolean }> {
     const projectPath = encodeProjectPath(opts.owner, opts.repo);
     const notesPath = `/projects/${projectPath}/merge_requests/${opts.prNumber}/notes`;
-    const notes = await this.requestJson({
-      method: "GET",
-      path: `${notesPath}?per_page=100`,
-      schema: MergeRequestNoteListSchema,
-    });
-
+    const existing = await this.findTrackingNote(notesPath);
     const formattedBody = formatPrCommentBody(opts.body);
-    const existing = notes.find(
-      (note) =>
-        note.system !== true &&
-        typeof note.body === "string" &&
-        isTrackingCommentBody(note.body)
-    );
 
     const webBaseUrl = deriveWebBaseUrl(this.apiBaseUrl);
     const buildNoteUrl = (noteId: number) =>

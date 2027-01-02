@@ -2947,7 +2947,7 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
 
       if (
         url ===
-          `https://gitlab.example.com/api/v4/projects/${encodedProjectPath}/merge_requests/17/notes?per_page=100` &&
+          `https://gitlab.example.com/api/v4/projects/${encodedProjectPath}/merge_requests/17/notes?per_page=100&order_by=created_at&sort=asc&page=1` &&
         init?.method === "GET"
       ) {
         return new Response(JSON.stringify(existingNotes), {
@@ -3362,7 +3362,7 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
         }
         if (
           url ===
-            "https://gitlab.com/api/v4/projects/acme%2Fsub%2Frepo/merge_requests/5/notes?per_page=100" &&
+            "https://gitlab.com/api/v4/projects/acme%2Fsub%2Frepo/merge_requests/5/notes?per_page=100&order_by=created_at&sort=asc&page=1" &&
           method === "GET"
         ) {
           return new Response(JSON.stringify(notesFixture), {
@@ -3538,6 +3538,9 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
         body: "Updated status",
       });
 
+    const notesPageUrl = (page: number) =>
+      `${baseNotesUrl}?per_page=100&order_by=created_at&sort=asc&page=${page}`;
+
     {
       const { client, requests } = makeScenario({
         1: {
@@ -3554,8 +3557,11 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
         htmlUrl: "https://gitlab.com/acme/sub/repo/-/merge_requests/5#note_202",
         updated: true,
       });
-      expect(requests.map((r) => r.method)).toEqual(["GET", "GET", "PUT"]);
-      expect(requests[2]?.url).toBe(`${baseNotesUrl}/202`);
+      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+        `GET ${notesPageUrl(1)}`,
+        `GET ${notesPageUrl(2)}`,
+        `PUT ${baseNotesUrl}/202`,
+      ]);
     }
 
     {
@@ -3571,8 +3577,10 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
         htmlUrl: "https://gitlab.com/acme/sub/repo/-/merge_requests/5#note_101",
         updated: true,
       });
-      expect(requests.map((r) => r.method)).toEqual(["GET", "PUT"]);
-      expect(requests[1]?.url).toBe(`${baseNotesUrl}/101`);
+      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+        `GET ${notesPageUrl(1)}`,
+        `PUT ${baseNotesUrl}/101`,
+      ]);
     }
 
     {
@@ -3591,8 +3599,11 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
         htmlUrl: "https://gitlab.com/acme/sub/repo/-/merge_requests/5#note_205",
         updated: true,
       });
-      expect(requests.map((r) => r.method)).toEqual(["GET", "GET", "PUT"]);
-      expect(requests[2]?.url).toBe(`${baseNotesUrl}/205`);
+      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+        `GET ${notesPageUrl(1)}`,
+        `GET ${notesPageUrl(2)}`,
+        `PUT ${baseNotesUrl}/205`,
+      ]);
     }
 
     for (const terminalNextPage of [undefined, ""]) {
@@ -3612,7 +3623,11 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
         htmlUrl: "https://gitlab.com/acme/sub/repo/-/merge_requests/5#note_999",
         updated: false,
       });
-      expect(requests.map((r) => r.method)).toEqual(["GET", "GET", "POST"]);
+      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+        `GET ${notesPageUrl(1)}`,
+        `GET ${notesPageUrl(2)}`,
+        `POST ${baseNotesUrl}`,
+      ]);
     }
 
     {
@@ -3632,8 +3647,11 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
         htmlUrl: "https://gitlab.com/acme/sub/repo/-/merge_requests/5#note_206",
         updated: true,
       });
-      expect(requests.map((r) => r.method)).toEqual(["GET", "GET", "PUT"]);
-      expect(requests[2]?.url).toBe(`${baseNotesUrl}/206`);
+      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+        `GET ${notesPageUrl(1)}`,
+        `GET ${notesPageUrl(2)}`,
+        `PUT ${baseNotesUrl}/206`,
+      ]);
     }
 
     {
@@ -3645,7 +3663,7 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
         status: 500,
         retryable: true,
       });
-      expect(requests.map((r) => r.method)).toEqual(["GET"]);
+      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([`GET ${notesPageUrl(1)}`]);
     }
 
     {
@@ -3658,7 +3676,10 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
         status: 500,
         retryable: true,
       });
-      expect(requests.map((r) => r.method)).toEqual(["GET", "GET"]);
+      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+        `GET ${notesPageUrl(1)}`,
+        `GET ${notesPageUrl(2)}`,
+      ]);
     }
 
     {
@@ -3667,7 +3688,10 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
         2: { rejectError: new TypeError("network down") },
       });
       await expect(callUpsert(client)).rejects.toThrow("network down");
-      expect(requests.map((r) => r.method)).toEqual(["GET", "GET"]);
+      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+        `GET ${notesPageUrl(1)}`,
+        `GET ${notesPageUrl(2)}`,
+      ]);
     }
 
     {
@@ -3676,7 +3700,10 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
         2: { body: [{ id: "not-a-number", body: "bad" }] },
       });
       await expect(callUpsert(client)).rejects.toThrow();
-      expect(requests.map((r) => r.method)).toEqual(["GET", "GET"]);
+      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+        `GET ${notesPageUrl(1)}`,
+        `GET ${notesPageUrl(2)}`,
+      ]);
     }
 
     for (const badHeader of [
@@ -3699,7 +3726,7 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
         status: 502,
         retryable: false,
       });
-      expect(requests.map((r) => r.method)).toEqual(["GET"]);
+      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([`GET ${notesPageUrl(1)}`]);
     }
 
     {
@@ -3712,7 +3739,10 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
         status: 502,
         retryable: false,
       });
-      expect(requests.map((r) => r.method)).toEqual(["GET", "GET"]);
+      expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+        `GET ${notesPageUrl(1)}`,
+        `GET ${notesPageUrl(2)}`,
+      ]);
     }
   });
 
