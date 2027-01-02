@@ -24,10 +24,12 @@ Run this workflow to ship a `v*` release of `projectz` with accurate documentati
    node -p 'JSON.parse(require("fs").readFileSync("package.json", "utf8")).version'
    ```
 
-2. Pick the SemVer target (`patch`, `minor`, or `major`) from the latest git tag, not from the branch or worktree name.
-   - Example: after `v0.0.2`, the next minor tag is `v0.1.0` even if the worktree branch is named differently.
-   - If `package.json` version does not match the target (without leading `v`), update `"version"` in `package.json` and `package-lock.json`.
-   - If the branch name conflicts with the chosen tag or the user did not explicitly authorize releasing/deploying, pause and confirm before pushing a tag.
+2. Pick the SemVer target (`patch`, `minor`, or `major`) from the latest `v*` git tag on `origin`. This repo's project releases are `v0.x.y`; the branch or worktree name (for example `projectz_release_v2_bump`) is never a version signal, so ignore any `v2`/`v1` text in it and do not ask about it.
+   - Example: after `v0.17.0`, a minor release is `v0.18.0`, a patch is `v0.17.1`, and a major is `v1.0.0`.
+   - Only an explicit version in the user's request (for example "release v1.0.0") overrides the computed target. Invoking `/projectz-release <patch|minor|major>` counts as authorization to release and deploy, so do not ask for confirmation.
+   - Fast-forward the worktree to `origin/main` first (`git merge --ff-only origin/main`); the worktree's local `main` is often stale.
+   - If `package.json` version does not match the target (without leading `v`), update `"version"` in `package.json` and `package-lock.json` (`npm version X.Y.Z --no-git-tag-version`).
+   - Pause only if the working tree has unrelated uncommitted changes, the bump kind is not given, or the computed tag already exists.
 
 ## 2. Audit live facts from source
 
