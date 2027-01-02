@@ -3,6 +3,7 @@ import {
   DialogBackdrop,
   DialogContent,
   DialogDescription,
+  type DialogFinalFocus,
   type DialogInitialFocus,
   type DialogOpenChangeDetails,
   DialogTitle,
@@ -24,8 +25,11 @@ export interface DialogProps {
   headerMeta?: JSX.Element;
   footer?: JSX.Element;
   initialFocus?: DialogInitialFocus;
+  finalFocus?: DialogFinalFocus;
   closeLabel?: string;
   variant?: DialogVariant;
+  backdropClass?: JSX.ClassValue;
+  onKeyDown?: JSX.EventHandler<HTMLDivElement, KeyboardEvent>;
   class?: JSX.ClassValue;
   children: JSX.Element;
 }
@@ -48,6 +52,9 @@ export function DialogClose(props: DialogCloseProps) {
   );
 }
 
+const BACKDROP_BASE_CLASSES =
+  "fixed inset-0 z-80 overflow-hidden overscroll-contain bg-zinc-950/55 backdrop-blur-[2px] opacity-100 transition-opacity duration-150 data-[starting-style]:opacity-0 data-[ending-style]:opacity-0";
+
 const CONTENT_BASE_CLASSES =
   "[&:not([hidden])]:flex flex-col overflow-hidden overscroll-contain bg-surface text-text-primary shadow-2xl outline-none";
 
@@ -63,13 +70,15 @@ export function Dialog(props: DialogProps) {
 
   return (
     <SdkDialog open={props.open} onOpenChange={props.onOpenChange}>
-      <DialogBackdrop class="fixed inset-0 z-80 overflow-hidden overscroll-contain bg-zinc-950/55 backdrop-blur-[2px] opacity-100 transition-opacity duration-150 data-[starting-style]:opacity-0 data-[ending-style]:opacity-0" />
+      <DialogBackdrop class={combineClass(BACKDROP_BASE_CLASSES, props.backdropClass)} />
       <DialogContent
         class={combineClass(
           `${CONTENT_BASE_CLASSES} ${CONTENT_VARIANT_CLASSES[variant()]}`,
           props.class
         )}
         initialFocus={props.initialFocus}
+        finalFocus={props.finalFocus}
+        onKeyDown={props.onKeyDown}
       >
         <Show when={variant() === "modal"}>
           <div
