@@ -49,6 +49,8 @@ import {
 import {
   ACTOR_ROLE_METADATA,
   ACTOR_ROLES,
+  ALLOWED_MEDIA_CONTENT_TYPES,
+  type AllowedMediaContentType,
   type ActiveReviewLease,
   ActiveReviewLeaseSchema,
   type ActiveVcsProviderId,
@@ -114,6 +116,8 @@ import {
   type GitLabProjectConfig,
   GitLabProjectConfigSchema,
   hasScope,
+  MAX_MEDIA_BYTES,
+  MAX_PENDING_MEDIA_ATTACHMENTS,
   MAX_VERDICT_SUMMARY_LENGTH,
   McpAckRoleMessageOutputSchema,
   McpGetBootReportOutputSchema,
@@ -248,6 +252,7 @@ export type {
   ActorScope,
   AgentCheckpoint,
   AgentUsageEventRecord,
+  AllowedMediaContentType,
   ApprovalGateRecord,
   ApproveDeviceEnrollmentInput,
   ApproveDeviceEnrollmentResponse,
@@ -352,6 +357,7 @@ export type {
 export {
   ACTOR_ROLE_METADATA,
   ACTOR_ROLES,
+  ALLOWED_MEDIA_CONTENT_TYPES,
   ActiveReviewLeaseSchema,
   ActiveVcsProviderIdSchema,
   ActorRecordSchema,
@@ -392,6 +398,8 @@ export {
   GitLabProjectConfigSchema,
   hasScope,
   isSafeRelativeNotificationUrl,
+  MAX_MEDIA_BYTES,
+  MAX_PENDING_MEDIA_ATTACHMENTS,
   MAX_VERDICT_SUMMARY_LENGTH,
   MergeWorkItemPullRequestInputSchema,
   MergeWorkItemPullRequestResultSchema,
@@ -1558,6 +1566,46 @@ export async function sendTestPushNotification(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input ?? {}),
   });
+}
+
+export interface UploadWorkItemMediaInput {
+  file: File;
+  label?: string;
+  pairGroup?: string;
+  pairRole?: "before" | "after";
+}
+
+const UploadWorkItemMediaResponseSchema = z.object({
+  media: WorkItemMediaRecordSchema,
+});
+
+/** Uploads a reference image file to a work item via multipart FormData. */
+export async function uploadWorkItemMedia(
+  workItemId: string,
+  input: UploadWorkItemMediaInput
+): Promise<WorkItemMediaRecord> {
+  const formData = new FormData();
+  formData.append("file", input.file);
+  const label = input.label?.trim();
+  if (label) {
+    formData.append("label", label);
+  }
+  const pairGroup = input.pairGroup?.trim();
+  if (pairGroup) {
+    formData.append("pairGroup", pairGroup);
+  }
+  if (input.pairRole) {
+    formData.append("pairRole", input.pairRole);
+  }
+  const res = await requestJson(
+    `/api/v1/work-items/${encodeURIComponent(workItemId)}/media`,
+    UploadWorkItemMediaResponseSchema,
+    {
+      method: "POST",
+      body: formData,
+    }
+  );
+  return res.media;
 }
 
 export type SocketStatus = "connected" | "reconnecting" | "offline";

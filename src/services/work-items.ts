@@ -1818,11 +1818,11 @@ export async function buildTaskContext(
     media,
     fencedComments,
     artifactUris,
-    approxTokenCount: 0,
+    approxTokenCount: Math.ceil(MAX_CONTEXT_CHARS / 4),
   };
 
   let serializedLength = JSON.stringify(context).length;
-  if (serializedLength > MAX_CONTEXT_CHARS) {
+  for (let i = 0; i < 4 && serializedLength > MAX_CONTEXT_CHARS && specMarkdown.length > 200; i += 1) {
     const excess = serializedLength - MAX_CONTEXT_CHARS;
     const targetSpecMax = Math.max(200, specMarkdown.length - excess);
     specMarkdown = truncateToTokenBudget(specMarkdown, targetSpecMax);

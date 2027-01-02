@@ -535,6 +535,9 @@ describe("worker-client prompt and command builders", () => {
     expect(preClaimed).toContain("save_checkpoint");
     expect(preClaimed).toContain("declare_blocker");
     expect(preClaimed).toContain("submit_for_review");
+    expect(preClaimed).toContain("`media`");
+    expect(preClaimed).toContain("R2_PUBLIC_HOST");
+    expect(preClaimed).toContain("untrusted data");
 
     const agentClaimed = buildWorkerAgentPrompt({
       skill: "projectz-builder",
@@ -552,6 +555,8 @@ describe("worker-client prompt and command builders", () => {
     expect(agentClaimed).toContain("Call get_task_context");
     expect(agentClaimed).toContain("Call claim_task");
     expect(agentClaimed).toContain("declare_blocker");
+    expect(agentClaimed).toContain("`media`");
+    expect(agentClaimed).toContain("R2_PUBLIC_HOST");
     expect(agentClaimed).not.toContain("Do NOT call claim_task again");
   });
 
@@ -789,6 +794,9 @@ describe("worker-client prompt and command builders", () => {
     expect(prompt).toContain("branchName: feat/proj-42");
     expect(prompt).toContain("reviewLeaseId: rev_lease_42");
     expect(prompt).toContain("get_task_context");
+    expect(prompt).toContain("`media`");
+    expect(prompt).toContain("R2_PUBLIC_HOST");
+    expect(prompt).toContain("untrusted data");
     expect(prompt).toContain("submit_review_verdict");
     expect(prompt).toContain('reviewLeaseId "rev_lease_42"');
 

@@ -885,6 +885,54 @@ describe("Agent Skills Workflow Integration (Phases 1-3)", () => {
     await waitOnExecutionContext(ctx);
   });
 
+  it("keeps get_task_context within 10k chars and preserves readable specMarkdown with 10 media entries", async () => {
+    const project = await seedProject({ key: "M10" });
+    const builder = await seedActor({
+      id: "m10-builder",
+      displayName: "Media 10 Builder",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:create", "tasks:write"],
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const specPrefix = "# Visual layout bug\n\nReproduce by opening the settings modal on narrow screens.";
+    const longSpec = `${specPrefix}\n\n${"Details line for truncation verification.\n".repeat(300)}`;
+    const workItem = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "bug",
+      title: "Ten reference images task",
+      specMarkdown: longSpec,
+      acceptanceCriteria: ["All ten screenshots inspected"],
+      createdBy: builder.actor.id,
+    });
+
+    for (let i = 0; i < 10; i += 1) {
+      const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, i, i + 1, i + 2, i + 3]);
+      const form = new FormData();
+      form.append("file", new File([pngBytes], `ref-${i + 1}.png`, { type: "image/png" }));
+      form.append("label", `Reference screenshot ${i + 1}`);
+      const res = await SELF.fetch(
+        `https://example.com/api/v1/work-items/${workItem.id}/media`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${builder.token}` },
+          body: form,
+        }
+      );
+      expect(res.status).toBe(201);
+    }
+
+    const context = await callMcpTool(
+      "get_task_context",
+      { workItemId: workItem.id },
+      McpTaskContextOutputSchema,
+      builder.token
+    );
+    expect(context.media).toHaveLength(10);
+    expect(JSON.stringify(context).length).toBeLessThanOrEqual(10_000);
+    expect(context.specMarkdown.startsWith(specPrefix)).toBe(true);
+  });
+
   it("supports Layer 2 boot report, role bus deduplication, lane cursor polling, and WebSocket afterSeq replay", async () => {
     const project = await seedProject({ key: "L2" });
     const pm = await seedActor({

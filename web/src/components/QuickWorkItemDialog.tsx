@@ -19,6 +19,16 @@ import { Dialog, DialogClose } from "./ui/Dialog";
 import { Field, FieldError, FieldLabel, TextArea, TextInput } from "./ui/Field";
 import { AlertCircle } from "./ui/icons";
 import { toast } from "./ui/Toast";
+import {
+  createPendingMediaController,
+  WorkItemImagePicker,
+} from "./WorkItemImagePicker";
+import {
+  type CreateSubmissionPhase,
+  type PendingMediaAttachment,
+  submissionButtonLabel,
+  uploadPendingMediaSequentially,
+} from "./workItemImagePicker";
 
 export const QUICK_WORK_ITEM_TITLE_MAX_LENGTH = 240;
 
@@ -153,7 +163,6 @@ interface QuickWorkItemFormState {
     description: boolean;
   };
   submitError: string | null;
-  submitting: boolean;
 }
 
 function createInitialQuickWorkItemForm(): QuickWorkItemFormState {
@@ -165,7 +174,6 @@ function createInitialQuickWorkItemForm(): QuickWorkItemFormState {
       description: false,
     },
     submitError: null,
-    submitting: false,
   };
 }
 
@@ -173,17 +181,41 @@ export function QuickWorkItemDialog(props: QuickWorkItemDialogProps) {
   const formId = createUniqueId();
   const [lastPreset, setLastPreset] = createSignal<QuickWorkItemPreset>("bug");
   const [form, setForm] = createStore<QuickWorkItemFormState>(createInitialQuickWorkItemForm());
+  const [phase, setPhase] = createSignal<CreateSubmissionPhase>({ kind: "editing" });
+  let latestPhaseKind: CreateSubmissionPhase["kind"] = "editing";
+  const applyPhase = (next: CreateSubmissionPhase) => {
+    latestPhaseKind = next.kind;
+    setPhase(next);
+  };
+  const media = createPendingMediaController();
   let prevPreset: QuickWorkItemPreset | null = null;
+
+  const isBusy = () => phase().kind === "creating" || phase().kind === "uploading";
+  const isRetryMode = () => phase().kind === "retry_uploads";
+  const fieldsDisabled = () => isBusy() || isRetryMode();
+
+  const resetForm = () => {
+    setForm(() => createInitialQuickWorkItemForm());
+  };
 
   createEffect(
     () => props.preset,
     (next) => {
       if (next === null) {
+        media.clear();
+        if (latestPhaseKind === "retry_uploads") {
+          resetForm();
+        }
+        applyPhase({ kind: "editing" });
         return;
       }
       const switchingPreset = prevPreset !== null && prevPreset !== next;
       prevPreset = next;
       setLastPreset(next);
+      if (switchingPreset) {
+        media.clear();
+        applyPhase({ kind: "editing" });
+      }
       setForm((draft) => {
         if (switchingPreset) {
           draft.title = "";
@@ -210,12 +242,83 @@ export function QuickWorkItemDialog(props: QuickWorkItemDialogProps) {
   const descriptionError = () =>
     form.touched.description ? validation().fieldErrors.description : undefined;
 
-  const resetForm = () => {
-    setForm(() => createInitialQuickWorkItemForm());
+  const handleClose = () => {
+    if (isRetryMode()) {
+      resetForm();
+    }
+    media.clear();
+    applyPhase({ kind: "editing" });
+    props.onClose();
+  };
+
+  const uploadBatch = async (
+    createdItem: WorkItemRecord,
+    pending: readonly PendingMediaAttachment[],
+    notifyCreated: boolean
+  ) => {
+    applyPhase({
+      kind: "uploading",
+      createdItem,
+      current: 1,
+      total: pending.length,
+    });
+    const { uploadedIds, failed } = await uploadPendingMediaSequentially({
+      workItemId: createdItem.id,
+      attachments: pending,
+      onProgress: (current, total) => {
+        applyPhase({
+          kind: "uploading",
+          createdItem,
+          current,
+          total,
+        });
+      },
+    });
+
+    if (failed.length === 0) {
+      resetForm();
+      media.clear();
+      applyPhase({ kind: "editing" });
+      if (notifyCreated) {
+        await props.onCreated(createdItem);
+      }
+      props.onClose();
+      return;
+    }
+
+    media.retainOnlyFailed(uploadedIds, failed);
+    if (notifyCreated) {
+      await props.onCreated(createdItem);
+    }
+    toast.warning(
+      `${createdItem.itemKey}: ${failed.length} image${failed.length === 1 ? "" : "s"} failed to upload`,
+      {
+        description:
+          "Your work item was created. Retry the failed uploads below or click Done.",
+      }
+    );
+    applyPhase({ kind: "retry_uploads", createdItem });
   };
 
   const handleSubmit = async (event: SubmitEvent) => {
     event.preventDefault();
+    const currentPhase = phase();
+    if (currentPhase.kind === "creating" || currentPhase.kind === "uploading") {
+      return;
+    }
+    if (currentPhase.kind === "retry_uploads") {
+      const pending = media.attachments();
+      if (pending.length === 0) {
+        resetForm();
+        media.clear();
+        applyPhase({ kind: "editing" });
+        props.onClose();
+        return;
+      }
+      await uploadBatch(currentPhase.createdItem, pending, false);
+      return;
+    }
+
     const activePreset = props.preset ?? displayPreset();
     setForm((draft) => {
       draft.touched.title = true;
@@ -241,9 +344,9 @@ export function QuickWorkItemDialog(props: QuickWorkItemDialogProps) {
     }
 
     setForm((draft) => {
-      draft.submitting = true;
       draft.submitError = null;
     });
+    applyPhase({ kind: "creating" });
     try {
       const { type: itemType, ...rest } = result.payload;
       const res = await sendProjectCommand(props.projectId, {
@@ -251,19 +354,23 @@ export function QuickWorkItemDialog(props: QuickWorkItemDialogProps) {
         itemType,
         ...rest,
       });
-      resetForm();
-      await props.onCreated(res.workItem);
-      props.onClose();
+      const pending = media.attachments();
+      if (pending.length === 0) {
+        resetForm();
+        media.clear();
+        applyPhase({ kind: "editing" });
+        await props.onCreated(res.workItem);
+        props.onClose();
+        return;
+      }
+      await uploadBatch(res.workItem, pending, true);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to create work item";
       setForm((draft) => {
         draft.submitError = msg;
       });
+      applyPhase({ kind: "editing" });
       toast.error("Create work item failed", { description: msg });
-    } finally {
-      setForm((draft) => {
-        draft.submitting = false;
-      });
     }
   };
 
@@ -272,7 +379,7 @@ export function QuickWorkItemDialog(props: QuickWorkItemDialogProps) {
       open={props.preset !== null}
       onOpenChange={(nextOpen) => {
         if (!nextOpen) {
-          props.onClose();
+          handleClose();
         }
       }}
       class="sm:max-w-lg"
@@ -285,14 +392,24 @@ export function QuickWorkItemDialog(props: QuickWorkItemDialogProps) {
       description="Created in Backlog for PM triage. A PM agent or operator will complete the spec, acceptance criteria, lane, priority, and dependencies."
       footer={
         <>
-          <DialogClose>Cancel</DialogClose>
-          <Button type="submit" form={formId} variant="primary" disabled={form.submitting}>
-            {form.submitting ? "Creating…" : presetConfig().submitLabel}
+          <DialogClose>{isRetryMode() ? "Done" : "Cancel"}</DialogClose>
+          <Button type="submit" form={formId} variant="primary" disabled={isBusy()}>
+            {submissionButtonLabel(phase(), presetConfig().submitLabel)}
           </Button>
         </>
       }
     >
-      <form id={formId} class="flex flex-col gap-4" onSubmit={handleSubmit} novalidate>
+      <form
+        id={formId}
+        class="flex flex-col gap-4"
+        onSubmit={handleSubmit}
+        onPaste={(event) => {
+          if (!fieldsDisabled()) {
+            media.handlePaste(event);
+          }
+        }}
+        novalidate
+      >
         <Show when={form.submitError}>
           {(err) => (
             <div
@@ -320,6 +437,7 @@ export function QuickWorkItemDialog(props: QuickWorkItemDialogProps) {
             maxlength={QUICK_WORK_ITEM_TITLE_MAX_LENGTH}
             placeholder={presetConfig().titlePlaceholder}
             value={form.title}
+            disabled={fieldsDisabled()}
             onBlur={() =>
               setForm((draft) => {
                 draft.touched.title = true;
@@ -343,6 +461,7 @@ export function QuickWorkItemDialog(props: QuickWorkItemDialogProps) {
             required
             placeholder={presetConfig().descriptionPlaceholder}
             value={form.description}
+            disabled={fieldsDisabled()}
             onBlur={() =>
               setForm((draft) => {
                 draft.touched.description = true;
@@ -357,6 +476,17 @@ export function QuickWorkItemDialog(props: QuickWorkItemDialogProps) {
           />
           <Show when={descriptionError()}>{(err) => <FieldError match>{err()}</FieldError>}</Show>
         </Field>
+
+        <WorkItemImagePicker
+          attachments={media.attachments()}
+          errors={media.errors()}
+          onAddFiles={media.addFiles}
+          onRemove={media.remove}
+          onLabelChange={media.updateLabel}
+          disabled={isBusy()}
+          allowAdd={!isRetryMode()}
+          idPrefix={formId}
+        />
       </form>
     </Dialog>
   );

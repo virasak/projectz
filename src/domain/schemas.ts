@@ -544,6 +544,15 @@ export const ReviewVerdictSummarySchema = z.object({
 });
 export type ReviewVerdictSummary = z.infer<typeof ReviewVerdictSummarySchema>;
 
+export const MAX_MEDIA_BYTES = 5 * 1024 * 1024;
+export const ALLOWED_MEDIA_CONTENT_TYPES = [
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+] as const;
+export type AllowedMediaContentType = (typeof ALLOWED_MEDIA_CONTENT_TYPES)[number];
+export const MAX_PENDING_MEDIA_ATTACHMENTS = 10;
+
 export const WorkItemMediaRecordSchema = z.object({
   id: z.string(),
   workItemId: z.string(),

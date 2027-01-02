@@ -1,4 +1,12 @@
-import { createMemo, createStore, createUniqueId, For, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createStore,
+  createUniqueId,
+  For,
+  Show,
+} from "solid-js";
 import {
   formatProviderDisplayName,
   type ProjectRepositoryRecord,
@@ -23,6 +31,16 @@ import {
 import { AlertCircle } from "./ui/icons";
 import { Select, type SelectOption } from "./ui/Select";
 import { toast } from "./ui/Toast";
+import {
+  createPendingMediaController,
+  WorkItemImagePicker,
+} from "./WorkItemImagePicker";
+import {
+  type CreateSubmissionPhase,
+  type PendingMediaAttachment,
+  submissionButtonLabel,
+  uploadPendingMediaSequentially,
+} from "./workItemImagePicker";
 
 interface NewWorkItemDialogProps {
   open: boolean;
@@ -53,7 +71,6 @@ interface NewWorkItemFormState {
     acceptanceCriteria: boolean;
   };
   submitError: string | null;
-  submitting: boolean;
 }
 
 function createInitialWorkItemForm(): NewWorkItemFormState {
@@ -77,7 +94,6 @@ function createInitialWorkItemForm(): NewWorkItemFormState {
       acceptanceCriteria: false,
     },
     submitError: null,
-    submitting: false,
   };
 }
 
@@ -119,6 +135,17 @@ function isWorkItemType(value: string): value is WorkItemType {
 export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
   const formId = createUniqueId();
   const [form, setForm] = createStore<NewWorkItemFormState>(createInitialWorkItemForm());
+  const [phase, setPhase] = createSignal<CreateSubmissionPhase>({ kind: "editing" });
+  let latestPhaseKind: CreateSubmissionPhase["kind"] = "editing";
+  const applyPhase = (next: CreateSubmissionPhase) => {
+    latestPhaseKind = next.kind;
+    setPhase(next);
+  };
+  const media = createPendingMediaController();
+
+  const isBusy = () => phase().kind === "creating" || phase().kind === "uploading";
+  const isRetryMode = () => phase().kind === "retry_uploads";
+  const fieldsDisabled = () => isBusy() || isRetryMode();
 
   const titleInvalid = () => form.touched.title && form.title.trim().length === 0;
   const specInvalid = () => form.touched.specMarkdown && form.specMarkdown.trim().length === 0;
@@ -133,6 +160,28 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
     setForm(() => createInitialWorkItemForm());
   };
 
+  createEffect(
+    () => props.open,
+    (isOpen) => {
+      if (!isOpen) {
+        media.clear();
+        if (latestPhaseKind === "retry_uploads") {
+          resetForm();
+        }
+        applyPhase({ kind: "editing" });
+      }
+    }
+  );
+
+  const handleClose = () => {
+    if (isRetryMode()) {
+      resetForm();
+    }
+    media.clear();
+    applyPhase({ kind: "editing" });
+    props.onClose();
+  };
+
   const toggleBlocker = (id: string) => {
     setForm((draft) => {
       const idx = draft.selectedBlockers.indexOf(id);
@@ -144,8 +193,74 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
     });
   };
 
+  const uploadBatch = async (
+    createdItem: WorkItemRecord,
+    pending: readonly PendingMediaAttachment[],
+    notifyCreated: boolean
+  ) => {
+    applyPhase({
+      kind: "uploading",
+      createdItem,
+      current: 1,
+      total: pending.length,
+    });
+    const { uploadedIds, failed } = await uploadPendingMediaSequentially({
+      workItemId: createdItem.id,
+      attachments: pending,
+      onProgress: (current, total) => {
+        applyPhase({
+          kind: "uploading",
+          createdItem,
+          current,
+          total,
+        });
+      },
+    });
+
+    if (failed.length === 0) {
+      resetForm();
+      media.clear();
+      applyPhase({ kind: "editing" });
+      if (notifyCreated) {
+        await props.onCreated(createdItem);
+      }
+      props.onClose();
+      return;
+    }
+
+    media.retainOnlyFailed(uploadedIds, failed);
+    if (notifyCreated) {
+      await props.onCreated(createdItem);
+    }
+    toast.warning(
+      `${createdItem.itemKey}: ${failed.length} image${failed.length === 1 ? "" : "s"} failed to upload`,
+      {
+        description:
+          "Your work item was created. Retry the failed uploads below or click Done.",
+      }
+    );
+    applyPhase({ kind: "retry_uploads", createdItem });
+  };
+
   const handleSubmit = async (event: SubmitEvent) => {
     event.preventDefault();
+    const currentPhase = phase();
+    if (currentPhase.kind === "creating" || currentPhase.kind === "uploading") {
+      return;
+    }
+    if (currentPhase.kind === "retry_uploads") {
+      const pending = media.attachments();
+      if (pending.length === 0) {
+        resetForm();
+        media.clear();
+        applyPhase({ kind: "editing" });
+        props.onClose();
+        return;
+      }
+      await uploadBatch(currentPhase.createdItem, pending, false);
+      return;
+    }
+
     setForm((draft) => {
       draft.touched.title = true;
       draft.touched.specMarkdown = true;
@@ -191,9 +306,9 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
     }
 
     setForm((draft) => {
-      draft.submitting = true;
       draft.submitError = null;
     });
+    applyPhase({ kind: "creating" });
     try {
       const res = await sendProjectCommand(props.projectId, {
         type: "create_work_item",
@@ -210,19 +325,23 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
         blockerIds: [...form.selectedBlockers],
         budget: Object.keys(budget).length > 0 ? budget : undefined,
       });
-      resetForm();
-      await props.onCreated(res.workItem);
-      props.onClose();
+      const pending = media.attachments();
+      if (pending.length === 0) {
+        resetForm();
+        media.clear();
+        applyPhase({ kind: "editing" });
+        await props.onCreated(res.workItem);
+        props.onClose();
+        return;
+      }
+      await uploadBatch(res.workItem, pending, true);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to create work item";
       setForm((draft) => {
         draft.submitError = msg;
       });
+      applyPhase({ kind: "editing" });
       toast.error("Create work item failed", { description: msg });
-    } finally {
-      setForm((draft) => {
-        draft.submitting = false;
-      });
     }
   };
 
@@ -239,20 +358,30 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
       open={props.open}
       onOpenChange={(nextOpen) => {
         if (!nextOpen) {
-          props.onClose();
+          handleClose();
         }
       }}
       title="Create Work Item"
       footer={
         <>
-          <DialogClose>Cancel</DialogClose>
-          <Button type="submit" form={formId} variant="primary" disabled={form.submitting}>
-            {form.submitting ? "Creating…" : "Create Work Item"}
+          <DialogClose>{isRetryMode() ? "Done" : "Cancel"}</DialogClose>
+          <Button type="submit" form={formId} variant="primary" disabled={isBusy()}>
+            {submissionButtonLabel(phase(), "Create Work Item")}
           </Button>
         </>
       }
     >
-      <form id={formId} class="flex flex-col gap-4" onSubmit={handleSubmit} novalidate>
+      <form
+        id={formId}
+        class="flex flex-col gap-4"
+        onSubmit={handleSubmit}
+        onPaste={(event) => {
+          if (!fieldsDisabled()) {
+            media.handlePaste(event);
+          }
+        }}
+        novalidate
+      >
         <Show when={form.submitError}>
           {(err) => (
             <div
@@ -278,6 +407,7 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
             required
             data-autofocus=""
             value={form.title}
+            disabled={fieldsDisabled()}
             onBlur={() =>
               setForm((draft) => {
                 draft.touched.title = true;
@@ -300,6 +430,7 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
             <Select
               name="type"
               value={form.type}
+              disabled={fieldsDisabled()}
               onValueChange={(val) => {
                 if (isWorkItemType(val)) {
                   setForm((draft) => {
@@ -316,6 +447,7 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
             <Select
               name="priority"
               value={String(form.priority)}
+              disabled={fieldsDisabled()}
               onValueChange={(val) => {
                 const parsed = Number.parseInt(val, 10);
                 if (Number.isInteger(parsed)) {
@@ -333,6 +465,7 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
             <Select
               name="status"
               value={form.status}
+              disabled={fieldsDisabled()}
               onValueChange={(val) =>
                 setForm((draft) => {
                   draft.status =
@@ -352,6 +485,7 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
             <Select
               name="targetRepoId"
               value={form.targetRepoId || NONE_REPO_VALUE}
+              disabled={fieldsDisabled()}
               onValueChange={(val) =>
                 setForm((draft) => {
                   draft.targetRepoId = val === NONE_REPO_VALUE ? "" : val;
@@ -369,6 +503,7 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
           <TextArea
             required
             value={form.specMarkdown}
+            disabled={fieldsDisabled()}
             onBlur={() =>
               setForm((draft) => {
                 draft.touched.specMarkdown = true;
@@ -391,6 +526,7 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
           <FieldLabel>Acceptance Criteria (one per line)</FieldLabel>
           <TextArea
             value={form.criteriaText}
+            disabled={fieldsDisabled()}
             onBlur={() =>
               setForm((draft) => {
                 draft.touched.acceptanceCriteria = true;
@@ -415,6 +551,7 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
             <TextInput
               type="text"
               value={form.lane}
+              disabled={fieldsDisabled()}
               onValueChange={(val) =>
                 setForm((draft) => {
                   draft.lane = val;
@@ -428,6 +565,7 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
             <TextInput
               type="text"
               value={form.labelsText}
+              disabled={fieldsDisabled()}
               onValueChange={(val) =>
                 setForm((draft) => {
                   draft.labelsText = val;
@@ -443,6 +581,7 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
               min={1}
               max={10000}
               value={form.maxTurns}
+              disabled={fieldsDisabled()}
               onValueChange={(val) =>
                 setForm((draft) => {
                   draft.maxTurns = val;
@@ -457,6 +596,7 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
               min={0.1}
               step={0.5}
               value={form.maxCost}
+              disabled={fieldsDisabled()}
               onValueChange={(val) =>
                 setForm((draft) => {
                   draft.maxCost = val;
@@ -469,6 +609,7 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
         <CheckboxRow
           name="isBrief"
           checked={form.isBrief}
+          disabled={fieldsDisabled()}
           onCheckedChange={(checked) =>
             setForm((draft) => {
               draft.isBrief = checked;
@@ -486,6 +627,7 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
                 {(item) => (
                   <CheckboxRow
                     checked={form.selectedBlockers.includes(item.id)}
+                    disabled={fieldsDisabled()}
                     onCheckedChange={() => toggleBlocker(item.id)}
                   >
                     <span class="font-mono text-xs text-text-secondary">{item.itemKey}</span>{" "}
@@ -496,6 +638,17 @@ export function NewWorkItemDialog(props: NewWorkItemDialogProps) {
             </div>
           </FieldSet>
         </Show>
+
+        <WorkItemImagePicker
+          attachments={media.attachments()}
+          errors={media.errors()}
+          onAddFiles={media.addFiles}
+          onRemove={media.remove}
+          onLabelChange={media.updateLabel}
+          disabled={isBusy()}
+          allowAdd={!isRetryMode()}
+          idPrefix={formId}
+        />
       </form>
     </Dialog>
   );

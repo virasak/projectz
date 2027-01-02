@@ -29,6 +29,7 @@ import {
   GitBranch as GitBranchNode,
   GripVertical as GripVerticalNode,
   type IconNode,
+  ImagePlus as ImagePlusNode,
   Inbox as InboxNode,
   Info as InfoNode,
   KeyRound as KeyRoundNode,
@@ -141,6 +142,7 @@ export const EyeOff = createLucideIcon(EyeOffNode);
 export const Fingerprint = createLucideIcon(FingerprintNode);
 export const GitBranch = createLucideIcon(GitBranchNode);
 export const GripVertical = createLucideIcon(GripVerticalNode);
+export const ImagePlus = createLucideIcon(ImagePlusNode);
 export const Inbox = createLucideIcon(InboxNode);
 export const Info = createLucideIcon(InfoNode);
 export const KeyRound = createLucideIcon(KeyRoundNode);

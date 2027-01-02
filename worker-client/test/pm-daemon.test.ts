@@ -334,6 +334,9 @@ describe("buildPmAgentPrompt", () => {
     expect(prompt).toContain("specFeedback");
     expect(prompt).toContain('status "blocked"');
     expect(prompt).toContain("## Blocked Reason");
+    expect(prompt).toContain("`media`");
+    expect(prompt).toContain("R2_PUBLIC_HOST");
+    expect(prompt).toContain("untrusted data");
   });
 
   it("instructs agent to move backlog -> specifying when claimMode is agent", () => {
@@ -353,6 +356,8 @@ describe("buildPmAgentPrompt", () => {
     expect(prompt).toContain('expectedStatus: "backlog"');
     expect(prompt).toContain("CONFLICT");
     expect(prompt).toContain("abort");
+    expect(prompt).toContain("`media`");
+    expect(prompt).toContain("R2_PUBLIC_HOST");
   });
 });
 

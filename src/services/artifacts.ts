@@ -1,13 +1,23 @@
+import {
+  ALLOWED_MEDIA_CONTENT_TYPES,
+  type AllowedMediaContentType,
+  MAX_MEDIA_BYTES,
+} from "../domain/schemas";
 import { generateUlid } from "../domain/ulid";
 import { DomainError } from "../lib/errors";
 
+export { MAX_MEDIA_BYTES };
+
 const TEXT_ENCODER = new TextEncoder();
-export const MAX_MEDIA_BYTES = 5 * 1024 * 1024;
-const MEDIA_MIME_EXT: Record<string, string> = {
-  "image/webp": "webp",
+const MEDIA_MIME_EXT: Record<AllowedMediaContentType, string> = {
   "image/png": "png",
   "image/jpeg": "jpg",
+  "image/webp": "webp",
 };
+
+function isAllowedMediaContentType(contentType: string): contentType is AllowedMediaContentType {
+  return (ALLOWED_MEDIA_CONTENT_TYPES as readonly string[]).includes(contentType);
+}
 
 async function sha256HexBytes(bytes: ArrayBuffer): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", bytes);
@@ -96,20 +106,21 @@ export async function putPublicMediaArtifact(
 ): Promise<{ key: string; byteSize: number; sha256: string; contentType: string }> {
   assertValidWorkItemSegment(workItemId);
   const normalizedMime = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
-  const ext = MEDIA_MIME_EXT[normalizedMime];
-  if (!ext) {
+  if (!isAllowedMediaContentType(normalizedMime)) {
     throw new DomainError(
       "BAD_REQUEST",
-      `Unsupported media contentType '${contentType}'. Allowed: image/webp, image/png, image/jpeg`
+      `Unsupported media contentType '${contentType}'. Allowed: ${ALLOWED_MEDIA_CONTENT_TYPES.join(", ")}`
     );
   }
+  const ext = MEDIA_MIME_EXT[normalizedMime];
   if (bytes.byteLength === 0) {
     throw new DomainError("BAD_REQUEST", "Media payload must not be empty");
   }
   if (bytes.byteLength > MAX_MEDIA_BYTES) {
+    const maxMiB = MAX_MEDIA_BYTES / (1024 * 1024);
     throw new DomainError(
       "PAYLOAD_TOO_LARGE",
-      `Media payload exceeds 5 MiB limit (${bytes.byteLength} bytes)`
+      `Media payload exceeds ${maxMiB} MiB limit (${bytes.byteLength} bytes)`
     );
   }
 
