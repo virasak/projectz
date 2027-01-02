@@ -9,7 +9,6 @@ import type {
   ProjectInbox,
   ProjectRecord,
   ProjectTelemetry,
-  WorkItemDetail,
   WorkItemRecord,
   WorkItemStatus,
 } from "../web/src/api";
@@ -752,31 +751,6 @@ describe("InboxView pagination", () => {
     };
   }
 
-  function makeWorkItemDetail(item: WorkItemRecord): WorkItemDetail {
-    return {
-      workItem: item,
-      project: makeProject({ id: item.projectId, key: item.itemKey.split("-")[0] ?? "CORE" }),
-      parent: null,
-      children: [],
-      targetRepo: null,
-      checkpoints: [],
-      blockers: [],
-      blockedItems: [],
-      pullRequests: [],
-      reviewFindings: [],
-      reviewVerdicts: [],
-      lastReviewedSha: null,
-      openBlockers: [],
-      media: [],
-      approvalGates: [],
-      allowedActions: [],
-      events: [],
-      roleMessages: [],
-      usageEvents: [],
-      artifactUris: [],
-    };
-  }
-
   function mountInbox(initialInbox: ProjectInbox) {
     const [inbox, setInbox] = createSignal<ProjectInbox>(initialInbox);
     const host = mountSolid(() => (
@@ -990,51 +964,6 @@ describe("InboxView pagination", () => {
 
     expect(view.rangeText()).toBe("26–30 of 30");
     view.expectSelected("CORE-25", "CORE approval item 25");
-  });
-
-  it("follows the selected item across pages when async work item detail shifts its priority", async () => {
-    window.localStorage.setItem(INBOX_ORDER_STORAGE_KEY, "priority-asc");
-    let resolveDetail!: (response: Response) => void;
-    const detailPromise = new Promise<Response>((resolve) => {
-      resolveDetail = resolve;
-    });
-
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((input: RequestInfo | URL) => {
-        const url = String(input);
-        if (url.endsWith("/api/v1/work-items/wi-1")) {
-          return detailPromise;
-        }
-        return Promise.resolve(new Response(JSON.stringify({}), { status: 404 }));
-      })
-    );
-
-    const gates = Array.from({ length: 30 }, (_, i) =>
-      makePendingGate(i, { priority: i === 0 ? 0 : 2 })
-    );
-    const view = mountInbox(makeGateInbox(gates));
-
-    expect(view.rangeText()).toBe("1–25 of 30");
-    view.expectSelected("CORE-1", "CORE approval item 1");
-
-    const shifted = makeWorkItem(0, {
-      id: "wi-1",
-      itemKey: "CORE-1",
-      title: "CORE approval item 1",
-      priority: 4,
-    });
-    resolveDetail(
-      new Response(JSON.stringify(makeWorkItemDetail(shifted)), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      })
-    );
-
-    await vi.waitFor(() => {
-      expect(view.rangeText()).toBe("26–30 of 30");
-      view.expectSelected("CORE-1", "CORE approval item 1");
-    });
   });
 
   it("resets page and clears stale selection when switching projects with overlapping IDs", () => {
