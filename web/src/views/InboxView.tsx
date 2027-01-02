@@ -22,6 +22,7 @@ import {
   type WorkItemDetail,
   type WorkItemRecord,
 } from "../api";
+import { readStoredInboxOrder, writeStoredInboxOrder } from "../components/app/shellStorage";
 import { InlineMarkdown, MarkdownView } from "../components/MarkdownView";
 import { QuarantineBudgetFields } from "../components/QuarantineBudgetFields";
 import {
@@ -38,8 +39,9 @@ import { formatCiStatusPill } from "../components/ticket/helpers";
 import { TicketSpecApprovalSection } from "../components/ticket/TicketSpecApprovalSection";
 import { Button } from "../components/ui/Button";
 import { cx } from "../components/ui/classes";
-import { Field, FieldLabel, TextInput } from "../components/ui/Field";
+import { Field, FieldLabel, Label, TextInput } from "../components/ui/Field";
 import { AlertCircle, CheckCircle2, ExternalLink, Inbox } from "../components/ui/icons";
+import { Select } from "../components/ui/Select";
 import { toast } from "../components/ui/Toast";
 import { VerdictSummaryPills } from "../components/VerdictSummaryPills";
 import {
@@ -48,6 +50,14 @@ import {
   validateAndBuildBudgetOverride,
 } from "../lib/budgetReset";
 import { isAbortError } from "../lib/errors";
+import { formatTimestamp } from "../lib/format";
+import {
+  buildInboxRows,
+  INBOX_ORDER_OPTIONS,
+  type InboxOrderMode,
+  parseInboxOrderMode,
+  sortInboxRows,
+} from "../lib/inboxItems";
 import { isSafeLinkUrl } from "../router";
 
 interface InboxViewProps {
@@ -80,107 +90,13 @@ interface InboxDraftState {
   overridesByItemId: Record<string, QuarantineResetInputs>;
 }
 
-interface InboxQueueRow {
-  id: string;
-  itemKey: string;
-  title: string;
-  gateTypes: string[];
-  awaitingSpec: boolean;
-  quarantined: boolean;
-  snippet: string;
-}
-
-function firstNonEmptySpecLine(markdown: string): string {
-  for (const line of markdown.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (trimmed.length > 0) {
-      return trimmed;
-    }
-  }
-  return "";
-}
-
-function buildInboxRows(inbox: ProjectInbox): InboxQueueRow[] {
-  const specItems = inbox.awaitingSpecApprovalItems ?? [];
-  const specIds = new Set(specItems.map((item) => item.id));
-  const quarantineIds = new Set(inbox.quarantinedItems.map((item) => item.id));
-  const gatesById = new Map<string, ProjectInbox["pendingGates"]>();
-  for (const gate of inbox.pendingGates) {
-    const existing = gatesById.get(gate.workItemId);
-    if (existing) {
-      existing.push(gate);
-    } else {
-      gatesById.set(gate.workItemId, [gate]);
-    }
-  }
-
-  const rows: InboxQueueRow[] = [];
-  const seen = new Set<string>();
-
-  for (const gate of inbox.pendingGates) {
-    if (seen.has(gate.workItemId)) {
-      continue;
-    }
-    seen.add(gate.workItemId);
-    const gates = gatesById.get(gate.workItemId) ?? [gate];
-    const gateTypes: string[] = [];
-    for (const entry of gates) {
-      if (!gateTypes.includes(entry.gateType)) {
-        gateTypes.push(entry.gateType);
-      }
-    }
-    rows.push({
-      id: gate.workItemId,
-      itemKey: gate.itemKey,
-      title: gate.workItemTitle,
-      gateTypes,
-      awaitingSpec: specIds.has(gate.workItemId),
-      quarantined: quarantineIds.has(gate.workItemId),
-      snippet: gate.reason,
-    });
-  }
-
-  for (const item of specItems) {
-    if (seen.has(item.id)) {
-      continue;
-    }
-    seen.add(item.id);
-    const line = firstNonEmptySpecLine(item.specMarkdown);
-    rows.push({
-      id: item.id,
-      itemKey: item.itemKey,
-      title: item.title,
-      gateTypes: [],
-      awaitingSpec: true,
-      quarantined: quarantineIds.has(item.id),
-      snippet: line.length > 0 ? line : "Quarantined",
-    });
-  }
-
-  for (const item of inbox.quarantinedItems) {
-    if (seen.has(item.id)) {
-      continue;
-    }
-    seen.add(item.id);
-    rows.push({
-      id: item.id,
-      itemKey: item.itemKey,
-      title: item.title,
-      gateTypes: [],
-      awaitingSpec: false,
-      quarantined: true,
-      snippet: "Quarantined",
-    });
-  }
-
-  return rows;
-}
-
 export function InboxView(props: InboxViewProps) {
   const canApproveGates = () => props.canApproveGates !== false;
   const canDecideSpecs = () => props.canDecideSpecs === true;
   const specApprovalItems = () => props.inbox.awaitingSpecApprovalItems ?? [];
   const headingId = createUniqueId();
+  const orderSelectId = createUniqueId();
+  const [inboxOrder, setInboxOrder] = createSignal<InboxOrderMode>(readStoredInboxOrder());
   const [inboxData, setInboxData] = createStore<InboxDataState>({
     detailsById: {},
     packetsById: {},
@@ -208,7 +124,9 @@ export function InboxView(props: InboxViewProps) {
     return Array.from(ids);
   });
 
-  const inboxRows = createMemo(() => buildInboxRows(props.inbox));
+  const inboxRows = createMemo(() =>
+    sortInboxRows(buildInboxRows(props.inbox, inboxData.detailsById), inboxOrder())
+  );
   const [pickedId, setPickedId] = createSignal<string | null>(null);
   const [paneOpen, setPaneOpen] = createSignal(false);
   const [focusSelectedOption, setFocusSelectedOption] = createSignal(false);
@@ -573,56 +491,97 @@ export function InboxView(props: InboxViewProps) {
       <Show when={totalCount() > 0 && selectedId()}>
         {(activeId) => (
           <div class="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(16rem,22rem)_minmax(0,1fr)]">
-            <Listbox
-              ref={(element) => {
-                listRoot = element;
-              }}
-              aria-label="Approval inbox"
+            <div
               data-inbox-pane="list"
-              loop={false}
               class={cx(
-                "flex min-w-0 flex-col gap-2 lg:sticky lg:top-0 lg:max-h-[calc(100dvh-8rem)] lg:overflow-y-auto",
+                "flex min-w-0 flex-col gap-2 lg:sticky lg:top-0 lg:max-h-[calc(100dvh-8rem)]",
                 paneOpen() && "max-lg:hidden"
               )}
-              value={activeId()}
-              onValueChange={(value) => {
-                if (typeof value === "string") {
-                  setPickedId(value);
-                }
-              }}
-              onClick={openReadingPane}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" || event.key === " ") {
-                  openReadingPane();
-                }
-              }}
             >
-              <For each={inboxRows()}>
-                {(row) => (
-                  <ListboxItem
-                    value={row.id}
-                    class="cursor-pointer rounded-lg border border-border-subtle bg-surface px-3 py-2 text-left outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring aria-selected:bg-surface-muted"
-                  >
-                    <span class="block truncate text-sm font-medium text-text-primary">
-                      {row.title}
-                    </span>
-                    <span class="mt-1 flex flex-wrap items-center gap-1">
-                      <span class={cx(PILL_NEUTRAL, "font-mono")}>{row.itemKey}</span>
-                      <For each={row.gateTypes}>
-                        {(gateType) => <span class={PILL_BOUNDARY}>{gateType}</span>}
-                      </For>
-                      <Show when={row.awaitingSpec}>
-                        <span class={PILL_NEUTRAL}>Spec</span>
+              <div class="flex items-center gap-2">
+                <Label for={orderSelectId} class="shrink-0 text-xs font-medium text-text-secondary">
+                  Order by
+                </Label>
+                <Select
+                  id={orderSelectId}
+                  ariaLabel="Order by"
+                  class="min-w-0 flex-1"
+                  value={inboxOrder()}
+                  onValueChange={(val) => {
+                    const parsed = parseInboxOrderMode(val);
+                    if (!parsed) {
+                      return;
+                    }
+                    const currentId = selectedId();
+                    if (currentId !== null) {
+                      setPickedId(currentId);
+                    }
+                    setInboxOrder(parsed);
+                    writeStoredInboxOrder(parsed);
+                  }}
+                  options={INBOX_ORDER_OPTIONS}
+                />
+              </div>
+              <Listbox
+                ref={(element) => {
+                  listRoot = element;
+                }}
+                aria-label="Approval inbox"
+                loop={false}
+                class="flex min-h-0 flex-1 flex-col gap-2 lg:overflow-y-auto"
+                value={activeId()}
+                onValueChange={(value) => {
+                  if (typeof value === "string") {
+                    setPickedId(value);
+                  }
+                }}
+                onClick={openReadingPane}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    openReadingPane();
+                  }
+                }}
+              >
+                <For each={inboxRows()}>
+                  {(row) => (
+                    <ListboxItem
+                      value={row.id}
+                      class="cursor-pointer rounded-lg border border-border-subtle bg-surface px-3 py-2 text-left outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring aria-selected:bg-surface-muted"
+                    >
+                      <span class="block truncate text-sm font-medium text-text-primary">
+                        {row.title}
+                      </span>
+                      <span class="mt-1 flex flex-wrap items-center gap-1">
+                        <span class={cx(PILL_NEUTRAL, "font-mono")}>{row.itemKey}</span>
+                        <Show when={row.priority !== null ? { value: row.priority } : null}>
+                          {(p) => <PriorityBadge priority={p().value} />}
+                        </Show>
+                        <For each={row.gateTypes}>
+                          {(gateType) => <span class={PILL_BOUNDARY}>{gateType}</span>}
+                        </For>
+                        <Show when={row.awaitingSpec}>
+                          <span class={PILL_NEUTRAL}>Spec</span>
+                        </Show>
+                        <Show when={row.quarantined}>
+                          <span class={PILL_NEUTRAL}>Quarantine</span>
+                        </Show>
+                      </span>
+                      <span class="mt-1 block truncate text-xs text-text-muted">{row.snippet}</span>
+                      <Show when={row.updatedAt}>
+                        {(updatedAt) => (
+                          <span
+                            class="mt-1 block text-[11px] text-text-muted tabular-nums"
+                            data-inbox-updated="true"
+                          >
+                            Updated {formatTimestamp(updatedAt())}
+                          </span>
+                        )}
                       </Show>
-                      <Show when={row.quarantined}>
-                        <span class={PILL_NEUTRAL}>Quarantine</span>
-                      </Show>
-                    </span>
-                    <span class="mt-1 block truncate text-xs text-text-muted">{row.snippet}</span>
-                  </ListboxItem>
-                )}
-              </For>
-            </Listbox>
+                    </ListboxItem>
+                  )}
+                </For>
+              </Listbox>
+            </div>
 
             <div
               data-inbox-pane="reading"

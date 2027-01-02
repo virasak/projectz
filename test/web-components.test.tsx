@@ -67,6 +67,10 @@ import { WorkItemDialog } from "../web/src/components/WorkItemDialog";
 import { KANBAN_COLUMNS } from "../web/src/lib/boardDnd";
 import { ALL_LANES_VALUE, ALL_STATUSES_VALUE, filterBoardItems } from "../web/src/lib/boardItems";
 import { createNowClock } from "../web/src/lib/clock";
+import {
+  BOARD_ORDER_STORAGE_KEY,
+  INBOX_ORDER_STORAGE_KEY,
+} from "../web/src/components/app/shellStorage";
 import { formatTimestamp } from "../web/src/lib/format";
 import { createKeyedStore } from "../web/src/lib/stores";
 import { buildManualPath } from "../web/src/router";
@@ -3946,7 +3950,7 @@ describe("BoardView", () => {
       "priority"
     );
 
-    for (const label of ["Lane", "Type", "Verdicts", "Lease / Agent", "Budget"]) {
+    for (const label of ["Lane", "Type", "Updated", "Verdicts", "Lease / Agent", "Budget"]) {
       expect(
         row?.querySelector(`td[data-label="${label}"]`)?.getAttribute("data-mobile-detail")
       ).toBe("true");
@@ -3992,7 +3996,7 @@ describe("BoardView", () => {
         onMutated={vi.fn()}
       />
     ));
-    expect(emptyHost.querySelector('tbody td[colspan="9"]')).not.toBeNull();
+    expect(emptyHost.querySelector('tbody td[colspan="10"]')).not.toBeNull();
 
     cleanupAll();
     const dag: ProjectDag = {
@@ -9355,9 +9359,11 @@ describe("Verdict visibility in InboxView and BoardView", () => {
       (th.textContent ?? "").trim()
     );
     const typeIdx = headers.indexOf("Type");
+    const updatedIdx = headers.indexOf("Updated");
     const verdictsIdx = headers.indexOf("Verdicts");
     const leaseIdx = headers.indexOf("Lease / Agent");
-    expect(verdictsIdx).toBe(typeIdx + 1);
+    expect(updatedIdx).toBe(typeIdx + 1);
+    expect(verdictsIdx).toBe(updatedIdx + 1);
     expect(leaseIdx).toBe(verdictsIdx + 1);
 
     const rows = Array.from(listHost.querySelectorAll("tbody tr"));
@@ -9389,7 +9395,7 @@ describe("Verdict visibility in InboxView and BoardView", () => {
         onMutated={vi.fn()}
       />
     ));
-    expect(emptyListHost.querySelector("tbody td")?.getAttribute("colspan")).toBe("9");
+    expect(emptyListHost.querySelector("tbody td")?.getAttribute("colspan")).toBe("10");
   });
 
   it("InboxView enforces URL safety on primary PR links", async () => {
@@ -12371,8 +12377,8 @@ describe("PROJZ-68 token, model, and effort visibility", () => {
     const listSummaries = listHost.querySelectorAll('[data-token-summary="true"]');
     expect(listSummaries.length).toBe(1);
     expect(listSummaries[0]?.textContent).toContain("12.5k in · 3.2k out · 5k cached");
-    // List view keeps exact 9-column header count
-    expect(listHost.querySelectorAll("table thead th").length).toBe(9);
+    // List view keeps exact 10-column header count
+    expect(listHost.querySelectorAll("table thead th").length).toBe(10);
   });
 });
 
@@ -14227,5 +14233,409 @@ describe("Merge PR UI components", () => {
       0
     );
     expect(ineligibleHost.querySelectorAll('[data-scope-note="approvals:decide"]')).toHaveLength(0);
+  });
+});
+
+describe("PROJZ-119 work item ordering", () => {
+  it("BoardView supports Kanban Order by selector, persists to storage, overrides terminal tone rank, and shows desktop timestamps", async () => {
+    window.localStorage.removeItem(BOARD_ORDER_STORAGE_KEY);
+    const project = makeProject();
+    const items: WorkItemRecord[] = [
+      makeWorkItem({
+        id: "wi-done-p0",
+        itemKey: "CORE-1",
+        status: "done",
+        priority: 0,
+        updatedAt: "2026-02-02T10:00:00.000Z",
+      }),
+      makeWorkItem({
+        id: "wi-quar-p3",
+        itemKey: "CORE-2",
+        status: "quarantined",
+        priority: 3,
+        updatedAt: "2026-02-01T10:00:00.000Z",
+      }),
+      makeWorkItem({
+        id: "wi-cancel-p2",
+        itemKey: "CORE-3",
+        status: "canceled",
+        priority: 2,
+        updatedAt: "2026-02-05T10:00:00.000Z",
+      }),
+    ];
+    const board: ProjectBoard = {
+      project,
+      countsByStatus: makeCountsByStatus({ done: 1, quarantined: 1, canceled: 1 }),
+      items,
+      verdictsByWorkItemId: {},
+      usageByWorkItemId: {},
+    };
+
+    const selectBoardOrder = async (host: HTMLElement, optionLabel: string) => {
+      const trigger = host.querySelector('[aria-label="Order by"]') as HTMLElement | null;
+      expect(trigger).not.toBeNull();
+      trigger?.click();
+      flush();
+      const option = await vi.waitFor(() => {
+        const found = Array.from(document.body.querySelectorAll('[role="option"]')).find((el) =>
+          (el.textContent ?? "").includes(optionLabel)
+        );
+        expect(found).toBeDefined();
+        return found as HTMLElement;
+      });
+      option.click();
+      flush();
+    };
+
+    const terminalKeys = (host: HTMLElement) =>
+      Array.from(host.querySelectorAll('[data-column-id="terminal"] li[data-item-key]')).map((el) =>
+        el.getAttribute("data-item-key")
+      );
+
+    const boardHost = mountSolid(() => (
+      <BoardView
+        board={board}
+        viewMode="board"
+        onViewModeChange={vi.fn()}
+        canWriteTasks={true}
+        onSelectWorkItem={vi.fn()}
+        onOpenNewItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    // Default priority-asc keeps terminal tone rank (quarantined before done before canceled)
+    expect(terminalKeys(boardHost)).toEqual(["CORE-2", "CORE-1", "CORE-3"]);
+    expect(boardHost.querySelectorAll('[data-card-updated="true"]')).toHaveLength(0);
+
+    await selectBoardOrder(boardHost, "Priority (P4 → P0)");
+    expect(terminalKeys(boardHost)).toEqual(["CORE-2", "CORE-3", "CORE-1"]);
+    expect(window.localStorage.getItem(BOARD_ORDER_STORAGE_KEY)).toBe("priority-desc");
+    expect(boardHost.querySelectorAll('[data-card-updated="true"]')).toHaveLength(0);
+
+    await selectBoardOrder(boardHost, "Updated (Newest)");
+    expect(terminalKeys(boardHost)).toEqual(["CORE-3", "CORE-1", "CORE-2"]);
+    expect(window.localStorage.getItem(BOARD_ORDER_STORAGE_KEY)).toBe("updatedAt-desc");
+    const updatedBadges = Array.from(boardHost.querySelectorAll('[data-card-updated="true"]'));
+    expect(updatedBadges).toHaveLength(3);
+    expect(updatedBadges[0]?.textContent).toContain(formatTimestamp("2026-02-05T10:00:00.000Z"));
+    expect(updatedBadges[0]?.classList.contains("hidden")).toBe(true);
+    expect(updatedBadges[0]?.classList.contains("sm:block")).toBe(true);
+
+    // Hidden in list mode
+    cleanupAll();
+    const listHost = mountSolid(() => (
+      <BoardView
+        board={board}
+        viewMode="list"
+        onViewModeChange={vi.fn()}
+        canWriteTasks={true}
+        onSelectWorkItem={vi.fn()}
+        onOpenNewItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+    expect(listHost.querySelector('[aria-label="Order by"]')).toBeNull();
+    window.localStorage.removeItem(BOARD_ORDER_STORAGE_KEY);
+  });
+
+  it("BoardView List view includes sortable Updated column defaulting to newest first", async () => {
+    const project = makeProject();
+    const items: WorkItemRecord[] = [
+      makeWorkItem({
+        id: "wi-old",
+        itemKey: "CORE-1",
+        status: "ready",
+        updatedAt: "2026-02-01T10:00:00.000Z",
+      }),
+      makeWorkItem({
+        id: "wi-new",
+        itemKey: "CORE-2",
+        status: "ready",
+        updatedAt: "2026-02-05T10:00:00.000Z",
+      }),
+      makeWorkItem({
+        id: "wi-mid",
+        itemKey: "CORE-3",
+        status: "ready",
+        updatedAt: "2026-02-03T10:00:00.000Z",
+      }),
+    ];
+    const board: ProjectBoard = {
+      project,
+      countsByStatus: makeCountsByStatus({ ready: 3 }),
+      items,
+      verdictsByWorkItemId: {},
+      usageByWorkItemId: {},
+    };
+
+    const listHost = mountSolid(() => (
+      <BoardView
+        board={board}
+        viewMode="list"
+        onViewModeChange={vi.fn()}
+        canWriteTasks={true}
+        onSelectWorkItem={vi.fn()}
+        onOpenNewItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    const rowKeys = () =>
+      Array.from(listHost.querySelectorAll('tbody tr th[scope="row"]')).map((el) =>
+        (el.textContent ?? "").trim()
+      );
+
+    const thead = listHost.querySelector("thead");
+    expect(thead).not.toBeNull();
+    const updatedHeaderBtn = thead ? findButtonByText(thead, "Updated") : undefined;
+    expect(updatedHeaderBtn).toBeDefined();
+    updatedHeaderBtn?.click();
+    flush();
+
+    expect(updatedHeaderBtn?.closest("th")?.getAttribute("aria-sort")).toBe("descending");
+    expect(rowKeys()).toEqual(["CORE-2", "CORE-3", "CORE-1"]);
+    expect(listHost.querySelector('tbody tr td[data-label="Updated"]')?.textContent).toBe(
+      formatTimestamp("2026-02-05T10:00:00.000Z")
+    );
+
+    updatedHeaderBtn?.click();
+    flush();
+    expect(updatedHeaderBtn?.closest("th")?.getAttribute("aria-sort")).toBe("ascending");
+    expect(rowKeys()).toEqual(["CORE-1", "CORE-3", "CORE-2"]);
+
+    // Mobile sort select includes Updated and defaults to desc when switched from another column
+    const priorityHeaderBtn = thead ? findButtonByText(thead, "Priority") : undefined;
+    priorityHeaderBtn?.click();
+    flush();
+    const mobileSort = listHost.querySelector('[aria-label="Sort work items by"]') as HTMLElement;
+    mobileSort.click();
+    flush();
+    const updatedOption = await vi.waitFor(() => {
+      const found = Array.from(document.body.querySelectorAll('[role="option"]')).find((el) =>
+        (el.textContent ?? "").includes("Updated")
+      );
+      expect(found).toBeDefined();
+      return found as HTMLElement;
+    });
+    updatedOption.click();
+    flush();
+    expect(rowKeys()).toEqual(["CORE-2", "CORE-3", "CORE-1"]);
+  });
+
+  it("InboxView supports Order by selector across all 5 modes, persists selection, renders P0 and timestamps, and preserves selected item", async () => {
+    window.localStorage.removeItem(INBOX_ORDER_STORAGE_KEY);
+    const project = makeProject();
+    const inbox: ProjectInbox = {
+      projectId: project.id,
+      pendingGates: [
+        {
+          id: "g-1",
+          workItemId: "wi-p4",
+          itemKey: "CORE-1",
+          workItemTitle: "Low priority newest",
+          workItemPriority: 4,
+          workItemUpdatedAt: "2026-02-05T12:00:00.000Z",
+          gateType: "trust_boundary",
+          status: "pending",
+          reason: "Gate 1",
+          requestedBy: "builder-1",
+          decidedBy: null,
+          decisionNote: null,
+          createdAt: "2026-02-01T12:00:00.000Z",
+          decidedAt: null,
+        },
+        {
+          id: "g-2",
+          workItemId: "wi-p0",
+          itemKey: "CORE-2",
+          workItemTitle: "Critical priority mid",
+          workItemPriority: 0,
+          workItemUpdatedAt: "2026-02-03T12:00:00.000Z",
+          gateType: "production_action",
+          status: "pending",
+          reason: "Gate 2",
+          requestedBy: "builder-1",
+          decidedBy: null,
+          decisionNote: null,
+          createdAt: "2026-02-02T12:00:00.000Z",
+          decidedAt: null,
+        },
+      ],
+      awaitingSpecApprovalItems: [
+        makeWorkItem({
+          id: "wi-spec",
+          itemKey: "CORE-3",
+          title: "Spec oldest",
+          status: "awaiting_spec_approval",
+          priority: 2,
+          updatedAt: "2026-02-01T12:00:00.000Z",
+        }),
+      ],
+      quarantinedItems: [],
+      verdictsByWorkItemId: {},
+    };
+
+    const host = mountSolid(() => (
+      <InboxView
+        inbox={inbox}
+        refreshNonce={-1}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    const selectInboxOrder = async (label: string) => {
+      const trigger = host.querySelector('[aria-label="Order by"]') as HTMLElement | null;
+      expect(trigger).not.toBeNull();
+      trigger?.click();
+      flush();
+      const option = await vi.waitFor(() => {
+        const found = Array.from(document.body.querySelectorAll('[role="option"]')).find((el) =>
+          (el.textContent ?? "").includes(label)
+        );
+        expect(found).toBeDefined();
+        return found as HTMLElement;
+      });
+      option.click();
+      flush();
+    };
+
+    const optionTexts = () => inboxOptions(host).map((el) => el.textContent ?? "");
+
+    // Default order preserves insertion order and renders P0 badge + timestamp
+    expect(optionTexts().map((text) => text.match(/CORE-\d+/)?.[0])).toEqual([
+      "CORE-1",
+      "CORE-2",
+      "CORE-3",
+    ]);
+    expect(inboxOptions(host)[1]?.querySelector('[data-priority="0"]')).not.toBeNull();
+    expect(inboxOptions(host)[1]?.querySelector('[data-inbox-updated="true"]')?.textContent).toContain(
+      formatTimestamp("2026-02-03T12:00:00.000Z")
+    );
+
+    // Explicitly select CORE-2 and verify reordering preserves it as selected
+    inboxOptions(host)[1]?.click();
+    flush();
+    expect(inboxOptions(host)[1]?.getAttribute("aria-selected")).toBe("true");
+
+    await selectInboxOrder("Priority (P0 → P4)");
+    expect(optionTexts().map((text) => text.match(/CORE-\d+/)?.[0])).toEqual([
+      "CORE-2",
+      "CORE-3",
+      "CORE-1",
+    ]);
+    expect(window.localStorage.getItem(INBOX_ORDER_STORAGE_KEY)).toBe("priority-asc");
+    expect(inboxOptions(host)[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(inboxOptions(host)[0]?.textContent).toContain("CORE-2");
+
+    await selectInboxOrder("Priority (P4 → P0)");
+    expect(optionTexts().map((text) => text.match(/CORE-\d+/)?.[0])).toEqual([
+      "CORE-1",
+      "CORE-3",
+      "CORE-2",
+    ]);
+
+    await selectInboxOrder("Updated (Newest)");
+    expect(optionTexts().map((text) => text.match(/CORE-\d+/)?.[0])).toEqual([
+      "CORE-1",
+      "CORE-2",
+      "CORE-3",
+    ]);
+
+    await selectInboxOrder("Updated (Oldest)");
+    expect(optionTexts().map((text) => text.match(/CORE-\d+/)?.[0])).toEqual([
+      "CORE-3",
+      "CORE-2",
+      "CORE-1",
+    ]);
+    expect(window.localStorage.getItem(INBOX_ORDER_STORAGE_KEY)).toBe("updatedAt-asc");
+    expect(inboxOptions(host)[1]?.getAttribute("aria-selected")).toBe("true");
+    expect(inboxOptions(host)[1]?.textContent).toContain("CORE-2");
+
+    window.localStorage.removeItem(INBOX_ORDER_STORAGE_KEY);
+  });
+
+  it("InboxView preserves default first-row selection when Order by changes before clicking a row", async () => {
+    window.localStorage.removeItem(INBOX_ORDER_STORAGE_KEY);
+    try {
+      const project = makeProject();
+      const inbox: ProjectInbox = {
+        projectId: project.id,
+        pendingGates: [
+          {
+            id: "g-1",
+            workItemId: "wi-p4",
+            itemKey: "CORE-1",
+            workItemTitle: "Low priority newest",
+            workItemPriority: 4,
+            workItemUpdatedAt: "2026-02-05T12:00:00.000Z",
+            gateType: "trust_boundary",
+            status: "pending",
+            reason: "Gate 1",
+            requestedBy: "builder-1",
+            decidedBy: null,
+            decisionNote: null,
+            createdAt: "2026-02-01T12:00:00.000Z",
+            decidedAt: null,
+          },
+          {
+            id: "g-2",
+            workItemId: "wi-p0",
+            itemKey: "CORE-2",
+            workItemTitle: "Critical priority mid",
+            workItemPriority: 0,
+            workItemUpdatedAt: "2026-02-03T12:00:00.000Z",
+            gateType: "production_action",
+            status: "pending",
+            reason: "Gate 2",
+            requestedBy: "builder-1",
+            decidedBy: null,
+            decisionNote: null,
+            createdAt: "2026-02-02T12:00:00.000Z",
+            decidedAt: null,
+          },
+        ],
+        awaitingSpecApprovalItems: [],
+        quarantinedItems: [],
+        verdictsByWorkItemId: {},
+      };
+
+      const host = mountSolid(() => (
+        <InboxView
+          inbox={inbox}
+          refreshNonce={-1}
+          onSelectWorkItem={vi.fn()}
+          onMutated={vi.fn()}
+        />
+      ));
+
+      const readingPane = () => host.querySelector('[data-inbox-pane="reading"]');
+
+      expect(inboxOptions(host)[0]?.textContent).toContain("CORE-1");
+      expect(inboxOptions(host)[0]?.getAttribute("aria-selected")).toBe("true");
+      expect(readingPane()?.textContent).toContain("CORE-1");
+
+      const trigger = host.querySelector('[aria-label="Order by"]') as HTMLElement | null;
+      expect(trigger).not.toBeNull();
+      trigger?.click();
+      flush();
+      const option = await vi.waitFor(() => {
+        const found = Array.from(document.body.querySelectorAll('[role="option"]')).find((el) =>
+          (el.textContent ?? "").includes("Priority (P0 → P4)")
+        );
+        expect(found).toBeDefined();
+        return found as HTMLElement;
+      });
+      option.click();
+      flush();
+
+      expect(inboxOptions(host)[0]?.textContent).toContain("CORE-2");
+      expect(inboxOptions(host)[1]?.textContent).toContain("CORE-1");
+      expect(inboxOptions(host)[1]?.getAttribute("aria-selected")).toBe("true");
+      expect(readingPane()?.textContent).toContain("CORE-1");
+    } finally {
+      window.localStorage.removeItem(INBOX_ORDER_STORAGE_KEY);
+    }
   });
 });

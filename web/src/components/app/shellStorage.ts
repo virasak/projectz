@@ -1,8 +1,20 @@
+import {
+  DEFAULT_BOARD_ORDER,
+  parseWorkItemOrderMode,
+  type WorkItemOrderMode,
+} from "../../lib/boardItems";
+import {
+  DEFAULT_INBOX_ORDER,
+  type InboxOrderMode,
+  parseInboxOrderMode,
+} from "../../lib/inboxItems";
 import { syncThemeColorMeta, type ThemePreference } from "../../lib/pwa";
 import type { BoardViewMode } from "../../router";
 
 export const THEME_STORAGE_KEY = "agent-pm-theme";
 export const BOARD_VIEW_STORAGE_KEY = "agent-pm-board-view";
+export const BOARD_ORDER_STORAGE_KEY = "agent-pm-board-order";
+export const INBOX_ORDER_STORAGE_KEY = "agent-pm-inbox-order";
 
 export function readStoredBoardView(): BoardViewMode {
   try {
@@ -19,6 +31,46 @@ export function readStoredBoardView(): BoardViewMode {
 export function writeStoredBoardView(view: BoardViewMode): void {
   try {
     window.localStorage.setItem(BOARD_VIEW_STORAGE_KEY, view);
+  } catch {
+    // Ignore storage write blocks
+  }
+}
+
+export function readStoredBoardOrder(): WorkItemOrderMode {
+  try {
+    const parsed = parseWorkItemOrderMode(window.localStorage.getItem(BOARD_ORDER_STORAGE_KEY));
+    if (parsed !== null) {
+      return parsed;
+    }
+  } catch {
+    // Ignore storage read blocks
+  }
+  return DEFAULT_BOARD_ORDER;
+}
+
+export function writeStoredBoardOrder(order: WorkItemOrderMode): void {
+  try {
+    window.localStorage.setItem(BOARD_ORDER_STORAGE_KEY, order);
+  } catch {
+    // Ignore storage write blocks
+  }
+}
+
+export function readStoredInboxOrder(): InboxOrderMode {
+  try {
+    const parsed = parseInboxOrderMode(window.localStorage.getItem(INBOX_ORDER_STORAGE_KEY));
+    if (parsed !== null) {
+      return parsed;
+    }
+  } catch {
+    // Ignore storage read blocks
+  }
+  return DEFAULT_INBOX_ORDER;
+}
+
+export function writeStoredInboxOrder(order: InboxOrderMode): void {
+  try {
+    window.localStorage.setItem(INBOX_ORDER_STORAGE_KEY, order);
   } catch {
     // Ignore storage write blocks
   }

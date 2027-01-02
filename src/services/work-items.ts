@@ -2700,7 +2700,14 @@ export async function getApprovalInbox(
 ): Promise<{
   projectId: string;
   trustBoundaryGlobs: string[];
-  pendingGates: Array<ApprovalGateRecord & { itemKey: string; workItemTitle: string }>;
+  pendingGates: Array<
+    ApprovalGateRecord & {
+      itemKey: string;
+      workItemTitle: string;
+      workItemPriority?: number;
+      workItemUpdatedAt?: string;
+    }
+  >;
   quarantinedItems: WorkItemRecord[];
   awaitingSpecApprovalItems: WorkItemRecord[];
   verdictsByWorkItemId: Record<string, ReviewVerdictSummary[]>;
@@ -2710,12 +2717,15 @@ export async function getApprovalInbox(
   const GateWithItemSchema = ApprovalGateRowSchema.extend({
     item_key: z.string(),
     work_item_title: z.string(),
+    work_item_priority: z.number().int(),
+    work_item_updated_at: z.string(),
   });
 
   const [gatesRes, quarantinedRes, specApprovalRes] = await Promise.all([
     db
       .prepare(
-        `SELECT g.*, w.item_key, w.title AS work_item_title
+        `SELECT g.*, w.item_key, w.title AS work_item_title,
+                w.priority AS work_item_priority, w.updated_at AS work_item_updated_at
          FROM approval_gates g
          JOIN work_items w ON w.id = g.work_item_id
          WHERE w.project_id = ? AND g.status = 'pending'
@@ -2743,6 +2753,8 @@ export async function getApprovalInbox(
       ...mapApprovalGateRow(row),
       itemKey: row.item_key,
       workItemTitle: row.work_item_title,
+      workItemPriority: row.work_item_priority,
+      workItemUpdatedAt: row.work_item_updated_at,
     };
   });
 

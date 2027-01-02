@@ -29,9 +29,45 @@ const WORKFLOW_STATUS_RANK: ReadonlyMap<WorkItemStatus, number> = new Map(
 
 export const TERMINAL_STATUSES: ReadonlySet<WorkItemStatus> = new Set(["done", "canceled"]);
 
-export type BoardListSortColumn = "itemKey" | "title" | "status" | "priority" | "lane" | "type";
+export type BoardListSortColumn =
+  | "itemKey"
+  | "title"
+  | "status"
+  | "priority"
+  | "lane"
+  | "type"
+  | "updatedAt";
 
 export type SortDirection = "asc" | "desc";
+
+export type WorkItemOrderMode =
+  | "priority-asc"
+  | "priority-desc"
+  | "updatedAt-desc"
+  | "updatedAt-asc";
+
+export const DEFAULT_BOARD_ORDER: WorkItemOrderMode = "priority-asc";
+
+export const BOARD_ORDER_OPTIONS: readonly SelectOption[] = [
+  { value: "priority-asc", label: "Priority (P0 → P4)" },
+  { value: "priority-desc", label: "Priority (P4 → P0)" },
+  { value: "updatedAt-desc", label: "Updated (Newest)" },
+  { value: "updatedAt-asc", label: "Updated (Oldest)" },
+];
+
+export function parseWorkItemOrderMode(
+  value: string | null | undefined
+): WorkItemOrderMode | null {
+  switch (value) {
+    case "priority-asc":
+    case "priority-desc":
+    case "updatedAt-desc":
+    case "updatedAt-asc":
+      return value;
+    default:
+      return null;
+  }
+}
 
 export interface BoardListSort {
   column: BoardListSortColumn;
@@ -53,7 +89,7 @@ export function toggleBoardListSort(
       direction: current.direction === "asc" ? "desc" : "asc",
     };
   }
-  return { column, direction: "asc" };
+  return { column, direction: column === "updatedAt" ? "desc" : "asc" };
 }
 
 export function buildStatusFilterOptions(
@@ -126,8 +162,99 @@ export function filterBoardItems(
   });
 }
 
-function compareItemKeys(a: string, b: string): number {
+export function compareItemKeys(a: string, b: string): number {
   return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+}
+
+export function parseTimestampMs(iso: string | null | undefined): number | null {
+  if (typeof iso !== "string" || iso.length === 0) {
+    return null;
+  }
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+export function compareTimestamps(
+  a: string | null | undefined,
+  b: string | null | undefined,
+  direction: SortDirection
+): number {
+  const msA = parseTimestampMs(a);
+  const msB = parseTimestampMs(b);
+  if (msA === null && msB === null) {
+    return 0;
+  }
+  if (msA === null) {
+    return 1;
+  }
+  if (msB === null) {
+    return -1;
+  }
+  return direction === "asc" ? msA - msB : msB - msA;
+}
+
+export function comparePriorities(
+  a: number | null | undefined,
+  b: number | null | undefined,
+  direction: SortDirection
+): number {
+  const validA = typeof a === "number" && Number.isFinite(a);
+  const validB = typeof b === "number" && Number.isFinite(b);
+  if (!validA && !validB) {
+    return 0;
+  }
+  if (!validA) {
+    return 1;
+  }
+  if (!validB) {
+    return -1;
+  }
+  return direction === "asc" ? a - b : b - a;
+}
+
+export function sortColumnItems(
+  colId: string,
+  items: readonly WorkItemRecord[],
+  order: WorkItemOrderMode = DEFAULT_BOARD_ORDER
+): WorkItemRecord[] {
+  return [...items].sort((a, b) => {
+    if (order === "priority-asc") {
+      if (colId === "terminal") {
+        const rank = (status: WorkItemStatus) => {
+          const tone = WORK_ITEM_STATUS_META[status].tone;
+          return tone === "danger" ? 0 : tone === "done" ? 1 : 2;
+        };
+        const diff = rank(a.status) - rank(b.status);
+        if (diff !== 0) {
+          return diff;
+        }
+      }
+      const priorityDiff = comparePriorities(a.priority, b.priority, "asc");
+      if (priorityDiff !== 0) {
+        return priorityDiff;
+      }
+      return compareItemKeys(a.itemKey, b.itemKey);
+    }
+
+    if (order === "priority-desc") {
+      const priorityDiff = comparePriorities(a.priority, b.priority, "desc");
+      if (priorityDiff !== 0) {
+        return priorityDiff;
+      }
+      return compareItemKeys(a.itemKey, b.itemKey);
+    }
+
+    const direction: SortDirection = order === "updatedAt-asc" ? "asc" : "desc";
+    const tsDiff = compareTimestamps(a.updatedAt, b.updatedAt, direction);
+    if (tsDiff !== 0) {
+      return tsDiff;
+    }
+    const priorityDiff = comparePriorities(a.priority, b.priority, "asc");
+    if (priorityDiff !== 0) {
+      return priorityDiff;
+    }
+    return compareItemKeys(a.itemKey, b.itemKey);
+  });
 }
 
 export function sortBoardListItems(
@@ -172,6 +299,14 @@ export function sortBoardListItems(
       case "type":
         diff = a.type.localeCompare(b.type, undefined, { sensitivity: "base" });
         break;
+      case "updatedAt": {
+        const tsDiff = compareTimestamps(a.updatedAt, b.updatedAt, sort.direction);
+        if (tsDiff !== 0) {
+          return tsDiff;
+        }
+        diff = 0;
+        break;
+      }
     }
 
     if (diff !== 0) {

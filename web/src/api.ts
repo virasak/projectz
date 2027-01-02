@@ -551,6 +551,8 @@ export type ProjectDag = z.infer<typeof ProjectDagSchema>;
 export const PendingGateInboxItemSchema = ApprovalGateRecordSchema.extend({
   itemKey: z.string(),
   workItemTitle: z.string(),
+  workItemPriority: z.number().int().optional(),
+  workItemUpdatedAt: z.string().optional(),
 });
 export type PendingGateInboxItem = z.infer<typeof PendingGateInboxItemSchema>;
 
