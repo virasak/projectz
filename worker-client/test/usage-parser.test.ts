@@ -16,6 +16,7 @@ import {
   buildSpawnCommand,
   createUsageStreamParser,
   ProjectzApiClient,
+  ProjectzApiError,
   type SpawnCommandContext,
   spawnAgentProcess,
   type WorkerApiClientLike,
@@ -111,6 +112,8 @@ function makeBaseConfig(overrides: Partial<WorkerClientConfig> = {}): WorkerClie
 
 const tempDirs: string[] = [];
 afterEach(async () => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) {
@@ -1455,8 +1458,14 @@ describe("WorkerClientRunner usage reporting", () => {
     terminal: false,
   };
 
-  it("reports usage for builder runs and does not fail the job if reportUsage rejects", async () => {
-    const ticket: WorkerReadyTicket = {
+  async function flushMicrotasks(rounds = 8): Promise<void> {
+    for (let i = 0; i < rounds; i += 1) {
+      await Promise.resolve();
+    }
+  }
+
+  function makeBuilderTicket(overrides: Partial<WorkerReadyTicket> = {}): WorkerReadyTicket {
+    return {
       workItemId: "wi_1",
       itemKey: "PROJ-1",
       title: "Build thing",
@@ -1466,10 +1475,22 @@ describe("WorkerClientRunner usage reporting", () => {
       lane: null,
       targetRepoId: null,
       labels: [],
+      ...overrides,
     };
-    const reportUsage = vi.fn(async () => {
-      throw new Error("control plane unreachable");
-    });
+  }
+
+  function startBuilderRunnerForUsage(options: {
+    ticket?: WorkerReadyTicket;
+    reportUsage: NonNullable<WorkerApiClientLike["reportUsage"]>;
+    apiOverrides?: Partial<WorkerApiClientLike>;
+  }): {
+    runPromise: Promise<{ completedCount: number; failedCount: number }>;
+    ws: FakeWebSocket;
+    entries: Array<{ level: string; event: string; fields?: Record<string, unknown> }>;
+  } {
+    const ticket = options.ticket ?? makeBuilderTicket();
+    const ws = new FakeWebSocket();
+    const { logger, entries } = createSilentLogger();
     const api: WorkerApiClientLike = {
       resolveProject: async () => project,
       listReadyTasks: async () => [ticket],
@@ -1484,11 +1505,10 @@ describe("WorkerClientRunner usage reporting", () => {
         fencingToken: 1,
         expiresAt: new Date(Date.now() + 60_000).toISOString(),
       }),
-      reportUsage,
+      reportUsage: options.reportUsage,
+      ...options.apiOverrides,
     };
 
-    const ws = new FakeWebSocket();
-    const { logger, entries } = createSilentLogger();
     const runner = new WorkerClientRunner(makeBaseConfig({ role: "builder", once: true }), {
       api,
       logger,
@@ -1523,7 +1543,10 @@ describe("WorkerClientRunner usage reporting", () => {
     });
 
     const runPromise = runner.start();
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    return { runPromise, ws, entries };
+  }
+
+  function registerBuilder(ws: FakeWebSocket, ticket: WorkerReadyTicket): void {
     ws.emitOpen();
     ws.emitServerMessage({
       kind: "worker_registered",
@@ -1537,24 +1560,368 @@ describe("WorkerClientRunner usage reporting", () => {
       reviewFocus: null,
       readyTickets: [ticket],
       reviewTickets: [],
-        backlogTickets: [],
+      backlogTickets: [],
     });
+  }
 
-    const summary = await runPromise;
-    expect(summary).toEqual({ completedCount: 1, failedCount: 0 });
+  it("reports usage for builder runs and does not fail the job if reportUsage rejects", async () => {
+    vi.useFakeTimers();
+    const ticket = makeBuilderTicket();
+    const reportUsage = vi.fn(async () => {
+      throw new Error("control plane unreachable");
+    });
+    const { runPromise, ws, entries } = startBuilderRunnerForUsage({ ticket, reportUsage });
+
+    await flushMicrotasks();
+    registerBuilder(ws, ticket);
+    await flushMicrotasks();
     expect(reportUsage).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flushMicrotasks();
+    expect(reportUsage).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    const summary = await runPromise;
+
+    expect(summary).toEqual({ completedCount: 1, failedCount: 0 });
+    expect(reportUsage).toHaveBeenCalledTimes(3);
+    const firstCall = reportUsage.mock.calls[0] as unknown[] | undefined;
+    const secondCall = reportUsage.mock.calls[1] as unknown[] | undefined;
+    const thirdCall = reportUsage.mock.calls[2] as unknown[] | undefined;
+    const firstPayload = firstCall?.[1] as UsageReportInput;
+    const secondPayload = secondCall?.[1] as UsageReportInput;
+    const thirdPayload = thirdCall?.[1] as UsageReportInput;
+    expect(secondCall?.[0]).toBe("wi_1");
+    expect(thirdCall?.[0]).toBe("wi_1");
+    expect(secondPayload).toBe(firstPayload);
+    expect(thirdPayload).toBe(firstPayload);
+    expect(secondPayload.runId).toBe(firstPayload.runId);
+    expect(thirdPayload.runId).toBe(firstPayload.runId);
     expect(reportUsage).toHaveBeenCalledWith(
       "wi_1",
       expect.objectContaining({
         costSource: "reported",
         costUsdDelta: 0.03,
         reviewFocus: null,
-      })
+      }),
+      expect.objectContaining({ timeoutMs: expect.any(Number) })
     );
-    expect(entries.some((entry) => entry.event === "worker_usage_report_failed")).toBe(true);
+    expect(entries.filter((entry) => entry.event === "worker_usage_reported")).toHaveLength(0);
+    expect(entries.filter((entry) => entry.event === "worker_usage_report_failed")).toHaveLength(1);
     const failedLog = entries.find((entry) => entry.event === "worker_usage_report_failed");
     expect(failedLog?.fields?.model).toBe("claude-sonnet-4-5");
     expect(failedLog?.fields?.effort).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    ["network error", () => new TypeError("fetch failed")],
+    [
+      "timeout error",
+      () => new DOMException("Request timed out after 15000ms", "TimeoutError"),
+    ],
+    ["HTTP 429", () => new ProjectzApiError(429, "RATE_LIMITED", "slow down")],
+    ["HTTP 503", () => new ProjectzApiError(503, "UNAVAILABLE", "service unavailable")],
+  ])(
+    "retries usage report twice on %s and logs worker_usage_reported once when attempt 3 succeeds",
+    async (_label, createError) => {
+      vi.useFakeTimers();
+      const ticket = makeBuilderTicket();
+      let attempts = 0;
+      const reportUsage = vi.fn(async (_workItemId: string, _payload: UsageReportInput) => {
+        attempts += 1;
+        if (attempts < 3) {
+          throw createError();
+        }
+        return usageResponse;
+      });
+      const { runPromise, ws, entries } = startBuilderRunnerForUsage({ ticket, reportUsage });
+
+      await flushMicrotasks();
+      registerBuilder(ws, ticket);
+      await flushMicrotasks();
+      expect(reportUsage).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(999);
+      await flushMicrotasks();
+      expect(reportUsage).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await flushMicrotasks();
+      expect(reportUsage).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(1_999);
+      await flushMicrotasks();
+      expect(reportUsage).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      const summary = await runPromise;
+
+      expect(summary).toEqual({ completedCount: 1, failedCount: 0 });
+      expect(reportUsage).toHaveBeenCalledTimes(3);
+      const firstPayload = reportUsage.mock.calls[0]?.[1];
+      expect(reportUsage.mock.calls[1]?.[0]).toBe("wi_1");
+      expect(reportUsage.mock.calls[2]?.[0]).toBe("wi_1");
+      expect(reportUsage.mock.calls[1]?.[1]).toBe(firstPayload);
+      expect(reportUsage.mock.calls[2]?.[1]).toBe(firstPayload);
+      expect(reportUsage.mock.calls[1]?.[1].runId).toBe(firstPayload?.runId);
+      expect(reportUsage.mock.calls[2]?.[1].runId).toBe(firstPayload?.runId);
+      expect(entries.filter((entry) => entry.event === "worker_usage_reported")).toHaveLength(1);
+      expect(entries.filter((entry) => entry.event === "worker_usage_report_failed")).toHaveLength(
+        0
+      );
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  );
+
+  it.each([400, 401, 403, 404, 409, 422])(
+    "does not retry usage report on non-retryable HTTP %i",
+    async (status) => {
+      vi.useFakeTimers();
+      const ticket = makeBuilderTicket();
+      const startMs = Date.now();
+      const reportUsage = vi.fn(async () => {
+        throw new ProjectzApiError(status, "NON_RETRYABLE", `status ${status}`);
+      });
+      const { runPromise, ws, entries } = startBuilderRunnerForUsage({ ticket, reportUsage });
+
+      await flushMicrotasks();
+      registerBuilder(ws, ticket);
+      const summary = await runPromise;
+
+      expect(summary).toEqual({ completedCount: 1, failedCount: 0 });
+      expect(Date.now() - startMs).toBe(0);
+      expect(reportUsage).toHaveBeenCalledTimes(1);
+      expect(entries.filter((entry) => entry.event === "worker_usage_reported")).toHaveLength(0);
+      expect(entries.filter((entry) => entry.event === "worker_usage_report_failed")).toHaveLength(
+        1
+      );
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  );
+
+  it("stops retrying immediately when remaining time is less than or equal to the next backoff delay", async () => {
+    vi.useFakeTimers();
+    const ticket = makeBuilderTicket();
+    const startMs = Date.now();
+    const reportUsage = vi.fn(
+      () =>
+        new Promise<UsageReportResponse>((_resolve, reject) => {
+          setTimeout(() => {
+            reject(new ProjectzApiError(503, "UNAVAILABLE", "still down"));
+          }, 19_000);
+        })
+    );
+    const { runPromise, ws, entries } = startBuilderRunnerForUsage({ ticket, reportUsage });
+
+    await flushMicrotasks();
+    registerBuilder(ws, ticket);
+    await flushMicrotasks();
+    expect(reportUsage).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(19_000);
+    const summary = await runPromise;
+
+    expect(summary).toEqual({ completedCount: 1, failedCount: 0 });
+    expect(Date.now() - startMs).toBe(19_000);
+    expect(reportUsage).toHaveBeenCalledTimes(1);
+    expect(entries.filter((entry) => entry.event === "worker_usage_reported")).toHaveLength(0);
+    expect(entries.filter((entry) => entry.event === "worker_usage_report_failed")).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("logs worker_usage_report_failed once and preserves outcome when all 3 retryable HTTP 502 attempts fail", async () => {
+    vi.useFakeTimers();
+    const ticket = makeBuilderTicket();
+    const reportUsage = vi.fn(async () => {
+      throw new ProjectzApiError(502, "BAD_GATEWAY", "upstream failed");
+    });
+    const { runPromise, ws, entries } = startBuilderRunnerForUsage({ ticket, reportUsage });
+
+    await flushMicrotasks();
+    registerBuilder(ws, ticket);
+    await flushMicrotasks();
+    expect(reportUsage).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flushMicrotasks();
+    expect(reportUsage).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    const summary = await runPromise;
+
+    expect(summary).toEqual({ completedCount: 1, failedCount: 0 });
+    expect(reportUsage).toHaveBeenCalledTimes(3);
+    expect(entries.filter((entry) => entry.event === "worker_usage_reported")).toHaveLength(0);
+    expect(entries.filter((entry) => entry.event === "worker_usage_report_failed")).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("caps real ProjectzApiClient usage retries at 20000ms (15s timeout + 1s wait + 4s shortened timeout) and aborts fetch cleanly", async () => {
+    vi.useFakeTimers();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const startMs = Date.now();
+      const abortStates: boolean[] = [];
+      const fetchImpl = vi.fn<typeof fetch>((_input, init) => {
+        const index = abortStates.length;
+        abortStates.push(false);
+        return new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal;
+          const onAbort = () => {
+            abortStates[index] = true;
+            reject(new DOMException("aborted", "AbortError"));
+          };
+          if (signal?.aborted) {
+            onAbort();
+            return;
+          }
+          signal?.addEventListener("abort", onAbort, { once: true });
+        });
+      });
+      const apiClient = new ProjectzApiClient({
+        baseUrl: "http://localhost:8787",
+        token: "tok",
+        fetchImpl,
+      });
+      const ticket = makeBuilderTicket();
+      vi.spyOn(apiClient, "resolveProject").mockResolvedValue(project);
+      vi.spyOn(apiClient, "listReadyTasks").mockResolvedValue([ticket]);
+      vi.spyOn(apiClient, "claimTask").mockResolvedValue({
+        ok: true,
+        leaseId: "lease_1",
+        fencingToken: 1,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        recommendedBranch: "feat/proj-1",
+      });
+      vi.spyOn(apiClient, "renewLease").mockResolvedValue({
+        fencingToken: 1,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      });
+      const ws = new FakeWebSocket();
+      const { logger, entries } = createSilentLogger();
+      const runner = new WorkerClientRunner(makeBaseConfig({ role: "builder", once: true }), {
+        api: apiClient,
+        logger,
+        wsFactory: () => ws,
+        spawner: {
+          prepareWorktree: async () => "/tmp/repo",
+          spawnAgent: (opts) => ({
+            runId: opts.runId,
+            pid: 123,
+            workItemId: opts.ticket.workItemId,
+            itemKey: opts.ticket.itemKey,
+            branch: opts.branch,
+            completion: Promise.resolve({
+              exitCode: 0,
+              signal: null,
+              usage: {
+                runId: opts.runId,
+                runtime: "claude",
+                model: "claude-sonnet-4-5",
+                turnsDelta: 2,
+                inputTokens: 100,
+                outputTokens: 40,
+                cachedTokens: 5,
+                costUsdDelta: 0.03,
+                costSource: "reported",
+                reviewFocus: null,
+              },
+            }),
+            terminate: () => {},
+          }),
+        },
+      });
+      const runPromise = runner.start();
+
+      await flushMicrotasks();
+      registerBuilder(ws, ticket);
+      await flushMicrotasks();
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(14_999);
+      await flushMicrotasks();
+      expect(abortStates).toEqual([false]);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await flushMicrotasks();
+      expect(abortStates).toEqual([true]);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(999);
+      await flushMicrotasks();
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await flushMicrotasks();
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect(abortStates).toEqual([true, false]);
+
+      await vi.advanceTimersByTimeAsync(3_999);
+      await flushMicrotasks();
+      expect(abortStates).toEqual([true, false]);
+
+      await vi.advanceTimersByTimeAsync(1);
+      const summary = await runPromise;
+
+      expect(summary).toEqual({ completedCount: 1, failedCount: 0 });
+      expect(Date.now() - startMs).toBe(20_000);
+      expect(abortStates).toEqual([true, true]);
+      expect(entries.filter((entry) => entry.event === "worker_usage_reported")).toHaveLength(0);
+      expect(entries.filter((entry) => entry.event === "worker_usage_report_failed")).toHaveLength(
+        1
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(unhandled).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("caps a never-settling custom reportUsage promise at 20000ms with no leaked timers or unhandled rejections", async () => {
+    vi.useFakeTimers();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const startMs = Date.now();
+      const reportUsage = vi.fn(() => new Promise<UsageReportResponse>(() => {}));
+      const ticket = makeBuilderTicket();
+      const { runPromise, ws, entries } = startBuilderRunnerForUsage({ ticket, reportUsage });
+
+      await flushMicrotasks();
+      registerBuilder(ws, ticket);
+      await flushMicrotasks();
+      expect(reportUsage).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(19_999);
+      await flushMicrotasks();
+      expect(entries.filter((entry) => entry.event === "worker_usage_report_failed")).toHaveLength(
+        0
+      );
+
+      await vi.advanceTimersByTimeAsync(1);
+      const summary = await runPromise;
+
+      expect(summary).toEqual({ completedCount: 1, failedCount: 0 });
+      expect(Date.now() - startMs).toBe(20_000);
+      expect(reportUsage).toHaveBeenCalledTimes(1);
+      expect(entries.filter((entry) => entry.event === "worker_usage_reported")).toHaveLength(0);
+      expect(entries.filter((entry) => entry.event === "worker_usage_report_failed")).toHaveLength(
+        1
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(unhandled).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
   });
 
   it("reports usage for reviewer runs with ticket.focus", async () => {
@@ -1664,7 +2031,8 @@ describe("WorkerClientRunner usage reporting", () => {
         runtime: "codex",
         costSource: "unpriced",
         reviewFocus: "security",
-      })
+      }),
+      expect.objectContaining({ timeoutMs: expect.any(Number) })
     );
     expect(entries.some((entry) => entry.event === "worker_usage_reported")).toBe(true);
     const reportedLog = entries.find((entry) => entry.event === "worker_usage_reported");

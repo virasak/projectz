@@ -90,6 +90,10 @@ export interface ProjectzApiClientOptions {
   requestTimeoutMs?: number;
 }
 
+export interface ReportUsageOptions {
+  timeoutMs?: number;
+}
+
 const ApiErrorBodySchema = z.object({
   error: z.object({
     code: z.string(),
@@ -220,12 +224,17 @@ export class ProjectzApiClient {
     return headers;
   }
 
-  private withRequestTimeout<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  private withRequestTimeout<T>(
+    operation: (signal: AbortSignal) => Promise<T>,
+    timeoutMs = this.requestTimeoutMs
+  ): Promise<T> {
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+      throw new RangeError(
+        `timeoutMs must be a finite number greater than 0, received ${String(timeoutMs)}`
+      );
+    }
     const controller = new AbortController();
-    const timeoutError = new DOMException(
-      `Request timed out after ${this.requestTimeoutMs}ms`,
-      "TimeoutError"
-    );
+    const timeoutError = new DOMException(`Request timed out after ${timeoutMs}ms`, "TimeoutError");
     let timer: ReturnType<typeof setTimeout> | undefined;
     let settled = false;
 
@@ -237,7 +246,7 @@ export class ProjectzApiClient {
         settled = true;
         reject(timeoutError);
         controller.abort(timeoutError);
-      }, this.requestTimeoutMs);
+      }, timeoutMs);
 
       let pending: Promise<T>;
       try {
@@ -760,7 +769,23 @@ export class ProjectzApiClient {
     });
   }
 
-  async reportUsage(workItemId: string, input: UsageReportInput): Promise<UsageReportResponse> {
+  async reportUsage(
+    workItemId: string,
+    input: UsageReportInput,
+    options?: ReportUsageOptions
+  ): Promise<UsageReportResponse> {
+    if (
+      options?.timeoutMs !== undefined &&
+      (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0)
+    ) {
+      throw new RangeError(
+        `timeoutMs must be a finite number greater than 0, received ${String(options.timeoutMs)}`
+      );
+    }
+    const timeoutMs =
+      options?.timeoutMs === undefined
+        ? this.requestTimeoutMs
+        : Math.min(this.requestTimeoutMs, options.timeoutMs);
     return this.withRequestTimeout(async (signal) => {
       const response = await this.fetchImpl(
         `${this.baseUrl}/api/v1/work-items/${encodeURIComponent(workItemId)}/usage`,
@@ -782,6 +807,6 @@ export class ProjectzApiClient {
         UsageReportResponseSchema,
         "POST /api/v1/work-items/:id/usage"
       );
-    });
+    }, timeoutMs);
   }
 }
