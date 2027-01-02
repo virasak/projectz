@@ -118,6 +118,10 @@ import {
   McpAckRoleMessageOutputSchema,
   McpGetBootReportOutputSchema,
   McpPollLaneEventsOutputSchema,
+  type MergeWorkItemPullRequestInput,
+  MergeWorkItemPullRequestInputSchema,
+  type MergeWorkItemPullRequestResult,
+  MergeWorkItemPullRequestResultSchema,
   type ModelUsageTelemetry,
   ModelUsageTelemetrySchema,
   normalizeUserCode,
@@ -211,6 +215,10 @@ import {
   WorkItemBudgetSchema,
   type WorkItemMediaRecord,
   WorkItemMediaRecordSchema,
+  type WorkItemMergeBlockerCode,
+  type WorkItemMergeEligibility,
+  type WorkItemMergeEligibilityPr,
+  WorkItemMergeEligibilitySchema,
   type WorkItemModelUsageTag,
   WorkItemModelUsageTagSchema,
   type WorkItemRecord,
@@ -264,6 +272,8 @@ export type {
   GitHubProjectConfig,
   GitLabProjectConfig,
   InternalWorkItemCommand,
+  MergeWorkItemPullRequestInput,
+  MergeWorkItemPullRequestResult,
   ModelUsageTelemetry,
   NotifiableDomainEvent,
   NotificationCategory,
@@ -331,6 +341,9 @@ export type {
   WorkItemCommandResponse,
   WorkItemCommandType,
   WorkItemMediaRecord,
+  WorkItemMergeBlockerCode,
+  WorkItemMergeEligibility,
+  WorkItemMergeEligibilityPr,
   WorkItemModelUsageTag,
   WorkItemRecord,
   WorkItemStatus,
@@ -380,6 +393,8 @@ export {
   hasScope,
   isSafeRelativeNotificationUrl,
   MAX_VERDICT_SUMMARY_LENGTH,
+  MergeWorkItemPullRequestInputSchema,
+  MergeWorkItemPullRequestResultSchema,
   ModelUsageTelemetrySchema,
   NotifiableDomainEventSchema,
   NotificationCategorySchema,
@@ -443,6 +458,7 @@ export {
   WorkItemBudgetSchema,
   WorkItemCommandResponseSchema,
   WorkItemMediaRecordSchema,
+  WorkItemMergeEligibilitySchema,
   WorkItemModelUsageTagSchema,
   WorkItemRecordSchema,
   WorkItemStatusSchema,
@@ -585,6 +601,7 @@ export const WorkItemDetailSchema = z.object({
   media: z.array(WorkItemMediaRecordSchema).optional().default([]),
   approvalGates: z.array(ApprovalGateRecordSchema),
   allowedActions: z.array(WorkItemActionSchema).default([]),
+  mergeEligibility: WorkItemMergeEligibilitySchema.optional(),
   events: z.array(ProjectEventRecordSchema).optional().default([]),
   trajectoryEvents: z.array(ProjectEventRecordSchema).optional(),
   roleMessages: z.array(RoleMessageRecordSchema).optional().default([]),
@@ -1303,6 +1320,23 @@ export async function declareBlocker(
     ...input,
   });
   return { status: res.status };
+}
+
+/** Merges the eligible pull request for a work item via the human-gated REST API. */
+export async function mergeWorkItemPullRequest(
+  workItemId: string,
+  input?: MergeWorkItemPullRequestInput
+): Promise<MergeWorkItemPullRequestResult> {
+  const validated = input ? MergeWorkItemPullRequestInputSchema.parse(input) : undefined;
+  return requestJson(
+    `/api/v1/work-items/${encodeURIComponent(workItemId)}/merge-pr`,
+    MergeWorkItemPullRequestResultSchema,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(validated ?? {}),
+    }
+  );
 }
 
 export const ActorsListResponseSchema = z.object({

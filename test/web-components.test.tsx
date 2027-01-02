@@ -31,6 +31,7 @@ import {
   type WorkerLogsResponse,
   type WorkItemDetail,
   WorkItemDetailSchema,
+  type WorkItemMergeEligibility,
   type WorkItemRecord,
   type WorkItemStatus,
 } from "../web/src/api";
@@ -55,7 +56,10 @@ import {
   type RevealedActorToken,
   TokenRevealDialog,
 } from "../web/src/components/TokenRevealDialog";
+import { MergePrConfirmDialog } from "../web/src/components/ticket/MergePrConfirmDialog";
 import { StateTrajectory } from "../web/src/components/ticket/StateTrajectory";
+import { TicketMergePrSection } from "../web/src/components/ticket/TicketMergePrSection";
+import { TicketPullRequestsAndReviews } from "../web/src/components/ticket/TicketPullRequestsAndReviews";
 import { TicketSidebar } from "../web/src/components/ticket/TicketSidebar";
 import { VerdictSummaryPills } from "../web/src/components/VerdictSummaryPills";
 import { WorkerLogsPanel } from "../web/src/components/WorkerLogsPanel";
@@ -13977,5 +13981,251 @@ describe("PROJZ-112 command endpoint payloads", () => {
         body: { type: "add_dependency", blockerId: "wi-1" },
       },
     ]);
+  });
+});
+
+describe("Merge PR UI components", () => {
+  const basePr: NonNullable<WorkItemMergeEligibility["pr"]> = {
+    id: "pr-1",
+    repoId: "repo-1",
+    provider: "github",
+    owner: "acme",
+    repo: "projectz",
+    branchName: "feat/projz-118",
+    defaultBranch: "main",
+    prNumber: 42,
+    prUrl: "https://github.com/acme/projectz/pull/42",
+    headSha: "abcdef1234567890",
+    ciStatus: "success",
+    lastSyncedAt: "2026-01-01T00:00:00.000Z",
+    autoMergeEnabled: false,
+  };
+  const baseEligibility: WorkItemMergeEligibility = {
+    eligible: true,
+    reasons: [],
+    pr: basePr,
+    vcsProvider: "github",
+    vcsEnabled: true,
+    defaultMergeMethod: "SQUASH",
+  };
+
+  it("renders TicketMergePrSection only when eligible and enforces approvals:decide note", () => {
+    const onRequestMerge = vi.fn();
+    const ineligibleHost = mountSolid(() => (
+      <TicketMergePrSection
+        eligibility={{ ...baseEligibility, eligible: false, reasons: ["ci_not_success"] }}
+        canApproveGates={true}
+        actionBusy={false}
+        onRequestMerge={onRequestMerge}
+      />
+    ));
+    flush();
+    expect(ineligibleHost.textContent?.trim()).toBe("");
+
+    const nullHost = mountSolid(() => (
+      <TicketMergePrSection
+        eligibility={null}
+        canApproveGates={true}
+        actionBusy={false}
+        onRequestMerge={onRequestMerge}
+      />
+    ));
+    flush();
+    expect(nullHost.textContent?.trim()).toBe("");
+
+    const eligibleHost = mountSolid(() => (
+      <TicketMergePrSection
+        eligibility={baseEligibility}
+        canApproveGates={true}
+        actionBusy={false}
+        variant="card"
+        onRequestMerge={onRequestMerge}
+      />
+    ));
+    flush();
+    expect(eligibleHost.textContent).toContain("Ready to Merge");
+    expect(eligibleHost.textContent).toContain("PR #42");
+    expect(eligibleHost.textContent).toContain("acme/projectz");
+    expect(eligibleHost.textContent).toContain("feat/projz-118 → main");
+    expect(eligibleHost.textContent).toContain("abcdef12");
+    expect(eligibleHost.textContent).toContain("SQUASH");
+    const link = eligibleHost.querySelector("a");
+    expect(link?.getAttribute("href")).toBe("https://github.com/acme/projectz/pull/42");
+    const mergeBtn = eligibleHost.querySelector(
+      'button[data-action="merge-pr"]'
+    ) as HTMLButtonElement | null;
+    expect(mergeBtn).not.toBeNull();
+    mergeBtn?.click();
+    expect(onRequestMerge).toHaveBeenCalledTimes(1);
+
+    const readOnlyHost = mountSolid(() => (
+      <TicketMergePrSection
+        eligibility={{
+          ...baseEligibility,
+          pr: {
+            ...basePr,
+            prUrl: "javascript:alert(1)",
+          },
+        }}
+        canApproveGates={false}
+        actionBusy={false}
+        variant="inline"
+        onRequestMerge={onRequestMerge}
+      />
+    ));
+    flush();
+    expect(readOnlyHost.querySelector('a[href^="javascript:"]')).toBeNull();
+    expect(readOnlyHost.querySelector('button[data-action="merge-pr"]')).toBeNull();
+    const scopeNote = readOnlyHost.querySelector('[data-scope-note="approvals:decide"]');
+    expect(scopeNote?.getAttribute("role")).toBe("status");
+    expect(scopeNote?.textContent).toContain("approvals:decide");
+  });
+
+  it("renders MergePrConfirmDialog details, confirms when idle, and disables actions while pending", () => {
+    const onConfirm = vi.fn();
+    const onOpenChange = vi.fn();
+    const gitlabEligibility: WorkItemMergeEligibility = {
+      ...baseEligibility,
+      vcsProvider: "gitlab",
+      defaultMergeMethod: "REBASE",
+      pr: {
+        ...basePr,
+        provider: "gitlab",
+        prNumber: 7,
+        prUrl: "https://gitlab.com/acme/projectz/-/merge_requests/7",
+      },
+    };
+
+    const [pending, setPending] = createSignal(false);
+    mountSolid(() => (
+      <MergePrConfirmDialog
+        open={true}
+        itemKey="CORE-118"
+        eligibility={gitlabEligibility}
+        pending={pending()}
+        onOpenChange={onOpenChange}
+        onConfirm={onConfirm}
+      />
+    ));
+    flush();
+
+    expect(document.body.textContent).toContain("MR !7");
+    expect(document.body.textContent).toContain("acme/projectz");
+    expect(document.body.textContent).toContain("feat/projz-118 → main");
+    expect(document.body.textContent).toContain("abcdef12");
+    expect(document.body.textContent).toContain("REBASE");
+
+    const confirmBtn = findButtonByText(document.body, "Confirm Merge");
+    expect(confirmBtn).toBeDefined();
+    expect(confirmBtn?.disabled).toBe(false);
+    confirmBtn?.click();
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+
+    setPending(true);
+    flush();
+    const mergingBtn = findButtonByText(document.body, "Merging…");
+    const cancelBtn = findButtonByText(document.body, "Cancel");
+    expect(mergingBtn?.disabled).toBe(true);
+    expect(cancelBtn?.disabled).toBe(true);
+    mergingBtn?.click();
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    cancelBtn?.click();
+    expect(onOpenChange).not.toHaveBeenCalled();
+  });
+
+  it("renders inline Merge PR action only on the matching eligible PR row in TicketPullRequestsAndReviews", () => {
+    const pullRequests: WorkItemDetail["pullRequests"] = [
+      {
+        id: "pr-1",
+        workItemId: "wi-1",
+        repoId: "repo-1",
+        prNumber: 42,
+        prUrl: "https://github.com/acme/projectz/pull/42",
+        branchName: "feat/projz-118",
+        headSha: "abcdef1234567890",
+        prState: "open",
+        ciStatus: "success",
+        verificationR2Key: null,
+        lastSyncedAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "pr-2",
+        workItemId: "wi-1",
+        repoId: "repo-1",
+        prNumber: 42,
+        prUrl: "https://github.com/acme/projectz/pull/42",
+        branchName: "feat/projz-118",
+        headSha: "0000000011111111",
+        prState: "closed",
+        ciStatus: "failure",
+        verificationR2Key: null,
+        lastSyncedAt: "2025-12-31T00:00:00.000Z",
+      },
+    ];
+    const onRequestMerge = vi.fn();
+
+    const eligibleHost = mountSolid(() => (
+      <TicketPullRequestsAndReviews
+        pullRequests={pullRequests}
+        targetRepo={null}
+        reviewVerdicts={[]}
+        reviewFindings={[]}
+        lastReviewedSha={null}
+        findingsByVerdictId={new Map()}
+        ungroupedFindings={[]}
+        mergeEligibility={baseEligibility}
+        canApproveGates={true}
+        actionBusy={false}
+        onRequestMerge={onRequestMerge}
+      />
+    ));
+    flush();
+
+    const inlineBtns = eligibleHost.querySelectorAll('button[data-action="merge-pr-inline"]');
+    expect(inlineBtns).toHaveLength(1);
+    (inlineBtns[0] as HTMLButtonElement).click();
+    expect(onRequestMerge).toHaveBeenCalledTimes(1);
+
+    const readOnlyHost = mountSolid(() => (
+      <TicketPullRequestsAndReviews
+        pullRequests={pullRequests}
+        targetRepo={null}
+        reviewVerdicts={[]}
+        reviewFindings={[]}
+        lastReviewedSha={null}
+        findingsByVerdictId={new Map()}
+        ungroupedFindings={[]}
+        mergeEligibility={baseEligibility}
+        canApproveGates={false}
+        actionBusy={false}
+        onRequestMerge={onRequestMerge}
+      />
+    ));
+    flush();
+
+    expect(readOnlyHost.querySelectorAll('button[data-action="merge-pr-inline"]')).toHaveLength(0);
+    expect(readOnlyHost.querySelectorAll('[data-scope-note="approvals:decide"]')).toHaveLength(1);
+
+    const ineligibleHost = mountSolid(() => (
+      <TicketPullRequestsAndReviews
+        pullRequests={pullRequests}
+        targetRepo={null}
+        reviewVerdicts={[]}
+        reviewFindings={[]}
+        lastReviewedSha={null}
+        findingsByVerdictId={new Map()}
+        ungroupedFindings={[]}
+        mergeEligibility={{ ...baseEligibility, eligible: false, reasons: ["blocking_review"] }}
+        canApproveGates={true}
+        actionBusy={false}
+        onRequestMerge={onRequestMerge}
+      />
+    ));
+    flush();
+
+    expect(ineligibleHost.querySelectorAll('button[data-action="merge-pr-inline"]')).toHaveLength(
+      0
+    );
+    expect(ineligibleHost.querySelectorAll('[data-scope-note="approvals:decide"]')).toHaveLength(0);
   });
 });

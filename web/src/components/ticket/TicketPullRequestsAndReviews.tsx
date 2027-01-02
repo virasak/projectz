@@ -1,15 +1,24 @@
 import { For, Show } from "solid-js";
-import { formatPrLabel, type ReviewFinding, type WorkItemDetail } from "../../api";
+import {
+  formatPrLabel,
+  type ReviewFinding,
+  type WorkItemDetail,
+  type WorkItemMergeEligibility,
+} from "../../api";
 import { isSafeLinkUrl } from "../../router";
 import {
+  BANNER_TONE_CLASSES,
   getVerdictPillClass,
   PILL_BASE,
   PILL_BOUNDARY,
   PILL_NEUTRAL,
   STATUS_PILL_CLASSES,
 } from "../StatusBadge";
+import { Button } from "../ui/Button";
 import { cx } from "../ui/classes";
+import { AlertCircle } from "../ui/icons";
 import { formatCiStatusPill } from "./helpers";
+import { isEligibleMergePrRow } from "./TicketMergePrSection";
 import { Timestamp } from "./Timestamp";
 
 export interface TicketPullRequestsAndReviewsProps {
@@ -20,6 +29,10 @@ export interface TicketPullRequestsAndReviewsProps {
   lastReviewedSha: WorkItemDetail["lastReviewedSha"];
   findingsByVerdictId: Map<string, ReviewFinding[]>;
   ungroupedFindings: ReviewFinding[];
+  mergeEligibility?: WorkItemMergeEligibility | null;
+  canApproveGates?: boolean;
+  actionBusy?: boolean;
+  onRequestMerge?: () => void;
 }
 
 export function TicketPullRequestsAndReviews(props: TicketPullRequestsAndReviewsProps) {
@@ -37,8 +50,9 @@ export function TicketPullRequestsAndReviews(props: TicketPullRequestsAndReviews
                   props.targetRepo?.id === pr.repoId ? (props.targetRepo?.provider ?? null) : null;
                 const prLabel = () => formatPrLabel(pr.prNumber, prProvider(), pr.prUrl);
                 const ciPill = formatCiStatusPill(pr.ciStatus);
+                const isMergeEligible = () => isEligibleMergePrRow(props.mergeEligibility, pr);
                 return (
-                  <li class="rounded-lg border border-border-subtle bg-canvas p-3 text-sm">
+                  <li class="flex flex-col gap-2 rounded-lg border border-border-subtle bg-canvas p-3 text-sm">
                     <div class="flex flex-wrap items-center gap-1.5">
                       <Show
                         when={isSafeLinkUrl(pr.prUrl)}
@@ -65,7 +79,41 @@ export function TicketPullRequestsAndReviews(props: TicketPullRequestsAndReviews
                       <span class="text-xs text-text-muted">
                         Synced <Timestamp iso={pr.lastSyncedAt} />
                       </span>
+                      <Show
+                        when={
+                          isMergeEligible() &&
+                          props.canApproveGates !== false &&
+                          Boolean(props.onRequestMerge)
+                        }
+                      >
+                        <Button
+                          type="button"
+                          variant="approve"
+                          size="sm"
+                          disabled={props.actionBusy}
+                          data-action="merge-pr-inline"
+                          onClick={() => props.onRequestMerge?.()}
+                        >
+                          Merge PR
+                        </Button>
+                      </Show>
                     </div>
+                    <Show when={isMergeEligible() && props.canApproveGates === false}>
+                      <div
+                        class={cx(
+                          "flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs",
+                          BANNER_TONE_CLASSES.info
+                        )}
+                        role="status"
+                        data-scope-note="approvals:decide"
+                      >
+                        <AlertCircle class="size-3.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          Requires a human actor with <code class="font-mono">approvals:decide</code>{" "}
+                          scope to merge.
+                        </span>
+                      </div>
+                    </Show>
                   </li>
                 );
               }}

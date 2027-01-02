@@ -1,10 +1,14 @@
 import { assertEvent, createAsyncLogic, type SnapshotFrom, setup, types } from "xstate";
+import { sanitizeVcsErrorMessage } from "../../../src/lib/errors";
 import {
   ApiError,
   fetchVerificationPacket,
   fetchWorkItemDetail,
+  type MergeWorkItemPullRequestResult,
+  mergeWorkItemPullRequest,
   sendWorkItemCommand,
   type UpdateWorkItemPayload,
+  type VcsMergeMethod,
   type VerificationPacket,
   type WorkItemBudget,
   type WorkItemDetail,
@@ -55,7 +59,8 @@ export type TicketPageEvent =
   | { type: "DECIDE_GATE"; gateId: string; decision: "approved" | "rejected" }
   | { type: "RESET_QUARANTINE" }
   | { type: "RESUME_EXTERNAL" }
-  | { type: "DECLARE_BLOCKER"; reason: string };
+  | { type: "DECLARE_BLOCKER"; reason: string }
+  | { type: "MERGE_PR"; prNumber: number; headSha: string; mergeMethod?: VcsMergeMethod };
 
 export type TicketPageEmittedEvent =
   | { type: "LOADED"; detail: WorkItemDetail }
@@ -74,6 +79,13 @@ type EmittedSchema<TType extends TicketPageEmittedEvent["type"]> = Omit<
 
 function getErrorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
+}
+
+function formatMergeError(error: unknown): string {
+  const hasMessage =
+    (error instanceof Error && error.message.trim().length > 0) ||
+    (typeof error === "string" && error.trim().length > 0);
+  return sanitizeVcsErrorMessage(hasMessage ? error : "Failed to merge pull request");
 }
 
 function validateResetInputs(context: TicketPageContext): QuarantineResetValidationResult | null {
@@ -263,6 +275,7 @@ const ticketPageSetup = setup({
       RESET_QUARANTINE: types<void>(),
       RESUME_EXTERNAL: types<void>(),
       DECLARE_BLOCKER: types<EventSchema<"DECLARE_BLOCKER">>(),
+      MERGE_PR: types<EventSchema<"MERGE_PR">>(),
     },
     emitted: {
       LOADED: types<EmittedSchema<"LOADED">>(),
@@ -389,6 +402,23 @@ const ticketPageSetup = setup({
         });
         return { itemKey: res.workItem.itemKey };
       },
+    }),
+    mergePr: createAsyncLogic({
+      schemas: {
+        input: types<{
+          workItemId: string;
+          prNumber: number;
+          headSha: string;
+          mergeMethod?: VcsMergeMethod;
+        }>(),
+        output: types<MergeWorkItemPullRequestResult>(),
+      },
+      run: async ({ input }): Promise<MergeWorkItemPullRequestResult> =>
+        mergeWorkItemPullRequest(input.workItemId, {
+          prNumber: input.prNumber,
+          headSha: input.headSha,
+          ...(input.mergeMethod !== undefined ? { mergeMethod: input.mergeMethod } : {}),
+        }),
     }),
   },
 });
@@ -578,6 +608,16 @@ export const ticketPageMachine = ticketPageSetup.createMachine({
             return;
           }
           return { target: "declaringBlocker", context: { error: null } };
+        },
+        MERGE_PR: ({ context }) => {
+          if (
+            context.detail === null ||
+            context.detail.mergeEligibility?.eligible !== true ||
+            context.detail.mergeEligibility.pr === null
+          ) {
+            return;
+          }
+          return { target: "mergingPr", context: { error: null } };
         },
       },
     },
@@ -869,6 +909,39 @@ export const ticketPageMachine = ticketPageSetup.createMachine({
           enq.emit({
             type: "NOTIFY_ERROR",
             title: "Declare blocker failed",
+            description,
+          });
+          return {
+            target: "ready",
+            context: { error: description },
+          };
+        },
+      },
+    },
+    mergingPr: {
+      invoke: {
+        src: "mergePr",
+        input: ({ context, event }) => {
+          assertEvent(event, "MERGE_PR");
+          return {
+            workItemId: context.detail?.workItem.id ?? context.idOrKey ?? "",
+            prNumber: event.prNumber,
+            headSha: event.headSha,
+            ...(event.mergeMethod !== undefined ? { mergeMethod: event.mergeMethod } : {}),
+          };
+        },
+        onDone: ({ context, event }, enq) => {
+          enq.emit({
+            type: "MUTATED",
+            message: `Merged PR #${event.output.prNumber} for ${context.detail?.workItem.itemKey ?? "work item"}`,
+          });
+          return { target: "loading" };
+        },
+        onError: ({ event }, enq) => {
+          const description = formatMergeError(event.error);
+          enq.emit({
+            type: "NOTIFY_ERROR",
+            title: "Merge PR failed",
             description,
           });
           return {

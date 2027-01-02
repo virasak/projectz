@@ -53,6 +53,8 @@ import { TicketSpecApprovalSection } from "../components/ticket/TicketSpecApprov
 import { TicketExternalWaitSection } from "../components/ticket/TicketExternalWaitSection";
 import { TicketHistoryAndGates } from "../components/ticket/TicketHistoryAndGates";
 import { TicketMediaSection } from "../components/ticket/TicketMediaSection";
+import { MergePrConfirmDialog } from "../components/ticket/MergePrConfirmDialog";
+import { TicketMergePrSection } from "../components/ticket/TicketMergePrSection";
 import { TicketPendingGatesSection } from "../components/ticket/TicketPendingGatesSection";
 import { TicketPullRequestsAndReviews } from "../components/ticket/TicketPullRequestsAndReviews";
 import { statusMovePatch, StatusMoveDialog } from "../components/ticket/StatusMoveDialog";
@@ -120,6 +122,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
   const metadataKey = createMemo(() => `${loadedItemId()}\0${serverLane()}\0${serverLabels()}`);
   const [statusMoveTarget, setStatusMoveTarget] = createSignal<WorkItemStatus | null>(null);
   const [statusMoveBusy, setStatusMoveBusy] = createSignal(false);
+  const [mergeConfirmOpen, setMergeConfirmOpen] = createSignal(false);
   const [metadataDraft, setMetadataDraft] = createKeyedStore<TicketMetadataDraftState>(
     metadataKey,
     () => ({
@@ -146,7 +149,8 @@ export function TicketDetailView(props: TicketDetailViewProps) {
     snapshot.matches("resumingExternal") ||
     snapshot.matches("declaringBlocker") ||
     snapshot.matches("approvingSpec") ||
-    snapshot.matches("requestingSpecChanges");
+    snapshot.matches("requestingSpecChanges") ||
+    snapshot.matches("mergingPr");
 
   let pendingContentSave = false;
   let loadedWorkItemId: string | null = null;
@@ -164,6 +168,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
       }
       if (loadedWorkItemId !== null && loadedWorkItemId !== event.detail.workItem.id) {
         setActiveTab("overview");
+        setMergeConfirmOpen(false);
         setEditor((draft) => {
           draft.editing = false;
           draft.specMode = "rendered";
@@ -175,6 +180,7 @@ export function TicketDetailView(props: TicketDetailViewProps) {
       }
     });
     const subMutated = actorRef.on("MUTATED", (event) => {
+      setMergeConfirmOpen(false);
       void props.onMutated(event.message);
     });
     const subError = actorRef.on("NOTIFY_ERROR", (event) => {
@@ -194,11 +200,21 @@ export function TicketDetailView(props: TicketDetailViewProps) {
       const loadedItem = untrack(() => detail()?.workItem);
       if (loadedItem && loadedItem.itemKey !== idOrKey && loadedItem.id !== idOrKey) {
         setActiveTab("overview");
+        setMergeConfirmOpen(false);
         setEditor((draft) => {
           draft.editing = false;
         });
       }
       send({ type: "LOAD", idOrKey });
+    }
+  );
+
+  createEffect(
+    () => detail()?.mergeEligibility?.eligible === true,
+    (eligible) => {
+      if (!eligible) {
+        setMergeConfirmOpen(false);
+      }
     }
   );
 
@@ -757,6 +773,14 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                         }
                       />
 
+                      <TicketMergePrSection
+                        eligibility={d().detail.mergeEligibility}
+                        canApproveGates={canApproveGates()}
+                        actionBusy={actionBusy()}
+                        variant="card"
+                        onRequestMerge={() => setMergeConfirmOpen(true)}
+                      />
+
                       <TicketSpecSection
                         specMarkdown={item().specMarkdown}
                         acceptanceCriteria={item().acceptanceCriteria}
@@ -851,6 +875,10 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                           lastReviewedSha={d().detail.lastReviewedSha}
                           findingsByVerdictId={d().findingsByVerdictId}
                           ungroupedFindings={d().ungroupedFindings}
+                          mergeEligibility={d().detail.mergeEligibility}
+                          canApproveGates={canApproveGates()}
+                          actionBusy={actionBusy()}
+                          onRequestMerge={() => setMergeConfirmOpen(true)}
                         />
                       </Show>
                     </Show>
@@ -967,6 +995,30 @@ export function TicketDetailView(props: TicketDetailViewProps) {
                     }
                   }}
                   onConfirm={(reason) => void confirmStatusMove(reason)}
+                />
+                <MergePrConfirmDialog
+                  open={mergeConfirmOpen()}
+                  itemKey={d().item.itemKey}
+                  eligibility={d().detail.mergeEligibility}
+                  pending={snapshot.matches("mergingPr")}
+                  onOpenChange={(open) => {
+                    if (!open && !snapshot.matches("mergingPr")) {
+                      setMergeConfirmOpen(false);
+                    }
+                  }}
+                  onConfirm={() => {
+                    const eligibility = d().detail.mergeEligibility;
+                    const pr = eligibility?.pr;
+                    if (!eligibility?.eligible || !pr || actionBusy()) {
+                      return;
+                    }
+                    send({
+                      type: "MERGE_PR",
+                      prNumber: pr.prNumber,
+                      headSha: pr.headSha,
+                      mergeMethod: eligibility.defaultMergeMethod,
+                    });
+                  }}
                 />
               </div>
             </div>
