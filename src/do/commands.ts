@@ -152,6 +152,15 @@ export function expandCommandToMachineEvent(
         nowMs: facts.nowMs,
       };
 
+    case "release_lease":
+      return {
+        type: "RELEASE_LEASE",
+        actorId: caller.actorId,
+        fencingToken: command.fencingToken,
+        nowMs: facts.nowMs,
+        reason: command.reason,
+      };
+
     case "save_checkpoint":
       return {
         type: "SAVE_CHECKPOINT",
@@ -573,6 +582,9 @@ export interface ItemCommandHandlers {
   renewLease(
     command: Extract<PublicItemCommand, { type: "renew_lease" }>
   ): Promise<{ fencingToken: number; expiresAt: string }>;
+  releaseLease(
+    command: Extract<PublicItemCommand, { type: "release_lease" }>
+  ): Promise<{ status: WorkItemStatus }>;
   saveCheckpoint(
     command: Extract<PublicItemCommand, { type: "save_checkpoint" }>
   ): Promise<{
@@ -741,6 +753,11 @@ export async function dispatchItemCommand(
 
     case "renew_lease": {
       const result = await handlers.renewLease(command);
+      return { command: command.type, workItemId, ...result };
+    }
+
+    case "release_lease": {
+      const result = await handlers.releaseLease(command);
       return { command: command.type, workItemId, ...result };
     }
 

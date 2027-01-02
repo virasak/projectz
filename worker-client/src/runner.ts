@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { type ExecutableEffect, initialTransition, transition } from "xstate";
 import { compareReleaseVersions } from "../../src/domain/release-version";
-import type { UsageReportInput, UsageReportResponse } from "../../src/domain/schemas";
+import type {
+  ReleaseLeaseResponse,
+  UsageReportInput,
+  UsageReportResponse,
+} from "../../src/domain/schemas";
 import type {
   ReleaseReviewResponse,
   RenewReviewResponse,
@@ -93,6 +97,11 @@ export interface WorkerApiClientLike {
     fencingToken: number,
     ttlSeconds?: number
   ): Promise<RenewLeaseResult>;
+  releaseLease?(
+    workItemId: string,
+    fencingToken: number,
+    reason?: string
+  ): Promise<ReleaseLeaseResponse>;
   listReviewTasks?(
     projectId: string,
     options?: { focus?: string; lane?: string; limit?: number }
@@ -1077,6 +1086,14 @@ export class WorkerClientRunner {
     }
 
     if (this.runnerSnapshot.context.stopRequested) {
+      if (outcome.ok) {
+        await this.releaseLeaseBestEffort(
+          ticket.workItemId,
+          ticket.itemKey,
+          outcome.fencingToken,
+          "worker_draining"
+        );
+      }
       this.dispatchRunnerEvent({ type: "CLAIM_DRAINED", key: entry.key });
       return;
     }
@@ -2039,6 +2056,29 @@ export class WorkerClientRunner {
     }
 
     this.dispatchJobEvent(state, { type: "FINALIZE_COMPLETE" });
+  }
+
+  private async releaseLeaseBestEffort(
+    workItemId: string,
+    itemKey: string,
+    fencingToken: number,
+    reason: string
+  ): Promise<void> {
+    if (!this.api.releaseLease) {
+      return;
+    }
+    try {
+      await this.api.releaseLease(workItemId, fencingToken, reason);
+    } catch (error) {
+      this.logger.warn("worker_lease_release_failed", {
+        clientId: this.config.clientId,
+        workItemId,
+        itemKey,
+        fencingToken,
+        reason,
+        error,
+      });
+    }
   }
 
   private async releaseBacklogTaskBestEffort(workItemId: string): Promise<boolean> {

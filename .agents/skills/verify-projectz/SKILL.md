@@ -101,7 +101,7 @@ Read the index first, then follow the matching feature recipe in [features/READM
 - [Admin role tokens](./features/admin-tokens.md) covers `/admin` role overview cards, token creation, one-time reveal, scope editing, two-step rotation/revocation, activation toggles, and self-lockout rules.
 - [Get Started checklist](./features/get-started.md) covers the five-step onboarding checklist tab.
 - [Worker device approval](./features/device-approval.md) covers `/device` (alias `/setup/worker`) RFC 8628 approvals and version-skew warnings.
-- [Full statechart](./features/statechart.md) covers `/statechart` (28 nodes, 14 statuses, 57/179 default edges), event family filters, inspector, directory table, and `?status=` deep-links.
+- [Full statechart](./features/statechart.md) covers `/statechart` (28 nodes, 14 statuses, 58/180 default edges), event family filters, inspector, directory table, and `?status=` deep-links.
 - [Coordination](./features/coordination.md) covers the `Coordination` tab, boot report buckets, role inbox, and lane event tail.
 - [MCP agent lifecycle](./features/mcp-agent-lifecycle.md) covers Bearer-token actor creation, `/mcp` Streamable HTTP handshake across all 26 tools, task claim, checkpoints, review submission, and actor separation enforcement.
 - [Worker and reviewer daemons](./features/worker-reviewer-daemons.md) covers `/ws/projects/:projectId/worker` registration, `builder`/`reviewer`/`pm` roles, runtimes (`agy|claude|codex|grok|acp|custom`), `list_review_tasks`, `review_leases`, `ACTOR_SEPARATION_VIOLATION`, and Telemetry UI presence.

@@ -1017,6 +1017,16 @@ export const RenewLeaseInputSchema = z.object({
   ttlSeconds: z.number().int().min(30).max(3600).optional(),
 });
 
+export const ReleaseLeaseInputSchema = z.object({
+  fencingToken: z.number().int().positive(),
+  reason: z.string().trim().min(1).max(200).optional(),
+});
+
+export const ReleaseLeaseResponseSchema = z.object({
+  status: WorkItemStatusSchema,
+});
+export type ReleaseLeaseResponse = z.infer<typeof ReleaseLeaseResponseSchema>;
+
 export const SaveCheckpointInputSchema = z.object({
   fencingToken: z.number().int().positive(),
   summary: z.string().trim().min(1),

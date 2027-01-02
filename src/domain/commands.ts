@@ -13,6 +13,8 @@ import {
   ExternalWaitInfoSchema,
   PauseForExternalInputSchema,
   RecordReviewFindingInputSchema,
+  ReleaseLeaseInputSchema,
+  ReleaseLeaseResponseSchema,
   RenewLeaseInputSchema,
   RequestHumanApprovalInputSchema,
   ResetQuarantineInputSchema,
@@ -100,6 +102,11 @@ export const ClaimTaskCommandSchema = z.object({
 export const RenewLeaseCommandSchema = z.object({
   type: z.literal("renew_lease"),
   ...RenewLeaseInputSchema.shape,
+});
+
+export const ReleaseLeaseCommandSchema = z.object({
+  type: z.literal("release_lease"),
+  ...ReleaseLeaseInputSchema.shape,
 });
 
 export const SaveCheckpointCommandSchema = z.object({
@@ -250,6 +257,7 @@ const PUBLIC_ITEM_COMMAND_SCHEMAS = [
   RenewSpecifyingLeaseCommandSchema,
   ClaimTaskCommandSchema,
   RenewLeaseCommandSchema,
+  ReleaseLeaseCommandSchema,
   SaveCheckpointCommandSchema,
   RecordUsageCommandBaseSchema,
   PauseForExternalCommandSchema,
@@ -367,6 +375,12 @@ export const COMMAND_AUTH_POLICIES: Record<WorkItemCommandType, CommandAuthPolic
     allowSystemOnly: false,
   },
   renew_lease: {
+    target: "item",
+    requiredScope: "tasks:claim",
+    humanOnly: false,
+    allowSystemOnly: false,
+  },
+  release_lease: {
     target: "item",
     requiredScope: "tasks:claim",
     humanOnly: false,
@@ -639,6 +653,11 @@ export const WorkItemCommandResponseSchema = z.discriminatedUnion("command", [
     workItemId: z.string(),
     fencingToken: z.number().int(),
     expiresAt: z.string(),
+  }),
+  z.object({
+    command: z.literal("release_lease"),
+    workItemId: z.string(),
+    ...ReleaseLeaseResponseSchema.shape,
   }),
   z.object({
     command: z.literal("save_checkpoint"),

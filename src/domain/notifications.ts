@@ -4,6 +4,7 @@ import { GateTypeSchema, ReviewGateVerdictSchema, WorkItemStatusSchema } from ".
 import {
   DECLARE_BLOCKER_EVENT_CAUSE,
   FORCE_STOP_EVENT_CAUSE,
+  RELEASE_LEASE_EVENT_CAUSE,
   type BoardEvent,
   type WorkItemStatus,
 } from "./types";
@@ -695,7 +696,11 @@ export const NotifiableDomainEventSchema = z.discriminatedUnion("kind", [
     toStatus: WorkItemStatusSchema,
     reason: z.string().optional(),
     cause: z
-      .union([z.literal(DECLARE_BLOCKER_EVENT_CAUSE), z.literal(FORCE_STOP_EVENT_CAUSE)])
+      .union([
+        z.literal(DECLARE_BLOCKER_EVENT_CAUSE),
+        z.literal(FORCE_STOP_EVENT_CAUSE),
+        z.literal(RELEASE_LEASE_EVENT_CAUSE),
+      ])
       .optional(),
     suppressNotification: z.boolean().optional(),
     timestamp: z.string(),

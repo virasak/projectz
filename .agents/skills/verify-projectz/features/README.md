@@ -45,7 +45,7 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Admin role tokens](./admin-tokens.md) covers `/admin` role cards, actor/token provisioning, one-time reveal, scope editing, two-step rotation/revocation, activation toggles, and self-lockout protection.
 - [Get Started checklist](./get-started.md) covers the onboarding checklist tab.
 - [Worker device approval](./device-approval.md) covers `/device` RFC 8628 approvals.
-- [Full statechart](./statechart.md) covers `/statechart` (28 nodes, 14 statuses, 57/179 default edges), event family filters, inspector, directory table, and `?status=` deep-links.
+- [Full statechart](./statechart.md) covers `/statechart` (28 nodes, 14 statuses, 58/180 default edges), event family filters, inspector, directory table, and `?status=` deep-links.
 - [Coordination](./coordination.md) covers the `Coordination` tab, boot report summary, role inbox, and lane event tail.
 - [MCP agent lifecycle](./mcp-agent-lifecycle.md) covers Bearer-token actor provisioning, `/mcp` Streamable HTTP calls for all 26 tools, task leases, checkpoints, review submission, and actor separation.
 - [Worker and reviewer daemons](./worker-reviewer-daemons.md) covers `/ws/projects/:projectId/worker` presence, `review_leases`, `list_review_tasks`, and `ACTOR_SEPARATION_VIOLATION` on review claim.

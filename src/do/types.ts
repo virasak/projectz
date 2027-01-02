@@ -547,6 +547,13 @@ export interface RenewLeaseInput {
   ttlSeconds?: number;
 }
 
+export interface ReleaseLeaseInput {
+  workItemId: string;
+  actorId: string;
+  fencingToken: number;
+  reason?: string;
+}
+
 export interface SaveCheckpointInput {
   workItemId: string;
   actorId: string;

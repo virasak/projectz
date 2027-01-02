@@ -309,6 +309,7 @@ const EVENT_FAMILY_OVERRIDES: Partial<Record<string, StatechartEventFamily>> = {
   RELEASE_REVIEW: "substate",
   REVIEW_LEASE_EXPIRED: "substate",
   RENEW_LEASE: "substate",
+  RELEASE_LEASE: "substate",
   FORCE_STOP_LEASE: "substate",
   RECORD_USAGE: "budget_self",
   RECORD_REVIEW_FINDING: "budget_self",

@@ -277,6 +277,7 @@
         </tbody>
       </table>
     </div>
+    <p class="callout"><strong>REST-only lease release:</strong> <code>POST /api/v1/work-items/:id/release</code> (command <code>release_lease</code> / event <code>RELEASE_LEASE</code>, scope <code>tasks:claim</code>) lets the active lease holder return a <code>leased</code> item to <code>ready</code> without incrementing <code>attemptsUsed</code>. It is intentionally omitted from the 26 MCP tools and is used by the worker daemon when stopping during an in-flight claim.</p>
   </div>
 
   <div id="sec-troubleshooting" data-toc-section data-keywords="troubleshooting error recovery bad_request unauthorized forbidden actor_separation_violation not_found conflict stale_fencing_token cycle_detected budget_exceeded invalid_transition offline load demo data lease expired settings_encryption_key test connection review_leases">

@@ -89,6 +89,7 @@ const ALL_PUBLIC_ITEM_COMMANDS: Array<Record<string, unknown>> = [
   { type: "renew_specifying_lease", ttlSeconds: 300 },
   { type: "claim_task", ttlSeconds: 300 },
   { type: "renew_lease", fencingToken: 1, ttlSeconds: 300 },
+  { type: "release_lease", fencingToken: 1, reason: "worker_draining" },
   {
     type: "save_checkpoint",
     fencingToken: 1,
@@ -214,9 +215,9 @@ async function postJson(
 }
 
 describe("work item command schemas and guards", () => {
-  it("parses all 25 public commands and 5 internal commands with strict boundary discrimination", () => {
+  it("parses all 26 public commands and 6 internal commands with strict boundary discrimination", () => {
     expect(ALL_PUBLIC_PROJECT_COMMANDS).toHaveLength(1);
-    expect(ALL_PUBLIC_ITEM_COMMANDS).toHaveLength(24);
+    expect(ALL_PUBLIC_ITEM_COMMANDS).toHaveLength(25);
     expect(ALL_INTERNAL_COMMANDS).toHaveLength(6);
 
     for (const cmd of ALL_PUBLIC_PROJECT_COMMANDS) {
@@ -283,7 +284,7 @@ describe("work item command schemas and guards", () => {
 
   it("enforces per-command scopes, human-only roles, record_usage roles, and internal-only access", () => {
     const allTypes = Object.keys(COMMAND_AUTH_POLICIES) as WorkItemCommandType[];
-    expect(allTypes).toHaveLength(31);
+    expect(allTypes).toHaveLength(32);
 
     for (const type of allTypes) {
       const policy = COMMAND_AUTH_POLICIES[type];
@@ -470,6 +471,16 @@ describe("work item command schemas and guards", () => {
         },
       ],
       [
+        "release_lease",
+        {
+          type: "RELEASE_LEASE",
+          actorId: "actor-1",
+          fencingToken: 1,
+          nowMs: NOW_MS,
+          reason: "worker_draining",
+        },
+      ],
+      [
         "save_checkpoint",
         {
           type: "SAVE_CHECKPOINT",
@@ -639,7 +650,7 @@ describe("work item command schemas and guards", () => {
       ["expire_review_lease", { type: "REVIEW_LEASE_EXPIRED", nowMs: NOW_MS }],
     ];
 
-    expect(expected).toHaveLength(28);
+    expect(expected).toHaveLength(29);
     for (const [type, expectedEvent] of expected) {
       expect(expandCommandToMachineEvent(commandByType(type), caller, FULL_FACTS)).toEqual(
         expectedEvent
@@ -1219,11 +1230,27 @@ describe("HTTP command endpoints", () => {
     );
     expect(renew1.fencingToken).toBe(claim1.fencingToken);
 
+    const release1 = await sendItemCmd(
+      mainItem.id,
+      { type: "release_lease", fencingToken: claim1.fencingToken, reason: "worker_draining" },
+      builder.id,
+      "release_lease"
+    );
+    expect(release1.status).toBe("ready");
+
+    const claimAfterRelease = await sendItemCmd(
+      mainItem.id,
+      { type: "claim_task", ttlSeconds: 300 },
+      builder.id,
+      "claim_task"
+    );
+    expect(claimAfterRelease.fencingToken).toBeGreaterThan(claim1.fencingToken);
+
     const cp1 = await sendItemCmd(
       mainItem.id,
       {
         type: "save_checkpoint",
-        fencingToken: claim1.fencingToken,
+        fencingToken: claimAfterRelease.fencingToken,
         summary: "Implemented slice",
         nextStep: "Verify tests",
         turnsUsedDelta: 1,
@@ -1253,7 +1280,7 @@ describe("HTTP command endpoints", () => {
       mainItem.id,
       {
         type: "pause_for_external",
-        fencingToken: claim1.fencingToken,
+        fencingToken: claimAfterRelease.fencingToken,
         externalRef: "ext-1",
         checkCommand: "echo ok",
         remainingWork: "Resume after external signal",

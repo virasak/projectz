@@ -38,6 +38,7 @@ import {
   DECLARE_BLOCKER_EVENT_CAUSE,
   type ExternalWaitInfo,
   FORCE_STOP_EVENT_CAUSE,
+  RELEASE_LEASE_EVENT_CAUSE,
   type ProjectEventRecord,
   type ReviewFinding,
   type ReviewVerdictRecord,
@@ -146,6 +147,7 @@ import {
   type RecordReviewFindingInput,
   type RecordUsageInput,
   type RegisterWorkItemInput,
+  type ReleaseLeaseInput,
   type RenewLeaseInput,
   type RequestHumanApprovalInput,
   type ResetQuarantineInput,
@@ -194,6 +196,7 @@ export type {
   RecordReviewFindingInput,
   RecordUsageInput,
   RegisterWorkItemInput,
+  ReleaseLeaseInput,
   RenewLeaseInput,
   RequestHumanApprovalInput,
   ResetQuarantineInput,
@@ -2721,6 +2724,68 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     };
   }
 
+  async releaseLease(input: ReleaseLeaseInput): Promise<{ status: WorkItemStatus }> {
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    const txResult = this.ctx.storage.transactionSync(() => {
+      const row = this.getWorkItemRowSync(input.workItemId);
+      const { actor } = this.hydrateActorFromRow(row);
+      applyWorkItemCommand(
+        actor,
+        {
+          type: "release_lease",
+          fencingToken: input.fencingToken,
+          reason: input.reason,
+        },
+        { actorId: input.actorId, actorRole: "builder_agent" },
+        { nowMs }
+      );
+      this.persistActorRowSync(input.workItemId, actor, nowIso);
+      return {
+        projectId: row.project_id,
+        itemKey: row.item_key,
+        lane: row.lane ?? null,
+      };
+    });
+
+    await this.syncD1Statements(
+      [
+        {
+          sql: `UPDATE work_items
+         SET status = 'ready',
+             active_lease_actor_id = NULL,
+             lease_expires_at = NULL,
+             updated_at = ?
+         WHERE id = ?`,
+          params: [nowIso, input.workItemId],
+        },
+      ],
+      { workItemId: input.workItemId }
+    );
+
+    await this.rescheduleAlarm();
+
+    await this.emitProjectEvent(
+      {
+        kind: "work_item_transitioned",
+        projectId: txResult.projectId,
+        workItemId: input.workItemId,
+        fromStatus: "leased",
+        toStatus: "ready",
+        reason: input.reason ?? "worker_draining",
+        cause: RELEASE_LEASE_EVENT_CAUSE,
+        suppressNotification: true,
+        timestamp: nowIso,
+      },
+      { lane: txResult.lane, itemKey: txResult.itemKey }
+    );
+
+    await this.notifyWorkersReady(txResult.projectId, [input.workItemId], "lease_released");
+
+    return { status: "ready" };
+  }
+
   async saveCheckpoint(input: SaveCheckpointInput): Promise<{
     checkpoint: AgentCheckpoint;
     status: WorkItemStatus;
@@ -4515,6 +4580,13 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
           actorId,
           fencingToken: command.fencingToken,
           ttlSeconds: command.ttlSeconds,
+        }),
+      releaseLease: (command) =>
+        this.releaseLease({
+          workItemId,
+          actorId,
+          fencingToken: command.fencingToken,
+          reason: command.reason,
         }),
       saveCheckpoint: (command) =>
         this.saveCheckpoint({
