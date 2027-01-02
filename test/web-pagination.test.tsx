@@ -873,20 +873,36 @@ describe("InboxView pagination", () => {
     view.expectSelected("CORE-26", "CORE approval item 26");
   });
 
-  it("clamps to page 1 and selects page 1's first row when removing the sole item on the last page", () => {
+  it("clamps to the new last page and selects its first row when removing the sole item on the last page", () => {
     stubInboxFetchNotFound();
-    const gates = Array.from({ length: 26 }, (_, i) => makePendingGate(i));
-    const view = mountInbox(makeGateInbox(gates));
+    const gates26 = Array.from({ length: 26 }, (_, i) => makePendingGate(i));
+    const view = mountInbox(makeGateInbox(gates26));
 
     view.clickNext();
     expect(view.rangeText()).toBe("26–26 of 26");
     view.expectSelected("CORE-26", "CORE approval item 26");
 
-    view.setInbox(makeGateInbox(gates.filter((gate) => gate.workItemId !== "wi-26")));
+    view.setInbox(makeGateInbox(gates26.filter((gate) => gate.workItemId !== "wi-26")));
     flush();
 
-    expect(view.rangeText()).toBe("1–25 of 25");
+    expect(view.pagination()).toBeNull();
+    expect(view.listPane()?.querySelectorAll('[role="option"]')).toHaveLength(25);
     view.expectSelected("CORE-1", "CORE approval item 1");
+
+    cleanupAll();
+
+    const gates51 = Array.from({ length: 51 }, (_, i) => makePendingGate(i));
+    const multiView = mountInbox(makeGateInbox(gates51));
+    multiView.clickNext();
+    multiView.clickNext();
+    expect(multiView.rangeText()).toBe("51–51 of 51");
+    multiView.expectSelected("CORE-51", "CORE approval item 51");
+
+    multiView.setInbox(makeGateInbox(gates51.filter((gate) => gate.workItemId !== "wi-51")));
+    flush();
+
+    expect(multiView.rangeText()).toBe("26–50 of 50");
+    multiView.expectSelected("CORE-26", "CORE approval item 26");
   });
 
   it("follows the implicitly selected first item across pages when changing Order by", async () => {
