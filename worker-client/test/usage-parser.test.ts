@@ -1590,12 +1590,14 @@ describe("WorkerClientRunner usage reporting", () => {
     const secondCall = reportUsage.mock.calls[1] as unknown[] | undefined;
     const thirdCall = reportUsage.mock.calls[2] as unknown[] | undefined;
     const firstPayload = firstCall?.[1] as UsageReportInput;
+    const secondPayload = secondCall?.[1] as UsageReportInput;
+    const thirdPayload = thirdCall?.[1] as UsageReportInput;
     expect(secondCall?.[0]).toBe("wi_1");
     expect(thirdCall?.[0]).toBe("wi_1");
-    expect(secondCall?.[1]).toBe(firstPayload);
-    expect(thirdCall?.[1]).toBe(firstPayload);
-    expect((secondCall?.[1] as UsageReportInput).runId).toBe(firstPayload.runId);
-    expect((thirdCall?.[1] as UsageReportInput).runId).toBe(firstPayload.runId);
+    expect(secondPayload).toBe(firstPayload);
+    expect(thirdPayload).toBe(firstPayload);
+    expect(secondPayload.runId).toBe(firstPayload.runId);
+    expect(thirdPayload.runId).toBe(firstPayload.runId);
     expect(reportUsage).toHaveBeenCalledWith(
       "wi_1",
       expect.objectContaining({

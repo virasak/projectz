@@ -22,6 +22,7 @@ import {
   ProjectzApiClient,
   ProjectzApiError,
   type RenewLeaseResult,
+  type ReportUsageOptions,
   type ResolvedProject,
 } from "./api-client";
 import type { WorkerClientConfig } from "./config";
@@ -32,6 +33,7 @@ import {
   type WorkerLogger,
 } from "./logger";
 import {
+  classifyLeaseError,
   type WorkerJobEmittedEvent,
   type WorkerJobMachineEvent,
   type WorkerJobSnapshot,
@@ -68,6 +70,20 @@ import {
   type WorkerWebSocketLike,
 } from "./ws-client";
 
+const USAGE_REPORT_RETRY_DELAYS_MS = [1_000, 2_000] as const;
+const USAGE_REPORT_TOTAL_TIMEOUT_MS = 20_000;
+
+function isRetryableUsageError(error: unknown): boolean {
+  const status = error instanceof ProjectzApiError ? error.status : null;
+  return classifyLeaseError(status) === "transient";
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
 export interface WorkerApiClientLike {
   resolveProject(projectIdOrKey: string): Promise<ResolvedProject>;
   listReadyTasks(projectId: string, lane?: string): Promise<WorkerReadyTicket[]>;
@@ -103,7 +119,11 @@ export interface WorkerApiClientLike {
   claimBacklogTask?(workItemId: string, ttlSeconds?: number): Promise<ClaimBacklogTaskOutcome>;
   renewBacklogLease?(workItemId: string, ttlSeconds?: number): Promise<void>;
   releaseBacklogTask?(workItemId: string): Promise<boolean>;
-  reportUsage?(workItemId: string, input: UsageReportInput): Promise<UsageReportResponse>;
+  reportUsage?(
+    workItemId: string,
+    input: UsageReportInput,
+    options?: ReportUsageOptions
+  ): Promise<UsageReportResponse>;
 }
 
 export interface WorkerSpawnerLike {
@@ -2046,6 +2066,66 @@ export class WorkerClientRunner {
     }
   }
 
+  private callReportUsageWithTimeout(
+    workItemId: string,
+    payload: UsageReportInput,
+    timeoutMs: number
+  ): Promise<UsageReportResponse> {
+    const reportUsage = this.api.reportUsage;
+    if (!reportUsage) {
+      return Promise.reject(new Error("reportUsage is not configured"));
+    }
+    const timeoutError = new DOMException(
+      `Request timed out after ${timeoutMs}ms`,
+      "TimeoutError"
+    );
+    // Start reportUsage before registering the outer timer so ProjectzApiClient's
+    // internal AbortController timer fires first on identical deadlines.
+    let pending: Promise<UsageReportResponse>;
+    try {
+      pending = Promise.resolve(reportUsage.call(this.api, workItemId, payload, { timeoutMs }));
+    } catch (error) {
+      pending = Promise.reject(error);
+    }
+    void pending.catch(() => {});
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let settled = false;
+
+    const result = new Promise<UsageReportResponse>((resolve, reject) => {
+      timer = setTimeout(() => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        reject(timeoutError);
+      }, timeoutMs);
+
+      void pending.then(
+        (value) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          resolve(value);
+        },
+        (error: unknown) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          reject(error);
+        }
+      );
+    });
+
+    return result.finally(() => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    });
+  }
+
   private async reportUsageBestEffort(
     workItemId: string,
     itemKey: string,
@@ -2069,38 +2149,63 @@ export class WorkerClientRunner {
       ...usage,
       reviewFocus: usage.reviewFocus ?? reviewFocus,
     };
-    try {
-      const response = await this.api.reportUsage(workItemId, payload);
-      this.logger.info("worker_usage_reported", {
-        clientId: this.config.clientId,
-        runId: payload.runId,
-        workItemId,
-        itemKey,
-        runtime: payload.runtime,
-        model: payload.model ?? null,
-        effort: payload.effort ?? null,
-        costSource: payload.costSource,
-        costUsdDelta: payload.costUsdDelta,
-        turnsDelta: payload.turnsDelta,
-        inputTokens: payload.inputTokens,
-        outputTokens: payload.outputTokens,
-        cachedTokens: payload.cachedTokens,
-        deduplicated: response.deduplicated,
-        budgetExceeded: response.budgetExceeded,
-        status: response.status,
-      });
-    } catch (error) {
-      this.logger.warn("worker_usage_report_failed", {
-        clientId: this.config.clientId,
-        runId: payload.runId,
-        workItemId,
-        itemKey,
-        runtime: payload.runtime,
-        model: payload.model ?? null,
-        effort: payload.effort ?? null,
-        error,
-      });
+    const deadlineMs = Date.now() + USAGE_REPORT_TOTAL_TIMEOUT_MS;
+    const maxAttempts = USAGE_REPORT_RETRY_DELAYS_MS.length + 1;
+    let lastError: unknown;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      const remainingMs = deadlineMs - Date.now();
+      if (remainingMs <= 0) {
+        lastError ??= new DOMException(
+          `Request timed out after ${USAGE_REPORT_TOTAL_TIMEOUT_MS}ms`,
+          "TimeoutError"
+        );
+        break;
+      }
+      try {
+        const response = await this.callReportUsageWithTimeout(workItemId, payload, remainingMs);
+        this.logger.info("worker_usage_reported", {
+          clientId: this.config.clientId,
+          runId: payload.runId,
+          workItemId,
+          itemKey,
+          runtime: payload.runtime,
+          model: payload.model ?? null,
+          effort: payload.effort ?? null,
+          costSource: payload.costSource,
+          costUsdDelta: payload.costUsdDelta,
+          turnsDelta: payload.turnsDelta,
+          inputTokens: payload.inputTokens,
+          outputTokens: payload.outputTokens,
+          cachedTokens: payload.cachedTokens,
+          deduplicated: response.deduplicated,
+          budgetExceeded: response.budgetExceeded,
+          status: response.status,
+        });
+        return;
+      } catch (error) {
+        lastError = error;
+        if (attempt >= maxAttempts || !isRetryableUsageError(error)) {
+          break;
+        }
+        const retryDelayMs = USAGE_REPORT_RETRY_DELAYS_MS[attempt - 1];
+        if (retryDelayMs === undefined || deadlineMs - Date.now() <= retryDelayMs) {
+          break;
+        }
+        await sleepMs(retryDelayMs);
+      }
     }
+
+    this.logger.warn("worker_usage_report_failed", {
+      clientId: this.config.clientId,
+      runId: payload.runId,
+      workItemId,
+      itemKey,
+      runtime: payload.runtime,
+      model: payload.model ?? null,
+      effort: payload.effort ?? null,
+      error: lastError,
+    });
   }
 }
 

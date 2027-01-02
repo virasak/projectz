@@ -276,21 +276,15 @@ describe("ProjectzApiClient request timeouts", () => {
       requestTimeoutMs,
       fetchImpl,
     });
-    const callReportUsage = client.reportUsage.bind(client) as (
-      workItemId: string,
-      input: UsageReportInput,
-      options?: { timeoutMs?: number }
-    ) => Promise<unknown>;
-
     for (const timeoutMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
-      await expect(callReportUsage("wi_1", usageInput, { timeoutMs })).rejects.toThrow(
+      await expect(client.reportUsage("wi_1", usageInput, { timeoutMs })).rejects.toThrow(
         RangeError
       );
     }
     expect(fetchImpl).not.toHaveBeenCalled();
 
     let shortenedSettled = false;
-    const shortenedPending = callReportUsage("wi_1", usageInput, { timeoutMs: 40 });
+    const shortenedPending = client.reportUsage("wi_1", usageInput, { timeoutMs: 40 });
     const shortenedAssertion = expectTimeout(shortenedPending, 40).finally(() => {
       shortenedSettled = true;
     });
@@ -301,7 +295,7 @@ describe("ProjectzApiClient request timeouts", () => {
     expect(shortenedSettled).toBe(true);
 
     let cappedSettled = false;
-    const cappedPending = callReportUsage("wi_1", usageInput, { timeoutMs: 500 });
+    const cappedPending = client.reportUsage("wi_1", usageInput, { timeoutMs: 500 });
     const cappedAssertion = expectTimeout(cappedPending, requestTimeoutMs).finally(() => {
       cappedSettled = true;
     });
