@@ -1,11 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   applyThemePreference,
+  BOARD_ORDER_STORAGE_KEY,
   BOARD_VIEW_STORAGE_KEY,
+  INBOX_ORDER_STORAGE_KEY,
+  readStoredBoardOrder,
   readStoredBoardView,
+  readStoredInboxOrder,
   readStoredTheme,
   THEME_STORAGE_KEY,
+  writeStoredBoardOrder,
   writeStoredBoardView,
+  writeStoredInboxOrder,
 } from "./shellStorage";
 import { formatBoundaryError } from "./ViewShellHelpers";
 import { formatWorkerSummary, type WorkerClientsSnapshot } from "./workerSummary";
@@ -65,6 +71,64 @@ describe("shellStorage", () => {
 
       expect(readStoredBoardView()).toBe("board");
       expect(() => writeStoredBoardView("list")).not.toThrow();
+    });
+  });
+
+  describe("readStoredBoardOrder / writeStoredBoardOrder", () => {
+    it("defaults to priority-asc when unset or invalid", () => {
+      expect(readStoredBoardOrder()).toBe("priority-asc");
+      window.localStorage.setItem(BOARD_ORDER_STORAGE_KEY, "invalid");
+      expect(readStoredBoardOrder()).toBe("priority-asc");
+    });
+
+    it("reads and writes valid board orders", () => {
+      writeStoredBoardOrder("updatedAt-desc");
+      expect(window.localStorage.getItem(BOARD_ORDER_STORAGE_KEY)).toBe("updatedAt-desc");
+      expect(readStoredBoardOrder()).toBe("updatedAt-desc");
+
+      writeStoredBoardOrder("priority-desc");
+      expect(readStoredBoardOrder()).toBe("priority-desc");
+    });
+
+    it("tolerates localStorage errors when reading and writing", () => {
+      vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+        throw new Error("blocked");
+      });
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new Error("quota");
+      });
+
+      expect(readStoredBoardOrder()).toBe("priority-asc");
+      expect(() => writeStoredBoardOrder("updatedAt-asc")).not.toThrow();
+    });
+  });
+
+  describe("readStoredInboxOrder / writeStoredInboxOrder", () => {
+    it("defaults to default when unset or invalid", () => {
+      expect(readStoredInboxOrder()).toBe("default");
+      window.localStorage.setItem(INBOX_ORDER_STORAGE_KEY, "invalid");
+      expect(readStoredInboxOrder()).toBe("default");
+    });
+
+    it("reads and writes valid inbox orders", () => {
+      writeStoredInboxOrder("updatedAt-asc");
+      expect(window.localStorage.getItem(INBOX_ORDER_STORAGE_KEY)).toBe("updatedAt-asc");
+      expect(readStoredInboxOrder()).toBe("updatedAt-asc");
+
+      writeStoredInboxOrder("priority-asc");
+      expect(readStoredInboxOrder()).toBe("priority-asc");
+    });
+
+    it("tolerates localStorage errors when reading and writing", () => {
+      vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+        throw new Error("blocked");
+      });
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new Error("quota");
+      });
+
+      expect(readStoredInboxOrder()).toBe("default");
+      expect(() => writeStoredInboxOrder("updatedAt-desc")).not.toThrow();
     });
   });
 

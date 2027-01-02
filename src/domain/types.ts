@@ -116,7 +116,14 @@ export interface BootReport {
   activeItems: WorkItemRecord[];
   awaitingExternalItems: WorkItemRecord[];
   openPullRequests: PullRequestLinkRecord[];
-  pendingGates: Array<ApprovalGateRecord & { itemKey: string; workItemTitle: string }>;
+  pendingGates: Array<
+    ApprovalGateRecord & {
+      itemKey: string;
+      workItemTitle: string;
+      workItemPriority?: number;
+      workItemUpdatedAt?: string;
+    }
+  >;
   quarantinedItems: WorkItemRecord[];
   awaitingSpecApprovalItems: WorkItemRecord[];
   unreadMessages: RoleMessageRecord[];

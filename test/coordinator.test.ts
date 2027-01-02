@@ -4680,6 +4680,12 @@ describe("ProjectCoordinatorDO", () => {
     expect(pendingAfter.decided_by).toBeNull();
     expect(await countFindings(approvalItem.id)).toBe(0);
 
+    const approvalItemRow = await getWorkItemById(env.DB, approvalItem.id);
+    const approvalInbox = await getApprovalInbox(env.DB, project.id);
+    const inboxGate = approvalInbox.pendingGates.find((gate) => gate.id === pendingBefore.id);
+    expect(inboxGate?.workItemPriority).toBe(approvalItemRow.priority);
+    expect(inboxGate?.workItemUpdatedAt).toBe(approvalItemRow.updatedAt);
+
     const doneItem = await moveToInReview("Already done");
     await stub.markMergedAndUnlock({
       workItemId: doneItem.id,

@@ -8,13 +8,13 @@ import {
   onCleanup,
   Show,
 } from "solid-js";
-import { WORK_ITEM_STATUS_META } from "../../../src/domain/state-machine";
 import {
   type ProjectBoard,
   updateWorkItem,
   type WorkItemRecord,
   type WorkItemStatus,
 } from "../api";
+import { readStoredBoardOrder, writeStoredBoardOrder } from "../components/app/shellStorage";
 import { NewWorkItemMenu } from "../components/NewWorkItemMenu";
 import type { CreateWorkItemDialogMode } from "../components/QuickWorkItemDialog";
 import {
@@ -55,16 +55,20 @@ import {
 import {
   ALL_LANES_VALUE,
   ALL_STATUSES_VALUE,
+  BOARD_ORDER_OPTIONS,
   type BoardListSort,
   type BoardListSortColumn,
   buildStatusFilterOptions,
   DEFAULT_BOARD_LIST_SORT,
   filterBoardItems,
+  parseWorkItemOrderMode,
   sortBoardListItems,
+  sortColumnItems,
   toggleBoardListSort,
+  type WorkItemOrderMode,
 } from "../lib/boardItems";
 import { createNowClock } from "../lib/clock";
-import { formatTokenBreakdownTitle, formatTokenCount } from "../lib/format";
+import { formatTimestamp, formatTokenBreakdownTitle, formatTokenCount } from "../lib/format";
 import type { BoardViewMode } from "../router";
 
 interface BoardViewProps {
@@ -92,6 +96,7 @@ const SORTABLE_COLUMNS: readonly {
   { id: "priority", label: "Priority" },
   { id: "lane", label: "Lane" },
   { id: "type", label: "Type" },
+  { id: "updatedAt", label: "Updated" },
 ];
 
 const SORT_SELECT_OPTIONS: readonly SelectOption[] = SORTABLE_COLUMNS.map((col) => ({
@@ -137,25 +142,6 @@ interface BoardDndState {
 
 const DRAG_THRESHOLD_PX = 6;
 
-function sortColumnItems(colId: string, items: WorkItemRecord[]): WorkItemRecord[] {
-  return [...items].sort((a, b) => {
-    if (colId === "terminal") {
-      const rank = (status: WorkItemStatus) => {
-        const tone = WORK_ITEM_STATUS_META[status].tone;
-        return tone === "danger" ? 0 : tone === "done" ? 1 : 2;
-      };
-      const diff = rank(a.status) - rank(b.status);
-      if (diff !== 0) {
-        return diff;
-      }
-    }
-    if (a.priority !== b.priority) {
-      return a.priority - b.priority;
-    }
-    return a.itemKey.localeCompare(b.itemKey);
-  });
-}
-
 function resolveHitDropTarget(
   clientX: number,
   clientY: number,
@@ -193,6 +179,10 @@ export function BoardView(props: BoardViewProps) {
   const searchInputId = createUniqueId();
   const laneFilterId = createUniqueId();
   const statusFilterId = createUniqueId();
+  const boardOrderId = createUniqueId();
+  const [boardOrder, setBoardOrder] = createSignal<WorkItemOrderMode>(readStoredBoardOrder());
+  const isOrderedByUpdated = () =>
+    boardOrder() === "updatedAt-desc" || boardOrder() === "updatedAt-asc";
   const [filters, setFilters] = createStore<BoardFilterState>({
     query: "",
     lane: ALL_LANES_VALUE,
@@ -337,12 +327,14 @@ export function BoardView(props: BoardViewProps) {
   const itemsByColumn = createMemo(() => {
     const map = new Map<string, WorkItemRecord[]>();
     const items = filteredItems();
+    const order = boardOrder();
     for (const column of KANBAN_COLUMNS) {
       map.set(
         column.id,
         sortColumnItems(
           column.id,
-          items.filter((item) => column.statuses.includes(item.status))
+          items.filter((item) => column.statuses.includes(item.status)),
+          order
         )
       );
     }
@@ -673,6 +665,28 @@ export function BoardView(props: BoardViewProps) {
                 options={statusOptions()}
               />
             </div>
+            <Show when={props.viewMode === "board"}>
+              <div class="col-span-2 flex min-w-0 items-center sm:col-span-1">
+                <Label for={boardOrderId} class="sr-only">
+                  Order by
+                </Label>
+                <Select
+                  id={boardOrderId}
+                  ariaLabel="Order by"
+                  class="w-full sm:w-48"
+                  value={boardOrder()}
+                  onValueChange={(val) => {
+                    const parsed = parseWorkItemOrderMode(val);
+                    if (!parsed) {
+                      return;
+                    }
+                    setBoardOrder(parsed);
+                    writeStoredBoardOrder(parsed);
+                  }}
+                  options={BOARD_ORDER_OPTIONS}
+                />
+              </div>
+            </Show>
           </div>
         </div>
         <div class="flex items-center gap-1.5 overflow-x-auto scrollbar-none sm:flex-wrap">
@@ -1049,6 +1063,15 @@ export function BoardView(props: BoardViewProps) {
                                     )}
                                   </Show>
                                 </div>
+
+                                <Show when={isOrderedByUpdated()}>
+                                  <div
+                                    class="hidden sm:order-7 sm:block text-[11px] text-text-muted tabular-nums"
+                                    data-card-updated="true"
+                                  >
+                                    Updated {formatTimestamp(item().updatedAt)}
+                                  </div>
+                                </Show>
                               </li>
                             );
                           }}
@@ -1074,7 +1097,9 @@ export function BoardView(props: BoardViewProps) {
                   return;
                 }
                 setFilters((draft) => {
-                  draft.sort = { column: matched.id, direction: draft.sort.direction };
+                  if (matched.id !== draft.sort.column) {
+                    draft.sort = toggleBoardListSort(draft.sort, matched.id);
+                  }
                 });
               }}
               options={SORT_SELECT_OPTIONS}
@@ -1182,7 +1207,7 @@ export function BoardView(props: BoardViewProps) {
                 when={sortedListItems().length > 0}
                 fallback={
                   <tr>
-                    <td colspan={9} class="px-4 py-8 text-center text-sm text-text-muted">
+                    <td colspan={10} class="px-4 py-8 text-center text-sm text-text-muted">
                       No work items match the current filters.
                     </td>
                   </tr>
@@ -1255,6 +1280,13 @@ export function BoardView(props: BoardViewProps) {
                         class="px-3 py-2.5 whitespace-nowrap"
                       >
                         <span class={PILL_NEUTRAL}>{item().type}</span>
+                      </td>
+                      <td
+                        data-label="Updated"
+                        data-mobile-detail="true"
+                        class="px-3 py-2.5 text-xs text-text-muted whitespace-nowrap tabular-nums"
+                      >
+                        {formatTimestamp(item().updatedAt)}
                       </td>
                       <td data-label="Verdicts" data-mobile-detail="true" class="px-3 py-2.5">
                         <Show
