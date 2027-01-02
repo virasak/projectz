@@ -2,6 +2,32 @@
 
 All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-builder`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and portable skills).
 
+## v0.16.0 (2027-01-02)
+
+Minor release adding command-level backlog lease endpoints for `projectz-pm`, improving ACP runtime resilience and usage accounting, enabling `fetch_redirect_error` for VCS fetch calls, and fixing Approval Inbox and Settings state bugs (995/995 tests across 58 suites, 14 lifecycle states, 14 D1 migrations, 22 D1 tables, 12 DO SQLite tables, 89 REST routes, 26 MCP tools).
+
+### Added
+
+- **Command-level backlog lease endpoints for `projectz-pm` (`#188`).** Adds `POST /api/v1/work-items/:id/claim-backlog`, `POST /api/v1/work-items/:id/renew-backlog`, and `POST /api/v1/work-items/:id/release-backlog` (`tasks:write` scope) backed by `ProjectCoordinatorDO` (`claimBacklog`, `renewBacklog`, `releaseBacklog`) and shared Zod schemas (`ClaimBacklog*`, `RenewBacklog*`, `ReleaseBacklog*`) in `src/domain/worker-protocol.ts`, updating `worker-client/src/api-client.ts` to use them.
+
+### Changed
+
+- **Removed `leaseTtlSeconds` from `PATCH /api/v1/work-items/:id` and `update_work_item` (`#188`).** Backlog lease TTLs are now managed strictly through the dedicated backlog lease endpoints instead of generic work-item updates (`src/domain/schemas.ts`, `src/domain/commands.ts`, `src/mcp/server.ts`, `src/api/routes.ts`).
+
+### Fixed
+
+- **Guard `FORCE_STOP` during usage reporting and wire `REPORT_USAGE` (`#191`, PROJZ-103).** Updates `worker-client/src/machines/workerJobMachine.ts` and `worker-client/src/runner.ts` so `FORCE_STOP` is properly guarded while usage reporting runs and `REPORT_USAGE` events are wired through the job machine.
+- **Reset `VcsSyncHealthSection` reconcile state on project switch (`#189`, PROJZ-106).** Clears stale reconcile results and prevents out-of-order responses from leaking across projects in `web/src/components/settings/VcsSyncHealthSection.tsx`.
+- **Use `applyFinalSummary` for ACP `promptResult` usage (`#190`, PROJZ-100).** Avoids double-counting ACP token usage and cost totals in `worker-client/src/agents/acp.ts`.
+- **Tolerate ACP `session/set_model` method-not-found (`#148`, PROJZ-85).** Logs a non-fatal warning and continues with the server/default model when an ACP server does not implement `session/set_model`, and defaults ACP command construction to `opencode acp`.
+- **Enable `fetch_redirect_error` compatibility flag (`#187`).** Adds `fetch_redirect_error` in `wrangler.jsonc` for VCS fetch calls.
+- **Show spec-approval detail errors in Approval Inbox (`#186`, PROJZ-108).** Surfaces failed ticket-detail loads on spec-approval cards, hides **Approve spec** until blockers are known, and guards `requestSpecChanges` and `approveSpec` with `canDecideSpecs` in `web/src/views/InboxView.tsx`.
+
+### Upgrade Notes
+
+- No new D1 or `ProjectCoordinatorDO` migrations since `v0.15.1` (remains at 14 D1 migrations, 22 D1 tables, and 12 DO SQLite tables).
+- No UI screenshot PNGs under `docs/manual/assets/` or `docs/slides/assets/` were recaptured during this release cut.
+
 ## v0.15.1 (2027-01-01)
 
 Patch release deduplicating VCS reconciliation side effects, displaying the control-plane app version in the sidebar footer, and cleaning up Board drag-and-drop and worker-client edge cases (981/981 tests across 58 suites, 14 lifecycle states, 14 D1 migrations, 22 D1 tables, 12 DO SQLite tables, 86 REST routes, 26 MCP tools).

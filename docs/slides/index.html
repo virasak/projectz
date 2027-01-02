@@ -1591,7 +1591,7 @@
                   <span class="cover-stat-sub">Scoped Streamable HTTP tools on <code>/mcp</code> with per-role Bearer SHA-256 auth</span>
                 </div>
                 <div class="cover-stat">
-                  <span class="cover-stat-val">21</span>
+                  <span class="cover-stat-val">22</span>
                   <span class="cover-stat-label">D1 tables</span>
                   <span class="cover-stat-sub">Across 14 migrations (<code>0001</code>-<code>0014</code>) plus 12 <code>ProjectCoordinatorDO</code> SQLite tables</span>
                 </div>
@@ -1601,9 +1601,9 @@
                   <span class="cover-stat-sub">7 workspace tabs (Get Started, Board/List, DAG, Inbox, Coordination, Telemetry, Settings) + Ticket, Admin &amp; Device pages</span>
                 </div>
                 <div class="cover-stat">
-                  <span class="cover-stat-val">981/981</span>
+                  <span class="cover-stat-val">995/995</span>
                   <span class="cover-stat-label">Passing tests</span>
-                  <span class="cover-stat-sub"><code>373/373</code> workerd tests (29 suites), <code>323/323</code> worker-client tests (14 suites), <code>285/285</code> Solid 2 web tests (15 suites)</span>
+                  <span class="cover-stat-sub"><code>373/373</code> workerd tests (29 suites), <code>332/332</code> worker-client tests (14 suites), <code>290/290</code> Solid 2 web tests (15 suites)</span>
                 </div>
               </div>
             </div>
@@ -1667,7 +1667,7 @@
                 </div>
                 <h3 class="pain-title">XState v6 rules and quarantine</h3>
                 <p class="pain-desc">
-                  <code>src/domain/state-machine.ts</code> owns all 13 <code>WorkItemStatus</code> transitions (including <code>specifying</code>) and <code>checkBudgetBreach</code> checks. Breaching attempts, fix rounds, turns, or USD moves items to <code>quarantined</code>.
+                  <code>src/domain/state-machine.ts</code> owns all 14 <code>WorkItemStatus</code> transitions (including <code>specifying</code>) and <code>checkBudgetBreach</code> checks. Breaching attempts, fix rounds, turns, or USD moves items to <code>quarantined</code>.
                 </p>
                 <div class="pain-foot">src/domain/state-machine.ts</div>
               </article>
@@ -1808,7 +1808,7 @@
                   <g>
                     <rect x="646" y="30" width="454" height="114" rx="10" fill="var(--bg-slide)" stroke="var(--accent)" stroke-width="1.5" />
                     <text x="664" y="54" font-size="14.5" font-weight="700" fill="var(--text-primary)">ProjectCoordinatorDO</text>
-                    <text x="842" y="54" font-size="11" font-family="var(--font-mono)" fill="var(--accent)">11 SQLite tables per projectId</text>
+                    <text x="842" y="54" font-size="11" font-family="var(--font-mono)" fill="var(--accent)">12 SQLite tables per projectId</text>
                     <text x="664" y="73" font-size="11" fill="var(--text-secondary)">XState v6 transitions inside ctx.storage.transactionSync</text>
                     <rect x="664" y="85" width="122" height="22" rx="5" fill="var(--accent-soft)" />
                     <text x="672" y="100" font-size="10.2" font-weight="600" fill="var(--accent)">Leases + Fencing</text>
@@ -2672,7 +2672,7 @@ projectz-reviewer --project CORE --focus security --advisory</pre>
                 <h3>Verification receipts</h3>
                 <ul class="receipt-list">
                   <li>
-                    <strong>981/981 passing tests.</strong> Runs <code>373/373</code> workerd Vitest tests (29 suites), <code>323/323</code> Node worker-client tests (14 suites), and <code>285/285</code> Solid 2 jsdom component tests (15 suites, <code>vitest.web.config.ts</code>).
+                    <strong>995/995 passing tests.</strong> Runs <code>373/373</code> workerd Vitest tests (29 suites), <code>332/332</code> Node worker-client tests (14 suites), and <code>290/290</code> Solid 2 jsdom component tests (15 suites, <code>vitest.web.config.ts</code>).
                   </li>
                   <li>
                     <strong>Multi-agent soak test.</strong> Races concurrent builder, reviewer, and human actors across a multi-item DAG with zero split-brain leases and exact D1 and DO parity.
@@ -2681,7 +2681,7 @@ projectz-reviewer --project CORE --focus security --advisory</pre>
                     <strong>Full npm run check gate.</strong> Executes <code>lint</code> (<code>biome lint .</code>), <code>typecheck</code> (TS <code>7.1.2</code>), <code>test</code>, <code>test:worker</code>, <code>test:web</code>, <code>build:worker</code>, and <code>dry-run</code>.
                   </li>
                   <li>
-                    <strong>PWA &amp; mobile UX (v0.1.0–v0.15.1).</strong> Installable manifest with shortcuts, <code>agent-pm-shell-v5</code> offline 503 fallback, hybrid Web Push + foreground toast notifications, collapsible sidebar, bottom-sheet dialogs, compact Board and List under 640px, DAG Fit/100% zoom, interactive <code>/statechart</code> view, and <code>RESUME_SYNC</code> reconnect.
+                    <strong>PWA &amp; mobile UX (v0.1.0–v0.16.0).</strong> Installable manifest with shortcuts, <code>agent-pm-shell-v5</code> offline 503 fallback, hybrid Web Push + foreground toast notifications, collapsible sidebar, bottom-sheet dialogs, compact Board and List under 640px, DAG Fit/100% zoom, interactive <code>/statechart</code> view, and <code>RESUME_SYNC</code> reconnect.
                   </li>
                 </ul>
               </section>
