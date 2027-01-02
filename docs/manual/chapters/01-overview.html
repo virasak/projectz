@@ -125,7 +125,7 @@
   <div id="sec-lifecycle-statechart" data-toc-section data-keywords="statechart lifecycle backlog ready leased in_progress awaiting_external in_review changes_requested awaiting_human_approval blocked quarantined done canceled">
     <h3>Interactive Work Item Lifecycle Statechart</h3>
     <p>
-      Every work item runs inside an XState v6 machine with 13 domain statuses and an orthogonal budget health region (internally modeling <code>specifying.{unclaimed,claimed}</code> and <code>review.in_review.{unclaimed,claimed}</code> compound lease substates). The <code>specifying</code> state sits between <code>backlog</code> and <code>ready</code>: moving <code>specifying -&gt; ready</code> (or creating an item directly as <code>ready</code>) requires non-empty <code>specMarkdown</code> and <code>acceptanceCriteria</code>. Select any state node below to inspect its description, XState path, active tags, outgoing events, guards, and responsible roles.
+      Every work item runs inside an XState v6 machine with 14 domain statuses and an orthogonal budget health region (internally modeling <code>specifying.{unclaimed,claimed}</code> and <code>review.in_review.{unclaimed,claimed}</code> compound lease substates). The <code>specifying</code> state sits between <code>backlog</code> and <code>ready</code>: moving <code>specifying -&gt; ready</code> (or creating an item directly as <code>ready</code>) requires non-empty <code>specMarkdown</code> and <code>acceptanceCriteria</code>. Select any state node below to inspect its description, XState path, active tags, outgoing events, guards, and responsible roles.
     </p>
 
     <div class="diagram-card">

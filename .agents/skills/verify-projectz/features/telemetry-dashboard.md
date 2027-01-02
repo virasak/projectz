@@ -7,11 +7,11 @@ The Telemetry dashboard aggregates pass rate, fix-round averages, quarantine rat
 - `telemetry-kpis` renders the five top KPI cards (`Pass Rate`, `Avg Fix Rounds`, `Quarantine Rate`, `Total Spend & Turns`, and `Connected Workers`).
 - `telemetry-workers` renders the `Connected Worker Clients` roster (or empty CLI connection hints). It opens on the `Online` tab; `Offline` and `All` filter the same list in the browser. Rows show role (`builder`, `reviewer`, or `pm`), `reviewFocus`, `advisory` badge, runtime, model, effort, lane, and active jobs. Connected-worker totals stay project-wide.
 - `telemetry-logs` opens `Worker Activity & Logs` in a right-hand drawer from `All Logs` (a row `Logs` button titles the drawer `Worker Logs — <clientName>` with inner `aria-label="Worker Activity & Logs"`). The drawer loads only while it is open.
-- `telemetry-dispatch` supports operator `Pause Workers` / `Resume Workers` (`POST /api/v1/projects/:projectId/workers/pause` and `/resume`), displays CLI version-skew banners (`update CLI`), and marks unpriced runs.
+- `telemetry-dispatch` supports operator `Pause Workers` / `Resume Workers` (`POST /api/v1/projects/:projectId/workers/pause` and `/resume`) and per-active-job `Stop` (`Force stop ${itemKey}?` -> `POST /api/v1/projects/:projectId/worker-jobs/stop`), gated by `projects:write`. It also displays CLI version-skew banners (`update CLI`) and marks unpriced runs.
 - `telemetry-models` renders `Model & Effort Breakdown` grouped by runtime, model, and effort.
 - `telemetry-roles` renders the `Actor Role Breakdown` table across human, builder, reviewer, and triage roles (`system` is not reported).
 - `telemetry-items` renders `Per-Item Budget Utilization` meters and links each row to `WorkItemDialog`.
-- `telemetry-api-parity` verifies UI figures match `GET /api/v1/projects/:projectId/telemetry` and `GET /api/v1/projects/:projectId/workers`.
+- `telemetry-api-parity` verifies UI figures match `GET /api/v1/projects/:projectId/telemetry` and `GET /api/v1/projects/:projectId/workers?includeDisconnected=true`.
 
 ## How to get to it (user POV)
 
@@ -29,7 +29,7 @@ Preconditions:
 - **Verify tables and drill into an item.** Confirm `Actor Role Breakdown` shows rows for `Builder Agent`, `Reviewer Agent`, `Triage Agent`, and `Human`. In `Per-Item Budget Utilization`, click `CORE-8 — Investigate flaky webhook signature retry loop` to open `WorkItemDialog`, confirm `33 / 30` turns and `$2.30 / $2.00` spend match the row, then click `Close`.
 - **Cross-check REST telemetry and capture proof.** Save the verified screenshot to `$EVIDENCE_DIR/telemetry.png` and compare UI numbers against the API payloads.
   ```bash
-  PROJECT_ID=$(curl -fsS "$BASE_URL/api/v1/projects" | jq -r '.projects[0].id')
+  PROJECT_ID=$(curl -fsS "$BASE_URL/api/v1/projects" | jq -r '.projects[] | select(.key == "CORE") | .id')
   curl -fsS "$BASE_URL/api/v1/projects/$PROJECT_ID/telemetry" | tee "$EVIDENCE_DIR/telemetry-after.json"
   curl -fsS "$BASE_URL/api/v1/projects/$PROJECT_ID/workers?includeDisconnected=true" | tee "$EVIDENCE_DIR/workers-after.json"
   ```

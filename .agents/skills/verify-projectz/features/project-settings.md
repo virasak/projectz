@@ -4,10 +4,10 @@ The Project Settings view lets an operator select a per-project VCS provider (`n
 
 ## Sub-features
 
-- `settings-provider-select` switches between `None (Disabled)`, `GitHub`, `GitLab`, `Gitea`, and `Forgejo` and updates the project webhook URL (`/webhooks/projects/:projectId/<provider>`).
+- `settings-provider-select` switches between `None (Disabled)`, `GitHub`, `GitLab`, `Gitea`, and `Forgejo` and updates the project webhook URL (`/webhooks/projects/:projectId/<provider>`) for active providers (hidden when `None (Disabled)` is selected).
 - `settings-secret-generate` generates a random webhook secret via `Generate` and displays the one-time `Generated webhook secret (shown once)` banner on save.
 - `settings-vcs-test` calls `POST /api/v1/projects/:projectId/vcs/test` via `Test Connection` and reports live connectivity status.
-- `settings-vcs-sync` exposes the `VCS sync` panel (`Dry run`, `Reconcile now` -> `Confirm reconcile`, `Refresh deliveries`, and `Accepted webhook deliveries`) backed by `POST /api/v1/projects/:projectId/vcs/reconcile-prs` and `GET /api/v1/projects/:projectId/vcs/webhook-deliveries`.
+- `settings-vcs-sync` exposes the `VCS sync` panel (`Dry run`, `Reconcile now` -> `Confirm reconcile`, `Refresh deliveries`, and `Accepted webhook deliveries (N)` when non-empty, or an empty-state message) backed by `POST /api/v1/projects/:projectId/vcs/reconcile-prs` and `GET /api/v1/projects/:projectId/vcs/webhook-deliveries`.
 - `settings-repo-crud` adds, toggles `Auto-merge`, and confirms removal of connected repositories (`github`, `gitlab` nested subgroups, `gitea`, `forgejo`).
 
 ## How to get to it (user POV)
@@ -23,11 +23,11 @@ Preconditions:
 - `SETTINGS_ENCRYPTION_KEY` is injected by `verify-env.sh start`.
 
 - **Open Project Settings.** Click tab `Settings`. Confirm headings `Project Settings`, `VCS Provider Configuration`, `VCS sync`, and `Connected Repositories` render.
-- **Configure provider and generate webhook secret.** Select radio card `GitLab` (or `GitHub`), check `Enable GitLab integration`, click `Generate` next to `Webhook Secret`, and click `Save VCS Settings`. Confirm the `Generated webhook secret (shown once)` status banner and the project webhook URL ending in `/webhooks/projects/$PROJECT_ID/gitlab`.
-- **Add and toggle a connected repository.** Under `Add Repository`, select `Provider` `GitLab`, fill `Owner / Group Path` with `acme/platform/team`, `Repository` with `edge-gateway`, `Default Branch` with `main`, and click `Add Repository`. Confirm `acme/platform/team/edge-gateway` appears in `Connected Repositories`, toggle `Auto-merge for acme/platform/team/edge-gateway` to `Enabled`, then click `Remove` and `Confirm Remove` to clean up.
+- **Configure provider and generate webhook secret.** Select radio card `GitLab` (or `GitHub`). Ensure `Enable GitLab integration` is checked (it starts pre-checked when switching providers; clicking blindly toggles it off). Click `Generate` next to `Webhook Secret`, and click `Save VCS Settings`. Confirm the `Generated webhook secret (shown once)` status banner and the project webhook URL ending in `/webhooks/projects/$PROJECT_ID/gitlab`.
+- **Add and toggle a connected repository.** Under `Add Repository`, select `Provider` `GitLab`, fill `Owner / Group Path` with `acme/platform/team`, `Repository` with `edge-gateway`, `Default Branch` with `main`, and click `Add Repository`. Confirm `acme/platform/team/edge-gateway` appears in `Connected Repositories`, toggle `Auto-merge for acme/platform/team/edge-gateway` to `Enabled`, then click `Remove acme/platform/team/edge-gateway` and `Confirm Remove acme/platform/team/edge-gateway` to clean up.
 - **Verify REST parity and secret redaction.** Save the screenshot to `$EVIDENCE_DIR/project-settings.png` and query the VCS and repository endpoints.
   ```bash
-  PROJECT_ID=$(curl -fsS "$BASE_URL/api/v1/projects" | jq -r '.projects[0].id')
+  PROJECT_ID=$(curl -fsS "$BASE_URL/api/v1/projects" | jq -r '.projects[] | select(.key == "CORE") | .id')
   curl -fsS "$BASE_URL/api/v1/projects/$PROJECT_ID/vcs" | tee "$EVIDENCE_DIR/vcs-after.json"
   curl -fsS "$BASE_URL/api/v1/projects/$PROJECT_ID/repositories" | tee "$EVIDENCE_DIR/repos-after.json"
   curl -fsS -X POST "$BASE_URL/api/v1/projects/$PROJECT_ID/vcs/reconcile-prs" -H 'Content-Type: application/json' -d '{"dryRun":true}' | tee "$EVIDENCE_DIR/reconcile-prs.json"
