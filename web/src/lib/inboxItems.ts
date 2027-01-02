@@ -1,4 +1,4 @@
-import type { ProjectInbox, WorkItemDetail, WorkItemRecord } from "../api";
+import type { ProjectInbox, WorkItemRecord } from "../api";
 import type { SelectOption } from "../components/ui/Select";
 import {
   BOARD_ORDER_OPTIONS,
@@ -68,10 +68,9 @@ function latestValidTimestamp(values: readonly (string | null | undefined)[]): s
 function resolveAuthoritativeWorkItem(
   id: string,
   specById: ReadonlyMap<string, WorkItemRecord>,
-  quarantineById: ReadonlyMap<string, WorkItemRecord>,
-  detailsById?: Readonly<Record<string, WorkItemDetail>>
+  quarantineById: ReadonlyMap<string, WorkItemRecord>
 ): WorkItemRecord | null {
-  return specById.get(id) ?? quarantineById.get(id) ?? detailsById?.[id]?.workItem ?? null;
+  return specById.get(id) ?? quarantineById.get(id) ?? null;
 }
 
 function resolveRowPriority(
@@ -105,10 +104,7 @@ function resolveRowUpdatedAt(
   );
 }
 
-export function buildInboxRows(
-  inbox: ProjectInbox,
-  detailsById?: Readonly<Record<string, WorkItemDetail>>
-): InboxQueueRow[] {
+export function buildInboxRows(inbox: ProjectInbox): InboxQueueRow[] {
   const specItems = inbox.awaitingSpecApprovalItems ?? [];
   const specById = new Map(specItems.map((item) => [item.id, item]));
   const quarantineById = new Map(inbox.quarantinedItems.map((item) => [item.id, item]));
@@ -134,8 +130,7 @@ export function buildInboxRows(
     const authoritative = resolveAuthoritativeWorkItem(
       gate.workItemId,
       specById,
-      quarantineById,
-      detailsById
+      quarantineById
     );
     const gateTypes: string[] = [];
     for (const entry of gates) {

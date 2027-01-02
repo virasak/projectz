@@ -79,11 +79,17 @@ interface PacketEntry {
   error: string | null;
 }
 
-interface InboxDataState {
-  detailsById: Record<string, WorkItemDetail>;
-  packetsById: Record<string, PacketEntry>;
-  detailErrorsById: Record<string, string>;
+interface SelectedItemState {
+  projectId: string | null;
+  workItemId: string | null;
+  detail: WorkItemDetail | null;
+  packet: PacketEntry | null;
+  error: string | null;
   loading: boolean;
+}
+
+interface InboxDataState {
+  selected: SelectedItemState;
   busyId: string | null;
   actionError: string | null;
 }
@@ -107,10 +113,14 @@ export function InboxView(props: InboxViewProps) {
   const orderSelectId = createUniqueId();
   const [inboxOrder, setInboxOrder] = createSignal<InboxOrderMode>(readStoredInboxOrder());
   const [inboxData, setInboxData] = createStore<InboxDataState>({
-    detailsById: {},
-    packetsById: {},
-    detailErrorsById: {},
-    loading: false,
+    selected: {
+      projectId: null,
+      workItemId: null,
+      detail: null,
+      packet: null,
+      error: null,
+      loading: false,
+    },
     busyId: null,
     actionError: null,
   });
@@ -119,21 +129,7 @@ export function InboxView(props: InboxViewProps) {
     overridesByItemId: {},
   });
 
-  const uniqueItemIds = createMemo(() => {
-    const ids = new Set<string>();
-    for (const gate of props.inbox.pendingGates) {
-      ids.add(gate.workItemId);
-    }
-    for (const item of props.inbox.quarantinedItems) {
-      ids.add(item.id);
-    }
-    for (const item of props.inbox.awaitingSpecApprovalItems ?? []) {
-      ids.add(item.id);
-    }
-    return Array.from(ids);
-  });
-
-  const baseInboxRows = createMemo(() => buildInboxRows(props.inbox, inboxData.detailsById));
+  const baseInboxRows = createMemo(() => buildInboxRows(props.inbox));
   const inboxRows = createMemo(() => sortInboxRows(baseInboxRows(), inboxOrder()));
   const [cursor, setCursor] = createSignal<InboxCursor | null>(null);
   const [inboxPageSize] = createSignal<PageSize>(DEFAULT_INBOX_PAGE_SIZE);
@@ -241,29 +237,70 @@ export function InboxView(props: InboxViewProps) {
     }
   );
 
-  const fetchKey = createMemo(() => `${props.refreshNonce}:${uniqueItemIds().join(",")}`);
+  const matchesSelected = (id: string) =>
+    inboxData.selected.projectId === props.inbox.projectId && inboxData.selected.workItemId === id;
+
+  const detailForItem = (id: string): WorkItemDetail | null =>
+    matchesSelected(id) ? inboxData.selected.detail : null;
+
+  const packetForItem = (id: string): PacketEntry | null =>
+    matchesSelected(id) ? inboxData.selected.packet : null;
+
+  const errorForItem = (id: string): string | null =>
+    matchesSelected(id) ? inboxData.selected.error : null;
+
+  const isLoadingForItem = (id: string): boolean => {
+    if (props.refreshNonce < 0) {
+      return false;
+    }
+    if (!matchesSelected(id)) {
+      return true;
+    }
+    return inboxData.selected.loading;
+  };
+
+  const fetchKey = createMemo(
+    () => `${props.inbox.projectId}\0${selectedId() ?? ""}\0${props.refreshNonce}`
+  );
 
   createEffect(fetchKey, () => {
+    const projectId = untrack(() => props.inbox.projectId);
+    const id = untrack(selectedId);
     const nonce = untrack(() => props.refreshNonce);
-    const ids = untrack(uniqueItemIds);
-    if (nonce < 0 || ids.length === 0) {
+    if (nonce < 0 || id === null) {
       setInboxData((draft) => {
-        draft.detailsById = {};
-        draft.packetsById = {};
-        draft.detailErrorsById = {};
-        draft.loading = false;
+        draft.selected = {
+          projectId: null,
+          workItemId: null,
+          detail: null,
+          packet: null,
+          error: null,
+          loading: false,
+        };
       });
       return;
     }
 
     const controller = new AbortController();
     setInboxData((draft) => {
-      draft.loading = true;
+      const sameItem =
+        draft.selected.projectId === projectId && draft.selected.workItemId === id;
+      draft.selected = {
+        projectId,
+        workItemId: id,
+        detail: sameItem ? draft.selected.detail : null,
+        packet: sameItem ? draft.selected.packet : null,
+        error: null,
+        loading: true,
+      };
     });
 
-    Promise.allSettled(
-      ids.map(async (id) => {
+    void (async () => {
+      try {
         const detail = await fetchWorkItemDetail(id, { signal: controller.signal });
+        if (controller.signal.aborted) {
+          return;
+        }
         const packetKey =
           detail.pullRequests.find((pr) => pr.verificationR2Key)?.verificationR2Key ??
           detail.artifactUris.find((u) => u.r2Key.includes("verification-"))?.r2Key ??
@@ -273,10 +310,13 @@ export function InboxView(props: InboxViewProps) {
         if (packetKey) {
           try {
             const packet = await fetchVerificationPacket(packetKey, { signal: controller.signal });
+            if (controller.signal.aborted) {
+              return;
+            }
             packetEntry = { key: packetKey, packet, error: null };
           } catch (err: unknown) {
             if (controller.signal.aborted || isAbortError(err)) {
-              throw err;
+              return;
             }
             packetEntry = {
               key: packetKey,
@@ -286,49 +326,39 @@ export function InboxView(props: InboxViewProps) {
           }
         }
 
-        return { id, detail, packetEntry };
-      })
-    )
-      .then((results) => {
         if (controller.signal.aborted) {
           return;
         }
-        const nextDetails: Record<string, WorkItemDetail> = {};
-        const nextPackets: Record<string, PacketEntry> = {};
-        const nextDetailErrors: Record<string, string> = {};
-        for (let index = 0; index < results.length; index += 1) {
-          const result = results[index];
-          const id = ids[index];
-          if (!result || id === undefined) {
-            continue;
-          }
-          if (result.status === "fulfilled") {
-            nextDetails[result.value.id] = result.value.detail;
-            if (result.value.packetEntry) {
-              nextPackets[result.value.id] = result.value.packetEntry;
-            }
-          } else if (!controller.signal.aborted && !isAbortError(result.reason)) {
-            nextDetailErrors[id] =
-              result.reason instanceof Error
-                ? result.reason.message
-                : "Failed to load work item details";
-          }
+        // Commit detail and packet together so a live refresh never flickers the packet section.
+        setInboxData((draft) => {
+          draft.selected = {
+            projectId,
+            workItemId: id,
+            detail,
+            packet: packetEntry,
+            error: null,
+            loading: false,
+          };
+        });
+      } catch (err: unknown) {
+        if (controller.signal.aborted || isAbortError(err)) {
+          return;
         }
-        if (!controller.signal.aborted) {
-          setInboxData((draft) => {
-            draft.detailsById = nextDetails;
-            draft.packetsById = nextPackets;
-            draft.detailErrorsById = nextDetailErrors;
-          });
-        }
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          setInboxData((draft) => {
-            draft.loading = false;
-          });
-        }
-      });
+        const message = err instanceof Error ? err.message : "Failed to load work item details";
+        setInboxData((draft) => {
+          const sameItem =
+            draft.selected.projectId === projectId && draft.selected.workItemId === id;
+          draft.selected = {
+            projectId,
+            workItemId: id,
+            detail: sameItem ? draft.selected.detail : null,
+            packet: sameItem ? draft.selected.packet : null,
+            error: message,
+            loading: false,
+          };
+        });
+      }
+    })();
 
     return () => {
       controller.abort();
@@ -547,12 +577,6 @@ export function InboxView(props: InboxViewProps) {
         </div>
       </Show>
 
-      <Show when={inboxData.loading && Object.keys(inboxData.detailsById).length === 0}>
-        <p class="m-0 text-sm text-text-secondary">
-          Loading verification packets and review findings…
-        </p>
-      </Show>
-
       <Show when={totalCount() > 0 && selectedId()}>
         {(activeId) => (
           <div class="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(16rem,22rem)_minmax(0,1fr)]">
@@ -668,6 +692,7 @@ export function InboxView(props: InboxViewProps) {
 
             <div
               data-inbox-pane="reading"
+              aria-busy={isLoadingForItem(activeId()) ? "true" : undefined}
               class={cx("flex min-w-0 flex-col gap-4", !paneOpen() && "max-lg:hidden")}
             >
               <Show when={selectedRow()}>
@@ -699,11 +724,21 @@ export function InboxView(props: InboxViewProps) {
                 )}
               </Show>
 
+              <Show when={isLoadingForItem(activeId()) && !detailForItem(activeId())}>
+                <p
+                  class="m-0 text-sm text-text-secondary"
+                  role="status"
+                  data-inbox-loading="true"
+                >
+                  Loading ticket details and verification packet…
+                </p>
+              </Show>
+
               <Show
                 when={
                   specApprovalItems().some((item) => item.id === activeId())
                     ? undefined
-                    : inboxData.detailErrorsById[activeId()]
+                    : errorForItem(activeId())
                 }
               >
                 {(err) => (
@@ -724,8 +759,8 @@ export function InboxView(props: InboxViewProps) {
               <div class="flex flex-col gap-4">
                 <For each={selectedGates()}>
                   {(gate) => {
-                    const detail = () => inboxData.detailsById[gate.workItemId];
-                    const packetEntry = () => inboxData.packetsById[gate.workItemId];
+                    const detail = () => detailForItem(gate.workItemId);
+                    const packetEntry = () => packetForItem(gate.workItemId);
                     const packet = () => packetEntry()?.packet ?? null;
                     const globs = () =>
                       props.inbox.trustBoundaryGlobs ?? detail()?.project.trustBoundaryGlobs ?? [];
@@ -881,7 +916,13 @@ export function InboxView(props: InboxViewProps) {
                           )}
                         </Show>
 
-                        <Show when={!packetEntry() && !inboxData.detailErrorsById[gate.workItemId]}>
+                        <Show
+                          when={
+                            !packetEntry() &&
+                            !errorForItem(gate.workItemId) &&
+                            (!isLoadingForItem(gate.workItemId) || detail() !== null)
+                          }
+                        >
                           <p class="m-0 text-xs text-text-muted">
                             No R2 verification packet attached to this gate.
                           </p>
@@ -1011,22 +1052,28 @@ export function InboxView(props: InboxViewProps) {
                                 <tbody class="divide-y divide-border-subtle">
                                   <For each={d().workItem.acceptanceCriteria}>
                                     {(criterion) => {
-                                      const p = packet();
-                                      const status = !p
-                                        ? "blocked"
-                                        : allTestsPassed() && !hasBlockingFinding()
-                                          ? "done"
-                                          : "quarantined";
-                                      const label = !p
-                                        ? "Pending Packet"
-                                        : allTestsPassed() && !hasBlockingFinding()
-                                          ? "Pass"
-                                          : "Needs Review";
-                                      const evidence = !p
-                                        ? "No verification packet linked"
-                                        : hasBlockingFinding()
-                                          ? "Open blocking review finding"
-                                          : `${p.testsRun.filter((t) => t.passed).length}/${p.testsRun.length} test commands passed`;
+                                      const criterionState = createMemo(() => {
+                                        const p = packet();
+                                        if (!p) {
+                                          return {
+                                            status: "blocked" as const,
+                                            label: "Pending Packet",
+                                            evidence: "No verification packet linked",
+                                          };
+                                        }
+                                        const blocking = hasBlockingFinding();
+                                        return {
+                                          status:
+                                            allTestsPassed() && !blocking
+                                              ? ("done" as const)
+                                              : ("quarantined" as const),
+                                          label:
+                                            allTestsPassed() && !blocking ? "Pass" : "Needs Review",
+                                          evidence: blocking
+                                            ? "Open blocking review finding"
+                                            : `${p.testsRun.filter((t) => t.passed).length}/${p.testsRun.length} test commands passed`,
+                                        };
+                                      });
                                       return (
                                         <tr>
                                           <th
@@ -1040,17 +1087,20 @@ export function InboxView(props: InboxViewProps) {
                                             class="px-3 py-2 whitespace-nowrap"
                                           >
                                             <span
-                                              class={cx(PILL_BASE, STATUS_PILL_CLASSES[status])}
-                                              data-status={status}
+                                              class={cx(
+                                                PILL_BASE,
+                                                STATUS_PILL_CLASSES[criterionState().status]
+                                              )}
+                                              data-status={criterionState().status}
                                             >
-                                              {label}
+                                              {criterionState().label}
                                             </span>
                                           </td>
                                           <td
                                             data-label="Evidence"
                                             class="px-3 py-2 text-text-secondary"
                                           >
-                                            {evidence}
+                                            {criterionState().evidence}
                                           </td>
                                         </tr>
                                       );
@@ -1179,7 +1229,7 @@ export function InboxView(props: InboxViewProps) {
 
                 <For each={specApprovalItems().filter((item) => item.id === activeId())}>
                   {(item) => {
-                    const detail = () => inboxData.detailsById[item.id];
+                    const detail = () => detailForItem(item.id);
                     const unfinishedBlockers = () =>
                       detail()?.blockers.filter((blocker) => blocker.status !== "done").length;
                     const showApprove = () =>
@@ -1217,7 +1267,7 @@ export function InboxView(props: InboxViewProps) {
                             </For>
                           </ul>
                         </Show>
-                        <Show when={inboxData.detailErrorsById[item.id]}>
+                        <Show when={errorForItem(item.id)}>
                           {(err) => (
                             <div
                               class={cx(
@@ -1253,7 +1303,7 @@ export function InboxView(props: InboxViewProps) {
 
                 <For each={props.inbox.quarantinedItems.filter((item) => item.id === activeId())}>
                   {(item) => {
-                    const detail = () => inboxData.detailsById[item.id];
+                    const detail = () => detailForItem(item.id);
                     const inputs = () => getInputsForItem(item);
                     const resetValidation = createMemo(() =>
                       validateAndBuildBudgetOverride(item, inputs())

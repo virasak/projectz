@@ -5840,11 +5840,15 @@ describe("View state management", () => {
     expect(findButtonByText(failingArticle, "Request changes")).toBeDefined();
 
     selectInboxOption(host, "CORE-32");
-    await vi.waitFor(() => {
-      expect(readingPane().textContent).toContain("Approve when complete");
+    const healthyArticle = await vi.waitFor(() => {
+      const article = host.querySelector('article[data-kind="spec-approval"]') as HTMLElement | null;
+      if (!article) {
+        throw new Error("Expected spec-approval article");
+      }
+      expect(findButtonByText(article, "Approve spec")).toBeDefined();
+      return article;
     });
-    const healthyArticle = host.querySelector('article[data-kind="spec-approval"]') as HTMLElement;
-    expect(healthyArticle).not.toBeNull();
+    expect(healthyArticle.textContent).toContain("Approve when complete");
     expect(healthyArticle.textContent).toContain("Healthy spec approval");
     expect(healthyArticle.querySelector('[role="alert"]')).toBeNull();
     expect(findButtonByText(healthyArticle, "Approve spec")).toBeDefined();
@@ -14794,6 +14798,9 @@ describe("PROJZ-119 work item ordering", () => {
       verdictsByWorkItemId: {},
     };
 
+    const fetchSpy = vi.fn(() => Promise.reject(new Error("Unexpected fetch")));
+    vi.stubGlobal("fetch", fetchSpy);
+
     const host = mountSolid(() => (
       <InboxView
         inbox={inbox}
@@ -14870,6 +14877,7 @@ describe("PROJZ-119 work item ordering", () => {
     expect(window.localStorage.getItem(INBOX_ORDER_STORAGE_KEY)).toBe("updatedAt-asc");
     expect(inboxOptions(host)[1]?.getAttribute("aria-selected")).toBe("true");
     expect(inboxOptions(host)[1]?.textContent).toContain("CORE-2");
+    expect(fetchSpy).not.toHaveBeenCalled();
 
     window.localStorage.removeItem(INBOX_ORDER_STORAGE_KEY);
   });
@@ -14955,5 +14963,588 @@ describe("PROJZ-119 work item ordering", () => {
     } finally {
       window.localStorage.removeItem(INBOX_ORDER_STORAGE_KEY);
     }
+  });
+});
+
+describe("PROJZ-128 selected-item inbox loading", () => {
+  it("InboxView loads detail and verification packet only for the selected item with 30 queued items", async () => {
+    const project = makeProject();
+    const pendingGates: ProjectInbox["pendingGates"] = Array.from({ length: 30 }, (_, i) => ({
+      id: `gate-${i + 1}`,
+      workItemId: `wi-${i + 1}`,
+      itemKey: `CORE-${i + 1}`,
+      workItemTitle: `Queued item ${i + 1}`,
+      workItemPriority: i % 5,
+      workItemUpdatedAt: `2026-02-${String((i % 28) + 1).padStart(2, "0")}T12:00:00.000Z`,
+      gateType: "trust_boundary",
+      status: "pending",
+      reason: `Reason ${i + 1}`,
+      requestedBy: "builder-1",
+      decidedBy: null,
+      decisionNote: null,
+      decidedAt: null,
+      createdAt: `2026-02-${String((i % 28) + 1).padStart(2, "0")}T10:00:00.000Z`,
+    }));
+
+    const detailRequests: string[] = [];
+    const packetRequests: string[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((input: string | URL) => {
+        const url = String(input);
+        if (url.includes("/api/v1/work-items/")) {
+          detailRequests.push(url);
+          const id = url.split("/api/v1/work-items/")[1] ?? "";
+          const num = Number(id.replace("wi-", ""));
+          const item = makeWorkItem({
+            id,
+            itemKey: `CORE-${num}`,
+            title: `Queued item ${num}`,
+            status: "awaiting_human_approval",
+            priority: (num - 1) % 5,
+          });
+          const detail = makeWorkItemDetail(item, project);
+          detail.pullRequests = [
+            {
+              id: `pr-${num}`,
+              workItemId: id,
+              repoId: "repo-1",
+              prNumber: num,
+              prUrl: `https://example.com/org/repo/pull/${num}`,
+              branchName: `feat/item-${num}`,
+              headSha: "1234567890abcdef",
+              prState: "open",
+              ciStatus: "success",
+              verificationR2Key: `verification-${num}`,
+              lastSyncedAt: "2026-02-01T00:00:00.000Z",
+            },
+          ];
+          return Promise.resolve(
+            new Response(JSON.stringify(detail), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            })
+          );
+        }
+        if (url.includes("/api/v1/artifacts/")) {
+          packetRequests.push(url);
+          const key = url.split("/api/v1/artifacts/")[1] ?? "";
+          const num = Number(key.replace("verification-", ""));
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                workItemId: `wi-${num}`,
+                itemKey: `CORE-${num}`,
+                actorId: "builder-1",
+                fencingToken: 1,
+                summary: `Packet summary for ${key}`,
+                diffSummary: "1 file changed",
+                filesChanged: ["src/auth.ts"],
+                testsRun: [{ command: "npm test", passed: true, exitCode: 0 }],
+                createdAt: "2026-02-01T00:00:00.000Z",
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } }
+            )
+          );
+        }
+        return Promise.reject(new Error(`Unexpected fetch URL: ${url}`));
+      })
+    );
+
+    const inbox: ProjectInbox = {
+      projectId: project.id,
+      trustBoundaryGlobs: [],
+      pendingGates,
+      awaitingSpecApprovalItems: [],
+      quarantinedItems: [],
+      verdictsByWorkItemId: {},
+    };
+
+    const host = mountSolid(() => (
+      <InboxView inbox={inbox} refreshNonce={0} onSelectWorkItem={vi.fn()} onMutated={vi.fn()} />
+    ));
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("Packet summary for verification-1");
+    });
+
+    expect(detailRequests).toEqual(["/api/v1/work-items/wi-1"]);
+    expect(packetRequests).toEqual(["/api/v1/artifacts/verification-1"]);
+  });
+
+  it("keeps existing details visible during live refresh of the same item and updates when settled", async () => {
+    const project = makeProject();
+    const item = makeWorkItem({
+      id: "wi-1",
+      itemKey: "CORE-1",
+      title: "Refreshable item",
+      status: "awaiting_human_approval",
+    });
+    const detail1 = makeWorkItemDetail(item, project);
+    detail1.pullRequests = [
+      {
+        id: "pr-1",
+        workItemId: "wi-1",
+        repoId: "repo-1",
+        prNumber: 1,
+        prUrl: "https://example.com/org/repo/pull/1",
+        branchName: "feat/initial-branch",
+        headSha: "1111111122222222",
+        prState: "open",
+        ciStatus: "success",
+        verificationR2Key: null,
+        lastSyncedAt: "2026-02-01T00:00:00.000Z",
+      },
+    ];
+    const detail2 = makeWorkItemDetail(item, project);
+    detail2.pullRequests = [
+      {
+        id: "pr-1",
+        workItemId: "wi-1",
+        repoId: "repo-1",
+        prNumber: 1,
+        prUrl: "https://example.com/org/repo/pull/1",
+        branchName: "feat/refreshed-branch",
+        headSha: "3333333344444444",
+        prState: "open",
+        ciStatus: "success",
+        verificationR2Key: null,
+        lastSyncedAt: "2026-02-02T00:00:00.000Z",
+      },
+    ];
+
+    let resolveSecond!: (response: Response) => void;
+    let callCount = 0;
+    const requestedUrls: string[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((input: string | URL) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        callCount += 1;
+        if (callCount === 1) {
+          return Promise.resolve(
+            new Response(JSON.stringify(detail1), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            })
+          );
+        }
+        return new Promise<Response>((resolve) => {
+          resolveSecond = resolve;
+        });
+      })
+    );
+
+    const inbox: ProjectInbox = {
+      projectId: project.id,
+      trustBoundaryGlobs: [],
+      pendingGates: [
+        {
+          id: "gate-1",
+          workItemId: "wi-1",
+          itemKey: "CORE-1",
+          workItemTitle: "Refreshable item",
+          workItemPriority: 1,
+          workItemUpdatedAt: "2026-02-01T00:00:00.000Z",
+          gateType: "trust_boundary",
+          status: "pending",
+          reason: "Touches auth",
+          requestedBy: "builder-1",
+          decidedBy: null,
+          decisionNote: null,
+          decidedAt: null,
+          createdAt: "2026-02-01T00:00:00.000Z",
+        },
+        {
+          id: "gate-2",
+          workItemId: "wi-2",
+          itemKey: "CORE-2",
+          workItemTitle: "Other queued item",
+          workItemPriority: 2,
+          workItemUpdatedAt: "2026-02-01T00:00:00.000Z",
+          gateType: "trust_boundary",
+          status: "pending",
+          reason: "Touches db",
+          requestedBy: "builder-1",
+          decidedBy: null,
+          decisionNote: null,
+          decidedAt: null,
+          createdAt: "2026-02-01T00:00:00.000Z",
+        },
+      ],
+      awaitingSpecApprovalItems: [],
+      quarantinedItems: [],
+      verdictsByWorkItemId: {},
+    };
+
+    const [nonce, setNonce] = createSignal(0);
+    const host = mountSolid(() => (
+      <InboxView
+        inbox={inbox}
+        refreshNonce={nonce()}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+
+    const readingPane = () => host.querySelector('[data-inbox-pane="reading"]') as HTMLElement;
+
+    await vi.waitFor(() => {
+      expect(readingPane().textContent).toContain("feat/initial-branch");
+      expect(readingPane().textContent).toContain("No R2 verification packet attached to this gate.");
+    });
+    expect(requestedUrls).toEqual(["/api/v1/work-items/wi-1"]);
+
+    setNonce(1);
+    flush();
+
+    await vi.waitFor(() => {
+      expect(callCount).toBe(2);
+    });
+    // Details and no-packet copy stay visible (no blanking or flicker) while refresh is pending.
+    expect(readingPane().getAttribute("aria-busy")).toBe("true");
+    expect(readingPane().querySelector('[data-inbox-loading="true"]')).toBeNull();
+    expect(readingPane().textContent).toContain("feat/initial-branch");
+    expect(readingPane().textContent).toContain("No R2 verification packet attached to this gate.");
+
+    resolveSecond(
+      new Response(JSON.stringify(detail2), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+
+    await vi.waitFor(() => {
+      expect(readingPane().textContent).toContain("feat/refreshed-branch");
+    });
+    expect(readingPane().getAttribute("aria-busy")).toBeNull();
+    expect(requestedUrls).toEqual(["/api/v1/work-items/wi-1", "/api/v1/work-items/wi-1"]);
+  });
+
+  it("aborts previous in-flight detail and packet requests when switching rows and ignores late responses", async () => {
+    const project = makeProject();
+    const item1 = makeWorkItem({
+      id: "wi-1",
+      itemKey: "CORE-1",
+      title: "First item",
+      status: "awaiting_human_approval",
+    });
+    const item2 = makeWorkItem({
+      id: "wi-2",
+      itemKey: "CORE-2",
+      title: "Second item",
+      status: "awaiting_human_approval",
+    });
+    const item3 = makeWorkItem({
+      id: "wi-3",
+      itemKey: "CORE-3",
+      title: "Third item",
+      status: "awaiting_human_approval",
+    });
+    const detail1 = makeWorkItemDetail(item1, project);
+    detail1.pullRequests = [
+      {
+        id: "pr-1",
+        workItemId: "wi-1",
+        repoId: "repo-1",
+        prNumber: 1,
+        prUrl: "https://example.com/org/repo/pull/1",
+        branchName: "feat/stale-item-1",
+        headSha: "1111111122222222",
+        prState: "open",
+        ciStatus: "success",
+        verificationR2Key: null,
+        lastSyncedAt: "2026-02-01T00:00:00.000Z",
+      },
+    ];
+    const detail2 = makeWorkItemDetail(item2, project);
+    detail2.pullRequests = [
+      {
+        id: "pr-2",
+        workItemId: "wi-2",
+        repoId: "repo-1",
+        prNumber: 2,
+        prUrl: "https://example.com/org/repo/pull/2",
+        branchName: "feat/item-2-branch",
+        headSha: "2222222233333333",
+        prState: "open",
+        ciStatus: "success",
+        verificationR2Key: "verification-2",
+        lastSyncedAt: "2026-02-01T00:00:00.000Z",
+      },
+    ];
+    const detail3 = makeWorkItemDetail(item3, project);
+    detail3.pullRequests = [
+      {
+        id: "pr-3",
+        workItemId: "wi-3",
+        repoId: "repo-1",
+        prNumber: 3,
+        prUrl: "https://example.com/org/repo/pull/3",
+        branchName: "feat/item-3-branch",
+        headSha: "3333333344444444",
+        prState: "open",
+        ciStatus: "success",
+        verificationR2Key: null,
+        lastSyncedAt: "2026-02-01T00:00:00.000Z",
+      },
+    ];
+
+    let resolveItem1!: (response: Response) => void;
+    let item1Signal: AbortSignal | undefined;
+    let item2PacketSignal: AbortSignal | undefined;
+    let resolveItem2Packet!: (response: Response) => void;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((input: string | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/work-items/wi-1")) {
+          item1Signal = init?.signal ?? undefined;
+          // Intentionally ignore AbortSignal to prove late responses are dropped.
+          return new Promise<Response>((resolve) => {
+            resolveItem1 = resolve;
+          });
+        }
+        if (url.endsWith("/api/v1/work-items/wi-2")) {
+          return Promise.resolve(
+            new Response(JSON.stringify(detail2), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            })
+          );
+        }
+        if (url.endsWith("/api/v1/artifacts/verification-2")) {
+          item2PacketSignal = init?.signal ?? undefined;
+          return new Promise<Response>((resolve) => {
+            resolveItem2Packet = resolve;
+          });
+        }
+        if (url.endsWith("/api/v1/work-items/wi-3")) {
+          return Promise.resolve(
+            new Response(JSON.stringify(detail3), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            })
+          );
+        }
+        return Promise.reject(new Error(`Unexpected fetch URL: ${url}`));
+      })
+    );
+
+    const inbox: ProjectInbox = {
+      projectId: project.id,
+      trustBoundaryGlobs: [],
+      pendingGates: [item1, item2, item3].map((item, i) => ({
+        id: `gate-${i + 1}`,
+        workItemId: item.id,
+        itemKey: item.itemKey,
+        workItemTitle: item.title,
+        workItemPriority: i,
+        workItemUpdatedAt: "2026-02-01T00:00:00.000Z",
+        gateType: "trust_boundary",
+        status: "pending",
+        reason: `Reason ${i + 1}`,
+        requestedBy: "builder-1",
+        decidedBy: null,
+        decisionNote: null,
+        decidedAt: null,
+        createdAt: "2026-02-01T00:00:00.000Z",
+      })),
+      awaitingSpecApprovalItems: [],
+      quarantinedItems: [],
+      verdictsByWorkItemId: {},
+    };
+
+    const host = mountSolid(() => (
+      <InboxView inbox={inbox} refreshNonce={0} onSelectWorkItem={vi.fn()} onMutated={vi.fn()} />
+    ));
+
+    const readingPane = () => host.querySelector('[data-inbox-pane="reading"]') as HTMLElement;
+
+    await vi.waitFor(() => {
+      expect(item1Signal).toBeDefined();
+    });
+    expect(readingPane().getAttribute("aria-busy")).toBe("true");
+    expect(readingPane().querySelector('[data-inbox-loading="true"]')).not.toBeNull();
+    expect(readingPane().textContent).not.toContain(
+      "No R2 verification packet attached to this gate."
+    );
+
+    // Switch to CORE-2 while CORE-1 detail request is still in flight.
+    selectInboxOption(host, "CORE-2");
+    await vi.waitFor(() => {
+      expect(item2PacketSignal).toBeDefined();
+    });
+    expect(item1Signal?.aborted).toBe(true);
+
+    // Late response for CORE-1 must never appear under CORE-2.
+    resolveItem1(
+      new Response(JSON.stringify(detail1), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(readingPane().textContent).not.toContain("feat/stale-item-1");
+
+    // Switch to CORE-3 while CORE-2 packet request is still in flight.
+    selectInboxOption(host, "CORE-3");
+    await vi.waitFor(() => {
+      expect(readingPane().textContent).toContain("feat/item-3-branch");
+    });
+    expect(item2PacketSignal?.aborted).toBe(true);
+    expect(readingPane().querySelector('[role="alert"]')).toBeNull();
+
+    // Late packet response for CORE-2 must never overwrite CORE-3.
+    resolveItem2Packet(
+      new Response(
+        JSON.stringify({
+          workItemId: "wi-2",
+          itemKey: "CORE-2",
+          actorId: "builder-1",
+          fencingToken: 1,
+          summary: "Stale packet from CORE-2",
+          diffSummary: "1 file changed",
+          filesChanged: ["src/a.ts"],
+          testsRun: [{ command: "npm test", passed: true, exitCode: 0 }],
+          createdAt: "2026-02-01T00:00:00.000Z",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(readingPane().textContent).toContain("feat/item-3-branch");
+    expect(readingPane().textContent).not.toContain("Stale packet from CORE-2");
+  });
+
+  it("never flashes stale details or accepts late responses across projects with overlapping work item IDs", async () => {
+    const projA = makeProject({ id: "proj-a", key: "ALP" });
+    const projB = makeProject({ id: "proj-b", key: "BET" });
+    const itemA = makeWorkItem({
+      id: "wi-shared",
+      projectId: projA.id,
+      itemKey: "ALP-1",
+      title: "Alpha item",
+      status: "awaiting_human_approval",
+    });
+    const itemB = makeWorkItem({
+      id: "wi-shared",
+      projectId: projB.id,
+      itemKey: "BET-1",
+      title: "Beta item",
+      status: "awaiting_human_approval",
+    });
+    const detailA = makeWorkItemDetail(itemA, projA);
+    detailA.pullRequests = [
+      {
+        id: "pr-a",
+        workItemId: "wi-shared",
+        repoId: "repo-a",
+        prNumber: 1,
+        prUrl: "https://example.com/org/a/pull/1",
+        branchName: "feat/alpha-only",
+        headSha: "aaaaaaaa11111111",
+        prState: "open",
+        ciStatus: "success",
+        verificationR2Key: null,
+        lastSyncedAt: "2026-02-01T00:00:00.000Z",
+      },
+    ];
+    const detailB = makeWorkItemDetail(itemB, projB);
+    detailB.pullRequests = [
+      {
+        id: "pr-b",
+        workItemId: "wi-shared",
+        repoId: "repo-b",
+        prNumber: 2,
+        prUrl: "https://example.com/org/b/pull/2",
+        branchName: "feat/beta-only",
+        headSha: "bbbbbbbb22222222",
+        prState: "open",
+        ciStatus: "success",
+        verificationR2Key: null,
+        lastSyncedAt: "2026-02-01T00:00:00.000Z",
+      },
+    ];
+
+    let call = 0;
+    let resolveB!: (response: Response) => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(() => {
+        call += 1;
+        if (call === 1) {
+          return Promise.resolve(
+            new Response(JSON.stringify(detailA), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            })
+          );
+        }
+        return new Promise<Response>((resolve) => {
+          resolveB = resolve;
+        });
+      })
+    );
+
+    const makeInbox = (proj: ProjectRecord, item: WorkItemRecord): ProjectInbox => ({
+      projectId: proj.id,
+      trustBoundaryGlobs: [],
+      pendingGates: [
+        {
+          id: `gate-${proj.id}`,
+          workItemId: item.id,
+          itemKey: item.itemKey,
+          workItemTitle: item.title,
+          workItemPriority: 1,
+          workItemUpdatedAt: "2026-02-01T00:00:00.000Z",
+          gateType: "trust_boundary",
+          status: "pending",
+          reason: `Reason for ${proj.id}`,
+          requestedBy: "builder-1",
+          decidedBy: null,
+          decisionNote: null,
+          decidedAt: null,
+          createdAt: "2026-02-01T00:00:00.000Z",
+        },
+      ],
+      awaitingSpecApprovalItems: [],
+      quarantinedItems: [],
+      verdictsByWorkItemId: {},
+    });
+
+    const [inbox, setInbox] = createSignal<ProjectInbox>(makeInbox(projA, itemA));
+    const host = mountSolid(() => (
+      <InboxView inbox={inbox()} refreshNonce={0} onSelectWorkItem={vi.fn()} onMutated={vi.fn()} />
+    ));
+
+    const readingPane = () => host.querySelector('[data-inbox-pane="reading"]') as HTMLElement;
+    await vi.waitFor(() => {
+      expect(readingPane().textContent).toContain("feat/alpha-only");
+    });
+
+    setInbox(makeInbox(projB, itemB));
+    flush();
+
+    expect(readingPane().textContent).not.toContain("feat/alpha-only");
+    expect(readingPane().getAttribute("aria-busy")).toBe("true");
+    expect(readingPane().querySelector('[data-inbox-loading="true"]')).not.toBeNull();
+
+    resolveB(
+      new Response(JSON.stringify(detailB), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+    await vi.waitFor(() => {
+      expect(readingPane().textContent).toContain("feat/beta-only");
+    });
+    expect(readingPane().textContent).not.toContain("feat/alpha-only");
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ProjectInbox, WorkItemDetail, WorkItemRecord } from "../api";
+import type { ProjectInbox, WorkItemRecord } from "../api";
 import {
   buildInboxRows,
   DEFAULT_INBOX_ORDER,
@@ -64,46 +64,6 @@ function makeGate(
     createdAt: overrides.createdAt ?? "2026-01-01T10:00:00.000Z",
     decidedAt: null,
     ...overrides,
-  };
-}
-
-function makeDetail(workItem: WorkItemRecord): WorkItemDetail {
-  return {
-    workItem,
-    project: {
-      id: "proj-1",
-      key: "CORE",
-      name: "Core",
-      description: "",
-      defaultBudget: {
-        maxAttempts: 3,
-        maxFixRounds: 3,
-        maxAgentTurns: 100,
-        maxCostUsd: 5,
-      },
-      trustBoundaryGlobs: [],
-      createdAt: "2026-01-01T00:00:00.000Z",
-      updatedAt: "2026-01-01T00:00:00.000Z",
-    },
-    parent: null,
-    children: [],
-    targetRepo: null,
-    blockers: [],
-    blockedItems: [],
-    checkpoints: [],
-    pullRequests: [],
-    reviewVerdicts: [],
-    reviewFindings: [],
-    approvalGates: [],
-    allowedActions: [],
-    media: [],
-    artifactUris: [],
-    events: [],
-    roleMessages: [],
-    usageEvents: [],
-    lastReviewedSha: null,
-    openBlockers: [],
-    permalink: `http://localhost/tickets/${workItem.itemKey}`,
   };
 }
 
@@ -248,37 +208,6 @@ describe("inboxItems", () => {
     expect(rows[4]?.priority).toBe(3);
     expect(rows[5]?.snippet).toBe("Quarantined");
     expect(rows[5]?.priority).toBe(1);
-  });
-
-  it("falls back to detailsById when gate lacks optional metadata", () => {
-    const inbox: ProjectInbox = {
-      projectId: "proj-1",
-      pendingGates: [
-        makeGate({
-          id: "g-1",
-          workItemId: "wi-det",
-          itemKey: "CORE-7",
-          workItemTitle: "Old title",
-          createdAt: "2026-01-01T00:00:00.000Z",
-        }),
-      ],
-      awaitingSpecApprovalItems: [],
-      quarantinedItems: [],
-      verdictsByWorkItemId: {},
-    };
-
-    const detailItem = makeWorkItem({
-      id: "wi-det",
-      itemKey: "CORE-7",
-      title: "Detail title",
-      priority: 0,
-      updatedAt: "2026-01-08T00:00:00.000Z",
-    });
-
-    const rows = buildInboxRows(inbox, { "wi-det": makeDetail(detailItem) });
-    expect(rows[0]?.title).toBe("Detail title");
-    expect(rows[0]?.priority).toBe(0);
-    expect(rows[0]?.updatedAt).toBe("2026-01-08T00:00:00.000Z");
   });
 
   it("sorts inbox rows across all 5 modes with missing values last", () => {
