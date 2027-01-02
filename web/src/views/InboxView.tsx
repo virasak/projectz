@@ -41,6 +41,7 @@ import { Button } from "../components/ui/Button";
 import { cx } from "../components/ui/classes";
 import { Field, FieldLabel, Label, TextInput } from "../components/ui/Field";
 import { AlertCircle, CheckCircle2, ExternalLink, Inbox } from "../components/ui/icons";
+import { PaginationBar } from "../components/ui/PaginationBar";
 import { Select } from "../components/ui/Select";
 import { toast } from "../components/ui/Toast";
 import { VerdictSummaryPills } from "../components/VerdictSummaryPills";
@@ -58,6 +59,7 @@ import {
   parseInboxOrderMode,
   sortInboxRows,
 } from "../lib/inboxItems";
+import { DEFAULT_INBOX_PAGE_SIZE, type PageSize, paginateItems } from "../lib/pagination";
 import { isSafeLinkUrl } from "../router";
 
 interface InboxViewProps {
@@ -126,6 +128,28 @@ export function InboxView(props: InboxViewProps) {
 
   const inboxRows = createMemo(() =>
     sortInboxRows(buildInboxRows(props.inbox, inboxData.detailsById), inboxOrder())
+  );
+  const [inboxPage, setInboxPage] = createSignal(1);
+  const [inboxPageSize] = createSignal<PageSize>(DEFAULT_INBOX_PAGE_SIZE);
+  const inboxSlice = createMemo(() => paginateItems(inboxRows(), inboxPage(), inboxPageSize()));
+
+  createEffect(
+    () => {
+      const totalPages = inboxSlice().totalPages;
+      return inboxPage() > totalPages ? totalPages : null;
+    },
+    (clampedPage) => {
+      if (clampedPage !== null) {
+        setInboxPage(clampedPage);
+      }
+    }
+  );
+
+  createEffect(
+    () => props.inbox.projectId,
+    () => {
+      setInboxPage(1);
+    }
   );
   const [pickedId, setPickedId] = createSignal<string | null>(null);
   const [paneOpen, setPaneOpen] = createSignal(false);
@@ -517,6 +541,7 @@ export function InboxView(props: InboxViewProps) {
                       setPickedId(currentId);
                     }
                     setInboxOrder(parsed);
+                    setInboxPage(1);
                     writeStoredInboxOrder(parsed);
                   }}
                   options={INBOX_ORDER_OPTIONS}
@@ -542,7 +567,7 @@ export function InboxView(props: InboxViewProps) {
                   }
                 }}
               >
-                <For each={inboxRows()}>
+                <For each={inboxSlice().items}>
                   {(row) => (
                     <ListboxItem
                       value={row.id}
@@ -581,6 +606,16 @@ export function InboxView(props: InboxViewProps) {
                   )}
                 </For>
               </Listbox>
+              <PaginationBar
+                ariaLabel="Approval inbox pagination"
+                page={inboxSlice().page}
+                pageSize={inboxPageSize()}
+                totalItems={inboxRows().length}
+                defaultPageSize={DEFAULT_INBOX_PAGE_SIZE}
+                compact={true}
+                onPageChange={(next) => setInboxPage(next)}
+                class="shrink-0 pt-1"
+              />
             </div>
 
             <div
