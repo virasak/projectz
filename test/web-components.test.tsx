@@ -34,6 +34,7 @@ import {
   type WorkItemMergeEligibility,
   type WorkItemRecord,
   type WorkItemStatus,
+  uploadWorkItemMedia,
 } from "../web/src/api";
 import { ActorTokenDialog } from "../web/src/components/ActorTokenDialog";
 import { MarkdownView } from "../web/src/components/MarkdownView";
@@ -62,6 +63,7 @@ import { TicketMergePrSection } from "../web/src/components/ticket/TicketMergePr
 import { TicketPullRequestsAndReviews } from "../web/src/components/ticket/TicketPullRequestsAndReviews";
 import { TicketSidebar } from "../web/src/components/ticket/TicketSidebar";
 import { VerdictSummaryPills } from "../web/src/components/VerdictSummaryPills";
+import { toast } from "../web/src/components/ui/Toast";
 import { WorkerLogsPanel } from "../web/src/components/WorkerLogsPanel";
 import { WorkItemDialog } from "../web/src/components/WorkItemDialog";
 import { KANBAN_COLUMNS } from "../web/src/lib/boardDnd";
@@ -8852,10 +8854,10 @@ describe("QuickWorkItemDialog", () => {
       expect(document.body.textContent).toContain("Created in Backlog for PM triage.");
 
       const form = document.body.querySelector("form") as HTMLFormElement;
-      const inputs = form.querySelectorAll("input, textarea, select");
+      const inputs = form.querySelectorAll('input:not([type="file"]), textarea, select');
       expect(inputs).toHaveLength(2);
 
-      const titleInput = form.querySelector("input") as HTMLInputElement;
+      const titleInput = form.querySelector('input[type="text"]') as HTMLInputElement;
       const descriptionArea = form.querySelector("textarea") as HTMLTextAreaElement;
       expect(titleInput.type).toBe("text");
       expect(titleInput.hasAttribute("data-autofocus")).toBe(true);
@@ -9059,6 +9061,322 @@ describe("QuickWorkItemDialog", () => {
     setPreset("feature");
     flush();
     expect(form.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("uploads reference images via FormData without manual Content-Type and validates with Zod", async () => {
+    const mediaRecord = {
+      id: "med-1",
+      workItemId: "wi-1",
+      actorId: "actor-1",
+      label: "Before screenshot",
+      pairGroup: "login",
+      pairRole: "before",
+      r2Key: "media/wi-1/med-1.png",
+      url: "https://example.com/media/wi-1/med-1.png",
+      contentType: "image/png",
+      byteSize: 4,
+      sha256: "abc123",
+      createdAt: "2027-01-01T00:00:00.000Z",
+    };
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ media: mediaRecord }, 201));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const file = new File([new Uint8Array([1, 2, 3, 4])], "before.png", { type: "image/png" });
+    const uploaded = await uploadWorkItemMedia("wi/1", {
+      file,
+      label: "  Before screenshot  ",
+      pairGroup: "  login  ",
+      pairRole: "before",
+    });
+
+    expect(uploaded).toEqual(mediaRecord);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/v1/work-items/wi%2F1/media");
+    expect(init.method).toBe("POST");
+    expect(init.credentials).toBe("same-origin");
+    expect(init.headers).toBeUndefined();
+    expect(init.body).toBeInstanceOf(FormData);
+    const formData = init.body as FormData;
+    expect(formData.get("file")).toBeInstanceOf(File);
+    expect(formData.get("label")).toBe("Before screenshot");
+    expect(formData.get("pairGroup")).toBe("login");
+    expect(formData.get("pairRole")).toBe("before");
+  });
+
+  it("supports attach via file input, drag-drop, paste (without intercepting text), remove, and partial failure retry-only flow", async () => {
+    let urlCounter = 0;
+    const createObjectURL = vi.fn(() => `blob:http://localhost/img-${++urlCounter}`);
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL, revokeObjectURL }));
+
+    const createdItem = makeWorkItem({
+      id: "wi-media-1",
+      itemKey: "CORE-121",
+      title: "Visual bug",
+      status: "backlog",
+    });
+
+    let mediaAttempt = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/v1/projects/proj-1/commands") {
+        return jsonResponse(
+          {
+            command: "create_work_item",
+            workItem: createdItem,
+            permalink: "http://localhost/tickets/CORE-121",
+          },
+          201
+        );
+      }
+      if (url === "/api/v1/work-items/wi-media-1/media") {
+        mediaAttempt += 1;
+        // Fail the second image on initial batch, succeed on retry
+        if (mediaAttempt === 2) {
+          return jsonResponse(
+            { error: { code: "INTERNAL_ERROR", message: "Upload failed for second" } },
+            500
+          );
+        }
+        return jsonResponse(
+          {
+            media: {
+              id: `med-${mediaAttempt}`,
+              workItemId: createdItem.id,
+              actorId: "actor-1",
+              label: `Image ${mediaAttempt}`,
+              pairGroup: null,
+              pairRole: null,
+              r2Key: `media/${createdItem.id}/med-${mediaAttempt}.png`,
+              url: `https://example.com/media/${createdItem.id}/med-${mediaAttempt}.png`,
+              contentType: "image/png",
+              byteSize: 8,
+              sha256: `sha-${mediaAttempt}`,
+              createdAt: "2027-01-01T00:00:00.000Z",
+            },
+          },
+          201
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const warnSpy = vi.spyOn(toast, "warning");
+    const onCreated = vi.fn();
+    const onClose = vi.fn();
+
+    mountSolid(() => (
+      <QuickWorkItemDialog
+        preset="bug"
+        projectId="proj-1"
+        onClose={onClose}
+        onCreated={onCreated}
+      />
+    ));
+    flush();
+
+    const form = document.body.querySelector("form") as HTMLFormElement;
+    const titleInput = form.querySelector('input[type="text"]') as HTMLInputElement;
+    const descriptionArea = form.querySelector("textarea") as HTMLTextAreaElement;
+    const fileInput = form.querySelector('input[type="file"]') as HTMLInputElement;
+    const dropzone = form.querySelector('[aria-label="Reference image dropzone"]') as HTMLElement;
+
+    // 1. Attach via file input
+    const file1 = new File([new Uint8Array([1, 2, 3, 4])], "first.png", {
+      type: "image/png",
+      lastModified: 1,
+    });
+    Object.defineProperty(fileInput, "files", { configurable: true, value: [file1] });
+    fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    flush();
+    expect(form.querySelectorAll("ul li")).toHaveLength(1);
+
+    // 2. Attach via drag-and-drop
+    const file2 = new File([new Uint8Array([5, 6, 7, 8])], "second.png", {
+      type: "image/png",
+      lastModified: 2,
+    });
+    const dropEvent = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(dropEvent, "dataTransfer", { value: { files: [file2] } });
+    dropzone.dispatchEvent(dropEvent);
+    flush();
+    expect(form.querySelectorAll("ul li")).toHaveLength(2);
+
+    // 3. Plain text paste is NOT intercepted
+    const textPasteEvent = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(textPasteEvent, "clipboardData", {
+      value: {
+        items: [{ kind: "string", type: "text/plain", getAsFile: () => null }],
+        files: [],
+      },
+    });
+    form.dispatchEvent(textPasteEvent);
+    flush();
+    expect(textPasteEvent.defaultPrevented).toBe(false);
+    expect(form.querySelectorAll("ul li")).toHaveLength(2);
+
+    // 4. Image paste IS intercepted and attached
+    const file3 = new File([new Uint8Array([9, 10, 11, 12])], "image.png", {
+      type: "image/png",
+      lastModified: 3,
+    });
+    const imgPasteEvent = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(imgPasteEvent, "clipboardData", {
+      value: {
+        items: [{ kind: "file", type: "image/png", getAsFile: () => file3 }],
+        files: [],
+      },
+    });
+    form.dispatchEvent(imgPasteEvent);
+    flush();
+    expect(imgPasteEvent.defaultPrevented).toBe(true);
+    expect(form.querySelectorAll("ul li")).toHaveLength(3);
+
+    // 5. Remove third image and verify object URL revocation
+    const removeBtn = form.querySelector(
+      'button[aria-label="Remove image: Reference image 1"]'
+    ) as HTMLButtonElement;
+    expect(removeBtn).not.toBeNull();
+    removeBtn.click();
+    flush();
+    expect(form.querySelectorAll("ul li")).toHaveLength(2);
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:http://localhost/img-3");
+
+    // 6. Submit -> create succeeds, image 1 succeeds, image 2 fails -> retry mode
+    setInputValue(titleInput, "Visual bug");
+    setInputValue(descriptionArea, "Button misaligned");
+    flush();
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("Retry Failed Uploads");
+    });
+    expect(onCreated).toHaveBeenCalledTimes(1);
+    expect(onCreated).toHaveBeenCalledWith(createdItem);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).toContain("Done");
+    expect(form.querySelectorAll("ul li")).toHaveLength(1);
+    expect(form.textContent).toContain("Upload failed for second");
+    expect(titleInput.disabled).toBe(true);
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:http://localhost/img-1");
+
+    // 7. Retry uploads ONLY failed image without re-calling create_work_item
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => {
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+    const commandCalls = fetchMock.mock.calls.filter(
+      ([url]) => String(url) === "/api/v1/projects/proj-1/commands"
+    );
+    const mediaCalls = fetchMock.mock.calls.filter(
+      ([url]) => String(url) === "/api/v1/work-items/wi-media-1/media"
+    );
+    expect(commandCalls).toHaveLength(1);
+    expect(mediaCalls).toHaveLength(3);
+    expect(onCreated).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:http://localhost/img-2");
+  });
+});
+
+describe("NewWorkItemDialog", () => {
+  it("supports image paste, Done closing retry mode without duplicate creation, and revokes object URLs on close", async () => {
+    let urlCounter = 0;
+    const createObjectURL = vi.fn(() => `blob:http://localhost/new-${++urlCounter}`);
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL, revokeObjectURL }));
+
+    const createdItem = makeWorkItem({
+      id: "wi-new-1",
+      itemKey: "CORE-122",
+      title: "Full dialog bug",
+      status: "ready",
+    });
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/v1/projects/proj-1/commands") {
+        return jsonResponse(
+          {
+            command: "create_work_item",
+            workItem: createdItem,
+            permalink: "http://localhost/tickets/CORE-122",
+          },
+          201
+        );
+      }
+      if (url === "/api/v1/work-items/wi-new-1/media") {
+        return jsonResponse(
+          { error: { code: "INTERNAL_ERROR", message: "Storage busy" } },
+          500
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const [open, setOpen] = createSignal(true);
+    const onCreated = vi.fn();
+    const onClose = vi.fn(() => setOpen(false));
+
+    mountSolid(() => (
+      <NewWorkItemDialog
+        open={open()}
+        projectId="proj-1"
+        repositories={[]}
+        existingItems={[]}
+        onClose={onClose}
+        onCreated={onCreated}
+      />
+    ));
+    flush();
+
+    const form = document.body.querySelector("form") as HTMLFormElement;
+    const titleInput = form.querySelector("input[required]") as HTMLInputElement;
+    const specArea = form.querySelector("textarea[required]") as HTMLTextAreaElement;
+
+    const pastedFile = new File([new Uint8Array([1, 2, 3])], "error_state.png", {
+      type: "image/png",
+      lastModified: 10,
+    });
+    const pasteEvent = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(pasteEvent, "clipboardData", {
+      value: {
+        items: [{ kind: "file", type: "image/png", getAsFile: () => pastedFile }],
+        files: [],
+      },
+    });
+    form.dispatchEvent(pasteEvent);
+    flush();
+    expect(pasteEvent.defaultPrevented).toBe(true);
+    expect(form.querySelectorAll("ul li")).toHaveLength(1);
+
+    setInputValue(titleInput, "Full dialog bug");
+    setInputValue(specArea, "Repro steps with screenshot");
+    flush();
+
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain("Retry Failed Uploads");
+    });
+    expect(onCreated).toHaveBeenCalledTimes(1);
+    expect(form.textContent).toContain("Storage busy");
+
+    const doneButton = findButtonByText(document.body, "Done");
+    expect(doneButton).toBeDefined();
+    doneButton?.click();
+    flush();
+
+    await vi.waitFor(() => {
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:http://localhost/new-1");
+    const commandCalls = fetchMock.mock.calls.filter(
+      ([url]) => String(url) === "/api/v1/projects/proj-1/commands"
+    );
+    expect(commandCalls).toHaveLength(1);
   });
 });
 
