@@ -9,10 +9,14 @@ import type {
   ProjectInbox,
   ProjectRecord,
   ProjectTelemetry,
+  WorkItemDetail,
   WorkItemRecord,
   WorkItemStatus,
 } from "../web/src/api";
-import { BOARD_ORDER_STORAGE_KEY } from "../web/src/components/app/shellStorage";
+import {
+  BOARD_ORDER_STORAGE_KEY,
+  INBOX_ORDER_STORAGE_KEY,
+} from "../web/src/components/app/shellStorage";
 import { PaginationBar } from "../web/src/components/ui/PaginationBar";
 import { BoardView } from "../web/src/views/BoardView";
 import { DagView } from "../web/src/views/DagView";
@@ -43,6 +47,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   window.localStorage.removeItem(BOARD_ORDER_STORAGE_KEY);
+  window.localStorage.removeItem(INBOX_ORDER_STORAGE_KEY);
 });
 
 function makeCountsByStatus(
@@ -688,5 +693,456 @@ describe("InboxView pagination", () => {
     setInbox(makeInbox(30, "proj-2"));
     flush();
     expect(pagination()?.querySelector("[data-pagination-range]")?.textContent).toBe("1–25 of 30");
+  });
+
+  function stubInboxFetchNotFound() {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({}), { status: 404 }))
+    );
+  }
+
+  function makePendingGate(
+    index: number,
+    options?: {
+      id?: string;
+      projectId?: string;
+      workItemId?: string;
+      itemKey?: string;
+      title?: string;
+      priority?: number;
+      updatedAt?: string;
+    }
+  ): ProjectInbox["pendingGates"][number] {
+    const num = index + 1;
+    const projectId = options?.projectId ?? "proj-1";
+    const keyPrefix = projectId === "proj-1" ? "CORE" : "ALT";
+    const ts =
+      options?.updatedAt ?? `2026-01-${String((index % 28) + 1).padStart(2, "0")}T00:00:00.000Z`;
+    return {
+      id: options?.id ?? `gate-${projectId}-${num}`,
+      projectId,
+      workItemId: options?.workItemId ?? `wi-${num}`,
+      itemKey: options?.itemKey ?? `${keyPrefix}-${num}`,
+      workItemTitle: options?.title ?? `${keyPrefix} approval item ${num}`,
+      workItemPriority: options?.priority ?? index % 5,
+      workItemUpdatedAt: ts,
+      gateType: "trust_boundary",
+      reason: "Touches auth",
+      requestedBy: "builder-1",
+      status: "pending",
+      decidedBy: null,
+      decisionNote: null,
+      createdAt: ts,
+      decidedAt: null,
+    };
+  }
+
+  function makeGateInbox(
+    gates: ProjectInbox["pendingGates"],
+    projectId = "proj-1"
+  ): ProjectInbox {
+    return {
+      projectId,
+      pendingGates: gates,
+      quarantinedItems: [],
+      awaitingSpecApprovalItems: [],
+      trustBoundaryGlobs: [],
+      verdictsByWorkItemId: {},
+    };
+  }
+
+  function makeWorkItemDetail(item: WorkItemRecord): WorkItemDetail {
+    return {
+      workItem: item,
+      project: makeProject({ id: item.projectId, key: item.itemKey.split("-")[0] ?? "CORE" }),
+      parent: null,
+      children: [],
+      targetRepo: null,
+      checkpoints: [],
+      blockers: [],
+      blockedItems: [],
+      pullRequests: [],
+      reviewFindings: [],
+      reviewVerdicts: [],
+      lastReviewedSha: null,
+      openBlockers: [],
+      media: [],
+      approvalGates: [],
+      allowedActions: [],
+      events: [],
+      roleMessages: [],
+      usageEvents: [],
+      artifactUris: [],
+    };
+  }
+
+  function mountInbox(initialInbox: ProjectInbox) {
+    const [inbox, setInbox] = createSignal<ProjectInbox>(initialInbox);
+    const host = mountSolid(() => (
+      <InboxView
+        inbox={inbox()}
+        refreshNonce={0}
+        onSelectWorkItem={vi.fn()}
+        onMutated={vi.fn()}
+      />
+    ));
+    const listPane = () => host.querySelector('[data-inbox-pane="list"]') as HTMLElement | null;
+    const readingPane = () =>
+      host.querySelector('[data-inbox-pane="reading"]') as HTMLElement | null;
+    const pagination = () => host.querySelector('nav[aria-label="Approval inbox pagination"]');
+    const rangeText = () =>
+      pagination()?.querySelector("[data-pagination-range]")?.textContent ?? null;
+    const selectedOption = () =>
+      listPane()?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]') ?? null;
+    const readingKey = () => readingPane()?.querySelector(".font-mono")?.textContent?.trim() ?? null;
+    const readingTitle = () => readingPane()?.querySelector("h2")?.textContent?.trim() ?? null;
+    const optionByKey = (itemKey: string) =>
+      Array.from(listPane()?.querySelectorAll<HTMLElement>('[role="option"]') ?? []).find((el) =>
+        (el.textContent ?? "").includes(itemKey)
+      ) ?? null;
+    const clickNext = () => {
+      pagination()?.querySelector<HTMLButtonElement>('button[aria-label="Next page"]')?.click();
+      flush();
+    };
+    const clickPrev = () => {
+      pagination()?.querySelector<HTMLButtonElement>('button[aria-label="Previous page"]')?.click();
+      flush();
+    };
+    const expectSelected = (itemKey: string, title?: string) => {
+      const option = selectedOption();
+      expect(option).not.toBeNull();
+      expect(option?.textContent).toContain(itemKey);
+      expect(readingKey()).toBe(itemKey);
+      if (title !== undefined) {
+        expect(readingTitle()).toBe(title);
+      }
+    };
+    return {
+      host,
+      setInbox,
+      listPane,
+      readingPane,
+      pagination,
+      rangeText,
+      selectedOption,
+      readingKey,
+      readingTitle,
+      optionByKey,
+      clickNext,
+      clickPrev,
+      expectSelected,
+    };
+  }
+
+  it("highlights and displays the first row of the new page after clicking Next and Previous page", () => {
+    stubInboxFetchNotFound();
+    const gates = Array.from({ length: 30 }, (_, i) => makePendingGate(i));
+    const view = mountInbox(makeGateInbox(gates));
+
+    expect(view.rangeText()).toBe("1–25 of 30");
+    view.expectSelected("CORE-1", "CORE approval item 1");
+
+    view.clickNext();
+    expect(view.rangeText()).toBe("26–30 of 30");
+    view.expectSelected("CORE-26", "CORE approval item 26");
+
+    view.clickPrev();
+    expect(view.rangeText()).toBe("1–25 of 30");
+    view.expectSelected("CORE-1", "CORE approval item 1");
+  });
+
+  it("keeps page 2 open and selects the first remaining row when removing the selected item on page 2", () => {
+    stubInboxFetchNotFound();
+    const gates = Array.from({ length: 30 }, (_, i) => makePendingGate(i));
+    const view = mountInbox(makeGateInbox(gates));
+
+    view.clickNext();
+    expect(view.rangeText()).toBe("26–30 of 30");
+
+    const item27 = view.optionByKey("CORE-27");
+    expect(item27).not.toBeNull();
+    item27?.click();
+    flush();
+    view.expectSelected("CORE-27", "CORE approval item 27");
+
+    view.setInbox(makeGateInbox(gates.filter((gate) => gate.workItemId !== "wi-27")));
+    flush();
+
+    expect(view.rangeText()).toBe("26–29 of 29");
+    view.expectSelected("CORE-26", "CORE approval item 26");
+  });
+
+  it("clamps to the new last page and selects its first row when removing the sole item on the last page", () => {
+    stubInboxFetchNotFound();
+    const gates26 = Array.from({ length: 26 }, (_, i) => makePendingGate(i));
+    const view = mountInbox(makeGateInbox(gates26));
+
+    view.clickNext();
+    expect(view.rangeText()).toBe("26–26 of 26");
+    view.expectSelected("CORE-26", "CORE approval item 26");
+
+    view.setInbox(makeGateInbox(gates26.filter((gate) => gate.workItemId !== "wi-26")));
+    flush();
+
+    expect(view.pagination()).toBeNull();
+    expect(view.listPane()?.querySelectorAll('[role="option"]')).toHaveLength(25);
+    view.expectSelected("CORE-1", "CORE approval item 1");
+
+    cleanupAll();
+
+    const gates51 = Array.from({ length: 51 }, (_, i) => makePendingGate(i));
+    const multiView = mountInbox(makeGateInbox(gates51));
+    multiView.clickNext();
+    multiView.clickNext();
+    expect(multiView.rangeText()).toBe("51–51 of 51");
+    multiView.expectSelected("CORE-51", "CORE approval item 51");
+
+    multiView.setInbox(makeGateInbox(gates51.filter((gate) => gate.workItemId !== "wi-51")));
+    flush();
+
+    expect(multiView.rangeText()).toBe("26–50 of 50");
+    multiView.expectSelected("CORE-26", "CORE approval item 26");
+  });
+
+  it("follows the implicitly selected first item across pages when changing Order by", async () => {
+    stubInboxFetchNotFound();
+    const gates = Array.from({ length: 30 }, (_, i) =>
+      makePendingGate(i, { priority: i === 0 ? 4 : 2 })
+    );
+    const view = mountInbox(makeGateInbox(gates));
+
+    expect(view.rangeText()).toBe("1–25 of 30");
+    view.expectSelected("CORE-1", "CORE approval item 1");
+
+    await selectDropdownOption(view.host, "Order by", "Priority (P0 → P4)");
+
+    expect(view.rangeText()).toBe("26–30 of 30");
+    view.expectSelected("CORE-1", "CORE approval item 1");
+  });
+
+  it("follows an explicitly selected item from page 2 to its new page when re-sorting", async () => {
+    stubInboxFetchNotFound();
+    const gates = Array.from({ length: 30 }, (_, i) =>
+      makePendingGate(i, { priority: i === 26 ? 0 : 2 })
+    );
+    const view = mountInbox(makeGateInbox(gates));
+
+    view.clickNext();
+    const item27 = view.optionByKey("CORE-27");
+    expect(item27).not.toBeNull();
+    item27?.click();
+    flush();
+    view.expectSelected("CORE-27", "CORE approval item 27");
+
+    await selectDropdownOption(view.host, "Order by", "Priority (P0 → P4)");
+
+    expect(view.rangeText()).toBe("1–25 of 30");
+    view.expectSelected("CORE-27", "CORE approval item 27");
+
+    await selectDropdownOption(view.host, "Order by", "Default order");
+
+    expect(view.rangeText()).toBe("26–30 of 30");
+    view.expectSelected("CORE-27", "CORE approval item 27");
+  });
+
+  it("preserves the initially selected item when a live refresh prepends an earlier item", () => {
+    stubInboxFetchNotFound();
+    const gates = Array.from({ length: 10 }, (_, i) => makePendingGate(i));
+    const view = mountInbox(makeGateInbox(gates));
+
+    view.expectSelected("CORE-1", "CORE approval item 1");
+
+    const prepended = makePendingGate(99, {
+      id: "gate-urgent",
+      workItemId: "wi-urgent",
+      itemKey: "CORE-100",
+      title: "Urgent approval item",
+      priority: 0,
+    });
+    view.setInbox(makeGateInbox([prepended, ...gates]));
+    flush();
+
+    view.expectSelected("CORE-1", "CORE approval item 1");
+  });
+
+  it("follows a selected item onto page 2 when a live refresh inserts enough items ahead of it", () => {
+    stubInboxFetchNotFound();
+    const gates = Array.from({ length: 25 }, (_, i) => makePendingGate(i));
+    const view = mountInbox(makeGateInbox(gates));
+
+    const item25 = view.optionByKey("CORE-25");
+    expect(item25).not.toBeNull();
+    item25?.click();
+    flush();
+    view.expectSelected("CORE-25", "CORE approval item 25");
+
+    const inserted = Array.from({ length: 5 }, (_, i) =>
+      makePendingGate(100 + i, {
+        id: `gate-new-${i + 1}`,
+        workItemId: `wi-new-${i + 1}`,
+        itemKey: `CORE-${101 + i}`,
+        title: `New approval item ${i + 1}`,
+      })
+    );
+    view.setInbox(makeGateInbox([...inserted, ...gates]));
+    flush();
+
+    expect(view.rangeText()).toBe("26–30 of 30");
+    view.expectSelected("CORE-25", "CORE approval item 25");
+  });
+
+  it("follows the selected item across pages when async work item detail shifts its priority", async () => {
+    window.localStorage.setItem(INBOX_ORDER_STORAGE_KEY, "priority-asc");
+    let resolveDetail!: (response: Response) => void;
+    const detailPromise = new Promise<Response>((resolve) => {
+      resolveDetail = resolve;
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/work-items/wi-1")) {
+          return detailPromise;
+        }
+        return Promise.resolve(new Response(JSON.stringify({}), { status: 404 }));
+      })
+    );
+
+    const gates = Array.from({ length: 30 }, (_, i) =>
+      makePendingGate(i, { priority: i === 0 ? 0 : 2 })
+    );
+    const view = mountInbox(makeGateInbox(gates));
+
+    expect(view.rangeText()).toBe("1–25 of 30");
+    view.expectSelected("CORE-1", "CORE approval item 1");
+
+    const shifted = makeWorkItem(0, {
+      id: "wi-1",
+      itemKey: "CORE-1",
+      title: "CORE approval item 1",
+      priority: 4,
+    });
+    resolveDetail(
+      new Response(JSON.stringify(makeWorkItemDetail(shifted)), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+
+    await vi.waitFor(() => {
+      expect(view.rangeText()).toBe("26–30 of 30");
+      view.expectSelected("CORE-1", "CORE approval item 1");
+    });
+  });
+
+  it("resets page and clears stale selection when switching projects with overlapping IDs", () => {
+    stubInboxFetchNotFound();
+    const proj1Gates = Array.from({ length: 30 }, (_, i) =>
+      makePendingGate(i, {
+        projectId: "proj-1",
+        workItemId: `wi-${i + 1}`,
+        itemKey: `CORE-${i + 1}`,
+        title: `CORE approval item ${i + 1}`,
+      })
+    );
+    const proj2Gates = Array.from({ length: 30 }, (_, i) =>
+      makePendingGate(i, {
+        projectId: "proj-2",
+        workItemId: `wi-${i + 1}`,
+        itemKey: `ALT-${i + 1}`,
+        title: `ALT approval item ${i + 1}`,
+      })
+    );
+    const view = mountInbox(makeGateInbox(proj1Gates, "proj-1"));
+
+    view.clickNext();
+    const item27 = view.optionByKey("CORE-27");
+    expect(item27).not.toBeNull();
+    item27?.click();
+    flush();
+    view.expectSelected("CORE-27", "CORE approval item 27");
+
+    view.setInbox(makeGateInbox(proj2Gates, "proj-2"));
+    flush();
+
+    expect(view.rangeText()).toBe("1–25 of 30");
+    view.expectSelected("ALT-1", "ALT approval item 1");
+  });
+
+  it("resets to page 1 row 1 when switching to an empty project and back", () => {
+    stubInboxFetchNotFound();
+    const proj1Gates = Array.from({ length: 30 }, (_, i) =>
+      makePendingGate(i, {
+        projectId: "proj-1",
+        workItemId: `wi-${i + 1}`,
+        itemKey: `CORE-${i + 1}`,
+        title: `CORE approval item ${i + 1}`,
+      })
+    );
+    const view = mountInbox(makeGateInbox(proj1Gates, "proj-1"));
+
+    view.clickNext();
+    const item27 = view.optionByKey("CORE-27");
+    expect(item27).not.toBeNull();
+    item27?.click();
+    flush();
+    view.expectSelected("CORE-27", "CORE approval item 27");
+
+    view.setInbox(makeGateInbox([], "proj-2"));
+    flush();
+    expect(view.host.textContent).toContain("Inbox Clear");
+    expect(view.listPane()).toBeNull();
+    expect(view.readingPane()).toBeNull();
+
+    view.setInbox(makeGateInbox(proj1Gates, "proj-1"));
+    flush();
+    expect(view.rangeText()).toBe("1–25 of 30");
+    view.expectSelected("CORE-1", "CORE approval item 1");
+  });
+
+  it("shows Inbox Clear when emptied and resets cleanly when a previously selected ID reappears", () => {
+    stubInboxFetchNotFound();
+    const gates = Array.from({ length: 30 }, (_, i) => makePendingGate(i));
+    const view = mountInbox(makeGateInbox(gates));
+
+    const item5 = view.optionByKey("CORE-5");
+    expect(item5).not.toBeNull();
+    item5?.click();
+    flush();
+    view.expectSelected("CORE-5", "CORE approval item 5");
+
+    view.setInbox(makeGateInbox([]));
+    flush();
+    expect(view.host.textContent).toContain("Inbox Clear");
+    expect(view.listPane()).toBeNull();
+    expect(view.readingPane()).toBeNull();
+
+    view.setInbox(makeGateInbox(gates));
+    flush();
+    expect(view.rangeText()).toBe("1–25 of 30");
+    view.expectSelected("CORE-1", "CORE approval item 1");
+  });
+
+  it("returns focus to the visible selected option on page 2 after clicking Back to inbox", async () => {
+    stubInboxFetchNotFound();
+    const gates = Array.from({ length: 30 }, (_, i) => makePendingGate(i));
+    const view = mountInbox(makeGateInbox(gates));
+
+    view.clickNext();
+    expect(view.rangeText()).toBe("26–30 of 30");
+
+    const backButton = view.host.querySelector<HTMLButtonElement>('[data-action="inbox-back"]');
+    expect(backButton).not.toBeNull();
+    backButton?.click();
+    flush();
+
+    await vi.waitFor(() => {
+      const activeOption = view.selectedOption();
+      expect(activeOption).not.toBeNull();
+      expect(document.activeElement).toBe(activeOption);
+      expect(activeOption?.textContent).toContain("CORE-26");
+    });
   });
 });

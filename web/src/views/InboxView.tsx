@@ -56,6 +56,7 @@ import {
   buildInboxRows,
   INBOX_ORDER_OPTIONS,
   type InboxOrderMode,
+  pageForRowId,
   parseInboxOrderMode,
   sortInboxRows,
 } from "../lib/inboxItems";
@@ -92,6 +93,12 @@ interface InboxDraftState {
   overridesByItemId: Record<string, QuarantineResetInputs>;
 }
 
+interface InboxCursor {
+  projectId: string;
+  page: number;
+  pickedId: string | null;
+}
+
 export function InboxView(props: InboxViewProps) {
   const canApproveGates = () => props.canApproveGates !== false;
   const canDecideSpecs = () => props.canDecideSpecs === true;
@@ -126,49 +133,83 @@ export function InboxView(props: InboxViewProps) {
     return Array.from(ids);
   });
 
-  const inboxRows = createMemo(() =>
-    sortInboxRows(buildInboxRows(props.inbox, inboxData.detailsById), inboxOrder())
-  );
-  const [inboxPage, setInboxPage] = createSignal(1);
+  const baseInboxRows = createMemo(() => buildInboxRows(props.inbox, inboxData.detailsById));
+  const inboxRows = createMemo(() => sortInboxRows(baseInboxRows(), inboxOrder()));
+  const [cursor, setCursor] = createSignal<InboxCursor | null>(null);
   const [inboxPageSize] = createSignal<PageSize>(DEFAULT_INBOX_PAGE_SIZE);
+  const inboxPage = createMemo(() => {
+    const state = cursor();
+    return state && state.projectId === props.inbox.projectId ? state.page : 1;
+  });
+  const pickedId = createMemo(() => {
+    const state = cursor();
+    return state && state.projectId === props.inbox.projectId ? state.pickedId : null;
+  });
   const inboxSlice = createMemo(() => paginateItems(inboxRows(), inboxPage(), inboxPageSize()));
 
-  createEffect(
-    () => {
-      const totalPages = inboxSlice().totalPages;
-      return inboxPage() > totalPages ? totalPages : null;
-    },
-    (clampedPage) => {
-      if (clampedPage !== null) {
-        setInboxPage(clampedPage);
-      }
-    }
-  );
+  const desiredCursor = createMemo<InboxCursor>(() => {
+    const projectId = props.inbox.projectId;
+    const rows = inboxRows();
+    const pageSize = inboxPageSize();
+    const state = cursor();
 
-  createEffect(
-    () => props.inbox.projectId,
-    () => {
-      setInboxPage(1);
+    if (rows.length === 0) {
+      return { projectId, page: 1, pickedId: null };
     }
-  );
-  const [pickedId, setPickedId] = createSignal<string | null>(null);
+
+    if (!state || state.projectId !== projectId) {
+      const firstPage = paginateItems(rows, 1, pageSize);
+      return { projectId, page: 1, pickedId: firstPage.items[0]?.id ?? null };
+    }
+
+    const pickedPage = pageForRowId(rows, state.pickedId, pageSize);
+    if (pickedPage !== null && state.pickedId !== null) {
+      return { projectId, page: pickedPage, pickedId: state.pickedId };
+    }
+
+    const clamped = paginateItems(rows, state.page, pageSize);
+    return { projectId, page: clamped.page, pickedId: clamped.items[0]?.id ?? null };
+  });
+
+  createEffect(desiredCursor, (next) => {
+    setCursor((prev) =>
+      prev &&
+      prev.projectId === next.projectId &&
+      prev.page === next.page &&
+      prev.pickedId === next.pickedId
+        ? prev
+        : next
+    );
+  });
+
   const [paneOpen, setPaneOpen] = createSignal(false);
   const [focusSelectedOption, setFocusSelectedOption] = createSignal(false);
   let listRoot: HTMLDivElement | undefined;
 
   const selectedId = createMemo(() => {
-    const rows = inboxRows();
-    if (rows.length === 0) {
+    const visibleRows = inboxSlice().items;
+    if (visibleRows.length === 0) {
       return null;
     }
     const picked = pickedId();
-    if (picked !== null && rows.some((row) => row.id === picked)) {
+    if (picked !== null && visibleRows.some((row) => row.id === picked)) {
       return picked;
     }
-    return rows[0]?.id ?? null;
+    return visibleRows[0]?.id ?? null;
   });
 
-  const selectedRow = createMemo(() => inboxRows().find((row) => row.id === selectedId()) ?? null);
+  const selectedRow = createMemo(
+    () => inboxSlice().items.find((row) => row.id === selectedId()) ?? null
+  );
+
+  const handlePageChange = (next: number) => {
+    const slice = paginateItems(inboxRows(), next, inboxPageSize());
+    setCursor({
+      projectId: props.inbox.projectId,
+      page: slice.page,
+      pickedId: slice.items[0]?.id ?? null,
+    });
+  };
 
   const selectedGates = createMemo(() => {
     const id = selectedId();
@@ -537,11 +578,14 @@ export function InboxView(props: InboxViewProps) {
                       return;
                     }
                     const currentId = selectedId();
-                    if (currentId !== null) {
-                      setPickedId(currentId);
-                    }
+                    const nextRows = sortInboxRows(baseInboxRows(), parsed);
+                    const targetPage = pageForRowId(nextRows, currentId, inboxPageSize()) ?? 1;
                     setInboxOrder(parsed);
-                    setInboxPage(1);
+                    setCursor({
+                      projectId: props.inbox.projectId,
+                      page: targetPage,
+                      pickedId: currentId,
+                    });
                     writeStoredInboxOrder(parsed);
                   }}
                   options={INBOX_ORDER_OPTIONS}
@@ -557,7 +601,11 @@ export function InboxView(props: InboxViewProps) {
                 value={activeId()}
                 onValueChange={(value) => {
                   if (typeof value === "string") {
-                    setPickedId(value);
+                    setCursor({
+                      projectId: props.inbox.projectId,
+                      page: inboxSlice().page,
+                      pickedId: value,
+                    });
                   }
                 }}
                 onClick={openReadingPane}
@@ -613,7 +661,7 @@ export function InboxView(props: InboxViewProps) {
                 totalItems={inboxRows().length}
                 defaultPageSize={DEFAULT_INBOX_PAGE_SIZE}
                 compact={true}
-                onPageChange={(next) => setInboxPage(next)}
+                onPageChange={handlePageChange}
                 class="shrink-0 pt-1"
               />
             </div>

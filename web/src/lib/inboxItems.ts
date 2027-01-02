@@ -232,3 +232,16 @@ export function sortInboxRows(
     return compareItemKeys(a.itemKey, b.itemKey);
   });
 }
+
+export function pageForRowId(
+  rows: readonly InboxQueueRow[],
+  id: string | null,
+  pageSize: number
+): number | null {
+  if (id === null) {
+    return null;
+  }
+  const safeSize = Number.isFinite(pageSize) ? Math.max(1, Math.floor(pageSize)) : 1;
+  const index = rows.findIndex((row) => row.id === id);
+  return index >= 0 ? Math.floor(index / safeSize) + 1 : null;
+}
