@@ -3,6 +3,8 @@ import {
   asNonNegativeFinite,
   extractContentBlocksText,
   isRecord,
+  readCostUsd,
+  readUsageTokens,
   truncateLogLine,
 } from "./helpers";
 import { executableStartupMethods } from "./process";
@@ -750,12 +752,13 @@ export const acpAdapter: CodingAgentAdapter<"acp"> = {
     }
 
     if (typeof event.stopReason === "string" || isRecord(event.usage)) {
-      const hasUsage = isRecord(event.usage) ? sink.applyTurnUsage(event.usage) : false;
-      const cost = extractAcpCostAmount(event);
-      if (cost !== null) {
-        sink.applyTurnCost(cost);
-      }
-      if (hasUsage || typeof event.stopReason === "string") {
+      const acpCost = readCostUsd(event) === null ? extractAcpCostAmount(event) : null;
+      const summaryEvent = acpCost !== null ? { ...event, total_cost_usd: acpCost } : event;
+      sink.applyFinalSummary(summaryEvent);
+      if (
+        typeof event.stopReason === "string" ||
+        (isRecord(event.usage) && readUsageTokens(event.usage).hasAny)
+      ) {
         sink.incrementTurns(1);
       }
       return { logLine: null };
