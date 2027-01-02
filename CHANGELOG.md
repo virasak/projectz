@@ -2,6 +2,25 @@
 
 All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-builder`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and portable skills).
 
+## v0.19.0 (2027-01-02)
+
+Minor release renaming the `pm` worker role to `triage` and adding the unified `projectz-worker` supervisor CLI (1,144/1,144 tests across 68 suites, 14 lifecycle states, 15 D1 migrations, 22 D1 tables, 12 DO SQLite tables, 91 REST routes, 26 MCP tools).
+
+### Added
+
+- **`projectz-worker` supervisor (`#208`).** Standalone `worker-cli.js` supervisor (`worker-client/src/supervisor.ts`) with role selection, pre-flight actor separation, env scrubbing, line-prefixed stdio, backoff restarts, graceful shutdown, and config inspection.
+
+### Changed
+
+- **`pm` worker role renamed to `triage` (`#208`).** Unifies the worker role enum, D1/DO schemas, daemon config, Web UI labels, packaging scripts, and docs on `triage`; the former PM CLI binary is now `projectz-triage`. The `projectz-pm` skill name and product identifiers are unchanged.
+
+### Upgrade Notes
+
+- Apply D1 migration `0015_triage_worker_role.sql` (automated by the `v*` release workflow); it rewrites worker role values to `triage` (15 D1 migrations, 22 D1 tables, 12 DO SQLite tables).
+- Re-enroll or update scripts that reference the old PM binary or `npm run pm` to use `projectz-triage`.
+- Run `npm run prepare` to refresh synced skills.
+- No UI screenshot PNGs under `docs/manual/assets/` or `docs/slides/assets/` were recaptured during this release cut.
+
 ## v0.18.0 (2027-01-02)
 
 Minor release adding a command-level lease release endpoint, paginated GitLab merge request note lookup, and Approval Inbox and worker-client reliability fixes (1,118/1,118 tests across 66 suites, 14 lifecycle states, 14 D1 migrations, 22 D1 tables, 12 DO SQLite tables, 91 REST routes, 26 MCP tools).

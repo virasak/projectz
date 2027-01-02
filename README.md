@@ -652,7 +652,8 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 │   ├── 0011_push_subscriptions.sql
 │   ├── 0012_usage_effort.sql
 │   ├── 0013_spec_feedback.sql
-│   └── 0014_vcs_reconcile_effects.sql
+│   ├── 0014_vcs_reconcile_effects.sql
+│   └── 0015_triage_worker_role.sql
 ├── scripts/
 │   ├── build-docs.mjs          Static site builder & link/anchor/statechart parity verifier
 │   ├── copy-manual.mjs         Builds/copies multi-page manual and slides into web/dist/
