@@ -512,6 +512,10 @@ export function InboxView(props: InboxViewProps) {
                     if (!parsed) {
                       return;
                     }
+                    const currentId = selectedId();
+                    if (currentId !== null) {
+                      setPickedId(currentId);
+                    }
                     setInboxOrder(parsed);
                     writeStoredInboxOrder(parsed);
                   }}
