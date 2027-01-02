@@ -1,4 +1,4 @@
-import { createMemo, createSignal, createStore, createUniqueId, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, createStore, createUniqueId, For, Show } from "solid-js";
 import {
   type DagNode,
   type ProjectDag,
@@ -15,9 +15,16 @@ import { Button } from "../components/ui/Button";
 import { cx } from "../components/ui/classes";
 import { Field, FieldLabel } from "../components/ui/Field";
 import { AlertCircle, Plus, Trash2 } from "../components/ui/icons";
+import { PaginationBar } from "../components/ui/PaginationBar";
 import { SegmentedControl, type SegmentedOption } from "../components/ui/SegmentedControl";
 import { Select } from "../components/ui/Select";
 import { toast } from "../components/ui/Toast";
+import {
+  DEFAULT_TABLE_PAGE_SIZE,
+  formatPaginationRange,
+  type PageSize,
+  paginateItems,
+} from "../lib/pagination";
 
 interface DagViewProps {
   dag: ProjectDag;
@@ -146,6 +153,8 @@ export function DagView(props: DagViewProps) {
     busy: false,
     error: null,
   });
+  const [tablePage, setTablePage] = createSignal(1);
+  const [tablePageSize, setTablePageSize] = createSignal<PageSize>(DEFAULT_TABLE_PAGE_SIZE);
 
   const criticalSet = createMemo(() => new Set(props.dag.metrics.criticalPathIds));
 
@@ -238,6 +247,27 @@ export function DagView(props: DagViewProps) {
       }
       return a.itemKey.localeCompare(b.itemKey);
     })
+  );
+
+  const tableSlice = createMemo(() => paginateItems(sortedNodes(), tablePage(), tablePageSize()));
+
+  createEffect(
+    () => {
+      const totalPages = tableSlice().totalPages;
+      return tablePage() > totalPages ? totalPages : null;
+    },
+    (clampedPage) => {
+      if (clampedPage !== null) {
+        setTablePage(clampedPage);
+      }
+    }
+  );
+
+  createEffect(
+    () => props.dag.projectId,
+    () => {
+      setTablePage(1);
+    }
   );
 
   const nodeOptions = createMemo(() =>
@@ -648,7 +678,9 @@ export function DagView(props: DagViewProps) {
             id={tableCaptionId}
             class="border-b border-border-subtle bg-surface-muted/40 px-4 py-2.5 text-left text-xs font-semibold text-text-secondary"
           >
-            Topological dependency table ({sortedNodes().length} items)
+            Topological dependency table (
+            {sortedNodes().length === 0 ? "0 items" : `${formatPaginationRange(tableSlice())} items`}
+            )
           </caption>
           <thead>
             <tr class="border-b border-border-subtle bg-surface-muted/60 text-xs font-semibold text-text-secondary">
@@ -673,7 +705,7 @@ export function DagView(props: DagViewProps) {
             </tr>
           </thead>
           <tbody class="divide-y divide-border-subtle">
-            <For each={sortedNodes()}>
+            <For each={tableSlice().items}>
               {(node) => {
                 const blockers = () => blockersByNode().get(node.id) ?? [];
                 const layer = () => props.dag.metrics.layers[node.id] ?? 0;
@@ -740,6 +772,19 @@ export function DagView(props: DagViewProps) {
           </tbody>
         </table>
       </section>
+      <PaginationBar
+        ariaLabel="Dependency table pagination"
+        page={tableSlice().page}
+        pageSize={tablePageSize()}
+        totalItems={sortedNodes().length}
+        defaultPageSize={DEFAULT_TABLE_PAGE_SIZE}
+        showPageSizeSelect={true}
+        onPageChange={(next) => setTablePage(next)}
+        onPageSizeChange={(next) => {
+          setTablePageSize(next);
+          setTablePage(1);
+        }}
+      />
     </section>
   );
 }

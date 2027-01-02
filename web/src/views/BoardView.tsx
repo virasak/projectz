@@ -43,6 +43,7 @@ import {
 } from "../components/ui/icons";
 import { SegmentedControl, type SegmentedOption } from "../components/ui/SegmentedControl";
 import { Select, type SelectOption } from "../components/ui/Select";
+import { PaginationBar } from "../components/ui/PaginationBar";
 import { toast } from "../components/ui/Toast";
 import { VerdictSummaryPills } from "../components/VerdictSummaryPills";
 import {
@@ -69,6 +70,14 @@ import {
 } from "../lib/boardItems";
 import { createNowClock } from "../lib/clock";
 import { formatTimestamp, formatTokenBreakdownTitle, formatTokenCount } from "../lib/format";
+import {
+  computeTotalPages,
+  DEFAULT_KANBAN_PAGE_SIZE,
+  DEFAULT_TABLE_PAGE_SIZE,
+  formatPaginationRange,
+  type PageSize,
+  paginateItems,
+} from "../lib/pagination";
 import type { BoardViewMode } from "../router";
 
 interface BoardViewProps {
@@ -195,6 +204,14 @@ export function BoardView(props: BoardViewProps) {
     movingItemId: null,
     pendingStatusMove: null,
   });
+  const [columnPages, setColumnPages] = createStore<Record<string, number>>({});
+  const getColumnPage = (columnId: string) => columnPages[columnId] ?? 1;
+  const setColumnPage = (columnId: string, page: number) =>
+    setColumnPages((draft) => {
+      draft[columnId] = Math.max(1, Math.floor(page));
+    });
+  const [listPage, setListPage] = createSignal(1);
+  const [listPageSize, setListPageSize] = createSignal<PageSize>(DEFAULT_TABLE_PAGE_SIZE);
 
   let pendingDrag: PendingPointerDrag | null = null;
   let suppressClick = false;
@@ -340,6 +357,85 @@ export function BoardView(props: BoardViewProps) {
     }
     return map;
   });
+
+  const listSlice = createMemo(() => paginateItems(sortedListItems(), listPage(), listPageSize()));
+
+  createEffect(
+    () => {
+      const clamps: Array<{ id: string; maxPage: number }> = [];
+      const byCol = itemsByColumn();
+      for (const column of KANBAN_COLUMNS) {
+        const current = columnPages[column.id];
+        if (current !== undefined && current > 1) {
+          const total = byCol.get(column.id)?.length ?? 0;
+          const maxPage = computeTotalPages(total, DEFAULT_KANBAN_PAGE_SIZE);
+          if (current > maxPage) {
+            clamps.push({ id: column.id, maxPage });
+          }
+        }
+      }
+      return clamps;
+    },
+    (clamps) => {
+      if (clamps.length === 0) {
+        return;
+      }
+      setColumnPages((draft) => {
+        for (const entry of clamps) {
+          draft[entry.id] = entry.maxPage;
+        }
+      });
+    }
+  );
+
+  createEffect(
+    () =>
+      [
+        props.board.project.id,
+        filters.query,
+        effectiveLane(),
+        filters.status,
+        boardOrder(),
+      ] as const,
+    () => {
+      setColumnPages((draft) => {
+        const keys = Object.keys(draft);
+        if (keys.length === 0) {
+          return;
+        }
+        for (const key of keys) {
+          delete draft[key];
+        }
+      });
+    }
+  );
+
+  createEffect(
+    () => {
+      const totalPages = listSlice().totalPages;
+      return listPage() > totalPages ? totalPages : null;
+    },
+    (clampedPage) => {
+      if (clampedPage !== null) {
+        setListPage(clampedPage);
+      }
+    }
+  );
+
+  createEffect(
+    () =>
+      [
+        props.board.project.id,
+        filters.query,
+        effectiveLane(),
+        filters.status,
+        filters.sort.column,
+        filters.sort.direction,
+      ] as const,
+    () => {
+      setListPage(1);
+    }
+  );
 
   const draggedItem = createMemo(() => {
     const currentDrag = dnd.drag;
@@ -780,6 +876,9 @@ export function BoardView(props: BoardViewProps) {
               <For each={KANBAN_COLUMNS}>
                 {(column) => {
                   const columnItems = () => itemsByColumn().get(column.id) ?? [];
+                  const columnSlice = createMemo(() =>
+                    paginateItems(columnItems(), getColumnPage(column.id), DEFAULT_KANBAN_PAGE_SIZE)
+                  );
                   const columnTargets = createMemo(() =>
                     draggedItem() ? getColumnDropTargets(column, draggedAllowedTargets()) : []
                   );
@@ -893,7 +992,7 @@ export function BoardView(props: BoardViewProps) {
                       </Show>
 
                       <ul class="m-0 flex list-none flex-col gap-1.5 p-0 sm:gap-2">
-                        <For each={columnItems()} keyed={(item) => item.id}>
+                        <For each={columnSlice().items} keyed={(item) => item.id}>
                           {(item) => {
                             const itemAllowedTargets = createMemo(() => {
                               const current = item();
@@ -1077,6 +1176,16 @@ export function BoardView(props: BoardViewProps) {
                           }}
                         </For>
                       </ul>
+                      <PaginationBar
+                        ariaLabel={`${column.title} pagination`}
+                        page={columnSlice().page}
+                        pageSize={DEFAULT_KANBAN_PAGE_SIZE}
+                        totalItems={columnItems().length}
+                        defaultPageSize={DEFAULT_KANBAN_PAGE_SIZE}
+                        compact={true}
+                        onPageChange={(next) => setColumnPage(column.id, next)}
+                        class="mt-auto pt-1"
+                      />
                     </section>
                   );
                 }}
@@ -1144,7 +1253,11 @@ export function BoardView(props: BoardViewProps) {
             class="w-full border-collapse text-left text-sm"
           >
             <caption class="sr-only">
-              Work items list ({sortedListItems().length} of {props.board.items.length})
+              {sortedListItems().length === 0
+                ? `Work items list (0 of ${props.board.items.length})`
+                : sortedListItems().length !== props.board.items.length
+                  ? `Work items list (${formatPaginationRange(listSlice())}, ${props.board.items.length} total)`
+                  : `Work items list (${formatPaginationRange(listSlice())})`}
             </caption>
             <thead>
               <tr class="border-b border-border-subtle bg-surface-muted/60 text-xs font-semibold text-text-secondary">
@@ -1213,7 +1326,7 @@ export function BoardView(props: BoardViewProps) {
                   </tr>
                 }
               >
-                <For each={sortedListItems()} keyed={(item) => item.id}>
+                <For each={listSlice().items} keyed={(item) => item.id}>
                   {(item) => (
                     <tr
                       class="transition-colors hover:bg-surface-muted/40"
@@ -1381,6 +1494,19 @@ export function BoardView(props: BoardViewProps) {
             </tbody>
           </table>
         </section>
+        <PaginationBar
+          ariaLabel="Work items list pagination"
+          page={listSlice().page}
+          pageSize={listPageSize()}
+          totalItems={sortedListItems().length}
+          defaultPageSize={DEFAULT_TABLE_PAGE_SIZE}
+          showPageSizeSelect={true}
+          onPageChange={(next) => setListPage(next)}
+          onPageSizeChange={(next) => {
+            setListPageSize(next);
+            setListPage(1);
+          }}
+        />
       </Show>
 
       <Show when={dragPreview()}>

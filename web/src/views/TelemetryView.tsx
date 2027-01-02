@@ -38,6 +38,7 @@ import {
   RefreshCw,
   Terminal,
 } from "../components/ui/icons";
+import { PaginationBar } from "../components/ui/PaginationBar";
 import { type TabNavItem, Tabs, TabsNavList, TabsPanel } from "../components/ui/Tabs";
 import { WorkerLogsPanel } from "../components/WorkerLogsPanel";
 import {
@@ -47,6 +48,12 @@ import {
   formatTokenCount,
   formatUsd,
 } from "../lib/format";
+import {
+  DEFAULT_TABLE_PAGE_SIZE,
+  formatPaginationRange,
+  type PageSize,
+  paginateItems,
+} from "../lib/pagination";
 import { countConnectedWorkersByRole } from "../lib/workerCounts";
 
 interface TelemetryViewProps {
@@ -523,6 +530,8 @@ export function TelemetryView(props: TelemetryViewProps) {
   const [stopReason, setStopReason] = createSignal("");
   const [stopBusy, setStopBusy] = createSignal(false);
   const [stopError, setStopError] = createSignal<string | null>(null);
+  const [budgetPage, setBudgetPage] = createSignal(1);
+  const [budgetPageSize, setBudgetPageSize] = createSignal<PageSize>(DEFAULT_TABLE_PAGE_SIZE);
 
   const canWriteProjects = () => props.canWriteProjects === true;
   const dispatchPaused = () => props.workerClients?.dispatchPaused === true;
@@ -542,6 +551,7 @@ export function TelemetryView(props: TelemetryViewProps) {
       setStopReason("");
       setStopBusy(false);
       setStopError(null);
+      setBudgetPage(1);
     }
   );
 
@@ -694,6 +704,20 @@ export function TelemetryView(props: TelemetryViewProps) {
       pmConnectCommand: `npm run pm -- --url <origin> --project ${resolvedProjectKey} --token <TRIAGE_TOKEN>`,
     };
   });
+
+  const budgetSlice = createMemo(() => paginateItems(stats().items, budgetPage(), budgetPageSize()));
+
+  createEffect(
+    () => {
+      const totalPages = budgetSlice().totalPages;
+      return budgetPage() > totalPages ? totalPages : null;
+    },
+    (clampedPage) => {
+      if (clampedPage !== null) {
+        setBudgetPage(clampedPage);
+      }
+    }
+  );
 
   const onlineWorkers = createMemo(() => stats().workers.filter((worker) => worker.connected));
   const offlineWorkers = createMemo(() => stats().workers.filter((worker) => !worker.connected));
@@ -1581,7 +1605,8 @@ export function TelemetryView(props: TelemetryViewProps) {
               id={budgetCaptionId}
               class="border-b border-border-subtle bg-surface-muted/40 px-4 py-2.5 text-left text-xs font-semibold text-text-secondary"
             >
-              Per-Item Budget Utilization ({stats().items.length})
+              Per-Item Budget Utilization (
+              {stats().items.length === 0 ? "0" : formatPaginationRange(budgetSlice())})
             </caption>
             <thead>
               <tr class="border-b border-border-subtle bg-surface-muted/60 text-xs font-semibold text-text-secondary">
@@ -1609,7 +1634,7 @@ export function TelemetryView(props: TelemetryViewProps) {
               </tr>
             </thead>
             <tbody class="divide-y divide-border-subtle">
-              <For each={stats().items}>
+              <For each={budgetSlice().items}>
                 {(item) => {
                   const itemUsage = () => props.telemetry.usageByWorkItemId?.[item.id];
                   const itemModelTags = () => props.telemetry.modelsByWorkItemId?.[item.id] ?? [];
@@ -1736,6 +1761,19 @@ export function TelemetryView(props: TelemetryViewProps) {
             </tbody>
           </table>
         </section>
+        <PaginationBar
+          ariaLabel="Per-item budget pagination"
+          page={budgetSlice().page}
+          pageSize={budgetPageSize()}
+          totalItems={stats().items.length}
+          defaultPageSize={DEFAULT_TABLE_PAGE_SIZE}
+          showPageSizeSelect={true}
+          onPageChange={(next) => setBudgetPage(next)}
+          onPageSizeChange={(next) => {
+            setBudgetPageSize(next);
+            setBudgetPage(1);
+          }}
+        />
       </div>
     </section>
   );
