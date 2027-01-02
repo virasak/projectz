@@ -262,6 +262,13 @@ export type WorkItemMachineEvent =
       nowMs: number;
     }
   | {
+      type: "RELEASE_LEASE";
+      actorId: string;
+      fencingToken: number;
+      nowMs: number;
+      reason?: string;
+    }
+  | {
       type: "SAVE_CHECKPOINT";
       actorId: string;
       fencingToken: number;
@@ -707,6 +714,7 @@ function isActiveLeaseHolder(
     {
       type:
         | "RENEW_LEASE"
+        | "RELEASE_LEASE"
         | "SAVE_CHECKPOINT"
         | "PAUSE_FOR_EXTERNAL"
         | "SUBMIT_FOR_REVIEW"
@@ -1086,6 +1094,7 @@ export const workItemMachine = createMachine({
       DEPENDENCY_REMOVED: types<EventPayloadSchema<"DEPENDENCY_REMOVED">>(),
       CLAIM_TASK: types<EventPayloadSchema<"CLAIM_TASK">>(),
       RENEW_LEASE: types<EventPayloadSchema<"RENEW_LEASE">>(),
+      RELEASE_LEASE: types<EventPayloadSchema<"RELEASE_LEASE">>(),
       CLAIM_SPECIFYING: types<EventPayloadSchema<"CLAIM_SPECIFYING">>(),
       RENEW_SPECIFYING_LEASE: types<EventPayloadSchema<"RENEW_SPECIFYING_LEASE">>(),
       CLAIM_REVIEW: types<EventPayloadSchema<"CLAIM_REVIEW">>(),
@@ -1808,6 +1817,24 @@ export const workItemMachine = createMachine({
                 leased: {
                   meta: WORK_ITEM_STATUS_META.leased,
                   on: {
+                    RELEASE_LEASE: {
+                      meta: { targetStatuses: ["ready"] },
+                      to: ({ context, event }, enq) => {
+                        if (!isActiveLeaseHolder(context, event)) {
+                          return;
+                        }
+                        enq.emit({
+                          type: "READY_NOTIFICATION",
+                          ...(event.reason !== undefined ? { reason: event.reason } : {}),
+                        });
+                        return {
+                          target: "#workItem.running.lifecycle.ready",
+                          context: {
+                            lastTransitionReason: event.reason ?? null,
+                          },
+                        };
+                      },
+                    },
                     UPDATE_STATUS: buildUpdateRoutes([
                       { status: "in_progress", target: "in_progress", requireExpiredLease: true },
                       { status: "leased", requireExpiredLease: true },
@@ -2845,6 +2872,15 @@ export function explainTransitionRejection(
       }
       return explainLeaseFailure(ctx, event.actorId, event.fencingToken, event.nowMs);
 
+    case "RELEASE_LEASE":
+      if (status !== "leased") {
+        return {
+          code: "INVALID_TRANSITION",
+          message: `Cannot release lease when work item is '${status}'`,
+        };
+      }
+      return explainLeaseFailure(ctx, event.actorId, event.fencingToken, event.nowMs);
+
     case "CLAIM_SPECIFYING":
       if (status !== "specifying") {
         return {
@@ -3256,6 +3292,7 @@ const EVENT_LABELS: Record<WorkItemMachineEvent["type"], string> = {
   DEPENDENCY_REMOVED: "Remove Blocker Dependency",
   CLAIM_TASK: "Claim Task",
   RENEW_LEASE: "Renew Lease",
+  RELEASE_LEASE: "Release Lease",
   CLAIM_SPECIFYING: "Claim Specifying Lease",
   RENEW_SPECIFYING_LEASE: "Renew Specifying Lease",
   CLAIM_REVIEW: "Claim Review",
@@ -3360,6 +3397,13 @@ function buildSampleWorkItemEvent(
         actorId,
         fencingToken: ctx.activeFencingToken,
         expiresMs: nowMs + 60_000,
+        nowMs,
+      };
+    case "RELEASE_LEASE":
+      return {
+        type: "RELEASE_LEASE",
+        actorId,
+        fencingToken: ctx.activeFencingToken,
         nowMs,
       };
     case "CLAIM_SPECIFYING":

@@ -2319,4 +2319,157 @@ describe("REST API, auth, R2 streaming, and WebSockets", () => {
     expect(payload.reason).toBe("Missing production asset");
     expect(payload.cause).toBe("declare_blocker");
   });
+
+  it("releases a leased builder claim via POST /api/v1/work-items/:id/release even while dispatch is paused", async () => {
+    const project = await seedProject({ key: "REL", name: "Release Lease Project" });
+    const writer = await seedActor({
+      id: "rest-release-writer",
+      displayName: "REST Release Writer",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "tasks:write"],
+    });
+    const reader = await seedActor({
+      id: "rest-release-reader",
+      displayName: "REST Release Reader",
+      role: "builder_agent",
+      scopes: ["tasks:read"],
+    });
+    const otherWriter = await seedActor({
+      id: "rest-release-other",
+      displayName: "REST Release Other",
+      role: "builder_agent",
+      scopes: ["tasks:read", "tasks:claim", "tasks:write"],
+    });
+    const stub = env.PROJECT_COORDINATOR.getByName(project.id);
+    const item = await stub.registerWorkItem({
+      projectId: project.id,
+      projectKey: project.key,
+      type: "feature",
+      title: "Release lease during drain",
+      specMarkdown: "Return a leased item to ready without attempt cost",
+      acceptanceCriteria: ["Attempts stay unchanged and fencing token increases on re-claim"],
+      createdBy: writer.actor.id,
+    });
+    const errorSchema = z.object({
+      error: z.object({
+        code: z.string(),
+        message: z.string(),
+      }),
+    });
+
+    async function postRelease(token: string, body: unknown) {
+      return SELF.fetch(`https://example.com/api/v1/work-items/${item.id}/release`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+      });
+    }
+
+    const readerRes = await postRelease(reader.token, { fencingToken: 1 });
+    expect(readerRes.status).toBe(403);
+    expect((await parseJsonResponse(readerRes, errorSchema)).error.code).toBe("FORBIDDEN");
+
+    const invalidToken = await postRelease(writer.token, { fencingToken: 0 });
+    expect(invalidToken.status).toBe(400);
+    expect((await parseJsonResponse(invalidToken, errorSchema)).error.code).toBe("BAD_REQUEST");
+
+    const notLeased = await postRelease(writer.token, { fencingToken: 1 });
+    expect(notLeased.status).toBe(409);
+    expect((await parseJsonResponse(notLeased, errorSchema)).error.code).toBe(
+      "INVALID_TRANSITION"
+    );
+
+    const lease = await stub.claimTask({ workItemId: item.id, actorId: writer.actor.id });
+    const stale = await postRelease(writer.token, { fencingToken: 999 });
+    expect(stale.status).toBe(409);
+    expect((await parseJsonResponse(stale, errorSchema)).error.code).toBe("STALE_FENCING_TOKEN");
+
+    const otherActor = await postRelease(otherWriter.token, {
+      fencingToken: lease.fencingToken,
+    });
+    expect(otherActor.status).toBe(403);
+    expect((await parseJsonResponse(otherActor, errorSchema)).error.code).toBe("FORBIDDEN");
+
+    // Pause worker dispatch before releasing — release must still succeed
+    await stub.pauseWorkerDispatch({
+      projectId: project.id,
+      actorId: "human-1",
+      reason: "draining",
+    });
+
+    const ok = await postRelease(writer.token, {
+      fencingToken: lease.fencingToken,
+      reason: "  worker_draining  ",
+    });
+    expect(ok.status).toBe(200);
+    const released = await parseJsonResponse(ok, z.object({ status: z.literal("ready") }));
+    expect(released.status).toBe("ready");
+
+    const doAfter = await stub.getLeaseSnapshot(item.id);
+    expect(doAfter?.status).toBe("ready");
+    expect(doAfter?.activeLeaseActorId).toBeNull();
+    expect(doAfter?.leaseExpiresAt).toBeNull();
+    expect(doAfter?.attemptsUsed).toBe(0);
+    expect(doAfter?.activeFencingToken).toBe(lease.fencingToken);
+
+    const d1After = await env.DB.prepare(
+      "SELECT status, active_lease_actor_id, lease_expires_at, attempts_used, active_fencing_token FROM work_items WHERE id = ?"
+    )
+      .bind(item.id)
+      .first<{
+        status: string;
+        active_lease_actor_id: string | null;
+        lease_expires_at: string | null;
+        attempts_used: number;
+        active_fencing_token: number;
+      }>();
+    expect(d1After).toEqual({
+      status: "ready",
+      active_lease_actor_id: null,
+      lease_expires_at: null,
+      attempts_used: 0,
+      active_fencing_token: lease.fencingToken,
+    });
+
+    const events = await env.DB.prepare(
+      "SELECT event_type, payload_json FROM project_events WHERE work_item_id = ? ORDER BY seq DESC"
+    )
+      .bind(item.id)
+      .all<{ event_type: string; payload_json: string }>();
+    const transition = events.results.find((row) => row.event_type === "work_item_transitioned");
+    const payload = JSON.parse(transition?.payload_json ?? "{}") as {
+      fromStatus?: string;
+      toStatus?: string;
+      reason?: string;
+      cause?: string;
+      suppressNotification?: boolean;
+    };
+    expect(payload.fromStatus).toBe("leased");
+    expect(payload.toStatus).toBe("ready");
+    expect(payload.reason).toBe("worker_draining");
+    expect(payload.cause).toBe("release_lease");
+    expect(payload.suppressNotification).toBe(true);
+
+    // Resume dispatch, re-claim (fencing token strictly higher), checkpoint to in_progress, then reject release
+    await stub.resumeWorkerDispatch({ projectId: project.id, actorId: "human-1" });
+    const lease2 = await stub.claimTask({ workItemId: item.id, actorId: writer.actor.id });
+    expect(lease2.fencingToken).toBeGreaterThan(lease.fencingToken);
+    await stub.saveCheckpoint({
+      workItemId: item.id,
+      actorId: writer.actor.id,
+      fencingToken: lease2.fencingToken,
+      summary: "Started work",
+      nextStep: "Cannot release from in_progress",
+    });
+    const inProgressRelease = await postRelease(writer.token, {
+      fencingToken: lease2.fencingToken,
+    });
+    expect(inProgressRelease.status).toBe(409);
+    expect((await parseJsonResponse(inProgressRelease, errorSchema)).error.code).toBe(
+      "INVALID_TRANSITION"
+    );
+  });
 });

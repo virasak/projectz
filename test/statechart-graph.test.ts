@@ -261,6 +261,14 @@ describe("statechart graph extractor", () => {
     expect(renewEdge?.isSelfLoop).toBe(true);
     expect(renewEdge?.family).toBe("substate");
 
+    const releaseLeaseEdge = findEdge(
+      "workItem.running.lifecycle.active.leased",
+      "RELEASE_LEASE",
+      "workItem.running.lifecycle.ready"
+    );
+    expect(releaseLeaseEdge?.resolution).toBe("meta");
+    expect(releaseLeaseEdge?.family).toBe("substate");
+
     expect(
       findEdge(
         "workItem.running",

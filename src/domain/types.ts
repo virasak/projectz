@@ -133,6 +133,8 @@ export interface BootReport {
 export const DECLARE_BLOCKER_EVENT_CAUSE = "declare_blocker" as const;
 /** Marks a `work_item_transitioned` event written when a human force stops an active worker job. */
 export const FORCE_STOP_EVENT_CAUSE = "force_stop" as const;
+/** Marks a `work_item_transitioned` event written when a builder releases its own leased claim. */
+export const RELEASE_LEASE_EVENT_CAUSE = "release_lease" as const;
 
 export type BoardEvent =
   | {
@@ -150,8 +152,11 @@ export type BoardEvent =
       fromStatus: WorkItemStatus;
       toStatus: WorkItemStatus;
       reason?: string;
-      /** Set by `declareBlocker` or force-stop lease transitions. Absent on DAG, webhook, and `UPDATE_STATUS` transitions. */
-      cause?: typeof DECLARE_BLOCKER_EVENT_CAUSE | typeof FORCE_STOP_EVENT_CAUSE;
+      /** Set by `declareBlocker`, force-stop, or `releaseLease` transitions. Absent on DAG, webhook, and `UPDATE_STATUS` transitions. */
+      cause?:
+        | typeof DECLARE_BLOCKER_EVENT_CAUSE
+        | typeof FORCE_STOP_EVENT_CAUSE
+        | typeof RELEASE_LEASE_EVENT_CAUSE;
       /** Set when a companion event (`work_item_updated`, `items_unlocked`) owns the notification. */
       suppressNotification?: boolean;
       timestamp: string;

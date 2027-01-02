@@ -33,6 +33,7 @@ import {
   VcsWebhookDeliveriesQuerySchema,
   VcsWebhookDeliveriesResponseSchema,
   RecordReviewFindingInputSchema,
+  ReleaseLeaseInputSchema,
   ReleaseReviewInputSchema,
   RenewLeaseInputSchema,
   RenewReviewInputSchema,
@@ -1045,6 +1046,22 @@ export function createApp(): Hono<AppBindings> {
       ttlSeconds: input.ttlSeconds,
     });
     return c.json(renewed);
+  });
+
+  app.post("/api/v1/work-items/:id/release", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "tasks:claim");
+    const workItemId = c.req.param("id");
+    const input = await parseJsonBody(c.req.raw, ReleaseLeaseInputSchema);
+    const workItem = await getWorkItemById(c.env.DB, workItemId);
+    const stub = c.env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+    const released = await stub.releaseLease({
+      workItemId,
+      actorId: actor.id,
+      fencingToken: input.fencingToken,
+      reason: input.reason,
+    });
+    return c.json(released);
   });
 
   app.post("/api/v1/work-items/:id/claim-backlog", async (c) => {

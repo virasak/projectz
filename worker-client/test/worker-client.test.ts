@@ -4639,6 +4639,318 @@ describe("WorkerClientRunner", () => {
     expect(usageIdx).toBeGreaterThanOrEqual(0);
     expect(exitIdx).toBeGreaterThan(usageIdx);
   });
+
+  it("releases the builder lease best-effort when stopping during an in-flight claim", async () => {
+    vi.useFakeTimers();
+
+    const sockets: FakeWebSocket[] = [];
+    const { spawned, spawnAgent } = createDeferredSpawner();
+    const { entries, logger } = createSilentLogger();
+
+    let resolveClaim!: (outcome: ClaimTaskOutcome) => void;
+    const claimPromise = new Promise<ClaimTaskOutcome>((resolve) => {
+      resolveClaim = resolve;
+    });
+    const releaseLease = vi.fn(async () => ({ status: "ready" as const }));
+
+    const runner = new WorkerClientRunner(makeConfig({ claimMode: "client" }), {
+      api: createStubApi({
+        claimTask: async () => claimPromise,
+        releaseLease,
+      }),
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      spawner: {
+        prepareWorktree: async (cfg) => cfg.repoDir,
+        spawnAgent,
+      },
+      logger,
+      stopGraceMs: 50,
+    });
+
+    const runPromise = runner.start();
+    await vi.advanceTimersByTimeAsync(10);
+
+    const ws = sockets[0];
+    expect(ws).toBeDefined();
+    ws?.emitOpen();
+    ws?.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: "wrk-test-1",
+      actorId: "actor-1",
+      serverTime: "2026-12-07T15:00:00.000Z",
+      heartbeatIntervalMs: 60_000,
+      heartbeatTimeoutMs: 180_000,
+      role: "builder",
+      reviewFocus: null,
+      readyTickets: [makeTicket()],
+      reviewTickets: [],
+      backlogTickets: [],
+    });
+    await vi.advanceTimersByTimeAsync(10);
+
+    const stopPromise = runner.stop("sigterm");
+    resolveClaim({
+      ok: true,
+      leaseId: "lease_1",
+      fencingToken: 7,
+      expiresAt: "2027-01-02T12:30:00.000Z",
+      recommendedBranch: "fix/proj-1",
+    });
+    await vi.advanceTimersByTimeAsync(20);
+    await stopPromise;
+    await runPromise;
+
+    expect(releaseLease).toHaveBeenCalledTimes(1);
+    expect(releaseLease).toHaveBeenCalledWith("wi_1", 7, "worker_draining");
+    expect(spawned).toHaveLength(0);
+    expect(entries.some((e) => e.event === "worker_lease_release_failed")).toBe(false);
+  });
+
+  it("does not call releaseLease when an in-flight claim returns !ok while stopping", async () => {
+    vi.useFakeTimers();
+
+    const sockets: FakeWebSocket[] = [];
+    const { spawned, spawnAgent } = createDeferredSpawner();
+    const { logger } = createSilentLogger();
+
+    let resolveClaim!: (outcome: ClaimTaskOutcome) => void;
+    const claimPromise = new Promise<ClaimTaskOutcome>((resolve) => {
+      resolveClaim = resolve;
+    });
+    const releaseLease = vi.fn(async () => ({ status: "ready" as const }));
+
+    const runner = new WorkerClientRunner(makeConfig({ claimMode: "client" }), {
+      api: createStubApi({
+        claimTask: async () => claimPromise,
+        releaseLease,
+      }),
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      spawner: {
+        prepareWorktree: async (cfg) => cfg.repoDir,
+        spawnAgent,
+      },
+      logger,
+      stopGraceMs: 50,
+    });
+
+    const runPromise = runner.start();
+    await vi.advanceTimersByTimeAsync(10);
+    sockets[0]?.emitOpen();
+    sockets[0]?.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: "wrk-test-1",
+      actorId: "actor-1",
+      serverTime: "2026-12-07T15:00:00.000Z",
+      heartbeatIntervalMs: 60_000,
+      heartbeatTimeoutMs: 180_000,
+      role: "builder",
+      reviewFocus: null,
+      readyTickets: [makeTicket()],
+      reviewTickets: [],
+      backlogTickets: [],
+    });
+    await vi.advanceTimersByTimeAsync(10);
+
+    const stopPromise = runner.stop("sigterm");
+    resolveClaim({
+      ok: false,
+      conflict: true,
+      status: 409,
+      code: "CONFLICT",
+      message: "Already leased",
+    });
+    await vi.advanceTimersByTimeAsync(20);
+    await stopPromise;
+    await runPromise;
+
+    expect(releaseLease).not.toHaveBeenCalled();
+    expect(spawned).toHaveLength(0);
+  });
+
+  it("does not call releaseLease when an in-flight claim throws while stopping", async () => {
+    vi.useFakeTimers();
+
+    const sockets: FakeWebSocket[] = [];
+    const { spawned, spawnAgent } = createDeferredSpawner();
+    const { logger } = createSilentLogger();
+
+    let rejectClaim!: (err: Error) => void;
+    const claimPromise = new Promise<ClaimTaskOutcome>((_resolve, reject) => {
+      rejectClaim = reject;
+    });
+    const releaseLease = vi.fn(async () => ({ status: "ready" as const }));
+
+    const runner = new WorkerClientRunner(makeConfig({ claimMode: "client" }), {
+      api: createStubApi({
+        claimTask: async () => claimPromise,
+        releaseLease,
+      }),
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      spawner: {
+        prepareWorktree: async (cfg) => cfg.repoDir,
+        spawnAgent,
+      },
+      logger,
+      stopGraceMs: 50,
+    });
+
+    const runPromise = runner.start();
+    await vi.advanceTimersByTimeAsync(10);
+    sockets[0]?.emitOpen();
+    sockets[0]?.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: "wrk-test-1",
+      actorId: "actor-1",
+      serverTime: "2026-12-07T15:00:00.000Z",
+      heartbeatIntervalMs: 60_000,
+      heartbeatTimeoutMs: 180_000,
+      role: "builder",
+      reviewFocus: null,
+      readyTickets: [makeTicket()],
+      reviewTickets: [],
+      backlogTickets: [],
+    });
+    await vi.advanceTimersByTimeAsync(10);
+
+    const stopPromise = runner.stop("sigterm");
+    rejectClaim(new Error("network reset"));
+    await vi.advanceTimersByTimeAsync(20);
+    await stopPromise;
+    await runPromise;
+
+    expect(releaseLease).not.toHaveBeenCalled();
+    expect(spawned).toHaveLength(0);
+  });
+
+  it("logs worker_lease_release_failed and still drains when releaseLease rejects", async () => {
+    vi.useFakeTimers();
+
+    const sockets: FakeWebSocket[] = [];
+    const { spawned, spawnAgent } = createDeferredSpawner();
+    const { entries, logger } = createSilentLogger();
+
+    let resolveClaim!: (outcome: ClaimTaskOutcome) => void;
+    const claimPromise = new Promise<ClaimTaskOutcome>((resolve) => {
+      resolveClaim = resolve;
+    });
+    const releaseLease = vi.fn(async () => {
+      throw new ProjectzApiError(409, "STALE_FENCING_TOKEN", "Already expired");
+    });
+
+    const runner = new WorkerClientRunner(makeConfig({ claimMode: "client" }), {
+      api: createStubApi({
+        claimTask: async () => claimPromise,
+        releaseLease,
+      }),
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      spawner: {
+        prepareWorktree: async (cfg) => cfg.repoDir,
+        spawnAgent,
+      },
+      logger,
+      stopGraceMs: 50,
+    });
+
+    const runPromise = runner.start();
+    await vi.advanceTimersByTimeAsync(10);
+    sockets[0]?.emitOpen();
+    sockets[0]?.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: "wrk-test-1",
+      actorId: "actor-1",
+      serverTime: "2026-12-07T15:00:00.000Z",
+      heartbeatIntervalMs: 60_000,
+      heartbeatTimeoutMs: 180_000,
+      role: "builder",
+      reviewFocus: null,
+      readyTickets: [makeTicket()],
+      reviewTickets: [],
+      backlogTickets: [],
+    });
+    await vi.advanceTimersByTimeAsync(10);
+
+    const stopPromise = runner.stop("sigterm");
+    resolveClaim({
+      ok: true,
+      leaseId: "lease_1",
+      fencingToken: 9,
+      expiresAt: "2027-01-02T12:30:00.000Z",
+      recommendedBranch: "fix/proj-1",
+    });
+    await vi.advanceTimersByTimeAsync(20);
+    await stopPromise;
+    await runPromise;
+
+    expect(releaseLease).toHaveBeenCalledTimes(1);
+    expect(releaseLease).toHaveBeenCalledWith("wi_1", 9, "worker_draining");
+    expect(spawned).toHaveLength(0);
+    expect(entries.some((e) => e.event === "worker_lease_release_failed")).toBe(true);
+  });
+
+  it("ProjectzApiClient.releaseLease sends optional reason and propagates API errors", async () => {
+    const calls: Array<{ url: string; method: string; body: string }> = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      calls.push({ url, method: init?.method ?? "GET", body: String(init?.body ?? "") });
+      if (url.includes("wi_conflict")) {
+        return new Response(
+          JSON.stringify({ error: { code: "STALE_FENCING_TOKEN", message: "Stale token" } }),
+          { status: 409, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(JSON.stringify({ status: "ready" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+
+    const client = new ProjectzApiClient({
+      baseUrl: "https://projectz.example.com",
+      token: "tok-1",
+      fetchImpl,
+    });
+
+    await expect(client.releaseLease("wi_1", 4, "worker_draining")).resolves.toEqual({
+      status: "ready",
+    });
+    await expect(client.releaseLease("wi_2", 5)).resolves.toEqual({ status: "ready" });
+    await expect(client.releaseLease("wi_conflict", 6)).rejects.toMatchObject({
+      name: "ProjectzApiError",
+      status: 409,
+      code: "STALE_FENCING_TOKEN",
+    });
+
+    expect(calls[0]).toEqual({
+      url: "https://projectz.example.com/api/v1/work-items/wi_1/release",
+      method: "POST",
+      body: JSON.stringify({ fencingToken: 4, reason: "worker_draining" }),
+    });
+    expect(calls[1]).toEqual({
+      url: "https://projectz.example.com/api/v1/work-items/wi_2/release",
+      method: "POST",
+      body: JSON.stringify({ fencingToken: 5 }),
+    });
+  });
 });
 
 describe("sanitizeWorktreeDirName", () => {

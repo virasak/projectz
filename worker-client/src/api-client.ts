@@ -1,6 +1,8 @@
 import { z } from "zod";
 import {
   ProjectRecordSchema,
+  type ReleaseLeaseResponse,
+  ReleaseLeaseResponseSchema,
   type UsageReportInput,
   type UsageReportResponse,
   UsageReportResponseSchema,
@@ -588,6 +590,37 @@ export class ProjectzApiClient {
       }
 
       return parseJsonBody(response, RenewLeaseResponseSchema, "POST /api/v1/work-items/:id/renew");
+    });
+  }
+
+  async releaseLease(
+    workItemId: string,
+    fencingToken: number,
+    reason?: string
+  ): Promise<ReleaseLeaseResponse> {
+    return this.withRequestTimeout(async (signal) => {
+      const payload = reason !== undefined ? { fencingToken, reason } : { fencingToken };
+
+      const response = await this.fetchImpl(
+        `${this.baseUrl}/api/v1/work-items/${encodeURIComponent(workItemId)}/release`,
+        {
+          method: "POST",
+          headers: this.buildHeaders(true),
+          body: JSON.stringify(payload),
+          signal,
+        }
+      );
+
+      if (!response.ok) {
+        const err = await readErrorDetails(response);
+        throw new ProjectzApiError(response.status, err.code, err.message);
+      }
+
+      return parseJsonBody(
+        response,
+        ReleaseLeaseResponseSchema,
+        "POST /api/v1/work-items/:id/release"
+      );
     });
   }
 

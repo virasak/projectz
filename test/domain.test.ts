@@ -1259,6 +1259,116 @@ describe("workItemMachine", () => {
     ]);
     expect(getAllowedUpdateStatuses(hydrateStatus("done"), 10_000)).toEqual([]);
   });
+
+  it("handles RELEASE_LEASE only from leased by the active lease holder without consuming an attempt", () => {
+    const actor = createActor(workItemMachine, {
+      input: {
+        workItemId: "wi_release",
+        projectId: "proj_1",
+        itemKey: "PROJ-1",
+        type: "feature",
+        budget: { maxAttempts: 3, maxFixRounds: 3, maxAgentTurns: 100, maxCostUsd: 5 },
+      },
+    });
+    const emitted: WorkItemEmittedEvent[] = [];
+    actor.on("READY_NOTIFICATION", (ev) => emitted.push(ev));
+    actor.on("RESCHEDULE_ALARM", (ev) => emitted.push(ev));
+    actor.start();
+
+    actor.send({
+      type: "CLAIM_TASK",
+      actorId: "builder-1",
+      expiresMs: 50_000,
+      nowMs: 10_000,
+      unfinishedBlockersCount: 0,
+    });
+    const leased = actor.getSnapshot();
+    expect(getWorkItemStatus(leased)).toBe("leased");
+    expect(leased.context.activeFencingToken).toBe(1);
+    expect(leased.context.attemptsUsed).toBe(0);
+
+    const staleEvent = {
+      type: "RELEASE_LEASE" as const,
+      actorId: "builder-1",
+      fencingToken: 99,
+      nowMs: 10_000,
+    };
+    expect(leased.can(staleEvent)).toBe(false);
+    expect(explainTransitionRejection(leased, staleEvent).code).toBe("STALE_FENCING_TOKEN");
+
+    const expiredEvent = {
+      type: "RELEASE_LEASE" as const,
+      actorId: "builder-1",
+      fencingToken: 1,
+      nowMs: 50_000,
+    };
+    expect(leased.can(expiredEvent)).toBe(false);
+    expect(explainTransitionRejection(leased, expiredEvent).code).toBe("STALE_FENCING_TOKEN");
+
+    const otherActorEvent = {
+      type: "RELEASE_LEASE" as const,
+      actorId: "builder-2",
+      fencingToken: 1,
+      nowMs: 10_000,
+    };
+    expect(leased.can(otherActorEvent)).toBe(false);
+    expect(explainTransitionRejection(leased, otherActorEvent).code).toBe("FORBIDDEN");
+
+    emitted.length = 0;
+    const validRelease = {
+      type: "RELEASE_LEASE" as const,
+      actorId: "builder-1",
+      fencingToken: 1,
+      nowMs: 20_000,
+      reason: "worker_draining",
+    };
+    expect(leased.can(validRelease)).toBe(true);
+    actor.send(validRelease);
+
+    const released = actor.getSnapshot();
+    expect(getWorkItemStatus(released)).toBe("ready");
+    expect(released.context.activeLeaseActorId).toBeNull();
+    expect(released.context.leaseExpiresAt).toBeNull();
+    expect(released.context.activeFencingToken).toBe(1);
+    expect(released.context.attemptsUsed).toBe(0);
+    expect(released.context.lastTransitionReason).toBe("worker_draining");
+    expect(emitted.some((e) => e.type === "READY_NOTIFICATION")).toBe(true);
+    expect(emitted.some((e) => e.type === "RESCHEDULE_ALARM")).toBe(true);
+
+    // Reject releasing from ready
+    expect(released.can(validRelease)).toBe(false);
+    expect(explainTransitionRejection(released, validRelease).code).toBe("INVALID_TRANSITION");
+
+    // Re-claim gets a strictly higher fencing token and then reject releasing from in_progress
+    actor.send({
+      type: "CLAIM_TASK",
+      actorId: "builder-1",
+      expiresMs: 80_000,
+      nowMs: 25_000,
+      unfinishedBlockersCount: 0,
+    });
+    expect(actor.getSnapshot().context.activeFencingToken).toBe(2);
+    actor.send({
+      type: "SAVE_CHECKPOINT",
+      actorId: "builder-1",
+      fencingToken: 2,
+      turnsUsedDelta: 1,
+      costUsdDelta: 0.01,
+      nowMs: 30_000,
+    });
+    const inProgress = actor.getSnapshot();
+    expect(getWorkItemStatus(inProgress)).toBe("in_progress");
+    const releaseInProgress = {
+      type: "RELEASE_LEASE" as const,
+      actorId: "builder-1",
+      fencingToken: 2,
+      nowMs: 35_000,
+    };
+    expect(inProgress.can(releaseInProgress)).toBe(false);
+    expect(explainTransitionRejection(inProgress, releaseInProgress).code).toBe(
+      "INVALID_TRANSITION"
+    );
+  });
 });
 
 describe("workItemMachine xstate/graph model-based properties", () => {

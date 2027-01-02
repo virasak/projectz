@@ -122,7 +122,7 @@ describe("ProjectzApiClient request timeouts", () => {
     expect(customSettled).toBe(true);
   });
 
-  it("passes an AbortSignal from all 13 fetch calls and clears the timer", async () => {
+  it("passes an AbortSignal from all 14 fetch calls and clears the timer", async () => {
     const signals: AbortSignal[] = [];
     const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
     const fetchImpl: typeof fetch = async (_input, init) => {
@@ -146,6 +146,7 @@ describe("ProjectzApiClient request timeouts", () => {
       () => client.releaseBacklogTask("wi_1"),
       () => client.claimTask("wi_1"),
       () => client.renewLease("wi_1", 1),
+      () => client.releaseLease("wi_1", 1, "worker_draining"),
       () => client.listReviewTasks("proj"),
       () => client.claimReview("wi_1", { reviewedSha: "abc" }),
       () => client.renewReview("wi_1", "lease_1"),
@@ -161,11 +162,11 @@ describe("ProjectzApiClient request timeouts", () => {
       }
     }
 
-    expect(signals).toHaveLength(13);
+    expect(signals).toHaveLength(14);
     for (const signal of signals) {
       expect(signal.aborted).toBe(false);
     }
-    expect(clearTimeoutSpy).toHaveBeenCalledTimes(13);
+    expect(clearTimeoutSpy).toHaveBeenCalledTimes(14);
   });
 
   it("rejects with TimeoutError when fetch honors the signal, without an unhandled rejection", async () => {
