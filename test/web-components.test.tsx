@@ -13157,6 +13157,19 @@ describe("VCS sync health", () => {
     };
   }
 
+  async function flushAsync() {
+    await new Promise<void>((resolve) => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => {
+        channel.port1.close();
+        channel.port2.close();
+        resolve();
+      };
+      channel.port2.postMessage(undefined);
+    });
+    flush();
+  }
+
   function stubVcsSync(options?: {
     deliveries?: unknown[] | Promise<Response>;
     reconcile?: (init?: RequestInit) => Promise<Response> | Response;
@@ -13546,9 +13559,7 @@ describe("VCS sync health", () => {
         })
       )
     );
-    await Promise.resolve();
-    await Promise.resolve();
-    flush();
+    await flushAsync();
     expect(host.textContent).not.toContain("STALE-A");
     expect(host.querySelector('[role="status"]')).toBeNull();
     // B's active reconcile remains in flight.
@@ -13577,9 +13588,7 @@ describe("VCS sync health", () => {
     expect(findButtonByText(host, "Running dry run…")?.disabled).toBe(true);
 
     deferreds[2]?.reject(new Error("Stale B failure"));
-    await Promise.resolve();
-    await Promise.resolve();
-    flush();
+    await flushAsync();
     expect(host.querySelector('[role="alert"]')).toBeNull();
     expect(findButtonByText(host, "Running dry run…")?.disabled).toBe(true);
 
@@ -13626,9 +13635,7 @@ describe("VCS sync health", () => {
     deferreds[0]?.resolve(
       jsonResponse(reconcileResult({ items: [reconcileItem({ itemKey: "STALE-A1" })] }))
     );
-    await Promise.resolve();
-    await Promise.resolve();
-    flush();
+    await flushAsync();
     expect(host.textContent).not.toContain("STALE-A1");
     expect(host.querySelector('[role="status"]')).toBeNull();
     expect(findButtonByText(host, "Dry run")?.disabled).toBe(false);
@@ -13641,9 +13648,7 @@ describe("VCS sync health", () => {
     setProjectId("proj-a");
     flush();
     deferreds[1]?.reject(new Error("stale-a2-error"));
-    await Promise.resolve();
-    await Promise.resolve();
-    flush();
+    await flushAsync();
     expect(host.querySelector('[role="alert"]')).toBeNull();
     expect(findButtonByText(host, "Dry run")?.disabled).toBe(false);
 
@@ -13656,9 +13661,7 @@ describe("VCS sync health", () => {
     deferreds[2]?.resolve(
       jsonResponse(reconcileResult({ items: [reconcileItem({ itemKey: "AFTER-UNMOUNT" })] }))
     );
-    await Promise.resolve();
-    await Promise.resolve();
-    flush();
+    await flushAsync();
     expect(warnSpy).not.toHaveBeenCalled();
     expect(errorSpy).not.toHaveBeenCalled();
 
@@ -13672,9 +13675,7 @@ describe("VCS sync health", () => {
     flush();
     cleanupAll();
     deferreds[3]?.reject(new Error("after-unmount-error"));
-    await Promise.resolve();
-    await Promise.resolve();
-    flush();
+    await flushAsync();
     expect(warnSpy).not.toHaveBeenCalled();
     expect(errorSpy).not.toHaveBeenCalled();
   });
