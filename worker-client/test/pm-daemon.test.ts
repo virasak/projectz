@@ -422,10 +422,20 @@ describe("ProjectzApiClient backlog methods", () => {
   });
 
   it("claims backlog task with optional leaseTtlSeconds and returns conflict on 409", async () => {
+    const claimBody = JSON.stringify({
+      workItemId: "wi_1",
+      status: "specifying",
+      actorId: "actor_pm",
+      expiresAt: "2027-01-02T00:15:00.000Z",
+    });
     const fetchImpl = vi
       .fn<typeof fetch>()
-      .mockResolvedValueOnce(new Response("{}", { status: 200 }))
-      .mockResolvedValueOnce(new Response("{}", { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(claimBody, { status: 200, headers: { "Content-Type": "application/json" } })
+      )
+      .mockResolvedValueOnce(
+        new Response(claimBody, { status: 200, headers: { "Content-Type": "application/json" } })
+      )
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ error: { code: "CONFLICT", message: "Status changed" } }), {
           status: 409,
@@ -439,17 +449,24 @@ describe("ProjectzApiClient backlog methods", () => {
       fetchImpl,
     });
     expect(await client.claimBacklogTask("wi_1")).toEqual({ ok: true });
-    expect(JSON.parse(String(fetchImpl.mock.calls[0]?.[1]?.body))).toEqual({
-      expectedStatus: "backlog",
-      status: "specifying",
-    });
+    expect(fetchImpl).toHaveBeenNthCalledWith(
+      1,
+      "https://pm.example.com/api/v1/work-items/wi_1/claim-backlog",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({}),
+      })
+    );
 
     expect(await client.claimBacklogTask("wi_1", 1200)).toEqual({ ok: true });
-    expect(JSON.parse(String(fetchImpl.mock.calls[1]?.[1]?.body))).toEqual({
-      expectedStatus: "backlog",
-      status: "specifying",
-      leaseTtlSeconds: 1200,
-    });
+    expect(fetchImpl).toHaveBeenNthCalledWith(
+      2,
+      "https://pm.example.com/api/v1/work-items/wi_1/claim-backlog",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ ttlSeconds: 1200 }),
+      })
+    );
 
     expect(await client.claimBacklogTask("wi_1", 600)).toEqual({
       ok: false,
@@ -461,10 +478,18 @@ describe("ProjectzApiClient backlog methods", () => {
   });
 
   it("renews backlog lease and throws ProjectzApiError on 409", async () => {
+    const renewBody = JSON.stringify({
+      workItemId: "wi_1",
+      expiresAt: "2027-01-02T00:30:00.000Z",
+    });
     const fetchImpl = vi
       .fn<typeof fetch>()
-      .mockResolvedValueOnce(new Response("{}", { status: 200 }))
-      .mockResolvedValueOnce(new Response("{}", { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(renewBody, { status: 200, headers: { "Content-Type": "application/json" } })
+      )
+      .mockResolvedValueOnce(
+        new Response(renewBody, { status: 200, headers: { "Content-Type": "application/json" } })
+      )
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ error: { code: "CONFLICT", message: "Already ready" } }), {
           status: 409,
@@ -480,13 +505,11 @@ describe("ProjectzApiClient backlog methods", () => {
     await client.renewBacklogLease("wi_1");
     expect(fetchImpl).toHaveBeenNthCalledWith(
       1,
-      "https://pm.example.com/api/v1/work-items/wi_1",
+      "https://pm.example.com/api/v1/work-items/wi_1/renew-backlog",
       expect.objectContaining({
-        method: "PATCH",
+        method: "POST",
         body: JSON.stringify({
-          expectedStatus: "specifying",
-          status: "specifying",
-          leaseTtlSeconds: 900,
+          ttlSeconds: 900,
         }),
       })
     );
@@ -494,13 +517,11 @@ describe("ProjectzApiClient backlog methods", () => {
     await client.renewBacklogLease("wi_1", 1800);
     expect(fetchImpl).toHaveBeenNthCalledWith(
       2,
-      "https://pm.example.com/api/v1/work-items/wi_1",
+      "https://pm.example.com/api/v1/work-items/wi_1/renew-backlog",
       expect.objectContaining({
-        method: "PATCH",
+        method: "POST",
         body: JSON.stringify({
-          expectedStatus: "specifying",
-          status: "specifying",
-          leaseTtlSeconds: 1800,
+          ttlSeconds: 1800,
         }),
       })
     );
@@ -511,7 +532,18 @@ describe("ProjectzApiClient backlog methods", () => {
   it("releases backlog task without throwing on 409 or network failure", async () => {
     const fetchImpl = vi
       .fn<typeof fetch>()
-      .mockResolvedValueOnce(new Response("{}", { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ released: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ released: false }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
       .mockResolvedValueOnce(new Response("{}", { status: 409 }))
       .mockRejectedValueOnce(new Error("network down"));
 
@@ -521,6 +553,15 @@ describe("ProjectzApiClient backlog methods", () => {
       fetchImpl,
     });
     expect(await client.releaseBacklogTask("wi_1")).toBe(true);
+    expect(fetchImpl).toHaveBeenNthCalledWith(
+      1,
+      "https://pm.example.com/api/v1/work-items/wi_1/release-backlog",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({}),
+      })
+    );
+    expect(await client.releaseBacklogTask("wi_1")).toBe(false);
     expect(await client.releaseBacklogTask("wi_1")).toBe(false);
     expect(await client.releaseBacklogTask("wi_1")).toBe(false);
   });

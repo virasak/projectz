@@ -959,7 +959,6 @@ export const UpdateWorkItemInputSchema = z.object({
   isBrief: z.boolean().optional(),
   status: WorkItemStatusSchema.optional(),
   expectedStatus: WorkItemStatusSchema.optional(),
-  leaseTtlSeconds: z.number().int().min(30).max(3600).optional(),
   specChangeReason: z.string().optional(),
   reason: z.string().trim().min(1).max(2000).optional(),
 });

@@ -155,12 +155,10 @@ export function workItemCommandFromPatch(patch: UpdateWorkItemPayload): {
   expectedStatus?: UpdateWorkItemPayload["expectedStatus"];
   reason?: string;
   toStatus?: UpdateWorkItemPayload["status"];
-  leaseTtlSeconds?: number;
 } {
   const {
     status,
     specChangeReason,
-    leaseTtlSeconds,
     expectedStatus,
     title,
     specMarkdown,
@@ -197,7 +195,6 @@ export function workItemCommandFromPatch(patch: UpdateWorkItemPayload): {
       type: "change_status",
       toStatus: status,
       ...(expectedStatus !== undefined ? { expectedStatus } : {}),
-      ...(leaseTtlSeconds !== undefined ? { leaseTtlSeconds } : {}),
     };
   }
   return {
@@ -228,9 +225,6 @@ async function applyWorkItemPatchViaCommands(
       type: "change_status",
       toStatus: command.toStatus,
       ...(command.expectedStatus !== undefined ? { expectedStatus: command.expectedStatus } : {}),
-      ...(command.leaseTtlSeconds !== undefined
-        ? { leaseTtlSeconds: command.leaseTtlSeconds }
-        : {}),
     });
     return res.workItem;
   }
