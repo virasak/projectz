@@ -128,8 +128,9 @@ export interface WorkerApiClientLike {
 
 export interface WorkerSpawnerLike {
   prepareWorktree?: (
-    config: Pick<WorkerClientConfig, "repoDir" | "worktreeDir">,
-    branchName: string
+    config: Pick<WorkerClientConfig, "repoDir" | "worktreeDir"> & { baseBranch?: string },
+    branchName: string,
+    options?: { logger?: WorkerLogger }
   ) => Promise<string>;
   prepareReviewWorktree?: (
     config: Pick<WorkerClientConfig, "repoDir" | "worktreeDir" | "baseBranch">,
@@ -269,8 +270,9 @@ export class WorkerClientRunner {
   private readonly api: WorkerApiClientLike;
   private readonly wsFactory: WorkerWebSocketFactory | undefined;
   private readonly prepareWorktree: (
-    config: Pick<WorkerClientConfig, "repoDir" | "worktreeDir">,
-    branchName: string
+    config: Pick<WorkerClientConfig, "repoDir" | "worktreeDir"> & { baseBranch?: string },
+    branchName: string,
+    options?: { logger?: WorkerLogger }
   ) => Promise<string>;
   private readonly prepareReviewWorktreeFn: (
     config: Pick<WorkerClientConfig, "repoDir" | "worktreeDir" | "baseBranch">,
@@ -1775,7 +1777,7 @@ export class WorkerClientRunner {
 
     try {
       const branch = state.snapshot.context.branch ?? buildDefaultBranchName(state.entry.ticket);
-      const cwd = await this.prepareWorktree(this.config, branch);
+      const cwd = await this.prepareWorktree(this.config, branch, { logger: this.logger });
       if (state.snapshot.context.forceStopped) {
         return;
       }
