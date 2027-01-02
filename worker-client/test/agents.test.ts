@@ -13,6 +13,7 @@ import {
   buildAcpMcpServers,
   claudeAdapter,
   codexAdapter,
+  createUsageStreamParser,
   customAdapter,
   getCodingAgentAdapter,
   grokAdapter,
@@ -1197,23 +1198,91 @@ describe("acpAdapter", () => {
     expect(usageSink.applyTurnUsage).toHaveBeenCalledWith({ input_tokens: 100, output_tokens: 40 });
     expect(usageSink.applyTurnCost).toHaveBeenCalledWith(0.025);
 
+    const promptEvent = {
+      stopReason: "end_turn",
+      usage: { inputTokens: 12, outputTokens: 8, cacheReadTokens: 4 },
+    };
     const promptSink = createFakeSink();
-    expect(
-      acpAdapter.handleUsageEvent(
-        {
-          stopReason: "end_turn",
-          usage: { inputTokens: 12, outputTokens: 8, cacheReadTokens: 4 },
-        },
-        "{}",
-        promptSink
-      )
-    ).toEqual({ logLine: null });
-    expect(promptSink.applyTurnUsage).toHaveBeenCalledWith({
-      inputTokens: 12,
-      outputTokens: 8,
-      cacheReadTokens: 4,
-    });
+    expect(acpAdapter.handleUsageEvent(promptEvent, "{}", promptSink)).toEqual({ logLine: null });
+    expect(promptSink.applyFinalSummary).toHaveBeenCalledWith(promptEvent);
+    expect(promptSink.applyTurnUsage).not.toHaveBeenCalled();
+    expect(promptSink.applyTurnCost).not.toHaveBeenCalled();
     expect(promptSink.incrementTurns).toHaveBeenCalledWith(1);
+  });
+
+  it("normalizes ACP promptResult cost.amount without mutating input or overriding readCostUsd fields", () => {
+    const costOnlyEvent: Record<string, unknown> = {
+      stopReason: "end_turn",
+      usage: { inputTokens: 10, outputTokens: 5 },
+      cost: { amount: 0.04, currency: "USD" },
+    };
+    const costOnlySink = createFakeSink();
+    acpAdapter.handleUsageEvent(costOnlyEvent, "{}", costOnlySink);
+    expect(costOnlySink.applyFinalSummary).toHaveBeenCalledWith({
+      ...costOnlyEvent,
+      total_cost_usd: 0.04,
+    });
+    expect("total_cost_usd" in costOnlyEvent).toBe(false);
+    expect(costOnlySink.applyTurnUsage).not.toHaveBeenCalled();
+    expect(costOnlySink.applyTurnCost).not.toHaveBeenCalled();
+    expect(costOnlySink.incrementTurns).toHaveBeenCalledWith(1);
+
+    const existingTotalCostEvent: Record<string, unknown> = {
+      stopReason: "end_turn",
+      total_cost_usd: 0.09,
+      cost: { amount: 0.04, currency: "USD" },
+    };
+    const existingTotalCostSink = createFakeSink();
+    acpAdapter.handleUsageEvent(existingTotalCostEvent, "{}", existingTotalCostSink);
+    expect(existingTotalCostSink.applyFinalSummary).toHaveBeenCalledWith(existingTotalCostEvent);
+    expect(existingTotalCostEvent.total_cost_usd).toBe(0.09);
+
+    const existingCostUsdEvent: Record<string, unknown> = {
+      stopReason: "end_turn",
+      costUsd: 0.07,
+      cost: { amount: 0.04, currency: "USD" },
+    };
+    const existingCostUsdSink = createFakeSink();
+    acpAdapter.handleUsageEvent(existingCostUsdEvent, "{}", existingCostUsdSink);
+    expect(existingCostUsdSink.applyFinalSummary).toHaveBeenCalledWith(existingCostUsdEvent);
+    expect("total_cost_usd" in existingCostUsdEvent).toBe(false);
+
+    const zeroCostEvent: Record<string, unknown> = {
+      stopReason: "end_turn",
+      cost: { amount: 0, currency: "USD" },
+    };
+    const zeroCostSink = createFakeSink();
+    acpAdapter.handleUsageEvent(zeroCostEvent, "{}", zeroCostSink);
+    expect(zeroCostSink.applyFinalSummary).toHaveBeenCalledWith({
+      ...zeroCostEvent,
+      total_cost_usd: 0,
+    });
+    expect("total_cost_usd" in zeroCostEvent).toBe(false);
+
+    const emptyUsageEvent: Record<string, unknown> = { usage: {} };
+    const emptyUsageSink = createFakeSink();
+    acpAdapter.handleUsageEvent(emptyUsageEvent, "{}", emptyUsageSink);
+    expect(emptyUsageSink.applyFinalSummary).toHaveBeenCalledWith(emptyUsageEvent);
+    expect(emptyUsageSink.incrementTurns).not.toHaveBeenCalled();
+
+    const parser = createUsageStreamParser({
+      runId: "run_acp_turns",
+      runtime: "acp",
+      model: "acp-model-1",
+    });
+    parser.handleLine(
+      JSON.stringify({
+        stopReason: "end_turn",
+        num_turns: 3,
+        usage: { inputTokens: 15, outputTokens: 6 },
+      })
+    );
+    expect(parser.finalize()).toMatchObject({
+      turnsDelta: 3,
+      inputTokens: 15,
+      outputTokens: 6,
+      cachedTokens: 0,
+    });
   });
 });
 
