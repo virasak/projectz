@@ -871,6 +871,55 @@ describe("workerJobMachine", () => {
       { type: "CLEAR_LEASE_RENEW_TIMER" },
     ]);
   });
+
+  it("clears hasProcessHandle on AGENT_EXITED and JOB_ERROR and ignores stop/lease events in finalizing", () => {
+    const [s0] = initialTransition(workerJobMachine, makeJobInput({ stopKillGraceMs: 2_500 }));
+    const [prep] = transition(workerJobMachine, s0, { type: "CLAIM_SUCCEEDED" });
+    const [running] = transition(workerJobMachine, prep, { type: "WORKTREE_PREPARED" });
+    const [spawned] = transition(workerJobMachine, running, { type: "AGENT_SPAWNED", pid: 4321 });
+    expect(spawned.context.hasProcessHandle).toBe(true);
+
+    const [exited] = transition(workerJobMachine, spawned, {
+      type: "AGENT_EXITED",
+      exitCode: 0,
+      signal: null,
+      error: null,
+      hasUsage: true,
+    });
+    expect(exited.value).toBe("finalizing");
+    expect(exited.context.hasProcessHandle).toBe(false);
+    expect(exited.context.leaseRenewTimerActive).toBe(false);
+    expect(exited.context.forceStopKillTimerActive).toBe(false);
+
+    const [errored] = transition(workerJobMachine, spawned, {
+      type: "JOB_ERROR",
+      error: "boom",
+    });
+    expect(errored.value).toBe("finalizing");
+    expect(errored.context.hasProcessHandle).toBe(false);
+    expect(errored.context.leaseRenewTimerActive).toBe(false);
+    expect(errored.context.forceStopKillTimerActive).toBe(false);
+
+    expect(
+      isUnhandled(
+        exited,
+        transition(workerJobMachine, exited, { type: "FORCE_STOP", reason: "late_stop" })
+      )
+    ).toBe(true);
+    expect(
+      isUnhandled(exited, transition(workerJobMachine, exited, { type: "FORCE_STOP_KILL_TIMEOUT" }))
+    ).toBe(true);
+    expect(
+      isUnhandled(
+        exited,
+        transition(workerJobMachine, exited, {
+          type: "LEASE_RENEW_FAILED",
+          status: 500,
+          code: "ERR",
+        })
+      )
+    ).toBe(true);
+  });
 });
 
 describe("workerRunnerMachine helpers", () => {

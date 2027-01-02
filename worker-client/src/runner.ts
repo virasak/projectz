@@ -135,6 +135,12 @@ export interface WorkerRunSummary {
   failedCount: number;
 }
 
+interface PendingExitUsage {
+  usage: UsageReportInput | undefined;
+  reviewFocus: string | null;
+  exitError?: Error;
+}
+
 interface JobRuntimeState {
   entry: WorkerQueueEntry;
   project: ResolvedProject;
@@ -145,6 +151,7 @@ interface JobRuntimeState {
   leaseRenewTimer: ReturnType<typeof setTimeout> | null;
   forceStopKillTimer: ReturnType<typeof setTimeout> | null;
   handle: SpawnedAgentHandle | null;
+  pendingExitUsage: PendingExitUsage | null;
   preparedCwd: string | null;
   preparedReviewWorktree: PreparedReviewWorktree | null;
   donePromise: Promise<void>;
@@ -1368,6 +1375,7 @@ export class WorkerClientRunner {
       leaseRenewTimer: null,
       forceStopKillTimer: null,
       handle: null,
+      pendingExitUsage: null,
       preparedCwd: null,
       preparedReviewWorktree: null,
       donePromise,
@@ -1435,17 +1443,24 @@ export class WorkerClientRunner {
         if (!nextEvent) {
           continue;
         }
+        const wasFinalizing = state.snapshot.matches("finalizing");
         const [nextSnapshot, effects] = transition(workerJobMachine, state.snapshot, nextEvent);
         state.snapshot = nextSnapshot;
-        this.handleJobEffects(state, effects);
+        this.handleJobEffects(state, effects, !wasFinalizing && nextSnapshot.matches("finalizing"));
       }
     } finally {
       state.dispatching = false;
     }
   }
 
-  private handleJobEffects(state: JobRuntimeState, effects: readonly ExecutableEffect[]): void {
+  private handleJobEffects(
+    state: JobRuntimeState,
+    effects: readonly ExecutableEffect[],
+    enteredFinalizing: boolean
+  ): void {
     const logNames = getRoleLogNames(state.entry.role);
+    let needsReportUsage = false;
+    let deferredExitLog: Extract<WorkerJobEmittedEvent, { type: "LOG_AGENT_EXIT" }> | null = null;
     let needsCleanupReviewWorktree = false;
     let releaseReviewReason: "agent_failed" | "operator_force_stop" | null = null;
     let needsReleaseBacklog = false;
@@ -1514,32 +1529,15 @@ export class WorkerClientRunner {
           this.clearForceStopKillTimer(state);
           break;
         case "REPORT_USAGE":
-          // Handled pre-exit in waitForAgentExit() so worker_usage_reported precedes worker_*_agent_exited.
+          needsReportUsage = true;
           break;
-        case "LOG_AGENT_EXIT": {
-          const exitFields: Record<string, unknown> = {
-            clientId: this.config.clientId,
-            runId: state.snapshot.context.runId,
-            workItemId: state.entry.ticket.workItemId,
-            itemKey: state.entry.ticket.itemKey,
-            ...(state.entry.role === "reviewer"
-              ? {
-                  focus: state.entry.ticket.focus,
-                  reviewedSha:
-                    state.preparedReviewWorktree?.reviewedSha ?? state.entry.ticket.headSha,
-                }
-              : {}),
-            exitCode: emitted.exitCode,
-            signal: emitted.signal,
-            error: emitted.error ?? undefined,
-          };
-          if (emitted.succeeded) {
-            this.logger.info(logNames.agentExited, exitFields);
+        case "LOG_AGENT_EXIT":
+          if (needsReportUsage) {
+            deferredExitLog = emitted;
           } else {
-            this.logger.error(logNames.agentExited, exitFields);
+            this.logAgentExit(state, emitted);
           }
           break;
-        }
         case "CLEANUP_REVIEW_WORKTREE":
           needsCleanupReviewWorktree = true;
           break;
@@ -1595,19 +1593,48 @@ export class WorkerClientRunner {
     }
 
     if (
-      state.snapshot.matches("finalizing") &&
-      (needsReleaseBacklog || needsCleanupReviewWorktree || releaseReviewReason !== null)
+      enteredFinalizing &&
+      (needsReportUsage ||
+        needsReleaseBacklog ||
+        needsCleanupReviewWorktree ||
+        releaseReviewReason !== null)
     ) {
       void this.runJobFinalization(state, {
+        needsReportUsage,
+        deferredExitLog,
         needsReleaseBacklog,
         needsCleanupReviewWorktree,
         releaseReviewReason,
       });
-    } else if (
-      state.snapshot.matches("finalizing") &&
-      !state.snapshot.context.backlogReleasePending
-    ) {
+    } else if (enteredFinalizing && !state.snapshot.context.backlogReleasePending) {
       state.eventQueue.push({ type: "FINALIZE_COMPLETE" });
+    }
+  }
+
+  private logAgentExit(
+    state: JobRuntimeState,
+    emitted: Extract<WorkerJobEmittedEvent, { type: "LOG_AGENT_EXIT" }>
+  ): void {
+    const logNames = getRoleLogNames(state.entry.role);
+    const exitFields: Record<string, unknown> = {
+      clientId: this.config.clientId,
+      runId: state.snapshot.context.runId,
+      workItemId: state.entry.ticket.workItemId,
+      itemKey: state.entry.ticket.itemKey,
+      ...(state.entry.role === "reviewer"
+        ? {
+            focus: state.entry.ticket.focus,
+            reviewedSha: state.preparedReviewWorktree?.reviewedSha ?? state.entry.ticket.headSha,
+          }
+        : {}),
+      exitCode: emitted.exitCode,
+      signal: emitted.signal,
+      error: emitted.error ?? undefined,
+    };
+    if (emitted.succeeded) {
+      this.logger.info(logNames.agentExited, exitFields);
+    } else {
+      this.logger.error(logNames.agentExited, exitFields);
     }
   }
 
@@ -1908,23 +1935,25 @@ export class WorkerClientRunner {
   ): Promise<void> {
     try {
       const exit = await handle.completion;
-      // Report usage before AGENT_EXITED so worker_usage_reported always precedes worker_*_agent_exited.
+      if (state.handle === handle) {
+        state.handle = null;
+      }
       const reviewFocus = state.entry.role === "reviewer" ? state.entry.ticket.focus : null;
-      await this.reportUsageBestEffort(
-        state.entry.ticket.workItemId,
-        state.entry.ticket.itemKey,
-        exit.usage,
-        reviewFocus,
-        exit.error
-      );
+      const hasUsage = Boolean(exit.usage && this.api.reportUsage);
+      state.pendingExitUsage = hasUsage
+        ? { usage: exit.usage, reviewFocus, exitError: exit.error }
+        : null;
       this.dispatchJobEvent(state, {
         type: "AGENT_EXITED",
         exitCode: exit.exitCode,
         signal: exit.signal,
         error: exit.error ?? null,
-        hasUsage: false,
+        hasUsage,
       });
     } catch (error) {
+      if (state.handle === handle) {
+        state.handle = null;
+      }
       this.logJobError(state, error);
       this.dispatchJobEvent(state, {
         type: "JOB_ERROR",
@@ -1936,11 +1965,30 @@ export class WorkerClientRunner {
   private async runJobFinalization(
     state: JobRuntimeState,
     actions: {
+      needsReportUsage: boolean;
+      deferredExitLog: Extract<WorkerJobEmittedEvent, { type: "LOG_AGENT_EXIT" }> | null;
       needsReleaseBacklog: boolean;
       needsCleanupReviewWorktree: boolean;
       releaseReviewReason: "agent_failed" | "operator_force_stop" | null;
     }
   ): Promise<void> {
+    if (actions.needsReportUsage) {
+      const pending = state.pendingExitUsage;
+      state.pendingExitUsage = null;
+      if (pending) {
+        await this.reportUsageBestEffort(
+          state.entry.ticket.workItemId,
+          state.entry.ticket.itemKey,
+          pending.usage,
+          pending.reviewFocus,
+          pending.exitError
+        );
+      }
+      if (actions.deferredExitLog) {
+        this.logAgentExit(state, actions.deferredExitLog);
+      }
+    }
+
     if (actions.needsReleaseBacklog) {
       const released = await this.releaseBacklogTaskBestEffort(state.entry.ticket.workItemId);
       this.dispatchJobEvent(state, { type: "BACKLOG_RELEASE_RESULT", released });
