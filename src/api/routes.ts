@@ -9,6 +9,12 @@ import {
   extractCommandType,
   isInternalCommandType,
 } from "../domain/commands";
+import { formatGitHubPrMergedLine } from "../domain/event-lines";
+import {
+  MergeWorkItemPullRequestInputSchema,
+  MergeWorkItemPullRequestResultSchema,
+  formatMergeIneligibleMessage,
+} from "../domain/merge";
 import { normalizeReleaseVersion } from "../domain/release-version";
 import {
   AckRoleMessageInputSchema,
@@ -57,10 +63,10 @@ import {
   StopWorkerJobInputSchema,
   WorkerLogsQuerySchema,
 } from "../domain/worker-protocol";
-import type { AuthenticatedActor } from "../domain/types";
-import { DomainError, parseDomainError } from "../lib/errors";
+import type { AuthenticatedActor, WorkItemStatus } from "../domain/types";
+import { DomainError, parseDomainError, sanitizeVcsErrorMessage } from "../lib/errors";
 import { parseContentLength, readStreamWithByteLimit } from "../lib/http";
-import { logError } from "../lib/logger";
+import { logError, logWarn } from "../lib/logger";
 import { buildWorkItemPermalink } from "../lib/urls";
 import { handleMcpRequest } from "../mcp/server";
 import { MAX_MEDIA_BYTES, getArtifactObject, getPublicMediaObject } from "../services/artifacts";
@@ -123,6 +129,7 @@ import {
   listProjects,
   listReadyTasks,
   listWorkItems,
+  loadWorkItemMergeEligibility,
   recordWorkItemMedia,
   revokeActorToken,
   rotateActorToken,
@@ -130,9 +137,10 @@ import {
   updateActor,
   updateProjectRepository,
 } from "../services/work-items";
-import { listVcsProviderMetadata } from "../vcs/registry";
+import { createVcsClient, listVcsProviderMetadata } from "../vcs/registry";
 import {
   getProjectVcsSettingsView,
+  getResolvedProjectVcsConfig,
   saveProjectVcsSettings,
   testProjectVcsConnection,
 } from "../vcs/settings";
@@ -1451,6 +1459,196 @@ export function createApp(): Hono<AppBindings> {
       budgetOverride: input.budgetOverride,
     });
     return c.json(result);
+  });
+
+  app.post("/api/v1/work-items/:id/merge-pr", async (c) => {
+    const actor = c.get("actor");
+    requireScope(actor, "approvals:decide");
+    if (actor.role !== "human") {
+      throw new DomainError(
+        "FORBIDDEN",
+        "Only human actors can manually merge pull requests"
+      );
+    }
+
+    const input = await parseOptionalJsonBody(
+      c.req.raw,
+      MergeWorkItemPullRequestInputSchema
+    );
+    const workItem = await getWorkItemByIdOrKey(c.env.DB, c.req.param("id"));
+    if (workItem.status === "done") {
+      throw new DomainError("CONFLICT", "Work item is already merged / done");
+    }
+
+    const { eligibility, repo, prLink } = await loadWorkItemMergeEligibility(
+      c.env.DB,
+      workItem
+    );
+
+    if (
+      input.prNumber !== undefined &&
+      (!eligibility.pr || eligibility.pr.prNumber !== input.prNumber)
+    ) {
+      throw new DomainError(
+        "CONFLICT",
+        "Pull request does not match the current open pull request for this work item"
+      );
+    }
+    if (
+      input.headSha !== undefined &&
+      (!eligibility.pr || eligibility.pr.headSha !== input.headSha)
+    ) {
+      throw new DomainError(
+        "CONFLICT",
+        "Head SHA is stale and does not match the current open pull request"
+      );
+    }
+
+    if (!eligibility.eligible || !eligibility.pr || !repo || !prLink) {
+      throw new DomainError(
+        "CONFLICT",
+        formatMergeIneligibleMessage(eligibility, workItem.status)
+      );
+    }
+
+    const pr = eligibility.pr;
+    const integration = await getResolvedProjectVcsConfig(c.env, workItem.projectId);
+    if (integration.provider === "none" || !integration.enabled) {
+      throw new DomainError("CONFLICT", "Project VCS integration is disabled");
+    }
+
+    const installationId =
+      repo.installationId > 0
+        ? repo.installationId
+        : integration.provider === "github"
+          ? (integration.config.defaultInstallationId ?? 0)
+          : 0;
+    const client = createVcsClient({
+      integration,
+      allowLocalHttp: c.env.DEV_BYPASS_AUTH === "true",
+      installationId,
+    });
+    if (!client) {
+      throw new DomainError(
+        "CONFLICT",
+        "Project VCS integration is missing required credentials"
+      );
+    }
+
+    let mergeRes: { merged: boolean; sha: string | null };
+    try {
+      mergeRes = await client.mergePullRequest({
+        owner: repo.owner,
+        repo: repo.repo,
+        prNumber: pr.prNumber,
+        headSha: pr.headSha,
+        mergeMethod: input.mergeMethod ?? eligibility.defaultMergeMethod,
+        installationId,
+      });
+    } catch (error) {
+      const parsedStatus = z.object({ status: z.number().int() }).safeParse(error);
+      const upstreamStatus = parsedStatus.success ? parsedStatus.data.status : null;
+      const sanitizedError = sanitizeVcsErrorMessage(error);
+      logWarn("vcs_manual_merge_failed", {
+        projectId: workItem.projectId,
+        workItemId: workItem.id,
+        prNumber: pr.prNumber,
+        headSha: pr.headSha,
+        actorId: actor.id,
+        status: upstreamStatus,
+        error: sanitizedError,
+      });
+      if (upstreamStatus === 405 || upstreamStatus === 409 || upstreamStatus === 422) {
+        throw new DomainError(
+          "CONFLICT",
+          sanitizedError || "VCS provider rejected the merge request"
+        );
+      }
+      return c.json(
+        {
+          error: {
+            code: "BAD_GATEWAY",
+            message: sanitizedError || "VCS provider failed to merge the pull request",
+          },
+        },
+        502
+      );
+    }
+
+    if (!mergeRes.merged) {
+      throw new DomainError("CONFLICT", "VCS provider did not merge the pull request");
+    }
+
+    const nowIso = new Date().toISOString();
+    const stub = c.env.PROJECT_COORDINATOR.getByName(workItem.projectId);
+    let markRes: { status: WorkItemStatus; unlockedWorkItemIds: string[] };
+    try {
+      markRes = await stub.markMergedAndUnlock({
+        workItemId: workItem.id,
+        prNumber: pr.prNumber,
+        mergedAt: nowIso,
+      });
+    } catch (error) {
+      logError("vcs_manual_merge_sync_failed", {
+        projectId: workItem.projectId,
+        workItemId: workItem.id,
+        prNumber: pr.prNumber,
+        headSha: pr.headSha,
+        actorId: actor.id,
+        error: sanitizeVcsErrorMessage(error),
+      });
+      return c.json(
+        {
+          error: {
+            code: "BAD_GATEWAY",
+            message:
+              "Pull request was merged on the VCS provider, but control-plane sync failed. Reconcile the pull request to complete sync.",
+          },
+        },
+        502
+      );
+    }
+
+    try {
+      await stub.recordProjectEvent({
+        projectId: workItem.projectId,
+        lane: workItem.lane,
+        source: "pr",
+        workItemId: workItem.id,
+        eventType: "pr_event",
+        eventLine: formatGitHubPrMergedLine(pr.prNumber, pr.headSha),
+        payload: {
+          prNumber: pr.prNumber,
+          action: "merged",
+          mergedByBackend: true,
+          mergedByManualUi: true,
+          mergedByActorId: actor.id,
+          headSha: pr.headSha,
+          mergeCommitSha: mergeRes.sha,
+        },
+        timestamp: nowIso,
+      });
+    } catch (error) {
+      logWarn("vcs_manual_merge_event_failed", {
+        projectId: workItem.projectId,
+        workItemId: workItem.id,
+        prNumber: pr.prNumber,
+        headSha: pr.headSha,
+        actorId: actor.id,
+        error: sanitizeVcsErrorMessage(error),
+      });
+    }
+
+    return c.json(
+      MergeWorkItemPullRequestResultSchema.parse({
+        merged: true,
+        prNumber: pr.prNumber,
+        headSha: pr.headSha,
+        mergeCommitSha: mergeRes.sha,
+        status: markRes.status,
+        unlockedWorkItemIds: markRes.unlockedWorkItemIds,
+      })
+    );
   });
 
   app.post("/api/v1/approval-gates/:gateId/decide", async (c) => {

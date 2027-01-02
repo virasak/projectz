@@ -9,6 +9,12 @@ import type {
   VcsProviderMetadata,
 } from "../vcs/types";
 import {
+  ActiveVcsProviderIdSchema,
+  VcsMergeMethodSchema,
+  VcsProviderIdSchema,
+  WorkItemStatusSchema,
+} from "./enums";
+import {
   type ActorRole,
   type ActorScope,
   ActorRoleSchema,
@@ -25,25 +31,8 @@ import {
   WorkerLogStreamSchema,
 } from "./worker-protocol";
 
+export * from "./enums";
 export * from "./roles";
-
-export const WorkItemStatusSchema = z.enum([
-  "backlog",
-  "specifying",
-  "awaiting_spec_approval",
-  "ready",
-  "leased",
-  "in_progress",
-  "awaiting_external",
-  "in_review",
-  "changes_requested",
-  "awaiting_human_approval",
-  "blocked",
-  "done",
-  "quarantined",
-  "canceled",
-]);
-export type WorkItemStatus = z.infer<typeof WorkItemStatusSchema>;
 
 export const WorkItemTypeSchema = z.enum(["epic", "feature", "bug", "chore", "spike"]);
 export type WorkItemType = z.infer<typeof WorkItemTypeSchema>;
@@ -235,15 +224,6 @@ export const ProjectRecordSchema = z.object({
   updatedAt: z.string(),
 });
 export type ProjectRecord = z.infer<typeof ProjectRecordSchema>;
-
-export const VcsProviderIdSchema = z.enum(["none", "github", "gitlab", "gitea", "forgejo"]);
-export type VcsProviderId = z.infer<typeof VcsProviderIdSchema>;
-
-export const ActiveVcsProviderIdSchema = z.enum(["github", "gitlab", "gitea", "forgejo"]);
-export type ActiveVcsProviderId = z.infer<typeof ActiveVcsProviderIdSchema>;
-
-export const VcsMergeMethodSchema = z.enum(["MERGE", "SQUASH", "REBASE"]);
-export type VcsMergeMethod = z.infer<typeof VcsMergeMethodSchema>;
 
 export const ProjectRepositoryRecordSchema = z.object({
   id: z.string(),
@@ -2098,4 +2078,5 @@ export const VcsWebhookDeliveriesQuerySchema = z.object({
 });
 
 export * from "./device-auth";
+export * from "./merge";
 export * from "./worker-protocol";
