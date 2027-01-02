@@ -16,6 +16,8 @@ import {
   CheckCircle2 as CheckCircle2Node,
   Check as CheckNode,
   ChevronDown as ChevronDownNode,
+  ChevronLeft as ChevronLeftNode,
+  ChevronRight as ChevronRightNode,
   Clock as ClockNode,
   Coins as CoinsNode,
   Copy as CopyNode,
@@ -127,6 +129,8 @@ export const Bug = createLucideIcon(BugNode);
 export const Check = createLucideIcon(CheckNode);
 export const CheckCircle2 = createLucideIcon(CheckCircle2Node);
 export const ChevronDown = createLucideIcon(ChevronDownNode);
+export const ChevronLeft = createLucideIcon(ChevronLeftNode);
+export const ChevronRight = createLucideIcon(ChevronRightNode);
 export const Clock = createLucideIcon(ClockNode);
 export const Coins = createLucideIcon(CoinsNode);
 export const Copy = createLucideIcon(CopyNode);
