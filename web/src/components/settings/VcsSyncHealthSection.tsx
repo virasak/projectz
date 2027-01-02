@@ -77,6 +77,17 @@ export function VcsSyncHealthSection(props: VcsSyncHealthSectionProps) {
 
   let activeController: AbortController | null = null;
   let reconcileInFlight = false;
+  let disposed = false;
+  let reconcileGeneration = 0;
+
+  const resetReconcileState = () => {
+    reconcileGeneration += 1;
+    reconcileInFlight = false;
+    setConfirming(false);
+    setRunning(false);
+    setReconcileError(null);
+    setReconcileResult(null);
+  };
 
   const loadDeliveries = (projectId: string, mode: "reset" | "refresh") => {
     activeController?.abort();
@@ -108,12 +119,15 @@ export function VcsSyncHealthSection(props: VcsSyncHealthSectionProps) {
   };
 
   onCleanup(() => {
+    disposed = true;
+    reconcileGeneration += 1;
     activeController?.abort();
   });
 
   createEffect(
     () => props.projectId,
     (projectId) => {
+      resetReconcileState();
       loadDeliveries(projectId, "reset");
     }
   );
@@ -122,21 +136,34 @@ export function VcsSyncHealthSection(props: VcsSyncHealthSectionProps) {
     if (!canWriteProjects() || reconcileInFlight) {
       return;
     }
+    const projectId = props.projectId;
+    const requestId = ++reconcileGeneration;
+    const isStale = () =>
+      disposed || requestId !== reconcileGeneration || props.projectId !== projectId;
+
     reconcileInFlight = true;
     setRunning(true);
     setReconcileError(null);
     try {
-      const result = await reconcileProjectPullRequests(props.projectId, {
+      const result = await reconcileProjectPullRequests(projectId, {
         ...RECONCILE_BODY,
         dryRun,
       });
+      if (isStale()) {
+        return;
+      }
       setReconcileResult(result);
       setConfirming(false);
     } catch (error) {
+      if (isStale()) {
+        return;
+      }
       setReconcileError(errorMessage(error, "Reconcile failed."));
     } finally {
-      reconcileInFlight = false;
-      setRunning(false);
+      if (!isStale()) {
+        reconcileInFlight = false;
+        setRunning(false);
+      }
     }
   };
 
@@ -184,7 +211,9 @@ export function VcsSyncHealthSection(props: VcsSyncHealthSectionProps) {
                 size="sm"
                 disabled={!canWriteProjects() || running()}
                 title={writeTitle()}
-                onClick={() => runReconcile(true)}
+                onClick={() => {
+                  void runReconcile(true);
+                }}
               >
                 {running() ? "Running dry run…" : "Dry run"}
                 <Show when={!canWriteProjects()}>
@@ -217,7 +246,9 @@ export function VcsSyncHealthSection(props: VcsSyncHealthSectionProps) {
             size="sm"
             variant="primary"
             disabled={running()}
-            onClick={() => runReconcile(false)}
+            onClick={() => {
+              void runReconcile(false);
+            }}
           >
             {running() ? "Reconciling…" : "Confirm reconcile"}
           </Button>
