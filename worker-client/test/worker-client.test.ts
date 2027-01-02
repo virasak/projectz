@@ -4948,6 +4948,439 @@ describe("real child process spawn and git worktree preparation", () => {
     expect(secondWorktree).toBe(firstWorktree);
   });
 
+  async function initGitRepo(dir: string, defaultBranch = "main"): Promise<void> {
+    await execFileAsync("git", ["init", "-b", defaultBranch, dir]);
+    await execFileAsync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
+    await execFileAsync("git", ["config", "user.name", "Test User"], { cwd: dir });
+  }
+
+  async function commitFile(
+    repoDir: string,
+    fileName: string,
+    content: string,
+    message: string
+  ): Promise<string> {
+    await writeFile(path.join(repoDir, fileName), content);
+    await execFileAsync("git", ["add", fileName], { cwd: repoDir });
+    await execFileAsync("git", ["commit", "-m", message], { cwd: repoDir });
+    return (await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: repoDir })).stdout.trim();
+  }
+
+  async function tryGitConfigGet(repoDir: string, key: string): Promise<string | null> {
+    try {
+      const { stdout } = await execFileAsync("git", ["config", "--get", key], { cwd: repoDir });
+      return stdout.trim();
+    } catch {
+      return null;
+    }
+  }
+
+  function createRecordingLogger(): {
+    logger: WorkerLogger;
+    warnings: Array<{ event: string; fields?: Record<string, unknown> }>;
+  } {
+    const warnings: Array<{ event: string; fields?: Record<string, unknown> }> = [];
+    return {
+      warnings,
+      logger: {
+        info() {},
+        warn(event, fields) {
+          warnings.push({ event, fields });
+        },
+        error() {},
+      },
+    };
+  }
+
+  async function createRepoWithBareOrigin(prefix: string): Promise<{
+    sandbox: string;
+    originDir: string;
+    repoDir: string;
+    publisherDir: string;
+    worktreeRoot: string;
+    initialSha: string;
+  }> {
+    const sandbox = await mkdtemp(path.join(os.tmpdir(), prefix));
+    tempDirs.push(sandbox);
+    const originDir = path.join(sandbox, "origin.git");
+    const seedDir = path.join(sandbox, "seed");
+    const repoDir = path.join(sandbox, "repo");
+    const publisherDir = path.join(sandbox, "publisher");
+    const worktreeRoot = path.join(sandbox, "worktrees");
+
+    await execFileAsync("git", ["init", "--bare", "-b", "main", originDir]);
+    await initGitRepo(seedDir, "main");
+    const initialSha = await commitFile(seedDir, "README.md", "# initial\n", "initial");
+    await execFileAsync("git", ["remote", "add", "origin", originDir], { cwd: seedDir });
+    await execFileAsync("git", ["push", "-u", "origin", "main"], { cwd: seedDir });
+
+    await execFileAsync("git", ["clone", originDir, repoDir]);
+    await execFileAsync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir });
+    await execFileAsync("git", ["config", "user.name", "Test User"], { cwd: repoDir });
+
+    await execFileAsync("git", ["clone", originDir, publisherDir]);
+    await execFileAsync("git", ["config", "user.email", "pub@example.com"], { cwd: publisherDir });
+    await execFileAsync("git", ["config", "user.name", "Publisher"], { cwd: publisherDir });
+
+    return { sandbox, originDir, repoDir, publisherDir, worktreeRoot, initialSha };
+  }
+
+  it("starts a new ticket worktree from fetched origin/<base> when primary checkout is behind", async () => {
+    const { repoDir, publisherDir, worktreeRoot } =
+      await createRepoWithBareOrigin("projectz-wt-behind-");
+    await execFileAsync("git", ["config", "branch.autoSetupMerge", "always"], { cwd: repoDir });
+
+    const upstreamSha = await commitFile(
+      publisherDir,
+      "upstream.txt",
+      "from origin/main\n",
+      "advance origin/main"
+    );
+    await execFileAsync("git", ["push", "origin", "main"], { cwd: publisherDir });
+
+    const wtDir = await prepareWorktreeIfConfigured(
+      { repoDir, worktreeDir: worktreeRoot },
+      "feat/proj-behind"
+    );
+    const wtHead = (
+      await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: wtDir })
+    ).stdout.trim();
+    expect(wtHead).toBe(upstreamSha);
+    expect(existsSync(path.join(wtDir, "upstream.txt"))).toBe(true);
+    expect(await tryGitConfigGet(repoDir, "branch.feat/proj-behind.remote")).toBeNull();
+    expect(await tryGitConfigGet(repoDir, "branch.feat/proj-behind.merge")).toBeNull();
+  });
+
+  it("isolates a new ticket worktree from other branches and unpushed local base commits", async () => {
+    const { repoDir, worktreeRoot, initialSha } =
+      await createRepoWithBareOrigin("projectz-wt-isolated-");
+
+    await commitFile(repoDir, "local-main.txt", "unpushed\n", "unpushed main commit");
+    await execFileAsync("git", ["checkout", "-b", "feat/other"], { cwd: repoDir });
+    await commitFile(repoDir, "other-branch.txt", "other\n", "other branch commit");
+
+    const wtDir = await prepareWorktreeIfConfigured(
+      { repoDir, worktreeDir: worktreeRoot },
+      "feat/proj-isolated"
+    );
+    const wtHead = (
+      await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: wtDir })
+    ).stdout.trim();
+    expect(wtHead).toBe(initialSha);
+    expect(existsSync(path.join(wtDir, "local-main.txt"))).toBe(false);
+    expect(existsSync(path.join(wtDir, "other-branch.txt"))).toBe(false);
+  });
+
+  it("checks out a remote-only ticket branch with --track even when branch.autoSetupMerge is false", async () => {
+    const { repoDir, publisherDir, worktreeRoot, initialSha } = await createRepoWithBareOrigin(
+      "projectz-wt-remote-branch-"
+    );
+    await execFileAsync("git", ["config", "branch.autoSetupMerge", "false"], { cwd: repoDir });
+
+    // Create a tag colliding with the branch name on the initial commit to ensure refs/remotes/origin/* is checked.
+    await execFileAsync("git", ["tag", "fix/proj-remote", initialSha], { cwd: repoDir });
+
+    await execFileAsync("git", ["checkout", "-b", "fix/proj-remote"], { cwd: publisherDir });
+    const remoteBranchSha = await commitFile(
+      publisherDir,
+      "remote-fix.txt",
+      "prior attempt\n",
+      "prior ticket commit"
+    );
+    await execFileAsync("git", ["push", "origin", "fix/proj-remote"], { cwd: publisherDir });
+
+    const wtDir = await prepareWorktreeIfConfigured(
+      { repoDir, worktreeDir: worktreeRoot },
+      "fix/proj-remote"
+    );
+    const wtHead = (
+      await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: wtDir })
+    ).stdout.trim();
+    expect(wtHead).toBe(remoteBranchSha);
+    expect(existsSync(path.join(wtDir, "remote-fix.txt"))).toBe(true);
+    expect(await tryGitConfigGet(repoDir, "branch.fix/proj-remote.remote")).toBe("origin");
+    expect(await tryGitConfigGet(repoDir, "branch.fix/proj-remote.merge")).toBe(
+      "refs/heads/fix/proj-remote"
+    );
+  });
+
+  it("starts new ticket branches from configured baseBranch with --no-track", async () => {
+    const { repoDir, publisherDir, worktreeRoot } = await createRepoWithBareOrigin(
+      "projectz-wt-base-branch-"
+    );
+    await execFileAsync("git", ["config", "branch.autoSetupMerge", "always"], { cwd: repoDir });
+
+    await execFileAsync("git", ["checkout", "-b", "develop"], { cwd: publisherDir });
+    const developSha = await commitFile(
+      publisherDir,
+      "develop.txt",
+      "from develop\n",
+      "develop commit"
+    );
+    await execFileAsync("git", ["push", "origin", "develop"], { cwd: publisherDir });
+
+    const fromRemoteBase = await prepareWorktreeIfConfigured(
+      { repoDir, worktreeDir: worktreeRoot, baseBranch: "develop" },
+      "feat/proj-dev"
+    );
+    expect(
+      (await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: fromRemoteBase })).stdout.trim()
+    ).toBe(developSha);
+    expect(await tryGitConfigGet(repoDir, "branch.feat/proj-dev.remote")).toBeNull();
+    expect(await tryGitConfigGet(repoDir, "branch.feat/proj-dev.merge")).toBeNull();
+
+    // Local-only baseBranch fallback when remote ref does not exist.
+    await execFileAsync("git", ["checkout", "-b", "release/v2"], { cwd: repoDir });
+    const releaseSha = await commitFile(
+      repoDir,
+      "release.txt",
+      "from local release\n",
+      "release commit"
+    );
+    await execFileAsync("git", ["checkout", "main"], { cwd: repoDir });
+
+    const fromLocalBase = await prepareWorktreeIfConfigured(
+      { repoDir, worktreeDir: worktreeRoot, baseBranch: "release/v2" },
+      "feat/proj-rel"
+    );
+    expect(
+      (await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: fromLocalBase })).stdout.trim()
+    ).toBe(releaseSha);
+    expect(await tryGitConfigGet(repoDir, "branch.feat/proj-rel.remote")).toBeNull();
+    expect(await tryGitConfigGet(repoDir, "branch.feat/proj-rel.merge")).toBeNull();
+  });
+
+  it("throws when explicitly configured baseBranch cannot be resolved locally or on origin", async () => {
+    const { repoDir, worktreeRoot } = await createRepoWithBareOrigin("projectz-wt-missing-base-");
+    const { logger, warnings } = createRecordingLogger();
+
+    await expect(
+      prepareWorktreeIfConfigured(
+        { repoDir, worktreeDir: worktreeRoot, baseBranch: "nonexistent-base" },
+        "feat/proj-missing",
+        { logger }
+      )
+    ).rejects.toThrow(/nonexistent-base/);
+    expect(warnings.some((w) => w.event === "worker_worktree_base_fallback")).toBe(false);
+
+    // Also throws without redundant fallback when origin fetch fails.
+    await execFileAsync("git", ["remote", "set-url", "origin", path.join(repoDir, "missing.git")], {
+      cwd: repoDir,
+    });
+    const offlineLog = createRecordingLogger();
+    await expect(
+      prepareWorktreeIfConfigured(
+        { repoDir, worktreeDir: worktreeRoot, baseBranch: "still-missing" },
+        "feat/proj-missing-offline",
+        { logger: offlineLog.logger }
+      )
+    ).rejects.toThrow(/still-missing/);
+    expect(offlineLog.warnings.some((w) => w.event === "worker_worktree_fetch_failed")).toBe(true);
+    expect(offlineLog.warnings.some((w) => w.event === "worker_worktree_base_fallback")).toBe(
+      false
+    );
+  });
+
+  it("logs warnings and falls back cleanly when origin fetch fails or no default ref exists", async () => {
+    const sandbox = await mkdtemp(path.join(os.tmpdir(), "projectz-wt-no-origin-"));
+    tempDirs.push(sandbox);
+
+    const mainRepo = path.join(sandbox, "main-repo");
+    const mainWorktrees = path.join(sandbox, "main-wt");
+    await initGitRepo(mainRepo, "main");
+    const mainSha = await commitFile(mainRepo, "README.md", "# local\n", "local main");
+    const mainLog = createRecordingLogger();
+
+    const wtFromLocalMain = await prepareWorktreeIfConfigured(
+      { repoDir: mainRepo, worktreeDir: mainWorktrees },
+      "feat/proj-local-only",
+      { logger: mainLog.logger }
+    );
+    expect(
+      (await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: wtFromLocalMain })).stdout.trim()
+    ).toBe(mainSha);
+    expect(mainLog.warnings.map((w) => w.event)).toEqual(["worker_worktree_fetch_failed"]);
+
+    const trunkRepo = path.join(sandbox, "trunk-repo");
+    const trunkWorktrees = path.join(sandbox, "trunk-wt");
+    await initGitRepo(trunkRepo, "trunk");
+    const trunkSha = await commitFile(trunkRepo, "README.md", "# trunk\n", "trunk commit");
+    const trunkLog = createRecordingLogger();
+
+    const wtFromHead = await prepareWorktreeIfConfigured(
+      { repoDir: trunkRepo, worktreeDir: trunkWorktrees },
+      "feat/proj-head-fallback",
+      { logger: trunkLog.logger }
+    );
+    expect(
+      (await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: wtFromHead })).stdout.trim()
+    ).toBe(trunkSha);
+    expect(trunkLog.warnings.map((w) => w.event)).toEqual([
+      "worker_worktree_fetch_failed",
+      "worker_worktree_base_fallback",
+    ]);
+  });
+
+  it("reuses existing worktrees and local branches without fetching or resetting", async () => {
+    const { repoDir, publisherDir, worktreeRoot, initialSha } =
+      await createRepoWithBareOrigin("projectz-wt-reuse-");
+
+    const existingWt = await prepareWorktreeIfConfigured(
+      { repoDir, worktreeDir: worktreeRoot },
+      "feat/existing-wt"
+    );
+
+    await execFileAsync("git", ["checkout", "-b", "feat/existing-local"], { cwd: repoDir });
+    const localBranchSha = await commitFile(
+      repoDir,
+      "local-work.txt",
+      "keep me\n",
+      "local branch commit"
+    );
+    await execFileAsync("git", ["checkout", "main"], { cwd: repoDir });
+
+    await commitFile(publisherDir, "upstream.txt", "new\n", "advance origin/main");
+    await execFileAsync("git", ["push", "origin", "main"], { cwd: publisherDir });
+    await execFileAsync("git", ["checkout", "-b", "feat/existing-local", initialSha], {
+      cwd: publisherDir,
+    });
+    await commitFile(publisherDir, "remote-work.txt", "remote\n", "divergent remote commit");
+    await execFileAsync("git", ["push", "origin", "feat/existing-local"], { cwd: publisherDir });
+
+    const { logger, warnings } = createRecordingLogger();
+    const reusedWt = await prepareWorktreeIfConfigured(
+      { repoDir, worktreeDir: worktreeRoot },
+      "feat/existing-wt",
+      { logger }
+    );
+    expect(reusedWt).toBe(existingWt);
+
+    const checkedOutLocal = await prepareWorktreeIfConfigured(
+      { repoDir, worktreeDir: worktreeRoot },
+      "feat/existing-local",
+      { logger }
+    );
+    expect(
+      (await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: checkedOutLocal })).stdout.trim()
+    ).toBe(localBranchSha);
+    expect(existsSync(path.join(checkedOutLocal, "local-work.txt"))).toBe(true);
+    expect(existsSync(path.join(checkedOutLocal, "remote-work.txt"))).toBe(false);
+
+    const originMainRef = (
+      await execFileAsync("git", ["rev-parse", "refs/remotes/origin/main"], { cwd: repoDir })
+    ).stdout.trim();
+    expect(originMainRef).toBe(initialSha);
+    expect(warnings).toEqual([]);
+  });
+
+  it("passes baseBranch config and forwarding logger from WorkerClientRunner to prepareWorktree", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const loggedWarnings: Array<{ event: string; fields?: Record<string, unknown> }> = [];
+    let capturedBaseBranch: string | undefined;
+    let capturedHasLogger = false;
+    let resolveSpawned: (() => void) | undefined;
+    const spawnedPromise = new Promise<void>((resolve) => {
+      resolveSpawned = resolve;
+    });
+
+    const logger: WorkerLogger = {
+      info() {},
+      warn(event, fields) {
+        loggedWarnings.push({ event, fields });
+      },
+      error() {},
+    };
+
+    const runner = new WorkerClientRunner(makeConfig({ baseBranch: "develop" }), {
+      api: {
+        async resolveProject() {
+          return { id: "proj_1", key: "PROJ", name: "Project Z" };
+        },
+        async listReadyTasks() {
+          return [];
+        },
+        async claimTask() {
+          return {
+            ok: true,
+            leaseId: "lease-1",
+            fencingToken: 1,
+            expiresAt: "2026-12-31T04:00:00.000Z",
+            recommendedBranch: "fix/proj-123",
+          };
+        },
+        async renewLease() {
+          return { fencingToken: 1, expiresAt: "2026-12-31T04:00:00.000Z" };
+        },
+      },
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      spawner: {
+        async prepareWorktree(cfg, branch, options) {
+          capturedBaseBranch = cfg.baseBranch;
+          capturedHasLogger = typeof options?.logger?.warn === "function";
+          options?.logger?.warn("worker_worktree_fetch_failed", {
+            repoDir: cfg.repoDir,
+            branch,
+            error: new Error("offline"),
+          });
+          return `/tmp/wt/${branch}`;
+        },
+        spawnAgent(options) {
+          resolveSpawned?.();
+          return {
+            runId: options.runId,
+            workItemId: options.ticket.workItemId,
+            itemKey: options.ticket.itemKey,
+            branch: options.branch,
+            pid: 9999,
+            completion: Promise.resolve({ exitCode: 0, signal: null }),
+            terminate() {},
+          };
+        },
+      },
+      logger,
+    });
+
+    const runPromise = runner.start();
+    await flushMicrotasks();
+    const socket = sockets[0];
+    expect(socket).toBeDefined();
+    socket?.emitOpen();
+    socket?.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: "wrk-test-1",
+      actorId: "actor-1",
+      serverTime: "2026-12-31T03:00:00.000Z",
+      heartbeatIntervalMs: 30_000,
+      heartbeatTimeoutMs: 90_000,
+      role: "builder",
+      reviewFocus: null,
+      readyTickets: [makeTicket({ workItemId: "wi_123", itemKey: "PROJ-123" })],
+      reviewTickets: [],
+      backlogTickets: [],
+    });
+
+    await spawnedPromise;
+    await runner.stop("test_done");
+    await runPromise;
+
+    expect(capturedBaseBranch).toBe("develop");
+    expect(capturedHasLogger).toBe(true);
+    expect(loggedWarnings.some((w) => w.event === "worker_worktree_fetch_failed")).toBe(true);
+
+    const logFrames = (socket?.sentFrames ?? [])
+      .map((frame) => WorkerClientToServerMessageSchema.parse(JSON.parse(frame)))
+      .filter((msg) => msg.kind === "worker_logs");
+    const forwardedEvents = logFrames.flatMap((msg) =>
+      msg.kind === "worker_logs" ? msg.entries.map((e) => e.event) : []
+    );
+    expect(forwardedEvents).toContain("worker_worktree_fetch_failed");
+  });
+
   it("prepares an isolated detached-HEAD review worktree and cleans it up", async () => {
     const sandbox = await mkdtemp(path.join(os.tmpdir(), "projectz-review-wt-test-"));
     tempDirs.push(sandbox);

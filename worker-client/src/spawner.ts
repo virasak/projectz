@@ -148,8 +148,9 @@ async function localBranchExists(repoDir: string, branchName: string): Promise<b
 }
 
 export async function prepareWorktreeIfConfigured(
-  config: Pick<WorkerClientConfig, "repoDir" | "worktreeDir">,
-  branchName: string
+  config: Pick<WorkerClientConfig, "repoDir" | "worktreeDir"> & { baseBranch?: string },
+  branchName: string,
+  options?: { logger?: WorkerLogger }
 ): Promise<string> {
   if (!config.worktreeDir) {
     return config.repoDir;
@@ -161,12 +162,71 @@ export async function prepareWorktreeIfConfigured(
     return targetDir;
   }
 
-  const branchExists = await localBranchExists(config.repoDir, branchName);
-  const gitArgs = branchExists
-    ? ["worktree", "add", targetDir, branchName]
-    : ["worktree", "add", "-b", branchName, targetDir];
+  if (await localBranchExists(config.repoDir, branchName)) {
+    await runGit(config.repoDir, ["worktree", "add", targetDir, branchName]);
+    return targetDir;
+  }
 
-  await execFileAsync("git", gitArgs, { cwd: config.repoDir });
+  let fetchFailed = false;
+  try {
+    await runGit(config.repoDir, ["fetch", "origin"]);
+  } catch (error) {
+    fetchFailed = true;
+    options?.logger?.warn("worker_worktree_fetch_failed", {
+      repoDir: config.repoDir,
+      branch: branchName,
+      error,
+    });
+  }
+
+  if (await gitRefExists(config.repoDir, `refs/remotes/origin/${branchName}`)) {
+    await runGit(config.repoDir, [
+      "worktree",
+      "add",
+      "--track",
+      "-b",
+      branchName,
+      targetDir,
+      `origin/${branchName}`,
+    ]);
+    return targetDir;
+  }
+
+  let baseRef: string;
+  try {
+    baseRef = await resolveDefaultBranchRef(config.repoDir, config.baseBranch, {
+      skipFetch: fetchFailed,
+    });
+  } catch (error) {
+    if (config.baseBranch) {
+      throw error;
+    }
+    options?.logger?.warn("worker_worktree_base_fallback", {
+      repoDir: config.repoDir,
+      branch: branchName,
+      error,
+    });
+    await runGit(config.repoDir, [
+      "worktree",
+      "add",
+      "--no-track",
+      "-b",
+      branchName,
+      targetDir,
+      "HEAD",
+    ]);
+    return targetDir;
+  }
+
+  await runGit(config.repoDir, [
+    "worktree",
+    "add",
+    "--no-track",
+    "-b",
+    branchName,
+    targetDir,
+    baseRef,
+  ]);
   return targetDir;
 }
 
@@ -205,21 +265,27 @@ async function tryResolveFirstRef(
   return null;
 }
 
-async function resolveDefaultBranchRef(repoDir: string, baseBranch?: string): Promise<string> {
+async function resolveDefaultBranchRef(
+  repoDir: string,
+  baseBranch?: string,
+  options?: { skipFetch?: boolean }
+): Promise<string> {
   if (baseBranch) {
     const candidates = [`origin/${baseBranch}`, baseBranch];
     const localMatch = await tryResolveFirstRef(repoDir, candidates);
     if (localMatch) {
       return localMatch;
     }
-    try {
-      await runGit(repoDir, ["fetch", "origin", baseBranch]);
-    } catch {
-      // Best-effort fetch when origin/baseBranch is absent locally.
-    }
-    const afterFetchMatch = await tryResolveFirstRef(repoDir, candidates);
-    if (afterFetchMatch) {
-      return afterFetchMatch;
+    if (!options?.skipFetch) {
+      try {
+        await runGit(repoDir, ["fetch", "origin", baseBranch]);
+      } catch {
+        // Best-effort fetch when origin/baseBranch is absent locally.
+      }
+      const afterFetchMatch = await tryResolveFirstRef(repoDir, candidates);
+      if (afterFetchMatch) {
+        return afterFetchMatch;
+      }
     }
     throw new Error(`Unable to resolve base branch '${baseBranch}' in ${repoDir}`);
   }
