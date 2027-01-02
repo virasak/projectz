@@ -373,7 +373,7 @@ export function formatUsage(): string {
     "  --role <role>              Worker role: builder|reviewer|pm (default: builder, env: PROJECTZ_ROLE)",
     "  --focus <name>             Review focus filter (default: code, env: PROJECTZ_REVIEW_FOCUS)",
     "  --advisory                 Mark reviewer verdicts as advisory (env: PROJECTZ_REVIEW_ADVISORY)",
-    "  --base-branch <name>       Default base branch for review diffs (env: PROJECTZ_BASE_BRANCH)",
+    "  --base-branch <name>       Default base branch for new builder worktrees and review diffs (env: PROJECTZ_BASE_BRANCH)",
     "  --runtime <name>           Agent runtime: agy|claude|codex|grok|acp|custom (default: agy; codex defaults to --full-auto; grok defaults to --always-approve --output-format stream-json unless overridden via --agent-arg; acp speaks JSON-RPC 2.0 over stdio, default opencode acp; session/set_model method-not-found is a non-fatal warning)",
     "  --agent-bin <path>         Override agent binary path (env: PROJECTZ_AGENT_BIN)",
     "  --agent-arg <arg>          Extra agent CLI arg (repeatable)",
