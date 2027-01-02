@@ -539,7 +539,7 @@ export function GetStartedView(props: GetStartedViewProps) {
                 </h2>
                 <p class="mt-0.5 mb-0 text-xs text-text-secondary">
                   Install the <code class="font-mono">projectz</code> CLIs, pair builder, reviewer,
-                  and PM daemons, and run harness MCP smoke.
+                  and triage daemons, and run harness MCP smoke.
                 </p>
               </div>
             </div>
@@ -562,13 +562,13 @@ export function GetStartedView(props: GetStartedViewProps) {
               {progress().workerStats.connectedReviewers} reviewer
               {progress().workerStats.connectedReviewers === 1 ? "" : "s"}
             </span>
-            <span class={PILL_NEUTRAL}>{progress().workerStats.connectedPms} PM</span>
+            <span class={PILL_NEUTRAL}>{progress().workerStats.connectedTriage} triage</span>
             <span class={PILL_NEUTRAL}>{progress().workerStats.idleCount} idle</span>
             <span class={PILL_NEUTRAL}>{progress().workerStats.busyCount} busy</span>
           </div>
 
           <p class="m-0 text-xs leading-relaxed text-text-secondary" data-agent-badge-note="true">
-            This badge turns complete when any builder, reviewer, or PM daemon is connected. Harness
+            This badge turns complete when any builder, reviewer, or triage daemon is connected. Harness
             MCP is checked on the machine that runs the agent.{" "}
             <code class="font-mono">projectz-onboard smoke-mcp --harness all</code> must exit 0
             before <code class="font-mono">projectz-triage</code> is ready.
@@ -626,9 +626,9 @@ export function GetStartedView(props: GetStartedViewProps) {
                 resetKey={props.project.id}
               />
               <CopyableCodeBlock
-                label="8. Pair PM daemon (Ed25519 device approval)"
-                value={commands().pmSetup}
-                copyAriaLabel="Copy PM setup command"
+                label="8. Pair triage daemon (Ed25519 device approval)"
+                value={commands().triageSetup}
+                copyAriaLabel="Copy triage setup command"
                 resetKey={props.project.id}
               />
             </div>

@@ -35,7 +35,7 @@ export interface BuildReviewerAgentPromptInput {
   reviewLeaseId: string | null;
 }
 
-export interface BuildPmAgentPromptInput {
+export interface BuildTriageAgentPromptInput {
   skill: string;
   skillPath?: string;
   mcpServer?: string;
@@ -174,7 +174,7 @@ export function buildReviewerAgentPrompt(input: BuildReviewerAgentPromptInput): 
   return lines.join("\n");
 }
 
-export function buildPmAgentPrompt(input: BuildPmAgentPromptInput): string {
+export function buildTriageAgentPrompt(input: BuildTriageAgentPromptInput): string {
   const mcpServer = input.mcpServer ?? "projectz-triage";
   const lines: string[] = [
     `Execute /${input.skill} for the assigned projectz backlog item.`,

@@ -613,7 +613,7 @@ export async function approveDeviceEnrollment(
     input.role ??
     (row.requested_role === "reviewer"
       ? "reviewer_agent"
-      : row.requested_role === "pm"
+      : row.requested_role === "triage"
         ? "triage_agent"
         : "builder_agent");
   const scopes = dedupeScopes(input.scopes ?? ROLE_DEFAULT_SCOPES[role]);
@@ -649,8 +649,8 @@ export async function approveDeviceEnrollment(
   const rolePrefix =
     row.requested_role === "reviewer"
       ? "rev"
-      : row.requested_role === "pm"
-        ? "pm"
+      : row.requested_role === "triage"
+        ? "tri"
         : "wrk";
   const actorId =
     input.actorId ??

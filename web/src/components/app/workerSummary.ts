@@ -22,14 +22,14 @@ export function formatWorkerSummary(wc: WorkerClientsSnapshot | null | undefined
   const {
     builder: connectedBuilders,
     reviewer: connectedReviewers,
-    pm: connectedPms,
+    triage: connectedTriage,
   } = countConnectedWorkersByRole(wc?.workers ?? []);
   const workersUnit = connectedWorkers === 1 ? "Worker" : "Workers";
   const baseWorkersLabel =
-    connectedPms > 0
+    connectedTriage > 0
       ? busyWorkers > 0
-        ? `${connectedWorkers} ${workersUnit} (${connectedBuilders}B/${connectedReviewers}R/${connectedPms}P · ${busyWorkers} busy)`
-        : `${connectedWorkers} ${workersUnit} (${connectedBuilders}B/${connectedReviewers}R/${connectedPms}P)`
+        ? `${connectedWorkers} ${workersUnit} (${connectedBuilders}B/${connectedReviewers}R/${connectedTriage}T · ${busyWorkers} busy)`
+        : `${connectedWorkers} ${workersUnit} (${connectedBuilders}B/${connectedReviewers}R/${connectedTriage}T)`
       : connectedReviewers > 0
         ? busyWorkers > 0
           ? `${connectedWorkers} ${workersUnit} (${connectedBuilders}B/${connectedReviewers}R · ${busyWorkers} busy)`
@@ -38,8 +38,8 @@ export function formatWorkerSummary(wc: WorkerClientsSnapshot | null | undefined
           ? `${connectedWorkers} ${workersUnit} (${busyWorkers} busy)`
           : `${connectedWorkers} ${workersUnit}`;
   const baseWorkersAriaLabel =
-    connectedPms > 0
-      ? `${connectedWorkers} ${workersUnit} (${connectedBuilders} builder, ${connectedReviewers} reviewer, ${connectedPms} PM) — view in Telemetry`
+    connectedTriage > 0
+      ? `${connectedWorkers} ${workersUnit} (${connectedBuilders} builder, ${connectedReviewers} reviewer, ${connectedTriage} triage) — view in Telemetry`
       : connectedReviewers > 0
         ? `${connectedWorkers} ${workersUnit} (${connectedBuilders} builder, ${connectedReviewers} reviewer) — view in Telemetry`
         : `${baseWorkersLabel} — view in Telemetry`;

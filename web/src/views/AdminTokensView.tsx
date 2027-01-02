@@ -697,7 +697,7 @@ export function AdminTokensView(props: AdminTokensViewProps) {
                             PILL_BASE,
                             req().requestedRole === "reviewer"
                               ? ROLE_PILL_CLASSES.reviewer_agent
-                              : req().requestedRole === "pm"
+                              : req().requestedRole === "triage"
                                 ? ROLE_PILL_CLASSES.triage_agent
                                 : ROLE_PILL_CLASSES.builder_agent
                           )}

@@ -101,25 +101,27 @@ This repository ships five portable skills under `skills/` plus a target reposit
 
 ### Quick install (GitHub Releases)
 
-Install `projectz-builder`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and all five portable `projectz-*` skills without cloning this repository (requires Node.js 22+, `curl`, `tar`, and `sha256sum` or `shasum`):
+Install `projectz-worker`, `projectz-builder`, `projectz-reviewer`, `projectz-triage`, `projectz-onboard`, and all five portable `projectz-*` skills without cloning this repository (requires Node.js 22+, `curl`, `tar`, and `sha256sum` or `shasum`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash
 ```
 
-The installer verifies `SHA256SUMS.txt`, extracts atomically into `~/.local/share/projectz`, symlinks `projectz-builder`, `projectz-reviewer`, `projectz-pm`, and `projectz-onboard` into `~/.local/bin`, and links all five skills into Antigravity, Claude Code, Codex, and Grok (`~/.grok/skills/`). Pass flags after `bash -s --` to customize (`--version <vX.Y.Z>`, `--harness <antigravity|claude|codex|grok|all|none>`, `--bin-dir <dir>`, `--install-dir <dir>`, or `--uninstall`). `projectz-onboard check` and the daemons warn when that installed bundle is an older release than the control plane; the check command still exits 0.
+The installer verifies `SHA256SUMS.txt`, extracts atomically into `~/.local/share/projectz`, symlinks `projectz-worker`, `projectz-builder`, `projectz-reviewer`, `projectz-triage`, and `projectz-onboard` into `~/.local/bin`, and links all five skills into Antigravity, Claude Code, Codex, and Grok (`~/.grok/skills/`). Pass flags after `bash -s --` to customize (`--version <vX.Y.Z>`, `--harness <antigravity|claude|codex|grok|all|none>`, `--bin-dir <dir>`, `--install-dir <dir>`, or `--uninstall`). `projectz-onboard check` and the daemons warn when that installed bundle is an older release than the control plane; the check command still exits 0.
 
-> **Breaking change in `v0.7.2` (existing installs):** `projectz-worker` was renamed to `projectz-builder` with no alias, and the default builder `clientId` prefix changed from `wrk-` to `bld-`. Manually remove stale `projectz-worker` binary and skill symlinks (for example `~/.local/bin/projectz-worker` and `~/.claude/skills/projectz-worker`), then re-run the installer. In `~/.config/projectz/config.json` (including `projects` entries), any `--config` file, and repository `.projectz.json` / `.agent/projectz.json` files, rename the `"worker"` section to `"builder"` and change `"skill": "projectz-worker"` to `"projectz-builder"`. All three daemons and `projectz-onboard` reject a leftover `"worker"` key as unrecognized.
+> **Breaking change in `v0.7.2` (historical):** `projectz-worker` was originally renamed to `projectz-builder` with no alias, and the default builder `clientId` prefix changed from `wrk-` to `bld-`. In `~/.config/projectz/config.json` (including `projects` entries), any `--config` file, and repository `.projectz.json` / `.agent/projectz.json` files, the builder section is `"builder"` with `"skill": "projectz-builder"`. Leftover `"worker"` keys remain rejected as unrecognized.
+>
+> **Breaking change (triage daemon rename & unified supervisor):** The former PM CLI binary is now `projectz-triage` (`triage-cli.js`, `npm run triage`, `PROJECTZ_ROLE=triage`), and the `"pm"` config block is now `"triage"` (no legacy alias — leftover `"pm"` keys are rejected as unrecognized; keep `"skill": "projectz-pm"`). A new `projectz-worker` (`worker-cli.js`, `npm run worker`) multi-role supervisor CLI launches and monitors `triage`, `builder`, and `reviewer` daemons together. Remove stale `~/.local/bin/projectz-pm` symlinks and re-run `scripts/install.sh`.
 
 For local-repo contributors, you can instead link directly from a checkout: `bash skills/projectz-onboard/onboard-helper.sh link-skills --harness all`.
 
 ## Projectz CLI
 
-The standalone Node CLI package (`worker-client/`) provides four commands: `projectz-builder`, `projectz-reviewer`, `projectz-pm`, and `projectz-onboard`. It requires Node.js 22+ and installs prebuilt binaries and portable skills via `scripts/install.sh` (or builds locally with `npm run build:worker`). Daemons connect to a project over WebSocket for instant push delivery of ready builder tickets, `in_review` review tasks, or backlog triage items, manage atomic task or review leases, and spawn headless coding agents inside isolated git worktrees.
+The standalone Node CLI package (`worker-client/`) provides five commands: `projectz-worker` (unified multi-role supervisor), `projectz-builder`, `projectz-reviewer`, `projectz-triage`, and `projectz-onboard`. It requires Node.js 22+ and installs prebuilt binaries and portable skills via `scripts/install.sh` (or builds locally with `npm run build:worker`). Daemons connect to a project over WebSocket for instant push delivery of ready builder tickets, `in_review` review tasks, or backlog triage items, manage atomic task or review leases, and spawn headless coding agents inside isolated git worktrees.
 
 Prerequisites before running a daemon:
 
-- **Authentication:** Pair with Ed25519 device authorization (`projectz-builder setup`, `projectz-reviewer setup`, `projectz-pm setup`), pass `--token <ROLE_TOKEN>`, or use `--dev-actor-id <actorId>` on local `DEV_BYPASS_AUTH=true` servers.
+- **Authentication:** Pair with Ed25519 device authorization (`projectz-builder setup`, `projectz-reviewer setup`, `projectz-triage setup`), pass `--token <ROLE_TOKEN>`, or use `--dev-actor-id <actorId>` on local `DEV_BYPASS_AUTH=true` servers.
 - **Role-scoped MCP config:** Run `projectz-onboard configure-mcp --harness all` and verify with `projectz-onboard smoke-mcp --harness all` (so `projectz-triage`, `projectz-builder`, and `projectz-reviewer` each use their own role token).
 - **Config resolution:** Commands auto-resolve settings from `.projectz.json`, `.agent/projectz.json`, `.agent/orchestrate.md`, and `~/.config/projectz` (see [Automatic configuration resolution](#automatic-configuration-resolution)).
 
@@ -131,22 +133,26 @@ Install the prebuilt CLI daemons and skills from GitHub Releases:
 curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash
 
 # Verify installed CLI versions
+projectz-worker --version
 projectz-builder --version
 projectz-reviewer --version
+projectz-triage --version
 projectz-onboard --version
 
 # Pair a worker using Ed25519 device authorization + admin approval link/QR
 projectz-builder setup --url https://projectz.virasak.com --project CORE
 projectz-reviewer setup --url https://projectz.virasak.com --project CORE
-projectz-pm setup --url https://projectz.virasak.com --project CORE
+projectz-triage setup --url https://projectz.virasak.com --project CORE
 # Configure harness MCP, then require smoke to exit 0 before projectz-triage is ready
 projectz-onboard configure-mcp --harness all
 projectz-onboard smoke-mcp --harness all
 # Optional flags: --no-qr, --no-wait (resume later with --resume), --connect, --new-key
 
 # Inside an onboarded repository (auto-resolves URL, project, and role token)
+projectz-worker                # Supervise configured roles in one process
 projectz-builder
 projectz-reviewer
+projectz-triage
 
 # Or pass explicit connection overrides
 projectz-builder --url https://projectz.virasak.com --project CORE --token <BUILDER_TOKEN>
@@ -162,15 +168,17 @@ curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/insta
 #### Local repository build (contributors)
 
 ```bash
-# Build the worker and reviewer CLI bundles into worker-client/dist/
+# Build all four CLI bundles into worker-client/dist/
 npm run build:worker
 
 # Package a release tarball + SHA256SUMS.txt into dist/
 npm run package:cli
 
 # Run directly from a local checkout (zero-arg inside an onboarded repo, or with flags)
+npm run worker -- --roles triage,builder,reviewer
 npm run builder -- --url https://projectz.virasak.com --project CORE --token <BUILDER_TOKEN>
 npm run reviewer -- --url https://projectz.virasak.com --project CORE --token <REVIEWER_TOKEN> --focus code
+npm run triage -- --url https://projectz.virasak.com --project CORE --token <TRIAGE_TOKEN>
 ```
 
 For local `DEV_BYPASS_AUTH=true` development, pass `--dev-actor-id <actorId>` instead of `--token`. Connection options can also be supplied via `PROJECTZ_*` environment variables (`PROJECTZ_URL`, `PROJECTZ_PROJECT`, `PROJECTZ_SLUG`, `PROJECTZ_TOKEN_FILE`, `PROJECTZ_CONFIG_DIR`, `PROJECTZ_CONFIG_FILE`, `PROJECTZ_ACTOR`, `PROJECTZ_TOKEN`, `PROJECTZ_LANE`, `PROJECTZ_RUNTIME`, `PROJECTZ_CONCURRENCY`, `PROJECTZ_ROLE`, `PROJECTZ_REVIEW_FOCUS`, `PROJECTZ_REVIEW_ADVISORY`, and `PROJECTZ_BASE_BRANCH`).
@@ -233,22 +241,30 @@ Each CLI supports six runtimes via `--runtime` (configured in `worker-client/src
 
    Tokenizes `--custom-cmd`, substitutes placeholders, and appends any `--agent-arg` flags. Supported placeholders: `{prompt}`, `{workItemId}`, `{itemKey}`, `{projectId}`, `{projectKey}`, `{branch}`, `{repoDir}`, `{mcpServer}`, `{model}`, `{fencingToken}`, `{reviewedSha}`, `{baseSha}`, `{frozenDefaultSha}`, and `{reviewFocus}`. `--effort` is not supported (ignored with a warning). Daemon start requires `--custom-cmd` (except with `--dry-run`) and verifies the executable token exists.
 
-#### Role variants (`projectz-reviewer` and `projectz-pm`)
+#### Role variants (`projectz-reviewer`, `projectz-triage`) and supervisor (`projectz-worker`)
 
-All three daemons share the same runtime flags, config resolution, and `setup` / `config` subcommands:
+All three role daemons share the same runtime flags, config resolution, and `setup` / `config` subcommands, and `projectz-worker` supervises multiple roles in a single process:
 
 ```bash
 # Independent post-submit reviewer (separate reviewer_agent token)
 projectz-reviewer --runtime claude --model <claude-model> --focus code
 
-# Backlog / triage PM daemon uses the same runtime and config pattern (triage_agent role)
-projectz-pm --runtime agy --model <model> --effort medium
+# Backlog / triage daemon uses the same runtime and config pattern (triage_agent role)
+projectz-triage --runtime agy --model <model> --effort medium
+
+# Multi-role supervisor (runs pre-flight actor separation, scrubs env per child, restarts up to --max-restarts)
+projectz-worker --roles triage,builder,reviewer --max-restarts 5
+projectz-worker --roles builder,reviewer --dry-run
+projectz-worker --roles builder --once
+projectz-worker config --json
 ```
+
+`projectz-worker` runs a pre-flight actor separation check so two roles never share the same actor ID/token, scrubs cross-role and admin secrets from each child process environment, and restarts crashed children up to `--max-restarts <n>`.
 
 **Security and precedence reminders:**
 
 - Never put plaintext `token` keys in repository config files (`.projectz.json` or `.agent/projectz.json`). Store tokens only in `~/.config/projectz/<slug>-tokens.json` or `~/.config/projectz/config.json`.
-- Keep builder, reviewer, and triage role tokens separate. Inspect resolved settings, sources, and warnings offline with `projectz-builder config`, `projectz-reviewer config`, or `projectz-pm config` (see [Automatic configuration resolution](#automatic-configuration-resolution) and [Runtimes and options](#runtimes-and-options)).
+- Keep builder, reviewer, and triage role tokens separate. Inspect resolved settings, sources, and warnings offline with `projectz-worker config`, `projectz-builder config`, `projectz-reviewer config`, or `projectz-triage config` (see [Automatic configuration resolution](#automatic-configuration-resolution) and [Runtimes and options](#runtimes-and-options)).
 
 ### Automatic configuration resolution
 
@@ -269,7 +285,7 @@ When a higher-precedence layer (a per-role section, a higher-priority config fil
 
 Role-scoped actor tokens are selected from the resolved `<slug>-tokens.json` file by daemon role. `projectz-builder` (`builder` role) selects a `builder_agent` actor (checking `--actor` or `PROJECTZ_ACTOR`, then `<slug>-builder`, then a single `builder_agent` entry), and `projectz-reviewer` (`reviewer` role) selects a `reviewer_agent` actor (checking `--actor` or `PROJECTZ_ACTOR`, then `<slug>-reviewer`, then a single `reviewer_agent` entry).
 
-**Security rule:** Never place credentials in repository config files. Plaintext `token` keys in `.projectz.json` or `.agent/projectz.json` (top-level, `builder.token`, `reviewer.token`, or `pm.token`) are rejected with an error. Store tokens in `~/.config/projectz/<slug>-tokens.json` or `~/.config/projectz/config.json`.
+**Security rule:** Never place credentials in repository config files. Plaintext `token` keys in `.projectz.json` or `.agent/projectz.json` (top-level, `builder.token`, `reviewer.token`, or `triage.token`) are rejected with an error. Store tokens in `~/.config/projectz/<slug>-tokens.json` or `~/.config/projectz/config.json`.
 
 Repository `.projectz.json` (no tokens):
 
@@ -300,7 +316,7 @@ Repository `.projectz.json` (no tokens):
     "mcpServer": "projectz-reviewer",
     "actor": "core-reviewer"
   },
-  "pm": {
+  "triage": {
     "runtime": "custom",
     "model": "gpt-5",
     "customCmd": "my-agent --model {model} --prompt {prompt}",
@@ -312,13 +328,13 @@ Repository `.projectz.json` (no tokens):
 }
 ```
 
-Standalone `--config ./pm.json` or `~/.config/projectz/config.json` (may hold `token` or `projects[...]` overrides; relative paths resolve against the config file directory):
+Standalone `--config ./triage.json` or `~/.config/projectz/config.json` (may hold `token` or `projects[...]` overrides; relative paths resolve against the config file directory):
 
 ```json
 {
   "url": "https://projectz.virasak.com",
   "projectKey": "CORE",
-  "pm": {
+  "triage": {
     "runtime": "custom",
     "model": "gpt-5",
     "customCmd": "my-agent --model {model} --prompt {prompt}",
@@ -346,9 +362,10 @@ Standalone `--config ./pm.json` or `~/.config/projectz/config.json` (may hold `t
 - **`--token-file <path>`**: Uses an explicit `*-tokens.json` file path (env: `PROJECTZ_TOKEN_FILE`).
 - **`--config-dir <dir>`**: Overrides the global config directory (default: `~/.config/projectz`, env: `PROJECTZ_CONFIG_DIR`).
 - **`--config <path>`**: Loads an explicit config JSON file instead of `<configDir>/config.json` without falling back (env: `PROJECTZ_CONFIG_FILE`). Relative paths inside that file resolve against `path.dirname(configPath)`.
-- **`config [--json]`**: Inspection subcommand (`projectz-builder config [--json]`, `projectz-reviewer config [--json]`, `projectz-pm config [--json]`) that prints the resolved effective configuration with secrets redacted (`hasToken`), resolved `sources`, each role's runtime (`builderRuntime`, `reviewerRuntime`, `pmRuntime`), and runtime warnings (including `getEffortWarning`).
+- **`config [--json]`**: Inspection subcommand (`projectz-worker config [--json]`, `projectz-builder config [--json]`, `projectz-reviewer config [--json]`, `projectz-triage config [--json]`) that prints the resolved effective configuration with secrets redacted (`hasToken`), resolved `sources`, each role's runtime (`builderRuntime`, `reviewerRuntime`, `triageRuntime`), and runtime warnings (including `getEffortWarning`).
 - **`--actor <id>`**: Selects a specific actor ID from the resolved token file (env: `PROJECTZ_ACTOR`).
-- **`--role <builder|reviewer|pm>`**: Selects daemon mode: `builder` (default, executes `ready`/`changes_requested` tickets), `reviewer` (evaluates `in_review` work items), or `pm` (runs triage/PM automation). `projectz-reviewer` / `npm run reviewer` defaults `--role` to `reviewer` and `projectz-pm` defaults `--role` to `pm` (`PROJECTZ_ROLE`).
+- **`--role <builder|reviewer|triage>`**: Selects daemon mode: `builder` (default, executes `ready`/`changes_requested` tickets), `reviewer` (evaluates `in_review` work items), or `triage` (runs backlog/triage automation). `projectz-reviewer` / `npm run reviewer` defaults `--role` to `reviewer` and `projectz-triage` / `npm run triage` defaults `--role` to `triage` (`PROJECTZ_ROLE`).
+- **`--roles <csv>` / `--max-restarts <n>`** (`projectz-worker`): Selects which daemon roles to supervise (`triage,builder,reviewer`) and the maximum crash-restart attempts per child role.
 - **`--focus <name>`**: Review focus filter in reviewer mode (default: `code`, env: `PROJECTZ_REVIEW_FOCUS`).
 - **`--advisory`**: Marks reviewer verdicts as advisory (`isAdvisory: true`) so findings do not transition status or count against `maxFixRounds` (env: `PROJECTZ_REVIEW_ADVISORY`).
 - **`--base-branch <branch>`**: Overrides the default base branch used as the start point for new builder worktrees and when computing `baseSha` and `frozenDefaultSha` for review diffs (env: `PROJECTZ_BASE_BRANCH`).
@@ -380,7 +397,7 @@ Running `projectz-reviewer` (or `projectz-builder --role reviewer`) runs the dae
 - **Worker WebSocket:** `GET /ws/projects/:projectId/worker` registers builder and reviewer presence (`role`, `reviewFocus`, `isAdvisory`) in `ProjectCoordinatorDO`, delivers `worker_registered`, `ticket_ready`, `ready_snapshot`, `review_ready`, and `review_snapshot` push frames, and ingests `heartbeat`, `worker_status`, and batched `worker_logs` updates.
 - **REST API:** `GET /api/v1/projects/:projectId/workers?includeDisconnected=true|false` (`tasks:read` scope) returns connected and historical worker records with counts and active jobs; `POST /api/v1/projects/:projectId/workers/pause` (optional `{ reason }`) and `POST /api/v1/projects/:projectId/workers/resume` (`projects:write` scope) persist project dispatch pause state in `ProjectCoordinatorDO` SQLite, clear/refresh WebSocket task and review snapshots without requiring a CLI upgrade, and gate claims with `409 CONFLICT` while active jobs drain; `POST /api/v1/projects/:projectId/worker-jobs/stop` (`projects:write`, `{ clientId, runId, reason? }`) force-stops an active job by sending `stop_job` to the worker daemon to terminate its process group and releasing the lease via `FORCE_STOP_LEASE` without crashing the worker; `GET /api/v1/projects/:projectId/worker-logs` (`tasks:read`) queries recent logs and lifecycle events filtered by `clientId`, `workItemId`, `runId`, `kind`, `level`, `stream`, `afterId`, `beforeId`, and `limit`; `GET /api/v1/projects/:projectId/review-tasks` (`tasks:read`) lists eligible review items; `POST /api/v1/work-items/:id/claim-review`, `renew-review`, and `release-review` (`reviews:write`) coordinate review leases.
 - **MCP tools:** `list_connected_workers` (`tasks:read`) exposes worker presence; `list_worker_logs` (`tasks:read`) reads recent worker logs and lifecycle events; `list_review_tasks` (`tasks:read`) lists eligible `in_review` items; `claim_review`, `renew_review`, `release_review`, and `submit_review_verdict` (`reviews:write`) coordinate review leases and record SHA-bound review verdicts.
-- **Web UI:** The sidebar footer shows a live connected-worker badge (with `B/R` breakdown when reviewers are connected, or an amber `Paused` state when dispatch is halted) that opens the **Telemetry** tab, which displays worker role, review focus, advisory badges, active job focus, **Pause Workers** / **Resume Workers** controls (for `projects:write` actors), the **Dispatch Paused** drain banner, and the live **Worker Logs** panel (`WorkerLogsPanel`).
+- **Web UI:** The sidebar footer shows a live connected-worker badge (with `B/R/T` breakdown when reviewers or triage daemons are connected, or an amber `Paused` state when dispatch is halted) that opens the **Telemetry** tab, which displays worker role, review focus, advisory badges, active job focus, **Pause Workers** / **Resume Workers** controls (for `projects:write` actors), the **Dispatch Paused** drain banner, and the live **Worker Logs** panel (`WorkerLogsPanel`).
 
 ## REST API and WebSockets
 
@@ -588,11 +605,12 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 | `npm run build:docs` | Builds the multi-page docs site into `docs/dist/` |
 | `npm run check:docs` | Verifies links, anchors, image assets, and statechart parity in `docs/dist/` (and `web/dist/` if present) |
 | `npm run build:web` | Builds the Solid 2 SPA into `web/dist` and builds/copies `manual/` and `slides/` |
-| `npm run build:worker` | Builds all three CLI bundles (`worker-client/dist/cli.js`, `reviewer-cli.js`, and `pm-cli.js`) |
+| `npm run build:worker` | Builds all four CLI bundles (`worker-client/dist/cli.js`, `reviewer-cli.js`, `triage-cli.js`, and `worker-cli.js`) |
 | `npm run package:cli` | Packages `dist/projectz-cli-<version>.tar.gz` and `dist/SHA256SUMS.txt` |
+| `npm run worker` | Runs the compiled `projectz-worker` multi-role supervisor CLI (`npm run worker -- ...`) |
 | `npm run builder` | Runs the compiled `projectz-builder` CLI (`npm run builder -- ...`) |
 | `npm run reviewer` | Runs the compiled `projectz-reviewer` CLI (`npm run reviewer -- ...`) |
-| `npm run pm` | Runs the compiled `projectz-pm` backlog worker CLI (`npm run pm -- ...`) |
+| `npm run triage` | Runs the compiled `projectz-triage` backlog/triage daemon CLI (`npm run triage -- ...`) |
 | `npm run cf-typegen` | Regenerates `worker-configuration.d.ts` from `wrangler.jsonc` |
 | `npm run lint` | Runs Biome linting across the repository (`biome lint .`) |
 | `npm run typecheck` | Runs `wrangler types`, Worker/test `tsc --noEmit`, `web`, and `worker-client` typechecks |
@@ -664,7 +682,7 @@ curl -fsS https://projectz.virasak.com/api/v1/health
 ├── vitest.web.config.ts
 ├── vitest.worker.config.ts
 ├── web/                Solid 2 + Vite human oversight SPA (PWA manifest/sw, Tailwind CSS v4 + XState v6 + Lucide icons)
-├── worker-client/      Standalone Node CLI builder, reviewer, and PM daemons (`projectz-builder`, `projectz-reviewer`, `projectz-pm`, XState v6 machines, `CodingAgentAdapter` registry, Ed25519 setup + QR)
+├── worker-client/      Standalone Node CLI supervisor & daemons (`projectz-worker`, `projectz-builder`, `projectz-reviewer`, `projectz-triage`, XState v6 machines, `CodingAgentAdapter` registry, Ed25519 setup + QR)
 └── wrangler.jsonc
 ```
 

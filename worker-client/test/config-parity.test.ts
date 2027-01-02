@@ -29,7 +29,7 @@ const ShowConfigJsonSchema = z.object({
   runtime: z.string().nullable(),
   builderRuntime: z.string().nullable(),
   reviewerRuntime: z.string().nullable(),
-  pmRuntime: z.string().nullable(),
+  triageRuntime: z.string().nullable(),
   serverPrefix: z.string().nullable(),
   triageActor: z.string().nullable(),
   builderActor: z.string().nullable(),
@@ -454,7 +454,7 @@ describe("config resolver parity across worker-client, onboard-helper.sh, and up
     );
   });
 
-  it("accepts pm blocks in .projectz.json and global config.json (including projects overrides)", async () => {
+  it("accepts triage blocks in .projectz.json and global config.json (including projects overrides)", async () => {
     const sandbox = await makeSandbox();
     await writeJson(path.join(sandbox.defaultConfigDir, "pm-tokens.json"), {
       baseUrl: "https://pm.example.com",
@@ -468,7 +468,7 @@ describe("config resolver parity across worker-client, onboard-helper.sh, and up
       url: "https://pm.example.com",
       projectId: "proj_pm",
       slug: "pm",
-      pm: {
+      triage: {
         runtime: "claude",
         model: "claude-sonnet-4-6",
         lane: "triage",
@@ -476,12 +476,12 @@ describe("config resolver parity across worker-client, onboard-helper.sh, and up
       },
     });
     await writeJson(path.join(sandbox.defaultConfigDir, "config.json"), {
-      pm: {
+      triage: {
         skill: "projectz-pm",
       },
       projects: {
         [sandbox.repoDir]: {
-          pm: {
+          triage: {
             actor: "pm-custom",
             mcpServer: "projectz-triage",
           },
@@ -489,7 +489,7 @@ describe("config resolver parity across worker-client, onboard-helper.sh, and up
       },
     });
 
-    const env = buildIsolatedEnv(sandbox.homeDir, { PROJECTZ_ROLE: "pm" });
+    const env = buildIsolatedEnv(sandbox.homeDir, { PROJECTZ_ROLE: "triage" });
     const ts = resolveProjectzConfig({
       env: env as Record<string, string | undefined>,
       cwd: sandbox.nestedDir,
@@ -512,7 +512,7 @@ describe("config resolver parity across worker-client, onboard-helper.sh, and up
     expect(onboard.sources.matchedGlobalProjectKey).toBe(sandbox.repoDir);
   });
 
-  it("matches triageActor precedence (actors.triage > pm.actor > top-level actor) for pm role", async () => {
+  it("matches triageActor precedence (actors.triage > triage.actor > top-level actor) for triage role", async () => {
     const sandbox = await makeSandbox();
     await writeJson(path.join(sandbox.defaultConfigDir, "tri-tokens.json"), {
       baseUrl: "https://tri.example.com",
@@ -525,7 +525,7 @@ describe("config resolver parity across worker-client, onboard-helper.sh, and up
     });
 
     const resolvePmPair = async () => {
-      const env = buildIsolatedEnv(sandbox.homeDir, { PROJECTZ_ROLE: "pm" });
+      const env = buildIsolatedEnv(sandbox.homeDir, { PROJECTZ_ROLE: "triage" });
       const ts = resolveProjectzConfig({
         env: env as Record<string, string | undefined>,
         cwd: sandbox.nestedDir,
@@ -548,13 +548,13 @@ describe("config resolver parity across worker-client, onboard-helper.sh, and up
     expect(fromTop.ts.token).toBe("tok_top");
     expect(fromTop.onboard.hasTriageToken).toBe(true);
 
-    // 2. pm.actor overrides top-level actor
+    // 2. triage.actor overrides top-level actor
     await writeJson(path.join(sandbox.repoDir, ".projectz.json"), {
       url: "https://tri.example.com",
       projectId: "proj_tri",
       slug: "tri",
       actor: "top-actor",
-      pm: { actor: "pm-section-actor" },
+      triage: { actor: "pm-section-actor" },
     });
     const fromPmSection = await resolvePmPair();
     expect(fromPmSection.ts.actorId).toBe("pm-section-actor");
@@ -562,13 +562,13 @@ describe("config resolver parity across worker-client, onboard-helper.sh, and up
     expect(fromPmSection.ts.token).toBe("tok_pm_section");
     expect(fromPmSection.onboard.hasTriageToken).toBe(true);
 
-    // 3. actors.triage overrides pm.actor and top-level actor
+    // 3. actors.triage overrides triage.actor and top-level actor
     await writeJson(path.join(sandbox.repoDir, ".projectz.json"), {
       url: "https://tri.example.com",
       projectId: "proj_tri",
       slug: "tri",
       actor: "top-actor",
-      pm: { actor: "pm-section-actor" },
+      triage: { actor: "pm-section-actor" },
       actors: { triage: "actors-map-triage" },
     });
     const fromActorsMap = await resolvePmPair();
@@ -578,15 +578,15 @@ describe("config resolver parity across worker-client, onboard-helper.sh, and up
     expect(fromActorsMap.onboard.hasTriageToken).toBe(true);
   });
 
-  it("rejects plaintext pm.token in .projectz.json and .agent/projectz.json", async () => {
+  it("rejects plaintext triage.token in .projectz.json and .agent/projectz.json", async () => {
     for (const relPath of [".projectz.json", path.join(".agent", "projectz.json")]) {
       const sandbox = await makeSandbox();
       await writeJson(path.join(sandbox.repoDir, relPath), {
         url: "https://insecure-pm.example.com",
-        pm: { token: "should_be_rejected" },
+        triage: { token: "should_be_rejected" },
       });
 
-      const env = buildIsolatedEnv(sandbox.homeDir, { PROJECTZ_ROLE: "pm" });
+      const env = buildIsolatedEnv(sandbox.homeDir, { PROJECTZ_ROLE: "triage" });
       expect(() =>
         resolveProjectzConfig({
           env: env as Record<string, string | undefined>,
@@ -601,14 +601,14 @@ describe("config resolver parity across worker-client, onboard-helper.sh, and up
     }
   });
 
-  it("rejects unknown keys inside pm section across worker-client and onboard-helper.sh", async () => {
+  it("rejects unknown keys inside triage section across worker-client and onboard-helper.sh", async () => {
     const sandbox = await makeSandbox();
     await writeJson(path.join(sandbox.repoDir, ".projectz.json"), {
       url: "https://invalid-pm.example.com",
-      pm: { unknownKey: true },
+      triage: { unknownKey: true },
     });
 
-    const env = buildIsolatedEnv(sandbox.homeDir, { PROJECTZ_ROLE: "pm" });
+    const env = buildIsolatedEnv(sandbox.homeDir, { PROJECTZ_ROLE: "triage" });
     expect(() =>
       resolveProjectzConfig({
         env: env as Record<string, string | undefined>,
@@ -695,10 +695,10 @@ describe("config resolver parity across worker-client, onboard-helper.sh, and up
       runtime: "grok",
       builder: { runtime: "codex" },
       reviewer: { runtime: "claude" },
-      pm: { runtime: "agy" },
+      triage: { runtime: "agy" },
     });
 
-    const resolveRole = (role: "builder" | "reviewer" | "pm", extraEnv: Record<string, string> = {}) => {
+    const resolveRole = (role: "builder" | "reviewer" | "triage", extraEnv: Record<string, string> = {}) => {
       const env = buildIsolatedEnv(sandbox.homeDir, { PROJECTZ_ROLE: role, ...extraEnv });
       return resolveProjectzConfig({
         env: env as Record<string, string | undefined>,
@@ -714,11 +714,11 @@ describe("config resolver parity across worker-client, onboard-helper.sh, and up
     expect(onboard.runtime).toBe("grok");
     expect(onboard.builderRuntime).toBe("codex");
     expect(onboard.reviewerRuntime).toBe("claude");
-    expect(onboard.pmRuntime).toBe("agy");
+    expect(onboard.triageRuntime).toBe("agy");
 
     expect(resolveRole("builder").runtime).toBe(onboard.builderRuntime);
     expect(resolveRole("reviewer").runtime).toBe(onboard.reviewerRuntime);
-    expect(resolveRole("pm").runtime).toBe(onboard.pmRuntime);
+    expect(resolveRole("triage").runtime).toBe(onboard.triageRuntime);
 
     // PROJECTZ_RUNTIME overrides top-level and per-role runtimes
     const envOverride = buildIsolatedEnv(sandbox.homeDir, { PROJECTZ_RUNTIME: "grok" });
@@ -726,10 +726,10 @@ describe("config resolver parity across worker-client, onboard-helper.sh, and up
     expect(onboardOverride.runtime).toBe("grok");
     expect(onboardOverride.builderRuntime).toBe("grok");
     expect(onboardOverride.reviewerRuntime).toBe("grok");
-    expect(onboardOverride.pmRuntime).toBe("grok");
+    expect(onboardOverride.triageRuntime).toBe("grok");
     expect(resolveRole("builder", { PROJECTZ_RUNTIME: "grok" }).runtime).toBe("grok");
     expect(resolveRole("reviewer", { PROJECTZ_RUNTIME: "grok" }).runtime).toBe("grok");
-    expect(resolveRole("pm", { PROJECTZ_RUNTIME: "grok" }).runtime).toBe("grok");
+    expect(resolveRole("triage", { PROJECTZ_RUNTIME: "grok" }).runtime).toBe("grok");
 
     // Global per-project default runtime fallback when roles omit override
     const defaultOnlySandbox = await makeSandbox();
@@ -742,7 +742,7 @@ describe("config resolver parity across worker-client, onboard-helper.sh, and up
     expect(defOnboard.runtime).toBe("grok");
     expect(defOnboard.builderRuntime).toBe("grok");
     expect(defOnboard.reviewerRuntime).toBe("grok");
-    expect(defOnboard.pmRuntime).toBe("grok");
+    expect(defOnboard.triageRuntime).toBe("grok");
 
     // Invalid top-level runtime rejected by both resolvers
     const badTopSandbox = await makeSandbox();
@@ -763,7 +763,7 @@ describe("config resolver parity across worker-client, onboard-helper.sh, and up
     );
 
     // Invalid daemon-section runtime rejected by both resolvers
-    for (const section of ["builder", "reviewer", "pm"] as const) {
+    for (const section of ["builder", "reviewer", "triage"] as const) {
       const badSecSandbox = await makeSandbox();
       await writeJson(path.join(badSecSandbox.repoDir, ".projectz.json"), {
         url: "https://bad-sec-rt.example.com",

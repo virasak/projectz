@@ -31,7 +31,7 @@ export function EnrollmentDetailsCard(props: EnrollmentDetailsCardProps) {
     if (compareReleaseVersions(client, plane) !== "behind") {
       return null;
     }
-    return `Client ${formatReleaseVersion(client)} is behind control plane ${formatReleaseVersion(plane)}. Upgrade projectz-builder, projectz-reviewer, projectz-pm, and projectz-onboard together.`;
+    return `Client ${formatReleaseVersion(client)} is behind control plane ${formatReleaseVersion(plane)}. Upgrade projectz-worker, projectz-builder, projectz-reviewer, projectz-triage, and projectz-onboard together.`;
   });
 
   return (

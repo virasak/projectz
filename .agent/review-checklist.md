@@ -20,7 +20,7 @@ Reviewers running `projectz-review-gate` must verify every item below against th
 
 - **Scope enforcement:** Every REST route and MCP tool enforces closed `RequiredScopeSchema` scopes via `requireScope`.
 - **Actor separation:** Non-human actors cannot claim reviews or submit verdicts/findings for work items they previously built or leased (`403 ACTOR_SEPARATION_VIOLATION`).
-- **Review-lease and PM CAS enforcement:** Non-human actors must hold an active `reviewLeaseId` (`claim_review`, `renew_review`, `release_review`) for `in_review` mutations (`record_review_finding`, `request_human_approval`, `submit_review_verdict`), and `projectz-pm` uses CAS `specifying` leases.
+- **Review-lease and triage CAS enforcement:** Non-human actors must hold an active `reviewLeaseId` (`claim_review`, `renew_review`, `release_review`) for `in_review` mutations (`record_review_finding`, `request_human_approval`, `submit_review_verdict`), and `projectz-triage` uses CAS `specifying` leases.
 
 ## 4. Verification and Docs Sync
 

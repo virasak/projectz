@@ -1,31 +1,31 @@
-<section id="ch-daemons" class="manual-chapter" data-toc-section data-keywords="worker client daemon projectz-builder projectz-reviewer projectz-onboard install.sh github releases websocket /ws/projects/ review_leases actor_separation_violation agy claude codex grok acp custom claim-mode focus advisory base-branch worktree-dir mcp-server version">
+<section id="ch-daemons" class="manual-chapter" data-toc-section data-keywords="worker client daemon projectz-worker projectz-builder projectz-reviewer projectz-triage projectz-onboard install.sh github releases websocket /ws/projects/ review_leases actor_separation_violation agy claude codex grok acp custom claim-mode focus advisory base-branch worktree-dir mcp-server version">
   <header class="chapter-header">
     <span class="chapter-badge">Chapter 11</span>
-    <h2>Worker, Reviewer &amp; Onboarding CLIs</h2>
+    <h2>Worker, Reviewer, Triage &amp; Onboarding CLIs</h2>
   </header>
   <p>
-    The standalone Node CLI package (<code>worker-client/</code>) ships <code>projectz-builder</code>, <code>projectz-reviewer</code>, <code>projectz-pm</code>, and <code>projectz-onboard</code> via GitHub Releases (<code>scripts/install.sh</code>) or local builds. Builder, reviewer, and PM backlog daemons support RFC 8628 + Ed25519 device authorization via <code>setup</code> (with <code>--new-key</code>, <code>--no-qr</code>, <code>--no-wait</code>, <code>--resume</code>, <code>--connect</code>, and <code>--expires-in 60..1800</code>), displaying a terminal QR code for approval at <code>/device</code> (or <code>/setup/worker</code>) through <code>/api/v1/device-auth/*</code> and <code>DeviceApprovalView</code>. Once connected over <code>GET /ws/projects/:projectId/worker</code>, daemons register presence in <code>ProjectCoordinatorDO</code> (including <code>model</code> and effective <code>effort</code>), receive instant push notifications, stream batched <code>worker_logs</code> frames to the Telemetry logs drawer, report used tokens, <code>model</code>, and <code>effort</code> on <code>POST /api/v1/work-items/:id/usage</code>, manage task or review leases, and spawn headless coding agents inside isolated git worktrees.
+    The standalone Node CLI package (<code>worker-client/</code>) ships <code>projectz-worker</code> (multi-role supervisor), <code>projectz-builder</code>, <code>projectz-reviewer</code>, <code>projectz-triage</code>, and <code>projectz-onboard</code> via GitHub Releases (<code>scripts/install.sh</code>) or local builds. Builder, reviewer, and triage backlog daemons support RFC 8628 + Ed25519 device authorization via <code>setup</code> (with <code>--new-key</code>, <code>--no-qr</code>, <code>--no-wait</code>, <code>--resume</code>, <code>--connect</code>, and <code>--expires-in 60..1800</code>), displaying a terminal QR code for approval at <code>/device</code> (or <code>/setup/worker</code>) through <code>/api/v1/device-auth/*</code> and <code>DeviceApprovalView</code>. Once connected over <code>GET /ws/projects/:projectId/worker</code>, daemons register presence in <code>ProjectCoordinatorDO</code> (including <code>model</code> and effective <code>effort</code>), receive instant push notifications, stream batched <code>worker_logs</code> frames to the Telemetry logs drawer, report used tokens, <code>model</code>, and <code>effort</code> on <code>POST /api/v1/work-items/:id/usage</code>, manage task or review leases, and spawn headless coding agents inside isolated git worktrees.
   </p>
 
-  <div id="sec-daemon-cli" data-toc-section data-keywords="install.sh projectz-builder projectz-reviewer projectz-onboard npm run build:worker agy claude codex grok acp custom claim-mode lane concurrency worktree-dir mcp-server version env">
+  <div id="sec-daemon-cli" data-toc-section data-keywords="install.sh projectz-worker projectz-builder projectz-reviewer projectz-triage projectz-onboard npm run build:worker agy claude codex grok acp custom claim-mode lane concurrency worktree-dir mcp-server version env roles max-restarts">
     <h3>Release Installer, CLI Modes &amp; Agent Runtimes</h3>
     <p>
       Install prebuilt binaries and all five portable skills in one command (Node.js 22+, <code>curl</code>, <code>tar</code>, and <code>sha256sum</code>/<code>shasum</code>), or build locally with <code>npm run build:worker</code>. Every connection option can also be passed through <code>PROJECTZ_*</code> environment variables.
     </p>
 
     <div class="info-card">
-      <h4>Breaking Change in v0.7.2: <code>projectz-worker</code> Is Now <code>projectz-builder</code></h4>
-      <p>No alias is kept, and default builder <code>clientId</code> values now start with <code>bld-</code>. Manually remove stale <code>projectz-worker</code> binary and skill symlinks, then re-run the installer. In <code>~/.config/projectz/config.json</code>, any <code>--config</code> file, and repository <code>.projectz.json</code> / <code>.agent/projectz.json</code> files, rename the <code>worker</code> section to <code>builder</code> and set <code>skill</code> to <code>projectz-builder</code>. A leftover <code>worker</code> key is rejected as unrecognized.</p>
+      <h4>Breaking Changes: CLI Renames &amp; Unified <code>projectz-worker</code> Supervisor</h4>
+      <p>In <code>v0.7.2</code>, the builder CLI was renamed from <code>projectz-worker</code> to <code>projectz-builder</code> with config section <code>builder</code> and default <code>bld-</code> <code>clientId</code> prefix (leftover <code>worker</code> keys remain rejected as unrecognized). In <code>PROJZ-129</code>, the former PM CLI binary was renamed to <code>projectz-triage</code> (<code>triage-cli.js</code>, <code>npm run triage</code>, <code>PROJECTZ_ROLE=triage</code>), the <code>pm</code> config section was renamed to <code>triage</code> with no legacy alias (keep <code>skill: "projectz-pm"</code>), and a new <code>projectz-worker</code> (<code>worker-cli.js</code>, <code>npm run worker</code>) multi-role supervisor CLI was added. Remove stale <code>~/.local/bin/projectz-pm</code> symlinks and re-run the installer.</p>
     </div>
 
-    <pre class="code-block"><code># Install prebuilt CLIs (projectz-builder, projectz-reviewer, projectz-pm, projectz-onboard) + 5 skills
+    <pre class="code-block"><code># Install prebuilt CLIs (projectz-worker, projectz-builder, projectz-reviewer, projectz-triage, projectz-onboard) + 5 skills
 curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash
-projectz-builder --version
+projectz-worker --version
 
 # Enroll a worker with RFC 8628 + Ed25519 device auth and approve the QR link at /device
 projectz-builder setup --url https://projectz.virasak.com --project CORE --connect
 projectz-reviewer setup --url https://projectz.virasak.com --project CORE
-projectz-pm setup --url https://projectz.virasak.com --project CORE
+projectz-triage setup --url https://projectz.virasak.com --project CORE
 
 # Prove harness MCP, including projectz-triage. A connected daemon does not.
 projectz-onboard configure-mcp --harness all
@@ -62,9 +62,14 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
             <td>Required control plane URL, project ID or key, and actor Bearer token (or <code>--dev-actor-id</code> / <code>PROJECTZ_DEV_ACTOR_ID</code> locally).</td>
           </tr>
           <tr>
-            <th scope="row"><code>--role &lt;builder|reviewer|pm&gt;</code></th>
+            <th scope="row"><code>--role &lt;builder|reviewer|triage&gt;</code></th>
             <td><code>PROJECTZ_ROLE</code></td>
-            <td>Defaults to <code>builder</code> for <code>projectz-builder</code>, <code>reviewer</code> for <code>projectz-reviewer</code>, and <code>pm</code> for <code>projectz-pm</code>.</td>
+            <td>Defaults to <code>builder</code> for <code>projectz-builder</code>, <code>reviewer</code> for <code>projectz-reviewer</code>, and <code>triage</code> for <code>projectz-triage</code>.</td>
+          </tr>
+          <tr>
+            <th scope="row"><code>--roles &lt;csv&gt;</code>, <code>--max-restarts &lt;n&gt;</code></th>
+            <td>—</td>
+            <td>Supervisor flags on <code>projectz-worker</code> selecting which roles to run (<code>triage,builder,reviewer</code>) and max crash-restart attempts per child.</td>
           </tr>
           <tr>
             <th scope="row"><code>--focus &lt;name&gt;</code></th>
@@ -114,7 +119,7 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
           <tr>
             <th scope="row"><code>config [--json]</code></th>
             <td>—</td>
-            <td>Subcommand for <code>projectz-builder</code>, <code>projectz-reviewer</code>, and <code>projectz-pm</code> that prints effective config with secrets redacted (<code>hasToken</code>), <code>sources</code>, per-role runtimes (<code>builderRuntime</code>, <code>reviewerRuntime</code>, <code>pmRuntime</code>), and runtime warnings (including <code>getEffortWarning</code>).</td>
+            <td>Subcommand for <code>projectz-worker</code>, <code>projectz-builder</code>, <code>projectz-reviewer</code>, and <code>projectz-triage</code> that prints effective config with secrets redacted (<code>hasToken</code>), <code>sources</code>, per-role runtimes (<code>builderRuntime</code>, <code>reviewerRuntime</code>, <code>triageRuntime</code>), and runtime warnings (including <code>getEffortWarning</code>).</td>
           </tr>
           <tr>
             <th scope="row"><code>--once</code>, <code>--dry-run</code>, <code>--version</code></th>
@@ -126,8 +131,8 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
     </div>
 
     <div class="info-card">
-      <h4>Role Sections (<code>builder</code>, <code>reviewer</code>, <code>pm</code>) &amp; Security Rule</h4>
-      <p>Repository configs (<code>.projectz.json</code> or <code>.agent/projectz.json</code>) accept <code>builder</code>, <code>reviewer</code>, and <code>pm</code> option blocks, but reject plaintext <code>token</code>, <code>builder.token</code>, <code>reviewer.token</code>, and <code>pm.token</code>. Store tokens in <code>~/.config/projectz/&lt;slug&gt;-tokens.json</code> or <code>~/.config/projectz/config.json</code>.</p>
+      <h4>Role Sections (<code>builder</code>, <code>reviewer</code>, <code>triage</code>) &amp; Security Rule</h4>
+      <p>Repository configs (<code>.projectz.json</code> or <code>.agent/projectz.json</code>) accept <code>builder</code>, <code>reviewer</code>, and <code>triage</code> option blocks, but reject plaintext <code>token</code>, <code>builder.token</code>, <code>reviewer.token</code>, and <code>triage.token</code>. Store tokens in <code>~/.config/projectz/&lt;slug&gt;-tokens.json</code> or <code>~/.config/projectz/config.json</code>.</p>
       <p>When a higher-precedence layer (a per-role block, <code>PROJECTZ_RUNTIME</code>, or <code>--runtime</code>) selects a different runtime, <code>model</code>, <code>effort</code>, <code>agentBin</code>, <code>agentArgs</code>, and <code>customCmd</code> from lower layers tied to another runtime are ignored.</p>
     </div>
 
@@ -137,14 +142,14 @@ projectz-reviewer --url https://projectz.virasak.com --project CORE --token &lt;
   "slug": "core",
   "builder": { "runtime": "agy", "model": "gemini-2.5-pro", "effort": "high", "lane": "backend", "actor": "core-builder" },
   "reviewer": { "runtime": "claude", "model": "claude-sonnet-4-6", "reviewFocus": "code", "isAdvisory": false, "actor": "core-reviewer" },
-  "pm": { "runtime": "custom", "model": "gpt-5", "customCmd": "my-agent --model {model} --prompt {prompt}", "lane": "triage", "actor": "core-triage" }
+  "triage": { "runtime": "custom", "model": "gpt-5", "customCmd": "my-agent --model {model} --prompt {prompt}", "lane": "triage", "actor": "core-triage" }
 }</code></pre>
   </div>
 
-  <div id="sec-daemon-agents" data-toc-section data-keywords="projectz cli run coding agent agy claude codex grok acp custom reasoning-effort full-auto placeholders model validation reviewer pm">
+  <div id="sec-daemon-agents" data-toc-section data-keywords="projectz cli run coding agent agy claude codex grok acp custom reasoning-effort full-auto placeholders model validation reviewer triage worker">
     <h3>Projectz CLI: Run Each Supported Coding Agent</h3>
     <p>
-      The four CLIs (<code>projectz-builder</code>, <code>projectz-reviewer</code>, <code>projectz-pm</code>, and <code>projectz-onboard</code>) require Node.js 22+ and install via <code>scripts/install.sh</code> or local <code>npm run build:worker</code>. Before launching a daemon, authenticate with <code>setup</code> (or pass <code>--token</code> / <code>--dev-actor-id</code>), configure role-scoped MCP entries with <code>projectz-onboard configure-mcp --harness all</code>, and verify them with <code>projectz-onboard smoke-mcp --harness all</code>. Settings auto-resolve from <code>.projectz.json</code>, <code>.agent/projectz.json</code>, <code>.agent/orchestrate.md</code>, and <code>~/.config/projectz</code>.
+      The five CLIs (<code>projectz-worker</code>, <code>projectz-builder</code>, <code>projectz-reviewer</code>, <code>projectz-triage</code>, and <code>projectz-onboard</code>) require Node.js 22+ and install via <code>scripts/install.sh</code> or local <code>npm run build:worker</code>. Before launching a daemon, authenticate with <code>setup</code> (or pass <code>--token</code> / <code>--dev-actor-id</code>), configure role-scoped MCP entries with <code>projectz-onboard configure-mcp --harness all</code>, and verify them with <code>projectz-onboard smoke-mcp --harness all</code>. Settings auto-resolve from <code>.projectz.json</code>, <code>.agent/projectz.json</code>, <code>.agent/orchestrate.md</code>, and <code>~/.config/projectz</code>.
     </p>
 
     <h4>1. <code>agy</code> (default)</h4>
@@ -174,12 +179,13 @@ projectz-builder --runtime grok --model &lt;grok-model&gt; --effort &lt;low|medi
     <pre class="code-block"><code>projectz-builder --runtime custom --model &lt;model&gt; \
   --custom-cmd "my-agent --model {model} --cwd {repoDir} --prompt {prompt}"</code></pre>
 
-    <h4>Role Variants &amp; Security Rules</h4>
+    <h4>Role Variants, Unified Supervisor &amp; Security Rules</h4>
     <p>
-      Use the same runtime flags and config files with <code>projectz-reviewer</code> (separate <code>reviewer_agent</code> token) and <code>projectz-pm</code> (<code>triage_agent</code> role, defaulting to <code>--skill projectz-pm</code> and <code>--mcp-server projectz-triage</code>). Never commit plaintext <code>token</code> keys in repository configs; store credentials in <code>~/.config/projectz/&lt;slug&gt;-tokens.json</code> or <code>~/.config/projectz/config.json</code> and keep role tokens separate.
+      Use the same runtime flags and config files with <code>projectz-reviewer</code> (separate <code>reviewer_agent</code> token) and <code>projectz-triage</code> (<code>triage_agent</code> role, defaulting to <code>--skill projectz-pm</code> and <code>--mcp-server projectz-triage</code>). To run multiple roles together in one process, use <code>projectz-worker</code> (<code>--roles &lt;csv&gt;</code>, <code>--max-restarts &lt;n&gt;</code>, <code>config [--json]</code>, <code>--once</code>, <code>--dry-run</code>), which enforces pre-flight actor separation and scrubs cross-role secrets from each child environment. Never commit plaintext <code>token</code> keys in repository configs; store credentials in <code>~/.config/projectz/&lt;slug&gt;-tokens.json</code> or <code>~/.config/projectz/config.json</code> and keep role tokens separate.
     </p>
     <pre class="code-block"><code>projectz-reviewer --runtime claude --model &lt;claude-model&gt; --focus code
-projectz-pm --runtime agy --model &lt;model&gt; --effort medium</code></pre>
+projectz-triage --runtime agy --model &lt;model&gt; --effort medium
+projectz-worker --roles triage,builder,reviewer --max-restarts 5</code></pre>
   </div>
 
   <div id="sec-daemon-reviewer" data-toc-section data-keywords="reviewer mode detached-head worktree review_leases actor_separation_violation claim-review renew-review release-review projectz_reviewed_sha">

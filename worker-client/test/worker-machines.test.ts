@@ -349,7 +349,7 @@ describe("workerJobMachine", () => {
 
     const [pm0] = initialTransition(
       workerJobMachine,
-      makeJobInput({ role: "pm", preClaimed: true, fencingToken: null })
+      makeJobInput({ role: "triage", preClaimed: true, fencingToken: null })
     );
     const [pmPrep] = transition(workerJobMachine, pm0, { type: "CLAIM_SUCCEEDED" });
     const [pmRun] = transition(workerJobMachine, pmPrep, { type: "WORKTREE_PREPARED" });
@@ -371,7 +371,7 @@ describe("workerJobMachine", () => {
   it("marks PM 409 renewal error as released_externally without logging lease lost or terminating", () => {
     const [s0] = initialTransition(
       workerJobMachine,
-      makeJobInput({ role: "pm", preClaimed: true, fencingToken: null })
+      makeJobInput({ role: "triage", preClaimed: true, fencingToken: null })
     );
     const [prep] = transition(workerJobMachine, s0, { type: "CLAIM_SUCCEEDED" });
     const [running] = transition(workerJobMachine, prep, { type: "WORKTREE_PREPARED" });
@@ -452,7 +452,7 @@ describe("workerJobMachine", () => {
         workerJobMachine,
         makeJobInput({
           role,
-          preClaimed: role === "pm",
+          preClaimed: role === "triage",
           fencingToken: role === "builder" ? 1 : null,
           reviewLeaseId: role === "reviewer" ? "rl-1" : null,
         })
@@ -465,13 +465,13 @@ describe("workerJobMachine", () => {
       return transition(workerJobMachine, running, { type: "AGENT_EXITED", ...exit });
     };
 
-    const [pmSignal] = runExit("pm", { exitCode: 0, signal: "SIGTERM", error: null });
+    const [pmSignal] = runExit("triage", { exitCode: 0, signal: "SIGTERM", error: null });
     expect(pmSignal.context.outcome).toBe("failed");
 
-    const [pmErr] = runExit("pm", { exitCode: 0, signal: null, error: new Error("err") });
+    const [pmErr] = runExit("triage", { exitCode: 0, signal: null, error: new Error("err") });
     expect(pmErr.context.outcome).toBe("failed");
 
-    const [pmOk] = runExit("pm", { exitCode: 0, signal: null, error: null });
+    const [pmOk] = runExit("triage", { exitCode: 0, signal: null, error: null });
     expect(pmOk.context.outcome).toBe("succeeded");
 
     const [builderSig, builderEffects] = runExit("builder", {
@@ -497,7 +497,7 @@ describe("workerJobMachine", () => {
     const enterPmFinalizing = (exitCode: number) => {
       const [s0] = initialTransition(
         workerJobMachine,
-        makeJobInput({ role: "pm", preClaimed: true, fencingToken: null })
+        makeJobInput({ role: "triage", preClaimed: true, fencingToken: null })
       );
       const [prep] = transition(workerJobMachine, s0, { type: "CLAIM_SUCCEEDED" });
       const [running] = transition(workerJobMachine, prep, { type: "WORKTREE_PREPARED" });
@@ -528,7 +528,7 @@ describe("workerJobMachine", () => {
     expect(flipped.value).toBe("failed");
     expect(flipped.context.outcome).toBe("failed");
     expect(emittedEvents<WorkerJobEmittedEvent>(flippedEffects)).toEqual([
-      { type: "LOG_PM_EXITED_WITHOUT_TRANSITION" },
+      { type: "LOG_TRIAGE_EXITED_WITHOUT_TRANSITION" },
       { type: "JOB_FINISHED", outcome: "failed" },
     ]);
 
@@ -543,7 +543,7 @@ describe("workerJobMachine", () => {
       { type: "JOB_FINISHED", outcome: "succeeded" },
     ]);
 
-    // Failed + released=false emits LOG_PM_RELEASE_FAILED.
+    // Failed + released=false emits LOG_TRIAGE_RELEASE_FAILED.
     const [finFail] = enterPmFinalizing(1);
     const [failNotReleased, failNotReleasedEffects] = transition(workerJobMachine, finFail, {
       type: "BACKLOG_RELEASE_RESULT",
@@ -551,7 +551,7 @@ describe("workerJobMachine", () => {
     });
     expect(failNotReleased.value).toBe("failed");
     expect(emittedEvents<WorkerJobEmittedEvent>(failNotReleasedEffects)).toEqual([
-      { type: "LOG_PM_RELEASE_FAILED" },
+      { type: "LOG_TRIAGE_RELEASE_FAILED" },
       { type: "JOB_FINISHED", outcome: "failed" },
     ]);
   });
@@ -803,7 +803,7 @@ describe("workerJobMachine", () => {
 
     const [pm0] = initialTransition(
       workerJobMachine,
-      makeJobInput({ role: "pm", preClaimed: true, fencingToken: null })
+      makeJobInput({ role: "triage", preClaimed: true, fencingToken: null })
     );
     const [pmPrep] = transition(workerJobMachine, pm0, { type: "CLAIM_SUCCEEDED" });
     const [pmRun] = transition(workerJobMachine, pmPrep, { type: "WORKTREE_PREPARED" });
@@ -854,7 +854,7 @@ describe("workerJobMachine", () => {
 
     const [pm0] = initialTransition(
       workerJobMachine,
-      makeJobInput({ role: "pm", preClaimed: true, fencingToken: null })
+      makeJobInput({ role: "triage", preClaimed: true, fencingToken: null })
     );
     const [pmPrep] = transition(workerJobMachine, pm0, { type: "CLAIM_SUCCEEDED" });
     const [fromPrep, fromPrepEffects] = transition(workerJobMachine, pmPrep, {
@@ -934,7 +934,7 @@ describe("workerRunnerMachine helpers", () => {
     expect(getEffectiveConcurrency({ once: true, maxConcurrency: 4 })).toBe(1);
     expect(getEffectiveConcurrency({ once: false, maxConcurrency: 4 })).toBe(4);
     expect(buildWorkerJobKey("builder", makeReadyTicket({ workItemId: "w-1" }))).toBe("w-1");
-    expect(buildWorkerJobKey("pm", makeBacklogTicket({ workItemId: "p-1" }))).toBe("p-1");
+    expect(buildWorkerJobKey("triage", makeBacklogTicket({ workItemId: "p-1" }))).toBe("p-1");
     expect(
       buildWorkerJobKey(
         "reviewer",
@@ -986,11 +986,11 @@ describe("workerRunnerMachine", () => {
     ]);
   });
 
-  it("uses dry_run_pm shortcut before WS connect and respects lane, priority, and once", () => {
+  it("uses dry_run_triage shortcut before WS connect and respects lane, priority, and once", () => {
     const [s0] = initialTransition(
       workerRunnerMachine,
       makeRunnerInput({
-        role: "pm",
+        role: "triage",
         dryRun: true,
         once: true,
         lane: "core",
@@ -1002,13 +1002,13 @@ describe("workerRunnerMachine", () => {
       type: "PROJECT_RESOLVED",
       project: PROJECT,
     });
-    expect(dryPm.value).toBe("dry_run_pm");
+    expect(dryPm.value).toBe("dry_run_triage");
     expect(emittedEvents<WorkerRunnerEmittedEvent>(dryEffects)).toEqual([
-      { type: "RUN_DRY_RUN_PM", project: PROJECT },
+      { type: "RUN_DRY_RUN_TRIAGE", project: PROJECT },
     ]);
 
     const [fin, finEffects] = transition(workerRunnerMachine, dryPm, {
-      type: "DRY_RUN_PM_TICKETS",
+      type: "DRY_RUN_TRIAGE_TICKETS",
       tickets: [
         makeBacklogTicket({ workItemId: "other-lane", lane: "infra", priority: 0 }),
         makeBacklogTicket({ workItemId: "low", lane: "core", priority: 5 }),
@@ -1026,11 +1026,11 @@ describe("workerRunnerMachine", () => {
     expect(emitted[1]).toEqual({ type: "FINALIZE_STOP", reason: "dry_run_completed" });
   });
 
-  it("handles DRY_RUN_PM_FAILED with default and preserved stopReason", () => {
+  it("handles DRY_RUN_TRIAGE_FAILED with default and preserved stopReason", () => {
     const [s0] = initialTransition(
       workerRunnerMachine,
       makeRunnerInput({
-        role: "pm",
+        role: "triage",
         dryRun: true,
         supportsListBacklogTasks: true,
       })
@@ -1040,7 +1040,7 @@ describe("workerRunnerMachine", () => {
       type: "PROJECT_RESOLVED",
       project: PROJECT,
     });
-    expect(dryPm.value).toBe("dry_run_pm");
+    expect(dryPm.value).toBe("dry_run_triage");
 
     const queued = {
       ...dryPm,
@@ -1048,7 +1048,7 @@ describe("workerRunnerMachine", () => {
         ...dryPm.context,
         queue: [
           {
-            role: "pm" as const,
+            role: "triage" as const,
             key: "stale",
             priority: 1,
             ticket: makeBacklogTicket({ workItemId: "stale" }),
@@ -1058,7 +1058,7 @@ describe("workerRunnerMachine", () => {
       },
     };
     const [failedDefault, defaultEffects] = transition(workerRunnerMachine, queued, {
-      type: "DRY_RUN_PM_FAILED",
+      type: "DRY_RUN_TRIAGE_FAILED",
     });
     expect(failedDefault.value).toEqual({ draining: "finalizing" });
     expect(failedDefault.context.stopRequested).toBe(true);
@@ -1085,7 +1085,7 @@ describe("workerRunnerMachine", () => {
       },
     };
     const [failedPreserved, preservedEffects] = transition(workerRunnerMachine, preserved, {
-      type: "DRY_RUN_PM_FAILED",
+      type: "DRY_RUN_TRIAGE_FAILED",
     });
     expect(failedPreserved.value).toEqual({ draining: "finalizing" });
     expect(failedPreserved.context.stopRequested).toBe(true);
@@ -1160,7 +1160,7 @@ describe("workerRunnerMachine", () => {
           role === "reviewer"
             ? [makeReviewTicket({ workItemId: "k1", focus: "code", headSha: "sha1" })]
             : [],
-        backlogTickets: role === "pm" ? [makeBacklogTicket({ workItemId: "k1" })] : [],
+        backlogTickets: role === "triage" ? [makeBacklogTicket({ workItemId: "k1" })] : [],
         nowMs: 1_000,
       })[0];
       const [claiming] = transition(workerRunnerMachine, registered, {
@@ -1188,9 +1188,9 @@ describe("workerRunnerMachine", () => {
     checkClaimOutcome("reviewer", "CLAIM_ACTOR_SEPARATION", true);
     checkClaimOutcome("reviewer", "CLAIM_CONFLICT", false);
 
-    checkClaimOutcome("pm", "CLAIM_ERROR", true);
-    checkClaimOutcome("pm", "CLAIM_FAILED", true);
-    checkClaimOutcome("pm", "CLAIM_CONFLICT", true);
+    checkClaimOutcome("triage", "CLAIM_ERROR", true);
+    checkClaimOutcome("triage", "CLAIM_FAILED", true);
+    checkClaimOutcome("triage", "CLAIM_CONFLICT", true);
   });
 
   it("queues reentrant DRAIN_STEP while a claim is in flight and respects maxConcurrency", () => {

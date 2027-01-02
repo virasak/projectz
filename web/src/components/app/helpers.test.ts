@@ -296,7 +296,7 @@ describe("formatWorkerSummary", () => {
     });
   });
 
-  it("formats builder, reviewer, and PM counts (with and without busy)", () => {
+  it("formats builder, reviewer, and triage counts (with and without busy)", () => {
     expect(
       formatWorkerSummary(
         makeSnapshot({
@@ -305,15 +305,15 @@ describe("formatWorkerSummary", () => {
             { connected: true, role: "builder" },
             { connected: true, role: "builder" },
             { connected: true, role: "reviewer" },
-            { connected: true, role: "pm" },
+            { connected: true, role: "triage" },
           ],
         })
       )
     ).toEqual({
       connectedWorkers: 4,
       dispatchPaused: false,
-      workersLabel: "4 Workers (2B/1R/1P)",
-      workersAriaLabel: "4 Workers (2 builder, 1 reviewer, 1 PM) — view in Telemetry",
+      workersLabel: "4 Workers (2B/1R/1T)",
+      workersAriaLabel: "4 Workers (2 builder, 1 reviewer, 1 triage) — view in Telemetry",
     });
 
     expect(
@@ -324,15 +324,15 @@ describe("formatWorkerSummary", () => {
           workers: [
             { connected: true, role: "builder" },
             { connected: true, role: "reviewer" },
-            { connected: true, role: "pm" },
+            { connected: true, role: "triage" },
           ],
         })
       )
     ).toEqual({
       connectedWorkers: 3,
       dispatchPaused: false,
-      workersLabel: "3 Workers (1B/1R/1P · 1 busy)",
-      workersAriaLabel: "3 Workers (1 builder, 1 reviewer, 1 PM) — view in Telemetry",
+      workersLabel: "3 Workers (1B/1R/1T · 1 busy)",
+      workersAriaLabel: "3 Workers (1 builder, 1 reviewer, 1 triage) — view in Telemetry",
     });
   });
 

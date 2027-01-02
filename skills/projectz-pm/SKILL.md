@@ -70,7 +70,7 @@ When product choices or TL notes change mid-flight, call `update_work_item` (`wo
 
 ## Autonomous daemon mode
 
-When invoked by `projectz-pm` (`PROJECTZ_ROLE=pm`), there is no interactive human in the loop:
+When invoked by `projectz-triage` (`PROJECTZ_ROLE=triage`) or `projectz-worker`, there is no interactive human in the loop:
 
 - Do NOT wait for or ask the human to decide. Read `.agent/orchestrate.md`, relevant repo docs, and existing code to ground your choices in repository conventions and architecture invariants.
 - Pick the best recommended option and record the decision and concise rationale inside `specMarkdown`.

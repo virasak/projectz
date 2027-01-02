@@ -101,7 +101,7 @@ const WORKER_EVENT_LEVEL_CLASSES: Record<WorkerLogLevel, string> = {
 const WORKER_ROLE_PILL_CLASSES: Record<WorkerClientRole, string> = {
   builder: ROLE_PILL_CLASSES.builder_agent,
   reviewer: ROLE_PILL_CLASSES.reviewer_agent,
-  pm: ROLE_PILL_CLASSES.triage_agent,
+  triage: ROLE_PILL_CLASSES.triage_agent,
 };
 
 type WorkerStatusFilter = "online" | "offline" | "all";
@@ -119,7 +119,7 @@ function workerFilterCaption(filter: WorkerStatusFilter, count: number): string 
 function WorkerConnectGuidance(props: {
   connectCommand: string;
   reviewerConnectCommand: string;
-  pmConnectCommand: string;
+  triageConnectCommand: string;
 }) {
   return (
     <div class="flex flex-col gap-2 rounded-lg border border-dashed border-border-strong bg-canvas p-4">
@@ -139,10 +139,10 @@ function WorkerConnectGuidance(props: {
         <code>{props.reviewerConnectCommand}</code>
       </pre>
       <p class="mt-1 mb-0 text-xs text-text-muted">
-        Connect a PM backlog daemon to specify and triage backlog items:
+        Connect a triage backlog daemon to specify and triage backlog items:
       </p>
       <pre class="m-0 overflow-x-auto rounded-md border border-border-subtle bg-surface p-2.5 font-mono text-xs text-text-primary">
-        <code>{props.pmConnectCommand}</code>
+        <code>{props.triageConnectCommand}</code>
       </pre>
     </div>
   );
@@ -459,7 +459,7 @@ function WorkerFilterPanel(props: {
   offlineCount: number;
   connectCommand: string;
   reviewerConnectCommand: string;
-  pmConnectCommand: string;
+  triageConnectCommand: string;
   controlPlaneVersion?: string | null;
   selectedClientId: string | null;
   logsDrawerOpen: boolean;
@@ -476,7 +476,7 @@ function WorkerFilterPanel(props: {
         <WorkerConnectGuidance
           connectCommand={props.connectCommand}
           reviewerConnectCommand={props.reviewerConnectCommand}
-          pmConnectCommand={props.pmConnectCommand}
+          triageConnectCommand={props.triageConnectCommand}
         />
       }
     >
@@ -698,10 +698,10 @@ export function TelemetryView(props: TelemetryViewProps) {
       workers,
       builderCount: roleCounts.builder,
       reviewerCount: roleCounts.reviewer,
-      pmCount: roleCounts.pm,
+      triageCount: roleCounts.triage,
       connectCommand: `npm run builder -- --url <origin> --project ${resolvedProjectKey} --token <BUILDER_TOKEN>`,
       reviewerConnectCommand: `npm run reviewer -- --url <origin> --project ${resolvedProjectKey} --token <REVIEWER_TOKEN> --focus code`,
-      pmConnectCommand: `npm run pm -- --url <origin> --project ${resolvedProjectKey} --token <TRIAGE_TOKEN>`,
+      triageConnectCommand: `npm run triage -- --url <origin> --project ${resolvedProjectKey} --token <TRIAGE_TOKEN>`,
     };
   });
 
@@ -999,7 +999,8 @@ export function TelemetryView(props: TelemetryViewProps) {
           </div>
           <div class="text-xs text-text-secondary tabular-nums">
             {stats().idleCount} idle · {stats().busyCount} busy · {stats().drainingCount} draining ·{" "}
-            {stats().builderCount} builder · {stats().reviewerCount} reviewer · {stats().pmCount} pm
+            {stats().builderCount} builder · {stats().reviewerCount} reviewer ·{" "}
+            {stats().triageCount} triage
           </div>
         </div>
       </div>
@@ -1018,7 +1019,7 @@ export function TelemetryView(props: TelemetryViewProps) {
               <p class="mt-0.5 mb-0 text-xs text-text-secondary tabular-nums">
                 {stats().connectedCount} connected ({stats().idleCount} idle · {stats().busyCount}{" "}
                 busy · {stats().drainingCount} draining) · {stats().builderCount} builder ·{" "}
-                {stats().reviewerCount} reviewer · {stats().pmCount} pm
+                {stats().reviewerCount} reviewer · {stats().triageCount} triage
               </p>
             </div>
             <Show when={Boolean(props.projectId)}>
@@ -1043,7 +1044,8 @@ export function TelemetryView(props: TelemetryViewProps) {
                 {behindDaemonCount()} {behindDaemonCount() === 1 ? "daemon is" : "daemons are"}{" "}
                 behind control plane{" "}
                 {formatReleaseVersion(releasePlane(props.controlPlaneVersion) ?? "")}. Upgrade
-                projectz-builder, projectz-reviewer, projectz-pm, and projectz-onboard together.
+                projectz-worker, projectz-builder, projectz-reviewer, projectz-triage, and
+                projectz-onboard together.
               </span>
             </div>
           </Show>
@@ -1064,7 +1066,7 @@ export function TelemetryView(props: TelemetryViewProps) {
                   offlineCount={offlineWorkers().length}
                   connectCommand={stats().connectCommand}
                   reviewerConnectCommand={stats().reviewerConnectCommand}
-                  pmConnectCommand={stats().pmConnectCommand}
+                  triageConnectCommand={stats().triageConnectCommand}
                   controlPlaneVersion={props.controlPlaneVersion}
                   selectedClientId={selectedClientId()}
                   logsDrawerOpen={logsDrawerOpen()}
@@ -1086,7 +1088,7 @@ export function TelemetryView(props: TelemetryViewProps) {
                   offlineCount={offlineWorkers().length}
                   connectCommand={stats().connectCommand}
                   reviewerConnectCommand={stats().reviewerConnectCommand}
-                  pmConnectCommand={stats().pmConnectCommand}
+                  triageConnectCommand={stats().triageConnectCommand}
                   controlPlaneVersion={props.controlPlaneVersion}
                   selectedClientId={selectedClientId()}
                   logsDrawerOpen={logsDrawerOpen()}
@@ -1108,7 +1110,7 @@ export function TelemetryView(props: TelemetryViewProps) {
                   offlineCount={offlineWorkers().length}
                   connectCommand={stats().connectCommand}
                   reviewerConnectCommand={stats().reviewerConnectCommand}
-                  pmConnectCommand={stats().pmConnectCommand}
+                  triageConnectCommand={stats().triageConnectCommand}
                   controlPlaneVersion={props.controlPlaneVersion}
                   selectedClientId={selectedClientId()}
                   logsDrawerOpen={logsDrawerOpen()}

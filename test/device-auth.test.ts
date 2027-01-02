@@ -439,19 +439,19 @@ describe("RFC 8628 worker device authorization API", () => {
     expect(afterConflict.enrollment.approvedActorId).toBeNull();
   });
 
-  it("defaults requestedRole=pm approval to triage_agent with pm- actorId prefix", async () => {
+  it("defaults requestedRole=triage approval to triage_agent with tri- actorId prefix", async () => {
     const nowIso = new Date().toISOString();
     const expiresAt = new Date(Date.now() + 600_000).toISOString();
     const row: Record<string, unknown> = {
-      id: "enr-pm-1",
-      device_code_hash: "hash-pm-1",
-      user_code: "PMCD1234",
+      id: "enr-triage-1",
+      device_code_hash: "hash-triage-1",
+      user_code: "TRCD1234",
       status: "pending",
-      public_key_spki: "spki-pm",
-      public_key_fingerprint: "fp-pm-1234567890",
-      device_name: "PM Daemon",
-      hostname: "pm-host-01",
-      requested_role: "pm",
+      public_key_spki: "spki-triage",
+      public_key_fingerprint: "fp-triage-1234567890",
+      device_name: "Triage Daemon",
+      hostname: "triage-host-01",
+      requested_role: "triage",
       requested_project: null,
       lane: "backend",
       runtime: "claude",
@@ -506,7 +506,7 @@ describe("RFC 8628 worker device authorization API", () => {
 
     const result = await approveDeviceEnrollment(
       fakeDb,
-      "enr-pm-1",
+      "enr-triage-1",
       {},
       {
         id: "admin@example.com",
@@ -518,8 +518,8 @@ describe("RFC 8628 worker device authorization API", () => {
     );
 
     expect(result.actor.role).toBe("triage_agent");
-    expect(result.actor.id).toMatch(/^pm-pm-host-01-/);
-    expect(result.enrollment.requestedRole).toBe("pm");
+    expect(result.actor.id).toMatch(/^tri-triage-host-01-/);
+    expect(result.enrollment.requestedRole).toBe("triage");
   });
 
   it("logs structured warnings for Ed25519 import/verify failures without leaking keys or signatures", async () => {

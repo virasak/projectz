@@ -25,18 +25,18 @@ function executableCliPlugin(): Plugin {
         "utf8"
       );
       chmodSync(reviewerCliPath, 0o755);
-      const pmCliPath = path.join(outDir, "pm-cli.js");
+      const triageCliPath = path.join(outDir, "triage-cli.js");
       writeFileSync(
-        pmCliPath,
+        triageCliPath,
         [
           "#!/usr/bin/env node",
-          'process.env.PROJECTZ_DEFAULT_ROLE ??= "pm";',
+          'process.env.PROJECTZ_DEFAULT_ROLE ??= "triage";',
           'await import("./cli.js");',
           "",
         ].join("\n"),
         "utf8"
       );
-      chmodSync(pmCliPath, 0o755);
+      chmodSync(triageCliPath, 0o755);
     },
   };
 }

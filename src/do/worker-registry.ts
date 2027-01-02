@@ -326,7 +326,7 @@ export async function handleWorkerWebSocketConnect(
         reviewTickets,
         backlogTickets: [],
       };
-    } else if (role === "pm") {
+    } else if (role === "triage") {
       const backlogItems = await listBacklogTasks(deps.env.DB, {
         projectId,
         lane: lane ?? undefined,
@@ -343,7 +343,7 @@ export async function handleWorkerWebSocketConnect(
         serverTime: nowIso,
         heartbeatIntervalMs: WORKER_HEARTBEAT_INTERVAL_MS,
         heartbeatTimeoutMs: WORKER_HEARTBEAT_TIMEOUT_MS,
-        role: "pm",
+        role: "triage",
         reviewFocus: null,
         readyTickets: [],
         reviewTickets: [],
@@ -668,7 +668,7 @@ export async function handleWorkerWebSocketMessage(
       return;
     }
 
-    if (attachment.role === "pm") {
+    if (attachment.role === "triage") {
       const backlogItems = await listBacklogTasks(deps.env.DB, {
         projectId: attachment.projectId,
         lane: attachment.lane ?? undefined,
