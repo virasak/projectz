@@ -643,6 +643,7 @@ export const workerJobMachine = createMachine({
               exitCode: event.exitCode,
               exitSignal: event.signal,
               exitError: event.error,
+              hasProcessHandle: false,
               leaseRenewTimerActive: false,
               forceStopKillTimerActive: false,
               backlogReleasePending,
@@ -662,6 +663,7 @@ export const workerJobMachine = createMachine({
             context: {
               outcome,
               errorMessage: event.error ?? null,
+              hasProcessHandle: false,
               leaseRenewTimerActive: false,
               forceStopKillTimerActive: false,
               backlogReleasePending,

@@ -6,6 +6,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import type { UsageReportInput, UsageReportResponse } from "../../src/domain/schemas";
 import {
   WORKER_LOG_MAX_BATCH_SIZE,
   WORKER_LOG_MAX_MESSAGE_LENGTH,
@@ -4009,6 +4010,626 @@ describe("WorkerClientRunner", () => {
     await runner.stop();
     const summary = await runPromise;
     expect(summary).toEqual({ completedCount: 0, failedCount: 0 });
+  });
+
+  it("ignores stop_job during in-flight reportUsage for builder, preserves succeeded outcome, and logs usage before exit", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const { logger, entries } = createSilentLogger();
+    const terminate = vi.fn();
+    const createDeferred = <T>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    };
+    const exitDeferred = createDeferred<SpawnedAgentExit>();
+    const usageDeferred = createDeferred<UsageReportResponse>();
+    const reportUsage = vi.fn((_workItemId: string, _input: UsageReportInput) => usageDeferred.promise);
+
+    const runner = new WorkerClientRunner(makeConfig({ once: true }), {
+      stopKillGraceMs: 40,
+      api: {
+        async resolveProject() {
+          return { id: "proj_1", key: "PROJ", name: "Project Z" };
+        },
+        async listReadyTasks() {
+          return [];
+        },
+        async claimTask() {
+          return {
+            ok: true,
+            leaseId: "lease-103-b",
+            fencingToken: 7,
+            expiresAt: "2026-12-31T04:00:00.000Z",
+            recommendedBranch: "feat/proj-103-builder",
+          };
+        },
+        async renewLease() {
+          return { fencingToken: 7, expiresAt: "2026-12-31T04:00:00.000Z" };
+        },
+        reportUsage,
+      },
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      spawner: {
+        async prepareWorktree() {
+          return "/tmp/wt/proj-103-builder";
+        },
+        spawnAgent(options) {
+          return {
+            runId: options.runId,
+            workItemId: options.ticket.workItemId,
+            itemKey: options.ticket.itemKey,
+            branch: options.branch,
+            pid: 3001,
+            completion: exitDeferred.promise,
+            terminate,
+          };
+        },
+      },
+      logger,
+    });
+
+    const runPromise = runner.start();
+    await flushMicrotasks();
+    const socket = sockets[0];
+    socket?.emitOpen();
+    socket?.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: "wrk-test-1",
+      actorId: "actor-1",
+      serverTime: "2026-12-31T03:00:00.000Z",
+      heartbeatIntervalMs: 30_000,
+      heartbeatTimeoutMs: 90_000,
+      role: "builder",
+      reviewFocus: null,
+      readyTickets: [makeTicket({ workItemId: "wi_103_b", itemKey: "PROJ-103" })],
+      reviewTickets: [],
+      backlogTickets: [],
+    });
+    await flushMicrotasks();
+
+    const startedLog = entries.find((e) => e.event === "worker_job_started");
+    const runId = String(startedLog?.fields?.runId);
+
+    exitDeferred.resolve({
+      exitCode: 0,
+      signal: null,
+      usage: {
+        runId,
+        runtime: "claude",
+        model: "claude-sonnet-4-5",
+        turnsDelta: 2,
+        inputTokens: 120,
+        outputTokens: 40,
+        cachedTokens: 0,
+        costUsdDelta: 0.02,
+        costSource: "reported",
+        reviewFocus: null,
+      },
+    });
+    await flushMicrotasks();
+
+    expect(reportUsage).toHaveBeenCalledTimes(1);
+
+    socket?.emitServerMessage({
+      kind: "stop_job",
+      projectId: "proj_1",
+      clientId: "wrk-test-1",
+      runId,
+      workItemId: "wi_103_b",
+      itemKey: "PROJ-103",
+      reason: "late_stop",
+      requestedBy: "human-1",
+      timestamp: "2026-12-31T03:00:00.000Z",
+    });
+
+    // Wait past stopKillGraceMs to ensure no forceStopKillTimer was armed or escalated.
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    expect(terminate).not.toHaveBeenCalled();
+
+    usageDeferred.resolve({
+      id: "ue_103_b",
+      workItemId: "wi_103_b",
+      runId,
+      deduplicated: false,
+      status: "in_progress",
+      turnsUsed: 2,
+      costUsdUsed: 0.02,
+      budgetExceeded: false,
+      terminal: false,
+    });
+    const summary = await runPromise;
+
+    expect(summary).toEqual({ completedCount: 1, failedCount: 0 });
+    expect(terminate).not.toHaveBeenCalled();
+    expect(entries.some((e) => e.event === "worker_job_stopped")).toBe(false);
+
+    const usageIdx = entries.findIndex((e) => e.event === "worker_usage_reported");
+    const exitIdx = entries.findIndex((e) => e.event === "worker_agent_exited");
+    expect(usageIdx).toBeGreaterThanOrEqual(0);
+    expect(exitIdx).toBeGreaterThan(usageIdx);
+    expect(entries[exitIdx]).toMatchObject({
+      level: "info",
+      event: "worker_agent_exited",
+      fields: expect.objectContaining({ exitCode: 0, signal: null }),
+    });
+  });
+
+  it("ignores stop_job during in-flight reportUsage for reviewer, skips operator_force_stop release, cleans up worktree, and logs usage before exit", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const { logger, entries } = createSilentLogger();
+    const terminate = vi.fn();
+    const releaseReview = vi.fn(async () => ({ released: true }));
+    const cleanup = vi.fn(async () => {});
+    const createDeferred = <T>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    };
+    const exitDeferred = createDeferred<SpawnedAgentExit>();
+    const usageDeferred = createDeferred<UsageReportResponse>();
+    const reportUsage = vi.fn((_workItemId: string, _input: UsageReportInput) => usageDeferred.promise);
+
+    const runner = new WorkerClientRunner(makeReviewerConfig({ once: true }), {
+      stopKillGraceMs: 40,
+      api: {
+        async resolveProject() {
+          return { id: "proj_1", key: "PROJ", name: "Project Z" };
+        },
+        async listReadyTasks() {
+          return [];
+        },
+        async claimTask() {
+          throw new Error("unexpected claimTask");
+        },
+        async renewLease() {
+          throw new Error("unexpected renewLease");
+        },
+        async claimReview(workItemId) {
+          return {
+            ok: true,
+            lease: {
+              leaseId: "rev-lease-103",
+              workItemId,
+              focus: "code",
+              reviewedSha: "1111111111111111111111111111111111111111",
+              actorId: "actor-1",
+              expiresAt: "2026-12-31T04:00:00.000Z",
+            },
+          };
+        },
+        async renewReview() {
+          return { leaseId: "rev-lease-103", expiresAt: "2026-12-31T04:00:00.000Z" };
+        },
+        releaseReview,
+        reportUsage,
+      },
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      spawner: {
+        async prepareReviewWorktree() {
+          return {
+            cwd: "/tmp/wt/rev-103",
+            reviewedSha: "1111111111111111111111111111111111111111",
+            baseSha: "0000000000000000000000000000000000000000",
+            frozenDefaultSha: "0000000000000000000000000000000000000000",
+            cleanup,
+          };
+        },
+        spawnAgent(options) {
+          return {
+            runId: options.runId,
+            workItemId: options.ticket.workItemId,
+            itemKey: options.ticket.itemKey,
+            branch: options.branch,
+            pid: 3002,
+            completion: exitDeferred.promise,
+            terminate,
+          };
+        },
+      },
+      logger,
+    });
+
+    const runPromise = runner.start();
+    await flushMicrotasks();
+    const socket = sockets[0];
+    socket?.emitOpen();
+    socket?.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: "rev-test-1",
+      actorId: "actor-1",
+      serverTime: "2026-12-31T03:00:00.000Z",
+      heartbeatIntervalMs: 30_000,
+      heartbeatTimeoutMs: 90_000,
+      role: "reviewer",
+      reviewFocus: "code",
+      readyTickets: [],
+      reviewTickets: [makeReviewTicket({ workItemId: "wi_rev_103", itemKey: "PROJ-103" })],
+      backlogTickets: [],
+    });
+    await flushMicrotasks();
+
+    const startedLog = entries.find((e) => e.event === "worker_review_job_started");
+    const runId = String(startedLog?.fields?.runId);
+
+    exitDeferred.resolve({
+      exitCode: 0,
+      signal: null,
+      usage: {
+        runId,
+        runtime: "claude",
+        model: "claude-sonnet-4-5",
+        turnsDelta: 1,
+        inputTokens: 80,
+        outputTokens: 20,
+        cachedTokens: 0,
+        costUsdDelta: 0.01,
+        costSource: "reported",
+        reviewFocus: "code",
+      },
+    });
+    await flushMicrotasks();
+
+    expect(reportUsage).toHaveBeenCalledTimes(1);
+
+    socket?.emitServerMessage({
+      kind: "stop_job",
+      projectId: "proj_1",
+      clientId: "rev-test-1",
+      runId,
+      workItemId: "wi_rev_103",
+      itemKey: "PROJ-103",
+      reason: "late_review_stop",
+      requestedBy: "human-2",
+      timestamp: "2026-12-31T03:00:00.000Z",
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    expect(terminate).not.toHaveBeenCalled();
+
+    usageDeferred.resolve({
+      id: "ue_rev_103",
+      workItemId: "wi_rev_103",
+      runId,
+      deduplicated: false,
+      status: "in_review",
+      turnsUsed: 1,
+      costUsdUsed: 0.01,
+      budgetExceeded: false,
+      terminal: false,
+    });
+    const summary = await runPromise;
+
+    expect(summary).toEqual({ completedCount: 1, failedCount: 0 });
+    expect(terminate).not.toHaveBeenCalled();
+    expect(releaseReview).not.toHaveBeenCalled();
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(entries.some((e) => e.event === "worker_job_stopped")).toBe(false);
+
+    const usageIdx = entries.findIndex((e) => e.event === "worker_usage_reported");
+    const exitIdx = entries.findIndex((e) => e.event === "worker_review_agent_exited");
+    expect(usageIdx).toBeGreaterThanOrEqual(0);
+    expect(exitIdx).toBeGreaterThan(usageIdx);
+  });
+
+  it("cancels forceStopKillTimer on AGENT_EXITED while reportUsage stays pending past stopKillGraceMs", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const { logger, entries } = createSilentLogger();
+    const signals: Array<string | undefined> = [];
+    const createDeferred = <T>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    };
+    const exitDeferred = createDeferred<SpawnedAgentExit>();
+    const usageDeferred = createDeferred<UsageReportResponse>();
+    const reportUsage = vi.fn((_workItemId: string, _input: UsageReportInput) => usageDeferred.promise);
+
+    const runner = new WorkerClientRunner(makeConfig({ once: true }), {
+      stopKillGraceMs: 50,
+      api: {
+        async resolveProject() {
+          return { id: "proj_1", key: "PROJ", name: "Project Z" };
+        },
+        async listReadyTasks() {
+          return [];
+        },
+        async claimTask() {
+          return {
+            ok: true,
+            leaseId: "lease-103-sig",
+            fencingToken: 8,
+            expiresAt: "2026-12-31T04:00:00.000Z",
+            recommendedBranch: "feat/proj-103-cancel-kill",
+          };
+        },
+        async renewLease() {
+          return { fencingToken: 8, expiresAt: "2026-12-31T04:00:00.000Z" };
+        },
+        reportUsage,
+      },
+      wsFactory: () => {
+        const socket = new FakeWebSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      spawner: {
+        async prepareWorktree() {
+          return "/tmp/wt/proj-103-cancel-kill";
+        },
+        spawnAgent(options) {
+          return {
+            runId: options.runId,
+            workItemId: options.ticket.workItemId,
+            itemKey: options.ticket.itemKey,
+            branch: options.branch,
+            pid: 3003,
+            completion: exitDeferred.promise,
+            terminate(signal) {
+              signals.push(signal);
+            },
+          };
+        },
+      },
+      logger,
+    });
+
+    const runPromise = runner.start();
+    await flushMicrotasks();
+    const socket = sockets[0];
+    socket?.emitOpen();
+    socket?.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: "wrk-test-1",
+      actorId: "actor-1",
+      serverTime: "2026-12-31T03:00:00.000Z",
+      heartbeatIntervalMs: 30_000,
+      heartbeatTimeoutMs: 90_000,
+      role: "builder",
+      reviewFocus: null,
+      readyTickets: [makeTicket({ workItemId: "wi_103_sig", itemKey: "PROJ-103" })],
+      reviewTickets: [],
+      backlogTickets: [],
+    });
+    await flushMicrotasks();
+
+    const startedLog = entries.find((e) => e.event === "worker_job_started");
+    const runId = String(startedLog?.fields?.runId);
+
+    socket?.emitServerMessage({
+      kind: "stop_job",
+      projectId: "proj_1",
+      clientId: "wrk-test-1",
+      runId,
+      workItemId: "wi_103_sig",
+      itemKey: "PROJ-103",
+      reason: "operator_stop",
+      requestedBy: "human-1",
+      timestamp: "2026-12-31T03:00:00.000Z",
+    });
+    expect(signals).toEqual(["SIGTERM"]);
+
+    // Process exits before stopKillGraceMs while reportUsage stays pending past stopKillGraceMs.
+    exitDeferred.resolve({
+      exitCode: null,
+      signal: "SIGTERM",
+      usage: {
+        runId,
+        runtime: "claude",
+        model: "claude-sonnet-4-5",
+        turnsDelta: 1,
+        inputTokens: 50,
+        outputTokens: 10,
+        cachedTokens: 0,
+        costUsdDelta: 0.01,
+        costSource: "reported",
+        reviewFocus: null,
+      },
+    });
+    await flushMicrotasks();
+    expect(reportUsage).toHaveBeenCalledTimes(1);
+
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(signals).toEqual(["SIGTERM"]);
+
+    usageDeferred.resolve({
+      id: "ue_103_sig",
+      workItemId: "wi_103_sig",
+      runId,
+      deduplicated: false,
+      status: "in_progress",
+      turnsUsed: 1,
+      costUsdUsed: 0.01,
+      budgetExceeded: false,
+      terminal: false,
+    });
+    const summary = await runPromise;
+
+    expect(summary).toEqual({ completedCount: 0, failedCount: 0 });
+    expect(signals).toEqual(["SIGTERM"]);
+    expect(entries).toContainEqual(
+      expect.objectContaining({
+        level: "info",
+        event: "worker_job_stopped",
+      })
+    );
+
+    const usageIdx = entries.findIndex((e) => e.event === "worker_usage_reported");
+    const exitIdx = entries.findIndex((e) => e.event === "worker_agent_exited");
+    expect(usageIdx).toBeGreaterThanOrEqual(0);
+    expect(exitIdx).toBeGreaterThan(usageIdx);
+  });
+
+  it("ignores stop_job during in-flight reportUsage for PM and still runs releaseBacklogTask", async () => {
+    const sockets: FakeWebSocket[] = [];
+    const { logger, entries } = createSilentLogger();
+    const terminate = vi.fn();
+    const releaseBacklogTask = vi.fn(async () => false);
+    const createDeferred = <T>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    };
+    const exitDeferred = createDeferred<SpawnedAgentExit>();
+    const usageDeferred = createDeferred<UsageReportResponse>();
+    const reportUsage = vi.fn((_workItemId: string, _input: UsageReportInput) => usageDeferred.promise);
+
+    const runner = new WorkerClientRunner(
+      makeConfigWithArgs(["--role", "pm", "--client-id", "pm-test-1"], { once: true }),
+      {
+        stopKillGraceMs: 40,
+        api: {
+          async resolveProject() {
+            return { id: "proj_1", key: "PROJ", name: "Project Z" };
+          },
+          async listReadyTasks() {
+            return [];
+          },
+          async claimTask() {
+            throw new Error("unexpected claimTask");
+          },
+          async renewLease() {
+            throw new Error("unexpected renewLease");
+          },
+          async claimBacklogTask() {
+            return { ok: true };
+          },
+          async renewBacklogLease() {},
+          releaseBacklogTask,
+          reportUsage,
+        },
+        wsFactory: () => {
+          const socket = new FakeWebSocket();
+          sockets.push(socket);
+          return socket;
+        },
+        spawner: {
+          spawnAgent(options) {
+            return {
+              runId: options.runId,
+              workItemId: options.ticket.workItemId,
+              itemKey: options.ticket.itemKey,
+              branch: options.branch,
+              pid: 3004,
+              completion: exitDeferred.promise,
+              terminate,
+            };
+          },
+        },
+        logger,
+      }
+    );
+
+    const runPromise = runner.start();
+    await flushMicrotasks();
+    const socket = sockets[0];
+    socket?.emitOpen();
+    socket?.emitServerMessage({
+      kind: "worker_registered",
+      projectId: "proj_1",
+      clientId: "pm-test-1",
+      actorId: "actor-1",
+      serverTime: "2026-12-31T03:00:00.000Z",
+      heartbeatIntervalMs: 30_000,
+      heartbeatTimeoutMs: 90_000,
+      role: "pm",
+      reviewFocus: null,
+      readyTickets: [],
+      reviewTickets: [],
+      backlogTickets: [
+        {
+          workItemId: "wi_pm_103",
+          itemKey: "PROJ-103",
+          title: "PM task",
+          type: "feature",
+          status: "backlog",
+          priority: 2,
+          lane: null,
+          targetRepoId: null,
+          labels: [],
+        },
+      ],
+    });
+    await flushMicrotasks();
+
+    const startedLog = entries.find((e) => e.event === "worker_pm_job_started");
+    const runId = String(startedLog?.fields?.runId);
+
+    exitDeferred.resolve({
+      exitCode: 0,
+      signal: null,
+      usage: {
+        runId,
+        runtime: "claude",
+        model: "claude-sonnet-4-5",
+        turnsDelta: 1,
+        inputTokens: 60,
+        outputTokens: 15,
+        cachedTokens: 0,
+        costUsdDelta: 0.01,
+        costSource: "reported",
+        reviewFocus: null,
+      },
+    });
+    await flushMicrotasks();
+
+    expect(reportUsage).toHaveBeenCalledTimes(1);
+
+    socket?.emitServerMessage({
+      kind: "stop_job",
+      projectId: "proj_1",
+      clientId: "pm-test-1",
+      runId,
+      workItemId: "wi_pm_103",
+      itemKey: "PROJ-103",
+      reason: "late_pm_stop",
+      requestedBy: "human-1",
+      timestamp: "2026-12-31T03:00:00.000Z",
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    expect(terminate).not.toHaveBeenCalled();
+
+    usageDeferred.resolve({
+      id: "ue_pm_103",
+      workItemId: "wi_pm_103",
+      runId,
+      deduplicated: false,
+      status: "ready",
+      turnsUsed: 1,
+      costUsdUsed: 0.01,
+      budgetExceeded: false,
+      terminal: false,
+    });
+    const summary = await runPromise;
+
+    expect(summary).toEqual({ completedCount: 1, failedCount: 0 });
+    expect(terminate).not.toHaveBeenCalled();
+    expect(releaseBacklogTask).toHaveBeenCalledWith("wi_pm_103");
+    expect(entries.some((e) => e.event === "worker_job_stopped")).toBe(false);
+
+    const usageIdx = entries.findIndex((e) => e.event === "worker_usage_reported");
+    const exitIdx = entries.findIndex((e) => e.event === "worker_pm_agent_exited");
+    expect(usageIdx).toBeGreaterThanOrEqual(0);
+    expect(exitIdx).toBeGreaterThan(usageIdx);
   });
 });
 
