@@ -2,6 +2,23 @@
 
 All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-builder`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and portable skills).
 
+## v0.17.0 (2027-01-02)
+
+Minor release adding Web UI PR merging, work-item ordering by priority and update time, a screenshot lightbox dialog, reference image uploads when creating work items, and pagination across Board, DAG, Telemetry, and Inbox (1,073/1,073 tests across 66 suites, 14 lifecycle states, 14 D1 migrations, 22 D1 tables, 12 DO SQLite tables, 90 REST routes, 26 MCP tools).
+
+### Added
+
+- **Merge PR from Web UI (`#193`, PROJZ-118).** Adds `POST /api/v1/work-items/:id/merge-pr` backed by `src/domain/merge.ts`, VCS error sanitization (`sanitizeVcsErrorMessage` in `src/lib/errors.ts`), and the `TicketMergePrSection` / `MergePrConfirmDialog` Web UI components on ticket detail pages.
+- **Work-item ordering by priority and update time (`#194`, PROJZ-119).** Adds server- and client-side ordering support across work-item listings (`src/services/work-items.ts`, `web/src/lib/boardItems.ts`, `web/src/views/BoardView.tsx`).
+- **Screenshot lightbox viewer (`#195`, PROJZ-120).** Adds `MediaLightboxDialog` and `mediaViewer.ts` so attached screenshots on tickets can be viewed full-size (`web/src/components/ticket/MediaLightboxDialog.tsx`, `web/src/components/ticket/TicketMediaSection.tsx`).
+- **Reference images when creating work items (`#196`, PROJZ-121).** Adds `WorkItemImagePicker` to `NewWorkItemDialog` and `QuickWorkItemDialog`, extends `src/services/artifacts.ts`, and updates `skills/projectz-builder/SKILL.md`, `skills/projectz-pm/SKILL.md`, `skills/projectz-review-gate/SKILL.md`, and `worker-client/src/prompts.ts`.
+- **Pagination across Board, DAG, Telemetry, and Inbox (`#197`, PROJZ-122).** Adds `PaginationBar`, `web/src/lib/pagination.ts`, and `web/src/lib/inboxItems.ts` to paginate work items across `BoardView`, `DagView`, `TelemetryView`, and `InboxView`.
+
+### Upgrade Notes
+
+- No new D1 or `ProjectCoordinatorDO` migrations since `v0.16.0` (remains at 14 D1 migrations, 22 D1 tables, and 12 DO SQLite tables).
+- No UI screenshot PNGs under `docs/manual/assets/` or `docs/slides/assets/` were recaptured during this release cut.
+
 ## v0.16.0 (2027-01-02)
 
 Minor release adding command-level backlog lease endpoints for `projectz-pm`, improving ACP runtime resilience and usage accounting, enabling `fetch_redirect_error` for VCS fetch calls, and fixing Approval Inbox and Settings state bugs (995/995 tests across 58 suites, 14 lifecycle states, 14 D1 migrations, 22 D1 tables, 12 DO SQLite tables, 89 REST routes, 26 MCP tools).
