@@ -266,4 +266,61 @@ describe("ProjectzApiClient request timeouts", () => {
     await vi.advanceTimersByTimeAsync(30);
     await assertion;
   });
+
+  it("caps reportUsage per-call timeout with requestTimeoutMs, rejects invalid timeoutMs, and leaves other methods unchanged", async () => {
+    vi.useFakeTimers();
+    const requestTimeoutMs = 100;
+    const fetchImpl = vi.fn<typeof fetch>((_input, init) => hangUntilAbort(init));
+    const client = new ProjectzApiClient({
+      baseUrl: BASE_URL,
+      requestTimeoutMs,
+      fetchImpl,
+    });
+    const callReportUsage = client.reportUsage.bind(client) as (
+      workItemId: string,
+      input: UsageReportInput,
+      options?: { timeoutMs?: number }
+    ) => Promise<unknown>;
+
+    for (const timeoutMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(callReportUsage("wi_1", usageInput, { timeoutMs })).rejects.toThrow(
+        RangeError
+      );
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    let shortenedSettled = false;
+    const shortenedPending = callReportUsage("wi_1", usageInput, { timeoutMs: 40 });
+    const shortenedAssertion = expectTimeout(shortenedPending, 40).finally(() => {
+      shortenedSettled = true;
+    });
+    await vi.advanceTimersByTimeAsync(39);
+    expect(shortenedSettled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await shortenedAssertion;
+    expect(shortenedSettled).toBe(true);
+
+    let cappedSettled = false;
+    const cappedPending = callReportUsage("wi_1", usageInput, { timeoutMs: 500 });
+    const cappedAssertion = expectTimeout(cappedPending, requestTimeoutMs).finally(() => {
+      cappedSettled = true;
+    });
+    await vi.advanceTimersByTimeAsync(requestTimeoutMs - 1);
+    expect(cappedSettled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await cappedAssertion;
+    expect(cappedSettled).toBe(true);
+
+    let otherSettled = false;
+    const otherPending = client.resolveProject("proj");
+    const otherAssertion = expectTimeout(otherPending, requestTimeoutMs).finally(() => {
+      otherSettled = true;
+    });
+    await vi.advanceTimersByTimeAsync(requestTimeoutMs - 1);
+    expect(otherSettled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await otherAssertion;
+    expect(otherSettled).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
