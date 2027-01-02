@@ -6,9 +6,9 @@ The Full-Detail Ticket Page renders a dedicated permanent route at `/tickets/:id
 
 - `ticket-route` resolves `/tickets/:itemKey` or `/tickets/:workItemId` directly on reload and via `Open full page` inside `WorkItemDialog`.
 - `ticket-permalink` copies the canonical `/tickets/<ITEM_KEY>` URL and shows a confirmation toast.
-- `ticket-edit` updates title, specification Markdown, and acceptance criteria inline via `Edit Content` and persists changes to `PATCH /api/v1/work-items/:id`.
-- `ticket-sidebar` updates `Status`, `Priority`, `Lane`, and `Labels` from the ticket details sidebar.
-- `ticket-inspector-sections` renders five tabs plus a persistent right-hand `TicketSidebar` (`Budget Utilization` and `Tokens Used` live in the sidebar on `/tickets/:idOrKey`, and inside `Overview` on `WorkItemDialog`). `Overview` includes `Specification`, `Acceptance Criteria`, and runtime blocker/external-wait sections when applicable. `Reviews` includes `Verification Packet & Artifacts` and `Review Verdicts & Findings`. `Media` includes R2 `Screenshots & Media (<count>)`. `Activity` includes `Checkpoint Timeline` and per-run usage. `State` includes `State Trajectory` and `Statechart Inspector`.
+- `ticket-edit` updates title, specification Markdown, and acceptance criteria inline via `Edit Content` and persists changes through `POST /api/v1/work-items/:id/commands` (`update_work_item_metadata`).
+- `ticket-sidebar` updates `Status`, `Priority`, `Brief`, `Lane`, and `Labels` from the ticket details sidebar (`Reset Quarantine Budget` appears when enabled).
+- `ticket-inspector-sections` renders five tabs plus a persistent right-hand `TicketSidebar` (`Budget Utilization` and `Tokens Used` live in the sidebar on `/tickets/:idOrKey`, and inside `Overview` on `WorkItemDialog`). `Overview` includes `Specification & Acceptance Criteria` (`Acceptance Criteria (<count>)`), and runtime blocker/external-wait sections when applicable. `Reviews` includes `Verification Packet & Artifacts` and `Review Verdicts & Findings`. `Media` includes R2 `Screenshots & Media (<count>)`. `Activity` includes `Checkpoint Timeline` and per-run usage. `State` includes `State Trajectory` and `Statechart Inspector`. Note that tabs with counts (`Reviews`, `Media`, `Activity`) append the badge count to their accessible name.
 
 ## How to get to it (user POV)
 
@@ -33,5 +33,5 @@ Preconditions:
 
 ## Gotchas
 
-- `Status` select in the sidebar disables manual overrides while the item holds an active lease (`leased` or `in_progress`) or is in a terminal status (`done`, `canceled`); it stays enabled in `quarantined` and `awaiting_human_approval` for human actors.
+- `Status` select in the sidebar disables manual overrides while the item holds an active lease (`leased`, `in_progress`, `specifying.claimed`, or `in_review.claimed` with an unexpired lease) or is in a terminal status (`done`, `canceled`); it stays enabled in `quarantined` and `awaiting_human_approval` for human actors.
 - `Copy Link` uses `navigator.clipboard.writeText`, which requires a secure origin (`http://127.0.0.1` or `https://`); headless contexts without clipboard permission trigger the fallback copy path or error toast.

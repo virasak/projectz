@@ -35,7 +35,7 @@
       </div>
       <figcaption>
         <ol class="callout-legend">
-          <li data-callout="1"><div><strong>Trust-boundary header &amp; blast radius.</strong> Flags <code>CORE-2</code> with <code>trust_boundary</code>, blast-radius counts (<code>4 file(s) · 3 trust-boundary</code>), and <code>Inspect Full Context</code>.</div></li>
+          <li data-callout="1"><div><strong>Trust-boundary header &amp; blast radius.</strong> Flags <code>CORE-2</code> with <code>trust_boundary</code>, blast-radius counts (<code>4 file(s) · 3 trust-boundary</code>), and <code>Open ticket</code>.</div></li>
           <li data-callout="2"><div><strong>Matched paths &amp; PR/CI pills.</strong> Highlights matched file globs such as <code>src/auth/**</code> alongside <code>Open PR #101 Diff</code>, branch, SHA, and <code>CI: success</code>.</div></li>
           <li data-callout="3"><div><strong>R2 <code>Verification Packet Summary</code>.</strong> Displays the immutable JSON verification summary and diff notes fetched from Cloudflare R2.</div></li>
           <li data-callout="4"><div><strong><code>Commands Executed</code>, Criteria &amp; Gate controls.</strong> Shows every test/build command with <code>PASS (exit 0)</code> or <code>FAIL</code>, followed below by <code>Acceptance Criteria Verification</code>, <code>Review Findings</code>, and human-only <code>Approve Gate</code> / <code>Request Changes</code> controls.</div></li>
@@ -60,11 +60,11 @@
           src="assets/approval-inbox-quarantine-light.png"
           data-light="assets/approval-inbox-quarantine-light.png"
           data-dark="assets/approval-inbox-quarantine-dark.png"
-          alt="Quarantined item card showing Inspect Full Context, breached budget meters, Checkpoint Runaway History, and Reset Quarantine Budget controls"
+          alt="Quarantined item card showing Open ticket, breached budget meters, Checkpoint Runaway History, and Reset Quarantine Budget controls"
           loading="lazy"
         />
         <ol class="callout-pins" aria-label="Screenshot callout pins">
-          <li><button type="button" class="callout-pin" data-callout="1" style="left: 93.0%; top: 47.8%;" aria-label="Callout 1: Quarantined header and Inspect Full Context">1</button></li>
+          <li><button type="button" class="callout-pin" data-callout="1" style="left: 93.0%; top: 47.8%;" aria-label="Callout 1: Quarantined header and Open ticket">1</button></li>
           <li><button type="button" class="callout-pin" data-callout="2" style="left: 69.0%; top: 53.5%;" aria-label="Callout 2: Breached budget meters">2</button></li>
           <li><button type="button" class="callout-pin" data-callout="3" style="left: 40.0%; top: 65.5%;" aria-label="Callout 3: Checkpoint Runaway History">3</button></li>
           <li><button type="button" class="callout-pin" data-callout="4" style="left: 91.2%; top: 93.8%;" aria-label="Callout 4: Reset Quarantine Budget controls">4</button></li>
@@ -72,7 +72,7 @@
       </div>
       <figcaption>
         <ol class="callout-legend">
-          <li data-callout="1"><div><strong>Quarantined header &amp; <code>Inspect Full Context</code>.</strong> Marks the halted card with danger styling and opens the full Work Item Inspector modal.</div></li>
+          <li data-callout="1"><div><strong>Quarantined header &amp; <code>Open ticket</code>.</strong> Marks the halted card with danger styling and opens the full Work Item Inspector modal.</div></li>
           <li data-callout="2"><div><strong>Breached budget meters.</strong> Reveals which cap (<code>Attempts</code>, <code>Fix Rounds</code>, <code>Agent Turns</code>, or <code>Spend USD</code>) locked the work item.</div></li>
           <li data-callout="3"><div><strong><code>Checkpoint Runaway History</code>.</strong> Displays saved checkpoints with per-step turn and USD deltas so operators can diagnose retry loops.</div></li>
           <li data-callout="4"><div><strong><code>New Max Attempts</code> / <code>New Max Fix Rounds</code> / <code>New Max Agent Turns</code> / <code>New Max Cost USD</code> + <code>Reset Quarantine Budget</code>.</strong> Shows breach-aware defaults across all four caps, validates partial overrides with Zod, lets operators leave fields blank to reset exhausted counters, and returns the item to <code>ready</code>.</div></li>
