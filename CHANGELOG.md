@@ -2,6 +2,32 @@
 
 All notable changes to Agent PM Control Plane (`projectz`) are recorded here. Release tags use semantic versioning and trigger both the Worker production deployment workflow and the CLI release workflow (`projectz-builder`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and portable skills).
 
+## v0.18.0 (2027-01-02)
+
+Minor release adding a command-level lease release endpoint, paginated GitLab merge request note lookup, and Approval Inbox and worker-client reliability fixes (1,118/1,118 tests across 66 suites, 14 lifecycle states, 14 D1 migrations, 22 D1 tables, 12 DO SQLite tables, 91 REST routes, 26 MCP tools).
+
+### Added
+
+- **`POST /api/v1/work-items/:id/release` and `release_lease` command (`#204`, PROJZ-124).** Lets the active lease holder (`tasks:claim` scope, fencing token required) return a `leased` item to `ready` via the new `RELEASE_LEASE` state-machine event and `ProjectCoordinatorDO.releaseLease`, so stopping builders no longer strand a lease.
+
+### Fixed
+
+- **Release builder lease when stopping during claim (`#204`, PROJZ-124).** `worker-client` now releases the lease if it is stopped mid-claim.
+- **Start builder worktrees from an up-to-date base or ticket branch (`#201`, PROJZ-123).**
+- **Retry agent usage reports after transient failures (`#202`, PROJZ-126).**
+- **Paginate GitLab merge request note lookup (`#200`).**
+- **Keep Approval Inbox reading pane in step with the visible page (`#203`, PROJZ-125)** and **load Approval Inbox details only for the selected item (`#205`, PROJZ-128).**
+
+### Docs
+
+- Maintained the `verify-projectz` skill and synced manual docs (`#199`).
+
+### Upgrade Notes
+
+- No new D1 or `ProjectCoordinatorDO` migrations since `v0.17.0` (14 D1 migrations, 22 D1 tables, 12 DO SQLite tables).
+- Run `npm run prepare` to refresh synced skills.
+- No UI screenshot PNGs under `docs/manual/assets/` or `docs/slides/assets/` were recaptured during this release cut.
+
 ## v0.17.0 (2027-01-02)
 
 Minor release adding Web UI PR merging, work-item ordering by priority and update time, a screenshot lightbox dialog, reference image uploads when creating work items, and pagination across Board, DAG, Telemetry, and Inbox (1,073/1,073 tests across 66 suites, 14 lifecycle states, 14 D1 migrations, 22 D1 tables, 12 DO SQLite tables, 90 REST routes, 26 MCP tools).
