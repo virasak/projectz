@@ -305,7 +305,7 @@ run_uninstall() {
 
   local removed_bins=0
   local bin_name
-  for bin_name in projectz-builder projectz-reviewer projectz-pm projectz-onboard; do
+  for bin_name in projectz-worker projectz-builder projectz-reviewer projectz-triage projectz-onboard; do
     local link_path="${norm_bin}/${bin_name}"
     if [[ -L "$link_path" ]]; then
       local target
@@ -496,12 +496,12 @@ main() {
   STAGE_DIR="$(mktemp -d "${install_parent}/.projectz-stage.XXXXXX")"
   tar -xzf "$tarball_tmp" -C "$STAGE_DIR"
 
-  if [[ ! -f "${STAGE_DIR}/bin/cli.js" || ! -f "${STAGE_DIR}/bin/reviewer-cli.js" || ! -f "${STAGE_DIR}/bin/pm-cli.js" || ! -f "${STAGE_DIR}/skills/projectz-onboard/onboard-helper.sh" || ! -f "${STAGE_DIR}/VERSION" ]]; then
+  if [[ ! -f "${STAGE_DIR}/bin/cli.js" || ! -f "${STAGE_DIR}/bin/reviewer-cli.js" || ! -f "${STAGE_DIR}/bin/triage-cli.js" || ! -f "${STAGE_DIR}/bin/worker-cli.js" || ! -f "${STAGE_DIR}/skills/projectz-onboard/onboard-helper.sh" || ! -f "${STAGE_DIR}/VERSION" ]]; then
     echo "Error: release archive ${tarball_name} is missing required files" >&2
     exit 1
   fi
 
-  chmod 0755 "${STAGE_DIR}/bin/cli.js" "${STAGE_DIR}/bin/reviewer-cli.js" "${STAGE_DIR}/bin/pm-cli.js" "${STAGE_DIR}/skills/projectz-onboard/onboard-helper.sh"
+  chmod 0755 "${STAGE_DIR}/bin/cli.js" "${STAGE_DIR}/bin/reviewer-cli.js" "${STAGE_DIR}/bin/triage-cli.js" "${STAGE_DIR}/bin/worker-cli.js" "${STAGE_DIR}/skills/projectz-onboard/onboard-helper.sh"
   if [[ -f "${STAGE_DIR}/skills/projectz-upload-screenshot/upload-screenshot.sh" ]]; then
     chmod 0755 "${STAGE_DIR}/skills/projectz-upload-screenshot/upload-screenshot.sh"
   fi
@@ -528,7 +528,8 @@ main() {
   mkdir -p "$norm_bin"
   ln -sfn "${norm_install}/bin/cli.js" "${norm_bin}/projectz-builder"
   ln -sfn "${norm_install}/bin/reviewer-cli.js" "${norm_bin}/projectz-reviewer"
-  ln -sfn "${norm_install}/bin/pm-cli.js" "${norm_bin}/projectz-pm"
+  ln -sfn "${norm_install}/bin/triage-cli.js" "${norm_bin}/projectz-triage"
+  ln -sfn "${norm_install}/bin/worker-cli.js" "${norm_bin}/projectz-worker"
   ln -sfn "${norm_install}/skills/projectz-onboard/onboard-helper.sh" "${norm_bin}/projectz-onboard"
 
   local skills_status="skipped (--harness none)"
@@ -545,9 +546,10 @@ main() {
   echo "Installed projectz CLI ${installed_version}:"
   echo "  install dir: ${norm_install}"
   echo "  binaries:"
+  echo "    ${norm_bin}/projectz-worker"
   echo "    ${norm_bin}/projectz-builder"
   echo "    ${norm_bin}/projectz-reviewer"
-  echo "    ${norm_bin}/projectz-pm"
+  echo "    ${norm_bin}/projectz-triage"
   echo "    ${norm_bin}/projectz-onboard"
   echo "  skills:      ${skills_status}"
 

@@ -285,8 +285,8 @@ resolve_projectz_config() {
       "tokenFile", "harness", "serverPrefix", "roles", "actors",
       ...DAEMON_KEYS,
     ]);
-    const PROJECT_KEYS = new Set([...BASE_KEYS, "builder", "reviewer", "pm"]);
-    const GLOBAL_ENTRY_KEYS = new Set([...BASE_KEYS, "token", "builder", "reviewer", "pm"]);
+    const PROJECT_KEYS = new Set([...BASE_KEYS, "builder", "reviewer", "triage"]);
+    const GLOBAL_ENTRY_KEYS = new Set([...BASE_KEYS, "token", "builder", "reviewer", "triage"]);
     const GLOBAL_ROOT_KEYS = new Set([...GLOBAL_ENTRY_KEYS, "projects"]);
 
     function nonEmpty(value) {
@@ -527,8 +527,8 @@ resolve_projectz_config() {
       const hasTopLevelToken = "token" in raw;
       const hasBuilderToken = isPlainObject(raw.builder) && "token" in raw.builder;
       const hasReviewerToken = isPlainObject(raw.reviewer) && "token" in raw.reviewer;
-      const hasPmToken = isPlainObject(raw.pm) && "token" in raw.pm;
-      if (hasTopLevelToken || hasBuilderToken || hasReviewerToken || hasPmToken) {
+      const hasTriageToken = isPlainObject(raw.triage) && "token" in raw.triage;
+      if (hasTopLevelToken || hasBuilderToken || hasReviewerToken || hasTriageToken) {
         fail(`Plaintext "token" is not allowed in repository config (${filePath}). Store tokens in ~/.config/projectz/<slug>-tokens.json or ~/.config/projectz/config.json instead.`);
       }
     }
@@ -593,7 +593,7 @@ resolve_projectz_config() {
       if (raw.actors !== undefined) out.actors = validateActorsMap(raw.actors, label);
       if (raw.builder !== undefined) out.builder = validateDaemonSection(raw.builder, `${label}.builder`, allowToken);
       if (raw.reviewer !== undefined) out.reviewer = validateDaemonSection(raw.reviewer, `${label}.reviewer`, allowToken);
-      if (raw.pm !== undefined) out.pm = validateDaemonSection(raw.pm, `${label}.pm`, allowToken);
+      if (raw.triage !== undefined) out.triage = validateDaemonSection(raw.triage, `${label}.triage`, allowToken);
       return out;
     }
 
@@ -1078,13 +1078,13 @@ resolve_projectz_config() {
       globalConfig && globalConfig.runtime
     );
 
-    const resolvedPmRuntime = pickFirst(
+    const resolvedTriageRuntime = pickFirst(
       envRuntime,
-      globalProject && globalProject.pm && globalProject.pm.runtime,
+      globalProject && globalProject.triage && globalProject.triage.runtime,
       globalProject && globalProject.runtime,
-      projectConfig && projectConfig.pm && projectConfig.pm.runtime,
+      projectConfig && projectConfig.triage && projectConfig.triage.runtime,
       projectConfig && projectConfig.runtime,
-      globalConfig && globalConfig.pm && globalConfig.pm.runtime,
+      globalConfig && globalConfig.triage && globalConfig.triage.runtime,
       globalConfig && globalConfig.runtime
     );
 
@@ -1106,13 +1106,13 @@ resolve_projectz_config() {
     const resolvedTriageActor = pickFirst(
       cliTriageActor,
       globalProject && globalProject.actors && globalProject.actors.triage,
-      globalProject && globalProject.pm && globalProject.pm.actor,
+      globalProject && globalProject.triage && globalProject.triage.actor,
       globalProject && globalProject.actor,
       projectConfig && projectConfig.actors && projectConfig.actors.triage,
-      projectConfig && projectConfig.pm && projectConfig.pm.actor,
+      projectConfig && projectConfig.triage && projectConfig.triage.actor,
       projectConfig && projectConfig.actor,
       globalConfig && globalConfig.actors && globalConfig.actors.triage,
-      globalConfig && globalConfig.pm && globalConfig.pm.actor,
+      globalConfig && globalConfig.triage && globalConfig.triage.actor,
       globalConfig && globalConfig.actor
     );
 
@@ -1157,7 +1157,7 @@ resolve_projectz_config() {
       runtime: resolvedRuntime ?? null,
       builderRuntime: resolvedBuilderRuntime ?? null,
       reviewerRuntime: resolvedReviewerRuntime ?? null,
-      pmRuntime: resolvedPmRuntime ?? null,
+      triageRuntime: resolvedTriageRuntime ?? null,
       serverPrefix: resolvedServerPrefix ?? null,
       roles: resolvedRoles ?? null,
       triageActor: resolvedTriageActor ?? null,
@@ -1514,7 +1514,7 @@ cmd_show_config() {
       `runtime=${d.runtime || ""}`,
       `builder_runtime=${d.builderRuntime || ""}`,
       `reviewer_runtime=${d.reviewerRuntime || ""}`,
-      `pm_runtime=${d.pmRuntime || ""}`,
+      `triage_runtime=${d.triageRuntime || ""}`,
       `server_prefix=${d.serverPrefix || ""}`,
       `roles=${Array.isArray(d.roles) ? d.roles.join(",") : ""}`,
       `triage_actor=${d.triageActor || ""}`,
@@ -1819,7 +1819,7 @@ const localVersion = readLocalVersion(root);
 const controlPlane = process.env.PZ_CONTROL_PLANE_VERSION || "";
 if (localVersion && compareReleaseVersions(localVersion, controlPlane) === "behind") {
   process.stderr.write(
-    `Warning: local CLI ${formatReleaseVersion(localVersion)} is behind control plane ${formatReleaseVersion(controlPlane)}. Upgrade projectz-builder, projectz-reviewer, projectz-pm, and projectz-onboard together.\n`
+    `Warning: local CLI ${formatReleaseVersion(localVersion)} is behind control plane ${formatReleaseVersion(controlPlane)}. Upgrade projectz-worker, projectz-builder, projectz-reviewer, projectz-triage, and projectz-onboard together.\n`
   );
 }
 NODE

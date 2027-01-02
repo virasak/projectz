@@ -400,7 +400,7 @@ describe("DeviceApprovalView", () => {
     const warning = pendingHost.querySelector("[data-version-skew='behind']");
     expect(warning?.getAttribute("role")).toBe("status");
     expect(warning?.textContent).toContain(
-      "Client v0.8.0 is behind control plane v0.9.0. Upgrade projectz-builder, projectz-reviewer, projectz-pm, and projectz-onboard together."
+      "Client v0.8.0 is behind control plane v0.9.0. Upgrade projectz-worker, projectz-builder, projectz-reviewer, projectz-triage, and projectz-onboard together."
     );
     expect(findButtonByText(pendingHost, "Approve & Register Device")).toBeDefined();
     expect(findButtonByText(pendingHost, "Deny Request")).toBeDefined();

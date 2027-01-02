@@ -255,6 +255,7 @@ export function initializeProjectCoordinatorSchema(sql: SqlStorage): void {
       sql.exec(ddl);
     }
   }
+  sql.exec("UPDATE worker_clients SET role = 'triage' WHERE role = 'pm'");
 
   const usageCols = new Set(
     sql

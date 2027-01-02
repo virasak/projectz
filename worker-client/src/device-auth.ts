@@ -767,8 +767,8 @@ export async function runDeviceAuthSetup(
       const nextCommand =
         role === "reviewer"
           ? "projectz-reviewer"
-          : role === "pm"
-            ? "projectz-pm"
+          : role === "triage"
+            ? "projectz-triage"
             : "projectz-builder";
       writeOutput(
         [

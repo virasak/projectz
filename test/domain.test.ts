@@ -2613,9 +2613,10 @@ describe("resolveRoleMessageFromRole", () => {
   });
 });
 
-describe("pm worker protocol schemas", () => {
-  it("accepts pm role and validates backlog ticket and server messages", () => {
-    expect(WorkerClientRoleSchema.parse("pm")).toBe("pm");
+describe("triage worker protocol schemas", () => {
+  it("accepts triage role, rejects pm role, and validates backlog ticket and server messages", () => {
+    expect(WorkerClientRoleSchema.parse("triage")).toBe("triage");
+    expect(WorkerClientRoleSchema.safeParse("pm").success).toBe(false);
 
     const ticket = WorkerBacklogTicketSchema.parse({
       workItemId: "wi-1",
@@ -2632,12 +2633,12 @@ describe("pm worker protocol schemas", () => {
     const registered = WorkerServerToClientMessageSchema.parse({
       kind: "worker_registered",
       projectId: "proj-1",
-      clientId: "pm-1",
-      actorId: "actor-pm-1",
+      clientId: "triage-1",
+      actorId: "actor-triage-1",
       serverTime: "2026-12-26T00:00:00.000Z",
       heartbeatIntervalMs: 30_000,
       heartbeatTimeoutMs: 90_000,
-      role: "pm",
+      role: "triage",
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
@@ -2645,7 +2646,7 @@ describe("pm worker protocol schemas", () => {
     });
     expect(registered.kind).toBe("worker_registered");
     if (registered.kind === "worker_registered") {
-      expect(registered.role).toBe("pm");
+      expect(registered.role).toBe("triage");
       expect(registered.backlogTickets).toEqual([ticket]);
     }
 

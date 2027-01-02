@@ -434,9 +434,11 @@ describe("TelemetryView", () => {
     const emptyText = emptyHost.textContent ?? "";
     expect(emptyText).toContain("Connected Workers");
     expect(emptyText).toContain("Connected Worker Clients");
-    expect(emptyText).toContain("0 idle · 0 busy · 0 draining · 0 builder · 0 reviewer · 0 pm");
     expect(emptyText).toContain(
-      "0 connected (0 idle · 0 busy · 0 draining) · 0 builder · 0 reviewer · 0 pm"
+      "0 idle · 0 busy · 0 draining · 0 builder · 0 reviewer · 0 triage"
+    );
+    expect(emptyText).toContain(
+      "0 connected (0 idle · 0 busy · 0 draining) · 0 builder · 0 reviewer · 0 triage"
     );
     expect(emptyText).toContain(
       "npm run builder -- --url <origin> --project CORE --token <BUILDER_TOKEN>"
@@ -445,7 +447,7 @@ describe("TelemetryView", () => {
       "npm run reviewer -- --url <origin> --project CORE --token <REVIEWER_TOKEN> --focus code"
     );
     expect(emptyText).toContain(
-      "npm run pm -- --url <origin> --project CORE --token <TRIAGE_TOKEN>"
+      "npm run triage -- --url <origin> --project CORE --token <TRIAGE_TOKEN>"
     );
 
     const populatedClients: WorkerClientsResponse = {
@@ -556,12 +558,12 @@ describe("TelemetryView", () => {
           version: null,
         },
         {
-          clientId: "wc-pm-1",
+          clientId: "wc-triage-1",
           projectId: project.id,
-          clientName: "PM Triage",
+          clientName: "Triage Worker",
           actorId: "triage-1",
           actorDisplayName: "Triage Agent 1",
-          role: "pm",
+          role: "triage",
           reviewFocus: null,
           isAdvisory: false,
           runtime: "codex",
@@ -577,16 +579,16 @@ describe("TelemetryView", () => {
           lastHeartbeatAt: "2026-01-01T00:05:00.000Z",
           connectedAt: "2026-01-01T00:00:00.000Z",
           disconnectedAt: null,
-          hostname: "pm-host-1",
+          hostname: "triage-host-1",
           version: "1.0.0",
         },
         {
-          clientId: "wc-pm-offline",
+          clientId: "wc-triage-offline",
           projectId: project.id,
-          clientName: "Offline PM",
+          clientName: "Offline Triage",
           actorId: "triage-2",
           actorDisplayName: "Triage Agent 2",
-          role: "pm",
+          role: "triage",
           reviewFocus: null,
           isAdvisory: false,
           runtime: "claude",
@@ -602,7 +604,7 @@ describe("TelemetryView", () => {
           lastHeartbeatAt: "2026-01-01T00:01:00.000Z",
           connectedAt: "2026-01-01T00:00:00.000Z",
           disconnectedAt: "2026-01-01T00:02:00.000Z",
-          hostname: "pm-host-2",
+          hostname: "triage-host-2",
           version: null,
         },
         {
@@ -671,17 +673,19 @@ describe("TelemetryView", () => {
     const popText = populatedHost.textContent ?? "";
     const popHtml = populatedHost.innerHTML;
     expect(popText).toContain("Builder One");
-    expect(popText).toContain("PM Triage");
-    expect(popText).toContain("2 idle · 1 busy · 1 draining · 2 builder · 1 reviewer · 1 pm");
+    expect(popText).toContain("Triage Worker");
+    expect(popText).toContain("2 idle · 1 busy · 1 draining · 2 builder · 1 reviewer · 1 triage");
     expect(popText).toContain(
-      "4 connected (2 idle · 1 busy · 1 draining) · 2 builder · 1 reviewer · 1 pm"
+      "4 connected (2 idle · 1 busy · 1 draining) · 2 builder · 1 reviewer · 1 triage"
     );
-    const pmRolePill = populatedHost.querySelector('[data-worker-role="pm"]') as HTMLElement | null;
-    expect(pmRolePill).not.toBeNull();
-    expect(pmRolePill?.className).toContain("bg-status-done-bg");
-    expect(pmRolePill?.className).toContain("text-status-done-fg");
-    expect(pmRolePill?.className).not.toContain("bg-status-ready-bg");
-    expect(pmRolePill?.className).not.toContain("text-status-ready-fg");
+    const triageRolePill = populatedHost.querySelector(
+      '[data-worker-role="triage"]'
+    ) as HTMLElement | null;
+    expect(triageRolePill).not.toBeNull();
+    expect(triageRolePill?.className).toContain("bg-status-done-bg");
+    expect(triageRolePill?.className).toContain("text-status-done-fg");
+    expect(triageRolePill?.className).not.toContain("bg-status-ready-bg");
+    expect(triageRolePill?.className).not.toContain("text-status-ready-fg");
     expect(popText).toContain("all lanes");
     expect(popText).toContain("1 / 2");
     expect(popText).toContain("CORE-12");
@@ -694,7 +698,7 @@ describe("TelemetryView", () => {
     expect(popHtml).toContain('data-worker-status="draining"');
     expect(popHtml).not.toContain('data-worker-status="disconnected"');
     expect(popText).not.toContain("Offline Builder");
-    expect(popText).not.toContain("Offline PM");
+    expect(popText).not.toContain("Offline Triage");
     expect(popText).not.toContain("Offline Reviewer");
     expect(popHtml).toContain('aria-label="Filter worker clients by status"');
     expect(popHtml).toContain("Online worker clients (4)");
@@ -714,13 +718,13 @@ describe("TelemetryView", () => {
     clickDetailTab(populatedHost, "Offline");
     flush();
     expect(populatedHost.textContent).toContain("Offline Builder");
-    expect(populatedHost.textContent).toContain("Offline PM");
+    expect(populatedHost.textContent).toContain("Offline Triage");
     expect(populatedHost.textContent).toContain("Offline Reviewer");
     expect(populatedHost.textContent).not.toContain("Builder One");
     expect(populatedHost.innerHTML).toContain('data-worker-status="disconnected"');
     expect(populatedHost.innerHTML).toContain("Offline worker clients (3)");
     expect(populatedHost.textContent).toContain(
-      "4 connected (2 idle · 1 busy · 1 draining) · 2 builder · 1 reviewer · 1 pm"
+      "4 connected (2 idle · 1 busy · 1 draining) · 2 builder · 1 reviewer · 1 triage"
     );
 
     clickDetailTab(populatedHost, "All");
@@ -2337,7 +2341,7 @@ describe("TelemetryView", () => {
     const banner = host.querySelector("[data-version-skew-banner='true']");
     expect(banner?.getAttribute("role")).toBe("status");
     expect(banner?.textContent).toContain(
-      "1 daemon is behind control plane v0.9.0. Upgrade projectz-builder, projectz-reviewer, projectz-pm, and projectz-onboard together."
+      "1 daemon is behind control plane v0.9.0. Upgrade projectz-worker, projectz-builder, projectz-reviewer, projectz-triage, and projectz-onboard together."
     );
     expect(host.textContent).not.toContain("vv0.9.0");
     expect(host.textContent).toContain("stale.local · v0.8.0");
@@ -7468,7 +7472,7 @@ describe("App collapsible project sidebar", () => {
     });
   });
 
-  it("includes PM workers in sidebar footer badge counts and aria-label", async () => {
+  it("includes triage workers in sidebar footer badge counts and aria-label", async () => {
     stubMemoryLocalStorage();
     stubMatchMedia(true);
     stubWorkspaceApi({
@@ -7533,10 +7537,10 @@ describe("App collapsible project sidebar", () => {
           {
             clientId: "wc-3",
             projectId: "proj-1",
-            clientName: "PM One",
+            clientName: "Triage One",
             actorId: "triage-1",
-            actorDisplayName: "PM Agent 1",
-            role: "pm",
+            actorDisplayName: "Triage Agent 1",
+            role: "triage",
             reviewFocus: null,
             isAdvisory: false,
             runtime: "codex",
@@ -7558,10 +7562,10 @@ describe("App collapsible project sidebar", () => {
           {
             clientId: "wc-4",
             projectId: "proj-1",
-            clientName: "Offline PM",
+            clientName: "Offline Triage",
             actorId: "triage-2",
-            actorDisplayName: "PM Agent 2",
-            role: "pm",
+            actorDisplayName: "Triage Agent 2",
+            role: "triage",
             reviewFocus: null,
             isAdvisory: false,
             runtime: "claude",
@@ -7594,11 +7598,11 @@ describe("App collapsible project sidebar", () => {
       'aside [data-sidebar-footer="true"] button[aria-label*="view in Telemetry"]'
     ) as HTMLButtonElement | null;
     expect(mixedWorkersBtn).not.toBeNull();
-    expect(mixedWorkersBtn?.getAttribute("title")).toBe("3 Workers (1B/1R/1P · 1 busy)");
+    expect(mixedWorkersBtn?.getAttribute("title")).toBe("3 Workers (1B/1R/1T · 1 busy)");
     expect(mixedWorkersBtn?.getAttribute("aria-label")).toBe(
-      "3 Workers (1 builder, 1 reviewer, 1 PM) — view in Telemetry"
+      "3 Workers (1 builder, 1 reviewer, 1 triage) — view in Telemetry"
     );
-    expect(mixedWorkersBtn?.textContent).toContain("3 Workers (1B/1R/1P · 1 busy)");
+    expect(mixedWorkersBtn?.textContent).toContain("3 Workers (1B/1R/1T · 1 busy)");
 
     cleanupAll();
     stubWorkspaceApi({
@@ -7638,10 +7642,10 @@ describe("App collapsible project sidebar", () => {
           {
             clientId: "wc-3",
             projectId: "proj-1",
-            clientName: "PM One",
+            clientName: "Triage One",
             actorId: "triage-1",
-            actorDisplayName: "PM Agent 1",
-            role: "pm",
+            actorDisplayName: "Triage Agent 1",
+            role: "triage",
             reviewFocus: null,
             isAdvisory: false,
             runtime: "codex",
@@ -7665,20 +7669,20 @@ describe("App collapsible project sidebar", () => {
     });
     window.history.replaceState(null, "", "/?project=CORE&tab=board");
 
-    const builderPmHost = mountSolid(() => <App />);
+    const builderTriageHost = mountSolid(() => <App />);
     await vi.waitFor(() => {
-      expect(builderPmHost.textContent).toContain("CORE-1");
+      expect(builderTriageHost.textContent).toContain("CORE-1");
     });
 
-    const builderPmBtn = builderPmHost.querySelector(
+    const builderTriageBtn = builderTriageHost.querySelector(
       'aside [data-sidebar-footer="true"] button[aria-label*="view in Telemetry"]'
     ) as HTMLButtonElement | null;
-    expect(builderPmBtn).not.toBeNull();
-    expect(builderPmBtn?.getAttribute("title")).toBe("2 Workers (1B/0R/1P)");
-    expect(builderPmBtn?.getAttribute("aria-label")).toBe(
-      "2 Workers (1 builder, 0 reviewer, 1 PM) — view in Telemetry"
+    expect(builderTriageBtn).not.toBeNull();
+    expect(builderTriageBtn?.getAttribute("title")).toBe("2 Workers (1B/0R/1T)");
+    expect(builderTriageBtn?.getAttribute("aria-label")).toBe(
+      "2 Workers (1 builder, 0 reviewer, 1 triage) — view in Telemetry"
     );
-    expect(builderPmBtn?.textContent).toContain("2 Workers (1B/0R/1P)");
+    expect(builderTriageBtn?.textContent).toContain("2 Workers (1B/0R/1T)");
   });
 
   it("renders amber paused state on the sidebar footer worker badge when dispatch is paused", async () => {
@@ -8602,12 +8606,12 @@ describe("GetStartedView", () => {
           disconnectedAt: null,
         },
         {
-          clientId: "pm1",
+          clientId: "triage1",
           projectId: project.id,
           actorId: "triage-1",
-          actorDisplayName: "PM 1",
-          clientName: "pm-1",
-          role: "pm",
+          actorDisplayName: "Triage 1",
+          clientName: "triage-1",
+          role: "triage",
           reviewFocus: null,
           isAdvisory: false,
           hostname: "dev-3",
@@ -8627,12 +8631,12 @@ describe("GetStartedView", () => {
           disconnectedAt: null,
         },
         {
-          clientId: "pm-offline",
+          clientId: "triage-offline",
           projectId: project.id,
           actorId: "triage-2",
-          actorDisplayName: "PM 2",
-          clientName: "pm-2",
-          role: "pm",
+          actorDisplayName: "Triage 2",
+          clientName: "triage-2",
+          role: "triage",
           reviewFocus: null,
           isAdvisory: false,
           hostname: "dev-4",
@@ -8699,7 +8703,7 @@ describe("GetStartedView", () => {
     expect(workerBreakdown?.textContent).toContain("3 connected");
     expect(workerBreakdown?.textContent).toContain("1 builder");
     expect(workerBreakdown?.textContent).toContain("1 reviewer");
-    expect(workerBreakdown?.textContent).toContain("1 PM");
+    expect(workerBreakdown?.textContent).toContain("1 triage");
     expect(workerBreakdown?.textContent).toContain("2 idle");
     expect(workerBreakdown?.textContent).toContain("1 busy");
     expect(host.textContent).toContain(
@@ -8709,7 +8713,7 @@ describe("GetStartedView", () => {
       "projectz-reviewer setup --url https://pm.example.com --project GSAPP"
     );
     expect(host.textContent).toContain(
-      "projectz-pm setup --url https://pm.example.com --project GSAPP"
+      "projectz-triage setup --url https://pm.example.com --project GSAPP"
     );
     expect(host.textContent).toContain("projectz-onboard configure-mcp --harness all");
     expect(host.textContent).toContain("projectz-onboard smoke-mcp --harness all");

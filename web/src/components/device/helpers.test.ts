@@ -105,7 +105,7 @@ describe("device approval helpers", () => {
       expect(resolveDefaultRole(makeEnrollment({ requestedRole: "reviewer" }))).toBe(
         "reviewer_agent"
       );
-      expect(resolveDefaultRole(makeEnrollment({ requestedRole: "pm" }))).toBe("triage_agent");
+      expect(resolveDefaultRole(makeEnrollment({ requestedRole: "triage" }))).toBe("triage_agent");
       expect(resolveDefaultRole(makeEnrollment({ requestedRole: "builder" }))).toBe(
         "builder_agent"
       );
@@ -115,7 +115,7 @@ describe("device approval helpers", () => {
   describe("getRequestedRolePillClass", () => {
     it("returns the matching role pill class", () => {
       expect(getRequestedRolePillClass("reviewer")).toBe(ROLE_PILL_CLASSES.reviewer_agent);
-      expect(getRequestedRolePillClass("pm")).toBe(ROLE_PILL_CLASSES.triage_agent);
+      expect(getRequestedRolePillClass("triage")).toBe(ROLE_PILL_CLASSES.triage_agent);
       expect(getRequestedRolePillClass("builder")).toBe(ROLE_PILL_CLASSES.builder_agent);
     });
   });

@@ -4501,7 +4501,7 @@ describe("WorkerClientRunner", () => {
     const reportUsage = vi.fn((_workItemId: string, _input: UsageReportInput) => usageDeferred.promise);
 
     const runner = new WorkerClientRunner(
-      makeConfigWithArgs(["--role", "pm", "--client-id", "pm-test-1"], { once: true }),
+      makeConfigWithArgs(["--role", "triage", "--client-id", "pm-test-1"], { once: true }),
       {
         stopKillGraceMs: 40,
         api: {
@@ -4558,7 +4558,7 @@ describe("WorkerClientRunner", () => {
       serverTime: "2026-12-31T03:00:00.000Z",
       heartbeatIntervalMs: 30_000,
       heartbeatTimeoutMs: 90_000,
-      role: "pm",
+      role: "triage",
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
@@ -4578,7 +4578,7 @@ describe("WorkerClientRunner", () => {
     });
     await flushMicrotasks();
 
-    const startedLog = entries.find((e) => e.event === "worker_pm_job_started");
+    const startedLog = entries.find((e) => e.event === "worker_triage_job_started");
     const runId = String(startedLog?.fields?.runId);
 
     exitDeferred.resolve({
@@ -4635,7 +4635,7 @@ describe("WorkerClientRunner", () => {
     expect(entries.some((e) => e.event === "worker_job_stopped")).toBe(false);
 
     const usageIdx = entries.findIndex((e) => e.event === "worker_usage_reported");
-    const exitIdx = entries.findIndex((e) => e.event === "worker_pm_agent_exited");
+    const exitIdx = entries.findIndex((e) => e.event === "worker_triage_agent_exited");
     expect(usageIdx).toBeGreaterThanOrEqual(0);
     expect(exitIdx).toBeGreaterThan(usageIdx);
   });
@@ -7191,7 +7191,7 @@ describe("POSIX process-group isolation and SIGKILL shutdown escalation", () => 
     const sockets: FakeWebSocket[] = [];
     const { logger } = createSilentLogger();
 
-    const runner = new WorkerClientRunner(makeConfigWithArgs(["--role", "pm", "--dry-run"]), {
+    const runner = new WorkerClientRunner(makeConfigWithArgs(["--role", "triage", "--dry-run"]), {
       api: {
         async resolveProject() {
           return { id: "proj_1", key: "PROJ", name: "Project Z" };
@@ -7239,7 +7239,7 @@ describe("POSIX process-group isolation and SIGKILL shutdown escalation", () => 
     const sockets: FakeWebSocket[] = [];
     const { logger } = createSilentLogger();
 
-    const runner = new WorkerClientRunner(makeConfigWithArgs(["--role", "pm", "--dry-run"]), {
+    const runner = new WorkerClientRunner(makeConfigWithArgs(["--role", "triage", "--dry-run"]), {
       api: {
         async resolveProject() {
           return { id: "proj_1", key: "PROJ", name: "Project Z" };

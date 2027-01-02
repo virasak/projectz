@@ -3124,7 +3124,7 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
     const sockets: TrackedSocket[] = [];
     try {
       const pmWs = await openTrackedWs(
-        `https://example.com/ws/projects/${project.id}/worker?clientId=pm-backend-1&name=PMBackend&role=pm&lane=backend&runtime=claude`,
+        `https://example.com/ws/projects/${project.id}/worker?clientId=pm-backend-1&name=PMBackend&role=triage&lane=backend&runtime=claude`,
         { Authorization: `Bearer ${pmActor.token}` },
         sockets
       );
@@ -3135,7 +3135,7 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
           msg.kind === "worker_registered",
         "pm worker_registered"
       );
-      expect(regMsg.role).toBe("pm");
+      expect(regMsg.role).toBe("triage");
       expect(regMsg.reviewFocus).toBeNull();
       expect(regMsg.readyTickets).toEqual([]);
       expect(regMsg.reviewTickets).toEqual([]);
@@ -3428,7 +3428,7 @@ describe("Reviewer WebSocket tracking, review leases, and verdict deduplication"
     const sockets: TrackedSocket[] = [];
     try {
       const pmWs = await openTrackedWs(
-        `https://example.com/ws/projects/${project.id}/worker?clientId=pm-spec-lease-client&name=PMSpecLease&role=pm&lane=backend&runtime=claude`,
+        `https://example.com/ws/projects/${project.id}/worker?clientId=pm-spec-lease-client&name=PMSpecLease&role=triage&lane=backend&runtime=claude`,
         { Authorization: `Bearer ${pmActor.token}` },
         sockets
       );
@@ -4719,7 +4719,7 @@ describe("Force-stop worker job", () => {
         sockets
       );
       const pmWs = await openTrackedWs(
-        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-fstop-pm&name=PmListener&role=pm&runtime=codex`,
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-fstop-pm&name=PmListener&role=triage&runtime=codex`,
         { Authorization: `Bearer ${pm.token}` },
         sockets
       );
@@ -5022,7 +5022,7 @@ describe("Force-stop worker job", () => {
         sockets
       );
       const pmWs = await openTrackedWs(
-        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-fstops-pm&name=PmWorker&role=pm&runtime=codex`,
+        `https://example.com/ws/projects/${project.id}/worker?clientId=wrk-fstops-pm&name=PmWorker&role=triage&runtime=codex`,
         { Authorization: `Bearer ${pm.token}` },
         sockets
       );

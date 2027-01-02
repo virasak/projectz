@@ -1593,7 +1593,7 @@ describe("project + global config resolution", () => {
     });
   });
 
-  describe("PROJZ-55: --config, pm role blocks, and config inspection", () => {
+  describe("PROJZ-55: --config, triage role blocks, and config inspection", () => {
     it("overrides <configDir>/config.json without fallback and resolves relative paths against dirname(configFile)", async () => {
       const { root, homeDir, configDir, repoDir } = await createSandbox();
       await writeJson(path.join(configDir, "config.json"), {
@@ -1726,13 +1726,13 @@ describe("project + global config resolution", () => {
       }
     });
 
-    it("resolves pm role config blocks across repo, global, projects override, and --config files", async () => {
+    it("resolves triage role config blocks across repo, global, projects override, and --config files", async () => {
       const { root, homeDir, configDir, repoDir } = await createSandbox();
 
       await writeJson(path.join(repoDir, ".projectz.json"), {
         url: "https://repo.example.com",
         projectId: "proj_pm",
-        pm: {
+        triage: {
           runtime: "claude",
           model: "repo-pm-model",
           effort: "high",
@@ -1746,8 +1746,8 @@ describe("project + global config resolution", () => {
           maxConcurrency: 2,
         },
       });
-      const fromDotProjectz = parseConfigOrThrow(["--role", "pm"], { HOME: homeDir }, repoDir);
-      expect(fromDotProjectz.role).toBe("pm");
+      const fromDotProjectz = parseConfigOrThrow(["--role", "triage"], { HOME: homeDir }, repoDir);
+      expect(fromDotProjectz.role).toBe("triage");
       expect(fromDotProjectz.runtime).toBe("claude");
       expect(fromDotProjectz.model).toBe("repo-pm-model");
       expect(fromDotProjectz.effort).toBe("high");
@@ -1759,25 +1759,25 @@ describe("project + global config resolution", () => {
       expect(fromDotProjectz.mcpServer).toBe("repo-triage-mcp");
       expect(fromDotProjectz.maxConcurrency).toBe(2);
 
-      // .agent/projectz.json pm block
+      // .agent/projectz.json triage block
       const agentRepo = path.join(root, "agent-pm-repo");
       await writeJson(path.join(agentRepo, ".agent/projectz.json"), {
         url: "https://agent.example.com",
         projectId: "proj_agent_pm",
-        pm: {
+        triage: {
           runtime: "codex",
           model: "agent-pm-model",
           lane: "backend",
           maxConcurrency: 4,
         },
       });
-      const fromAgentProjectz = parseConfigOrThrow(["--role", "pm"], { HOME: homeDir }, agentRepo);
+      const fromAgentProjectz = parseConfigOrThrow(["--role", "triage"], { HOME: homeDir }, agentRepo);
       expect(fromAgentProjectz.runtime).toBe("codex");
       expect(fromAgentProjectz.model).toBe("agent-pm-model");
       expect(fromAgentProjectz.lane).toBe("backend");
       expect(fromAgentProjectz.maxConcurrency).toBe(4);
 
-      // Global config.json defaults + projects[...] pm overrides + token selection by pm.actor
+      // Global config.json defaults + projects[...] triage overrides + token selection by triage.actor
       await writeJson(
         path.join(configDir, "pm-tokens.json"),
         makeTokensFixture({
@@ -1791,14 +1791,14 @@ describe("project + global config resolution", () => {
         })
       );
       await writeJson(path.join(configDir, "config.json"), {
-        pm: {
+        triage: {
           model: "global-default-pm-model",
           maxConcurrency: 3,
         },
         projects: {
           proj_pm: {
             slug: "pm",
-            pm: {
+            triage: {
               runtime: "codex",
               model: "global-proj-pm-model",
               effort: "medium",
@@ -1814,7 +1814,7 @@ describe("project + global config resolution", () => {
           },
         },
       });
-      const fromGlobal = parseConfigOrThrow(["--role", "pm"], { HOME: homeDir }, repoDir);
+      const fromGlobal = parseConfigOrThrow(["--role", "triage"], { HOME: homeDir }, repoDir);
       expect(fromGlobal.runtime).toBe("codex");
       expect(fromGlobal.model).toBe("global-proj-pm-model");
       expect(fromGlobal.effort).toBe("medium");
@@ -1827,14 +1827,14 @@ describe("project + global config resolution", () => {
       expect(fromGlobal.token).toBe("tok_custom_triage");
       expect(fromGlobal.maxConcurrency).toBe(5);
 
-      // Explicit --config pm block: top-level serves as global default when repo has no .projectz.json
+      // Explicit --config triage block: top-level serves as global default when repo has no .projectz.json
       const cleanPmRepo = path.join(root, "clean-pm-repo");
       await mkdir(cleanPmRepo, { recursive: true });
       const explicitPmConfig = path.join(root, "pm-explicit.json");
       await writeJson(explicitPmConfig, {
         url: "https://explicit-pm.example.com",
         projectId: "proj_explicit_pm",
-        pm: {
+        triage: {
           runtime: "custom",
           model: "explicit-pm-model",
           customCmd: "my-pm --model {model} {prompt}",
@@ -1842,7 +1842,7 @@ describe("project + global config resolution", () => {
         },
         projects: {
           proj_pm: {
-            pm: {
+            triage: {
               runtime: "custom",
               model: "explicit-proj-pm-model",
               customCmd: "my-pm-proj --model {model} {prompt}",
@@ -1852,7 +1852,7 @@ describe("project + global config resolution", () => {
         },
       });
       const fromExplicitDefault = parseConfigOrThrow(
-        ["--role", "pm", "--config", explicitPmConfig],
+        ["--role", "triage", "--config", explicitPmConfig],
         { HOME: homeDir },
         cleanPmRepo
       );
@@ -1862,7 +1862,7 @@ describe("project + global config resolution", () => {
       expect(fromExplicitDefault.maxConcurrency).toBe(6);
 
       const fromExplicitProject = parseConfigOrThrow(
-        ["--role", "pm", "--config", explicitPmConfig],
+        ["--role", "triage", "--config", explicitPmConfig],
         { HOME: homeDir },
         repoDir
       );
@@ -1872,28 +1872,46 @@ describe("project + global config resolution", () => {
       expect(fromExplicitProject.maxConcurrency).toBe(7);
     });
 
-    it("rejects plaintext pm.token in .projectz.json and .agent/projectz.json", async () => {
+    it("rejects plaintext triage.token and legacy pm keys in .projectz.json and .agent/projectz.json", async () => {
       const { root, homeDir } = await createSandbox();
       const dotRepo = path.join(root, "dot-pm-token");
       const agentRepo = path.join(root, "agent-pm-token");
+      const legacyKeyRepo = path.join(root, "legacy-pm-key");
+      const legacyRoleRepo = path.join(root, "legacy-pm-role");
 
       await writeJson(path.join(dotRepo, ".projectz.json"), {
         url: "https://repo.example.com",
         projectId: "proj_1",
-        pm: { token: "pz_secret_should_fail" },
+        triage: { token: "pz_secret_should_fail" },
       });
       await writeJson(path.join(agentRepo, ".agent/projectz.json"), {
         url: "https://repo.example.com",
         projectId: "proj_1",
-        pm: { token: "pz_secret_should_fail" },
+        triage: { token: "pz_secret_should_fail" },
+      });
+      await writeJson(path.join(legacyKeyRepo, ".projectz.json"), {
+        url: "https://repo.example.com",
+        projectId: "proj_1",
+        pm: { model: "legacy-model" },
+      });
+      await writeJson(path.join(legacyRoleRepo, ".projectz.json"), {
+        url: "https://repo.example.com",
+        projectId: "proj_1",
+        roles: ["pm", "builder"],
       });
 
-      expect(() => parseConfigOrThrow(["--role", "pm"], { HOME: homeDir }, dotRepo)).toThrow(
+      expect(() => parseConfigOrThrow(["--role", "triage"], { HOME: homeDir }, dotRepo)).toThrow(
         /Plaintext "token" is not allowed/
       );
-      expect(() => parseConfigOrThrow(["--role", "pm"], { HOME: homeDir }, agentRepo)).toThrow(
+      expect(() => parseConfigOrThrow(["--role", "triage"], { HOME: homeDir }, agentRepo)).toThrow(
         /Plaintext "token" is not allowed/
       );
+      expect(() =>
+        parseConfigOrThrow(["--role", "triage"], { HOME: homeDir }, legacyKeyRepo)
+      ).toThrow(/Invalid repository config/);
+      expect(() =>
+        parseConfigOrThrow(["--role", "triage"], { HOME: homeDir }, legacyRoleRepo)
+      ).toThrow(/Invalid repository config/);
     });
 
     it("inspectWorkerConfig, parseWorkerConfigArgs, and formatInspectedWorkerConfig redact secrets and report sources/warnings", async () => {
@@ -2066,7 +2084,7 @@ describe("project + global config resolution", () => {
       }
     });
 
-    it("supports config --json across built cli.js, reviewer-cli.js, and pm-cli.js and exits non-zero for missing --config", async () => {
+    it("supports config --json across built cli.js, reviewer-cli.js, and triage-cli.js and exits non-zero for missing --config", async () => {
       const { root, homeDir, repoDir } = await createSandbox();
       const outDir = path.join(root, "dist");
       await build({
@@ -2082,13 +2100,13 @@ describe("project + global config resolution", () => {
         token: "pz_subproc_secret_value",
         builder: { model: "builder-subproc-model" },
         reviewer: { model: "reviewer-subproc-model" },
-        pm: { model: "pm-subproc-model" },
+        triage: { model: "pm-subproc-model" },
       });
 
       const cliEntries: Array<[string, string, string]> = [
         ["cli.js", "builder", "builder-subproc-model"],
         ["reviewer-cli.js", "reviewer", "reviewer-subproc-model"],
-        ["pm-cli.js", "pm", "pm-subproc-model"],
+        ["triage-cli.js", "triage", "pm-subproc-model"],
       ];
 
       for (const [filename, expectedRole, expectedModel] of cliEntries) {
@@ -2140,26 +2158,26 @@ describe("project + global config resolution", () => {
       expect(dotInspected.runtime).toBe("grok");
       expect(dotInspected.builderRuntime).toBe("grok");
       expect(dotInspected.reviewerRuntime).toBe("claude");
-      expect(dotInspected.pmRuntime).toBe("codex");
+      expect(dotInspected.triageRuntime).toBe("codex");
 
       // 2. .agent/projectz.json
       const agentRepo = path.join(root, "agent-rt-repo");
       await writeJson(path.join(agentRepo, ".agent/projectz.json"), {
         url: "https://roles.example.com",
         projectId: "proj_agent_rt",
-        pm: { runtime: "grok" },
+        triage: { runtime: "grok" },
         builder: { runtime: "claude" },
       });
-      const agentInspected = inspectWorkerConfig({ role: "pm" }, { HOME: homeDir }, { cwd: agentRepo });
+      const agentInspected = inspectWorkerConfig({ role: "triage" }, { HOME: homeDir }, { cwd: agentRepo });
       expect(agentInspected.runtime).toBe("grok");
       expect(agentInspected.builderRuntime).toBe("claude");
       expect(agentInspected.reviewerRuntime).toBe("agy");
-      expect(agentInspected.pmRuntime).toBe("grok");
+      expect(agentInspected.triageRuntime).toBe("grok");
 
       // 3. Global config.json + projects[...]
       await writeJson(path.join(configDir, "config.json"), {
         runtime: "agy",
-        pm: { runtime: "codex" },
+        triage: { runtime: "codex" },
         projects: {
           proj_rt: {
             reviewer: { runtime: "grok" },
@@ -2174,7 +2192,7 @@ describe("project + global config resolution", () => {
       expect(globalInspected.runtime).toBe("grok");
       expect(globalInspected.builderRuntime).toBe("grok");
       expect(globalInspected.reviewerRuntime).toBe("grok");
-      expect(globalInspected.pmRuntime).toBe("codex");
+      expect(globalInspected.triageRuntime).toBe("codex");
 
       // CLI --runtime overrides only the active role runtime
       const cliOverride = inspectWorkerConfig(
@@ -2185,7 +2203,7 @@ describe("project + global config resolution", () => {
       expect(cliOverride.runtime).toBe("custom");
       expect(cliOverride.builderRuntime).toBe("custom");
       expect(cliOverride.reviewerRuntime).toBe("grok");
-      expect(cliOverride.pmRuntime).toBe("codex");
+      expect(cliOverride.triageRuntime).toBe("codex");
 
       // 4. Explicit --config
       const cleanExplicitRepo = path.join(root, "explicit-rt-repo");
@@ -2196,7 +2214,7 @@ describe("project + global config resolution", () => {
         projectId: "proj_explicit_rt",
         builder: { runtime: "grok" },
         reviewer: { runtime: "codex" },
-        pm: { runtime: "claude" },
+        triage: { runtime: "claude" },
       });
       const explicitInspected = inspectWorkerConfig(
         { configFile: explicitConfigPath, role: "reviewer" },
@@ -2206,7 +2224,7 @@ describe("project + global config resolution", () => {
       expect(explicitInspected.runtime).toBe("codex");
       expect(explicitInspected.builderRuntime).toBe("grok");
       expect(explicitInspected.reviewerRuntime).toBe("codex");
-      expect(explicitInspected.pmRuntime).toBe("claude");
+      expect(explicitInspected.triageRuntime).toBe("claude");
     });
 
     it("isolates model, effort, agentBin, agentArgs, and customCmd across runtime overrides", async () => {
@@ -2337,7 +2355,7 @@ describe("project + global config resolution", () => {
         projectId: "proj_fmt",
         builder: { runtime: "grok" },
         reviewer: { runtime: "claude" },
-        pm: { runtime: "codex" },
+        triage: { runtime: "codex" },
       });
       const inspected = inspectWorkerConfig(
         { configFile: validCfgPath, role: "builder" },
@@ -2347,12 +2365,12 @@ describe("project + global config resolution", () => {
       expect(inspected.runtime).toBe("grok");
       expect(inspected.builderRuntime).toBe("grok");
       expect(inspected.reviewerRuntime).toBe("claude");
-      expect(inspected.pmRuntime).toBe("codex");
+      expect(inspected.triageRuntime).toBe("codex");
       const formatted = formatInspectedWorkerConfig(inspected);
       expect(formatted).toContain("runtime: grok");
       expect(formatted).toContain("builderRuntime: grok");
       expect(formatted).toContain("reviewerRuntime: claude");
-      expect(formatted).toContain("pmRuntime: codex");
+      expect(formatted).toContain("triageRuntime: codex");
 
       const invalidRoleCfgPath = path.join(root, "invalid-role-rt.json");
       await writeJson(invalidRoleCfgPath, {

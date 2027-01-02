@@ -53,7 +53,7 @@ import {
   type WorkerRunnerSnapshot,
   workerRunnerMachine,
 } from "./machines/workerRunnerMachine";
-import { buildPmAgentPrompt, buildReviewerAgentPrompt, buildWorkerAgentPrompt } from "./prompts";
+import { buildReviewerAgentPrompt, buildTriageAgentPrompt, buildWorkerAgentPrompt } from "./prompts";
 import {
   buildDefaultBranchName,
   buildSpawnCommand,
@@ -212,14 +212,14 @@ function getRoleLogNames(role: WorkerClientConfig["role"]): RoleLogNames {
       jobFailed: "worker_review_job_failed",
     };
   }
-  if (role === "pm") {
+  if (role === "triage") {
     return {
-      leaseRenewFailed: "pm_lease_renew_failed",
-      leaseLost: "pm_lease_lost",
-      jobStarted: "worker_pm_job_started",
-      agentSpawned: "worker_pm_agent_spawned",
-      agentExited: "worker_pm_agent_exited",
-      jobFailed: "worker_pm_job_failed",
+      leaseRenewFailed: "triage_lease_renew_failed",
+      leaseLost: "triage_lease_lost",
+      jobStarted: "worker_triage_job_started",
+      agentSpawned: "worker_triage_agent_spawned",
+      agentExited: "worker_triage_agent_exited",
+      jobFailed: "worker_triage_job_failed",
     };
   }
   return {
@@ -434,8 +434,8 @@ export class WorkerClientRunner {
         case "FINISH_RUN":
           this.finishRun();
           break;
-        case "RUN_DRY_RUN_PM":
-          void this.runDryRunPm(emitted.project);
+        case "RUN_DRY_RUN_TRIAGE":
+          void this.runDryRunTriage(emitted.project);
           break;
         case "CONNECT_WS":
           this.connectWebSocket(emitted.project);
@@ -552,20 +552,20 @@ export class WorkerClientRunner {
     this.dispatchRunnerEvent({ type: "PROJECT_RESOLVED", project });
   }
 
-  private async runDryRunPm(project: ResolvedProject): Promise<void> {
+  private async runDryRunTriage(project: ResolvedProject): Promise<void> {
     if (!this.api.listBacklogTasks) {
-      this.dispatchRunnerEvent({ type: "DRY_RUN_PM_TICKETS", tickets: [] });
+      this.dispatchRunnerEvent({ type: "DRY_RUN_TRIAGE_TICKETS", tickets: [] });
       return;
     }
     try {
       const tickets = await this.api.listBacklogTasks(project.id, this.config.lane, 50);
-      this.dispatchRunnerEvent({ type: "DRY_RUN_PM_TICKETS", tickets });
+      this.dispatchRunnerEvent({ type: "DRY_RUN_TRIAGE_TICKETS", tickets });
     } catch (error) {
       const reject = this.rejectRun;
       this.rejectRun = null;
       this.resolveRun = null;
       reject?.(error);
-      this.dispatchRunnerEvent({ type: "DRY_RUN_PM_FAILED" });
+      this.dispatchRunnerEvent({ type: "DRY_RUN_TRIAGE_FAILED" });
     }
   }
 
@@ -915,9 +915,9 @@ export class WorkerClientRunner {
       return;
     }
 
-    if (entry.role === "pm") {
+    if (entry.role === "triage") {
       const { ticket } = entry;
-      const prompt = buildPmAgentPrompt({
+      const prompt = buildTriageAgentPrompt({
         skill: this.config.skill,
         skillPath: this.config.skillPath,
         mcpServer: this.config.mcpServer,
@@ -941,7 +941,7 @@ export class WorkerClientRunner {
         model: this.config.model ?? null,
         fencingToken: null,
       });
-      this.logger.info("worker_dry_run_pm_ticket", {
+      this.logger.info("worker_dry_run_triage_ticket", {
         clientId: this.config.clientId,
         workItemId: ticket.workItemId,
         itemKey: ticket.itemKey,
@@ -1056,8 +1056,8 @@ export class WorkerClientRunner {
       await this.runReviewerClaim(entry);
       return;
     }
-    if (entry.role === "pm") {
-      await this.runPmClaim(entry);
+    if (entry.role === "triage") {
+      await this.runTriageClaim(entry);
       return;
     }
     await this.runBuilderClaim(entry);
@@ -1251,10 +1251,10 @@ export class WorkerClientRunner {
     });
   }
 
-  private async runPmClaim(entry: Extract<WorkerQueueEntry, { role: "pm" }>): Promise<void> {
+  private async runTriageClaim(entry: Extract<WorkerQueueEntry, { role: "triage" }>): Promise<void> {
     const { ticket } = entry;
     if (!this.api.claimBacklogTask) {
-      this.logger.error("worker_pm_claim_error", {
+      this.logger.error("worker_triage_claim_error", {
         clientId: this.config.clientId,
         workItemId: ticket.workItemId,
         itemKey: ticket.itemKey,
@@ -1272,7 +1272,7 @@ export class WorkerClientRunner {
     try {
       outcome = await this.api.claimBacklogTask(ticket.workItemId, this.config.leaseTtlSeconds);
     } catch (error) {
-      this.logger.error("worker_pm_claim_error", {
+      this.logger.error("worker_triage_claim_error", {
         clientId: this.config.clientId,
         workItemId: ticket.workItemId,
         itemKey: ticket.itemKey,
@@ -1297,7 +1297,7 @@ export class WorkerClientRunner {
 
     if (!outcome.ok) {
       if (outcome.conflict) {
-        this.logger.info("worker_pm_claim_conflict", {
+        this.logger.info("worker_triage_claim_conflict", {
           clientId: this.config.clientId,
           workItemId: ticket.workItemId,
           itemKey: ticket.itemKey,
@@ -1307,7 +1307,7 @@ export class WorkerClientRunner {
         });
         this.dispatchRunnerEvent({ type: "CLAIM_CONFLICT", key: entry.key, nowMs: Date.now() });
       } else {
-        this.logger.warn("worker_pm_claim_failed", {
+        this.logger.warn("worker_triage_claim_failed", {
           clientId: this.config.clientId,
           workItemId: ticket.workItemId,
           itemKey: ticket.itemKey,
@@ -1586,16 +1586,16 @@ export class WorkerClientRunner {
         case "RELEASE_BACKLOG_TASK":
           needsReleaseBacklog = true;
           break;
-        case "LOG_PM_EXITED_WITHOUT_TRANSITION":
-          this.logger.warn("pm_agent_exited_without_transition", {
+        case "LOG_TRIAGE_EXITED_WITHOUT_TRANSITION":
+          this.logger.warn("triage_agent_exited_without_transition", {
             clientId: this.config.clientId,
             runId: state.snapshot.context.runId,
             workItemId: state.entry.ticket.workItemId,
             itemKey: state.entry.ticket.itemKey,
           });
           break;
-        case "LOG_PM_RELEASE_FAILED":
-          this.logger.warn("pm_release_backlog_failed", {
+        case "LOG_TRIAGE_RELEASE_FAILED":
+          this.logger.warn("triage_release_backlog_failed", {
             clientId: this.config.clientId,
             runId: state.snapshot.context.runId,
             workItemId: state.entry.ticket.workItemId,
@@ -1754,7 +1754,7 @@ export class WorkerClientRunner {
   }
 
   private async runPrepareWorktree(state: JobRuntimeState): Promise<void> {
-    if (state.entry.role === "pm") {
+    if (state.entry.role === "triage") {
       state.preparedCwd = this.config.repoDir;
       if (state.snapshot.context.forceStopped) {
         return;
@@ -1873,8 +1873,8 @@ export class WorkerClientRunner {
           pid: handle.pid,
           runtime: this.config.runtime,
         });
-      } else if (state.entry.role === "pm") {
-        const prompt = buildPmAgentPrompt({
+      } else if (state.entry.role === "triage") {
+        const prompt = buildTriageAgentPrompt({
           skill: this.config.skill,
           skillPath: this.config.skillPath,
           mcpServer: this.config.mcpServer,

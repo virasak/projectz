@@ -85,7 +85,7 @@ export const WorkerLogsQuerySchema = z.object({
 });
 export type WorkerLogsQuery = z.infer<typeof WorkerLogsQuerySchema>;
 
-export const WorkerClientRoleSchema = z.enum(["builder", "reviewer", "pm"]);
+export const WorkerClientRoleSchema = z.enum(["builder", "reviewer", "triage"]);
 export type WorkerClientRole = z.infer<typeof WorkerClientRoleSchema>;
 
 export const WorkerClientStatusSchema = z.enum(["idle", "busy", "draining", "disconnected"]);

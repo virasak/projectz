@@ -7,14 +7,15 @@
   "bin": {
     "projectz-builder": "./worker-client/dist/cli.js",
     "projectz-reviewer": "./worker-client/dist/reviewer-cli.js",
-    "projectz-pm": "./worker-client/dist/pm-cli.js"
+    "projectz-triage": "./worker-client/dist/triage-cli.js",
+    "projectz-worker": "./worker-client/dist/worker-cli.js"
   },
   "scripts": {
     "dev": "wrangler dev",
     "build:web": "vite build --config web/vite.config.ts && node scripts/copy-manual.mjs",
     "build:docs": "node scripts/build-docs.mjs",
     "check:docs": "node scripts/build-docs.mjs --check",
-    "build:worker": "vite build --config worker-client/vite.config.ts",
+    "build:worker": "vite build --config worker-client/vite.config.ts && vite build --config worker-client/vite.worker.config.ts",
     "package:cli": "bash scripts/package-cli.sh",
     "cf-typegen": "wrangler types --strict-vars=false",
     "lint": "biome lint .",
@@ -25,7 +26,8 @@
     "test:coverage": "vitest run --coverage && vitest run --config vitest.worker.config.ts --coverage && vitest run --config vitest.web.config.ts --coverage",
     "builder": "node worker-client/dist/cli.js",
     "reviewer": "node worker-client/dist/reviewer-cli.js",
-    "pm": "node worker-client/dist/pm-cli.js",
+    "triage": "node worker-client/dist/triage-cli.js",
+    "worker": "node worker-client/dist/worker-cli.js",
     "check": "npm run lint && npm run typecheck && npm test && npm run test:worker && npm run test:web && npm run build:worker && npm run dry-run",
     "db:migrate:local": "wrangler d1 migrations apply agent-pm-db --local",
     "dry-run": "npm run build:web && wrangler deploy --dry-run",

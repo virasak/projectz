@@ -30,7 +30,7 @@ export interface OnboardingWorkerStats {
   readonly connectedCount: number;
   readonly connectedBuilders: number;
   readonly connectedReviewers: number;
-  readonly connectedPms: number;
+  readonly connectedTriage: number;
   readonly idleCount: number;
   readonly busyCount: number;
   readonly drainingCount: number;
@@ -62,7 +62,7 @@ export interface OnboardingCommands {
   readonly smokeMcp: string;
   readonly workerSetup: string;
   readonly reviewerSetup: string;
-  readonly pmSetup: string;
+  readonly triageSetup: string;
 }
 
 export function resolveOrigin(explicitOrigin?: string): string {
@@ -91,7 +91,7 @@ export function buildOnboardingCommands(origin: string, projectKey: string): Onb
     smokeMcp: "projectz-onboard smoke-mcp --harness all",
     workerSetup: `projectz-builder setup --url ${safeOrigin} --project ${safeKey}`,
     reviewerSetup: `projectz-reviewer setup --url ${safeOrigin} --project ${safeKey}`,
-    pmSetup: `projectz-pm setup --url ${safeOrigin} --project ${safeKey}`,
+    triageSetup: `projectz-triage setup --url ${safeOrigin} --project ${safeKey}`,
   };
 }
 
@@ -137,7 +137,7 @@ export function computeOnboardingProgress(input: OnboardingProgressInput): Onboa
     connectedCount,
     connectedBuilders: roleCounts.builder,
     connectedReviewers: roleCounts.reviewer,
-    connectedPms: roleCounts.pm,
+    connectedTriage: roleCounts.triage,
     idleCount: wc?.idleCount ?? 0,
     busyCount: wc?.busyCount ?? 0,
     drainingCount: wc?.drainingCount ?? 0,

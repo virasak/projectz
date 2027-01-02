@@ -526,7 +526,7 @@ export function buildChildAgentEnv(
     if (!preservesRoleTokenEnv) {
       delete childEnv.PROJECTZ_REVIEWER_TOKEN;
     }
-  } else if (options.config.role === "pm") {
+  } else if (options.config.role === "triage") {
     delete childEnv.PROJECTZ_BUILDER_TOKEN;
     delete childEnv.PROJECTZ_REVIEWER_TOKEN;
     if (preservesRoleTokenEnv) {

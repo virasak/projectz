@@ -9,7 +9,7 @@ import type {
 import {
   buildChildAgentEnv,
   buildDefaultClientId,
-  buildPmAgentPrompt,
+  buildTriageAgentPrompt,
   formatUsage,
   ProjectzApiClient,
   ProjectzApiError,
@@ -108,7 +108,7 @@ async function flushMicrotasks(ticks = 6): Promise<void> {
   }
 }
 
-describe("projectz-pm config and helpers", () => {
+describe("projectz-triage config and helpers", () => {
   const tempDirs: string[] = [];
 
   afterEach(async () => {
@@ -117,34 +117,35 @@ describe("projectz-pm config and helpers", () => {
     }
   });
 
-  it("uses pm prefix in buildDefaultClientId", () => {
-    expect(buildDefaultClientId("my-host", 4242, "pm")).toBe("pm-my-host-4242");
+  it("uses tri prefix in buildDefaultClientId", () => {
+    expect(buildDefaultClientId("my-host", 4242, "triage")).toBe("tri-my-host-4242");
     expect(buildDefaultClientId("my-host", 4242, "reviewer")).toBe("rev-my-host-4242");
     expect(buildDefaultClientId("my-host", 4242, "builder")).toBe("bld-my-host-4242");
   });
 
-  it("applies pm defaults for skill, mcpServer, role, and PROJECTZ_DEFAULT_ROLE", async () => {
+  it("applies triage defaults for skill, mcpServer, role, and PROJECTZ_DEFAULT_ROLE", async () => {
     const repoDir = await mkdtemp(path.join(os.tmpdir(), "pz-pm-cfg-"));
     tempDirs.push(repoDir);
 
     const parsed = parseWorkerCliArgs(
       ["--url", "https://pm.example.com", "--project", "PZ", "--repo-dir", repoDir],
-      { PROJECTZ_DEFAULT_ROLE: "pm" },
+      { PROJECTZ_DEFAULT_ROLE: "triage" },
       { cwd: repoDir }
     );
     expect(parsed.help).toBe(false);
     if (!parsed.help) {
-      expect(parsed.config.role).toBe("pm");
+      expect(parsed.config.role).toBe("triage");
       expect(parsed.config.skill).toBe("projectz-pm");
       expect(parsed.config.mcpServer).toBe("projectz-triage");
-      expect(parsed.config.clientId.startsWith("pm-")).toBe(true);
+      expect(parsed.config.clientId.startsWith("tri-")).toBe(true);
     }
 
     const usage = formatUsage();
-    expect(usage).toContain("projectz-pm");
-    expect(usage).toContain("projectz-pm setup");
+    expect(usage).toContain("projectz-triage");
+    expect(usage).toContain("projectz-triage setup");
+    expect(usage).toContain("projectz-worker");
     expect(usage).toContain("--role <role>");
-    expect(usage).toContain("builder|reviewer|pm");
+    expect(usage).toContain("builder|reviewer|triage");
     expect(usage).toContain("projectz-triage");
     expect(usage).toContain("triage_agent");
   });
@@ -162,7 +163,7 @@ describe("projectz-pm config and helpers", () => {
           },
         },
       },
-      "pm"
+      "triage"
     );
     expect(selected).toEqual({ actorId: "demo-triage", token: "tok-t" });
   });
@@ -179,7 +180,7 @@ describe("projectz-pm config and helpers", () => {
           url: "https://pm.example.com",
           mcpServer: "projectz-triage",
           skill: "projectz-pm",
-          role: "pm",
+          role: "triage",
           runtime: "agy",
           token: "tok-triage",
           devActorId: undefined,
@@ -190,7 +191,7 @@ describe("projectz-pm config and helpers", () => {
         prompt: "prompt",
       }
     );
-    expect(env.PROJECTZ_ROLE).toBe("pm");
+    expect(env.PROJECTZ_ROLE).toBe("triage");
     expect(env.PROJECTZ_TOKEN).toBe("tok-triage");
     expect(env.PROJECTZ_BUILDER_TOKEN).toBeUndefined();
     expect(env.PROJECTZ_REVIEWER_TOKEN).toBeUndefined();
@@ -211,7 +212,7 @@ describe("projectz-pm config and helpers", () => {
           url: "https://pm.example.com",
           mcpServer: "projectz-triage",
           skill: "projectz-pm",
-          role: "pm",
+          role: "triage",
           runtime: "codex",
           token: "tok-triage",
           devActorId: undefined,
@@ -234,7 +235,7 @@ describe("projectz-pm config and helpers", () => {
           url: "https://pm.example.com",
           mcpServer: "projectz-triage",
           skill: "projectz-pm",
-          role: "pm",
+          role: "triage",
           runtime: "codex",
           token: "tok-config-triage",
           devActorId: undefined,
@@ -296,7 +297,7 @@ describe("projectz-pm config and helpers", () => {
       serverUrl: "https://pm.example.com",
       slug: "pm-test",
       hostname: "devbox",
-      role: "pm",
+      role: "triage",
       noQr: true,
       fetchImpl,
       writeOutput: (chunk) => outputChunks.push(chunk),
@@ -304,13 +305,13 @@ describe("projectz-pm config and helpers", () => {
     });
 
     expect(result.status).toBe("approved");
-    expect(outputChunks.join("")).toContain("Start worker with: projectz-pm");
+    expect(outputChunks.join("")).toContain("Start worker with: projectz-triage");
   });
 });
 
-describe("buildPmAgentPrompt", () => {
+describe("buildTriageAgentPrompt", () => {
   it("renders autonomous no-wait instructions for pre-claimed items", () => {
-    const prompt = buildPmAgentPrompt({
+    const prompt = buildTriageAgentPrompt({
       skill: "projectz-pm",
       skillPath: "/repo/skills/projectz-pm/SKILL.md",
       mcpServer: "projectz-triage",
@@ -340,7 +341,7 @@ describe("buildPmAgentPrompt", () => {
   });
 
   it("instructs agent to move backlog -> specifying when claimMode is agent", () => {
-    const prompt = buildPmAgentPrompt({
+    const prompt = buildTriageAgentPrompt({
       skill: "projectz-pm",
       url: "https://pm.example.com",
       mcpUrl: "https://pm.example.com/mcp",
@@ -572,7 +573,7 @@ describe("ProjectzApiClient backlog methods", () => {
   });
 });
 
-describe("WorkerClientRunner in pm role", () => {
+describe("WorkerClientRunner in triage role", () => {
   const tempDirs: string[] = [];
 
   afterEach(async () => {
@@ -589,7 +590,7 @@ describe("WorkerClientRunner in pm role", () => {
         "--project",
         "PZ",
         "--role",
-        "pm",
+        "triage",
         "--repo-dir",
         repoDir,
         "--token",
@@ -674,7 +675,7 @@ describe("WorkerClientRunner in pm role", () => {
       serverTime: new Date().toISOString(),
       heartbeatIntervalMs: 30_000,
       heartbeatTimeoutMs: 90_000,
-      role: "pm",
+      role: "triage",
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
@@ -733,7 +734,7 @@ describe("WorkerClientRunner in pm role", () => {
       serverTime: new Date().toISOString(),
       heartbeatIntervalMs: 30_000,
       heartbeatTimeoutMs: 90_000,
-      role: "pm",
+      role: "triage",
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
@@ -744,7 +745,7 @@ describe("WorkerClientRunner in pm role", () => {
     expect(summary).toEqual({ completedCount: 0, failedCount: 1 });
     expect(api.releaseBacklogTask).toHaveBeenCalledWith("wi_b1");
     expect(
-      entries.some((e) => e.level === "warn" && e.event === "pm_agent_exited_without_transition")
+      entries.some((e) => e.level === "warn" && e.event === "triage_agent_exited_without_transition")
     ).toBe(true);
   });
 
@@ -782,7 +783,7 @@ describe("WorkerClientRunner in pm role", () => {
       serverTime: new Date().toISOString(),
       heartbeatIntervalMs: 30_000,
       heartbeatTimeoutMs: 90_000,
-      role: "pm",
+      role: "triage",
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
@@ -793,7 +794,7 @@ describe("WorkerClientRunner in pm role", () => {
     expect(summary).toEqual({ completedCount: 0, failedCount: 0 });
     expect(spawnAgent).not.toHaveBeenCalled();
     expect(api.releaseBacklogTask).toHaveBeenCalledWith("wi_b1");
-    expect(entries.some((e) => e.event === "worker_pm_claim_error")).toBe(true);
+    expect(entries.some((e) => e.event === "worker_triage_claim_error")).toBe(true);
   });
 
   it("does not fire duplicate claim when backlog_ready arrives during an in-flight claim that returns 409", async () => {
@@ -848,7 +849,7 @@ describe("WorkerClientRunner in pm role", () => {
       serverTime: new Date().toISOString(),
       heartbeatIntervalMs: 30_000,
       heartbeatTimeoutMs: 90_000,
-      role: "pm",
+      role: "triage",
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
@@ -935,7 +936,7 @@ describe("WorkerClientRunner in pm role", () => {
       serverTime: new Date().toISOString(),
       heartbeatIntervalMs: 30_000,
       heartbeatTimeoutMs: 90_000,
-      role: "pm",
+      role: "triage",
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
@@ -1007,7 +1008,7 @@ describe("WorkerClientRunner in pm role", () => {
       serverTime: new Date().toISOString(),
       heartbeatIntervalMs: 30_000,
       heartbeatTimeoutMs: 90_000,
-      role: "pm",
+      role: "triage",
       reviewFocus: null,
       readyTickets: [],
       reviewTickets: [],
@@ -1018,7 +1019,7 @@ describe("WorkerClientRunner in pm role", () => {
     expect(summary).toEqual({ completedCount: 0, failedCount: 0 });
     expect(spawnAgent).not.toHaveBeenCalled();
     expect(api.releaseBacklogTask).not.toHaveBeenCalled();
-    expect(entries.some((e) => e.event === "worker_pm_claim_conflict")).toBe(true);
+    expect(entries.some((e) => e.event === "worker_triage_claim_conflict")).toBe(true);
   });
 
   it("previews backlog tasks in --dry-run without claiming or spawning", async () => {
@@ -1052,7 +1053,7 @@ describe("WorkerClientRunner in pm role", () => {
     expect(api.listBacklogTasks).toHaveBeenCalledWith("proj_1", undefined, 50);
     expect(api.claimBacklogTask).not.toHaveBeenCalled();
     expect(spawnAgent).not.toHaveBeenCalled();
-    const previewEvents = entries.filter((e) => e.event === "worker_dry_run_pm_ticket");
+    const previewEvents = entries.filter((e) => e.event === "worker_dry_run_triage_ticket");
     expect(previewEvents).toHaveLength(2);
     expect(previewEvents[0]?.fields?.itemKey).toBe("PZ-302");
     expect(previewEvents[0]?.fields).toMatchObject({
@@ -1073,7 +1074,7 @@ describe("WorkerClientRunner in pm role", () => {
       JSON.stringify({
         url: "https://pm.example.com",
         projectId: "proj_pm_cfg",
-        pm: {
+        triage: {
           runtime: "claude",
           model: "pm-role-model",
           effort: "medium",
@@ -1088,8 +1089,8 @@ describe("WorkerClientRunner in pm role", () => {
       "utf8"
     );
 
-    const cfg = resolveWorkerClientConfig({ role: "pm", repoDir }, {}, { cwd: repoDir });
-    expect(cfg.role).toBe("pm");
+    const cfg = resolveWorkerClientConfig({ role: "triage", repoDir }, {}, { cwd: repoDir });
+    expect(cfg.role).toBe("triage");
     expect(cfg.runtime).toBe("claude");
     expect(cfg.model).toBe("pm-role-model");
     expect(cfg.effort).toBe("medium");
@@ -1152,7 +1153,7 @@ describe("WorkerClientRunner in pm role", () => {
         serverTime: new Date().toISOString(),
         heartbeatIntervalMs: 30_000,
         heartbeatTimeoutMs: 90_000,
-        role: "pm",
+        role: "triage",
         reviewFocus: null,
         readyTickets: [],
         reviewTickets: [],
@@ -1237,7 +1238,7 @@ describe("WorkerClientRunner in pm role", () => {
         serverTime: new Date().toISOString(),
         heartbeatIntervalMs: 30_000,
         heartbeatTimeoutMs: 90_000,
-        role: "pm",
+        role: "triage",
         reviewFocus: null,
         readyTickets: [],
         reviewTickets: [],
@@ -1249,7 +1250,7 @@ describe("WorkerClientRunner in pm role", () => {
       expect(renewBacklogLease).toHaveBeenCalledTimes(1);
       expect(terminate).not.toHaveBeenCalled();
       expect(
-        entries.some((e) => e.level === "warn" && e.event === "pm_lease_renew_failed")
+        entries.some((e) => e.level === "warn" && e.event === "triage_lease_renew_failed")
       ).toBe(true);
 
       // No further renewal attempts after 409.
@@ -1320,7 +1321,7 @@ describe("WorkerClientRunner in pm role", () => {
         serverTime: new Date().toISOString(),
         heartbeatIntervalMs: 30_000,
         heartbeatTimeoutMs: 90_000,
-        role: "pm",
+        role: "triage",
         reviewFocus: null,
         readyTickets: [],
         reviewTickets: [],
@@ -1332,7 +1333,7 @@ describe("WorkerClientRunner in pm role", () => {
       const summary = await runPromise;
 
       expect(terminate).toHaveBeenCalledWith("SIGTERM");
-      expect(entries.some((e) => e.level === "error" && e.event === "pm_lease_lost")).toBe(true);
+      expect(entries.some((e) => e.level === "error" && e.event === "triage_lease_lost")).toBe(true);
       expect(summary).toEqual({ completedCount: 0, failedCount: 1 });
     } finally {
       vi.useRealTimers();

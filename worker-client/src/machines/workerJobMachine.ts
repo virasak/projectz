@@ -143,8 +143,8 @@ export type WorkerJobEmittedEvent =
   | { type: "CLEANUP_REVIEW_WORKTREE" }
   | { type: "RELEASE_REVIEW_LEASE"; reason: "agent_failed" | "operator_force_stop" }
   | { type: "RELEASE_BACKLOG_TASK" }
-  | { type: "LOG_PM_EXITED_WITHOUT_TRANSITION" }
-  | { type: "LOG_PM_RELEASE_FAILED" }
+  | { type: "LOG_TRIAGE_EXITED_WITHOUT_TRANSITION" }
+  | { type: "LOG_TRIAGE_RELEASE_FAILED" }
   | { type: "JOB_FINISHED"; outcome: "succeeded" | "failed" | "stopped" };
 
 type EventPayload<T extends WorkerJobMachineEvent["type"]> = Omit<
@@ -159,8 +159,8 @@ type EmittedPayload<T extends WorkerJobEmittedEvent["type"]> = Omit<
 
 type EmitFn = { emit: (event: WorkerJobEmittedEvent) => void };
 
-function isPmBacklogReleaseRequired(context: WorkerJobMachineContext): boolean {
-  return context.role === "pm" && context.preClaimed && context.claimMode === "client";
+function isTriageBacklogReleaseRequired(context: WorkerJobMachineContext): boolean {
+  return context.role === "triage" && context.preClaimed && context.claimMode === "client";
 }
 
 function isExitSuccess(
@@ -172,7 +172,7 @@ function isExitSuccess(
   if (context.leaseStatus === "lost") {
     return false;
   }
-  if (context.role === "pm") {
+  if (context.role === "triage") {
     return exitCode === 0 && !signal && !error;
   }
   return exitCode === 0 && !error;
@@ -190,7 +190,7 @@ function emitFinalizationEffects(
   if (context.forceStopKillTimerActive) {
     enq.emit({ type: "CLEAR_FORCE_STOP_KILL_TIMER" });
   }
-  if (outcome !== "stopped" && isPmBacklogReleaseRequired(context)) {
+  if (outcome !== "stopped" && isTriageBacklogReleaseRequired(context)) {
     enq.emit({ type: "RELEASE_BACKLOG_TASK" });
     return true;
   }
@@ -244,8 +244,8 @@ function handleLeaseRenewFailed(
       permanent: true,
       error: event.error,
     });
-    // A 409 on PM renewal can mean the agent just transitioned the item out of specifying.
-    if (context.role === "pm" && event.status === 409) {
+    // A 409 on triage renewal can mean the agent just transitioned the item out of specifying.
+    if (context.role === "triage" && event.status === 409) {
       return {
         context: {
           leaseStatus: "released_externally",
@@ -365,8 +365,8 @@ export const workerJobMachine = createMachine({
       CLEANUP_REVIEW_WORKTREE: types<void>(),
       RELEASE_REVIEW_LEASE: types<EmittedPayload<"RELEASE_REVIEW_LEASE">>(),
       RELEASE_BACKLOG_TASK: types<void>(),
-      LOG_PM_EXITED_WITHOUT_TRANSITION: types<void>(),
-      LOG_PM_RELEASE_FAILED: types<void>(),
+      LOG_TRIAGE_EXITED_WITHOUT_TRANSITION: types<void>(),
+      LOG_TRIAGE_RELEASE_FAILED: types<void>(),
       JOB_FINISHED: types<EmittedPayload<"JOB_FINISHED">>(),
     },
   },
@@ -685,10 +685,10 @@ export const workerJobMachine = createMachine({
                 ? "stopped"
                 : "failed";
           if (outcome === "succeeded" && event.released) {
-            enq.emit({ type: "LOG_PM_EXITED_WITHOUT_TRANSITION" });
+            enq.emit({ type: "LOG_TRIAGE_EXITED_WITHOUT_TRANSITION" });
             outcome = "failed";
           } else if (outcome === "failed" && !event.released) {
-            enq.emit({ type: "LOG_PM_RELEASE_FAILED" });
+            enq.emit({ type: "LOG_TRIAGE_RELEASE_FAILED" });
           }
           enq.emit({ type: "JOB_FINISHED", outcome });
           return {

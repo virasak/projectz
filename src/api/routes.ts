@@ -1761,7 +1761,7 @@ export function createApp(): Hono<AppBindings> {
     requireScope(actor, "tasks:read");
     if (parsedRole.data === "reviewer") {
       requireScope(actor, "reviews:write");
-    } else if (parsedRole.data === "pm") {
+    } else if (parsedRole.data === "triage") {
       requireScope(actor, "tasks:write");
     } else {
       requireScope(actor, "tasks:claim");

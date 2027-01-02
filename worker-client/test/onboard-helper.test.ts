@@ -1425,7 +1425,7 @@ describe("onboard-helper.sh", () => {
           runtime: "grok",
           builder: { runtime: "codex" },
           reviewer: { runtime: "claude" },
-          pm: { runtime: "agy" },
+          triage: { runtime: "agy" },
         },
         null,
         2
@@ -1437,7 +1437,7 @@ describe("onboard-helper.sh", () => {
     expect(showText.stdout).toContain("runtime=grok");
     expect(showText.stdout).toContain("builder_runtime=codex");
     expect(showText.stdout).toContain("reviewer_runtime=claude");
-    expect(showText.stdout).toContain("pm_runtime=agy");
+    expect(showText.stdout).toContain("triage_runtime=agy");
 
     const showJson = JSON.parse(
       (await runHelper(["show-config", "--json"], sandbox.env, { cwd: rtRepo })).stdout
@@ -1445,7 +1445,7 @@ describe("onboard-helper.sh", () => {
     expect(showJson.runtime).toBe("grok");
     expect(showJson.builderRuntime).toBe("codex");
     expect(showJson.reviewerRuntime).toBe("claude");
-    expect(showJson.pmRuntime).toBe("agy");
+    expect(showJson.triageRuntime).toBe("agy");
   });
 
   it("warns on stderr when the local CLI is behind and stays quiet otherwise", async () => {
@@ -1461,7 +1461,7 @@ describe("onboard-helper.sh", () => {
       "health=ok service=agent-pm-control-plane devMode=false version=v1.0.0"
     );
     expect(behindRes.stderr).toContain(
-      `Warning: local CLI ${localVersion} is behind control plane v1.0.0. Upgrade projectz-builder, projectz-reviewer, projectz-pm, and projectz-onboard together.`
+      `Warning: local CLI ${localVersion} is behind control plane v1.0.0. Upgrade projectz-worker, projectz-builder, projectz-reviewer, projectz-triage, and projectz-onboard together.`
     );
 
     const same = await startMockControlPlane({ healthVersion: localVersion });

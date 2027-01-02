@@ -39,7 +39,7 @@ export function buildDefaultClientId(
   role: WorkerClientRole = "builder"
 ): string {
   const safeHost = hostname.replace(/[^a-zA-Z0-9._:-]+/g, "-").replace(/^-+|-+$/g, "") || "host";
-  const prefix = role === "pm" ? "pm" : role === "reviewer" ? "rev" : "bld";
+  const prefix = role === "triage" ? "tri" : role === "reviewer" ? "rev" : "bld";
   const raw = `${prefix}-${safeHost}-${pid}`;
   return raw.slice(0, 80);
 }
@@ -138,14 +138,14 @@ type WorkerClientConfigBase = z.output<typeof WorkerClientConfigBaseSchema>;
 function applyWorkerConfigDefaults<T extends WorkerClientConfigBase>(value: T) {
   const resolvedSkill =
     value.skill ??
-    (value.role === "pm"
+    (value.role === "triage"
       ? "projectz-pm"
       : value.role === "reviewer"
         ? "projectz-review-gate"
         : "projectz-builder");
   const resolvedMcpServer =
     value.mcpServer ??
-    (value.role === "pm"
+    (value.role === "triage"
       ? "projectz-triage"
       : value.role === "reviewer"
         ? "projectz-reviewer"
@@ -196,7 +196,7 @@ const WorkerConfigInspectSchema = z
     ...WorkerClientConfigBaseShape,
     builderRuntime: WorkerAgentRuntimeSchema.default("agy"),
     reviewerRuntime: WorkerAgentRuntimeSchema.default("agy"),
-    pmRuntime: WorkerAgentRuntimeSchema.default("agy"),
+    triageRuntime: WorkerAgentRuntimeSchema.default("agy"),
   })
   .transform(applyWorkerConfigDefaults);
 
@@ -223,7 +223,7 @@ export interface InspectedWorkerConfig {
   runtime: WorkerAgentRuntime;
   builderRuntime: WorkerAgentRuntime;
   reviewerRuntime: WorkerAgentRuntime;
-  pmRuntime: WorkerAgentRuntime;
+  triageRuntime: WorkerAgentRuntime;
   agentBin: string | null;
   agentArgs: string[];
   customCmd: string | null;
@@ -339,9 +339,11 @@ export function formatUsage(): string {
     "       projectz-reviewer [options]",
     "       projectz-reviewer setup [options]",
     "       projectz-reviewer config [options]",
-    "       projectz-pm [options]",
-    "       projectz-pm setup [options]",
-    "       projectz-pm config [options]",
+    "       projectz-triage [options]",
+    "       projectz-triage setup [options]",
+    "       projectz-triage config [options]",
+    "       projectz-worker [--roles <csv>] [options]",
+    "       projectz-worker config [--json] [--roles <csv>] [options]",
     "",
     "Setup subcommand (device authorization):",
     "  projectz-builder setup --url <url> [--project <idOrKey>] [--slug <slug>]",
@@ -370,7 +372,7 @@ export function formatUsage(): string {
     "  --name <name>              Worker display name (default: hostname)",
     "  --hostname <host>          Reported hostname (default: os.hostname())",
     "  --lane <lane>              Optional lane filter (env: PROJECTZ_LANE)",
-    "  --role <role>              Worker role: builder|reviewer|pm (default: builder, env: PROJECTZ_ROLE)",
+    "  --role <role>              Worker role: builder|reviewer|triage (default: builder, env: PROJECTZ_ROLE)",
     "  --focus <name>             Review focus filter (default: code, env: PROJECTZ_REVIEW_FOCUS)",
     "  --advisory                 Mark reviewer verdicts as advisory (env: PROJECTZ_REVIEW_ADVISORY)",
     "  --base-branch <name>       Default base branch for new builder worktrees and review diffs (env: PROJECTZ_BASE_BRANCH)",
@@ -570,7 +572,7 @@ export function inspectWorkerConfig(
     ...buildRawWorkerConfig(cli, resolved),
     builderRuntime: resolved.builderRuntime,
     reviewerRuntime: resolved.reviewerRuntime,
-    pmRuntime: resolved.pmRuntime,
+    triageRuntime: resolved.triageRuntime,
   });
   if (!parsed.success) {
     throw new Error(`Invalid worker client configuration: ${formatZodConfigIssues(parsed.error)}`);
@@ -636,7 +638,7 @@ export function inspectWorkerConfig(
     runtime: data.runtime,
     builderRuntime: data.builderRuntime,
     reviewerRuntime: data.reviewerRuntime,
-    pmRuntime: data.pmRuntime,
+    triageRuntime: data.triageRuntime,
     agentBin: data.agentBin ?? null,
     agentArgs: redactSecretArgs(data.agentArgs),
     customCmd: data.customCmd ? redactCommandText(data.customCmd) : null,
@@ -682,7 +684,7 @@ export function formatInspectedWorkerConfig(config: InspectedWorkerConfig): stri
     `  runtime: ${config.runtime}`,
     `  builderRuntime: ${config.builderRuntime}`,
     `  reviewerRuntime: ${config.reviewerRuntime}`,
-    `  pmRuntime: ${config.pmRuntime}`,
+    `  triageRuntime: ${config.triageRuntime}`,
     `  model: ${config.model ?? "(unset)"}`,
     `  effort: ${config.effort ?? "(unset)"}`,
     `  agentBin: ${config.agentBin ?? "(default)"}`,

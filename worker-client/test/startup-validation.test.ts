@@ -678,7 +678,7 @@ describe("daemon startup validation", () => {
       )
     ).toThrow(/Invalid worker client configuration/);
 
-    for (const role of ["builder", "reviewer", "pm"] as const) {
+    for (const role of ["builder", "reviewer", "triage"] as const) {
       for (const mode of [[], ["--once"], ["--dry-run"], ["--once", "--dry-run"]]) {
         await expectRejectedBeforeResolve(
           makeConfig(["--role", role, "--runtime", "agy", "--model", "missing-model", ...mode]),

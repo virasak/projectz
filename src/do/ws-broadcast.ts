@@ -355,7 +355,7 @@ export async function notifyWorkersReady(
   }
 }
 
-export async function notifyPmWorkersBacklog(
+export async function notifyTriageWorkersBacklog(
   deps: WsBroadcastDeps,
   projectId: string,
   workItemIds: string[],
@@ -364,8 +364,8 @@ export async function notifyPmWorkersBacklog(
   if (workItemIds.length === 0) {
     return;
   }
-  const pmSockets = getEligibleWorkerSockets(deps.ctx, "pm");
-  if (pmSockets.length === 0) {
+  const triageSockets = getEligibleWorkerSockets(deps.ctx, "triage");
+  if (triageSockets.length === 0) {
     return;
   }
 
@@ -384,7 +384,7 @@ export async function notifyPmWorkersBacklog(
   }
 
   const timestamp = new Date().toISOString();
-  for (const { socket, attachment } of pmSockets) {
+  for (const { socket, attachment } of triageSockets) {
     for (const ticket of matchingTickets) {
       if (attachment.lane !== null && attachment.lane !== ticket.lane) {
         continue;

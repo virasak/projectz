@@ -77,7 +77,7 @@ export function resolveDefaultRole(enrollment: DeviceEnrollmentSummary): ActorRo
   if (enrollment.requestedRole === "reviewer") {
     return "reviewer_agent";
   }
-  if (enrollment.requestedRole === "pm") {
+  if (enrollment.requestedRole === "triage") {
     return "triage_agent";
   }
   return "builder_agent";
@@ -89,7 +89,7 @@ export function getRequestedRolePillClass(
   if (requestedRole === "reviewer") {
     return ROLE_PILL_CLASSES.reviewer_agent;
   }
-  if (requestedRole === "pm") {
+  if (requestedRole === "triage") {
     return ROLE_PILL_CLASSES.triage_agent;
   }
   return ROLE_PILL_CLASSES.builder_agent;

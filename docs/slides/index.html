@@ -2593,16 +2593,16 @@ External PR/MR comment or CI output...
                 <h3>Installer &amp; daemon modes</h3>
                 <ul class="receipt-list">
                   <li>
-                    <strong>One-line GitHub Releases install.</strong> <code>scripts/install.sh</code> verifies <code>SHA256SUMS.txt</code> and installs <code>projectz-builder</code>, <code>projectz-reviewer</code>, <code>projectz-onboard</code>, and 5 skills without cloning. Since <code>v0.7.2</code>, builder config lives under <code>builder</code> and default IDs use <code>bld-</code>.
+                    <strong>One-line GitHub Releases install.</strong> <code>scripts/install.sh</code> verifies <code>SHA256SUMS.txt</code> and installs <code>projectz-worker</code>, <code>projectz-builder</code>, <code>projectz-reviewer</code>, <code>projectz-triage</code>, <code>projectz-onboard</code>, and 5 skills without cloning. Role config lives under <code>builder</code>, <code>reviewer</code>, and <code>triage</code> (keeping <code>skill: "projectz-pm"</code>).
                   </li>
                   <li>
-                    <strong>RFC 8628 + Ed25519 device setup.</strong> <code>projectz-builder setup</code> and <code>projectz-reviewer setup</code> show a terminal QR code approved at <code>/device</code> (<code>--new-key</code>, <code>--no-qr</code>, <code>--no-wait</code>, <code>--resume</code>, <code>--connect</code>, <code>--expires-in 60..1800</code>).
+                    <strong>RFC 8628 + Ed25519 device setup.</strong> <code>projectz-builder setup</code>, <code>projectz-reviewer setup</code>, and <code>projectz-triage setup</code> show a terminal QR code approved at <code>/device</code> (<code>--new-key</code>, <code>--no-qr</code>, <code>--no-wait</code>, <code>--resume</code>, <code>--connect</code>, <code>--expires-in 60..1800</code>).
                   </li>
                   <li>
                     <strong>WebSocket push &amp; worker logs.</strong> Connects to <code>/ws/projects/:projectId/worker</code> for <code>ticket_ready</code> / <code>review_ready</code> pushes and streams batched <code>worker_logs</code> to Telemetry.
                   </li>
                   <li>
-                    <strong>XState v6 machines &amp; runtime adapters.</strong> Drives daemon/job lifecycles via XState v6 state machines (<code>worker-client/src/machines/</code>) and passes <code>--mcp-server</code> (<code>projectz-builder</code> / <code>projectz-reviewer</code>) through the <code>CodingAgentAdapter</code> registry to <code>agy</code> (with <code>stream-json</code> envelope parsing), <code>claude</code>, <code>codex</code>, <code>grok</code> (new in <code>v0.8.0</code>), <code>acp</code> (JSON-RPC 2.0 over stdio, new in <code>v0.11.0</code>), or <code>custom</code> with <code>--concurrency 1..16</code>. Runtime overrides drop options inherited from another runtime.
+                    <strong>XState v6 machines &amp; runtime adapters.</strong> Drives daemon/job lifecycles via XState v6 state machines (<code>worker-client/src/machines/</code>) and passes <code>--mcp-server</code> (<code>projectz-builder</code> / <code>projectz-reviewer</code> / <code>projectz-triage</code>) through the <code>CodingAgentAdapter</code> registry to <code>agy</code> (with <code>stream-json</code> envelope parsing), <code>claude</code>, <code>codex</code>, <code>grok</code> (new in <code>v0.8.0</code>), <code>acp</code> (JSON-RPC 2.0 over stdio, new in <code>v0.11.0</code>), or <code>custom</code> with <code>--concurrency 1..16</code>. Runtime overrides drop options inherited from another runtime. <code>projectz-worker</code> supervises roles (<code>--roles</code>, <code>--max-restarts</code>) with env scrubbing and pre-flight actor separation.
                   </li>
                 </ul>
               </section>

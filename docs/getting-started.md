@@ -53,7 +53,7 @@ For shared vocabulary and state-machine rules, see the [Glossary of terms](gloss
 Open `http://localhost:8787` in your browser to create projects with **+ New Project**, navigate through the left project sidebar (an expanded labeled column or a collapsed icon rail on desktop, or the mobile drawer plus bottom nav on portrait screens), switch across the workspace tabs (including the guided **Get Started** checklist), open full-page ticket permalinks, manage role tokens on `/admin`, and approve worker devices on `/device`.
 
 - **Installable PWA & Responsive Shell.** Ships a web app manifest (`web/public/manifest.webmanifest` with shortcuts for Board, Approval Inbox, and Telemetry), icons, and service worker (`web/public/sw.js`, cache `agent-pm-shell-v5` with offline 503 fallback, `SKIP_WAITING` support, and Web Push / `notificationclick` handlers). Desktop uses a left `ProjectSidebar` that is either an expanded labeled column or a collapsed icon rail (the header toggle is the only control; collapsed destinations stay one click away). Its footer houses account identity, connected-worker badge, **Notifications** dialog, **Admin**, **Manual** (opens `/manual/` in a new tab), and theme controls. Mobile viewports keep a fully hidden drawer plus `MobileBottomNav` (5 core tabs: Board, DAG, Inbox, Stats, Settings), swipe-to-dismiss, an offline banner, bottom-sheet dialogs, and foreground `RESUME_SYNC` reconnect recovery.
-- **Get Started (`/?project=<KEY>&tab=get-started`).** Persistent sidebar onboarding checklist with a live completion badge (`0/5`–`5/5`) computed from workspace state with zero extra API calls. Auto-opens after creating a project with **+ New Project**, shows copyable project ID, webhook URL, `install.sh`, `/projectz-onboard`, `projectz-onboard configure-mcp --harness all`, `projectz-onboard smoke-mcp --harness all`, `projectz-builder setup`, `projectz-reviewer setup`, and `projectz-pm setup` commands, a collapsible Remote MCP & manual tokens snippet (placeholder tokens only), links to `/admin` and `/device`, and deep links to **Settings** and **+ New Work Item**. The checklist badge is complete only when all five workspace steps are done. The agent-connected step completes when any builder, reviewer, or PM daemon is connected. `projectz-onboard smoke-mcp --harness all` must exit 0 before `projectz-triage` is ready. On mobile, open **Get Started** from the sidebar drawer.
+- **Get Started (`/?project=<KEY>&tab=get-started`).** Persistent sidebar onboarding checklist with a live completion badge (`0/5`–`5/5`) computed from workspace state with zero extra API calls. Auto-opens after creating a project with **+ New Project**, shows copyable project ID, webhook URL, `install.sh`, `/projectz-onboard`, `projectz-onboard configure-mcp --harness all`, `projectz-onboard smoke-mcp --harness all`, `projectz-builder setup`, `projectz-reviewer setup`, and `projectz-triage setup` commands, a collapsible Remote MCP & manual tokens snippet (placeholder tokens only), links to `/admin` and `/device`, and deep links to **Settings** and **+ New Work Item**. The checklist badge is complete only when all five workspace steps are done. The agent-connected step completes when any builder, reviewer, or triage daemon is connected. `projectz-onboard smoke-mcp --harness all` must exit 0 before `projectz-triage` MCP is ready. On mobile, open **Get Started** from the sidebar drawer.
 - **Execution Board.** Supports both **Board** (seven Kanban columns in a single full-width row on desktop, scroll-snap with a Column Jump Strip on mobile, synchronized over `/ws/projects/:projectId`) and **List** (`/?project=<KEY>&tab=board&view=list`, sortable table for Key, Title, Status, Priority, Lane, Type, Verdicts, Lease / Agent, and Budget) display modes. Below 640px, cards and List rows compact to key, priority, status, and a two-line title. Includes live search (`Filter by key, title, agent, lane, or label…`), lane filter, **Status filter** (`All statuses`, `Open only`, and all 14 lifecycle statuses including `specifying` and `awaiting_spec_approval` with live counts), transition-driven card drag-and-drop backed by `getWorkItemCapabilities` and `getAllowedUpdateStatuses` (guarding `specifying -> ready` on non-empty `specMarkdown` and `acceptanceCriteria`, ignoring touch pointers during pointer drag, active-lease locking, and confirmation for terminal moves), token/model/effort readouts on desktop cards and rows, work-item inspection drawers with a state-machine-driven **Move Status** control, checkpoints, and verification packets, **Open full page** links to `/tickets/:itemKey`, and the **+ New Work Item** dialog.
 - **Dependency DAG.** Visualizes upstream and downstream blocking edges with Fit/100% zoom controls, highlights the critical path, displays `Unlocks N` impact badges, and lets operators add or remove edges.
 - **Approval Inbox.** Lists pending `trust_boundary`, `budget_override`, `production_action`, and `pr_merge` gates alongside `quarantined` items waiting for a human budget reset. From the `lg` breakpoint up, the work-item list is on the left and the selected item is in the reading pane on the right. Narrower viewports show the list, then the selected item.
@@ -256,9 +256,9 @@ A standard agent execution loop uses these MCP tools in order.
 
 ## Run worker and reviewer daemons
 
-Instead of polling `/mcp` manually, you can run the standalone builder, reviewer, and PM backlog daemons (`projectz-builder`, `projectz-reviewer`, `projectz-pm`) against a project WebSocket stream (`/ws/projects/:projectId/worker`).
+Instead of polling `/mcp` manually, you can run the standalone builder, reviewer, and triage backlog daemons (`projectz-builder`, `projectz-reviewer`, `projectz-triage`) — or supervise them together with `projectz-worker` — against a project WebSocket stream (`/ws/projects/:projectId/worker`).
 
-1. Install the prebuilt CLI daemons (`projectz-builder`, `projectz-reviewer`, `projectz-onboard`) and all five portable skills from GitHub Releases (requires Node.js 22+, `curl`, `tar`, and `sha256sum` or `shasum`):
+1. Install the prebuilt CLI daemons (`projectz-worker`, `projectz-builder`, `projectz-reviewer`, `projectz-triage`, `projectz-onboard`) and all five portable skills from GitHub Releases (requires Node.js 22+, `curl`, `tar`, and `sha256sum` or `shasum`):
 
    ```bash
    curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash
@@ -266,14 +266,14 @@ Instead of polling `/mcp` manually, you can run the standalone builder, reviewer
 
    Pass `--version <vX.Y.Z>`, `--harness <antigravity|claude|codex|grok|all|none>`, `--bin-dir <dir>`, `--install-dir <dir>`, or `--uninstall` after `bash -s --` to customize installation.
 
-   > **Breaking change in `v0.7.2` (existing installs):** `projectz-worker` was renamed to `projectz-builder` with no alias, and the default builder `clientId` prefix changed from `wrk-` to `bld-`. Manually remove stale `projectz-worker` binary and skill symlinks (for example `~/.local/bin/projectz-worker` and `~/.claude/skills/projectz-worker`), then re-run the installer. In `~/.config/projectz/config.json` (including `projects` entries), any `--config` file, and repository `.projectz.json` / `.agent/projectz.json` files, rename the `"worker"` section to `"builder"` and change `"skill": "projectz-worker"` to `"projectz-builder"`. All three daemons and `projectz-onboard` reject a leftover `"worker"` key as unrecognized.
+   > **Breaking changes:** In `v0.7.2`, the builder CLI was renamed from `projectz-worker` to `projectz-builder` with `builder` config and `bld-` `clientId` prefix (leftover `"worker"` config keys are still rejected as unrecognized). In `PROJZ-129`, the former PM CLI binary was renamed to `projectz-triage` (`triage-cli.js`, `npm run triage`, `PROJECTZ_ROLE=triage`), the `"pm"` config block was renamed to `"triage"` with no legacy alias (keep `"skill": "projectz-pm"`), and a new `projectz-worker` (`worker-cli.js`, `npm run worker`) multi-role supervisor CLI was added. Remove stale `~/.local/bin/projectz-pm` symlinks and re-run the installer.
 
 2. Pair the machine with an Ed25519 device keypair and approve it in `/device` (or skip directly to step 3 if you already have tokens configured by `projectz-onboard`):
 
    ```bash
    projectz-builder setup --url https://projectz.virasak.com --project CORE
    projectz-reviewer setup --url https://projectz.virasak.com --project CORE
-   projectz-pm setup --url https://projectz.virasak.com --project CORE
+   projectz-triage setup --url https://projectz.virasak.com --project CORE
    ```
 
    Pass `--no-qr`, `--no-wait` (resume later with `--resume`), `--connect`, `--new-key`, or `--expires-in <seconds>` as needed. A connected daemon does not finish harness MCP. Run `projectz-onboard configure-mcp --harness all`, then `projectz-onboard smoke-mcp --harness all`, and require that smoke to exit 0 before treating `projectz-triage` as ready.
@@ -304,14 +304,15 @@ Instead of polling `/mcp` manually, you can run the standalone builder, reviewer
      --focus code
    ```
 
-   > **Contributor fallback (local repo checkout):** Run `npm run build:worker`, then launch via `npm run builder` and `npm run reviewer` (with zero arguments inside an onboarded repo, or `-- ...` to pass flags).
+   > **Contributor fallback (local repo checkout):** Run `npm run build:worker`, then launch via `npm run worker`, `npm run builder`, `npm run reviewer`, or `npm run triage` (with zero arguments inside an onboarded repo, or `-- ...` to pass flags).
 
-4. Use `--config <path>` (or `PROJECTZ_CONFIG_FILE`) to load an explicit config JSON file instead of `~/.config/projectz/config.json` without falling back (relative paths inside it resolve against the file's directory). Inspect resolved settings, sources, redacted secret flags (`hasToken`), per-role runtimes (`builderRuntime`, `reviewerRuntime`, `pmRuntime`), and runtime warnings with:
+4. Use `--config <path>` (or `PROJECTZ_CONFIG_FILE`) to load an explicit config JSON file instead of `~/.config/projectz/config.json` without falling back (relative paths inside it resolve against the file's directory). Inspect resolved settings, sources, redacted secret flags (`hasToken`), per-role runtimes (`builderRuntime`, `reviewerRuntime`, `triageRuntime`), and runtime warnings with:
 
    ```bash
+   projectz-worker config --json
    projectz-builder config --json
    projectz-reviewer config --json
-   projectz-pm config --json
+   projectz-triage config --json
    ```
 
    Daemon start rejects a missing runtime executable, an agy model that `agy models` does not list, a grok model that `grok models` does not list, an agy effort outside `none`, `low`, `medium`, `high`, `xhigh`, and `max`, and a grok effort outside `low`, `medium`, `high`, and `xhigh`. `config` stays offline and only warns about the executable and those effort values. It does not run `agy models` or `grok models`.
@@ -320,7 +321,7 @@ Instead of polling `/mcp` manually, you can run the standalone builder, reviewer
 
    For `--runtime custom`, `--custom-cmd` supports the `{model}` placeholder alongside `{prompt}`, `{workItemId}`, `{itemKey}`, `{projectId}`, `{projectKey}`, `{branch}`, `{repoDir}`, and `{fencingToken}`.
 
-   A repository `.projectz.json` can configure `builder`, `reviewer`, and `pm` sections (never put `token`, `builder.token`, `reviewer.token`, or `pm.token` in repo configs; store credentials in `~/.config/projectz/<slug>-tokens.json` or `~/.config/projectz/config.json`):
+   A repository `.projectz.json` can configure `builder`, `reviewer`, and `triage` sections (never put `token`, `builder.token`, `reviewer.token`, or `triage.token` in repo configs; store credentials in `~/.config/projectz/<slug>-tokens.json` or `~/.config/projectz/config.json`):
 
    ```json
    {
@@ -342,7 +343,7 @@ Instead of polling `/mcp` manually, you can run the standalone builder, reviewer
        "isAdvisory": false,
        "actor": "core-reviewer"
      },
-     "pm": {
+     "triage": {
        "runtime": "custom",
        "model": "gpt-5",
        "customCmd": "my-agent --model {model} --prompt {prompt}",

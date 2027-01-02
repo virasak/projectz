@@ -69,7 +69,7 @@ curl -fsS -H "Authorization: Bearer ${PM_ADMIN_TOKEN}" "${PM_BASE_URL}/api/v1/me
 
 ## Step 2. Create the project
 
-Admins with `projects:write` scope can click **+ New Project** in the Web UI header (`Create Project` dialog) or call `POST /api/v1/projects`. Creating a project in the Web UI automatically opens its guided **Get Started** checklist (`/?project=<KEY>&tab=get-started`), which tracks all 5 setup steps live (`0/5`–`5/5`) and provides copyable webhook URLs, `projectz-builder setup` / `projectz-reviewer setup` / `projectz-pm setup` commands, `/projectz-onboard`, `projectz-onboard configure-mcp --harness all`, `projectz-onboard smoke-mcp --harness all`, and a collapsible Remote MCP config snippet with placeholder tokens. The checklist stays `0/5`–`5/5`. Only the agent-connected step completes when `connectedCount > 0`, including when no PM daemon is connected. Harness MCP stays unfinished until `projectz-onboard smoke-mcp --harness all` exits 0. Choose a short uppercase `key` matching `^[A-Z][A-Z0-9_]*$` (`2` to `16` characters, such as `PAYMENTS` or `WEBAPP`), define `trustBoundaryGlobs` for sensitive files that must trigger a `trust_boundary` approval gate before review passes, and set default execution budgets.
+Admins with `projects:write` scope can click **+ New Project** in the Web UI header (`Create Project` dialog) or call `POST /api/v1/projects`. Creating a project in the Web UI automatically opens its guided **Get Started** checklist (`/?project=<KEY>&tab=get-started`), which tracks all 5 setup steps live (`0/5`–`5/5`) and provides copyable webhook URLs, `projectz-builder setup` / `projectz-reviewer setup` / `projectz-triage setup` commands, `/projectz-onboard`, `projectz-onboard configure-mcp --harness all`, `projectz-onboard smoke-mcp --harness all`, and a collapsible Remote MCP config snippet with placeholder tokens. The checklist stays `0/5`–`5/5`. Only the agent-connected step completes when `connectedCount > 0`, including when no triage daemon is connected. Harness MCP stays unfinished until `projectz-onboard smoke-mcp --harness all` exits 0. Choose a short uppercase `key` matching `^[A-Z][A-Z0-9_]*$` (`2` to `16` characters, such as `PAYMENTS` or `WEBAPP`), define `trustBoundaryGlobs` for sensitive files that must trigger a `trust_boundary` approval gate before review passes, and set default execution budgets.
 
 ```bash
 PROJECT_JSON=$(curl -fsS -X POST "${PM_BASE_URL}/api/v1/projects" \
@@ -292,7 +292,7 @@ projectz-onboard configure-mcp --harness all --slug "${PROJECT_SLUG}"
 # bash skills/projectz-onboard/onboard-helper.sh configure-mcp --harness all --slug "${PROJECT_SLUG}"
 ```
 
-`configure-mcp` writes three per-role entries into `~/.gemini/config/mcp_config.json`, `~/.claude.json`, `~/.codex/config.toml` (plus a `0600` `~/.config/projectz/${PROJECT_SLUG}-mcp.env` file for Codex `bearer_token_env_var` values), and `~/.grok/config.toml` (`0600`). Pass `--harness antigravity|claude|codex|grok` to target one harness. `show-config --json` reports the configured `runtime`, `builderRuntime`, `reviewerRuntime`, and `pmRuntime`. See [skills/projectz-onboard/SKILL.md](../skills/projectz-onboard/SKILL.md) for `--server-prefix` and per-harness options.
+`configure-mcp` writes three per-role entries into `~/.gemini/config/mcp_config.json`, `~/.claude.json`, `~/.codex/config.toml` (plus a `0600` `~/.config/projectz/${PROJECT_SLUG}-mcp.env` file for Codex `bearer_token_env_var` values), and `~/.grok/config.toml` (`0600`). Pass `--harness antigravity|claude|codex|grok` to target one harness. `show-config --json` reports the configured `runtime`, `builderRuntime`, `reviewerRuntime`, and `triageRuntime`. See [skills/projectz-onboard/SKILL.md](../skills/projectz-onboard/SKILL.md) for `--server-prefix` and per-harness options.
 
 ```json
 {
@@ -330,20 +330,22 @@ To run automated builder and reviewer daemons instead of manual MCP sessions, pa
 # Option A: Pair with Ed25519 device key + QR approval at /device
 projectz-builder setup --url "${PM_BASE_URL}" --project "${PROJECT_ID}"
 projectz-reviewer setup --url "${PM_BASE_URL}" --project "${PROJECT_ID}"
-projectz-pm setup --url "${PM_BASE_URL}" --project "${PROJECT_ID}"
+projectz-triage setup --url "${PM_BASE_URL}" --project "${PROJECT_ID}"
 
 # Option B: Zero-argument inside an onboarded repository (auto-resolves URL, project, and role token)
+projectz-worker --roles triage,builder,reviewer
 projectz-builder
 projectz-reviewer
+projectz-triage
 
 # Or pass explicit flags to override config
 projectz-builder --url "${PM_BASE_URL}" --project "${PROJECT_ID}" --token "${BUILDER_TOKEN}" --worktree-dir ../worktrees
 projectz-reviewer --url "${PM_BASE_URL}" --project "${PROJECT_ID}" --token "${REVIEWER_TOKEN}" --focus code
 ```
 
-From a local `projectz` repository checkout, build first with `npm run build:worker` and run `npx projectz-builder` / `npx projectz-reviewer` (or `npm run builder` / `npm run reviewer`). Use `--runtime <agy|claude|codex|grok|acp|custom>` or a per-role `runtime` in `.projectz.json` to choose the coding agent. For `grok`, run `projectz-onboard link-skills --harness grok` and `projectz-onboard configure-mcp --harness grok` first. Upgrade the CLIs together with the control plane so each run records used tokens, `model`, and effective `effort` (`migrations/0012_usage_effort.sql`). The Web UI shows those facts on desktop Board and List rows, in the shared 5-tab inspector and `/tickets/:itemKey` views, and on Telemetry. The Telemetry roster defaults to online workers, and worker logs open in a right-hand drawer. Below 640px, Board cards and List rows keep key, priority, status, and title.
+From a local `projectz` repository checkout, build first with `npm run build:worker` and run `npx projectz-worker` / `npx projectz-builder` / `npx projectz-reviewer` / `npx projectz-triage` (or `npm run worker` / `npm run builder` / `npm run reviewer` / `npm run triage`). Use `--runtime <agy|claude|codex|grok|acp|custom>` or a per-role `runtime` in `.projectz.json` to choose the coding agent. For `grok`, run `projectz-onboard link-skills --harness grok` and `projectz-onboard configure-mcp --harness grok` first. Upgrade the CLIs together with the control plane so each run records used tokens, `model`, and effective `effort` (`migrations/0012_usage_effort.sql`). The Web UI shows those facts on desktop Board and List rows, in the shared 5-tab inspector and `/tickets/:itemKey` views, and on Telemetry. The Telemetry roster defaults to online workers, and worker logs open in a right-hand drawer. Below 640px, Board cards and List rows keep key, priority, status, and title.
 
-> **Breaking change in `v0.7.2` (existing installs):** `projectz-worker` was renamed to `projectz-builder` with no alias, and the default builder `clientId` prefix changed from `wrk-` to `bld-`. Manually remove stale `projectz-worker` binary and skill symlinks (for example `~/.local/bin/projectz-worker` and `~/.claude/skills/projectz-worker`), then re-run the installer. In `~/.config/projectz/config.json` (including `projects` entries), any `--config` file, and repository `.projectz.json` / `.agent/projectz.json` files, rename the `"worker"` section to `"builder"` and change `"skill": "projectz-worker"` to `"projectz-builder"`. All three daemons and `projectz-onboard` reject a leftover `"worker"` key as unrecognized.
+> **Breaking changes:** In `v0.7.2`, the builder CLI was renamed from `projectz-worker` to `projectz-builder` with `builder` config and `bld-` `clientId` prefix (leftover `"worker"` keys remain rejected as unrecognized). In `PROJZ-129`, the former PM CLI binary was renamed to `projectz-triage` (`triage-cli.js`, `npm run triage`, `PROJECTZ_ROLE=triage`), the `"pm"` config block was renamed to `"triage"` with no legacy alias (keep `"skill": "projectz-pm"`), and a new `projectz-worker` (`worker-cli.js`, `npm run worker`) multi-role supervisor CLI was added. Remove stale `~/.local/bin/projectz-pm` symlinks and re-run the installer.
 
 ## Step 7. Verify board, DAG, and live Remote MCP
 

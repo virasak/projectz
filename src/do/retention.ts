@@ -69,7 +69,7 @@ export interface LeaseExpiryDeps {
   scheduleAlertWebhook(payload: Record<string, unknown>): void;
   scheduleReadyWebhook(payload: Record<string, unknown>): void;
   notifyWorkersReady(projectId: string, workItemIds: string[], reason: string): Promise<void>;
-  notifyPmWorkersBacklog(projectId: string, workItemIds: string[], reason: string): Promise<void>;
+  notifyTriageWorkersBacklog(projectId: string, workItemIds: string[], reason: string): Promise<void>;
 }
 
 export async function expireWorkItemLeases(
@@ -186,7 +186,7 @@ export async function expireWorkItemLeases(
     await deps.notifyWorkersReady(projectId, workItemIds, "lease_expired");
   }
   for (const [projectId, workItemIds] of backlogByProject.entries()) {
-    await deps.notifyPmWorkersBacklog(projectId, workItemIds, "lease_expired");
+    await deps.notifyTriageWorkersBacklog(projectId, workItemIds, "lease_expired");
   }
 }
 

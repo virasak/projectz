@@ -4359,7 +4359,7 @@ describe("ProjectCoordinatorDO", () => {
       builder.token
     );
     const pmWorker = await openWorker(
-      `https://example.com/ws/projects/${project.id}/worker?clientId=direct-spec-pm&name=DirectPM&role=pm&lane=platform&runtime=claude`,
+      `https://example.com/ws/projects/${project.id}/worker?clientId=direct-spec-pm&name=DirectPM&role=triage&lane=platform&runtime=claude`,
       pm.token
     );
 

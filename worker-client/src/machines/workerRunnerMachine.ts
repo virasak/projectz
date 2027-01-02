@@ -14,7 +14,7 @@ export type WorkerHeartbeatStatus = "idle" | "busy" | "draining";
 export type WorkerQueueEntry =
   | { role: "builder"; key: string; priority: number; ticket: WorkerReadyTicket }
   | { role: "reviewer"; key: string; priority: number; ticket: WorkerReviewTicket }
-  | { role: "pm"; key: string; priority: number; ticket: WorkerBacklogTicket };
+  | { role: "triage"; key: string; priority: number; ticket: WorkerBacklogTicket };
 
 export interface WorkerRunnerMachineInput {
   role: WorkerClientRole;
@@ -63,8 +63,8 @@ export type WorkerRunnerMachineEvent =
   | { type: "START" }
   | { type: "PROJECT_RESOLVED"; project: ResolvedProject }
   | { type: "PROJECT_RESOLVE_FAILED" }
-  | { type: "DRY_RUN_PM_TICKETS"; tickets: readonly WorkerBacklogTicket[] }
-  | { type: "DRY_RUN_PM_FAILED" }
+  | { type: "DRY_RUN_TRIAGE_TICKETS"; tickets: readonly WorkerBacklogTicket[] }
+  | { type: "DRY_RUN_TRIAGE_FAILED" }
   | {
       type: "SERVER_REGISTERED";
       readyTickets: readonly WorkerReadyTicket[];
@@ -104,7 +104,7 @@ export type WorkerRunnerMachineEvent =
 
 export type WorkerRunnerEmittedEvent =
   | { type: "RESOLVE_PROJECT" }
-  | { type: "RUN_DRY_RUN_PM"; project: ResolvedProject }
+  | { type: "RUN_DRY_RUN_TRIAGE"; project: ResolvedProject }
   | { type: "CONNECT_WS"; project: ResolvedProject }
   | { type: "START_FALLBACK_POLL" }
   | { type: "STOP_FALLBACK_POLL" }
@@ -171,7 +171,7 @@ export function buildWorkerJobKey(
   ticket: Pick<WorkerReviewTicket, "workItemId" | "focus" | "headSha">
 ): string;
 export function buildWorkerJobKey(
-  role: "pm",
+  role: "triage",
   ticket: Pick<WorkerBacklogTicket, "workItemId">
 ): string;
 export function buildWorkerJobKey(
@@ -245,7 +245,7 @@ function removeClaimKey(inFlightClaims: readonly string[], key: string): readonl
 
 function toQueueEntry(ticket: WorkerReadyTicket, role: "builder"): WorkerQueueEntry;
 function toQueueEntry(ticket: WorkerReviewTicket, role: "reviewer"): WorkerQueueEntry;
-function toQueueEntry(ticket: WorkerBacklogTicket, role: "pm"): WorkerQueueEntry;
+function toQueueEntry(ticket: WorkerBacklogTicket, role: "triage"): WorkerQueueEntry;
 function toQueueEntry(
   ticket: WorkerReadyTicket | WorkerReviewTicket | WorkerBacklogTicket,
   role: WorkerClientRole
@@ -259,11 +259,11 @@ function toQueueEntry(
       ticket: reviewTicket,
     };
   }
-  if (role === "pm") {
+  if (role === "triage") {
     const backlogTicket = ticket as WorkerBacklogTicket;
     return {
-      role: "pm",
-      key: buildWorkerJobKey("pm", backlogTicket),
+      role: "triage",
+      key: buildWorkerJobKey("triage", backlogTicket),
       priority: backlogTicket.priority,
       ticket: backlogTicket,
     };
@@ -289,7 +289,7 @@ function isEntryEligible(
   if (entry.role === "reviewer" && entry.ticket.focus !== context.reviewFocus) {
     return false;
   }
-  if (entry.role === "pm" && entry.ticket.status !== "backlog") {
+  if (entry.role === "triage" && entry.ticket.status !== "backlog") {
     return false;
   }
   if (context.inFlightClaims.includes(entry.key)) {
@@ -329,7 +329,7 @@ function enqueueEntry(
   if (!isEntryEligible(context, entry, cooldownUntil, nowMs)) {
     return context.queue;
   }
-  if (entry.role === "pm") {
+  if (entry.role === "triage") {
     const filtered = context.queue.filter((existing) => existing.key !== entry.key);
     filtered.push(entry);
     filtered.sort((a, b) => a.priority - b.priority);
@@ -479,8 +479,8 @@ export const workerRunnerMachine = createMachine({
       START: types<void>(),
       PROJECT_RESOLVED: types<EventPayload<"PROJECT_RESOLVED">>(),
       PROJECT_RESOLVE_FAILED: types<void>(),
-      DRY_RUN_PM_TICKETS: types<EventPayload<"DRY_RUN_PM_TICKETS">>(),
-      DRY_RUN_PM_FAILED: types<void>(),
+      DRY_RUN_TRIAGE_TICKETS: types<EventPayload<"DRY_RUN_TRIAGE_TICKETS">>(),
+      DRY_RUN_TRIAGE_FAILED: types<void>(),
       SERVER_REGISTERED: types<EventPayload<"SERVER_REGISTERED">>(),
       READY_SNAPSHOT: types<EventPayload<"READY_SNAPSHOT">>(),
       TICKET_READY: types<EventPayload<"TICKET_READY">>(),
@@ -506,7 +506,7 @@ export const workerRunnerMachine = createMachine({
     },
     emitted: {
       RESOLVE_PROJECT: types<void>(),
-      RUN_DRY_RUN_PM: types<EmittedPayload<"RUN_DRY_RUN_PM">>(),
+      RUN_DRY_RUN_TRIAGE: types<EmittedPayload<"RUN_DRY_RUN_TRIAGE">>(),
       CONNECT_WS: types<EmittedPayload<"CONNECT_WS">>(),
       START_FALLBACK_POLL: types<void>(),
       STOP_FALLBACK_POLL: types<void>(),
@@ -583,10 +583,10 @@ export const workerRunnerMachine = createMachine({
               context: { project: event.project },
             };
           }
-          if (context.dryRun && context.role === "pm" && context.supportsListBacklogTasks) {
-            enq.emit({ type: "RUN_DRY_RUN_PM", project: event.project });
+          if (context.dryRun && context.role === "triage" && context.supportsListBacklogTasks) {
+            enq.emit({ type: "RUN_DRY_RUN_TRIAGE", project: event.project });
             return {
-              target: "dry_run_pm",
+              target: "dry_run_triage",
               context: { project: event.project },
             };
           }
@@ -623,9 +623,9 @@ export const workerRunnerMachine = createMachine({
         },
       },
     },
-    dry_run_pm: {
+    dry_run_triage: {
       on: {
-        DRY_RUN_PM_TICKETS: ({ context, event }, enq) => {
+        DRY_RUN_TRIAGE_TICKETS: ({ context, event }, enq) => {
           const sorted = [...event.tickets]
             .filter((ticket) => context.lane === null || ticket.lane === context.lane)
             .sort((a, b) => a.priority - b.priority);
@@ -637,7 +637,7 @@ export const workerRunnerMachine = createMachine({
             }
             enq.emit({
               type: "DISPATCH_DRY_RUN_TICKET",
-              entry: toQueueEntry(ticket, "pm"),
+              entry: toQueueEntry(ticket, "triage"),
             });
             completedCount += 1;
             onceDispatched = true;
@@ -653,7 +653,7 @@ export const workerRunnerMachine = createMachine({
             },
           };
         },
-        DRY_RUN_PM_FAILED: ({ context }, enq) => {
+        DRY_RUN_TRIAGE_FAILED: ({ context }, enq) => {
           const reason = context.stopReason ?? "dry_run_failed";
           enq.emit({ type: "FINALIZE_STOP", reason });
           return {
@@ -686,8 +686,8 @@ export const workerRunnerMachine = createMachine({
           const entries =
             context.role === "reviewer"
               ? event.reviewTickets.map((ticket) => toQueueEntry(ticket, "reviewer"))
-              : context.role === "pm"
-                ? event.backlogTickets.map((ticket) => toQueueEntry(ticket, "pm"))
+              : context.role === "triage"
+                ? event.backlogTickets.map((ticket) => toQueueEntry(ticket, "triage"))
                 : event.readyTickets.map((ticket) => toQueueEntry(ticket, "builder"));
           const queue = buildSortedQueue(context, entries, cooldownUntil, event.nowMs);
           enq.emit({ type: "REQUEST_DRAIN" });
@@ -770,11 +770,11 @@ export const workerRunnerMachine = createMachine({
           };
         },
         BACKLOG_SNAPSHOT: ({ context, event }, enq) => {
-          if (context.role !== "pm") {
+          if (context.role !== "triage") {
             return undefined;
           }
           const cooldownUntil = pruneExpiredCooldowns(context.cooldownUntil, event.nowMs);
-          const entries = event.tickets.map((ticket) => toQueueEntry(ticket, "pm"));
+          const entries = event.tickets.map((ticket) => toQueueEntry(ticket, "triage"));
           const queue = buildSortedQueue(context, entries, cooldownUntil, event.nowMs);
           enq.emit({ type: "REQUEST_DRAIN" });
           return {
@@ -786,13 +786,13 @@ export const workerRunnerMachine = createMachine({
           };
         },
         BACKLOG_READY: ({ context, event }, enq) => {
-          if (context.role !== "pm") {
+          if (context.role !== "triage") {
             return undefined;
           }
           const cooldownUntil = pruneExpiredCooldowns(context.cooldownUntil, event.nowMs);
           const queue = enqueueEntry(
             context,
-            toQueueEntry(event.ticket, "pm"),
+            toQueueEntry(event.ticket, "triage"),
             cooldownUntil,
             event.nowMs
           );
@@ -947,8 +947,8 @@ export const workerRunnerMachine = createMachine({
         CLAIM_ACTOR_SEPARATION: ({ context, event }, enq) =>
           handleClaimSettled(context, event.key, true, event.nowMs, enq),
         CLAIM_CONFLICT: ({ context, event }, enq) =>
-          // Only PM conflicts enter cooldown; builder/reviewer let the next ready item proceed immediately.
-          handleClaimSettled(context, event.key, context.role === "pm", event.nowMs, enq),
+          // Only triage conflicts enter cooldown; builder/reviewer let the next ready item proceed immediately.
+          handleClaimSettled(context, event.key, context.role === "triage", event.nowMs, enq),
         JOB_STARTED: ({ context, event }, enq) => {
           const activeJobs: Record<string, WorkerActiveJob> = {
             ...context.activeJobs,

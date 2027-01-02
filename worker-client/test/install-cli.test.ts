@@ -554,17 +554,29 @@ describe("projectz CLI packaging and GitHub Release installer", () => {
     );
     expect(reviewerVersion.stdout.trim()).toBe("v0.1.0-test.1");
 
-    const pmHelp = await execFileAsync(path.join(binDir, "projectz-pm"), ["--help"], {
+    const pmHelp = await execFileAsync(path.join(binDir, "projectz-triage"), ["--help"], {
       cwd: outsideCwd,
       env: baseEnv,
     });
-    expect(pmHelp.stdout).toContain("projectz-pm");
+    expect(pmHelp.stdout).toContain("projectz-triage");
 
-    const pmVersion = await execFileAsync(path.join(binDir, "projectz-pm"), ["--version"], {
+    const pmVersion = await execFileAsync(path.join(binDir, "projectz-triage"), ["--version"], {
       cwd: outsideCwd,
       env: baseEnv,
     });
     expect(pmVersion.stdout.trim()).toBe("v0.1.0-test.1");
+
+    const supHelp = await execFileAsync(path.join(binDir, "projectz-worker"), ["--help"], {
+      cwd: outsideCwd,
+      env: baseEnv,
+    });
+    expect(supHelp.stdout).toContain("projectz-worker");
+
+    const supVersion = await execFileAsync(path.join(binDir, "projectz-worker"), ["--version"], {
+      cwd: outsideCwd,
+      env: baseEnv,
+    });
+    expect(supVersion.stdout.trim()).toBe("v0.1.0-test.1");
 
     const onboardHelp = await execFileAsync(path.join(binDir, "projectz-onboard"), ["--help"], {
       cwd: outsideCwd,
@@ -637,11 +649,17 @@ describe("projectz CLI packaging and GitHub Release installer", () => {
     });
     expect(reviewerV2.stdout.trim()).toBe("v0.1.0-test.2");
 
-    const pmV2 = await execFileAsync(path.join(binDir, "projectz-pm"), ["--version"], {
+    const pmV2 = await execFileAsync(path.join(binDir, "projectz-triage"), ["--version"], {
       cwd: outsideCwd,
       env: baseEnv,
     });
     expect(pmV2.stdout.trim()).toBe("v0.1.0-test.2");
+
+    const supV2 = await execFileAsync(path.join(binDir, "projectz-worker"), ["--version"], {
+      cwd: outsideCwd,
+      env: baseEnv,
+    });
+    expect(supV2.stdout.trim()).toBe("v0.1.0-test.2");
 
     const onboardV2 = await execFileAsync(path.join(binDir, "projectz-onboard"), ["--version"], {
       cwd: outsideCwd,
@@ -662,14 +680,15 @@ describe("projectz CLI packaging and GitHub Release installer", () => {
       [INSTALL_SCRIPT, "--uninstall", "--bin-dir", binDir, "--install-dir", installDir],
       { cwd: outsideCwd, env: baseEnv }
     );
-    expect(uninstallRes.stdout).toContain("bin links removed:   4");
+    expect(uninstallRes.stdout).toContain("bin links removed:   5");
     expect(uninstallRes.stdout).toContain("skill links removed: 20");
     expect(uninstallRes.stdout).toContain("install dir removed: yes");
 
     expect(existsSync(installDir)).toBe(false);
+    expect(existsSync(path.join(binDir, "projectz-worker"))).toBe(false);
     expect(existsSync(path.join(binDir, "projectz-builder"))).toBe(false);
     expect(existsSync(path.join(binDir, "projectz-reviewer"))).toBe(false);
-    expect(existsSync(path.join(binDir, "projectz-pm"))).toBe(false);
+    expect(existsSync(path.join(binDir, "projectz-triage"))).toBe(false);
     expect(existsSync(path.join(binDir, "projectz-onboard"))).toBe(false);
     expect(existsSync(unrelatedBin)).toBe(true);
     expect(existsSync(unrelatedSkillLink)).toBe(true);
@@ -1249,7 +1268,7 @@ describe("projectz CLI packaging and GitHub Release installer", () => {
       "health=ok service=agent-pm-control-plane devMode=false version=v0.9.0"
     );
     expect(behindRes.stderr).toContain(
-      "Warning: local CLI v0.1.0-test.1 is behind control plane v0.9.0. Upgrade projectz-builder, projectz-reviewer, projectz-pm, and projectz-onboard together."
+      "Warning: local CLI v0.1.0-test.1 is behind control plane v0.9.0. Upgrade projectz-worker, projectz-builder, projectz-reviewer, projectz-triage, and projectz-onboard together."
     );
 
     const same = await startMockWorkerControlPlane({

@@ -14,7 +14,7 @@ Onboard any target git repository onto a live or local `projectz` control plane 
 
 ### Install CLI and skills (if not already installed)
 
-Install `projectz-builder`, `projectz-reviewer`, `projectz-pm`, `projectz-onboard`, and all five portable `projectz-*` skills from GitHub Releases without cloning `projectz`:
+Install `projectz-worker`, `projectz-builder`, `projectz-reviewer`, `projectz-triage`, `projectz-onboard`, and all five portable `projectz-*` skills from GitHub Releases without cloning `projectz`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/virasak/projectz/main/scripts/install.sh | bash
@@ -37,7 +37,7 @@ projectz-onboard show-config
 projectz-onboard show-config --json
 ```
 
-**Security rule:** Never put plaintext `token` keys in repository `.projectz.json` or `.agent/projectz.json` files (top-level or under `builder` / `reviewer`). Helper commands and worker daemons reject repo configs that contain plaintext tokens. Keep all tokens under `~/.config/projectz/<slug>-tokens.json` or `~/.config/projectz/config.json`.
+**Security rule:** Never put plaintext `token` keys in repository `.projectz.json` or `.agent/projectz.json` files (top-level or under `builder` / `reviewer` / `triage`). Helper commands and worker daemons reject repo configs that contain plaintext tokens. Keep all tokens under `~/.config/projectz/<slug>-tokens.json` or `~/.config/projectz/config.json`.
 
 ## Phase 1: Inspect the target repository
 
@@ -142,7 +142,7 @@ Create or update both files in the target repository based on the confirmed Phas
 2. **`.agent/review-checklist.md`:** Tailor sections to the target repository covering architecture invariants, boundary validation and secret handling, actor separation, exact verification commands, documentation/skill sync rules, and UI screenshot requirements.
 
 3. **Optional `.projectz.json` or `.agent/projectz.json` and `~/.config/projectz/config.json`:**
-   - Optionally commit `.projectz.json` or `.agent/projectz.json` with non-secret project settings (`url`, `projectId`, `projectKey`, `repoId`, `slug`, `harness`, `serverPrefix`, `roles`, `actors`, and `builder` / `reviewer` daemon options such as `runtime`, `lane`, `baseBranch`, `worktreeDir`, `maxConcurrency`, `reviewFocus`, and `isAdvisory`). Never place plaintext `token` keys in `.projectz.json` or `.agent/projectz.json`.
+   - Optionally commit `.projectz.json` or `.agent/projectz.json` with non-secret project settings (`url`, `projectId`, `projectKey`, `repoId`, `slug`, `harness`, `serverPrefix`, `roles`, `actors`, and `builder` / `reviewer` / `triage` daemon options such as `runtime`, `lane`, `baseBranch`, `worktreeDir`, `maxConcurrency`, `reviewFocus`, and `isAdvisory`). Never place plaintext `token` keys in `.projectz.json` or `.agent/projectz.json`.
    - Optionally use `~/.config/projectz/config.json` for user-wide defaults (`url`, `runtime`, `harness`, `worktreeDir`) and per-repo overrides under `projects`.
 
 ## Phase 5: Configure agent harness and verify live `/mcp`
@@ -256,4 +256,4 @@ Create or update both files in the target repository based on the confirmed Phas
 
    Once `/mcp` is connected in the harness session, verify `list_ready_tasks` (via `projectz-builder` or `projectz-triage`), `get_boot_report` (via `projectz-triage` for PM sessions), and `list_review_tasks` (via `projectz-reviewer` for review sessions) respond cleanly before handing off to `projectz-pm`, `projectz-builder`, or `projectz-review-gate`.
 
-   The session is complete only when `projectz-onboard smoke-mcp --harness all` (or the single harness the user confirmed) exits 0, including when the repository was already linked at the start. After that, PM daemon pairing is optional and separate: `projectz-pm setup --url "$PM_BASE_URL" --project "$PROJECT_KEY"` (approve at `/device`) or `projectz-pm` inside the onboarded repo. Smoke proves `projectz-triage`. `projectz-pm setup` pairs the websocket PM daemon.
+   The session is complete only when `projectz-onboard smoke-mcp --harness all` (or the single harness the user confirmed) exits 0, including when the repository was already linked at the start. After that, triage daemon pairing is optional and separate: `projectz-triage setup --url "$PM_BASE_URL" --project "$PROJECT_KEY"` (approve at `/device`), or run `projectz-triage` (or `projectz-worker` to supervise multiple roles in one process) inside the onboarded repo. Smoke proves the `projectz-triage` MCP server; `projectz-triage setup` pairs the websocket triage daemon.

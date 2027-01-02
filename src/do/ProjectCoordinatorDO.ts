@@ -176,7 +176,7 @@ import {
 import {
   broadcastJson,
   handleViewerWebSocketConnect,
-  notifyPmWorkersBacklog as notifyPmWorkersBacklogImpl,
+  notifyTriageWorkersBacklog as notifyTriageWorkersBacklogImpl,
   notifyReviewersReady as notifyReviewersReadyImpl,
   notifyWorkersReady as notifyWorkersReadyImpl,
   pushReadySnapshotsToBuilders as pushReadySnapshotsToBuildersImpl,
@@ -990,12 +990,12 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
   ): Promise<void> {
     return notifyWorkersReadyImpl(this.wsBroadcastDeps(), projectId, workItemIds, reason);
   }
-  private notifyPmWorkersBacklog(
+  private notifyTriageWorkersBacklog(
     projectId: string,
     workItemIds: string[],
     reason: string
   ): Promise<void> {
-    return notifyPmWorkersBacklogImpl(this.wsBroadcastDeps(), projectId, workItemIds, reason);
+    return notifyTriageWorkersBacklogImpl(this.wsBroadcastDeps(), projectId, workItemIds, reason);
   }
   private notifyReviewersReady(
     projectId: string,
@@ -1610,7 +1610,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       });
       await this.notifyWorkersReady(input.projectId, [id], "work_item_created");
     } else if (txResult.status === "backlog") {
-      await this.notifyPmWorkersBacklog(input.projectId, [id], "work_item_created");
+      await this.notifyTriageWorkersBacklog(input.projectId, [id], "work_item_created");
     }
 
     return {
@@ -2095,7 +2095,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
     ) {
       await this.notifyWorkersReady(txResult.projectId, [input.workItemId], "work_item_updated");
     } else if (txResult.fromStatus !== txResult.nextStatus && txResult.nextStatus === "backlog") {
-      await this.notifyPmWorkersBacklog(
+      await this.notifyTriageWorkersBacklog(
         txResult.projectId,
         [input.workItemId],
         "work_item_updated"
@@ -4129,7 +4129,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       if (txResult.targetStatus === "ready" || txResult.targetStatus === "changes_requested") {
         await this.notifyWorkersReady(txResult.projectId, [input.workItemId], "webhook_transition");
       } else if (txResult.targetStatus === "backlog") {
-        await this.notifyPmWorkersBacklog(
+        await this.notifyTriageWorkersBacklog(
           txResult.projectId,
           [input.workItemId],
           "webhook_transition"
@@ -4496,7 +4496,7 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
       { lane: txResult.lane, itemKey: txResult.itemKey, fromStatus: "specifying" }
     );
 
-    await this.notifyPmWorkersBacklog(
+    await this.notifyTriageWorkersBacklog(
       txResult.projectId,
       [input.workItemId],
       input.reason ?? "work_item_updated"
@@ -4826,8 +4826,8 @@ export class ProjectCoordinatorDO extends DurableObject<Env> {
         {
           ...this.coreWorkflowDeps(),
           scheduleReadyWebhook: (payload) => this.scheduleReadyWebhook(payload),
-          notifyPmWorkersBacklog: (projectId, workItemIds, reason) =>
-            this.notifyPmWorkersBacklog(projectId, workItemIds, reason),
+          notifyTriageWorkersBacklog: (projectId, workItemIds, reason) =>
+            this.notifyTriageWorkersBacklog(projectId, workItemIds, reason),
         },
         nowMs,
         nowIso

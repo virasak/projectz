@@ -8,7 +8,7 @@ export function countConnectedWorkersByRole(
   const counts: ConnectedWorkerRoleCounts = {
     builder: 0,
     reviewer: 0,
-    pm: 0,
+    triage: 0,
   };
   for (const worker of workers) {
     if (worker.connected === true) {
