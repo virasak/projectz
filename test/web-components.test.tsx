@@ -13425,6 +13425,315 @@ describe("VCS sync health", () => {
       ).toHaveLength(getsBefore + 1);
     });
   });
+
+  it("resets reconcile result, error, confirming, and running state immediately on project switch", async () => {
+    const pending: Array<{
+      url: string;
+      resolve: (response: Response) => void;
+      reject: (reason?: unknown) => void;
+    }> = [];
+    stubVcsSync({
+      deliveries: [],
+      reconcile: () => {
+        const lastIndex = pending.length;
+        return new Promise<Response>((resolve, reject) => {
+          pending.push({ url: `req-${lastIndex}`, resolve, reject });
+        });
+      },
+    });
+    const [projectId, setProjectId] = createSignal("proj-a");
+    const host = mountSolid(() => (
+      <VcsSyncHealthSection projectId={projectId()} providers={makeVcsProviders()} />
+    ));
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("No accepted webhook deliveries in the last 30 days.");
+    });
+
+    // 1. reconcileResult resets immediately on project switch.
+    findButtonByText(host, "Dry run")?.click();
+    flush();
+    pending[0]?.resolve(jsonResponse(reconcileResult({ items: [reconcileItem()] })));
+    await vi.waitFor(() => {
+      expect(host.querySelector('[role="status"]')?.textContent).toContain("Dry run.");
+    });
+    setProjectId("proj-b");
+    flush();
+    expect(host.querySelector('[role="status"]')).toBeNull();
+    expect(host.textContent).not.toContain("acme/projectz#12");
+
+    // 2. reconcileError resets immediately on project switch.
+    findButtonByText(host, "Dry run")?.click();
+    flush();
+    pending[1]?.resolve(
+      jsonResponse({ error: { code: "BAD_GATEWAY", message: "Project B reconcile error" } }, 502)
+    );
+    await vi.waitFor(() => {
+      expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+        "Project B reconcile error"
+      );
+    });
+    setProjectId("proj-c");
+    flush();
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+
+    // 3. confirming resets immediately on project switch.
+    findButtonByText(host, "Reconcile now")?.click();
+    flush();
+    expect(findButtonByText(host, "Confirm reconcile")).toBeDefined();
+    setProjectId("proj-d");
+    flush();
+    expect(findButtonByText(host, "Confirm reconcile")).toBeUndefined();
+    expect(findButtonByText(host, "Cancel")).toBeUndefined();
+    expect(findButtonByText(host, "Dry run")?.disabled).toBe(false);
+    expect(findButtonByText(host, "Reconcile now")?.disabled).toBe(false);
+
+    // 4. running and reconcileInFlight reset immediately while a live reconcile is in flight.
+    findButtonByText(host, "Reconcile now")?.click();
+    flush();
+    findButtonByText(host, "Confirm reconcile")?.click();
+    flush();
+    expect(findButtonByText(host, "Reconciling…")?.disabled).toBe(true);
+    setProjectId("proj-e");
+    flush();
+    const dryRunAfter = findButtonByText(host, "Dry run");
+    const reconcileAfter = findButtonByText(host, "Reconcile now");
+    expect(dryRunAfter?.disabled).toBe(false);
+    expect(reconcileAfter?.disabled).toBe(false);
+    // Confirming is interactive again right away without waiting for proj-d to settle.
+    reconcileAfter?.click();
+    flush();
+    expect(findButtonByText(host, "Confirm reconcile")).toBeDefined();
+  });
+
+  it("ignores late-resolving and late-rejecting reconcile responses after A -> B and concurrent B", async () => {
+    const deferreds: Array<{
+      resolve: (response: Response) => void;
+      reject: (reason?: unknown) => void;
+    }> = [];
+    stubVcsSync({
+      deliveries: [],
+      reconcile: () =>
+        new Promise<Response>((resolve, reject) => {
+          deferreds.push({ resolve, reject });
+        }),
+    });
+    const [projectId, setProjectId] = createSignal("proj-a");
+    const host = mountSolid(() => (
+      <VcsSyncHealthSection projectId={projectId()} providers={makeVcsProviders()} />
+    ));
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("No accepted webhook deliveries in the last 30 days.");
+    });
+
+    // Late resolve after A -> B while B has its own reconcile in flight.
+    findButtonByText(host, "Dry run")?.click();
+    flush();
+    setProjectId("proj-b");
+    flush();
+    const dryRunB = findButtonByText(host, "Dry run");
+    expect(dryRunB?.disabled).toBe(false);
+    expect(dryRunB?.getAttribute("aria-disabled")).toBeNull();
+    expect(dryRunB?.hasAttribute("data-pending")).toBe(false);
+    dryRunB?.click();
+    flush();
+    expect(deferreds).toHaveLength(2);
+    expect(findButtonByText(host, "Running dry run…")?.disabled).toBe(true);
+
+    deferreds[0]?.resolve(
+      jsonResponse(
+        reconcileResult({
+          items: [reconcileItem({ itemKey: "STALE-A" })],
+        })
+      )
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    flush();
+    expect(host.textContent).not.toContain("STALE-A");
+    expect(host.querySelector('[role="status"]')).toBeNull();
+    // B's active reconcile remains in flight.
+    expect(findButtonByText(host, "Running dry run…")?.disabled).toBe(true);
+
+    deferreds[1]?.resolve(
+      jsonResponse(
+        reconcileResult({
+          items: [reconcileItem({ itemKey: "FRESH-B" })],
+        })
+      )
+    );
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("FRESH-B");
+    });
+    expect(findButtonByText(host, "Dry run")?.disabled).toBe(false);
+
+    // Late reject after B -> C while C has its own reconcile in flight.
+    findButtonByText(host, "Dry run")?.click();
+    flush();
+    setProjectId("proj-c");
+    flush();
+    findButtonByText(host, "Dry run")?.click();
+    flush();
+    expect(deferreds).toHaveLength(4);
+    expect(findButtonByText(host, "Running dry run…")?.disabled).toBe(true);
+
+    deferreds[2]?.reject(new Error("Stale B failure"));
+    await Promise.resolve();
+    await Promise.resolve();
+    flush();
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(findButtonByText(host, "Running dry run…")?.disabled).toBe(true);
+
+    deferreds[3]?.resolve(
+      jsonResponse(
+        reconcileResult({
+          items: [reconcileItem({ itemKey: "FRESH-C" })],
+        })
+      )
+    );
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("FRESH-C");
+    });
+    expect(findButtonByText(host, "Dry run")?.disabled).toBe(false);
+  });
+
+  it("ignores stale reconcile responses on A -> B -> A and after unmount", async () => {
+    const deferreds: Array<{
+      resolve: (response: Response) => void;
+      reject: (reason?: unknown) => void;
+    }> = [];
+    stubVcsSync({
+      deliveries: [],
+      reconcile: () =>
+        new Promise<Response>((resolve, reject) => {
+          deferreds.push({ resolve, reject });
+        }),
+    });
+    const [projectId, setProjectId] = createSignal("proj-a");
+    const host = mountSolid(() => (
+      <VcsSyncHealthSection projectId={projectId()} providers={makeVcsProviders()} />
+    ));
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("No accepted webhook deliveries in the last 30 days.");
+    });
+
+    // A -> B -> A with late resolve from original A request.
+    findButtonByText(host, "Dry run")?.click();
+    flush();
+    setProjectId("proj-b");
+    flush();
+    setProjectId("proj-a");
+    flush();
+    deferreds[0]?.resolve(
+      jsonResponse(reconcileResult({ items: [reconcileItem({ itemKey: "STALE-A1" })] }))
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    flush();
+    expect(host.textContent).not.toContain("STALE-A1");
+    expect(host.querySelector('[role="status"]')).toBeNull();
+    expect(findButtonByText(host, "Dry run")?.disabled).toBe(false);
+
+    // A -> B -> A with late reject from original A request.
+    findButtonByText(host, "Dry run")?.click();
+    flush();
+    setProjectId("proj-b");
+    flush();
+    setProjectId("proj-a");
+    flush();
+    deferreds[1]?.reject(new Error("stale-a2-error"));
+    await Promise.resolve();
+    await Promise.resolve();
+    flush();
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(findButtonByText(host, "Dry run")?.disabled).toBe(false);
+
+    // Post-unmount resolve and reject settle cleanly without writing to disposed signals.
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    findButtonByText(host, "Dry run")?.click();
+    flush();
+    cleanupAll();
+    deferreds[2]?.resolve(
+      jsonResponse(reconcileResult({ items: [reconcileItem({ itemKey: "AFTER-UNMOUNT" })] }))
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    flush();
+    expect(warnSpy).not.toHaveBeenCalled();
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    const host2 = mountSolid(() => (
+      <VcsSyncHealthSection projectId="proj-a" providers={makeVcsProviders()} />
+    ));
+    await vi.waitFor(() => {
+      expect(host2.textContent).toContain("No accepted webhook deliveries in the last 30 days.");
+    });
+    findButtonByText(host2, "Dry run")?.click();
+    flush();
+    cleanupAll();
+    deferreds[3]?.reject(new Error("after-unmount-error"));
+    await Promise.resolve();
+    await Promise.resolve();
+    flush();
+    expect(warnSpy).not.toHaveBeenCalled();
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
+  it("preserves reconcileResult and reconcileError when clicking Refresh deliveries", async () => {
+    let shouldFail = false;
+    const { calls } = stubVcsSync({
+      deliveries: [],
+      reconcile: () =>
+        shouldFail
+          ? jsonResponse({ error: { code: "BAD_GATEWAY", message: "Upstream error" } }, 502)
+          : jsonResponse(reconcileResult({ items: [reconcileItem({ itemKey: "KEEP-1" })] })),
+    });
+    const host = mountSolid(() => (
+      <VcsSyncHealthSection projectId="proj-1" providers={makeVcsProviders()} />
+    ));
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("No accepted webhook deliveries in the last 30 days.");
+    });
+
+    findButtonByText(host, "Dry run")?.click();
+    flush();
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("KEEP-1");
+    });
+
+    const getsBeforeResultRefresh = calls.filter((call) =>
+      call.url.includes("/vcs/webhook-deliveries?limit=20")
+    ).length;
+    findButtonByText(host, "Refresh deliveries")?.click();
+    flush();
+    await vi.waitFor(() => {
+      expect(
+        calls.filter((call) => call.url.includes("/vcs/webhook-deliveries?limit=20"))
+      ).toHaveLength(getsBeforeResultRefresh + 1);
+    });
+    expect(host.textContent).toContain("KEEP-1");
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("Dry run.");
+
+    shouldFail = true;
+    findButtonByText(host, "Dry run")?.click();
+    flush();
+    await vi.waitFor(() => {
+      expect(host.querySelector('[role="alert"]')?.textContent).toContain("Upstream error");
+    });
+
+    const getsBeforeErrorRefresh = calls.filter((call) =>
+      call.url.includes("/vcs/webhook-deliveries?limit=20")
+    ).length;
+    findButtonByText(host, "Refresh deliveries")?.click();
+    flush();
+    await vi.waitFor(() => {
+      expect(
+        calls.filter((call) => call.url.includes("/vcs/webhook-deliveries?limit=20"))
+      ).toHaveLength(getsBeforeErrorRefresh + 1);
+    });
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Upstream error");
+    expect(host.textContent).toContain("KEEP-1");
+  });
 });
 
 describe("PROJZ-112 command endpoint payloads", () => {
