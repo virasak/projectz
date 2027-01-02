@@ -3464,6 +3464,258 @@ describe("VCS abstraction, encrypted per-project settings, webhooks, queue, and 
     expect(() => new GitLabClient({ accessToken: "  " })).toThrowError(GitLabApiError);
   });
 
+  it("paginates GitLabClient upsertPrComment oldest-first via x-next-page and fails closed on errors", async () => {
+    const baseNotesUrl =
+      "https://gitlab.com/api/v4/projects/acme%2Fsub%2Frepo/merge_requests/5/notes";
+    const notesPathname = "/api/v4/projects/acme%2Fsub%2Frepo/merge_requests/5/notes";
+
+    type PageFixture = {
+      status?: number;
+      body?: unknown;
+      nextPage?: string;
+      rejectError?: Error;
+    };
+
+    const makeScenario = (pages: Record<number, PageFixture>) => {
+      const requests: Array<{ method: string; url: string; body?: unknown }> = [];
+      const client = new GitLabClient({
+        accessToken: "glpat-unit-test",
+        fetchImpl: async (input, init) => {
+          const url = resolveRequestUrl(input);
+          const parsedUrl = new URL(url);
+          const method = init?.method ?? "GET";
+          const body: unknown = init?.body ? JSON.parse(String(init.body)) : undefined;
+          requests.push({ method, url, body });
+
+          if (method === "GET" && parsedUrl.pathname === notesPathname) {
+            const page = Number(parsedUrl.searchParams.get("page") ?? "1");
+            const fixture = pages[page];
+            if (!fixture) {
+              throw new Error(`Unexpected GitLabClient page request: ${method} ${url}`);
+            }
+            if (fixture.rejectError) {
+              throw fixture.rejectError;
+            }
+            const headers: Record<string, string> = { "Content-Type": "application/json" };
+            if (fixture.nextPage !== undefined) {
+              headers["x-next-page"] = fixture.nextPage;
+            }
+            return new Response(JSON.stringify(fixture.body ?? []), {
+              status: fixture.status ?? 200,
+              headers,
+            });
+          }
+
+          if (method === "PUT" && url.startsWith(`${baseNotesUrl}/`)) {
+            const id = Number(url.slice(baseNotesUrl.length + 1));
+            const parsed = z.object({ body: z.string() }).parse(body);
+            return new Response(JSON.stringify({ id, body: parsed.body, system: false }), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+
+          if (method === "POST" && url === baseNotesUrl) {
+            const parsed = z.object({ body: z.string() }).parse(body);
+            return new Response(JSON.stringify({ id: 999, body: parsed.body, system: false }), {
+              status: 201,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+
+          throw new Error(`Unexpected GitLabClient request: ${method} ${url}`);
+        },
+      });
+
+      return { client, requests };
+    };
+
+    const callUpsert = (client: GitLabClient) =>
+      client.upsertPrComment({
+        owner: "acme/sub",
+        repo: "repo",
+        prNumber: 5,
+        body: "Updated status",
+      });
+
+    {
+      const { client, requests } = makeScenario({
+        1: {
+          body: [{ id: 101, body: "Regular note", system: false }],
+          nextPage: "2",
+        },
+        2: {
+          body: [{ id: 202, body: "<!-- agent-pm-tracking -->\nOld status", system: false }],
+        },
+      });
+      const result = await callUpsert(client);
+      expect(result).toEqual({
+        id: 202,
+        htmlUrl: "https://gitlab.com/acme/sub/repo/-/merge_requests/5#note_202",
+        updated: true,
+      });
+      expect(requests.map((r) => r.method)).toEqual(["GET", "GET", "PUT"]);
+      expect(requests[2]?.url).toBe(`${baseNotesUrl}/202`);
+    }
+
+    {
+      const { client, requests } = makeScenario({
+        1: {
+          body: [{ id: 101, body: "<!-- agent-pm-tracking -->\nFirst page", system: false }],
+          nextPage: "2",
+        },
+      });
+      const result = await callUpsert(client);
+      expect(result).toEqual({
+        id: 101,
+        htmlUrl: "https://gitlab.com/acme/sub/repo/-/merge_requests/5#note_101",
+        updated: true,
+      });
+      expect(requests.map((r) => r.method)).toEqual(["GET", "PUT"]);
+      expect(requests[1]?.url).toBe(`${baseNotesUrl}/101`);
+    }
+
+    {
+      const { client, requests } = makeScenario({
+        1: {
+          body: [{ id: 101, body: "<!-- agent-pm-tracking -->\nSystem note", system: true }],
+          nextPage: "2",
+        },
+        2: {
+          body: [{ id: 205, body: "<!-- agent-pm-tracking -->\nUser note", system: false }],
+        },
+      });
+      const result = await callUpsert(client);
+      expect(result).toEqual({
+        id: 205,
+        htmlUrl: "https://gitlab.com/acme/sub/repo/-/merge_requests/5#note_205",
+        updated: true,
+      });
+      expect(requests.map((r) => r.method)).toEqual(["GET", "GET", "PUT"]);
+      expect(requests[2]?.url).toBe(`${baseNotesUrl}/205`);
+    }
+
+    for (const terminalNextPage of [undefined, ""]) {
+      const { client, requests } = makeScenario({
+        1: {
+          body: [{ id: 101, body: "Note 1", system: false }],
+          nextPage: "2",
+        },
+        2: {
+          body: [{ id: 201, body: "Note 2", system: false }],
+          ...(terminalNextPage !== undefined ? { nextPage: terminalNextPage } : {}),
+        },
+      });
+      const result = await callUpsert(client);
+      expect(result).toEqual({
+        id: 999,
+        htmlUrl: "https://gitlab.com/acme/sub/repo/-/merge_requests/5#note_999",
+        updated: false,
+      });
+      expect(requests.map((r) => r.method)).toEqual(["GET", "GET", "POST"]);
+    }
+
+    {
+      const { client, requests } = makeScenario({
+        1: {
+          body: [{ id: 101, body: "Note 1", system: false }],
+          nextPage: "2",
+        },
+        2: {
+          body: [{ id: 206, body: "<!-- agent-pm-tracking -->\nSecond page", system: false }],
+          nextPage: "3",
+        },
+      });
+      const result = await callUpsert(client);
+      expect(result).toEqual({
+        id: 206,
+        htmlUrl: "https://gitlab.com/acme/sub/repo/-/merge_requests/5#note_206",
+        updated: true,
+      });
+      expect(requests.map((r) => r.method)).toEqual(["GET", "GET", "PUT"]);
+      expect(requests[2]?.url).toBe(`${baseNotesUrl}/206`);
+    }
+
+    {
+      const { client, requests } = makeScenario({
+        1: { status: 500, body: { message: "boom" } },
+      });
+      await expect(callUpsert(client)).rejects.toMatchObject({
+        name: "GitLabApiError",
+        status: 500,
+        retryable: true,
+      });
+      expect(requests.map((r) => r.method)).toEqual(["GET"]);
+    }
+
+    {
+      const { client, requests } = makeScenario({
+        1: { body: [{ id: 101, body: "Note 1", system: false }], nextPage: "2" },
+        2: { status: 500, body: { message: "page 2 boom" } },
+      });
+      await expect(callUpsert(client)).rejects.toMatchObject({
+        name: "GitLabApiError",
+        status: 500,
+        retryable: true,
+      });
+      expect(requests.map((r) => r.method)).toEqual(["GET", "GET"]);
+    }
+
+    {
+      const { client, requests } = makeScenario({
+        1: { body: [{ id: 101, body: "Note 1", system: false }], nextPage: "2" },
+        2: { rejectError: new TypeError("network down") },
+      });
+      await expect(callUpsert(client)).rejects.toThrow("network down");
+      expect(requests.map((r) => r.method)).toEqual(["GET", "GET"]);
+    }
+
+    {
+      const { client, requests } = makeScenario({
+        1: { body: [{ id: 101, body: "Note 1", system: false }], nextPage: "2" },
+        2: { body: [{ id: "not-a-number", body: "bad" }] },
+      });
+      await expect(callUpsert(client)).rejects.toThrow();
+      expect(requests.map((r) => r.method)).toEqual(["GET", "GET"]);
+    }
+
+    for (const badHeader of [
+      "0",
+      "-1",
+      "abc",
+      "2.5",
+      "01",
+      "1",
+      "999999999999999999999",
+    ]) {
+      const { client, requests } = makeScenario({
+        1: {
+          body: [{ id: 101, body: "Note 1", system: false }],
+          nextPage: badHeader,
+        },
+      });
+      await expect(callUpsert(client)).rejects.toMatchObject({
+        name: "GitLabApiError",
+        status: 502,
+        retryable: false,
+      });
+      expect(requests.map((r) => r.method)).toEqual(["GET"]);
+    }
+
+    {
+      const { client, requests } = makeScenario({
+        1: { body: [{ id: 101, body: "Note 1", system: false }], nextPage: "2" },
+        2: { body: [{ id: 201, body: "Note 2", system: false }], nextPage: "2" },
+      });
+      await expect(callUpsert(client)).rejects.toMatchObject({
+        name: "GitLabApiError",
+        status: 502,
+        retryable: false,
+      });
+      expect(requests.map((r) => r.method)).toEqual(["GET", "GET"]);
+    }
+  });
+
   it("supports Gitea and Forgejo settings, signature verification, reconciliation, and GiteaClient", async () => {
     const giteaProject = await seedProject({ key: "GITEA" });
     const forgejoProject = await seedProject({ key: "FORGE" });
