@@ -275,8 +275,8 @@ rl.on("line", (line) => {
       runtime: "acp",
       model: "acp-model-1",
       turnsDelta: 1,
-      inputTokens: 110,
-      outputTokens: 30,
+      inputTokens: 10,
+      outputTokens: 5,
       cachedTokens: 2,
       costUsdDelta: 0.015,
       costSource: "reported",
@@ -803,5 +803,141 @@ rl.on("line", (line) => {
     expect(result.error).toBeUndefined();
     expect(Date.now() - started).toBeGreaterThan(handshakeTimeoutMs);
     expect(events.some((event) => event.event === "acp_request_timeout")).toBe(false);
+  });
+
+  it("uses promptResult usage and cost without double-counting streaming usage_update", async () => {
+    const script = `
+${LINE_READER_PRELUDE}
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+  } else if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess_no_double_count" } });
+  } else if (msg.method === "session/prompt") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        update: {
+          sessionUpdate: "usage_update",
+          usage: { input_tokens: 100, output_tokens: 25 },
+          cost: { amount: 0.015, currency: "USD" },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        stopReason: "end_turn",
+        usage: { inputTokens: 12, outputTokens: 7, cacheReadTokens: 3 },
+        cost: { amount: 0.04, currency: "USD" },
+      },
+    });
+  }
+});
+`;
+    const { handle } = spawnFakeAcp(script, { model: undefined });
+    const result = await handle.completion;
+
+    expect(result.exitCode).toBe(0);
+    expect(result.usage).toMatchObject({
+      turnsDelta: 1,
+      inputTokens: 12,
+      outputTokens: 7,
+      cachedTokens: 3,
+      costUsdDelta: 0.04,
+      costSource: "reported",
+    });
+  });
+
+  it("retains streaming usage_update totals when promptResult omits usage and cost", async () => {
+    const script = `
+${LINE_READER_PRELUDE}
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+  } else if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess_fallback_both" } });
+  } else if (msg.method === "session/prompt") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        update: {
+          sessionUpdate: "usage_update",
+          usage: { input_tokens: 100, output_tokens: 25 },
+          cost: { amount: 0.015, currency: "USD" },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: { stopReason: "end_turn" },
+    });
+  }
+});
+`;
+    const { handle } = spawnFakeAcp(script, { model: undefined });
+    const result = await handle.completion;
+
+    expect(result.exitCode).toBe(0);
+    expect(result.usage).toMatchObject({
+      turnsDelta: 1,
+      inputTokens: 100,
+      outputTokens: 25,
+      cachedTokens: 0,
+      costUsdDelta: 0.015,
+      costSource: "reported",
+    });
+  });
+
+  it("retains streaming tokens and replaces cost when promptResult reports only cost", async () => {
+    const script = `
+${LINE_READER_PRELUDE}
+rl.on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+  } else if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess_cost_only" } });
+  } else if (msg.method === "session/prompt") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        update: {
+          sessionUpdate: "usage_update",
+          usage: { input_tokens: 100, output_tokens: 25 },
+          cost: { amount: 0.015, currency: "USD" },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        stopReason: "end_turn",
+        cost: { amount: 0.05 },
+      },
+    });
+  }
+});
+`;
+    const { handle } = spawnFakeAcp(script, { model: undefined });
+    const result = await handle.completion;
+
+    expect(result.exitCode).toBe(0);
+    expect(result.usage).toMatchObject({
+      turnsDelta: 1,
+      inputTokens: 100,
+      outputTokens: 25,
+      cachedTokens: 0,
+      costUsdDelta: 0.05,
+      costSource: "reported",
+    });
   });
 });
